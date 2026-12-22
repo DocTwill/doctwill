@@ -9,6 +9,7 @@ that the page also shows on the line stay as they are.
 
 import doctwill
 import pytest
+from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
 BODY = 12
@@ -168,6 +169,29 @@ def test_a_raised_sign_is_no_ornament(tmp_path):
     )
     assert "8 to 19<sup>*</sup>" in text and "John Miller<sup>1,*</sup>" in text, text
     assert "<sup>*</sup> Corresponding author" in text and "<sup>#</sup>Both of them" in text, text
+
+
+def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
+    path = tmp_path / "heading.pdf"
+    page = canvas(path)
+    text = page.beginText(72, 700)
+    # Two looks in one line: the second run begins with a blank.
+    for font, size, rise, part in [
+        ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
+        ("Helvetica-Bold", 20, 0, " by Ann Lee"),
+        ("Helvetica-Bold", 11, 8, "*"),
+    ]:
+        text.setFont(font, size)
+        text.setRise(rise)
+        text.textOut(part)
+    text.setRise(0)
+    page.drawText(text)
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(72, 660 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour.")
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith("# The Summer Book by Ann Lee<sup>*</sup>\n"), content
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):

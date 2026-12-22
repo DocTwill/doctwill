@@ -77,6 +77,7 @@ mod pdf_sheet;
 mod pdf_side;
 mod pdf_signs;
 mod pdf_spaces;
+mod pdf_stars;
 mod pdf_table_tags;
 mod pdf_tags;
 mod pdf_titles;

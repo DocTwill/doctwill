@@ -8,6 +8,7 @@
 //! shows these letters with this run raised, and never otherwise, and if
 //! nothing but the run stands there in the text. All other runs stay as they
 //! are: a wrong mark is worse than none.
+use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source};
 use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
 use std::collections::{BTreeMap, HashMap};
@@ -448,7 +449,7 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
         let stars = |text: &mut dyn Iterator<Item = u8>| text.take_while(|b| *b == b'*').count();
         let before = stars(&mut content[gap.start..start].bytes().rev());
         let after = stars(&mut content[end..].bytes());
-        if before > 0 && before == after && open(content, start - before) == Some(0) {
+        if before > 0 && before == after && !in_emphasis(content, start - before) {
             (start, end) = (start - before, end + after);
         }
     }
@@ -458,18 +459,19 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
 /// The place of a run without letters, as `*` or `+`, in what stands between
 /// two letters of the content.
 fn signs(content: &str, run: &Script, gap: Range<usize>) -> Option<Mark> {
-    let text = content.get(gap.clone()).filter(|t| t.len() <= MAX_GAP)?;
+    let mut text = content.get(gap.clone()).filter(|t| t.len() <= MAX_GAP)?;
     let count = run.shown.chars().count();
     let is_star = |c: char| same(c) == '*';
     // A star of the page that is none of Markdown can be told at once.
     let own = !run.shown.contains('*') && text.contains(&run.shown);
     if run.shown.contains(is_star) && !own {
-        // Stars are marks of emphasis too. Those that end one are no signs.
-        let stars = text.chars().filter(|c| is_star(*c)).count();
-        let open = open(content, gap.start)?;
-        if stars != run.shown.chars().filter(|c| is_star(*c)).count() + open {
+        // Stars are marks of emphasis too.
+        let wanted = run.shown.chars().filter(|c| is_star(*c)).count();
+        let (stars, end) = stars(content, &gap)?;
+        if stars != wanted {
             return None;
         }
+        text = &content[gap.start..end];
     }
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let fits = |from: &usize| {
@@ -489,34 +491,43 @@ fn signs(content: &str, run: &Script, gap: Range<usize>) -> Option<Mark> {
     )
 }
 
-/// The stars that are open at this place of a line. None if the line is too long.
-fn open(content: &str, at: usize) -> Option<usize> {
+/// Where the line of this place begins. None if it is too long to tell the
+/// stars of the page from marks of emphasis.
+fn line(content: &str, at: usize) -> Option<usize> {
     let from = content.floor_char_boundary(at.saturating_sub(MAX_LINE));
     match content[from..at].rfind('\n') {
-        Some(end) => Some(emphasis(&content[from + end + 1..at])),
-        None => (from == 0).then(|| emphasis(&content[..at])),
+        Some(end) => Some(from + end + 1),
+        None => (from == 0).then_some(0),
     }
 }
 
-/// The stars that a later `*` or `**` has to match in this part of a line.
-fn emphasis(text: &str) -> usize {
-    let mut open = 0;
-    let mut rest = text;
-    while let Some(at) = rest.find('*') {
-        let run = rest[at..].len() - rest[at..].trim_start_matches('*').len();
-        let before = rest[..at].chars().next_back();
-        let after = rest[at + run..].chars().next();
-        if open == run {
-            open = 0;
-        } else if open == 0
-            && after.is_none_or(|c| !c.is_whitespace())
-            && before.is_none_or(|c| !c.is_alphanumeric())
-        {
-            open = run;
+/// Whether an emphasis is open at this place, or can be.
+fn in_emphasis(content: &str, at: usize) -> bool {
+    line(content, at).is_none_or(|start| Stars::of(&content[start..at]).open() > 0)
+}
+
+/// How many stars of the page a gap between two letters has, and where the last
+/// one ends.
+fn stars(content: &str, gap: &Range<usize>) -> Option<(usize, usize)> {
+    let mut start = line(content, gap.start)?;
+    let to = content.floor_char_boundary(gap.end + MAX_LINE);
+    let mut found = (0, gap.start);
+    for line in content[start..to].split_inclusive('\n') {
+        for (stars, marks) in Stars::of(line) {
+            let (from, end) = (start + stars.start, start + stars.end);
+            if from >= gap.end {
+                return Some(found);
+            }
+            if from >= gap.start && stars.len() > marks {
+                found = (found.0 + stars.len() - marks, end);
+            }
         }
-        rest = &rest[at + run..];
+        start += line.len();
+        if start >= gap.end {
+            break;
+        }
     }
-    open
+    Some(found)
 }
 
 /// The mark for this text, if nothing but Markdown, a space and the signs that
@@ -720,6 +731,21 @@ mod tests {
                 "a value 0.45^*^ here",
                 "**a value 0.45*** here",
                 "**a value 0.45**<sup>*</sup> here",
+            ),
+            (
+                "Ann Lee^*^ — Bo Yi^*^ — Cy",
+                "**Ann Lee*** — **Bo Yi*** — **Cy**",
+                "**Ann Lee**<sup>*</sup> — **Bo Yi**<sup>*</sup> — **Cy**",
+            ),
+            (
+                "all [11].|^*^ Ann Lee, Bonn",
+                "**all [11].**\n* Ann Lee, Bonn",
+                "**all [11].**\n<sup>*</sup> Ann Lee, Bonn",
+            ),
+            (
+                "in Bonn|^*^mail: ann",
+                "*in Bonn *mail: ann*",
+                "*in Bonn <sup>*</sup>mail: ann*",
             ),
             (
                 "with Na^+^ and more",
