@@ -46,6 +46,7 @@ pub use picture_signs::unread as unread_pictures;
 pub use services::Scope;
 pub use unseen::unseen;
 
+mod looks;
 mod markup;
 mod media;
 mod media_files;
