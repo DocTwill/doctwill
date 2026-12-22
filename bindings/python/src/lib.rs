@@ -1189,6 +1189,8 @@ fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyRes
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stream::register(m)?;
     m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json_within, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;
     m.add_class::<deck::Archive>()?;
     m.add_class::<token_count::Counter>()?;

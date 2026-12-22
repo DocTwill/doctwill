@@ -4,10 +4,10 @@
 //! BPE never merges across those boundaries. The vocabulary measures each
 //! unfamiliar piece.
 use super::{
-    o200k,
+    json_size, o200k,
     o200k_tables::{LETTER, LOWER, NUMBER, SPACE, UPPER},
 };
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 // Bound stored text independently of the input. A miss is always measured,
 // including when a document has filled the cache.
@@ -24,6 +24,8 @@ pub(super) struct Counter {
     counts: HashMap<Box<str>, u32>,
     rows: HashMap<Box<str>, usize>,
     retained: usize,
+    /// Room for the JSON of a packet.
+    json: String,
 }
 
 #[pymethods]
@@ -46,6 +48,24 @@ impl Counter {
     fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
         py.detach(|| self.within(text, limit))
             .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
+    }
+
+    /// Whether the JSON of a packet fits. Nothing where only the Python encoder can write it.
+    fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> PyResult<Option<bool>> {
+        if json_size::_fits_bytes(packet, limit) {
+            return Ok(Some(true));
+        }
+        let mut text = std::mem::take(&mut self.json);
+        text.clear();
+        if json_size::write(packet, &mut text, 0).is_none() {
+            return Ok(None);
+        }
+        let found = self.fits(packet.py(), &text, limit)?;
+        // Keep the room for the next packet, but not that of a huge one.
+        if text.capacity() <= 1 << 20 {
+            self.json = text;
+        }
+        Ok(Some(found))
     }
 
     /// The tokens of each line of a text, and one for each line break.
