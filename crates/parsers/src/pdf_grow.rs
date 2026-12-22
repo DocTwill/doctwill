@@ -464,16 +464,26 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
     if new != old {
         return new > old;
     }
-    // A row of one field at the end is a line of text as well. One at the top can be a name over
-    // several columns.
-    let line = |row: &&Vec<String>| row.iter().filter(filled).count() < 2;
-    let below = (tables.last()).map_or(0, |t| t.iter().rev().take_while(line).count());
-    let texts = lines
-        .iter()
-        .filter(|l| l.kind == Kind::Text && !l.words.is_empty());
+    // Lines above the rows are more than titles there, and those below are rows for the most part and
+    // not a sum or a heading of the text.
+    let first = lines.iter().position(|l| l.kind == Kind::Row).unwrap_or(0);
+    let last = lines.iter().rposition(|l| l.kind == Kind::Row).unwrap_or(0);
+    let texts = |lines: &[Line]| {
+        let texts = lines.iter().filter(|l| l.kind == Kind::Text);
+        texts.filter(|l| !l.words.is_empty()).count()
+    };
+    let (above, below) = (texts(&lines[..first]), texts(&lines[last..]));
+    let fields = |row: &Vec<String>| row.iter().filter(filled).count();
+    let title = |row: &&Vec<String>| fields(row) == 1 && !row[0].trim().is_empty();
+    let titles = (tables.first()).map_or(0, |t| t.iter().take_while(title).count());
+    let ends = tables.last().into_iter().flat_map(|t| t.iter().rev());
+    let ends = ends.take(below).filter(|row| fields(row) > 1).count();
     let less = |table: &&[Vec<String>]| wide(table) < wide(&rows);
     let several = || tables.iter().all(named) && tables.iter().any(less);
-    texts.count() > below || tables.len() > 1 && several()
+    above > titles
+        || texts(&lines[first..last]) > 0
+        || ends * 2 > below
+        || tables.len() > 1 && several()
 }
 
 /// A table in the lines of a view.
@@ -664,24 +674,32 @@ mod tests {
     }
 
     #[test]
-    fn a_table_of_the_view_takes_no_line_from_below_but_a_row_of_several_fields() {
+    fn a_table_of_the_view_takes_lines_from_around_it_only_as_rows_of_several_fields() {
         let view = "| Boats | | Weight |\n|---|---|---|\n| 1 | | 1,536 |\n| | Total | 3,087 |\n\n";
         let rows: [&[&str]; 3] = [
             &["Boats", "", "Weight"],
             &["1", "", "1,536"],
             &["", "Total", "3,087"],
         ];
-        let with = |more: &[&[&str]]| [table(&[&rows[..], more].concat())];
-        let text = [view, "Mean = 3,087/2\n\n## Results"].concat();
-        assert!(
-            place(
-                &text,
-                &with(&[&["Mean = 3,087/2", "", ""], &["Results", "", ""]])
-            )
-            .is_none()
-        );
-        let text = [view, "Boats of a day none"].concat();
-        assert!(place(&text, &with(&[&["Boats of a day", "", "none"]])).is_some());
+        let taken = |above: &[&[&str]], below: &[&[&str]]| {
+            let text =
+                |rows: &[&[&str]]| rows.iter().map(|r| r.concat() + "\n\n").collect::<String>();
+            let text = [&text(above), view, &text(below)].concat();
+            place(&text, &[table(&[above, &rows[..], below].concat())]).is_some()
+        };
+        assert!(!taken(
+            &[],
+            &[&["Mean = 3,087/2", "", ""], &["Results", "", ""]]
+        ));
+        assert!(taken(&[], &[&["Boats of a day ", "", "none"]]));
+        let parts: [&[&str]; 3] = [
+            &["Sold with it:", "", ""],
+            &["40 m of rope", "", ""],
+            &["One ring ", "", "page 20"],
+        ];
+        assert!(!taken(&[], &parts));
+        assert!(!taken(&[&["The harbour of Husum", "", ""]], &[]));
+        assert!(taken(&[&["", "Of the ", "year"]], &[]));
     }
 
     #[test]
