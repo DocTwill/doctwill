@@ -10,6 +10,7 @@ use super::{
     formula::{Axis, Corner, Group, Token, pieces},
     labels::{Labels, Name, Visibility},
     model::{Cell, Kind, Sheet},
+    overview::concealed_expr,
     packet::{Maker, Packet, letters, node, range},
     parts::{self, Parts, unquoted},
     rows::{clip, heading},
@@ -38,6 +39,8 @@ const CONTEXT_LIMIT: &str = "The packet limit leaves out some input context.";
 const COVERED: usize = 160;
 const WITHIN: usize = 80;
 const VALUE: usize = 60;
+/// Bytes of the text or the formula that a name stands for.
+const MEANING: usize = 120;
 /// Rows or columns to look at for such names. Of a longer range nobody reads them out.
 const SEEN: usize = 64;
 
@@ -483,46 +486,70 @@ impl<'a> Calculations<'a> {
         };
         Some((found, target))
     }
+}
 
-    /// The formula as Excel shows it.
-    fn shown(&self, formula: &str) -> String {
-        let mut text = String::with_capacity(formula.len() + 1);
-        text.push('=');
-        for (token, piece) in pieces(formula) {
-            match token {
-                Token::Function(name) => text.push_str(plain(name)),
-                Token::Name { sheet: None, name } if name.starts_with("_xlpm.") => {
-                    text.push_str(plain(name));
-                }
-                Token::Table(None, _) if piece.contains("[[#This Row],") => {
-                    text.push_str(&piece.replacen("[[#This Row],", "[@", 1));
-                }
-                Token::Place { sheet, .. } | Token::Name { sheet, .. } | Token::Table(sheet, _) => {
-                    let file = sheet.and_then(|sheet| Some((sheet, self.parts.file(sheet)?)));
-                    match file {
-                        Some((written, (file, sheet))) => {
-                            let sheet = format!("[{file}]{sheet}");
-                            text.push_str(&quoted(&sheet));
-                            text.push_str(&piece[written.len()..]);
-                        }
-                        None => text.push_str(piece),
-                    }
-                }
-                Token::Text(_) => text.push_str(
-                    &piece
-                        .replace('\n', "\\n")
-                        .replace('\r', "\\r")
-                        .replace('\t', "\\t"),
-                ),
-                Token::Mark(c) if c.is_whitespace() => text.push(' '),
-                _ => text.push_str(piece),
+/// The formula as Excel shows it.
+pub(super) fn shown(parts: &Parts, formula: &str) -> String {
+    let mut text = String::with_capacity(formula.len() + 1);
+    text.push('=');
+    for (token, piece) in pieces(formula) {
+        match token {
+            Token::Function(name) => text.push_str(plain(name)),
+            Token::Name { sheet: None, name } if name.starts_with("_xlpm.") => {
+                text.push_str(plain(name));
             }
+            Token::Table(None, _) if piece.contains("[[#This Row],") => {
+                text.push_str(&piece.replacen("[[#This Row],", "[@", 1));
+            }
+            Token::Place { sheet, .. } | Token::Name { sheet, .. } | Token::Table(sheet, _) => {
+                let file = sheet.and_then(|sheet| Some((sheet, parts.file(sheet)?)));
+                match file {
+                    Some((written, (file, sheet))) => {
+                        let sheet = format!("[{file}]{sheet}");
+                        text.push_str(&quoted(&sheet));
+                        text.push_str(&piece[written.len()..]);
+                    }
+                    None => text.push_str(piece),
+                }
+            }
+            Token::Text(_) => text.push_str(
+                &piece
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\t', "\\t"),
+            ),
+            Token::Mark(c) if c.is_whitespace() => text.push(' '),
+            _ => text.push_str(piece),
         }
-        text
     }
+    text
 }
 
 impl Speaker<'_, '_> {
+    /// What a name stands for that leads to no cells: a number, a text, or a formula of its own.
+    fn meaning(&self, text: &str) -> Option<String> {
+        let text = text.trim();
+        if text.parse::<f64>().is_ok() {
+            return Some(text.to_owned());
+        }
+        if text.is_empty() || text.starts_with('#') || text.len() > MEANING {
+            return None;
+        }
+        if let Some(quoted) = text
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+        {
+            let inner = quoted.replace("\"\"", "");
+            if !inner.contains('"') {
+                let words: Vec<_> = quoted.split_whitespace().collect();
+                return Some(format!("“{}”", words.join(" ").replace("\"\"", "\"")));
+            }
+        }
+        let all = self.all;
+        let shows = !concealed_expr(all.labels, all.parts, all.tables, text);
+        shows.then(|| shown(all.parts, text))
+    }
+
     fn moves(&self) -> [bool; 2] {
         let Group { first, last, .. } = self.group;
         [last.0 > first.0, last.1 > first.1]
@@ -869,7 +896,7 @@ impl Speaker<'_, '_> {
     /// A formula as Excel shows it, and its result.
     fn line(&self, at: Position) -> Option<String> {
         let sheet = &self.all.labels.book.sheets[self.sheet];
-        let formula = self.all.shown(sheet.expression(sheet.formula(at.0, at.1)?));
+        let formula = shown(self.all.parts, sheet.expression(sheet.formula(at.0, at.1)?));
         let value = self.value(self.sheet, at);
         let value = value.map_or_else(|| "shows nothing".into(), |value| value.into_owned());
         Some(format!("{}: {formula} → {value}", range(at, at)))
@@ -962,9 +989,10 @@ impl Namer for Speaker<'_, '_> {
                 format!("{name}{}", aside(&format!(" ({place})")))
             }
             Target::Hidden => format!("{name} (hidden)"),
-            // A name can stand for a number.
-            Target::Else if found.text.parse::<f64>().is_ok() => format!("{name} ({})", found.text),
-            _ => name.to_owned(),
+            Target::Else => match self.meaning(&found.text) {
+                Some(meaning) => format!("{name} ({meaning})"),
+                None => name.to_owned(),
+            },
         }
     }
 }
