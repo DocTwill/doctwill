@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merged_truth import forms, key, pairs, tables  # noqa: E402
+from merged_truth import forms, key, pairs, tables
 
 FAR = 1 << 60
 
@@ -93,7 +93,7 @@ class Grid:
     """Cells (row, column, last row, last column, text, names, above): `names` are the joined names that a passage writes
     before the value, `above` the labels in the line right above. `spans`: the table marks its merged cells."""
 
-    __slots__ = ("cells", "spans", "width", "height")
+    __slots__ = ("cells", "height", "spans", "width")
 
     def __init__(self, cells, spans, width, height):
         self.cells, self.spans, self.width, self.height = cells, spans, width, height
@@ -375,9 +375,12 @@ class Hits:
             r0, c0, r1, c1 = self.grid.cells[i][:4]
             places, start = (range(c0, c1 + 1), r0) if way == "across" else (range(r0, r1 + 1), c0)
             test = all if whole else any
-            if roof and test(roof.get(p, FAR) < start for p in places):
-                out.add(i)
-            elif any(last < a for _, last in inside_t.get(i, ())) or i in named_t:
+            if (
+                roof
+                and test(roof.get(p, FAR) < start for p in places)
+                or any(last < a for _, last in inside_t.get(i, ()))
+                or i in named_t
+            ):
                 out.add(i)
         # Both in the names before one value: `Spring / Sales R3C3=101` ties Sales to Spring.
         before = defaultdict(list)

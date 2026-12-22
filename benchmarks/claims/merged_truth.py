@@ -199,7 +199,7 @@ class Cell:
     """A cell of the file: its place, its spans, the text as stored and as shown, the keys to find it by. `why` says why
     it cannot be compared (then it has no keys); `copied` says that every cell under it holds its text as well."""
 
-    __slots__ = ("r", "c", "h", "w", "text", "shown", "keys", "why", "copied")
+    __slots__ = ("c", "copied", "h", "keys", "r", "shown", "text", "w", "why")
 
     def __init__(self, r, c, h, w, text, why="", keys=None, shown=None):
         self.r, self.c, self.h, self.w = r, c, h, w
@@ -690,7 +690,7 @@ class Pair:
     set of its keys; `texts` shows them. way: "across" (V below T) or "down" (V beside T); shape: across, down or block, the
     merged cell's own; merge: its number in the file; copied: the cells under it hold its text as well."""
 
-    __slots__ = ("way", "shape", "t", "v", "w", "merge", "copied", "texts")
+    __slots__ = ("copied", "merge", "shape", "t", "texts", "v", "w", "way")
 
     def __init__(self, way, shape, t, v, w, merge, copied, texts):
         self.way, self.shape, self.t, self.v, self.w = way, shape, t, v, w

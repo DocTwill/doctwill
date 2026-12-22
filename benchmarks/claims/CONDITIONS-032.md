@@ -403,8 +403,9 @@ is dated where it stands.
     - **What a text may say.** Bold marks the best value of the column, whoever has it. A text says that a reader leads
       only where the 95 % interval of the difference to the next other reader leaves out 0, and in DocTwill's favour
       only where this also holds in each of the two halves (SciTSR has no halves). Every text that shows the column says
-      that this test is not blind, on how many files the column rests for each format, and that Tika is read in its
-      XHTML form and cannot keep a pair in a PDF, because it writes no tables there.
+      that this test is not blind, that a merged text followed by empty cells does not count as kept, on how many files
+      the column rests for each format, and that Tika is read in its XHTML form and cannot keep a pair in a PDF, because
+      it writes no tables there.
     - **What the test cannot tell.** It looks at places, not at meaning: a merged cell among the values is counted like
       a heading. It sees only merged cells that a file declares, not headings that are centred by hand. It does not say
       whether a language model understands a span as well as a repeated text. Some workbooks hold the text of a merged

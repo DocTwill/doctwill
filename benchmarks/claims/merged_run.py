@@ -22,8 +22,8 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from merged_cells import COPIES, file_pairs, grids, markdown_grids, shares, ties  # noqa: E402
-from merged_truth import Pair  # noqa: E402
+from merged_cells import COPIES, file_pairs, grids, markdown_grids, shares, ties
+from merged_truth import Pair
 
 
 def mine(name, shard):
