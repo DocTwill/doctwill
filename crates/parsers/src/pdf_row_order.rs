@@ -34,6 +34,8 @@ struct Line<'a> {
     digits: bool,
     /// Whether it ends an entry of a table of contents.
     entry: bool,
+    /// The lines of its only cell, if that has several.
+    folded: Vec<String>,
 }
 
 impl contents::Printed for Line<'_> {
@@ -419,6 +421,7 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                 at: 0,
                 digits: false,
                 entry: false,
+                folded: vec![],
             });
         }
         let row = rows.last_mut()?;
@@ -514,6 +517,13 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
                 && line.cells.len() == 1;
             if wrap || (right >= prev.em * 0.45 && n + line.cells.len() <= 48) {
                 prev.digits |= line.digits;
+                if !(wrap && n == 1) {
+                    prev.folded.clear();
+                } else if prev.folded.is_empty() {
+                    prev.folded = vec![c.text.clone(), next.text.clone()];
+                } else {
+                    prev.folded.push(next.text.clone());
+                }
                 if wrap {
                     c.end = c.end.max(next.end);
                     c.ink = (c.ink.0.min(next.ink.0), c.ink.1.max(next.ink.1));
@@ -729,6 +739,17 @@ fn read<'a>(
         line = behind;
     }
     None
+}
+
+/// The paragraphs that the lines of a cell are in one of the readings, if each of them is a whole
+/// one. Then they are no cell.
+fn alone<'a>(lines: &[String], known: &[(String, &'a str)]) -> Option<Vec<&'a str>> {
+    let paragraph = |line: &String| {
+        let key = bare(line);
+        let at = known.binary_search_by(|(other, _)| other.cmp(&key)).ok()?;
+        Some(known[at].1)
+    };
+    lines.iter().map(paragraph).collect()
 }
 
 /// Puts what was painted in another pass between two cells of a row into that row: nothing else on
@@ -1201,7 +1222,7 @@ pub(super) fn recover(
                     .map(|line| links::apart(&line.1).1);
                 own.all(|own| own.is_subset(&shown))
             };
-            let known = || {
+            let paragraphs = || {
                 [false, true].into_iter().find_map(|within| {
                     let found = known.iter().map(|k| read(&lines[at..to], k, within));
                     let found: Vec<_> = found.flatten().collect();
@@ -1210,8 +1231,13 @@ pub(super) fn recover(
                     found.into_iter().nth(linked)
                 })
             };
+            let alone = || {
+                let folded = Some(&rows[at].folded).filter(|folded| !folded.is_empty())?;
+                known.iter().find_map(|known| alone(folded, known))
+            };
             let own = || (vec![lines[at].1.as_str()], 1);
-            let (found, count) = title.or_else(known).unwrap_or_else(own);
+            let title = title.or_else(|| Some((alone()?, 1)));
+            let (found, count) = title.or_else(paragraphs).unwrap_or_else(own);
             at += count;
             let found = found.into_iter().filter(|text| !text.is_empty());
             for (i, paragraph) in found.enumerate() {
@@ -1426,6 +1452,7 @@ mod tests {
                 .iter()
                 .any(|c| c.2.contains(|c: char| c.is_ascii_digit())),
             entry: false,
+            folded: vec![],
         }
     }
 
@@ -1753,6 +1780,19 @@ mod tests {
         // What stands beside a row is none of its pieces.
         let beside = vec![row(700.), printed(&[(450., 500., "Quay")], 700., 9.)];
         assert_eq!(texts(beside), ["A8 100 m", "Quay"]);
+    }
+
+    #[test]
+    fn the_lines_of_a_cell_that_are_paragraphs_stand_apart() {
+        let lines = ["For every day,", "for all my friends"].map(str::to_owned);
+        let known = paragraphs("For every day,\n\n- for all my friends");
+        let apart = vec!["For every day,", "- for all my friends"];
+        assert_eq!(alone(&lines, &known), Some(apart));
+        assert_eq!(
+            alone(&lines, &paragraphs("For every day, for all my friends")),
+            None
+        );
+        assert_eq!(alone(&lines, &paragraphs("For every day,")), None);
     }
 
     #[test]

@@ -713,7 +713,9 @@ def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
             page.drawString(40, y, line)
             page.linkURL("https://example.org/office", (40, y - 2, 230, y + 8), relative=0, thickness=0)
             y -= 11
-        page.drawString(40, y - 20, "Write to clerk@harbour.example or see www.harbour.example/figures for more.")
+        page.drawString(
+            40, y - 20, "Write to clerk@harbour.example or see www.harbour.example/figures for more."
+        )
 
     rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
     doc = doctwill.load(path)
@@ -759,7 +761,14 @@ def test_the_rows_of_a_slanted_scan_stay_whole(tmp_path, slope):
     rows = [["Branch", "City", "Warehouse", "Runs", "Share", "Price"]]
     for i in range(14):
         rows.append(
-            [f"Zone {i}", f"Port lane {i + 1}", f"W3-{i:02}", f"{1200 + 3 * i}", f"{10 + i}.25%", f"$19.{20 + i}"]
+            [
+                f"Zone {i}",
+                f"Port lane {i + 1}",
+                f"W3-{i:02}",
+                f"{1200 + 3 * i}",
+                f"{10 + i}.25%",
+                f"$19.{20 + i}",
+            ]
         )
     for i, row in enumerate(rows):
         for x, value in zip([42, 122, 265, 361, 444, 535], row, strict=True):
@@ -791,3 +800,29 @@ def test_a_value_painted_long_after_its_label_stands_behind_it(tmp_path):
     assert tables(doc.content)[0] == rows
     words = " ".join(word for word in doc.content.replace("*", "").split() if word not in ("|", "---"))
     assert " ".join(f"{label} {value}" for label, value in labels.items()) in words, doc.content
+
+
+def test_short_lines_below_a_table_stay_lines(tmp_path):
+    """Each line of a verse is a paragraph of its own and no half of a cell with two lines."""
+    path = tmp_path / "verse.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 8)
+    rows = [[f"Crate {i:02}", f"Store {i + 5}", str(32000 + i), f"Dock {i + 1}"] for i in range(9)]
+    for i, row in enumerate(rows):
+        for x, value in zip([40, 205, 320, 427], row, strict=True):
+            page.drawString(x, 698 - 38 * i, value)
+            if x in (40, 320):
+                page.drawString(x, 688 - 38 * i, "Check clearance" if x == 40 else "($2.15)")
+    verse = [
+        "For every day that comes,",
+        "For all the friends I have,",
+        "For words that I may say",
+        "On good days.",
+    ]
+    for i, line in enumerate(verse):
+        page.drawString(40, 290 - 11 * i, line)
+    page.save()
+    doc = doctwill.load(path)
+    whole = [[f"{row[0]} Check clearance", row[1], f"{row[2]} ($2.15)", row[3]] for row in rows]
+    assert tables(doc.content) == [whole]
+    assert [line for line in doc.content.splitlines() if line in verse] == verse
