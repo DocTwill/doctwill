@@ -257,8 +257,7 @@ impl<'a> Walk<'a> {
                     // `C:\Data\_prices xlsx1` if there is one of that name.
                     let file = word.rsplit(['\\', '/']).next().unwrap_or_default();
                     let kind = file.rsplit(' ').next().unwrap_or_default();
-                    let ended = ending(kind) || ending(kind.trim_end_matches(char::is_numeric));
-                    let file = file.starts_with('_') && ended && local(word);
+                    let file = file.starts_with('_') && numbered(kind, ending) && local(word);
                     let place = next + 1..end;
                     let last = if file { Last::File } else { Last::Unknown };
                     if !self.change(place.clone(), last) && !here.field {
@@ -493,8 +492,7 @@ impl<'a> Walk<'a> {
         let folders: HashSet<&str> = opened.iter().map(|at| &code[at.clone()]).collect();
         let steps = self.named.iter().filter(|at| {
             let name = &code[at.start..at.end];
-            let first = name.trim_end_matches(char::is_numeric);
-            self.own.contains(name) && (folders.contains(name) || folders.contains(first))
+            self.own.contains(name) && numbered(name, |name| folders.contains(name))
         });
         for at in opened.iter().chain(steps) {
             let folder = match code[..at.start].ends_with('"') {
@@ -589,6 +587,14 @@ const KEYWORDS: [&str; 18] = [
 fn concat(name: &str) -> bool {
     let name = plain(name);
     name.eq_ignore_ascii_case("CONCATENATE") || name.eq_ignore_ascii_case("CONCAT")
+}
+
+/// Whether this holds for a name, or without the number that Power Query puts behind the name of
+/// a step that is there already: `Maria2`.
+fn numbered(name: &str, is: impl Fn(&str) -> bool) -> bool {
+    let digits = name.bytes().rev().take(3);
+    let digits = digits.take_while(u8::is_ascii_digit).count();
+    (0..=digits).any(|n| is(&name[..name.len() - n]))
 }
 
 /// Whether a record behind this picks a row, but no table of the workbook: `Source{`.
@@ -1272,7 +1278,7 @@ mod tests {
                 ),
                 (
                     "Data",
-                    r##"let S = SharePoint.Contents(Site), Documents1 = S{[Name="Documents"]}[Content], #"M Zebra" = Documents1{[Name="M Zebra"]}[Content], #"a xlsx" = #"M Zebra"{[Name="a.xlsx"]}[Content] in #"a xlsx""##,
+                    r##"let S = SharePoint.Contents(Site), Documents1 = S{[Name="Documents"]}[Content], #"M Zebra 20262" = Documents1{[Name="M Zebra 2026"]}[Content], #"a xlsx" = #"M Zebra 20262"{[Name="a.xlsx"]}[Content] in #"a xlsx""##,
                     r##"let S = SharePoint.Contents(Site), #"[folder]" = S{[Name="[folder]"]}[Content], #"[folder]" = #"[folder]"{[Name="[folder]"]}[Content], #"a xlsx" = #"[folder]"{[Name="a.xlsx"]}[Content] in #"a xlsx""##,
                 ),
             ],
