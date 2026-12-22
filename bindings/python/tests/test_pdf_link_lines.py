@@ -190,3 +190,36 @@ def test_a_paragraph_with_a_link_has_its_whole_place(tmp_path):
     assert doc.content.count("](https://example.org/office)") == 1
     (box,) = doc.metadata["block_boxes"].values()
     assert box[1] <= 792 - 700 and box[3] >= 792 - 676
+
+
+def test_links_are_found_in_every_form(tmp_path):
+    """A file can write an annotation into the list of its page, and each value of it behind a reference."""
+    from test_pdf_words import FONT, stream, write
+
+    names = ("direct", "reference", "rectangle", "scheme", "blanks")
+    lines = b"".join(
+        b"1 0 0 1 72 %d Tm (Read the %s) Tj\n" % (700 - 40 * n, name.encode()) for n, name in enumerate(names)
+    )
+    rect = [b"[72 %d 200 %d]" % (698 - 40 * n, 709 - 40 * n) for n in range(5)]
+    note = b"<</Type/Annot/Subtype/Link/Rect %s/A %s>>"
+    action = b"<</S/URI/URI %s>>"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>/Annots[%s 6 0 R 9 0 R 12 0 R 13 0 R]>>"
+        % (note % (rect[0], action % b"(https://example.org/direct)")),
+        4: stream(b"BT /F1 10 Tf\n%sET\n" % lines),
+        5: FONT,
+        6: note % (rect[1], b"7 0 R"),
+        7: action % b"8 0 R",
+        8: b"(https://example.org/reference)",
+        9: note % (b"10 0 R", action % b"(https://example.org/rectangle)"),
+        10: b"[72 618 11 0 R 629]",
+        11: b"200",
+        12: note % (rect[3], action % b"(www.example.org/scheme)"),
+        13: note % (rect[4], action % b"( https://example.org/blanks\\r)"),
+    }
+    text = doctwill.load(write(tmp_path / "forms.pdf", objects)).content
+    found = re.findall(r"\[([^\]]*)\]\(([^)]*)\)", text)
+    starts = {"scheme": "http://www.example.org/"}
+    assert found == [(f"Read the {name}", starts.get(name, "https://example.org/") + name) for name in names]

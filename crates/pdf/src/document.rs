@@ -10732,43 +10732,21 @@ impl PdfDocument {
         ordered: &mut Vec<crate::pipeline::OrderedTextSpan>,
         frame: Option<ReadingFrame>,
     ) {
-        use crate::annotation_types::AnnotationSubtype;
-        use crate::annotations::LinkAction;
-
-        let annots = match self.get_annotations(page_index) {
-            Ok(a) => a,
-            Err(_) => return,
-        };
-        let mut links: Vec<([f32; 4], std::sync::Arc<str>)> = Vec::new();
-        for a in &annots {
-            if a.subtype_enum != AnnotationSubtype::Link {
-                continue;
-            }
-            let uri = match &a.action {
-                Some(LinkAction::Uri(u)) if !u.is_empty() => {
-                    std::sync::Arc::<str>::from(u.as_str())
-                }
-                _ => continue,
-            };
-            if let Some(r) = a.rect {
-                let (x0, y0) = (r[0].min(r[2]) as f32, r[1].min(r[3]) as f32);
-                let (x1, y1) = (r[0].max(r[2]) as f32, r[1].max(r[3]) as f32);
-                let rect = match frame {
-                    Some(f) => {
-                        let mapped =
-                            f.map_rect(&crate::geometry::Rect::new(x0, y0, x1 - x0, y1 - y0));
-                        [
-                            mapped.x,
-                            mapped.y,
-                            mapped.x + mapped.width,
-                            mapped.y + mapped.height,
-                        ]
-                    }
-                    None => [x0, y0, x1, y1],
-                };
-                links.push((rect, uri));
-            }
-        }
+        let page = self
+            .get_page_ref(page_index)
+            .and_then(|id| self.load_object(id));
+        let page = page.ok();
+        let annots = page.as_ref().and_then(|page| page.as_dict()?.get("Annots"));
+        let links = annots.map_or_else(Vec::new, |annots| self.web_links(annots));
+        // Modified by DocTwill: one reader of the links for both ways to read a page.
+        let links: Vec<([f32; 4], std::sync::Arc<str>)> = links
+            .into_iter()
+            .map(|(area, address)| {
+                let area = frame.map_or(area, |f| f.map_rect(&area));
+                let sides = [area.x, area.y, area.x + area.width, area.y + area.height];
+                (sides, address.into())
+            })
+            .collect();
         if links.is_empty() {
             return;
         }
