@@ -47,6 +47,18 @@ is dated where it stands.
    *Added on 22 December:* The answering model may be asked the questions of sets A to D with the passages of the five
    other readers before 0.3.2 is released, because those readers do not change. It is asked no question of set E, with
    any reader, before the tag v0.3.2 exists. No answer of any set is graded before the tag.
+
+   *Added on 22 December, 19:17, before any answer of set E was graded:* From the afternoon of 22 December on, the
+   coordinating session also wrote changes of the reader itself, most of them for PDF files. It had seen the name of one
+   file of set E, so for that file the rule above was not kept. The six questions on this file, three of the 1,000 and three of the 120 on the
+   program of macro workbooks, are therefore left out of set E, for every reader alike. Set E counts 1,114 questions on
+   395 files: 997, and 117 on the program. Only the measuring session was given the list of the six; its SHA-256 is
+   2a0851649e1c94ff032cc6368f5d2b39341456f9a60ae1cea05e99b38984672c. The frozen files stay as they are.
+
+   The search of the logs was repeated after the release, for every session that has worked on DocTwill, up to the tag:
+   no log of a session that changed the reader holds a question or an answer (the longest stretch that one of them shares
+   with one is 31 characters long, a common phrase), and of these logs only the coordinating session's holds the name of
+   a file of set E.
 5. **The main number** of each set is the mean of the five formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text,
    tables and charts), each format once and by its makers where one maker made more than a fifth of its files, given the
    right file and searching all files, for `ingest()` and `load()`, with its 95 % interval, **on the questions whose

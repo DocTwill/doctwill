@@ -32,3 +32,8 @@ fcd24ffe72b664e4f9c3155b4826e7e629fae7c0ce19e4365d08869748607c4d  qa/new3/b/held
 
 All of them together in one tarball: SHA-256 `86317cafd6c1debc07da0b43458c338d60e57057508a08dd907cf9067689f3a9`.
 The list of the set's 600 source files: SHA-256 `deb2fd0dfa78bed2388ce7fc2627df5136ab8d907622631c4b64e271c51c452d`.
+
+*Added on 22 December 2026, 19:17, before any answer of set E was graded:* six of the 1,120 questions, all on one file, are
+left out when the answers are graded, for every reader alike, because a session that later changed the reader had seen the
+name of that file. The files above stay as they are. The entry in rule 4 of [CONDITIONS-032.md](CONDITIONS-032.md) says
+more.
