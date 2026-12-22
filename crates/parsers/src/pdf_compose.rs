@@ -746,7 +746,8 @@ impl Composer<'_> {
                 if !goes_on {
                     break;
                 }
-                self.joints(&lines, end, true);
+                // What stands beside a short line can have been painted elsewhere.
+                self.joints(&lines, end, close || turns[end] == Turn::Sure);
                 close = false;
                 end += 1;
             }

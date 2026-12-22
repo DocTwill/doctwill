@@ -2,6 +2,7 @@
 
 import doctwill
 import pytest
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
@@ -130,6 +131,30 @@ def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
     canvas.save()
     assert doctwill.load(tmp_path / "a.pdf").metadata.get("reflowed_pages") == [1]
     assert blocks(tmp_path)[1:] == [" ".join(lines[:2]), " ".join(lines[2:])]
+
+
+def test_the_words_behind_a_wide_blank_stay_in_their_line(tmp_path):
+    """TeX stretches the blank behind a sentence more than the others. A view of the page that takes
+    what follows for a column of its own is no sign that the page is read in a wrong order."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y, size, right, texts = 740.0, 9, 302, [WORDS, MORE] * 3
+    for words in texts:
+        lines = simpleSplit(words, FONT, size, right - LEFT - 22)
+        for i, line in enumerate(lines):
+            wide = i % 3 == 1 and i + 1 < len(lines)
+            cut = line.rfind(" ", 0, 2 * len(line) // 3) if wide else len(line)
+            text = canvas.beginText(LEFT, y)
+            text.setFont(FONT, size)
+            if not wide and i + 1 < len(lines):
+                text.setWordSpace((right - LEFT - canvas.stringWidth(line, FONT, size)) / line.count(" "))
+            text.textOut(line[:cut])
+            canvas.drawText(text)
+            canvas.setFont(FONT, size)
+            canvas.drawRightString(right, y, line[cut + 1 :])
+            y -= 11.5
+        y -= 6
+    canvas.save()
+    assert blocks(tmp_path) == texts
 
 
 def test_the_o_of_a_typewriter_is_the_sign_of_an_item(tmp_path):
