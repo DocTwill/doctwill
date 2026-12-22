@@ -1355,6 +1355,13 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
         let mut at = (0..blocks.len()).filter(|&n| fits(&blocks[n].1));
         at.next().filter(|_| at.next().is_none())
     };
+    let key = |part: &Part| match &part.body {
+        Body::Text(t) | Body::Heading(t, _) => Some(clean_key(t)),
+        Body::Table(rows, _) => Some(clean_key(&rows.concat().concat())),
+        Body::Region(_) => None,
+    };
+    let start = |key: &str| key.chars().take(12).collect::<String>();
+    let mut places: Option<HashMap<String, Rect>> = None;
     let mut moved = false;
     for (i, title) in parts.iter().enumerate() {
         let Body::Heading(text, _) = &title.body else {
@@ -1367,6 +1374,16 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
             continue;
         };
         let (left, right) = (title.rect.x, title.rect.x + title.rect.width);
+        // The text of another column can begin just below the title too. Then it stands beside the text
+        // of the title. The title of a page stands clear of all of its text. A single line above or
+        // beside a title, as the number of a page, tells nothing.
+        let free = |rect: &Rect| {
+            let shared = right.min(rect.x + rect.width) > left.max(rect.x);
+            let top = rect.y + rect.height;
+            rect.height < 2. * title.rect.height
+                || top < title.rect.y - title.rect.height
+                || shared && top < title.rect.y + title.rect.height
+        };
         // Lines in the middle below the title are in its column too.
         let mut end = from + 1;
         for part in &parts[i + 1..] {
@@ -1375,10 +1392,8 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
             if shared <= title.rect.height || part.rect.y >= title.rect.y {
                 continue;
             }
-            let text = match &part.body {
-                Body::Text(t) | Body::Heading(t, _) => clean_key(t),
-                Body::Table(rows, _) => clean_key(&rows.concat().concat()),
-                Body::Region(_) => continue,
+            let Some(text) = key(part) else {
+                continue;
             };
             if blocks.get(end).is_some_and(|b| alike(&b.1, &text)) {
                 end += 1;
@@ -1389,8 +1404,16 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
                 continue;
             }
             if let Some(at) = only(&blocks, &|key| alike(key, &text)).filter(|&at| at < from) {
-                blocks[at..end].rotate_right(end - from);
-                moved = true;
+                let places = places.get_or_insert_with(|| {
+                    let named = |part: &Part| Some((start(&key(part)?), part.rect));
+                    parts.iter().rev().filter_map(named).collect()
+                });
+                let passed = blocks[at..from].iter().filter(|b| !b.1.is_empty());
+                let mut passed = passed.filter_map(|b| places.get(&start(&b.1)));
+                if passed.all(free) {
+                    blocks[at..end].rotate_right(end - from);
+                    moved = true;
+                }
             }
             break;
         }
