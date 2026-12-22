@@ -5160,7 +5160,7 @@ impl PdfDocument {
             // where line-less pages return no tables. Only the structured-output
             // converters (to_markdown, to_html) opt in to text-only spatial fallback.
             Self::tables_in_frame(
-                self.extract_page_tables(page_index, &base_spans, options, false),
+                self.extract_page_tables(page_index, &base_spans, options, false, None),
                 reading_frame,
             )
         } else {
@@ -18765,6 +18765,7 @@ impl PdfDocument {
         spans: &[TextSpan],
         options: &crate::converters::ConversionOptions,
         text_fallback: bool,
+        rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Vec<crate::structure::Table> {
         // Strategy 1: Structure tree (tagged PDFs)
         let struct_tree_opt = {
@@ -18879,9 +18880,9 @@ impl PdfDocument {
         // though the type-level default is `true`.
         config.text_fallback = text_fallback;
 
-        // Extract vector paths (lines/rects) for visual detection
-        let paths = self.extract_paths(page_index).unwrap_or_default();
-
+        // Extract vector paths (lines/rects) for visual detection, if the
+        // caller does not have them.
+        //
         // Filter to table-relevant paths. Chart/plot pages often carry
         // hundreds of curves and fills that `extract_edges` ignores anyway —
         // passing them through the full detection pipeline wastes O(n²) time.
@@ -18899,10 +18900,11 @@ impl PdfDocument {
         // every real rule. The two paths agreed on nothing before this: the
         // same page yields a table through this filter and none through
         // `extract_tables`.
-        let table_paths: Vec<_> = paths
-            .into_iter()
-            .filter(|p| p.is_table_primitive())
-            .collect();
+        let table_paths = rules.unwrap_or_else(|| {
+            let mut paths = self.extract_paths(page_index).unwrap_or_default();
+            paths.retain(|p| p.is_table_primitive());
+            paths
+        });
 
         // A page with thousands of line/rect paths is a drawing or chart, not a
         // ruled table; skip the O(E²) collinear-join + intersection sweep. Real
@@ -19237,19 +19239,22 @@ impl PdfDocument {
         // read earlier on this thread cannot claim them.
         let _sink = self.sink_scope();
         let (spans, side) = self.layout_spans(page_index)?;
-        let mut text = self.to_markdown_inner(page_index, options, spans)?;
+        let mut text = self.to_markdown_inner(page_index, options, spans, None)?;
         self.append_slanted(page_index, side, options, &mut text);
         Ok(text)
     }
 
-    /// Markdown for the loader, which places diagonal lines separately.
+    /// Markdown for the loader, which places diagonal lines separately. If it
+    /// has looked at the drawing of the page already, `rules` are the paths of
+    /// it that can be part of a table (see `is_table_primitive`).
     pub fn body_markdown(
         &self,
         page_index: usize,
         options: &crate::converters::ConversionOptions,
+        rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Result<String> {
         let _sink = self.sink_scope();
-        self.to_markdown_inner(page_index, options, self.page_layout(page_index)?.0)
+        self.to_markdown_inner(page_index, options, self.page_layout(page_index)?.0, rules)
     }
 
     fn to_markdown_inner(
@@ -19257,6 +19262,7 @@ impl PdfDocument {
         page_index: usize,
         options: &crate::converters::ConversionOptions,
         base_spans: Vec<TextSpan>,
+        rules: Option<Vec<crate::elements::PathContent>>,
     ) -> Result<String> {
         if self.is_encrypted_unreadable() {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
@@ -19296,7 +19302,7 @@ impl PdfDocument {
             // so we enable the text-only spatial fallback for line-less tables
             // (e.g. sailing-score grids with no ruling lines — issue #486).
             Self::tables_in_frame(
-                self.extract_page_tables(page_index, &base_spans, options, true),
+                self.extract_page_tables(page_index, &base_spans, options, true, rules),
                 reading_frame,
             )
         } else {
