@@ -570,6 +570,9 @@ impl PyDocument {
         let caption = caption
             .as_deref()
             .unwrap_or_else(|| self.titles().of(table));
+        // Only a table that is part of a cell needs the titles of the whole document for this.
+        let inner = (doc.tables.get(table)).is_some_and(|table| table.parent_cell.is_some());
+        let inside = (inner).then(|| self.titles().inside(table)).flatten();
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
@@ -594,6 +597,7 @@ impl PyDocument {
                 unit,
                 lines,
                 caption,
+                inside,
                 names: names.as_deref(),
             };
             let pieces = doctwill::titled_pieces(doc, table, &room, style);
@@ -821,9 +825,13 @@ impl PyLoader {
         data: &[u8],
     ) -> PyResult<(PyDocument, Vec<(usize, String)>)> {
         self._admit(data.len())?;
-        py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
-            .map_err(exception)
+        py.detach(move || {
+            self.0
+                .services
+                .deck(&name, data.to_vec().into(), self.0.options)
+        })
+        .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
+        .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
     /// missing from them.

@@ -6,7 +6,7 @@
 //! an area without a text has nothing to show and stays where it is too.
 use super::bands::{Hiding, MAX_ROWS};
 use calamine::Dimensions;
-use doctwill_core::Result;
+use doctwill_core::{Result, invalid};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::RangeInclusive,
@@ -53,6 +53,9 @@ pub(super) fn put_back(spans: &mut [Dimensions], bare: &HashMap<Position, Positi
     }
 }
 
+/// The most cells of a sheet that are kept to put them in order.
+const SORTED: usize = 1 << 20;
+
 /// Reads the cells of a sheet in their order, with the first cells of such areas at their places.
 pub(super) struct Order<'m, C> {
     moved: &'m Moved,
@@ -67,10 +70,15 @@ pub(super) struct Order<'m, C> {
     /// Cells of the file at these places, where the area lies over them, each with the address of
     /// the first cell.
     pub below: Vec<(Position, C)>,
+    /// All cells of a sheet that the file does not state in their order, once they are sorted.
+    sorted: Option<std::vec::IntoIter<(Position, C)>>,
+    disordered: bool,
+    /// How many of them the file states again further on, where they count.
+    pub again: usize,
 }
 
 impl<'m, C> Order<'m, C> {
-    pub fn new(moved: &'m Moved) -> Self {
+    pub fn new(moved: &'m Moved, disordered: bool) -> Self {
         let places = moved.iter().map(|(&first, &place)| (place, first));
         let places: HashMap<_, _> = places.collect();
         Self {
@@ -81,10 +89,49 @@ impl<'m, C> Order<'m, C> {
             next: None,
             over: false,
             below: Vec::new(),
+            sorted: None,
+            disordered,
+            again: 0,
         }
     }
 
+    /// Reads all cells and puts them in order. Of the cells at one place the last one stays.
+    fn sort(
+        &mut self,
+        mut read: impl FnMut() -> Result<Option<(Position, C)>>,
+    ) -> Result<std::vec::IntoIter<(Position, C)>> {
+        let mut cells = Vec::new();
+        while let Some(cell) = read()? {
+            if cells.len() == SORTED {
+                return Err(invalid("duplicate or disordered worksheet cells"));
+            }
+            cells.push(cell);
+        }
+        self.again = cells.len();
+        cells.reverse();
+        cells.sort_by_key(|&(at, _)| at);
+        cells.dedup_by_key(|&mut (at, _)| at);
+        self.again -= cells.len();
+        Ok(cells.into_iter())
+    }
+
     pub fn next(
+        &mut self,
+        read: impl FnMut() -> Result<Option<(Position, C)>>,
+    ) -> Result<Option<(Position, C)>> {
+        if !self.disordered {
+            return self.step(read);
+        }
+        let mut cells = match self.sorted.take() {
+            Some(cells) => cells,
+            None => self.sort(read)?,
+        };
+        let next = self.step(|| Ok(cells.next()));
+        self.sorted = Some(cells);
+        next
+    }
+
+    fn step(
         &mut self,
         mut read: impl FnMut() -> Result<Option<(Position, C)>>,
     ) -> Result<Option<(Position, C)>> {
@@ -175,7 +222,7 @@ mod tests {
         let hidden = Lines(|_| false, |column| column == 1, Cell::default());
         let mut spans = [span((0, 1), (0, 3)), span((1, 1), (1, 3))];
         let moved = uncover(&mut spans, &hidden);
-        let mut order = Order::new(&moved);
+        let mut order = Order::new(&moved, false);
         let mut cells = [((1, 1), "text")].into_iter();
         assert!(order.next(|| Ok(cells.next())).unwrap() == Some(((1, 2), "text")));
         put_back(&mut spans, &order.bare);
@@ -186,7 +233,7 @@ mod tests {
     fn the_cells_come_in_their_order() {
         let read = |moved: &[(Position, Position)], cells: &[Position]| {
             let moved = moved.iter().copied().collect();
-            let (mut order, mut cells) = (Order::new(&moved), cells.iter());
+            let (mut order, mut cells) = (Order::new(&moved, false), cells.iter());
             let mut read = || Ok(cells.next().map(|&cell| (cell, cell)));
             let found = std::iter::from_fn(|| order.next(&mut read).unwrap()).collect::<Vec<_>>();
             assert!(found.is_sorted_by_key(|(place, _)| *place));

@@ -51,7 +51,7 @@ const TABLES: &[&str] = &[
     "табела",
     "πίνακας",
     "πινακας",
-    // Arabic and Persian, Hebrew, Hindi, Bengali, Korean
+    // Arabic and Persian, Hebrew, Hindi, Bengali, Korean, Thai
     "جدول",
     "الجدول",
     "טבלה",
@@ -60,6 +60,8 @@ const TABLES: &[&str] = &[
     "तालिका",
     "সারণি",
     "표",
+    "ตาราง",
+    "ตารางที",
 ];
 const PICTURES: &[&str] = &[
     // English
@@ -231,6 +233,12 @@ const PICTURES: &[&str] = &[
     "그림",
     "도표",
     "사진",
+    "รูป",
+    "รูปที",
+    "ภาพ",
+    "ภาพที",
+    "แผนภูมิ",
+    "แผนภูมิที",
 ];
 const EITHER: &[&str] = &[
     // English, German, French, Spanish, Italian, Croatian, Vietnamese
@@ -384,7 +392,7 @@ fn captioned(text: &str) -> Option<&str> {
         if word.is_empty() {
             return None;
         }
-        let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+        let behind = behind.trim_start_matches(|c: char| DOTS.contains(&c) || c.is_whitespace());
         if names(word).is_some() {
             let behind = signed(behind);
             // "3", "S4", "ES-1" and "IV", but no word
@@ -401,6 +409,9 @@ fn captioned(text: &str) -> Option<&str> {
     None
 }
 
+/// What can stand between the word and its number and is no letter: a full stop, and the sign for the
+/// tone at the end of the Thai word for "Table No."
+const DOTS: [char; 2] = ['.', '\u{e48}'];
 /// Signs within the number of a table: "2-1", "3.4", "5‑4".
 const JOINS: [char; 6] = ['.', '-', '\u{2011}', '–', '\u{2212}', '/'];
 /// The full stops of the scripts that have one of their own. There it is nothing but the end of a
@@ -451,7 +462,8 @@ pub fn title(text: &str) -> Option<(Named, &str)> {
         && !(next.is_some_and(char::is_uppercase) && second.is_some_and(char::is_lowercase));
     let spoken = rest.starts_with([',', ';', ')', ']', '?', '%', '’', '\''])
         || glued
-        || words.len() < rest.len() && !whole && next.is_some_and(|c| c.is_lowercase() || c == ',');
+        || words.len() < rest.len() && !whole && next.is_some_and(|c| c.is_lowercase() || c == ',')
+        || sentence(rest, words);
     // "Boats ........ 12", "Boats\t12"
     let page = words.trim_end();
     let before = page.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -463,6 +475,24 @@ pub fn title(text: &str) -> Option<(Named, &str)> {
     });
     let listed = before.len() < page.len() && (before.ends_with('\t') || dots.sum::<usize>() > 3);
     (!spoken && !listed && !words.ends_with(STOPS)).then_some((named, words))
+}
+
+/// Whether the words behind a number go on as a sentence where no small letter shows it.
+fn sentence(rest: &str, words: &str) -> bool {
+    let begins = words.chars().next();
+    let blank = words.len() < rest.len();
+    // Korean writes a particle next to its number: "표 2은 …".
+    let particle = !blank && begins.is_some_and(|c| ('가'..='힣').contains(&c));
+    // A verb of two signs in the past: "表2列出了…".
+    let past = words.chars().nth(2) == Some('了');
+    // "Table 2 (see the annex) has …", and what ends with a full stop in a script without capitals.
+    let ends = words.trim_end_matches(['*', '_', ' ']).ends_with('.');
+    let inside = words
+        .strip_prefix(OPEN)
+        .and_then(|text| text.split_once(CLOSE));
+    let small = inside.is_some_and(|(_, text)| text.trim_start().starts_with(char::is_lowercase));
+    let plain = |c: char| c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase();
+    particle || past || ends && (small || blank && begins.is_some_and(plain))
 }
 
 /// What the first words number, and what stands behind the number.
@@ -535,7 +565,7 @@ const CLOSE: [char; 2] = [')', '）'];
 
 /// What stands behind the number of a table: "3", "No. 3", "(3)". None without one.
 fn number(text: &str) -> Option<&str> {
-    let text = text.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let text = text.trim_start_matches(|c: char| DOTS.contains(&c) || c.is_whitespace());
     let text = signed(text);
     let Some((inside, rest)) = text.strip_prefix(OPEN).and_then(|t| t.split_once(CLOSE)) else {
         return plain_number(text);
@@ -745,6 +775,8 @@ mod tests {
             "Jadual 4: Bot",
             "טבלה 1: סירות",
             "तालिका 1: नाव",
+            "ตารางที่ 1 เรือ",
+            "ตาราง 2.1: เรือ",
         ] {
             assert_eq!(numbers(text), Some(Named::Table), "{text}");
             assert!(caption(text) || counted(word(&text[2..]).0), "{text}");
@@ -760,6 +792,7 @@ mod tests {
             "ΕΙΚΟΝΑ 2: Λιμάνι",
             "Ryc. 4. Port",
             "شکل 1: بندر",
+            "รูปที่ ๓ ท่าเรือ",
             "Picture 2: The harbour",
         ] {
             assert_eq!(numbers(text), Some(Named::Picture), "{text}");
@@ -842,8 +875,31 @@ mod tests {
             "**Table 1 shows that the north has grown.**",
             "**Table 1** shows that the north **has grown**",
             "Table 1shows boats",
+            "Table 2 (see the annex) has the boats of each month.",
+            "**Table 2** (see the annex) has the boats of each month.",
+            "표 2은 배의 수를 보여준다.",
+            "표 2의 배",
+            "表2列出了每个月的船数",
+            "表 2 列出了每个月的船数",
+            "جدول 2 يبين عدد القوارب في كل شهر.",
+            "جدول 2 تعداد قایق‌ها را نشان می‌دهد.",
+            "טבלה 2 מציגה את מספר הסירות.",
         ] {
             assert_eq!(title(text), None, "{text}");
+        }
+        // These are titles all the same.
+        for text in [
+            "Table 2 (continued) boats of each month",
+            "Table 2 (thousands). Boats of each month.",
+            "Table 2 (1,000 boats) Boats of each month.",
+            "표 2 배의 수",
+            "표 2. 배의 수.",
+            "表2船的数量",
+            "جدول 2 عدد القوارب في كل شهر",
+            "جدول 2: عدد القوارب في كل شهر.",
+            "טבלה 2. מספר הסירות.",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
         }
     }
 }

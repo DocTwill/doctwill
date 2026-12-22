@@ -296,6 +296,11 @@ pub(super) mod sample {
     /// A file whose pages have these entries and contents. The objects follow
     /// with the number 3.
     pub fn pages(pages: &[(String, String)], objects: &[String]) -> PdfDocument {
+        PdfDocument::from_bytes(file(pages, objects)).unwrap()
+    }
+
+    /// The bytes of such a file.
+    pub fn file(pages: &[(String, String)], objects: &[String]) -> Vec<u8> {
         let first = 3 + objects.len();
         let kids = (0..pages.len()).map(|i| format!("{} 0 R ", first + 2 * i));
         let kids: String = kids.collect();
@@ -311,7 +316,7 @@ pub(super) mod sample {
             ));
             all.push(stream("", content));
         }
-        PdfDocument::from_bytes(plain(&all)).unwrap()
+        plain(&all)
     }
 
     pub fn stream(entries: &str, data: &str) -> String {

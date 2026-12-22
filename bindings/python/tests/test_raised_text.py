@@ -5,19 +5,24 @@ The files are made up here. `^3^` stands for a raised and `~2~` for a lowered te
 import io
 import json
 import re
+import struct
 import zipfile
 
 import doctwill
 import pytest
 import test_office_text as office
 import test_opendocument as opendocument
+import test_ppt_hidden_shapes as old_deck
 import test_word_2003 as word_2003
 from doctwill._native import _plain_scripts
 from doctwill._units import widen
 from doctwill.layout import _split
+from test_hidden_pictures import ppt_holder, ppt_record, ppt_shape
 from test_package_xml import LINKS, parts
 from test_part_bounds import pack
 from test_sheet_shapes import RELATIONSHIP, book
+from test_speaker_note_lists import rewritten, talk
+from test_speaker_notes import ppt_slides
 
 ROWS = [
     ["Quantity^1^", "Area, m^2^"],
@@ -95,12 +100,19 @@ def rtf(rows, before=""):
     return "a.rtf", rf"{{\rtf1\ansi {before}\pard {table}}}".encode()
 
 
-def pptx(rows, before=""):
+def drawn(text):
+    """The runs of a text on a slide or in a chart, with a line break for each line end."""
     looks = {"sup": ' baseline="30000"', "sub": ' baseline="-25000"', None: ""}
+    lines = (
+        "".join(f"<a:r><a:rPr{looks[kind]}/><a:t>{part}</a:t></a:r>" for part, kind in pieces(line))
+        for line in text.split("\n")
+    )
+    return "<a:br/>".join(lines)
 
+
+def pptx(rows, before=""):
     def cell(text):
-        parts = "".join(f"<a:r><a:rPr{looks[kind]}/><a:t>{part}</a:t></a:r>" for part, kind in pieces(text))
-        return f"<a:tc><a:txBody><a:bodyPr/><a:p>{parts}</a:p></a:txBody><a:tcPr/></a:tc>"
+        return f"<a:tc><a:txBody><a:bodyPr/><a:p>{drawn(text)}</a:p></a:txBody><a:tcPr/></a:tc>"
 
     lines = "".join(f'<a:tr h="100">{"".join(map(cell, row))}</a:tr>' for row in rows)
     grid = "".join('<a:gridCol w="1000"/>' for _ in rows[0])
@@ -206,7 +218,9 @@ def excel_2003(rows):
     for row in rows:
         texts = [tagged(text).replace("su", "Su") if "<" in tagged(text) else text for text in row]
         cells = [
-            f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
+            f'<Cell><Data ss:Type="Number">{text}</Data></Cell>'
+            if text.isdigit()
+            else f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
             for text in texts
         ]
         lines += f"<Row>{''.join(cells)}</Row>"
@@ -679,7 +693,7 @@ def test_a_cell_with_a_raised_blank_is_empty():
         assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name
 
 
-@pytest.mark.parametrize("make", [xlsx, lambda rows: xlsx(rows, inline=True), xls])
+@pytest.mark.parametrize("make", [xlsx, lambda rows: xlsx(rows, inline=True), xls, excel_2003])
 def test_raised_text_in_the_typed_cells_of_a_workbook(make):
     names = ["Station", "Area, m^2^", "Output^1^"]
     rows = [["A^1^", "17", "1,234^2^"], ["B", "19", "10^-6^"], ["CO~2~", "23", "7^th^ day"]]
@@ -688,3 +702,162 @@ def test_raised_text_in_the_typed_cells_of_a_workbook(make):
         assert [column.name for column in table.columns] == ["Station", "Area, m²", "Output¹"]
         values = [row.values for row in table.iter_rows()]
     assert values == [("A¹", 17, "1,234²"), ("B", 19, "10⁻⁶"), ("CO₂", 23, "7th day")]
+
+
+def test_raised_text_in_the_title_of_a_slide(tmp_path):
+    def holder(number, text, kind="title"):
+        return (
+            f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="Title {number}"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"/></p:nvPr>'
+            f"</p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p>{drawn(text)}</a:p></p:txBody></p:sp>"
+        )
+
+    path = tmp_path / "a.pptx"
+    # The first shape that says it is the title has no words.
+    path.write_bytes(
+        office.deck(holder(2, "") + holder(3, "CO~2~ from 10^3^ km^2^\nof the 7^th^ *site*", "ctrTitle"))
+    )
+    doc = doctwill.load(path)
+    title = r"CO<sub>2</sub> from 10<sup>3</sup> km<sup>2</sup> of the 7th \*site\*"
+    assert doc.content == f"## {title}"
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert packet["text"] == f"## {title}".replace("\\", "")
+    assert "CO2 from 10^3 km2 of the 7th" in packet["index_text"]
+    assert doctwill.convert(path, to="text").strip() == "CO₂ from 10³ km² of the 7th *site*"
+    # A whole title in small print is no power.
+    path.write_bytes(office.deck(holder(2, "^Results of the year^")))
+    assert doctwill.load(path).content == "## Results of the year"
+
+
+NOTES = ["Dose of 10^3^ mg/m^2^", "At 56^(a)^ of CO~2~", "On the 7^th^ day"]
+SPOKEN = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
+
+
+def old_notes(*lines):
+    """The box of a page of notes in a binary deck."""
+    paragraphs = characters = b""
+    for line in lines:
+        parts = pieces(line)
+        paragraphs += struct.pack("<IHI", sum(len(part) for part, _ in parts) + 1, 0, 0)
+        for n, (part, kind) in enumerate(parts, 1):
+            characters += struct.pack("<II", len(part) + (n == len(parts)), (kind is not None) << 19)
+            characters += struct.pack("<h", {"sup": 30, "sub": -25}[kind]) if kind else b""
+    words = "\r".join("".join(part for part, _ in pieces(line)) for line in lines)
+    text = old_deck.text_header(2) + old_deck.chars(words) + ppt_record(0x0FA1, paragraphs + characters)
+    name = ppt_record(0xF00A, struct.pack("<II", 1024, 0), instance=1, version=2)
+    return ppt_holder(0xF004, name, ppt_holder(0xF00D, text))
+
+
+@pytest.mark.parametrize("form", ["pptx", "ppt", "ppt without pages"])
+def test_raised_text_in_the_notes_of_a_slide(form, tmp_path):
+    path = tmp_path / f"a.{form[:4].strip()}"
+    if form == "pptx":
+        path = talk(tmp_path, *(f"<a:p>{drawn(line)}</a:p>" for line in NOTES))
+    elif form == "ppt":
+        slide = [old_deck.text_shape("Zeitplan")]
+        path.write_bytes(old_deck.build_deck(slide_shapes=slide, notes_shapes=[old_notes(*NOTES)]))
+    else:
+        path.write_bytes(ppt_slides(([ppt_shape(text="Zeitplan"), old_notes(*NOTES)], False)))
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert packet["text"].endswith(f"Zeitplan\nNotes\n{SPOKEN}")
+    [unit] = [unit for unit in packet.units if unit["text"].startswith("Notes")]
+    assert unit["text"] == "Notes\nDose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day"
+    assert packet["text"][slice(*unit["span"])] == f"Notes\n{SPOKEN}"
+
+
+def charted(data, **texts):
+    """The package with raised and lowered runs in the texts of its charts, each found by its first word."""
+
+    def change(xml):
+        for text in texts.values():
+            word, runs = re.match(r"\w+", text)[0], drawn(text)
+            first, *rest = re.split(rf"<a:r>(?:<a:rPr[^>]*/>)?<a:t>{word}</a:t></a:r>", xml)
+            assert len(rest) == 1, word
+            xml = first + runs + rest[0]
+        return xml
+
+    return rewritten(data, r"(xl|ppt)/charts/chart[^/]*\.xml", change)
+
+
+def test_raised_text_in_the_titles_of_a_chart_on_a_sheet(tmp_path):
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    data = io.BytesIO()
+    with xlsxwriter.Workbook(data) as made:
+        sheet = made.add_worksheet("Wells")
+        for row, values in enumerate([("Dose", "Yield"), (5, 1200), (10, 1350), (20, 1410)]):
+            sheet.write_row(row, 0, values)
+        chart = made.add_chart({"type": "line"})
+        chart.add_series(
+            {"name": "=Wells!$B$1", "categories": "=Wells!$A$2:$A$4", "values": "=Wells!$B$2:$B$4"}
+        )
+        chart.set_title({"name": "Flow"})
+        chart.set_x_axis({"name": "Area"})
+        chart.set_y_axis({"name": "Carbon"})
+        sheet.insert_chart("D2", chart)
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(
+        charted(data.getvalue(), title="Flow, 10^3^ m^3^/s", x="Area, m^2^", y="Carbon as CO~2~^(a)^")
+    )
+    doc = doctwill.load(path)
+    title = "Flow, 10<sup>3</sup> m<sup>3</sup>/s"
+    assert f"## Line chart: {title}\n" in doc.content
+    assert "Value axis: Carbon as CO<sub>2</sub><sup>(a)</sup>." in doc.content
+    assert "| Area, m<sup>2</sup> | Yield |" in doc.content
+    assert doc.tables[-1]["headers"] == ["Area, m²", "Yield"]
+    assert doc.metadata["charts"][0]["title"] == "Flow, 10³ m³/s"
+    [result] = doctwill.ingest(path)
+    [packet] = [packet for packet in result.chunks if packet["data"].get("chart")]
+    assert packet["data"]["chart"]["title"] == "Flow, 10³ m³/s"
+    assert packet["data"]["chart"]["series"][0]["values"] == "Wells!$B$2:$B$4"
+    assert (
+        f"Wells › Line chart: {title}\n" in packet["text"] and "| Area, m<sup>2</sup> |" not in packet["text"]
+    )
+    assert "Area, m<sup>2</sup> | Yield\n5 | 1200" in packet["text"]
+    assert "Flow, 10^3 m3/s" in packet["index_text"] and "Carbon as CO2^a" in packet["index_text"]
+    assert "<" not in packet["index_text"] and all("<" not in unit["text"] for unit in packet.units)
+    text = doctwill.convert(path, to="text")
+    assert "Line chart: Flow, 10³ m³/s" in text and "Area, m²\tYield" in text and "<" not in text
+
+
+def test_raised_text_in_a_chart_on_a_slide(tmp_path):
+    pptx = pytest.importorskip("pptx")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    deck = pptx.Presentation()
+    data = CategoryChartData()
+    data.categories = ["CO2", "Methane"]
+    data.add_series("2024", (1.5, 3))
+    box = (0, 0, 5_000_000, 3_000_000)
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, *box, data).chart
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "Emissions"
+    chart.category_axis.axis_title.text_frame.text = "Gas"
+    chart.value_axis.axis_title.text_frame.text = "Tonnes"
+    points = chart.plots[0].series[0].points
+    points[0].data_label.text_frame.text = "Same"
+    points[1].data_label.text_frame.text = "Three"
+    data = io.BytesIO()
+    deck.save(data)
+    path = tmp_path / "a.pptx"
+    texts = {
+        "title": "Emissions, 10^3^ t",
+        "x": "Gas^1^",
+        "y": "Tonnes of CO~2~",
+        "label": "Three^2^",
+    }
+    made = charted(data.getvalue(), **texts)
+    path.write_bytes(rewritten(made, r"ppt/charts/chart[^/]*\.xml", lambda xml: xml.replace("Same", "CO2")))
+    doc = doctwill.load(path)
+    caption = "Bar chart: Emissions, 10<sup>3</sup> t. Value axis: Tonnes of CO<sub>2</sub>."
+    # The label of the first point says its category again.
+    table = "| Gas<sup>1</sup> | 2024 | 2024 (label) |\n| --- | --- | --- |\n| CO2 | 1.5 |  |\n| Methane | 3 | Three<sup>2</sup> |"
+    assert doc.content == f"{caption}\n\n{table}"
+    assert doc.metadata["charts"][0]["title"] == "Emissions, 10³ t"
+    [result] = doctwill.ingest(path)
+    text = "\n".join(packet["text"] for packet in result.chunks)
+    assert "Emissions, 10<sup>3</sup> t" in text and "Three<sup>2</sup>" in text
+    for packet in result.chunks:
+        assert "<" not in (packet["index_text"] or packet["text"])
