@@ -1,7 +1,7 @@
 //! Preserve independent digit glyphs which a layout converter can mistake
 //! for a double-painted character. A page-wide recall score cannot protect
 //! a value that differs by one digit.
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::layout::{TextSpan, runs_on};
 use std::cell::LazyCell;
 use std::collections::HashMap;
 
@@ -211,10 +211,13 @@ pub fn join_fragments(a: &TextSpan, b: &TextSpan) -> Option<&'static str> {
     }
     let left = a.text.as_str();
     let right = b.text.as_str();
-    if left.ends_with(char::is_whitespace)
-        || right.starts_with(char::is_whitespace)
-        || !adjacent(a, b)
-    {
+    if left.ends_with(char::is_whitespace) || right.starts_with(char::is_whitespace) {
+        return Some(" ");
+    }
+    if let Some(on) = runs_on(a, b) {
+        return Some(if on { "" } else { " " });
+    }
+    if !adjacent(a, b) {
         return Some(" ");
     }
     let number = left.ends_with(|c: char| c.is_ascii_digit() || "-.,".contains(c))
@@ -228,11 +231,8 @@ pub fn join_fragments(a: &TextSpan, b: &TextSpan) -> Option<&'static str> {
         == 2
         && right.starts_with(|c: char| c.is_ascii_uppercase())
         && right.chars().nth(1).is_none_or(|c| !c.is_alphabetic());
-    let ideographs = left.ends_with(|c: char| matches!(c, '一'..='鿿'))
-        && right.starts_with(|c: char| matches!(c, '一'..='鿿'));
     if number
         || acronym
-        || ideographs
         || split_word(left, right)
         || right.starts_with(['。', '，', '、', '）', ')'])
     {
