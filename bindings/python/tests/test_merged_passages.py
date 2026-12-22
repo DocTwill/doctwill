@@ -141,11 +141,12 @@ def test_each_passage_of_a_word_table_has_all_levels_of_its_names_and_the_labels
         lines += [[f"North {n}", f"1{n}", f"2{n}", f"3{n}", f"4{n}"], ["", "none", "", f"5{n}", f"6{n}"]]
         lines += [["", f"7{n}", f"8{n}", f"9{n}", f"0{n}"]]
     path = word(tmp_path / "a.docx", lines, merges, header=["Office", "Page"])
-    packets = [packet for packet in passages(path, size) if "Office" not in packet["text"]]
+    # The small table of the page header has a passage of its own, or stands above the first rows.
+    packets = [packet for packet in passages(path, size) if "North" in packet["text"]]
     assert (len(packets) > 1) == (size < 4096)
     found = []
     for packet in packets:
-        names, body = shown(packet["text"])
+        names, body = shown(packet["text"][packet["text"].index("| Yard |") :])
         assert names == "| Yard | Rail / tons | Rail / crowns | Road / tons | Road / crowns |"
         found += body
         assert all("| Rail / tons | Rail / crowns |" in unit["excerpt"] for unit in packet.units)
