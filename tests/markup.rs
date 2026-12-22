@@ -1,5 +1,5 @@
 //! XML, HTML, RTF and mail: what a reader must find again in the text.
-use doctwill::{Document, Error, Kind, Loader};
+use doctwill::{Document, Error, Format, Kind, Loader};
 
 fn read(name: &str, text: &str) -> Document {
     Loader::default()
@@ -1185,8 +1185,14 @@ fn rtf_that_is_damaged_or_hostile_fails_cleanly() {
     let doc = rtf(r"{\rtf1\ansi Hello {\b world");
     assert_eq!(doc.content, "Hello **world**");
     assert_eq!(doc.warnings.len(), 1);
+    // Words alone are a text under another name. RTF that lost its start is neither.
+    let doc = bytes("note.rtf", b"plain words").unwrap();
+    assert_eq!(
+        (doc.content.as_str(), doc.metadata.format),
+        ("plain words", Format::Txt)
+    );
     assert!(matches!(
-        bytes("note.rtf", b"plain words"),
+        bytes("note.rtf", br"\ansi\pard plain words\par}"),
         Err(Error::Invalid(_))
     ));
     let doc = rtf(r"{\rtf1 before\bin99999999 }after}");

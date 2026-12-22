@@ -71,12 +71,7 @@ fn sound(rows: &[Row]) -> bool {
     let tall = |c: &Cell| c.lines.len() > 12 && c.length() > 25 * c.lines.len();
     let prose = wide.clone().filter(|r| r.cells.iter().all(tall)).count();
     let wide = wide.count();
-    wide >= 2
-        && prose * 2 < wide
-        && matches!(
-            columns::grid(rows, |_| String::new()),
-            Some(columns::Grid::Table(_))
-        )
+    wide >= 2 && prose * 2 < wide && columns::holds(rows)
 }
 
 // The joined row where a run stops to consist of sound tables.

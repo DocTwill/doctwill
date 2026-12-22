@@ -218,6 +218,14 @@ def test_an_excerpt_widens_the_unit_with_whole_lines_around_it_up_to_one_unit():
     )
 
 
+def test_a_hit_in_a_passage_that_one_excerpt_can_hold_gives_all_of_it():
+    # A deck of short slides in one passage: a hit on the last one gives those before it too, more than half of the room.
+    text = "\n".join(f"Dia {k}: la planta {k} produjo {k * 13} toneladas en marzo." for k in range(1, 19))
+    assert UNIT // 2 < count_tokens(text) <= _units.EXCERPT
+    start = text.index("Dia 18:")
+    assert _units.widen(text, start, len(text), "Informe anual") == (0, len(text), "")
+
+
 def test_the_lines_above_leave_half_of_the_room_to_the_text_that_follows():
     # Short Finnish notes above the found line, a long paragraph below it, one line of thousands of tokens.
     above = [f"Rivi {k}: lyhyt huomautus numero {k}." for k in range(60)]

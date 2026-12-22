@@ -765,6 +765,32 @@ pub fn custom_codes_without_charset(font_data: &[u8]) -> Option<Vec<u8>> {
     Some(codes)
 }
 
+/// What the Top DICT gives as /Weight (operator 4), such as "Bold".
+pub(crate) fn parse_cff_weight(font_data: &[u8]) -> Option<String> {
+    let cff = extract_cff_from_opentype(font_data).unwrap_or(font_data);
+    if cff.len() < 4 || cff[0] != 1 {
+        return None;
+    }
+    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
+    let (top_dicts, after_top) = parse_index(cff, after_name)?;
+    let top = top_dicts.first()?;
+    let (mut pos, mut operand) = (0, None);
+    while let Some(&byte) = top.get(pos) {
+        match byte {
+            4 => break,
+            12 => (pos, operand) = (pos + 2, None),
+            0..=21 => (pos, operand) = (pos + 1, None),
+            _ => {
+                let (value, used) = parse_dict_operand(top, pos)?;
+                (pos, operand) = (pos + used, Some(value));
+            }
+        }
+    }
+    top.get(pos)?; // It ended without the operator.
+    let (strings, _) = parse_index(cff, after_top)?;
+    resolve_glyph_name(u16::try_from(operand?).ok()?, &strings)
+}
+
 /// Whether a DICT holds the one-byte operator `op` (operands skipped).
 fn has_operator(dict_data: &[u8], op: u8) -> bool {
     let mut pos = 0;

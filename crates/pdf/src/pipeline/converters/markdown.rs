@@ -9,9 +9,10 @@ use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan}
 use crate::structure::table_extractor::Table;
 use crate::text::HyphenationHandler;
 use regex::Regex;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use super::{lists, OutputConverter};
+use super::{lists, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
@@ -356,6 +357,10 @@ fn merge_consecutive_same_level_headings(s: &str) -> String {
                 break;
             }
             let next_text = next_trim[next_level + 1..].trim().to_string();
+            // Modified by DocTwill: a numbered title begins a section of its own.
+            if sections::depth(&next_text).is_some() {
+                break;
+            }
             // Hard guard: refuse to even ATTEMPT merge if any single
             // fragment is implausibly long for a heading (> 15 words).
             // That cap is high enough that no real wrapped heading
@@ -738,7 +743,9 @@ impl MarkdownOutputConverter {
     ///
     /// Content-based guards only — no language/locale-specific keyword lists.
     fn is_valid_heading_text(text: &str) -> bool {
-        let trimmed = text.trim();
+        // Modified by DocTwill: the number of a section is neither a value nor the end of a
+        // sentence. The words behind it are judged.
+        let trimmed = super::numbered_title(text).unwrap_or(text.trim());
         let text_len = trimmed.chars().count();
         // Headings must be non-trivial but also not full paragraphs.
         // 200 chars is ~35 words, which safely accommodates long wrapped titles
@@ -934,78 +941,53 @@ impl MarkdownOutputConverter {
     /// (issue #377 D2: amt_handbook_sample, nougat_032, technical
     /// docs). Without the bold gate this would over-promote
     /// emphasised inline phrases.
-    fn heading_level_ratio(&self, span: &OrderedTextSpan, base_font_size: f32) -> Option<u8> {
-        if !Self::is_valid_heading_text(span.span.text.trim()) {
-            return None;
-        }
+    fn heading_level_ratio(&self, span: &TextSpan, text: &str, base_font_size: f32) -> Option<u8> {
         if base_font_size <= 0.0 {
             return None;
         }
-        let size_ratio = span.span.font_size / base_font_size;
+        let size_ratio = span.font_size / base_font_size;
         let is_bold = matches!(
-            span.span.font_weight,
+            span.font_weight,
             FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold
         );
-        if size_ratio >= 1.8 {
-            Some(1)
+        let level = if size_ratio >= 1.8 {
+            1
         } else if size_ratio >= 1.4 {
-            Some(2)
+            2
         } else if size_ratio >= 1.2 {
-            Some(3)
+            3
         } else if is_bold && size_ratio >= 1.05 {
             // Bold text with even slight size increase is a heading signal.
             // H4 (was H3) since the weaker signal warrants a lower level.
-            Some(4)
+            4
         } else {
-            None
-        }
+            return None;
+        };
+        Self::is_valid_heading_text(text).then_some(level)
     }
 
-    /// WS2.4: promote a multi-level numbered section title ("2.1.3 Results")
-    /// to a heading whose level is its dot-depth (2.1.3 → H3), capped at H6.
-    /// Only DOTTED patterns (≥1 dot) qualify — a bare "1. " leads an ordered
-    /// list item, and a bare "2 Foo" is too ambiguous — so this never steals
-    /// from the list path. Used only as a FALLBACK when the font-size heuristic
-    /// finds no heading, so it is purely additive: it adds section headings a
-    /// same-font-size numbered document would otherwise flatten, and never
-    /// changes a size-derived level.
-    fn numbered_heading_level(text: &str) -> Option<u8> {
-        let t = text.trim_start();
-        // Leading "N.N(.N)*" then whitespace then a non-digit title word.
-        let mut chars = t.char_indices().peekable();
-        let mut dots = 0u8;
-        let mut saw_digit = false;
-        let mut end = 0usize;
-        while let Some(&(i, c)) = chars.peek() {
-            if c.is_ascii_digit() {
-                saw_digit = true;
-                end = i + 1;
-                chars.next();
-            } else if c == '.' {
-                // A trailing "1. " (dot then space) is an ordered-list marker,
-                // not a section number — require another digit after the dot.
-                let after = t[i + 1..].chars().next();
-                if after.is_some_and(|n| n.is_ascii_digit()) {
-                    dots += 1;
-                    end = i + 1;
-                    chars.next();
-                } else {
-                    break;
+    /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
+    /// hold the number of a section alone, which then has the level of the title beside it.
+    fn printed_level(&self, spans: &[&OrderedTextSpan], at: usize, body: f32) -> Option<u8> {
+        let span = &spans[at].span;
+        let (run, line) = match sections::beside(spans, at) {
+            Some((title, line)) => {
+                sections::numbered_title(&line)?;
+                // The words of a step can begin in bold. A number far from its title has none.
+                let words = spans[title].span.font_size < 1.2 * body && !lists::bold(spans, title);
+                if words || is_column_gap(spans[at], spans[title]) {
+                    return None;
                 }
-            } else {
-                break;
+                (&spans[title].span, Cow::Owned(line))
             }
+            None => (span, Cow::Borrowed(span.text.as_str())),
+        };
+        if let Some(level) = self.heading_level_ratio(run, &line, body) {
+            let step = sections::numbered_title(&line).is_some() && sections::sentence(spans, at);
+            return (!step).then_some(level);
         }
-        if !saw_digit || dots == 0 {
-            return None;
-        }
-        // Require a real title after the number (whitespace then a letter).
-        let rest = t[end..].trim_start();
-        let starts_alpha = rest.chars().next().is_some_and(|c| c.is_alphabetic());
-        if !starts_alpha || rest.len() < 2 || rest.len() > 120 {
-            return None;
-        }
-        Some((dots + 1).min(6))
+        let (line, level) = sections::bold(spans, at)?;
+        Self::is_valid_heading_text(&line).then_some(level)
     }
 
     /// Render a Table as a markdown table string.
@@ -1338,6 +1320,10 @@ impl MarkdownOutputConverter {
 
         // Modified by DocTwill: an item is indented under the item that it stands in.
         let mut levels = lists::Levels::default();
+        let items = match config.output.detect_headings {
+            true => sections::Items::of(&sorted, base_font_size),
+            false => sections::Items::default(),
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // Skip artifacts (pagination, headers, footers) unless the
@@ -1621,17 +1607,8 @@ impl MarkdownOutputConverter {
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
                 Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
-                _ if config.output.detect_headings => {
-                    // Font-size heuristic first; fall back to numbered-section
-                    // promotion (WS2.4) so same-point-size numbered headings
-                    // ("2.1 Method") are still recovered.
-                    self.heading_level_ratio(span, base_font_size).or_else(|| {
-                        if Self::is_valid_heading_text(span.span.text.trim()) {
-                            Self::numbered_heading_level(&span.span.text)
-                        } else {
-                            None
-                        }
-                    })
+                _ if config.output.detect_headings && !items.contains(idx) => {
+                    self.printed_level(&sorted, idx, base_font_size)
                 }
                 _ => None,
             };
@@ -1664,8 +1641,16 @@ impl MarkdownOutputConverter {
                 || Self::is_bullet_span(&span.span.text)
                 || Self::starts_with_bullet(&span.span.text);
             let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
+            // Modified by DocTwill: a tag can make the number of a section the label of an item,
+            // and its title the body.
+            let titled = || {
+                sections::is_number(&strip_emphasis(&current_line))
+                    && prev_span.is_some_and(|prev| {
+                        super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                    })
+            };
             if span_starts_list && !current_line.trim().is_empty() {
-                if let Some(level) = current_heading_level {
+                if let Some(level) = current_heading_level.filter(|_| !titled()) {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     begin_block(&mut result);
                     let prefix = "#".repeat(level as usize);
@@ -1869,7 +1854,12 @@ impl MarkdownOutputConverter {
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
                     || block_changed;
-                if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap {
+                // Modified by DocTwill: the title of a section can stand right above the title of
+                // its first part.
+                let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
+                let section = numbered && !same_line;
+                if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap || section
+                {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
@@ -1894,7 +1884,7 @@ impl MarkdownOutputConverter {
                     if !span_starts_list {
                         levels.paragraph(&sorted, idx);
                     }
-                    if is_list_item_role && !span_is_ordered {
+                    if is_list_item_role && !span_is_ordered && !numbered {
                         Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                     }
                 } else if !same_line {

@@ -38,6 +38,8 @@ class LayoutChunk:
     index: int
     # The first and last row of its table, counted from one.
     rows: tuple[int, int] | None = field(default=None, kw_only=True)
+    # Where each block stands in the text, [start, end), in a passage of a small table with the text beside it.
+    places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
 
     @property
     def layers(self) -> list[EmbeddingLayer]:

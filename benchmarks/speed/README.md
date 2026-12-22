@@ -84,6 +84,36 @@ with one converter; a backend that fails then fails only the files of its own ty
 one by one. Every worker has the programs that its formats need: `odfdo` and LibreOffice for Docling, `exiftool`
 for MarkItDown, the full Java runtime for Tika (`setup.sh`).
 
+## The run on all public files (22 December 2026)
+
+Time and memory of DocTwill 0.3.2 and the other readers on all 104,049 public files, by rule 13 of
+[CONDITIONS-032.md](../claims/CONDITIONS-032.md). `run.py` and `worker.py` are the files that measured. The rest of this
+page describes the older way: one process reads files of all formats after four made-up warm-up files. The 2,000 public
+files timed earlier on 22 December were read that way. What is new here:
+
+- **Blocks.** [cut.py](cut.py) cut the files of each format, in the order of a hash, into blocks of about 250, 424 in
+  all. One machine reads a block with every reader that takes the format, one after the other, each in a new process,
+  each file once. The order of the readers is turned by one place from block to block and reversed after each full turn.
+  Times are only compared within a block.
+- **Warm-up.** Every process first reads up to 200 files of the same format, for at most 60 seconds (`--warm-seconds`).
+  They are the same files in the same order for every reader. None of them is in the block, and no time of them counts.
+- **Not given again.** A file that a reader did not finish in the earlier reading of all files, whose failures the
+  results page counts, is not given to it (`skip` in the block's list of files). The limit is 300 seconds a file.
+- **Machines.** About 100 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a
+  time. A block that was interrupted was read again whole on another machine.
+- **Threads.** Every reader runs in one process with its own default. DocTwill reads PDFs of four or more pages on up to
+  4 threads and every other file on one. Docling gets 4, which is its own default and, as one for each physical core, its
+  own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread, beside
+  the threads of its Java runtime. MarkItDown and PyMuPDF4LLM start as many as they are built to.
+- **Numbers.** [evaluate.py](evaluate.py) compares two readers over the files from which both got text, and draws the
+  blocks again 10,000 times for the interval that holds the middle 95 % of the ratios.
+
+```sh
+$P -I benchmarks/speed/run.py files $O-block --corpus BLOCK --warmup-corpus WARM_FILES_OF_THE_FORMAT --warm-seconds 60 \
+   --envs target/bench/envs --home target/bench/home --engines READERS_IN_THE_ORDER_OF_THE_BLOCK --passes 1 \
+   --docling-device cpu --memory-gib 26 --min-free-gib 2 --probe 5 --wait-quiet --settle 10
+```
+
 ## Comparing engines
 
 `report.py` compares two engines only over the files that **both** read. For each pair, each format and in total it

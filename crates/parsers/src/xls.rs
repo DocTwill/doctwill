@@ -10,6 +10,7 @@ use super::{
     display::{self, Style},
     unseen::Unseen,
     visibility::left_out,
+    xls_pages::Page,
     xls_records::{Codes, Records, Shown, style},
 };
 use calamine::{DataRef, Dimensions};
@@ -36,6 +37,7 @@ fn filled(value: &CellValue) -> bool {
 /// How the cells of a workbook show.
 struct Looks {
     options: FormatOptions,
+    page: Page,
     codes: Codes,
     /// The number formats in use. Each is read when the first cell asks for it, for most
     /// workbooks have formats for cells that they do not hold.
@@ -68,6 +70,7 @@ impl Looks {
                 },
                 ..Default::default()
             },
+            page: records.page,
             codes: std::mem::take(&mut records.codes),
             styles,
             xf: looks,
@@ -98,9 +101,13 @@ impl Looks {
     ) -> Option<(String, Option<String>)> {
         let at = (row as u32, column as u32);
         let (style, _) = self.of(sheet, row, column)?;
+        let read;
         let cell = match value {
             CellValue::Number(n) => DataRef::Float(*n),
-            CellValue::String(s) => DataRef::SharedString(s),
+            CellValue::String(s) => {
+                read = self.page.text(s);
+                DataRef::SharedString(&read)
+            }
             CellValue::Bool(b) => DataRef::Bool(*b),
             // No format hides an error.
             error => return (!unseen.below(at)).then(|| (error.as_text(), None)),
@@ -144,6 +151,7 @@ fn table(
     looks: &Looks,
     budget: &mut Budget,
     sheet: &Sheet,
+    name: &str,
     shown: &Shown,
 ) -> Result<()> {
     let mut bands = Bands::default();
@@ -182,7 +190,6 @@ fn table(
             }
         }
     }
-    let name = &sheet.name;
     if unknown > 0 {
         let cells = match unknown {
             1 => "a cell".to_owned(),
@@ -282,6 +289,7 @@ fn pictures(records: &Records, sections: &mut [Section]) {
 /// behind them one with the texts of all charts.
 pub(super) struct Sheets<'a> {
     book: &'a XlsDocument,
+    names: Vec<String>,
     records: Records,
     looks: Looks,
     budget: Budget,
@@ -309,8 +317,16 @@ impl<'a> Sheets<'a> {
         }
         pictures(&records, sections);
         left_out(out, "pictures", records.unseen());
+        for title in sections
+            .iter_mut()
+            .filter_map(|section| section.title.as_mut())
+        {
+            *title = records.page.text(title).into_owned();
+        }
+        let names = (book.sheets.iter()).map(|sheet| records.page.text(&sheet.name).into_owned());
         Self {
             book,
+            names: names.collect(),
             looks: Looks::new(&mut records),
             budget: Budget {
                 total: 0,
@@ -339,7 +355,7 @@ impl<'a> Sheets<'a> {
             }
             return false;
         };
-        let name = &sheet.name;
+        let name = &self.names[index];
         if shown.short_cells {
             lost(
                 out,
@@ -407,14 +423,17 @@ impl<'a> Sheets<'a> {
     pub fn write(&mut self, out: &mut Builder, index: usize) -> Result<()> {
         let sheet = self.book.sheets.get(index);
         match sheet.zip(self.records.sheets.get(index)) {
-            Some((sheet, shown)) => table(out, &self.looks, &mut self.budget, sheet, shown),
+            Some((sheet, shown)) => {
+                let name = &self.names[index];
+                table(out, &self.looks, &mut self.budget, sheet, name, shown)
+            }
             None => Ok(()),
         }
     }
 
     /// Text boxes can be the only content of a worksheet.
     pub fn shapes(&self, out: &mut Builder, index: usize) -> Result<()> {
-        let Some(sheet) = self.book.sheets.get(index) else {
+        let Some(name) = self.names.get(index) else {
             return Ok(());
         };
         let captions = self.records.captions(index);
@@ -427,23 +446,21 @@ impl<'a> Sheets<'a> {
             lost(
                 out,
                 format!(
-                    "Left out text of {what} on sheet {} because the drawing records are incomplete or inconsistent.",
-                    sheet.name
+                    "Left out text of {what} on sheet {name} because the drawing records are incomplete or inconsistent."
                 ),
             );
         }
-        crate::sheet_shapes::emit(out, None, &sheet.name, captions.visible)
+        crate::sheet_shapes::emit(out, None, name, captions.visible)
     }
 
     /// Analyze legacy VBA macros embedded in `_VBA_PROJECT_CUR/`, mapping only visible sheets.
     pub fn workflows(&self, out: &mut Builder, bytes: &[u8], with_source: bool) {
         let visible: Vec<(String, Option<String>)> = self
-            .book
-            .sheets
+            .names
             .iter()
             .zip(&self.records.sheets)
             .filter(|(_, shown)| shown.open == Some(true))
-            .map(|(sheet, shown)| (sheet.name.clone(), shown.code_name.clone()))
+            .map(|(name, shown)| (name.clone(), shown.code_name.clone()))
             .collect();
         crate::workflows::inspect_xls(
             out,

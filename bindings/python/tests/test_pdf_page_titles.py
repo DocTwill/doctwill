@@ -156,7 +156,8 @@ def test_a_title_in_the_middle_of_a_page_heads_the_table_below(tmp_path, beside)
     )
     assert "Tin" in passage.partition("|")[0]
     (item,) = doctwill.ingest(tmp_path / "metals.pdf")
-    (unit,) = (u["text"] for p in item.chunks for u in p.units if "500" in u["excerpt"])
+    found = [(p, u) for p in item.chunks for u in p.units]
+    (unit,) = (u["text"] for p, u in found if "500" in p["text"][slice(*u["span"])])
     assert "Tin" in unit
 
 
@@ -239,7 +240,10 @@ def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_p
     # Each line starts at the margin, and the title alone in the middle.
     assert headings(path, "Old metal") == headings(path, "8575.87.8823") == [["TIN PLATE"]]
     (passage,) = (c["text"] for c in doctwill.convert(path, to="chunks") if "8575.87.8823" in c["text"])
-    assert "TIN PLATE" in passage and "COPPER" not in passage
+    copper, _, tin = passage.partition("\nTIN PLATE\n")
+    assert (
+        "8575.87.8823" in tin and "Old metal" in tin and "COPPER" not in tin and copper.startswith("COPPER\n")
+    )
 
 
 def test_a_list_of_contents_does_not_draw_a_title_to_itself(tmp_path):
