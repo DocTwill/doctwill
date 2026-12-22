@@ -145,7 +145,9 @@ fn values(code: &str) -> Option<Vec<Range<usize>>> {
         }
         match kind {
             Kind::Text if before != Kind::As => {
-                let value = at + 1..(end - 1).max(at + 1);
+                // The last text can lack its closing quote: `C:\O'Neill\報表`
+                let inner = word[1..].strip_suffix(&word[..1]);
+                let value = at + 1..at + 1 + inner.unwrap_or(&word[1..]).len();
                 match sets(&code[value.clone()]) {
                     true => found.push(value),
                     false => part.values.push(value),
@@ -336,6 +338,10 @@ mod tests {
             "SELECT a FROM t WHERE pw = ? AND KW = 12",
             "SELECT a FROM t WHERE spinning = 'x' AND keyword LIKE 'y%'",
             "SELECT t.'open",
+            "SELECT * FROM `C:\\O'Neill\\報表`",
+            "'",
+            "\"",
+            "'報",
         ] {
             assert_eq!(command(s).as_deref(), Some(s));
         }
