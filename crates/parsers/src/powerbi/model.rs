@@ -1,6 +1,10 @@
 //! Model definitions shared by templates, TMSL and TMDL. Formulas and
 //! queries have code blocks of their own. Never publish raw source objects.
 use super::*;
+use crate::{
+    folders::{self, Last},
+    workbook::commands,
+};
 use regex::Regex;
 use serde_json::json;
 use std::{
@@ -9,6 +13,7 @@ use std::{
 };
 
 const OMITTED: &str = "A Power BI expression was withheld because it may contain credentials.";
+const LITERAL: &str = "A Power BI query literal was withheld because it may contain credentials.";
 const MISSING: &str = "Power BI model definitions were incomplete or unsupported";
 const UNSAVED: &str = "Power BI measures have no saved formula";
 
@@ -210,11 +215,28 @@ pub(crate) fn redact(body: &str) -> Option<String> {
 struct Shared<'a> {
     available: HashMap<&'a str, &'a Value>,
     pending: Vec<&'a Value>,
+    /// Queries that give a local folder.
+    homes: HashSet<String>,
 }
 
 impl<'a> Shared<'a> {
-    fn new(expressions: &'a [Value]) -> Self {
+    fn new(m: &'a Value) -> Self {
         let mut shared = Self::default();
+        let expressions = list(&m["expressions"]);
+        let own = expressions
+            .iter()
+            .map(|expr| (exact(&expr["name"]), expression(&expr["expression"])));
+        let tables = list(&m["tables"]).iter().flat_map(|t| {
+            let sources = list(&t["partitions"]).iter().map(|p| &p["source"]);
+            let queries = sources.filter(|s| s["type"] == "m");
+            queries.map(|s| (exact(&t["name"]), expression(&s["expression"])))
+        });
+        let all: Vec<_> = own
+            .chain(tables)
+            .filter_map(|(name, body)| Some((name, body?)))
+            .collect();
+        let all: Vec<_> = all.iter().map(|(name, body)| (*name, &**body)).collect();
+        shared.homes = folders::homes(&all);
         for expr in expressions {
             let name = exact(&expr["name"]);
             if hidden(expr) || name.is_empty() || !string(&expr["kind"]).eq_ignore_ascii_case("m") {
@@ -309,10 +331,7 @@ fn program(
             incomplete(out, OMITTED);
             return Ok(None);
         };
-        incomplete(
-            out,
-            "A Power BI query literal was withheld because it may contain credentials.",
-        );
+        incomplete(out, LITERAL);
         cleaned = safe;
         cleaned.as_str()
     } else {
@@ -343,11 +362,27 @@ fn program(
     } else {
         body
     };
-    if lang == "m"
-        && let Some(shared) = shared
-    {
-        shared.follow(body);
+    // Neither the value of a password nor the folders of a local path.
+    let clean = match lang {
+        "m" => Some(commands::query(body)),
+        "sql" => commands::command(body),
+        _ => Some(body.into()),
+    };
+    let Some(clean) = clean else {
+        incomplete(out, OMITTED);
+        return Ok(None);
+    };
+    if clean != body {
+        incomplete(out, LITERAL);
     }
+    let body = match (lang, shared) {
+        ("m", Some(shared)) => {
+            shared.follow(&clean);
+            folders::query(&clean, &shared.homes)
+        }
+        ("sql", _) => folders::statement(&clean, ""),
+        _ => folders::dax(&clean),
+    };
     let ticks = body.split(|c| c != '~').map(str::len).max().unwrap_or(0);
     let fence = "~".repeat((ticks + 1).max(3));
     let index = out.doc.blocks.len();
@@ -375,7 +410,7 @@ fn description(out: &mut Builder, item: &Value) -> String {
     if text.is_empty() {
         text
     } else {
-        format!(" — {text}")
+        format!(" — {}", folders::text(&text))
     }
 }
 
@@ -389,7 +424,11 @@ fn location(out: &mut Builder, key: &str, raw: &str) -> Result<()> {
         && !value.contains([';', '\n', '\r', '=', '@', '?', '#'])
         && !sensitive(value)
     {
-        text(out, &format!("{key} · {value}"))?;
+        let last = match key {
+            "file" | "file name" | "database" | "data source" => Last::File,
+            _ => Last::Unknown,
+        };
+        text(out, &format!("{key} · {}", folders::path(value, last)))?;
     }
     Ok(())
 }
@@ -455,7 +494,7 @@ pub(super) fn read(out: &mut Builder, root: &Value) -> Result<()> {
     let mut endpoints = HashSet::new();
     let mut measures = 0;
     let mut queries = Vec::new();
-    let mut shared = Shared::new(list(&m["expressions"]));
+    let mut shared = Shared::new(m);
     // Only what is visible reaches these two.
     let (mut missing, mut unsaved) = (Places::default(), Places::default());
     let mut withheld_sources = HashSet::new();

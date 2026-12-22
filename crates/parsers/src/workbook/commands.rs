@@ -180,12 +180,12 @@ fn values(code: &str) -> Option<Vec<Range<usize>>> {
 }
 
 /// A command in SQL without the values of its passwords, or nothing where they cannot be told.
-pub(super) fn command(code: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn command(code: &str) -> Option<Cow<'_, str>> {
     Some(withheld(code, values(code)?))
 }
 
 /// A query in M without the values of its passwords: `[pw = "…"]`, also in the commands in it.
-pub(super) fn query(code: &str) -> Cow<'_, str> {
+pub(crate) fn query(code: &str) -> Cow<'_, str> {
     let mut found = vec![];
     let (mut at, mut name, mut held) = (0, "", false);
     while let Some(c) = code[at..].chars().next() {

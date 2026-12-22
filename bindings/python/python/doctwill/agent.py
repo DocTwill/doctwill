@@ -11,7 +11,7 @@ from pathlib import Path
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
-from ._native import Loader, _fits_bytes, _json, _json_within, cad_lettering
+from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -430,7 +430,7 @@ class AgentDocument:
             inputs = self._dependencies(row, addr)
             dynamic = addr in row.attributes.get("dynamic_references", [])
             unresolved = [
-                ref
+                _formula_text(ref)
                 for ref in row.attributes.get("references", {}).get(addr, [])
                 if not any(r["reference"] == ref for r in inputs)
             ]
@@ -438,7 +438,7 @@ class AgentDocument:
                 {
                     "cell": addr,
                     "sheet": row.source["sheet"],
-                    "expression": expr,
+                    "expression": expr and _formula_text(expr),
                     "cached": item.get("cached"),
                     "inputs": inputs,
                     "dynamic": dynamic,

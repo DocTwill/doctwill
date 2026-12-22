@@ -7,7 +7,7 @@
 //! and where they go. Once it is over, `solve` knows what a variable holds, and then where it stands
 //! in a path. The second pass writes the words with that.
 use super::{
-    lex::{Syntax, Words, identifier},
+    lex::{Syntax, Token, Words, identifier},
     values::{HOME, Values},
 };
 use crate::folders::{self, Change, FOLDER, Last, Piece, Value};
@@ -615,10 +615,19 @@ fn mask(
     }
 }
 
+/// Whether a local path can begin in a statement: in a text, in a variable or in a folder of Excel.
+fn may(values: &Values, t: &Words) -> bool {
+    t.iter().any(|word| match &*word.key {
+        "string literal" => word.raw.contains(['\\', '/', ':', '~', '%']),
+        _ if !word.raw.starts_with(char::is_alphabetic) => false,
+        key => key == "environ" || personal(key) || !values.facts(key).is_empty(),
+    })
+}
+
 /// The masks for all texts of a statement.
 pub(super) fn masks(values: &Values, t: &Words) -> Masks {
     let mut masks = Masks::new();
-    if deep(t) {
+    if !may(values, t) || deep(t) {
         return masks;
     }
     chains(t, &mut |pieces| {
@@ -700,10 +709,12 @@ fn keep(values: &Values, pieces: &[&Words], to: To, routes: &mut Routes) {
 
 /// Collect what a statement says about the variables in its texts.
 pub(super) fn collect(values: &Values, t: &Words, routes: &mut Routes) {
+    let joins = |word: &Token| matches!(&*word.key, "&" | "+" | "buildpath");
+    let joins = t.iter().any(joins);
     if deep(t) {
         return;
     }
-    chains(t, &mut |pieces| {
+    let mut each = |pieces: &[&Words]| {
         // `"Hello " & name` is no path. One begins with a variable or has a separator.
         let mut begun = false;
         for piece in pieces {
@@ -723,7 +734,10 @@ pub(super) fn collect(values: &Values, t: &Words, routes: &mut Routes) {
         {
             routes.add(Folder.into(), name);
         }
-    });
+    };
+    if joins {
+        chains(t, &mut each);
+    }
     commands(t, &mut |fact, t| match look(values, t) {
         Seen::Name(name) | Seen::Known(name, _) => {
             routes.add(fact.into(), name);

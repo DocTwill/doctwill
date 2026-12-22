@@ -21,6 +21,8 @@ def told(path, **options):
     text = "\n".join(p["text"] for p in doc.chunks)
     parts = [doc.chunks, [p.units for p in doc.chunks], doc.warnings, list(doc.records())]
     parts += [doctwill.convert(path, to="chunks", **options)]
+    if path.suffix in {".xlsx", ".xlsm", ".xls"}:
+        parts += doctwill.read_agent(path, include_workflows=True).chunks()
     everything = json.dumps(parts, ensure_ascii=False, default=str).lower()
     at = everything.find("zebra")
     assert at < 0, everything[max(0, at - 200) : at + 60]
@@ -505,3 +507,57 @@ def test_what_the_code_does_with_a_path_says_what_its_last_name_is(tmp_path):
         "& person & “\\” & String(3, “0”) & ending",
     ):
         assert shown in text, shown
+
+
+def test_a_power_bi_model_names_files_without_their_folders(tmp_path):
+    def table(name, query, kind="m", **more):
+        return {"name": name, "columns": [], "partitions": [{"source": {"type": kind, **query}}], **more}
+
+    folder = {
+        "kind": "m",
+        "name": "Root",
+        "expression": f'"{HOME}" meta [IsParameterQuery=true, Type="Text"]',
+    }
+    tables = [
+        table("Prices", {"expression": f'let s = Excel.Workbook(File.Contents("{HOME}\\prices.xlsx")) in s'}),
+        table(
+            "Orders", {"expression": 'let s = Csv.Document(File.Contents(Root & "\\Zebra\\orders.csv")) in s'}
+        ),
+        table("Files", {"expression": f'let s = Folder.Files("{HOME}") in s'}),
+        table(
+            "Plan",
+            {"query": f"SELECT * FROM `{HOME}\\plan.xlsx`.`Plan$` WHERE pw='letmein77' AND Part=5"},
+            "query",
+        ),
+        table(
+            "Links",
+            {"expression": f'ROW("Link", "{HOME}\\list.pdf") -- from {HOME}\\list.pdf'},
+            "calculated",
+            description=f"Read from {HOME}\\links.xlsx every week",
+            measures=[{"name": "Path", "expression": f'"{HOME}\\" & MAX(Links[Part]) & ".pdf"'}],
+        ),
+    ]
+    source = f"Provider=Microsoft.ACE.OLEDB.12.0;Data Source={HOME}\\stock.accdb"
+    model = {
+        "tables": tables,
+        "expressions": [folder],
+        "dataSources": [{"name": "a", "connectionString": source}],
+    }
+    path = tmp_path / "model.bim"
+    path.write_text(json.dumps({"model": model}))
+    text = told(path)
+    for shown in (
+        'File.Contents("[folder]\\prices.xlsx")',
+        'File.Contents(Root & "\\[folder]\\orders.csv")',
+        'Folder.Files("[folder]")',
+        '"[folder]" meta [IsParameterQuery=true',
+        "SELECT * FROM `[folder]\\plan.xlsx`.`Plan$` WHERE pw='[withheld]' AND Part=5",
+        'ROW("Link", "[folder]\\list.pdf") -- from [folder]\\list.pdf',
+        '"[folder]\\" & MAX(Links[Part]) & ".pdf"',
+        "Read from [folder]\\links.xlsx every week",
+        "data source · [folder]\\stock.accdb",
+    ):
+        assert shown in text, shown
+    doc = doctwill.load(path)
+    assert "zebra" not in str(doc.to_dict()).lower()
+    assert any("query literal was withheld" in warning for warning in doc.warnings)

@@ -5,7 +5,7 @@
 //! passage after the other. Each says where it comes from. Nothing is calculated or run, and
 //! nothing that the workbook hides is read out.
 mod calculations;
-mod commands;
+pub(crate) mod commands;
 mod drawn;
 mod expression;
 mod formatting;
@@ -34,7 +34,12 @@ use crate::spreadsheet::address;
 use doctwill_core::{Document, Result};
 use packet::{Maker, node};
 use serde_json::json;
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
+
+/// A formula as passages print it: a local file has lost its folders.
+pub fn formula_text(formula: &str) -> Cow<'_, str> {
+    crate::folders::formula(formula)
+}
 
 /// The notes of the cells of a workbook, for its text: Excel shows a note when somebody points at
 /// its cell, so the text of a sheet leaves notes out and says how many. Its passages hold them.
