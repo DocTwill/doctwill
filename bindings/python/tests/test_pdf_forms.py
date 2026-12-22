@@ -307,3 +307,18 @@ def test_a_line_with_a_box_is_no_title(tmp_path):
     boxes = [box(120, 580, "/AS/Yes"), box(210, 580, "/AS/Off")]
     found = lines(form(tmp_path / "title.pdf", words, boxes))
     assert "Plan ☒ indoors ☐ outdoors" in found
+
+
+def test_a_signature_beside_a_page_number_stays(tmp_path):
+    words = "".join(f"BT /F 10 Tf 72 {700 - 14 * i} Td (Line {i} of the text stands on every page of this letter.) Tj ET\n" for i in range(12))
+    sign = "BT /F 8 Tf 2 36 Td 9 TL (MARIT SOLHEIM) Tj T* (MINISTRY OF WORKS) Tj T* (13.08.2020 10:46:08 UTC) Tj ET"
+    more = {4: stream(words.encode()), 40: look(sign, 180, 46)}
+    for n in range(4):
+        more[60 + n] = stream(f"BT /F 12 Tf 294 52 Td ({n + 1}) Tj ET".encode())
+        signed = "/Annots[10 0 R]" if n == 3 else ""
+        own = "/Resources<</Font<</F 5 0 R>>>>"
+        more[100 + n] = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents[4 0 R {60 + n} 0 R]{own}{signed}>>"
+    field = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[330 23 510 69]/AP<</N 40 0 R>>>>"
+    found = doctwill.load(form(tmp_path / "signed.pdf", [], [field], pages=4, more=more))
+    assert "MARIT SOLHEIM MINISTRY OF WORKS 13.08.2020 10:46:08 UTC" in found.content
+    assert "MARIT" not in str(found.metadata.get("page_furniture"))
