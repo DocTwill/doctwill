@@ -64,7 +64,7 @@ def join(graph, chunks, max_size, measure):
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
     out, lines, told = [], [], set()
-    area_of_last = previous = None
+    area_of_last = previous = named = None
     budget = LineBudget(measure, max_size)
 
     def finish():
@@ -74,7 +74,9 @@ def join(graph, chunks, max_size, measure):
 
     for chunk, area, head in beside(parts, lookup, max_size, measure):
         if area is not None and area == area_of_last:
-            extra = _rest(chunk.text, area, lines[0], previous, head, told)
+            if named is None:
+                named = _last_names(lines[0]) if area[0] == "part" else ""
+            extra = _rest(chunk.text, area, lines[0], previous, head, told, named)
             if budget.fits(lines, extra):
                 if len(lines) == 1:
                     first = out[-1]
@@ -84,6 +86,7 @@ def join(graph, chunks, max_size, measure):
                 lines.append(extra)
                 if area[0] == "part":
                     told.update(title_lines(extra))
+                    named = _last_names(extra) or named
                 for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
                     if key not in seen:
                         seen.add(key)
@@ -103,6 +106,7 @@ def join(graph, chunks, max_size, measure):
         area_of_last, previous = area, head
         lines = [chunk.text]
         told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
+        named = None
         budget.clear()
     finish()
     for i, chunk in enumerate(out):
@@ -152,9 +156,18 @@ def _head(lookup, chunk):
     return line if newline and (line == whole or line in path) else None
 
 
-def _rest(text, area, first, previous, head, told):
+def _last_names(text):
+    """The line above the last rule line of the Markdown tables in a text, which names the columns of the rows at its
+    end, or ""."""
+    at = text.rfind("\n| --- |")
+    return text[text.rfind("\n", 0, at) + 1 : at] if at > 0 else ""
+
+
+def _rest(text, area, first, previous, head, told, named=""):
     """The text of the next part without the leading context that the passage gives already. `told` are the titles over
-    the whole width of a table that stand in the passage: they name the rows below them up to the next one."""
+    the whole width of a table that stand in the passage: they name the rows below them up to the next one. `named` is
+    the line with the names of the columns of its last rows: the part of another group of columns keeps its own, below
+    an empty line, which ends the rows above."""
     if area[0] == "part":
         lines = text.split("\n")
         # Parts of one table repeat its heading and header. Stop after a Markdown rule: a data row
@@ -164,7 +177,11 @@ def _rest(text, area, first, previous, head, told):
         while same < min(len(lines), len(shown)) - 1 and lines[same] == shown[same]:
             same += 1
             if _RULE.fullmatch(shown[same - 1].strip()):
+                if named and same > 1 and shown[same - 2] != named:
+                    same -= 2
                 break
+        if same + 1 < len(lines) and lines[same].startswith("|") and _RULE.fullmatch(lines[same + 1].strip()):
+            return "\n".join(["", *lines[same:]])
         while same < len(lines) - 1 and lines[same] in told:
             same += 1
         return "\n".join(lines[same:])

@@ -482,7 +482,9 @@ impl PyDocument {
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks above the table that it shows, and with its first and last row:
     /// those of the table, and those of the sheet or file.
-    #[pyo3(signature=(table, size, lead, measure=None, counter=None))]
+    /// With `unit`, the groups of columns of a wide table fit in search units of that size.
+    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0))]
+    #[allow(clippy::too_many_arguments)]
     fn _table_passages(
         &self,
         py: Python<'_>,
@@ -491,6 +493,7 @@ impl PyDocument {
         lead: &str,
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
+        unit: usize,
     ) -> PyResult<Vec<TablePassage>> {
         let doc = &self.0;
         let mut local = token_count::Counter::default();
@@ -513,7 +516,11 @@ impl PyDocument {
                 measure: &count,
                 bytes: measure.is_none(),
             };
-            let style = doctwill::Style { lead, rule: true };
+            let style = doctwill::Style {
+                lead,
+                rule: true,
+                unit,
+            };
             let pieces = doctwill::table_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
         })?;

@@ -547,7 +547,12 @@ class DocumentGraph:
         cites what it shows from above the table, such as a caption or a title in a table of its own."""
         count = None if getattr(measure, "_byte_bound", False) else measure
         parts = self._native._table_passages(
-            b.source["table_index"], max_size, lead, count, getattr(measure, "_counter", None)
+            b.source["table_index"],
+            max_size,
+            lead,
+            count,
+            getattr(measure, "_counter", None),
+            unit=getattr(measure, "_unit", 0),
         )
         chunks = []
         for text, above, rows, places in parts:

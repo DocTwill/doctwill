@@ -335,7 +335,7 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
         });
         let text: String = cells.collect();
         let doc = load("a.tsv", &text);
-        let (size, rule) = (40 + next(9000), next(2) == 0);
+        let (size, rule, unit) = (40 + next(9000), next(2) == 0, 100 * next(9));
         let calls = Cell::new(0);
         // A token has three bytes or so.
         let measure = |text: &str| {
@@ -348,7 +348,11 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
                 measure: &measure,
                 bytes,
             };
-            let style = Style { lead: "Plan", rule };
+            let style = Style {
+                lead: "Plan",
+                rule,
+                unit,
+            };
             let all = (0..doc.tables.len()).map(|at| table_pieces(&doc, at, &room, style).unwrap());
             let all = all.flatten().map(|p| (p.text, p.index, p.blocks));
             all.collect::<Vec<_>>()
@@ -359,6 +363,75 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
         idle += usize::from(calls.get() == 0);
     }
     assert!((100..500).contains(&idle), "{idle}");
+}
+
+/// Passages that a search reads in parts give the columns of a wide table in groups: each has the
+/// labels of the rows, and names that leave half of a part to the rows.
+#[test]
+fn a_wide_table_stands_in_groups_of_columns() {
+    let kinds = ["Weight", "Volume", "Load"];
+    let name = |c: usize| match c {
+        0 => "Yard".to_owned(),
+        1 => "Goods".to_owned(),
+        c => format!("{} of unit {c}", kinds[c % 3]),
+    };
+    let mut book = (0..42).map(name).collect::<Vec<_>>().join(",");
+    for r in 0..30 {
+        book += &format!("\nYard {},{}", r / 3, ["Steel", "Glass", "Wool"][r % 3]);
+        (2..42).for_each(|c| book += &format!(",{}", 1000 + 100 * r + c));
+    }
+    let doc = load("a.csv", &book);
+    let measure = |text: &str| text.len().div_ceil(3);
+    let (unit, all) = (240, 42);
+    for (size, whole) in [(4000, true), (1500, true), (500, false), (200, false)] {
+        let room = Room {
+            size,
+            measure: &measure,
+            bytes: true,
+        };
+        let style = Style {
+            lead: "",
+            rule: true,
+            unit,
+        };
+        let pieces = table_pieces(&doc, 0, &room, style).unwrap();
+        let mut shown = vec![0; 30 * all];
+        for piece in &pieces {
+            assert!(measure(&piece.text) <= size, "{size}: {}", piece.text);
+            let mut here = vec![0; 30];
+            for part in piece.text.split("\n\n") {
+                let mut lines = part.lines().map(|line| {
+                    let cells = line.trim_matches('|').split('|').map(str::trim);
+                    cells.map(str::to_owned).collect::<Vec<_>>()
+                });
+                let names = lines.next().unwrap();
+                assert!(
+                    measure(&names.join(" | ")) <= unit.min(size) / 2,
+                    "{names:?}"
+                );
+                assert!(names.len() > 2 && names[0] == "Yard" && names[1] == "Goods");
+                assert!(lines.next().unwrap().iter().all(|cell| cell == "---"));
+                for row in lines {
+                    let value = |c: usize| row[c].parse::<usize>().unwrap() - 1000;
+                    let r = value(2) / 100;
+                    assert_eq!(row[0], format!("Yard {}", r / 3));
+                    for c in 2..row.len() {
+                        assert_eq!((value(c) / 100, &names[c]), (r, &name(value(c) % 100)));
+                        shown[r * all + value(c) % 100] += 1;
+                        here[r] += 1;
+                    }
+                }
+            }
+            assert!(
+                !whole || here.iter().all(|count| [0, 40].contains(count)),
+                "{here:?}"
+            );
+        }
+        assert!(
+            (0..30 * all).all(|at| shown[at] == usize::from(at % all > 1)),
+            "{size}"
+        );
+    }
 }
 
 /// Every size holds, and no word of the table gets lost.

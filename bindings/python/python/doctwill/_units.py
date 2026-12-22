@@ -408,7 +408,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if i in proc_scopes and not context[i]:
             heading = proc_scopes[i]
         else:
-            own = context[i] and not (i == top and owner[i])
+            # The names of columns are no heading.
+            own = context[i] and i not in marks and not (i == top and owner[i])
             heading = "" if own or tokens(above) > size // 4 else above
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
