@@ -15,7 +15,7 @@ pub(super) const GAP: &str = "  ";
 /// Returns a passage without its layout marks and amounts, in linear time.
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
-///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
+///   escapes a table needs (`\|`, `\*`, `<br>`) are undone.
 /// - A cell that only holds an amount or a dash is dropped, and so is `←` or `↑`, the sign that a
 ///   merged cell covers it. The names of the columns stay, and so do years, dates, codes such as
 ///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
@@ -394,6 +394,14 @@ type Escapes = &'static [(&'static str, &'static str)];
 const CELL: Escapes = &[
     ("\\\\", "\\"),
     ("\\|", "|"),
+    ("\\*", "*"),
+    ("\\_", "_"),
+    ("\\`", "`"),
+    ("\\~", "~"),
+    ("\\[", "["),
+    ("\\]", "]"),
+    ("\\<", "<"),
+    ("\\&", "&"),
     ("&lt;", "<"),
     ("&gt;", ">"),
     ("&amp;", "&"),
@@ -443,11 +451,12 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-/// A text as a cell of a Markdown row. The tags of raised and lowered text stay.
+/// A text as a cell of a Markdown row, with the tags of raised and lowered text. No reader of Markdown
+/// gets it: `plain` and `plain_rows` undo the rest.
 pub(super) fn escape(text: &str) -> String {
     let text = scripts::untagged(text);
     let text = text.replace('\\', "\\\\").replace('|', "\\|");
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    let text = text.replace('&', "\\&").replace('<', "\\<");
     scripts::tagged(&text).into_owned()
 }
 
@@ -488,9 +497,9 @@ fn frame(line: &str) -> bool {
 }
 
 /// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
-/// Returns false for any other markup. Cell text is escaped, so a bare `<` or `>` can only
-/// belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left out adds
-/// nothing.
+/// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
+/// can only belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left
+/// out adds nothing.
 fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
@@ -509,6 +518,12 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
     let mut at = 0;
     let mut from = 0;
     while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        let after = line.as_bytes().get(open + 1);
+        if after.is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'/') {
+            // `p < 0.05`
+            at = open + 1;
+            continue;
+        }
         let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
             // The end of the passage cuts this tag.
             cell(out, start, &line[from..open], HTML, keep(filled));
@@ -521,7 +536,7 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
             let mut text = &line[from..open];
             if from == 0
                 && let Some((cut, rest)) = text.split_once('>')
-                && !cut.contains('<')
+                && ends_tag(cut)
             {
                 // The passage begins inside a tag.
                 text = rest;
@@ -536,6 +551,16 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
 
 /// The tags of the text of a cell.
 const INSIDE: [&str; 5] = ["<br>", "<sup>", "</sup>", "<sub>", "</sub>"];
+
+/// Whether a text before a `>` can be what a cut leaves of a tag: `d`, `/td`, `colspan="3"`.
+fn ends_tag(text: &str) -> bool {
+    let spans = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =\"".contains(&b);
+    let name = text.strip_prefix('/').unwrap_or(text);
+    matches!(
+        name,
+        "d" | "h" | "r" | "td" | "th" | "tr" | "br" | "sup" | "sub"
+    ) || text.ends_with('"') && text.bytes().all(spans)
+}
 
 fn tag(name: &str) -> bool {
     let cell = name.strip_prefix("td").or(name.strip_prefix("th"));

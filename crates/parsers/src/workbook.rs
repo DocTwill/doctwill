@@ -27,6 +27,7 @@ mod structured;
 mod tally;
 mod words;
 pub(crate) use formula::translated;
+pub(crate) use labels::{Name, label};
 pub(crate) use model::Book;
 pub use packet::{CellView, Packet, Unit};
 pub(crate) use words::plain;

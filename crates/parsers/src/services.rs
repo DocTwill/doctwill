@@ -448,17 +448,16 @@ impl Services {
         })
     }
 
-    /// Reads a PPTX, PPT or PPS deck for an index: what `load_with_package` gives, and the speaker
-    /// notes of each shown slide by its one-based number. The notes never enter the document.
+    /// Reads a file for an index: what `load_with_package` gives, and the notes of a deck or an XLS
+    /// workbook, as far as their slides and cells show. The notes never enter the document.
     #[doc(hidden)]
     #[allow(clippy::type_complexity)]
-    pub fn deck(
+    pub fn noted(
         &self,
         path: &Path,
         bytes: Bytes,
         options: Options,
-    ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
-        use doctwill_core::Format;
+    ) -> Result<(Document, Option<Vec<u8>>, Vec<(Beside, String)>)> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -469,12 +468,9 @@ impl Services {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
-        if !matches!(route.format, Format::Pptx | Format::Ppt | Format::Pps) {
-            let format = route.format;
-            return Err(Error::Unsupported(format!("speaker notes of {format:?}")));
-        }
+        let notes = Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, true)
+            self.load_as(path, bytes, options, route, package, notes)
         });
         let read = read?.settled();
         Ok((read.doc, read.package, read.notes))
@@ -500,7 +496,7 @@ impl Services {
         out.table_style = options.table_style;
         out.include_table_cells = options.include_table_cells;
         // The operator's external converter can change independently of DocTwill, and the cache
-        // keeps no speaker notes.
+        // keeps no notes.
         let key = if notes
             || (out.doc.metadata.format == doctwill_core::Format::Dwg
                 && super::legacy_cad::pre_r10(&bytes))
@@ -637,11 +633,32 @@ impl Services {
     }
 }
 
+/// Where a note stands that the text of a document leaves out and an index gets.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// The speaker notes of a slide, by its number from one.
+    Slide(usize),
+    /// The note on a cell, by the names of its sheet and of itself.
+    Cell(String, String),
+}
+
+impl Beside {
+    /// Whether `Services::noted` gives notes of this format.
+    pub fn format(format: doctwill_core::Format) -> bool {
+        use doctwill_core::Format;
+        matches!(
+            format,
+            Format::Pptx | Format::Ppt | Format::Pps | Format::Xls
+        )
+    }
+}
+
 /// A file as it was read, and what a second look at it may need.
 struct Read {
     doc: Document,
     package: Option<Vec<u8>>,
-    notes: Vec<(usize, String)>,
+    notes: Vec<(Beside, String)>,
     /// Still to come, for a file that is large.
     digest: Option<Digest>,
 }
@@ -747,8 +764,8 @@ pub(crate) struct Session<'a> {
     pub book: Option<crate::workbook::Book>,
     /// Whether the metadata of a workbook goes without the list of its formulas.
     pub(crate) unlisted: bool,
-    /// Takes the speaker notes of each shown slide of a deck that is read for passages.
-    pub notes: Option<Vec<(usize, String)>>,
+    /// Takes the notes of a deck or an XLS workbook that is read for passages.
+    pub notes: Option<Vec<(Beside, String)>>,
     /// The text that metafile pictures say themselves: the first reading of each, by the
     /// number of its bytes and their digest.
     pub(crate) drawn: HashMap<usize, HashMap<String, usize>>,

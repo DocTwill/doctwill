@@ -69,6 +69,8 @@ mod strings;
 mod symbols;
 #[path = "office_text.rs"]
 mod text;
+#[path = "office_titles.rs"]
+mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
 pub(crate) use text::{comment_marker, note};
@@ -79,8 +81,9 @@ pub(crate) mod xml;
 use crate::{
     charts::Exchange,
     picture_signs::{Sign, Signs},
-    services::Session,
+    services::{Beside, Session},
 };
+use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use joined::Joined;
 use office_oxide::{
@@ -722,7 +725,7 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -732,6 +735,7 @@ fn read(
     let mut origins = Vec::new();
     for (slide, section) in document.slides().zip(&mut ir.sections) {
         let mut ids = origins::for_slide(slide, section);
+        titles::raise(slide, section);
         bullets::apply(slide, section);
         bullets::diagrams(section, &mut ids);
         origins.push(ids);
@@ -841,7 +845,10 @@ fn read(
     let mut signs = Signs::new((ir.sections.iter().zip(pages).map(shown)).filter(|_| known));
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
-        deck_pictures.put(index, &mut section.elements);
+        if kind == Office::Ppt {
+            // Each picture is named by its place among those of its slide.
+            origins.push(deck_pictures.put(index, &mut section.elements, session.media()));
+        }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
             text::entitle(&mut section.elements);
@@ -865,7 +872,7 @@ fn read(
             if heard > limit {
                 return Err(Error::Limit("max_output_bytes", limit));
             }
-            notes.push((index + 1, text.to_string()));
+            notes.push((Beside::Slide(index + 1), text.to_string()));
         }
         if let Some(sheets) = &sheets
             && !sheets.strip(out, index, &mut section)
@@ -976,7 +983,7 @@ fn read(
                 }
             }
             feet.element(index + 1, at, start..out.doc.blocks.len());
-            if let Some(id) = id
+            if let Some(id) = id.filter(|_| kind == Office::Pptx)
                 && out.doc.blocks.len() > start
             {
                 // Element ranges include every paragraph in a text box and every row of a chart.
@@ -990,8 +997,9 @@ fn read(
                 render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
-        if let Some(sheets) = &sheets {
+        if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;
         if kind == Office::Pptx {
@@ -1069,11 +1077,10 @@ fn picture(
         linked = image.source_url.is_some();
     }
     let shown = writer.markdown(&mut item);
-    let shown = shown.trim();
+    let shown = trim(&shown);
     if linked && !shown.is_empty() {
         // The address of a picture that lies elsewhere is a sign of its own.
-        out.block(shown, Kind::Text, source.clone(), None)?;
-        out.escaped();
+        out.prose(shown, Kind::Text, source.clone(), None)?;
     } else if !words.is_empty() {
         out.picture(&words, shown, source.clone())?;
     }
@@ -1131,17 +1138,17 @@ fn render(
     };
     let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
-    let (text, charts) = session.charts.cut(md.trim());
+    let (text, charts) = session.charts.cut(trim(&md));
     let (text, alt_chunks) = writer.chunks.cut(&text);
+    let text = trim(&text);
     if !text.is_empty() {
-        let captions = captions.unwrap_or_else(|| text::is_caption(&text));
+        let captions = captions.unwrap_or_else(|| text::is_caption(&parts(text).0));
         let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind
         };
-        out.block(&text, kind, source.clone(), level)?;
-        out.escaped();
+        out.prose(text, kind, source.clone(), level)?;
     }
     for chunk in alt_chunks {
         writer.chunks.emit(chunk, out, session, &source, None)?;
@@ -1175,12 +1182,15 @@ fn spoken(document: &decks::Read, master: &[Option<BulletStyle>]) -> Vec<Rc<str>
     let spoken = slides.iter().map(|slide| {
         let runs = slide.text_runs.iter();
         let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
-        let lines = runs.flat_map(|run| run.text.split(['\r', '\n', '\u{b}']));
+        let text: Vec<_> = runs.map(crate::ppt_lists::raised).collect();
+        let lines = text
+            .iter()
+            .flat_map(|text| text.split(['\r', '\n', '\u{b}']));
         let lines: Vec<&str> = lines
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        lines.join("\n").into()
+        scripts::tagged(&lines.join("\n")).into()
     });
     spoken.collect()
 }
@@ -1315,14 +1325,12 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), scripts::plain(&plain).into_owned());
+                    literals.insert((r + 1, column + 1), words(&plain).into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert(
-                        (r + 1, column + 1),
-                        scripts::plain(numbering::shown(&plain).trim()).into_owned(),
-                    );
+                    let plain = words(numbering::shown(&plain).trim()).into_owned();
+                    literals.insert((r + 1, column + 1), plain);
                 }
             }
             values.push(numbering::shown(&text).trim().to_owned());
@@ -1381,8 +1389,8 @@ fn render_table(
 
 pub(super) fn sheet_title(out: &mut Builder, name: &str, labeled: bool) -> Result<()> {
     let label = if labeled { "Sheet: " } else { "" };
-    out.block(
-        &format!("# {label}{name}"),
+    out.prose(
+        &(own("# ") + label + name),
         Kind::Heading,
         Source::Sheet {
             sheet: name.into(),

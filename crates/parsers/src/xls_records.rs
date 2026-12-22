@@ -236,6 +236,8 @@ struct Object {
     hider: Option<usize>,
     /// The numbers of its pictures in the workbook, from 1.
     pictures: Vec<u32>,
+    /// Its picture in a workbook before Excel 97, which keeps them with the objects.
+    own: Option<Vec<u8>>,
     /// Where the records of its chart begin.
     chart: Option<usize>,
     /// The title, the names of the axes and series of a chart.
@@ -399,7 +401,8 @@ impl Drawing {
                 }
                 // The anchor of a shape on a sheet
                 0xf010 => {
-                    object.place = place(data);
+                    object.place =
+                        word(data, 0).and_then(|flags| place(data.get(2..)?, flags & 2 != 0));
                     let left = word(data, 2);
                     let top = word(data, 6);
                     object.corner = top.zip(left).map(|(r, c)| (r.into(), c.into()));
@@ -457,19 +460,19 @@ impl Drawing {
     }
 }
 
-/// The cells that an object lies over, from its anchor.
-fn place(anchor: &[u8]) -> Option<[u16; 4]> {
+/// The cells that an object lies over, from its two corners.
+fn place(corners: &[u8], keeps_size: bool) -> Option<[u16; 4]> {
     // One that keeps its size shows wherever it stands.
-    if word(anchor, 0)? & 2 != 0 {
+    if keeps_size {
         return Some([0, u16::MAX, 0, u16::MAX]);
     }
     let range = |first: usize, last: usize| {
-        let (from, to) = (word(anchor, first)?, word(anchor, last)?);
+        let (from, to) = (word(corners, first)?, word(corners, last)?);
         // One that ends on the edge of a cell does not lie over it.
-        let edge = word(anchor, last + 2)? == 0 && to > from;
+        let edge = word(corners, last + 2)? == 0 && to > from;
         (from <= to).then(|| [from, to - u16::from(edge)])
     };
-    let ([left, right], [top, bottom]) = (range(2, 10)?, range(6, 14)?);
+    let ([left, right], [top, bottom]) = (range(0, 8)?, range(4, 12)?);
     Some([left, right, top, bottom])
 }
 
@@ -485,6 +488,39 @@ fn picture(entry: &[u8]) -> Option<&[u8]> {
         _ => 1,
     };
     blip.get(8 + checksums + rest..)
+}
+
+/// The picture of an object in a workbook before Excel 97 (IMDATA) as an entry like those that later
+/// workbooks have. One from a Macintosh is left out.
+fn entry(data: &[u8]) -> Option<Vec<u8>> {
+    let (kind, size) = (word(data, 0)?, long(data, 4)? as usize);
+    let file = data.get(8..)?.get(..size)?;
+    let (kind, head, file) = match kind {
+        // A metafile. In front of it stands what the clipboard of Windows says of its size: how it
+        // is counted, here in hundredths of a millimeter, the width and the height.
+        2 if word(data, 2)? == 1 => {
+            let (size, file) = file.split_at_checked(8)?;
+            let side = |at| u32::from(word(size, at).filter(|_| size[0] == 8).unwrap_or(0)) * 360;
+            let mut head = vec![0; 34];
+            head[20..24].copy_from_slice(&side(2).to_le_bytes());
+            head[24..28].copy_from_slice(&side(4).to_le_bytes());
+            // It is not packed.
+            head[32] = 0xfe;
+            (0xf01b_u16, head, file)
+        }
+        // A bitmap
+        9 => (0xf01f, vec![0xff], file),
+        _ => return None,
+    };
+    let atom = |kind: u16, content: &[&[u8]]| {
+        let size = content.iter().map(|part| part.len() as u32).sum::<u32>();
+        let head = [&[0, 0], &kind.to_le_bytes()[..], &size.to_le_bytes()].concat();
+        [&[&head[..]], content].concat().concat()
+    };
+    Some(atom(
+        0xf007,
+        &[&[0; 36], &atom(kind, &[&[0; 16], &head, file])],
+    ))
 }
 
 /// The same with the parts that come before the file.
@@ -529,8 +565,8 @@ pub(super) struct Shown {
     narrow: Vec<u16>,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
-    /// The notes with their cells.
-    pub notes: Vec<((u16, u16), String)>,
+    /// What somebody wrote about cells.
+    pub notes: Vec<Note>,
     /// Where the records of the sheet begin, and what kind of sheet they say it is.
     pub start: usize,
     pub kind: Option<u16>,
@@ -541,6 +577,14 @@ pub(super) struct Shown {
     pub code_name: Option<String>,
     /// The row and column of each cell with a text in `Records::raised`, and its number there.
     raised: Vec<(u16, u16, u32)>,
+}
+
+/// What somebody wrote about a cell.
+pub(super) struct Note {
+    pub cell: (u16, u16),
+    /// Who wrote it, as files name them from Excel 97 on. The text often begins with that name too.
+    pub author: Option<String>,
+    pub text: String,
 }
 
 impl Hiding for Shown {
@@ -577,12 +621,28 @@ struct SingleStyles {
 }
 
 impl Shown {
+    /// A note before Excel 97. A long text goes on in further records, which name no cell.
+    fn note(&mut self, data: &[u8], page: Page) {
+        let head = word(data, 0).zip(word(data, 2)).zip(word(data, 4));
+        let Some((cell, size)) = head else {
+            return;
+        };
+        let end = data.len().min(6 + usize::from(size));
+        let text = page.letters(&data[6..end]);
+        if cell.0 != u16::MAX {
+            let author = None;
+            self.notes.push(Note { cell, author, text });
+        } else if let Some(note) = self.notes.last_mut() {
+            note.text.push_str(&text);
+        }
+    }
+
     /// Reads the records of a sheet up to its end, or nothing if they do not come to one. In a file
     /// from before Excel 5 the number formats stand among them.
     fn read(
         stream: &[u8],
         at: &mut usize,
-        biff: Biff,
+        (biff, page): (Biff, Page),
         chart: bool,
         mut single: Option<&mut SingleStyles>,
     ) -> Option<Self> {
@@ -592,10 +652,6 @@ impl Shown {
         let mut art = Art::new(chart);
         let mut embedded = None;
         let mut formats = 0;
-        let page = match biff {
-            Biff::Single => Page::of(stream),
-            _ => Page::default(),
-        };
         loop {
             let start = *at;
             let (tag, data) = record(stream, at)?;
@@ -650,7 +706,9 @@ impl Shown {
                         chart.record(tag, data, stream, start, at, biff);
                     }
                 }
-                0x00ec | CONTINUE | 0x005d | TXO | 0x001c => {
+                // NOTE. Before Excel 97 it holds the text itself.
+                0x001c if biff != Biff::Unicode => sheet.note(data, page),
+                0x00ec | CONTINUE | 0x005d | 0x007f | TXO | 0x001c => {
                     art.record(tag, data, stream, start, at, biff)
                 }
                 _ if chart => {}
@@ -904,8 +962,10 @@ pub(super) struct Records {
     /// The names in the directory of a workbook, each with the place of its sheet among `sheets`.
     /// Nothing when the directory cannot be read.
     names: Option<Vec<(Option<String>, Option<usize>)>>,
-    /// The drawing records that hold the pictures of all sheets.
+    /// The drawing records that hold the pictures of all sheets. Behind the first ones, `shared` in
+    /// number, come those that a workbook before Excel 97 keeps with its objects.
     store: Vec<u8>,
+    shared: usize,
     /// VBA code name of the workbook itself (BIFF8 `CODENAME`, `0x01BA`).
     pub workbook_code_name: Option<String>,
     /// Whether any `BOUNDSHEET` declares an Excel 4.0 macro sheet (`dt == 1`).
@@ -925,6 +985,7 @@ impl Records {
         // Before Excel 5 a file is one sheet and nothing else.
         if let (Some(0x0009 | 0x0209 | 0x0409), Some(..=16)) = (word(bytes, 0), word(bytes, 2)) {
             records.single(bytes);
+            records.collect(pictures);
             return (records, None);
         }
         let stream = CfbReader::new(Cursor::new(bytes))
@@ -943,7 +1004,23 @@ impl Records {
             None
         };
         records.cut = records.follow(&stream, pictures, clear.is_some()).is_none();
+        records.collect(pictures);
         (records, clear)
+    }
+
+    /// Puts the pictures that stand with their objects behind those that the workbook keeps for all
+    /// sheets.
+    fn collect(&mut self, wanted: bool) {
+        self.shared = self.entries().count();
+        let mut numbers = self.shared as u32 + 1..;
+        for object in self.sheets.iter_mut().flat_map(|sheet| &mut sheet.objects) {
+            if let Some(own) = object.own.take() {
+                object.pictures.extend(numbers.next());
+                if wanted {
+                    self.store.extend(own);
+                }
+            }
+        }
     }
 
     /// The one sheet of a file from before Excel 5.
@@ -958,8 +1035,8 @@ impl Records {
         }
         self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
-        let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
-        else {
+        let version = (Biff::Single, self.page);
+        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, Some(&mut styles)) else {
             return;
         };
         self.date1904 = styles.date1904;
@@ -1095,7 +1172,8 @@ impl Records {
             }
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
-            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020), None) else {
+            let (version, chart) = ((biff, self.page), kind == Some(0x0020));
+            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None) else {
                 whole_file = false;
                 break;
             };
@@ -1198,10 +1276,28 @@ impl Records {
             .chain(self.drawn(index).filter_map(|drawn| drawn.chart))
     }
 
+    fn entries(&self) -> impl Iterator<Item = &[u8]> {
+        let atoms = Atoms::new(&self.store);
+        atoms.filter_map(|(_, kind, entry)| (kind == 0xf007).then_some(entry))
+    }
+
     /// The pictures of the workbook. They are numbered from 1.
     pub fn blips(&self) -> Vec<Option<Blip<'_>>> {
-        let entries = Atoms::new(&self.store).filter(|&(_, kind, _)| kind == 0xf007);
-        entries.map(|(.., entry)| blip(entry)).collect()
+        self.entries().map(blip).collect()
+    }
+
+    /// The pictures that somebody can see and that stand with their objects, each with its sheet.
+    pub fn own_pictures(&self) -> Vec<(usize, &[u8])> {
+        let own: Vec<_> = self.entries().skip(self.shared).map(picture).collect();
+        let shown = self.objects().filter(|(.., hider)| hider.is_none());
+        let shown = shown.flat_map(|(sheet, object, _)| {
+            let numbers = object.pictures.iter();
+            numbers.map(move |&number| (sheet, number as usize))
+        });
+        let shown = shown.filter_map(|(sheet, number)| {
+            Some((sheet, (*own.get(number.checked_sub(self.shared + 1)?)?)?))
+        });
+        shown.collect()
     }
 
     /// The texts of the charts that somebody can see.
@@ -1232,9 +1328,8 @@ impl Records {
                 places.entry(number).or_insert(sheet);
             }
         }
-        let entries = Atoms::new(&self.store).filter(|&(_, kind, _)| kind == 0xf007);
         let mut pictures = HashMap::new();
-        for (number, (.., entry)) in (1..).zip(entries) {
+        for (number, entry) in (1..).zip(self.entries()) {
             if let (Some(&sheet), Some(file)) = (places.get(&number), picture(entry)) {
                 pictures.entry(file).or_insert(sheet);
             }
@@ -1329,7 +1424,7 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, version, false, None)
+            Shown::read(&stream, &mut at, (version, Page::default()), false, None)
                 .unwrap()
                 .short_cells
         };
