@@ -996,13 +996,15 @@ pub fn close_up<'t>(before: &mut String, mut after: &'t str) -> &'t str {
     after
 }
 
-/// Whether a line begins with a mark of the writer that makes it a heading or an item of a list.
+/// Whether a line begins with a mark of the writer that makes it more than a line of a paragraph: a
+/// heading, an item of a list or a row of a table.
 pub fn led(line: &str) -> bool {
     let mut rest = line;
     while let Some((mark, words)) = first(rest) {
         match lead(mark) {
             Some(Lead::Blank) => rest = words,
-            kind => return kind.is_some(),
+            None => return ["|", "<t", "</t"].iter().any(|row| mark.starts_with(row)),
+            _ => return true,
         }
     }
     false

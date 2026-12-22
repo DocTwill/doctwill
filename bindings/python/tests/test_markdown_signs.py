@@ -23,12 +23,12 @@ SIGNS = {
     "press `Enter` or ``Esc``": r"press \`Enter\` or \`\`Esc\`\`",
     "from ~~old~~ to new": r"from \~\~old\~\~ to new",
     "see [a](b) and [^1]": r"see \[a\](b) and \[^1\]",
-    "a<b and <draft> and <ann@example.org>": r"a\<b and \<draft> and \<ann@example.org>",
+    "a<b> and <draft> and <ann@example.org>": r"a\<b> and \<draft> and \<ann@example.org>",
     "written &amp; and &copy; as code": r"written \&amp; and \&copy; as code",
     r"C:\temp\*.txt": r"C:\temp\\*.txt",
     # These need nothing.
     "5 * 3, 4* hotel, a_b_c and _x": "5 * 3, 4* hotel, a_b_c and _x",
-    "R&D, p < 0.05, <5 mg> and n > 3": "R&D, p < 0.05, <5 mg> and n > 3",
+    "R&D, p < 0.05, a<b, <5 mg> and n > 3": "R&D, p < 0.05, a<b, <5 mg> and n > 3",
     r"about ~5 km, [1], C:\new and #7": r"about ~5 km, [1], C:\new and #7",
 }
 
@@ -99,7 +99,8 @@ def test_emphasis_stands_where_every_reader_takes_it():
         "**La Ley 963** of 2005",
         r"**Total: 4\*** and",
         "**<sup>a</sup> Ann Lee**",
-        "**5*(b*)**c",
+        # A star between "5" and "(" opens nothing, and one between ")" and "c" closes nothing.
+        "**5(*b***)c",
     ]
 
 

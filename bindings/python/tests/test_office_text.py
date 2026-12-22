@@ -474,7 +474,7 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
         "Due on Monday.[^i]",
         "**Comment (Bob):** Check Monday.",
         "Paid later.[^1][^2]",
-        "[^2]: In cash.\n\n    Or by card.",
+        "[^2]: In cash.  \n    Or by card.",
         "# Last chapter",
         "Final words.",
         "[^i]: A bank holiday.",
