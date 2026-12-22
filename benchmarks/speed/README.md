@@ -97,6 +97,8 @@ files timed earlier on 22 December were read that way. What is new here:
   Times are only compared within a block.
 - **Warm-up.** Every process first reads up to 200 files of the same format, for at most 60 seconds (`--warm-seconds`).
   They are the same files in the same order for every reader. None of them is in the block, and no time of them counts.
+  At the head of each list stands a file of middling size, so that the time to the first document is that of a typical
+  file; for PDF it has 137 KB and 7 pages.
 - **Not given again.** A file that a reader did not finish in the earlier reading of all files, whose failures the
   results page counts, is not given to it (`skip` in the block's list of files). No reader had finished 27 of the files,
   so 104,022 were read here. The limit is 300 seconds a file.

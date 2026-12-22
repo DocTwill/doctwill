@@ -290,6 +290,10 @@ is dated where it stands.
       of 0.3.2 with 0.3.1 on the 2,000 files stays, because the new run did not read 0.3.1. The timer, the programs
       that cut the blocks and count the numbers, and one row for each file and reader, without the names of the files,
       are in [benchmarks/speed](../speed/README.md).
+    - **The first document of a process.** *Added on 23 December, 03:04:* the rule did not say which file that is. At
+      22:29 on 22 December, before any public file was timed, the first file of middling size in each warm-up list
+      (from the 40th to the 60th percentile) was put at its head. For PDF it has 137 KB and 7 pages. One of the 120
+      PDF blocks holds this file itself; there the next file of the list came first.
 
 14. **The reference for Excel files is made again.** *Added on 22 December, 22:30, after the scores of 0.3.2 and before
     any total with the new reference:* what a person sees in a workbook is taken from LibreOffice, which writes each

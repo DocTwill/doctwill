@@ -130,6 +130,12 @@ def test_a_warm_up_file_on_which_the_reader_stops_is_left_out_and_said(timed):
     assert summary["warm_dropped"] == [{"at": 1, "why": "TimeoutError"}] and len(summary["starts"]) == 1
 
 
+def test_a_file_of_middling_size_stands_at_the_head_of_a_warm_up_list():
+    size = {f"{i}.pdf": n for i, n in enumerate((9, 1, 5, 8, 4, 2, 7, 3, 6, 10))}
+    names = list(size)  # the sizes 5 to 7 are middling, and 2.pdf is the first of them
+    assert cut.middling_first(names, size) == ["2.pdf", "0.pdf", "1.pdf", *names[3:]]
+
+
 def test_every_reader_comes_equally_often_at_every_place():
     assert cut.NOT == evaluate.NOT and cut.READERS == evaluate.READERS
     for fmt, ways in evaluate.WAYS.items():
