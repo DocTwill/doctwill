@@ -827,21 +827,24 @@ pub fn extract_table_on_page(
     let mut table = Table::new();
     let text = Marked::of(text_blocks);
     table.has_header = child_elements(table_elem).any(|e| e.struct_type == StructType::THead);
-    let rows: Vec<_> = table_rows(table_elem).collect();
+    let mut rows: Vec<_> = table_rows(table_elem).map(Row::of).collect();
+    if let Some(page) = page {
+        leave_other_pages(&mut rows, page);
+    }
 
-    let here = |elem: &StructElem| page.is_none_or(|p| element_has_page_content(elem, p));
+    let here = |row: &Row| page.is_none_or(|p| element_has_page_content(row.elem, p));
     let mut layout = Layout::of(&rows);
     let mut free = Vec::new();
-    for (i, &(elem, header)) in rows.iter().enumerate() {
-        if here(elem) {
-            let mut row = extract_row(elem, &text, header, page)?;
+    for (i, tagged) in rows.iter().enumerate() {
+        if here(tagged) {
+            let mut row = extract_row(tagged, &text, page)?;
             for cell in &mut row.cells {
                 if layout.is_none() {
                     (cell.rowspan, cell.colspan) = (1, 1);
                 } else if cell.rowspan > 1 {
                     // As many of its rows as stand on this page.
                     let last = rows.len().min(i + cell.rowspan as usize);
-                    let shown = rows[i..last].iter().filter(|(elem, _)| here(elem));
+                    let shown = rows[i..last].iter().filter(|row| here(row));
                     cell.rowspan = shown.count().max(1) as u32;
                 }
             }
@@ -849,14 +852,14 @@ pub fn extract_table_on_page(
             table.add_row(row);
         }
         if let Some(layout) = &mut layout {
-            layout.pass(elem);
+            layout.pass(&tagged.cells);
         }
     }
     if let Some(layout) = layout {
         place(&mut table.rows, &free, layout.width);
         table.col_count = layout.width;
     }
-    if rows.iter().all(|(elem, _)| here(elem)) {
+    if rows.iter().all(here) {
         close_up(&mut table);
     }
 
@@ -962,6 +965,78 @@ fn row_cells(row: &StructElem) -> impl Iterator<Item = &StructElem> {
     child_elements(row).filter(|e| matches!(e.struct_type, StructType::TH | StructType::TD))
 }
 
+/// A row of a table in the tags, and those of its cells that count.
+struct Row<'a> {
+    elem: &'a StructElem,
+    /// Whether it stands in a header group.
+    header: bool,
+    cells: Vec<&'a StructElem>,
+}
+
+impl<'a> Row<'a> {
+    fn of((elem, header): (&'a StructElem, bool)) -> Self {
+        let cells = row_cells(elem).collect();
+        Self {
+            elem,
+            header,
+            cells,
+        }
+    }
+}
+
+/// Take out of a row the cells of other pages, where they make it wider than
+/// the table.
+///
+/// Acrobat writes the names that each page of a worksheet prints again as one
+/// row, with the cells of all pages side by side: a table of two columns on 18
+/// pages got 37. Of such a row the cells of this page count, or of its first
+/// page where it does not reach this one. The others hold no text of the page.
+/// Where another row is wider than most by itself, all cells stay.
+fn leave_other_pages(rows: &mut [Row], page: u32) {
+    let widths = |rows: &[Row]| -> Vec<Option<usize>> {
+        let mut layout = Layout::new();
+        rows.iter().map(|row| layout.pass(&row.cells)).collect()
+    };
+    let before = widths(rows);
+    let mut count: HashMap<usize, usize> = HashMap::new();
+    for width in before.iter().flatten().filter(|width| **width > 0) {
+        *count.entry(*width).or_default() += 1;
+    }
+    let Some(usual) = count.into_iter().max_by_key(|&(width, rows)| (rows, width)) else {
+        return;
+    };
+    let wide = |width: &Option<usize>| width.is_none_or(|width| width > usual.0);
+    let mut taken = Vec::new();
+    for (i, _) in before.iter().enumerate().filter(|(_, width)| wide(width)) {
+        let cells = &mut rows[i].cells;
+        let mut marks = Vec::new();
+        let mut pages: Vec<Vec<u32>> = Vec::with_capacity(cells.len());
+        for cell in cells.iter() {
+            marks.clear();
+            collect_mcids(cell, &mut marks);
+            pages.push(marks.iter().map(|&(_, page)| page).collect());
+        }
+        let all = || pages.iter().flatten().copied();
+        let own = if all().any(|at| at == page) {
+            Some(page)
+        } else {
+            all().min()
+        };
+        let here = |pages: &Vec<u32>| pages.is_empty() || pages.iter().any(|&at| Some(at) == own);
+        let left = cells.iter().zip(&pages).filter(|(_, pages)| here(pages));
+        let left: Vec<&StructElem> = left.map(|(cell, _)| *cell).collect();
+        if left.len() == cells.len() {
+            break;
+        }
+        taken.push((i, std::mem::replace(cells, left)));
+    }
+    if widths(rows).iter().any(wide) {
+        for (i, cells) in taken {
+            rows[i].cells = cells;
+        }
+    }
+}
+
 /// The columns that merged cells of the rows above still cover.
 ///
 /// A row states only the cells that begin in it. All rows of the table count,
@@ -973,25 +1048,29 @@ struct Layout {
 }
 
 impl Layout {
+    fn new() -> Self {
+        Self {
+            width: 0,
+            covered: Vec::new(),
+        }
+    }
+
     /// `None` where every row states a cell for each column, and where the
     /// spans do not agree with the rows: a file can state a span and write out
     /// the covered cells as well.
-    fn of(rows: &[(&StructElem, bool)]) -> Option<Self> {
-        let counts: Vec<_> = rows.iter().map(|(row, _)| row_cells(row).count()).collect();
+    fn of(rows: &[Row]) -> Option<Self> {
+        let counts: Vec<_> = rows.iter().map(|row| row.cells.len()).collect();
         let even = |list: &[usize]| list.windows(2).all(|pair| pair[0] == pair[1]);
         let merged = rows
             .iter()
-            .any(|(row, _)| row_cells(row).any(|cell| !cell.attributes.is_empty()));
+            .any(|row| row.cells.iter().any(|cell| !cell.attributes.is_empty()));
         if !merged && even(&counts) {
             return None;
         }
-        let mut layout = Self {
-            width: 0,
-            covered: Vec::new(),
-        };
+        let mut layout = Self::new();
         let mut widths = Vec::with_capacity(rows.len());
-        for (row, _) in rows {
-            widths.push(layout.pass(row)?);
+        for row in rows {
+            widths.push(layout.pass(&row.cells)?);
         }
         let width = widths.iter().copied().max()?;
         // A few absurd spans must not turn a small file into a huge grid.
@@ -1010,10 +1089,10 @@ impl Layout {
     }
 
     /// Go on to the next row. Gives the width of this one, if it is possible.
-    fn pass(&mut self, row: &StructElem) -> Option<usize> {
+    fn pass(&mut self, cells: &[&StructElem]) -> Option<usize> {
         let mut column = 0;
         let mut tall = Vec::new();
-        for cell in row_cells(row) {
+        for cell in cells {
             let (high, wide) = cell_span(cell);
             while self.covered.get(column).is_some_and(|rows| *rows > 0) {
                 column += 1;
@@ -1254,40 +1333,12 @@ fn stand(row: &TableRow, free: &[usize], columns: &[Option<Extent>]) -> Option<V
 }
 
 /// Extract a single row (TR element).
-fn extract_row(
-    tr_elem: &StructElem,
-    text: &Marked,
-    force_header: bool,
-    page_filter: Option<u32>,
-) -> Result<TableRow, Error> {
-    let mut row = TableRow::new(force_header);
-
-    for child in &tr_elem.children {
-        match child {
-            StructChild::StructElem(elem) => match elem.struct_type {
-                StructType::TH => {
-                    // Header cell
-                    let cell = extract_cell(elem, text, true, page_filter)?;
-                    row.add_cell(cell);
-                }
-                StructType::TD => {
-                    // Data cell
-                    let cell = extract_cell(elem, text, false, page_filter)?;
-                    row.add_cell(cell);
-                }
-                _ => {
-                    // Skip other elements
-                }
-            },
-            StructChild::MarkedContentRef { .. } => {
-                // Skip direct content references
-            }
-            StructChild::ObjectRef(_, _) => {
-                // Skip object references
-            }
-        }
+fn extract_row(tagged: &Row, text: &Marked, page_filter: Option<u32>) -> Result<TableRow, Error> {
+    let mut row = TableRow::new(tagged.header);
+    for cell in &tagged.cells {
+        let header = cell.struct_type == StructType::TH;
+        row.add_cell(extract_cell(cell, text, header, page_filter)?);
     }
-
     Ok(row)
 }
 

@@ -682,3 +682,84 @@ def test_a_landscape_page_keeps_its_tables(tmp_path, matrix, rotate):
         found.append(doctwill.load(write(tmp_path / f"{turn}.pdf", objects)).content)
     assert "| Barrow 1 | 3011.5 | 3012.5 | 3013.5 | 3014.5 |" in found[0]
     assert found[0] == found[1]
+
+
+def printed_again(path, names, corner=False, last=()):
+    """A worksheet as Acrobat writes it: each page prints the names of the columns again, and one row of the tags
+    holds them all, page after page. `corner` puts an empty cell before each row, `last` are cells for the last row."""
+    first, objects, parts, rows = 3, {}, [], []
+    number, head = 40, []
+    blank = "<</Type/StructElem/S/TD/P 12 0 R>>".encode()
+    for n, depots in enumerate(names):
+        page, content = first + 2 * n, []
+        table = [("Depot", "Coal"), *((name, f"{n}{i}.5") for i, name in enumerate(depots, 1))]
+        for r, row in enumerate(table):
+            cells = []
+            for c, text in enumerate(row):
+                mark = 2 * r + c
+                content.append(
+                    f"/TD<</MCID {mark}>>BDC BT /F 9 Tf {X[c]} {700 - 18 * r} Td ({text}) Tj ET EMC"
+                )
+                objects[number] = f"<</Type/StructElem/S/TD/P 12 0 R/Pg {page} 0 R/K {mark}>>".encode()
+                cells.append(number)
+                number += 1
+            if corner and (r or not n):
+                objects[number] = blank
+                cells.insert(0, number)
+                number += 1
+            if r:
+                rows.append(cells)
+            else:
+                head += cells
+        objects[page] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F 7 0 R>>>>"
+            b"/StructParents %d>>" % (page + 1, n)
+        )
+        objects[page + 1] = stream("\n".join(content).encode())
+        parts.append(b"%d 0 R" % page)
+    for _ in last:
+        objects[number] = blank
+        rows[-1].append(number)
+        number += 1
+    kids = []
+    for cells in [head, *rows]:
+        listed = " ".join(f"{cell} 0 R" for cell in cells)
+        objects[number] = f"<</Type/StructElem/S/TR/P 12 0 R/K[{listed}]>>".encode()
+        kids.append(f"{number} 0 R")
+        number += 1
+    font = objects.pop(7, None), objects.pop(8, None)
+    objects = {
+        **objects,
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count %d/Kids[%s]>>" % (len(parts), b" ".join(parts)),
+        7: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/Document/P 10 0 R/K 12 0 R>>",
+        12: f"<</Type/StructElem/S/Table/P 11 0 R/K[{' '.join(kids)}]>>".encode(),
+    }
+    assert font == (None, None)
+    return write(path, dict(sorted(objects.items())))
+
+
+DEPOTS = [["Aldby", "Barrow", "Corley"], ["Denham", "Elsdon", "Formby"]]
+
+
+@pytest.mark.parametrize("corner", [False, True])
+def test_names_that_each_page_prints_again_make_no_columns(tmp_path, corner):
+    """The row of the names has four cells in the tags, two for each page, and the table two columns."""
+    doc = doctwill.load(printed_again(tmp_path / "a.pdf", DEPOTS, corner))
+    rows = [[cell for cell in row if cell] if corner else row for row in rows_of(doc)]
+    assert rows == [
+        ["Depot", "Coal"],
+        *([name, f"0{i}.5"] for i, name in enumerate(DEPOTS[0], 1)),
+        ["Depot", "Coal"],
+        *([name, f"1{i}.5"] for i, name in enumerate(DEPOTS[1], 1)),
+    ], doc.content
+    assert max(line.count("|") for line in doc.content.split("\n")) == (4 if corner else 3)
+
+
+def test_a_row_that_is_wider_by_itself_keeps_its_columns(tmp_path):
+    """Two more cells in the last row: they are not of another page, so the table is as wide as the tags say."""
+    doc = doctwill.load(printed_again(tmp_path / "a.pdf", DEPOTS, last=("", "")))
+    for word in ("Depot", "Coal", *DEPOTS[0], *DEPOTS[1], "03.5", "13.5"):
+        assert word in doc.content, doc.content
