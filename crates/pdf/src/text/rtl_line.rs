@@ -429,7 +429,7 @@ fn settle(units: &mut [Unit], arabic: bool, written: bool) {
         let class = match units[i].first {
             // The end of a clause that was typed along with its Latin word.
             c if ends_clause(c) && blank(after) => before.filter(|&c| c == LEFT),
-            '-' | '+' | '\u{2212}' if blank(before) && digit(after) => after,
+            '-' | '+' | '\u{2212}' if blank(before) && digit(after) && of_number(units, i) => after,
             '%' | '\u{66a}' if digit(before) => before,
             // No number of these scripts begins with it.
             '%' | '\u{66a}' if digit(after) => Some(RIGHT),
@@ -440,6 +440,32 @@ fn settle(units: &mut [Unit], arabic: bool, written: bool) {
         }
     }
     settle_brackets(units, written);
+}
+
+/// Whether the sign on the left side of a number is its minus or plus sign: the
+/// number has a fraction, it stands in a row of three or more, or it is that of a
+/// telephone, `+972-4-829`. Whoever reads from the right meets another whole
+/// number before that sign: `1-` begins an item, `31- 40` is a span, `18+` an age.
+fn of_number(units: &[Unit], sign: usize) -> bool {
+    let digit = |u: &Unit| u.class == DIGIT || u.class == ARABIC_DIGIT;
+    let part = |u: &Unit| digit(u) || matches!(u.first, '.' | ',' | '/' | '\u{66b}' | '\u{66c}');
+    let end = units[sign + 1..].iter().take_while(|&u| part(u)).count();
+    let number = &units[sign + 1..sign + 1 + end];
+    let slashes = number.iter().filter(|u| u.first == '/').count();
+    let parted = number.windows(2).any(|u| !digit(&u[0]) && digit(&u[1]));
+    let word = units[sign + 1..].iter().take_while(|u| u.class != BLANK);
+    let telephone = units[sign].first == '+' && word.filter(|u| digit(u)).nth(3).is_some();
+    if units[sign].first == '\u{2212}' || telephone || parted && slashes < 2 {
+        return true;
+    }
+    // Enough of the line to hold three numbers.
+    let near = &units[sign.saturating_sub(64)..units.len().min(sign + 64)];
+    let row = |u: &&Unit| part(u) || matches!(u.class, BLANK | '+' | '$');
+    let at = sign.min(64);
+    let from = at - near[..at].iter().rev().take_while(row).count();
+    let to = at + near[at..].iter().take_while(row).count();
+    let words = near[from..to].split(|u| u.class == BLANK);
+    words.filter(|word| word.iter().any(digit)).nth(2).is_some()
 }
 
 /// The levels of UAX #9 for the units of a painted line.

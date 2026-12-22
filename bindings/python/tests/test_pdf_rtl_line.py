@@ -14,14 +14,14 @@ TURN = str.maketrans("()[]", ")(][")
 
 def face(chars):
     cmap = [b"%d beginbfchar" % len(chars)]
-    cmap += [b"<%02x><%04x>" % (i, ord(char)) for i, char in enumerate(chars, 65)]
+    cmap += [b"<%02x><%s>" % (i, char.encode("utf-16-be").hex().encode()) for i, char in enumerate(chars, 65)]
     cmap.append(b"endbfchar")
     return stream(to_unicode(b"\n".join(cmap)))
 
 
 def draw(tmp_path, lines, *, base="rtl", order="read", seen=False):
     """Each line holds its runs in the order in which they are read, `(font, text)`: R is set from right to left, L from left to
-    right, and S is a sign of a right-to-left run in a font of its own. `order` tells whether the runs are drawn as they are read
+    right, S is a sign of a right-to-left run in a font of its own, and B is like R in bold type. `order` tells whether the runs are drawn as they are read
     or from left to right; `seen` whether the file names a bracket by its shape instead of by the sign that was written."""
     chars = letters(lines)
     draws = []
@@ -43,7 +43,7 @@ def letters(lines):
     return sorted({c for line in lines for _, text in line for c in text + text.translate(TURN)})
 
 
-def read(tmp_path, chars, draws):
+def read(tmp_path, chars, draws, more=()):
     font = b"<</Type/Font/Subtype/TrueType/BaseFont/%s/FirstChar 65/LastChar %d/Widths[" + b"600 " * len(
         chars
     )
@@ -51,12 +51,13 @@ def read(tmp_path, chars, draws):
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 300]/Contents 4 0 R"
-        b"/Resources<</Font<</R 5 0 R/L 6 0 R/S 7 0 R>>>>>>",
+        b"/Resources<</Font<</R 5 0 R/L 6 0 R/S 7 0 R/B 9 0 R>>>>>>",
         4: stream(b"\n".join(draws)),
         8: face(chars),
     }
-    for number, name in enumerate((b"Rose", b"Lily", b"Sage"), 5):
+    for number, name in ((5, b"Rose"), (6, b"Lily"), (7, b"Sage"), (9, b"Rose-Bold")):
         objects[number] = font % (name, 64 + len(chars)) + b"]/ToUnicode 8 0 R>>"
+    objects.update(more)
     text = doctwill.load(write(tmp_path / "page.pdf", objects)).content
     text = "".join(c for c in text if unicodedata.category(c) != "Cf")
     return [
