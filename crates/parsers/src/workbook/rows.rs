@@ -340,7 +340,7 @@ impl<'a> Frame<'a> {
     /// remark or a figure of its own, so that nothing says the header speaks about it.
     fn is_loose(&self, i: usize) -> bool {
         let lines = &self.table.lines;
-        let gap = |i: usize| i < lines.len() && lines[i].row > lines[i - 1].row + 1;
+        let gap = |i: usize| i < lines.len() && lines[i].at > lines[i - 1].at + 1;
         i > self.table.body
             && !self.table.headers().is_empty()
             && lines[i].cells.len() * 2 < self.table.columns.len()
