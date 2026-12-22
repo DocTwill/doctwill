@@ -109,15 +109,16 @@ def test_notes_are_counted_per_slide_including_hidden_slides(tmp_path, ext, make
         return
     # The notes of a shown slide follow its own text, labelled, and cite the notes of that slide.
     (packet,) = item.chunks
-    assert packet["text"] == f"Public 0\nNotes\n{PRIVATE}\n再讀\nPublic 1\nPublic 2"
+    title = "## " * (ext == "pptx")
+    assert packet["text"] == f"{title}Public 0\nNotes\n{PRIVATE}\n再讀\n{title}Public 1\n{title}Public 2"
     (note,) = [e for e in packet["evidence"] if e["type"] == "notes"]
     assert note["slide"] == 1 and packet["text"][slice(*note["span"])] == f"{PRIVATE}\n再讀"
     found = {packet["text"][slice(*u["span"])]: u["source_ids"] for u in packet.units}
     assert found == {
-        "Public 0": ["g1"],
+        f"{title}Public 0": ["g1"],
         f"Notes\n{PRIVATE}\n再讀": [note["id"]],
-        "Public 1": ["g3"],
-        "Public 2": ["g4"],
+        f"{title}Public 1": ["g3"],
+        f"{title}Public 2": ["g4"],
     }
     assert [c["packet"]["text"] for c in chunks] == [packet["text"]]
 
@@ -161,11 +162,11 @@ def test_a_slide_that_shows_nothing_but_has_notes_gives_a_passage_of_its_notes(t
     # The passages give the notes, so the reader's warning does not hold for them; the text still counts them.
     assert item.hidden_content == {"notes": 1} and item.status == "ok" and not item.warnings
     (packet,) = item.chunks
-    assert packet["text"] == "Notes\nBegrüßung:\nZiele des Projekts nennen.\nZeitplan"
+    assert packet["text"] == "Notes\nBegrüßung:\nZiele des Projekts nennen.\n## Zeitplan"
     assert [(e["type"], e["slide"]) for e in packet["evidence"]] == [("notes", 1), ("slide", 2)]
     assert [packet["text"][slice(*u["span"])] for u in packet.units] == [
         "Notes\nBegrüßung:\nZiele des Projekts nennen.",
-        "Zeitplan",
+        "## Zeitplan",
     ]
 
 

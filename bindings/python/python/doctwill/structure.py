@@ -8,6 +8,8 @@ from collections import Counter
 from dataclasses import replace
 from statistics import median
 
+from ._index import heading_text
+
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
     r"^(?:(?:chapter|part|appendix|annex|book|volume)\s+(?:[A-Z]|\d+|[IVXLCDM]+)\b|第[零〇一二三四五六七八九十百千兩0-9]+[編章篇]|[壹貳參肆伍陸柒捌玖拾佰]+\s*、)",
@@ -620,12 +622,12 @@ def _without_furniture(text, ancestors, furniture):
     it to drown, and a number alone names nothing."""
     lines, changed = text.split("\n"), False
     for i, line in enumerate(lines):
-        parts = line.split(" › ")
+        parts = heading_text(line).split(" › ")
         if not all(p in ancestors for p in parts):
             continue
-        kept = " › ".join(p for p in parts if _shape(p) not in furniture)
-        if kept != line:
-            lines[i], changed = kept or None, True
+        kept = [p for p in parts if _shape(p) not in furniture]
+        if len(kept) < len(parts):
+            lines[i], changed = " › ".join(kept) or None, True
     kept = "\n".join(line for line in lines if line is not None)
     return kept if changed and any(c.isalpha() for c in kept) else text
 

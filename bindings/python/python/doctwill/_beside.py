@@ -189,7 +189,7 @@ def cut(chunk, head, texts):
 def paragraphs(lookup, chunk, _, head):
     """The paragraphs of a chunk: its blocks, where they stand in it one below the other, else all of it as one."""
     body, slide = headless(chunk.text, head), chunk.sources[0].get("slide")
-    pieces = [lookup[key].text for key in chunk.block_ids]
+    pieces = [lookup[key].line for key in chunk.block_ids]
     if "\n".join(pieces) != body or len(set(chunk.block_ids)) < len(pieces):
         return [
             _Text(head, slide, body, chunk.block_ids, chunk.sources, _places(lookup, chunk.block_ids, body))
@@ -210,7 +210,7 @@ def _places(lookup, keys, body):
     others, such as a caption behind the heading, or in all of it where the text words it otherwise."""
     out, at = [], 0
     for key in keys:
-        text = lookup[key].text
+        text = lookup[key].line
         start = find(body, text, at) if text else -1
         end = start + len(text)
         if start < 0:

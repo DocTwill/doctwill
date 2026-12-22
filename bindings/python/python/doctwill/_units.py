@@ -23,7 +23,18 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
-from ._index import _ADDRESS, LITERAL, passage, project, shared, table, unlinked
+from ._index import (
+    _ADDRESS,
+    LITERAL,
+    headed,
+    heading_text,
+    passage,
+    project,
+    shared,
+    table,
+    unlinked,
+    unsigned,
+)
 from ._merged import TITLE, wide
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
@@ -180,8 +191,6 @@ def units(packet, primary=None, size=UNIT, measure=None):
         while k < len(lines) and lines[k][1] <= b:
             owner[k] = key
             k += 1
-    path = packet.get("context") or []
-    first = text[: lines[0][1]]
     # The first line of the table, or the heading line right above it, and the first line below the table. That heading
     # names the text below the table too.
     top, below, over = 0, len(lines), ""
@@ -253,7 +262,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     context = [
         a < b
         and (
-            (i == 0 and bool(path) and (first == " › ".join(path) or first in path))
+            (i == 0 and headed(packet, text[:b]))
             or bool(spans and owner[i] is None)
             or (rule is not None and top <= i <= rule)
             or i in marks
@@ -916,13 +925,13 @@ def _continued(packet, text, lines, table_of, headers):
 
 
 def _announces(line, measure):
-    """Whether a line is the title of what follows it, though the document does not mark it as a heading: a short line
-    that is bold from end to end and no sentence, or one with a colon at its end."""
+    """Whether a line is the title of what follows it: a short heading, or where the document does not mark it as one, a
+    short line that is bold from end to end and no sentence, or one with a colon at its end."""
     line = line.strip()
     bare = line.rstrip("*_ ")
     if line.startswith("|") or not _LETTER.search(bare):
         return False
-    if not bare.endswith((":", "：")):
+    if not bare.endswith((":", "：")) and heading_text(line) == line:
         plain = line.split("**")[::2]
         if len(plain) < 2 or any(part.strip("*_ ") for part in plain) or bare.endswith(_ENDS):
             return False
@@ -1074,8 +1083,9 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
     marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the rows that name the
     group of its first row."""
+    # The heading that a later unit repeats reads as it does in the first one.
+    lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
-        # The heading that a later unit repeats reads as it does in the first one.
         lead = [unlinked(line) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"

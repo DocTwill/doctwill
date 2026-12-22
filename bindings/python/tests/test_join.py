@@ -296,7 +296,7 @@ def test_ingest_joins_short_neighbours_and_keeps_every_source(tmp_path):
     (doc,) = doctwill.ingest(path, chunk_size=200)
     packets = [p for _, p in doc.records()]
     texts = [p["text"] for p in packets]
-    assert texts[0].startswith("Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
+    assert texts[0].startswith("# Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
     assert all(t.strip("`\n *") for t in texts)
     assert sum(len(p["evidence"]) for p in packets) == 6 + 40 + 1
     assert all(count_tokens(t) <= 200 for t in texts)
