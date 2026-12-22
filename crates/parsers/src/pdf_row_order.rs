@@ -4,6 +4,7 @@
 use super::columns::{Gaps, parted};
 use super::compose::BULLETS;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
+use doctwill_core::is_currency;
 use doctwill_pdf::layout::TextSpan;
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
@@ -56,16 +57,39 @@ impl Line<'_> {
     /// The cell which a run of size `em` goes on, or the place of a new one.
     ///
     /// A row may be painted in two passes, its values first and then the name
-    /// before them. The second pass is the same row if its places are free.
-    fn place(&self, start: f32, end: f32, em: f32) -> Option<(usize, bool)> {
+    /// before them. The second pass is the same row if its places are free:
+    /// blanks before or behind a value take none.
+    fn place(&self, start: f32, ink: (f32, f32), em: f32) -> Option<(usize, bool)> {
         let last = &self.cells[self.at];
-        let free = |k: usize| self.cells.get(k).is_none_or(|next| end <= next.start);
-        if start >= last.start - 0.25 * em && free(self.at + 1) {
+        let next = self.cells.get(self.at + 1);
+        if ink.0 >= last.ink.0 - 0.25 * em && next.is_none_or(|next| ink.1 <= next.ink.0) {
             let new = start - last.end >= em * 0.5;
             return Some((self.at + usize::from(new), new));
         }
-        let k = self.cells.partition_point(|c| c.start < start);
-        (free(k) && (k == 0 || self.cells[k - 1].end <= start)).then_some((k, true))
+        let k = self.cells.partition_point(|c| c.ink.0 < ink.0);
+        let after = self.cells.get(k).is_none_or(|next| ink.1 <= next.ink.0);
+        (after && (k == 0 || self.cells[k - 1].ink.1 <= ink.0)).then_some((k, true))
+    }
+
+    /// Puts the sign of a currency into the cell of the amount behind it.
+    fn sign_amounts(&mut self) {
+        let sign = |cell: &Cell| cell.text.len() < 8 && is_currency(&cell.text);
+        for k in (1..self.cells.len()).rev() {
+            let amount = &self.cells[k];
+            if !sign(&self.cells[k - 1])
+                || sign(amount)
+                || amount.text.contains(char::is_alphabetic)
+            {
+                continue;
+            }
+            let amount = self.cells.remove(k);
+            let cell = &mut self.cells[k - 1];
+            cell.end = amount.end;
+            cell.ink.1 = amount.ink.1;
+            cell.runs.extend(amount.runs);
+            cell.text.push(' ');
+            cell.text.push_str(&amount.text);
+        }
     }
 
     fn counted(&self) -> bool {
@@ -252,10 +276,12 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
             return None;
         }
         let right = x + s.bbox.width;
+        let drawn = ink(s, x);
+        // Lines below each other are further apart than a third of the larger one.
         let place = rows
             .last()
-            .filter(|r| r.axis == axis && (r.y - y).abs() <= 0.35 * em)
-            .and_then(|r| r.place(x, right, em));
+            .filter(|r| r.axis == axis && (r.y - y).abs() <= 0.35 * em.max(r.em))
+            .and_then(|r| r.place(x, drawn, em));
         if place.is_none() {
             rows.push(Line {
                 axis,
@@ -311,13 +337,23 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
             }
             c.text.push_str(t);
             c.end = c.end.max(right);
-            c.ink.1 = c.ink.1.max(ink(s, x).1);
+            c.ink.1 = c.ink.1.max(drawn.1);
             c.runs.push((s, joined || sep.is_empty()));
         } else {
+            // The blanks around a value end where another one stands.
+            let (mut start, mut end) = (x, right);
+            if let Some(next) = row.cells.get_mut(at) {
+                end = end.min(next.ink.0);
+                next.start = next.start.max(end);
+            }
+            if let Some(before) = at.checked_sub(1).map(|k| &mut row.cells[k]) {
+                start = start.max(before.ink.1);
+                before.end = before.end.min(start);
+            }
             let cell = Cell {
-                start: x,
-                end: right,
-                ink: ink(s, x),
+                start,
+                end,
+                ink: drawn,
                 runs: vec![(s, false)],
                 text: t.to_owned(),
             };
@@ -515,6 +551,7 @@ pub(super) fn recover(
         rows = wrapped(rows);
         bands(&rows, current)?
     };
+    rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
     // group only on a single table with at least three aligned columns.
     // Keep any wrapped first label with its values and leave other axes alone.
