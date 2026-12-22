@@ -430,6 +430,44 @@ def test_a_web_archive_holds_a_page_for_each_sheet():
         assert not book.warnings
 
 
+def test_load_leaves_out_the_hidden_sheets_of_a_web_archive(tmp_path):
+    hidden = "<x:WorksheetOptions><x:Visible>{}</x:Visible></x:WorksheetOptions>"
+    names = [("First", "sheet001.htm", ""), ("SECRET", "sheet002.htm", hidden.format("SheetHidden"))]
+    names += [
+        ("SECRET", "sheet003.htm", hidden.format("SheetVeryHidden")),
+        ("Last", "sheet004.htm", hidden.format("SheetVisible")),
+    ]
+    data = archive(
+        ("Book.htm", "html", book_page(*names)),
+        ("Book_files/sheet001.htm", "html", page(grid(("a", "b"), ("1", "2")) + "<img src=image002.png>")),
+        (
+            "Book_files/sheet002.htm",
+            "html",
+            page("<p>SECRET</p><img src=image001.png><img src=image002.png>"),
+        ),
+        ("Book_files/sheet003.htm", "html", page(grid(("SECRET", "c"), ("3", "4")))),
+        ("Book_files/sheet004.htm", "html", page("<p>The end</p>")),
+        ("Book_files/image001.png", "png", b"\x89PNG\r\n\x1a\n" + bytes(40)),
+        ("Book_files/image002.png", "png", b"\x89PNG\r\n\x1a\n" + bytes(41)),
+    )
+    for name in ("a.xls", "a.eml"):
+        document = doctwill.load_bytes(name, data)
+        assert document.metadata["format"] == "eml"
+        assert "| 1 | 2 |" in document.content and "The end" in document.content
+        assert "SECRET" not in document.content and "image001" not in document.content
+        assert "image002.png" in document.content
+        assert document.metadata["hidden_content"] == {"sheets": 2, "pictures": 1}
+        (tmp_path / name).write_bytes(data)
+        (given,) = doctwill.ingest(tmp_path / name)
+        passages = [text for text, _ in given.records()]
+        assert "The end" in repr(passages) and "SECRET" not in repr(passages)
+    # A mail can hold a page of the same name.
+    plain = archive(
+        ("Book.htm", "html", page("<p>one</p>")), ("Book_files/sheet002.htm", "html", page("<p>two</p>"))
+    )
+    assert "two" in doctwill.load_bytes("a.xls", plain).content
+
+
 def test_a_web_archive_of_one_page():
     data = archive(("report.htm", "html", page(grid(("a", "b"), ("1", "2")))))
     with read(data) as book:

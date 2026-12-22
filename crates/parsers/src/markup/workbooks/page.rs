@@ -15,7 +15,11 @@ use crate::{
 use doctwill_core::{Error, Limits, Result, invalid};
 use htmd::{HtmlToMarkdown, node::NodeAttrs};
 use regex::Regex;
-use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 /// Most number formats of a workbook, as in Excel.
 const MAX_LOOKS: usize = 64_000;
@@ -222,6 +226,15 @@ fn listed(text: &str, most: usize) -> Vec<Listed> {
                 },
             })
         })
+        .collect()
+}
+
+/// The files of the sheets that a page names as hidden
+pub(in crate::markup) fn hidden_sheets(text: &str) -> HashSet<String> {
+    let sheets = listed(text, usize::MAX).into_iter();
+    sheets
+        .filter(|sheet| sheet.state != "visible")
+        .filter_map(|sheet| Some(file_name(sheet.source.as_deref()?).to_owned()))
         .collect()
 }
 
@@ -517,7 +530,7 @@ fn book(parts: &[mail::Part], name: &str, caps: Caps) -> Result<Book> {
 }
 
 /// The last part of an address. Archives write whole addresses, and pages short ones.
-fn file_name(address: &str) -> &str {
+pub(in crate::markup) fn file_name(address: &str) -> &str {
     let name = address.rsplit(['/', '\\']).next();
     name.unwrap_or(address).trim()
 }

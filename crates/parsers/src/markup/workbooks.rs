@@ -6,6 +6,8 @@ mod page;
 mod values;
 mod xml;
 
+pub(super) use page::{file_name, hidden_sheets};
+
 use crate::{
     route,
     xls_book::{Book, Caps},

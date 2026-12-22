@@ -1011,7 +1011,10 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
         }
         leaves.push((id, other));
     }
-    let hidden = hidden_pictures(message, &leaves, out)?;
+    let sheets = hidden_sheets(message);
+    leaves.retain(|(id, _)| !sheets.contains(id));
+    html::note_hidden(out, &[("sheets", sheets.len())]);
+    let hidden = hidden_pictures(message, &leaves, &sheets, out)?;
     let mut seen = HashSet::new();
     let mut duplicates = 0;
     let mut parts = Vec::new();
@@ -1046,11 +1049,36 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
     Ok((parts, duplicates))
 }
 
+/// The pages of a web archive that its first page names as hidden sheets of a workbook.
+fn hidden_sheets(message: &Message) -> HashSet<usize> {
+    let mut pages = message.parts.iter().enumerate().filter_map(|(id, part)| {
+        let PartType::Html(text) = &part.body else {
+            return None;
+        };
+        Some((id, text, part.content_location()))
+    });
+    let Some((_, main, _)) = pages.next() else {
+        return HashSet::new();
+    };
+    let mut pages = pages.peekable();
+    if pages.peek().is_none() {
+        return HashSet::new();
+    }
+    let hidden = super::workbooks::hidden_sheets(main);
+    let within = |place: &str| hidden.contains(super::workbooks::file_name(place));
+    pages
+        .filter(|(_, _, place)| place.is_some_and(within))
+        .map(|(id, ..)| id)
+        .collect()
+}
+
 /// Content-IDs and Content-Locations belong to this message only.
 /// Do not inspect the markup if there is no picture to resolve.
+/// What only the hidden `sheets` of a workbook show is hidden too.
 fn hidden_pictures(
     message: &Message,
     selected: &[(usize, bool)],
+    sheets: &HashSet<usize>,
     out: &mut Builder,
 ) -> Result<HashSet<usize>> {
     let pictures: Vec<_> = selected
@@ -1152,7 +1180,7 @@ fn hidden_pictures(
                 }
             }
             if !refs.is_empty() {
-                if !style && (unseen::within(element) || node.copy()) {
+                if sheets.contains(&index) || !style && (unseen::within(element) || node.copy()) {
                     if node.tag() == "img"
                         && selected.contains(&index)
                         && unseen.counts.iter().any(|c| c.0 == "pictures")
