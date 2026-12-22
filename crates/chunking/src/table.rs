@@ -105,6 +105,8 @@ pub struct Piece {
     pub index: String,
     /// The blocks that it shows. Those of the lines that it only repeats are not among them.
     pub blocks: Vec<usize>,
+    /// The columns that it shows, from left to right, where these are not all of them.
+    pub columns: Option<Vec<Range<usize>>>,
     /// Counts the pages that the table has gone through.
     pub area: usize,
 }
@@ -267,6 +269,8 @@ struct Open {
     text: String,
     index: String,
     blocks: Vec<usize>,
+    /// The columns of its rows.
+    columns: Vec<Range<usize>>,
     size: usize,
     /// Whether the names of the columns stand in it.
     named: bool,
@@ -904,6 +908,8 @@ impl<'a> Filler<'a> {
         };
         open.add(line);
         open.blocks.push(block);
+        open.columns.clear();
+        open.columns.push(0..self.width);
         open.named |= whole;
         self.groups[0].open = Some(open);
     }
@@ -938,6 +944,7 @@ impl<'a> Filler<'a> {
                 text: text.clone(),
                 index: index.clone(),
                 blocks,
+                columns: None,
                 area: 0,
             };
             self.done.push((0, piece));
@@ -1128,6 +1135,7 @@ impl<'a> Filler<'a> {
             },
             false => self.titled(1, self.groups[g].names.size + row_size),
         };
+        open.columns = self.columns(g);
         let group = &mut self.groups[g];
         open.blocks.append(&mut group.header);
         open.add(&group.names);
@@ -1176,6 +1184,7 @@ impl<'a> Filler<'a> {
         }
         let mut above = Open::default();
         above.add(&self.titles[1]);
+        above.columns.push(0..self.labels);
         let mut fields = Vec::new();
         for (n, cell) in cells.iter().enumerate() {
             let name = match shorten(&self.names[cell.column], quarter) {
@@ -1187,10 +1196,12 @@ impl<'a> Filler<'a> {
             let line = format!("{name}{text}");
             let size = self.room.of(&line);
             let label = cell.column < self.labels || n == 0;
+            let columns = cell.column..cell.right + 1;
             if label && short(&text) && above.size + size <= self.room.size / 2 {
                 above.push(&line, if amount { "" } else { &line }, size);
+                above.columns.push(columns);
             } else {
-                fields.push((name, text, amount));
+                fields.push((name, text, amount, columns));
             }
         }
         let limit = self.room.size + 1;
@@ -1209,12 +1220,13 @@ impl<'a> Filler<'a> {
             text: above.text.clone(),
             index: above.index.clone(),
             blocks: blocks.clone(),
+            columns: above.columns.clone(),
             size: above.size,
             named: true,
         };
         let mut open = begin();
         let mut done = Vec::new();
-        for (name, text, amount) in &fields {
+        for (name, text, amount, columns) in &fields {
             let mut rest = text.as_str();
             while !rest.is_empty() {
                 let mut end = rest.len();
@@ -1240,6 +1252,7 @@ impl<'a> Filler<'a> {
                     index::line(&line)
                 };
                 open.push(&line, &index, size);
+                open.columns.push(columns.clone());
                 rest = rest[end..].trim_start();
             }
         }
@@ -1254,6 +1267,7 @@ impl<'a> Filler<'a> {
             let open = Open {
                 text: part.into(),
                 blocks: vec![block],
+                columns: self.columns(g),
                 ..Open::default()
             };
             self.push(g, open);
@@ -1299,9 +1313,15 @@ impl<'a> Filler<'a> {
             text: open.text,
             index,
             blocks: open.blocks,
+            columns: together(open.columns).filter(|all| all[0] != (0..self.width)),
             area: self.area,
         };
         self.done.push((g, piece));
+    }
+
+    /// The columns of a group, with the labels that it repeats.
+    fn columns(&self, g: usize) -> Vec<Range<usize>> {
+        vec![0..self.labels, self.groups[g].columns.clone()]
     }
 
     fn finish(&mut self, g: usize) {
@@ -1324,6 +1344,7 @@ impl<'a> Filler<'a> {
             }
             all.push(&open.text, &open.index, 0);
             all.blocks.extend(open.blocks);
+            all.columns.extend(open.columns);
         }
         all.blocks.sort_unstable();
         all.blocks.dedup();
@@ -1359,6 +1380,20 @@ impl<'a> Filler<'a> {
         self.alone(1);
         self.area = area;
     }
+}
+
+/// Columns from left to right, and those side by side as one range. None where there are none.
+fn together(mut columns: Vec<Range<usize>>) -> Option<Vec<Range<usize>>> {
+    columns.retain(|range| !range.is_empty());
+    columns.sort_unstable_by_key(|range| range.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(columns.len());
+    for range in columns {
+        match out.last_mut().filter(|last| range.start <= last.end) {
+            Some(last) => last.end = last.end.max(range.end),
+            None => out.push(range),
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The start of a text, on one line.

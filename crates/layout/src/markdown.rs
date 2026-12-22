@@ -146,13 +146,20 @@ pub(super) fn table(
     };
     let rule = rest.next().map(|(_, rule)| rule);
     block(out, line, rule, Kind::TableHeader, at + 1)?;
-    let (mut rows, mut end) = (1, at + 1);
+    let (mut rows, mut end, mut full) = (1, at + 1, None);
     while let Some((i, line)) = rest.next_if(|&(_, line)| is_row(line)) {
+        let place = out.place();
+        let written = out.append("\n");
+        let written = written.and_then(|()| block(out, line, None, Kind::TableRow, i + 1));
+        if let Err(error) = written {
+            // The rows above are still a table.
+            out.back(place);
+            full = Some(error);
+            break;
+        }
         rows += 1;
         end = i;
         list(rows, line);
-        out.append("\n")?;
-        block(out, line, None, Kind::TableRow, i + 1)?;
     }
     out.doc.tables.push(Table {
         source: Source::Lines {
@@ -176,5 +183,5 @@ pub(super) fn table(
         cells: listed,
         parent_cell: None,
     });
-    Ok(end - at)
+    full.map_or(Ok(end - at), Err)
 }
