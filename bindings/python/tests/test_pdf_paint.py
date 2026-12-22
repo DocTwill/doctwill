@@ -74,6 +74,27 @@ def test_borderless_table_painted_row_by_row(tmp_path):
     assert doc.metadata.get("reflowed_pages") == [1]
 
 
+def test_a_move_of_the_pen_parts_the_words_of_a_bold_title(tmp_path):
+    """Narrow type has narrow blanks: here the pen moves by 0.13 em between two words.
+
+    With the words of the titles joined, the reading in paint order lacked words of the
+    page and was dropped, and the table with it."""
+    path = tmp_path / "titles.pdf"
+    page = canvas(path)
+    table(page, 660)
+    for x, title in ((72, "Budget of the coast"), (320, "Plan for all ports")):
+        page.setFont("Helvetica-Bold", 12)
+        words = " -131 ".join(" 25 ".join(f"({c})" for c in word) for word in title.split())
+        page._code.append(f"BT 1 0 0 1 {x} 300 Tm [{words}] TJ ET")
+    column = ["and the boats leave it in the morning", "The harbour lies behind the old town wall"] * 4
+    for x in (72, 320):
+        lines(page, x, 280, column, lead=14)
+    page.save()
+    text = doctwill.load(path).content
+    assert rows(text) == TABLE
+    assert "Budget of the coast" in text and "Plan for all ports" in text
+
+
 def covering(path, *, header_wraps=False):
     page = canvas(path)
     xs = [72, 220, 360]

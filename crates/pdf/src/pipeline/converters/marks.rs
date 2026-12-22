@@ -235,11 +235,15 @@ impl Marks {
     }
 
     /// Whether a span begins its line and words stand behind it: a sign there tells how they are
-    /// meant, also where it marks no item.
+    /// meant, also where it marks no item. The same sign at the other end of the line makes an
+    /// ornament of both, as in "— Page 3 —".
     pub fn leads(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
-        let sign = |c: char| kind(c).is_some_and(|kind| kind != Kind::Private);
+        let sign = |c: &char| kind(*c).is_some_and(|kind| kind != Kind::Private);
+        let first = spans[at].span.text.trim_start().chars().next();
         self.begins(at)
-            && spans[at].span.text.trim_start().starts_with(sign)
+            && first
+                .filter(sign)
+                .is_some_and(|c| c != self.lines[self.of[at]].end)
             && word(
                 (spans[at + 1..self.lines[self.of[at]].to].iter())
                     .flat_map(|s| s.span.text.chars()),
