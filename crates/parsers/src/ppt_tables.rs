@@ -21,7 +21,10 @@ use office_oxide::{
     ir::{Element, InlineContent, List, Paragraph, Table, TableCell, TableRow, TextSpan},
     ppt::PptDocument,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 const DOCUMENT: u16 = 0x03E8;
 pub(crate) const SLIDE: u16 = 0x03EE;
@@ -64,15 +67,21 @@ struct TableSpec {
 }
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
-/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts.
-pub(crate) fn apply(streams: &DeckStreams, deck: Option<&PptDocument>, ir: &mut DocumentIR) {
+/// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
+/// notes, if `spoken` has them.
+pub(crate) fn apply(
+    streams: &DeckStreams,
+    deck: Option<&PptDocument>,
+    ir: &mut DocumentIR,
+    spoken: &mut [Rc<str>],
+) {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
     if streams.encrypted() {
         return;
     }
     let live = Live::read(main, current_user);
     if let (Some(live), Some(deck)) = (&live, deck) {
-        crate::ppt_lists::apply(live, deck, ir);
+        crate::ppt_lists::apply(live, deck, ir, spoken);
     }
     let has_tables = memchr::memmem::find(main, &[0x9F, 0x03]).is_some();
     let has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()

@@ -62,9 +62,12 @@ def persist(place: int, name: int, texts: int = 0) -> bytes:
     return ppt_record(0x03F3, struct.pack("<IIiII", place, 0, texts, name, 0))
 
 
-def document(slides, outline=(), notes=(), first_number=1) -> bytes:
-    """The list of the masters, of the slides with the outline of the first, and of the notes."""
+def document(slides, outline=(), notes=(), first_number=1, fonts=()) -> bytes:
+    """The fonts, and the list of the masters, of the slides with the outline of the first, and of the notes."""
     atom = ppt_record(0x03E9, struct.pack("<32xHH4x", first_number, 0), version=1)
+    names = [name.encode("utf-16-le").ljust(64, b"\0") + b"\0\0\4\0" for name in fonts]
+    entities = (ppt_record(0x0FB7, name, instance=place) for place, name in enumerate(names))
+    atom += ppt_holder(0x03F2, ppt_holder(0x07D5, *entities)) if fonts else b""
     lists = ppt_record(0x0FF0, persist(2, MASTER), instance=1, version=0xF)
     entries = [persist(place, SLIDE + at, len(outline)) for at, place in enumerate(slides)]
     entries[1:1] = outline
@@ -104,6 +107,7 @@ def build_deck(
     lost: tuple = (),
     pictures: tuple = (),
     first_number: int = 1,
+    fonts: tuple = (),
 ) -> bytes:
     """A deck with one master and a directory of its parts. `earlier` is what earlier saves left in the
     file, and the directory names wrong places for the slides in `lost`."""
@@ -111,7 +115,7 @@ def build_deck(
     places = range(3, 3 + len(texts))
     notes = [] if notes_shapes is None else [3 + len(texts)]
     parts = [
-        document(places, outline_entries or (), notes, first_number),
+        document(places, outline_entries or (), notes, first_number, fonts),
         ppt_holder(0x03F8, drawing(*(master_shapes or ()))),
         *(slide(*own, notes=NOTES * bool(notes), follows_master=follows_master) for own in texts),
     ]

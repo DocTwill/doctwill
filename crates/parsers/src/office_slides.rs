@@ -105,6 +105,10 @@ pub(super) fn arrange(
                     text = updated;
                     changed = true;
                 }
+                if let Some(updated) = spoken(&text, &name, skipped, hidden) {
+                    text = updated;
+                    changed = true;
+                }
                 if let Some(updated) = enrich_slide_xml(&text, limits)? {
                     text = updated;
                     changed = true;
@@ -171,14 +175,42 @@ pub(super) fn arrange(
         // A slide that cannot be followed stays as stored, for the shared reader to judge. That
         // one would tell what the slide hides.
         if conceals(package.by_name(&name).map_err(invalid)?)? {
-            skipped.push(format!(
-                "Left out {name}: it hides something, and cannot be read far enough to tell what."
-            ));
+            skipped.push(unclear(&name));
             hidden.guessed = true;
             parts.insert(name, EMPTY.into());
         }
     }
     Ok(parts)
+}
+
+fn unclear(name: &str) -> String {
+    format!("Left out {name}: it hides something, and cannot be read far enough to tell what.")
+}
+
+/// A page of notes without the shapes that it hides, or `None` when it hides none. Those with words are
+/// added to `hidden`. Nothing is left of a page that hides something if nobody can tell what.
+fn spoken(
+    xml: &str,
+    name: &str,
+    skipped: &mut Vec<String>,
+    hidden: &mut Concealed,
+) -> Option<String> {
+    if !xml.contains("hidden") {
+        return None;
+    }
+    let Ok((found, _)) = scan(xml) else {
+        let hides = conceals(xml.as_bytes()).unwrap_or(true);
+        return hides.then(|| {
+            skipped.push(unclear(name));
+            EMPTY.to_owned()
+        });
+    };
+    let edits = found.edits;
+    let words = edits
+        .iter()
+        .filter(|(range, _)| worded(&xml[range.clone()], true));
+    hidden.shapes += words.count();
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
 
 /// The number that each slide shows, by the name of its part. Slides that do not show count too.
@@ -1650,7 +1682,7 @@ pub(super) fn visible(
         Some(xml) => match scan(xml) {
             Ok((found, _)) => {
                 let mut edits = found.edits;
-                edits.retain(|(range, _)| worded(&xml[range.clone()]));
+                edits.retain(|(range, _)| worded(&xml[range.clone()], false));
                 return (!edits.is_empty()).then(|| package::splice(xml, edits));
             }
             Err(_) => conceals(xml.as_bytes()).unwrap_or(true),
@@ -1661,10 +1693,10 @@ pub(super) fn visible(
     hides.then(|| EMPTY.to_owned())
 }
 
-/// Whether a piece of a tree of shapes holds a shape with words that is no placeholder. The shared
-/// reader takes the words of such shapes from a layout or a master, and nothing else of them: a
-/// placeholder there only prompts for the words of a slide.
-fn worded(piece: &str) -> bool {
+/// Whether a piece of a tree of shapes holds a shape with words that is no placeholder, or any with words
+/// if `placeholders` count too. The shared reader takes the words of such shapes from a layout or a
+/// master, and nothing else of them: a placeholder there only prompts for the words of a slide.
+fn worded(piece: &str, placeholders: bool) -> bool {
     let mut reader = Tags::new(piece, false);
     // For each open shape: whether it is a placeholder, and whether it has words.
     let mut shapes: Vec<(bool, bool)> = Vec::new();
@@ -1688,7 +1720,11 @@ fn worded(piece: &str) -> bool {
             }
             Ok(Event::End(tag)) => match tag.local_name().as_ref() {
                 "t" => text = false,
-                "sp" if shapes.pop().is_some_and(|(ph, words)| words && !ph) => return true,
+                "sp" if (shapes.pop())
+                    .is_some_and(|(ph, words)| words && (placeholders || !ph)) =>
+                {
+                    return true;
+                }
                 _ => {}
             },
             Ok(Event::Eof) => return false,
@@ -1984,16 +2020,17 @@ mod tests {
                 "<p:sp><p:nvSpPr><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"
             )
         };
-        assert!(worded(&shape("", "Confidential")));
-        assert!(!worded(&shape("<p:ph type=\"body\"/>", "Click to edit")));
-        assert!(!worded(&shape("", " ")));
-        assert!(!worded("<p:pic><p:nvPicPr/></p:pic>"));
+        assert!(worded(&shape("", "Confidential"), false));
+        let prompt = shape("<p:ph type=\"body\"/>", "Click to edit");
+        assert!(!worded(&prompt, false) && worded(&prompt, true));
+        assert!(!worded(&shape("", " "), true));
+        assert!(!worded("<p:pic><p:nvPicPr/></p:pic>", true));
         let group = format!(
             "<p:grpSp>{}{}</p:grpSp>",
             shape("<p:ph/>", "Prompt"),
             shape("", "Words")
         );
-        assert!(worded(&group));
+        assert!(worded(&group, false));
     }
 
     #[test]

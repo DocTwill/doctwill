@@ -21,7 +21,7 @@ use office_oxide::{
     ir::{DocumentIR, Element, Heading, InlineContent, ListItem, Paragraph, TextSpan},
     ppt::{PptDocument, TextRun, TextType},
 };
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 /// How many signs of a deck get a piece of text of their own, a hundred times those of real decks.
 const SIGNS: usize = 1 << 16;
@@ -587,6 +587,35 @@ impl<'a> Marked<'a> {
         }
         elements.extend(rest);
     }
+
+    /// The notes of a slide as lines, each with its mark.
+    fn spoken<'r>(&mut self, runs: impl Iterator<Item = &'r TextRun>) -> String {
+        let mut paragraphs = Vec::new();
+        for run in runs {
+            let lines = run.text.split(['\r', '\n']);
+            let lines: Vec<_> = lines.filter(|line| !line.trim().is_empty()).collect();
+            let marks = self.find(&run.text).map(|place| &self.marks[place]);
+            let marks = marks.filter(|marks| marks.lines.len() == lines.len());
+            let mut signs = marks.map_or(&[][..], |marks| &marks.signs).iter();
+            for (place, line) in lines.into_iter().enumerate() {
+                let mut words = String::with_capacity(line.len());
+                for piece in line.split_inclusive(stands_in) {
+                    let (before, sign) =
+                        piece.split_at(piece.find(stands_in).unwrap_or(piece.len()));
+                    let font = if sign.is_empty() { None } else { signs.next() };
+                    let shown = font.and_then(Option::as_deref);
+                    let shown = shown.and_then(|font| symbol_fonts::shown(sign, font));
+                    words += before;
+                    words += shown.as_deref().unwrap_or(sign);
+                }
+                let (level, mark) = marks.map_or((0, Mark::Plain), |marks| marks.lines[place]);
+                let words = words.split('\u{b}').map(str::trim);
+                let words: Vec<_> = words.filter(|words| !words.is_empty()).collect();
+                paragraphs.push((level, mark, words.join("\n")));
+            }
+        }
+        bullets::written(paragraphs.into_iter())
+    }
 }
 
 /// Give each code of a sign and each field a piece of text of its own, which names its font.
@@ -672,8 +701,14 @@ fn symbol_fonts(environment: &[u8]) -> HashMap<u16, Font> {
     named.collect()
 }
 
-/// Give the texts of a deck the lists that its slides show, and its signs their fonts.
-pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
+/// Give the texts of a deck the lists that its slides show, and its signs their fonts. `spoken` has the
+/// notes of each slide, or nothing if nobody asks for them.
+pub(crate) fn apply(
+    live: &Live<'_>,
+    deck: &PptDocument,
+    ir: &mut DocumentIR,
+    spoken: &mut [Rc<str>],
+) {
     let environment = child(live.document, ENVIRONMENT).unwrap_or_default();
     let fonts = symbol_fonts(environment);
     let mut room = SIGNS;
@@ -715,6 +750,13 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
         styles
     };
     let mut styles: HashMap<u32, Styles> = HashMap::new();
+    let pages = if spoken.is_empty() {
+        Vec::new()
+    } else {
+        live.list(2)
+    };
+    let mut pages: HashMap<u32, &[u8]> = pages.iter().map(|page| (page.id, page.body)).collect();
+    let mut spoken = spoken.iter_mut();
     // DocumentAtom ([MS-PPT] 2.4.2): the number of the first slide stands behind two sizes, a scale and
     // two references. Slides that do not show count too.
     let first = child(live.document, DOCUMENT_ATOM).and_then(|atom| read_u16(atom, 32));
@@ -722,6 +764,7 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
     let sections = deck.slides.iter().zip(&mut ir.sections);
     for ((entry, number), (slide, section)) in live.slides().into_iter().zip(numbers).zip(sections)
     {
+        let spoken = spoken.next().filter(|notes| !notes.is_empty());
         if slide.hidden {
             continue;
         }
@@ -738,6 +781,23 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
         let own = holds(entry.body).unwrap_or(0);
         let styles = &*styles.entry(own).or_insert_with(|| master_styles(own));
         let number = number.to_string();
+        // The notes stand on a page of their own, which the slide names. Another slide that names the same
+        // one keeps them as the shared reader gives them.
+        let page = child(entry.body, SLIDE_ATOM).and_then(|atom| read_u32(atom, 16));
+        if let Some(spoken) = spoken
+            && let Some(page) = page.and_then(|page| pages.remove(&page))
+        {
+            let mut found = Vec::new();
+            gather(page, &mut [], 64, &mut found);
+            let marks = found.iter();
+            let marks = marks.map(|text| text.marks(styles, &fonts, &number, &mut room));
+            let marks = marks.collect();
+            if let Some(mut marked) = Marked::new(found, marks) {
+                let runs = slide.text_runs.iter();
+                let runs = runs.filter(|run| run.text_type == TextType::Notes);
+                *spoken = marked.spoken(runs).into();
+            }
+        }
         let marks = found.iter();
         let marks = marks.map(|text| text.marks(styles, &fonts, &number, &mut room));
         let marks = marks.collect();

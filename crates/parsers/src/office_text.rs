@@ -428,7 +428,8 @@ fn label(content: &mut [InlineContent]) -> Option<String> {
     Some(label)
 }
 
-fn is_marker(label: &str) -> bool {
+/// Whether a label is a marker of an ordered list in Markdown.
+pub(super) fn is_marker(label: &str) -> bool {
     let label = label.trim_end();
     label
         .strip_suffix(['.', ')'])

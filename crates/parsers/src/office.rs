@@ -63,8 +63,14 @@ use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
     ir::{Element, Section},
+    pptx::{BulletStyle, TextBody},
 };
-use std::io::{Cursor, Read};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+    rc::Rc,
+    sync::Arc,
+};
 use zip::ZipArchive;
 
 /// A slide often needs several parts. Use the shared Office reader's
@@ -114,6 +120,7 @@ fn read(
     let mut marks = notes::Marks::default();
     let mut chunks = altchunk::Chunks::default();
     let mut even = false;
+    let mut master_bullets = Vec::new();
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
         format,
@@ -317,6 +324,9 @@ fn read(
                 } else {
                     aligned = Some(package::replace(&mut package, &parts)?);
                 }
+            }
+            if session.notes.is_some() {
+                master_bullets = bullets::notes_master(&mut package);
             }
             crate::visibility::left_out(out, "shapes", hidden.shapes);
             crate::visibility::left_out(out, "pictures", hidden.pictures);
@@ -555,8 +565,13 @@ fn read(
         session.cut = Some(labels.cut(document.as_doc()));
         labels.apply(&mut ir, out);
     }
+    // The notes of each slide, for an index that reads them beside the text.
+    let mut spoken = match &session.notes {
+        Some(_) => spoken(&document, &master_bullets),
+        None => Vec::new(),
+    };
     if let Some(streams) = streams {
-        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir);
+        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -636,26 +651,6 @@ fn read(
             .count();
         crate::visibility::left_out(out, "notes", notes);
     }
-    // The notes body of each slide, for an index that reads them beside the text. A text atom
-    // ends its paragraphs with `\r` and a soft return with `\x0B`; blank lines say nothing.
-    let mut spoken: Vec<String> = match (&session.notes, document.as_ppt()) {
-        (Some(_), Some(deck)) => deck
-            .slides
-            .iter()
-            .map(|slide| {
-                let lines: Vec<&str> = slide
-                    .text_runs
-                    .iter()
-                    .filter(|run| run.text_type == office_oxide::ppt::TextType::Notes)
-                    .flat_map(|run| run.text.split(['\r', '\n', '\u{b}']))
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect();
-                lines.join("\n")
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
     if kind == Office::Ppt {
         session.cut = Some(shapes.cut(document.as_ppt()));
     }
@@ -683,6 +678,9 @@ fn read(
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
     let mut silent = silent::Silent::default();
+    // A pass that failed may have left some notes.
+    session.notes.iter_mut().for_each(Vec::clear);
+    let mut heard = 0;
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
@@ -697,10 +695,15 @@ fn read(
             continue;
         }
         if let Some(notes) = session.notes.as_mut()
-            && let Some(text) = spoken.get_mut(index).map(std::mem::take)
-            && !text.is_empty()
+            && let Some(text) = spoken.get(index)
+            && !text.trim().is_empty()
         {
-            notes.push((index + 1, text));
+            heard += text.len();
+            let limit = out.limits.max_output_bytes;
+            if heard > limit {
+                return Err(Error::Limit("max_output_bytes", limit));
+            }
+            notes.push((index + 1, text.to_string()));
         }
         unseen.strip(out, index, &mut section.elements);
         if let Some(sheets) = &sheets
@@ -869,6 +872,35 @@ fn render(
         crate::media::drawn(out, session, source, &data)?;
     }
     Ok(())
+}
+
+/// The notes of each slide of a deck. A text atom of a binary one ends its paragraphs with `\r` and a
+/// soft return with `\x0B`; blank lines say nothing. Its lists come with those of the slides.
+fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> Vec<Rc<str>> {
+    if let Some(deck) = document.as_pptx() {
+        // Any number of slides can name one page of notes.
+        let mut known: HashMap<_, Rc<str>> = HashMap::new();
+        let notes = deck.slides.iter().map(|slide| slide.notes.as_ref());
+        let mut spoken = |notes: &Arc<TextBody>| {
+            let text = || bullets::spoken(notes, master).into();
+            (known.entry(Arc::as_ptr(notes)).or_insert_with(text)).clone()
+        };
+        return notes
+            .map(|notes| notes.map_or_else(Rc::default, &mut spoken))
+            .collect();
+    }
+    let slides = document.as_ppt().map_or(&[][..], |deck| &deck.slides);
+    let spoken = slides.iter().map(|slide| {
+        let runs = slide.text_runs.iter();
+        let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
+        let lines = runs.flat_map(|run| run.text.split(['\r', '\n', '\u{b}']));
+        let lines: Vec<&str> = lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.join("\n").into()
+    });
+    spoken.collect()
 }
 
 /// Paragraphs of one cell are lines of one value, without a blank line between.

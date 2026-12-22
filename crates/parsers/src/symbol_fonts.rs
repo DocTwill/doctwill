@@ -128,6 +128,12 @@ pub(crate) fn showing(words: &str) -> String {
     format!("{SHOWS}{words}")
 }
 
+/// What a text in the font of this name shows in place of its characters, if it is one of these.
+pub(crate) fn shown(text: &str, name: &str) -> Option<String> {
+    let words = name.strip_prefix(SHOWS).map(str::to_owned);
+    words.or_else(|| Font::named(name).map(|font| drawn(text, Some(font), None)))
+}
+
 /// Draw the signs of every text that names a symbol font, and what fields show.
 pub(crate) fn draw(elements: &mut [Element]) {
     for element in elements {
@@ -159,13 +165,9 @@ fn draw_text(content: &mut [InlineContent]) {
         let InlineContent::Text(span) = item else {
             continue;
         };
-        let Some(name) = span.font_name.as_deref() else {
-            continue;
-        };
-        if let Some(words) = name.strip_prefix(SHOWS) {
-            span.text = words.to_owned();
-        } else if let Some(font) = Font::named(name) {
-            span.text = drawn(&span.text, Some(font), None);
+        let name = span.font_name.as_deref();
+        if let Some(text) = name.and_then(|name| shown(&span.text, name)) {
+            span.text = text;
         }
     }
 }

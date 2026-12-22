@@ -142,14 +142,15 @@ def test_sheet_and_drawing_references(tmp_path, strict):
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_chart_title_series_and_notes_survive_a_round_trip(strict):
+def test_chart_title_series_and_notes_survive_a_round_trip(tmp_path, strict):
     data = slide_chart()
     expected = doctwill.load_bytes("a.pptx", data).content
     assert "Preise" in expected and "Sales" in expected and "SpeakerOnly" not in expected
-    changed = aliases(data, strict)
-    assert doctwill.load_bytes("b.pptx", changed).content == expected
-    (slide,) = Presentation(io.BytesIO(changed)).slides
-    assert slide.notes_slide.notes_text_frame.text == "SpeakerOnly"
+    path = tmp_path / "b.pptx"
+    path.write_bytes(aliases(data, strict))
+    assert doctwill.load(path).content == expected
+    [item] = doctwill.ingest(path)
+    assert any("Notes\nSpeakerOnly" in packet["text"] for packet in item.chunks)
 
 
 def test_order_uses_the_relationship_not_the_number_in_the_part_name():
