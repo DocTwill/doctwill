@@ -21,8 +21,8 @@ const OTHER: u32 = u32::MAX - 1;
 
 #[derive(Debug, Default)]
 pub struct KnownTexts {
-    /// Codes of one byte.
-    short: Block,
+    /// Codes below 256: those that nobody knows the width of, and those of one byte.
+    short: [Block; 2],
     /// Codes of two bytes, by their first one.
     long: OnceLock<Box<[Block; 256]>>,
 }
@@ -37,7 +37,7 @@ impl KnownTexts {
     ) -> Option<GlyphText> {
         let [.., first, last] = code.to_be_bytes();
         let block = match width {
-            1 if code < 1 << 8 => &self.short,
+            0 | 1 if code < 1 << 8 => &self.short[width],
             2 if code < 1 << 16 => {
                 let blocks = || Box::new(std::array::from_fn(|_| Block::new()));
                 &self.long.get_or_init(blocks)[usize::from(first)]

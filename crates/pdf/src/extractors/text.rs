@@ -210,11 +210,11 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
     let ch = table[byte as usize];
     if ch != '\0' {
         out.push(ch);
-    } else if let Some(text) = font.char_to_unicode(byte.into()) {
+    } else if let Some(text) = font.glyph_text(byte.into(), 0) {
         // A replacement entry for a control slot is still a positioned
         // blank for layout. Suppress only its unreadable-ink diagnostic
         // when no glyph is assigned, retaining the advance in show_text.
-        if byte < 32 && text == "\u{fffd}" {
+        if byte < 32 && &*text == "\u{fffd}" {
             if let Some(blank) = font.blank_text(byte.into()) {
                 out.push_str(&blank);
                 return;
