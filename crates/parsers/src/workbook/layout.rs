@@ -560,15 +560,16 @@ impl<'a> Reader<'a, '_> {
 
     /// Where the names end by a label that is merged down in the first column and goes on below them, as in the rules of
     /// `load()`: with the label, where a name over several columns is divided beside it, or above it, where it is that of a
-    /// group of rows. The first line of a group can have the look of names.
+    /// group of rows. The first line of a group can have the look of names. A text over several columns is none where the
+    /// next label has one in the same place: each is a question above its answers.
     fn by_label(&self, table: &Table<'_>, names: Range<usize>) -> Option<usize> {
         let lines = &table.lines;
         let (below, last) = (lines.get(names.end)?.row, lines.last()?.row);
-        let tall = |row: u32| {
-            let left = table.columns[0];
-            let label = |m: &&Dimensions| m.start == (row, left) && m.end.0 > row;
-            table.merges.iter().find(label)
+        let merged = |place| {
+            let at = table.merges.binary_search_by_key(&place, |m| m.start);
+            at.ok().map(|at| &table.merges[at])
         };
+        let tall = |row: u32| merged((row, table.columns[0])).filter(|m| m.end.0 > row);
         let (at, label) = names.into_iter().find_map(|at| {
             cell_at(&lines[at], table.columns[0])?;
             let label = tall(lines[at].row)?;
@@ -579,11 +580,17 @@ impl<'a> Reader<'a, '_> {
             .iter()
             .take_while(|line| line.row <= label.end.0);
         let beside: Vec<_> = beside.collect();
+        let next = tall(label.end.0 + 1);
+        let question = |m: &Dimensions| {
+            let other = next.and_then(|next| merged((next.start.0, m.start.1)));
+            other.is_some_and(|other| other.end.1 == m.end.1)
+        };
         let divided = |pair: &[&Line<'_>]| {
             let mut groups = table.merges.iter().filter(|m| {
                 (m.start.0, m.end.0) == (pair[0].row, pair[0].row)
                     && m.end.1 > m.start.1
                     && cell_at(pair[0], m.start.1).is_some_and(is_label)
+                    && !question(m)
             });
             groups.any(|m| {
                 let inside = |cell: &&Cell| (m.start.1..=m.end.1).contains(&cell.column);
@@ -593,7 +600,7 @@ impl<'a> Reader<'a, '_> {
         if !deep && beside.windows(2).any(divided) {
             return Some(at + beside.len());
         }
-        (deep || tall(label.end.0 + 1).is_some()).then_some(at)
+        (deep || next.is_some()).then_some(at)
     }
 
     /// The lines that name columns of values by the rules of `load()`, which know no looks.

@@ -415,6 +415,24 @@ def test_a_row_in_which_the_label_of_a_group_begins_names_no_columns(tmp_path, d
     assert not any("field" in cell for cell in packet["data"]["cells"])
 
 
+def test_a_question_above_its_answers_names_no_columns(tmp_path):
+    f = tmp_path / "t.xlsx"
+    lines = []
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Work")
+        for q, what in enumerate(["paint", "sweep", "mend", "count"]):
+            sheet.merge_range(4 * q, 0, 4 * q + 3, 0, f"{q + 1}.")
+            sheet.merge_range(4 * q, 1, 4 * q, 2, f"Who can {what} the sheds?")
+            lines.append(f"{q + 1}. | Who can {what} the sheds?")
+            for k, who in enumerate(["Anna", "Bela", "Carl"]):
+                sheet.write_row(4 * q + k + 1, 1, ["ABC"[k], f"{who} can {what} them"])
+                lines.append(f"{q + 1}. | {'ABC'[k]} | {who} can {what} them")
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["text"].splitlines()[1:] == lines
+    assert "header_rows" not in packet["evidence"][0]
+
+
 def test_a_line_between_blank_ones_keeps_the_label_merged_down_beside_it(tmp_path):
     f = tmp_path / "t.xlsx"
     with writer.Workbook(f) as book:
@@ -428,6 +446,7 @@ def test_a_line_between_blank_ones_keeps_the_label_merged_down_beside_it(tmp_pat
     (doc,) = doctwill.ingest(f)
     (packet,) = rows(doc)
     assert "Harbour | Count the ropes" in packet["text"].splitlines()
+
 
 def test_cells_of_a_block_without_names_keep_their_places(tmp_path):
     f = tmp_path / "plain.xlsx"
