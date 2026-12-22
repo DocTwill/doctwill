@@ -150,7 +150,8 @@ scores the text of a PDF page, which is what `load()` gives, while `ingest()` gi
 bold marks the highest share or the lowest time, memory or count as shown here, and equal values are all bold; rows of
 right answers have no bold, because no second judge graded the answers and the rules allow no claim on them. We ran
 PyMuPDF4LLM on PDF, the format it is made for: its numbers are those of PDF files. DocTwill's numbers were measured with
-0.3.1, the version that `pip install` gives; see [Before you trust these numbers](#before-you-trust-these-numbers).
+0.3.1; `pip install doctwill` gives 0.3.2, which is being measured in the same way, and its numbers will replace these;
+see [Before you trust these numbers](#before-you-trust-these-numbers).
 
 The other readers: [Apache Tika](https://tika.apache.org/) 3.3.1, the Java toolkit that extracts text and metadata from
 many file types, here with its default settings and OCR off; [Xberg](https://github.com/xberg-io/xberg) 1.5.5, formerly

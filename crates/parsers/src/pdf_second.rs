@@ -745,19 +745,26 @@ impl<'a> Run<'a> {
             Ok(entry) => deref(self.doc, entry)?.as_dict().ok(),
             Err(_) => None,
         };
-        // The data of a photograph cannot be operators.
+        let mut large = Fails;
         if picture(form) {
+            // The data of a photograph cannot be operators.
             let photograph = form.filters().is_ok_and(|f| f == [b"DCTDecode"]);
-            return if photograph && form.content.first() == Some(&0xff) {
-                Ok(())
-            } else {
-                self.ask(Kind::Picture, entry, object)
-            };
+            if photograph && form.content.first() == Some(&0xff) {
+                return Ok(());
+            }
+            // The library reads the data like those of a form. Plain samples
+            // that begin with `w` or `c` fail there, as the operator has no
+            // number, and the whole page with it. So they are read here too.
+            large = Open;
+            match self.ask(Kind::Picture, entry, object) {
+                Err(Open) => {}
+                answer => return answer,
+            }
         }
-        let data = within(form, MAX_FORMS as u64).ok_or(Fails)?;
+        let data = within(form, MAX_FORMS as u64).ok_or(large)?;
         let repeated = &mut self.known.repeated;
         if !self.forms.allow(form, data.len(), depth, repeated) {
-            return Err(Fails);
+            return Err(large);
         }
         self.stream(&data, own.unwrap_or(resources), depth + 1)
     }
@@ -1843,6 +1850,78 @@ mod tests {
     fn both(reader: &mut Reader, index: usize) -> (Result<String, Stop>, Option<String>) {
         let page = reader.pages[index];
         (reader.quick(page), reader.whole(index))
+    }
+
+    /// The resources above with pictures whose samples look like operators.
+    fn samples(doc: &mut Document) -> Object {
+        let mut seed = 11u64;
+        let mut random = |count: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 8) as usize % count
+        };
+        let likely =
+            b"wmlcvyhqQSfFnsbBWJjMidGgKkTDEAaz012345.+-/()<>[]{}%'\"* \n\r\t\0\x0c\x80\xff";
+        let operators = [
+            "w", "m", "l", "c", "v", "y", "re", "cm", "h", "S", "f", "n", "W", "q", "Q", "BT",
+            "ET", "Tm", "Td", "TD", "T*", "Tf", "Tj", "TJ", "Tc", "Tw", "Tz", "TL", "Ts", "cs",
+            "CS", "sc", "SCN", "gs", "Do", "BDC", "EMC", "xyz",
+        ];
+        let mut pictures = Dictionary::new();
+        for i in 0..SAMPLES {
+            let data: Vec<u8> = match i {
+                0 => b"w<\0\0y=\0\0\0\0\0\0".to_vec(),
+                1 => b"c+\0\0d,\0\0".to_vec(),
+                2 => b"m\x1f\0\x02k\x1f\0\x02".to_vec(),
+                3 => b"BT /F0 12 Tf 1 0 0 1 72 600 Tm (samples) Tj ET".to_vec(),
+                _ => {
+                    let numbers = "3 ".repeat([0, 0, 1, 2, 4, 6][random(6)]);
+                    let mut data = numbers + operators[random(operators.len())];
+                    data.push([' ', '<', '\0', '9', '/', '\n'][random(6)]);
+                    let more = (0..random(9)).map(|_| likely[random(likely.len())]);
+                    data.bytes().chain(more).collect()
+                }
+            };
+            let picture = stream(&[("Subtype", name("Image"))], &data);
+            pictures.set(format!("P{i}"), doc.add_object(picture));
+        }
+        let mut all = resources(doc);
+        all.as_dict_mut().unwrap().set("XObject", pictures);
+        all
+    }
+
+    const SAMPLES: usize = 400;
+
+    #[test]
+    fn samples_of_pictures_read_like_the_library_reads_them() {
+        let line = "BT /F0 9 Tf 1 0 0 1 72 700 Tm (before) Tj 0 -20 Td (after) Tj ET";
+        let (before, after) = line.split_at(line.find("0 -20").unwrap());
+        let contents: Vec<Vec<u8>> = (0..SAMPLES)
+            .map(|i| format!("{before} /P{i} Do {after}").into_bytes())
+            .collect();
+        let mut reader = document(&contents, samples);
+        let (mut same, mut failed, mut open) = (0, 0, 0);
+        for i in 0..SAMPLES {
+            let (here, library) = both(&mut reader, i);
+            match here {
+                Ok(text) => {
+                    assert_eq!(Some(text), library, "picture {i}");
+                    same += 1;
+                }
+                Err(Fails) => {
+                    assert_eq!(None, library, "picture {i}");
+                    failed += 1;
+                }
+                Err(Open) => open += 1,
+            }
+            // No page is given to the library for samples that end it.
+            assert!(i > 2 || failed == i + 1, "picture {i}");
+        }
+        assert!(
+            same > 100 && failed > 100 && open < 40,
+            "{same} {failed} {open}"
+        );
     }
 
     /// Forms and a picture that draw themselves or each other without an end,

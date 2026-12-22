@@ -1,5 +1,6 @@
 """Binary PowerPoint (.ppt / .pps) shapes hidden by [MS-ODRAW] 0x03BF (fHidden + fUsefHidden)."""
 
+import hashlib
 import io
 import json
 import struct
@@ -62,12 +63,26 @@ def persist(place: int, name: int, texts: int = 0) -> bytes:
     return ppt_record(0x03F3, struct.pack("<IIiII", place, 0, texts, name, 0))
 
 
-def document(slides, outline=(), notes=(), first_number=1, fonts=()) -> bytes:
-    """The fonts, and the list of the masters, of the slides with the outline of the first, and of the notes."""
+def blip(png: bytes, name: bytes | None = None) -> bytes:
+    """The record of a PNG in the Pictures stream, which begins with a digest."""
+    return ppt_record(0xF01E, (name or hashlib.md5(png).digest()) + b"\xff" + png, instance=0x6E0)
+
+
+def entry(record: bytes, at: int, *, name: bytes | None = None, size: int | None = None) -> bytes:
+    """One entry of the list of pictures: the digest, the size and the place of a record."""
+    size = len(record) if size is None else size
+    fields = (6, 6, name or record[8:24], 0xFF, size, 1, at, 0)
+    return ppt_record(0xF007, struct.pack("<BB16sH4I", *fields), instance=6, version=2)
+
+
+def document(slides, outline=(), notes=(), first_number=1, fonts=(), listed=()) -> bytes:
+    """The fonts, the list of the pictures, and the lists of the masters, of the slides with the
+    outline of the first, and of the notes."""
     atom = ppt_record(0x03E9, struct.pack("<32xHH4x", first_number, 0), version=1)
     names = [name.encode("utf-16-le").ljust(64, b"\0") + b"\0\0\4\0" for name in fonts]
     entities = (ppt_record(0x0FB7, name, instance=place) for place, name in enumerate(names))
     atom += ppt_holder(0x03F2, ppt_holder(0x07D5, *entities)) if fonts else b""
+    atom += ppt_holder(0x040B, ppt_holder(0xF000, ppt_holder(0xF001, *listed))) if listed else b""
     lists = ppt_record(0x0FF0, persist(2, MASTER), instance=1, version=0xF)
     entries = [persist(place, SLIDE + at, len(outline)) for at, place in enumerate(slides)]
     entries[1:1] = outline
@@ -106,16 +121,22 @@ def build_deck(
     earlier: bytes = b"",
     lost: tuple = (),
     pictures: tuple = (),
+    listed: tuple | None = None,
     first_number: int = 1,
     fonts: tuple = (),
 ) -> bytes:
     """A deck with one master and a directory of its parts. `earlier` is what earlier saves left in the
-    file, and the directory names wrong places for the slides in `lost`."""
+    file, and the directory names wrong places for the slides in `lost`. `pictures` are PNG files or
+    records of the Pictures stream, and `listed` the entries of their list, which has their order
+    otherwise."""
+    kept = [blip(each) if each.startswith(b"\x89PNG") else each for each in pictures]
+    if listed is None:
+        listed = [entry(each, sum(map(len, kept[:at]))) for at, each in enumerate(kept)]
     texts = [slide_shapes, *more_slides]
     places = range(3, 3 + len(texts))
     notes = [] if notes_shapes is None else [3 + len(texts)]
     parts = [
-        document(places, outline_entries or (), notes, first_number, fonts),
+        document(places, outline_entries or (), notes, first_number, fonts, listed),
         ppt_holder(0x03F8, drawing(*(master_shapes or ()))),
         *(slide(*own, notes=NOTES * bool(notes), follows_master=follows_master) for own in texts),
     ]
@@ -133,8 +154,7 @@ def build_deck(
     user = ppt_record(0x0FF6, struct.pack("<IIIHHBBHI", 0x14, CLEAR, edit, 0, 0x03F4, 3, 0, 0, 8))
     streams = {"PowerPoint Document": padded(stream), "Current User": user.ljust(4096, b"\0")}
     if pictures:
-        blips = (ppt_record(0xF01E, bytes(17) + png, instance=0x6E0) for png in pictures)
-        streams["Pictures"] = padded(b"".join(blips))
+        streams["Pictures"] = padded(b"".join(kept))
     return compound_file(streams)
 
 

@@ -895,8 +895,8 @@ def test_a_picture_of_a_hidden_slide_stays_out_where_the_list_of_the_deck_has_an
     # The library puts the first picture that the file keeps on the first slide.
     crossed = deck([hidden(1), shown(1)], [1, 0])
     images, doc = extracted("deck.ppt", crossed)
-    assert "HIDDEN" not in images and "Slide one" in doc.content
-    assert counted(doc)["pictures"] == 1
+    assert images == ["SHOWN"] and "Slide one" in doc.content
+    assert counted(doc) == {"slides": 1}
     doc, reader = read("deck.ppt", crossed)
     assert "HIDDEN" not in reader.seen and "HIDDEN" not in doc.content
     # A picture that the file keeps twice shows where one of the two shows.
