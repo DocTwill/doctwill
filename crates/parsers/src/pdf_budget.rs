@@ -15,6 +15,7 @@ use doctwill_pdf::{
     object::{Object, ObjectRef},
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "pdf_budget_tests.rs"]
@@ -256,15 +257,36 @@ fn upper(object: &Object) -> Option<usize> {
     }
 }
 
-fn content(update: &Update, page: &Object, index: usize) -> Checked<Vec<u8>> {
+/// Whether the library is sure to unpack this stream just as `decode` does.
+fn plain(object: &Object) -> bool {
+    let Object::Stream { dict, .. } = object else {
+        return false;
+    };
+    let name = match dict.get("Filter") {
+        Some(Object::Array(list)) if list.len() == 1 => list[0].as_name(),
+        Some(filter) => filter.as_name(),
+        None => Some("FlateDecode"),
+    };
+    name == Some("FlateDecode") && !dict.contains_key("DecodeParms")
+}
+
+fn content(update: &Update, page: &Object, index: usize) -> Checked<Arc<Vec<u8>>> {
     let pdf = update.pdf;
     let Some(entry) = page.as_dict().and_then(|d| d.get("Contents")) else {
-        return Ok(Vec::new());
+        return Ok(Arc::default());
     };
     let object = pdf.resolve_object(entry).map_err(|_| BROKEN)?;
     let cached = || {
-        let data = pdf.get_page_content_data(index).map_err(|_| BROKEN)?;
+        let data = pdf.cached_page_content(index).map_err(|_| BROKEN)?;
         (data.len() <= CONTENT).then_some(data).ok_or(LARGE)
+    };
+    // The library then has no need to unpack the page again.
+    let kept = |data: Vec<u8>, plain: bool| -> Checked<Arc<Vec<u8>>> {
+        let data = Arc::new(data);
+        if plain && !pdf.is_encrypted() {
+            pdf.keep_page_content(index, entry, &data);
+        }
+        Ok(data)
     };
     if let Object::Array(parts) = object {
         let small = parts.iter().try_fold(parts.len(), |used, part| {
@@ -276,6 +298,7 @@ fn content(update: &Update, page: &Object, index: usize) -> Checked<Vec<u8>> {
             return cached();
         }
         let mut joined = Vec::new();
+        let mut all_plain = true;
         let mut decoded = HashMap::<ObjectRef, std::ops::Range<usize>>::new();
         for part in &parts {
             if matches!(part, Object::Null) {
@@ -290,6 +313,7 @@ fn content(update: &Update, page: &Object, index: usize) -> Checked<Vec<u8>> {
                 joined.extend_from_within(range);
             } else {
                 let stream = pdf.resolve_object(part).map_err(|_| BROKEN)?;
+                all_plain &= plain(&stream);
                 let start = joined.len();
                 joined.extend(decode(update, &stream, id, left)?);
                 if let Some(id) = id {
@@ -298,12 +322,13 @@ fn content(update: &Update, page: &Object, index: usize) -> Checked<Vec<u8>> {
             }
             joined.push(b'\n');
         }
-        return Ok(joined);
+        return kept(joined, all_plain);
     }
     if upper(&object).is_some_and(|n| n <= TEMPORARY) {
         return cached();
     }
-    decode(update, &object, entry.as_reference(), CONTENT)
+    let data = decode(update, &object, entry.as_reference(), CONTENT)?;
+    kept(data, plain(&object))
 }
 
 struct Page<'a> {
@@ -351,15 +376,16 @@ fn simple(data: &[u8], mut draw: impl FnMut(&str) -> Checked<()>) -> Checked<boo
 }
 
 impl Page<'_> {
+    /// `own` is the cost of the content without its forms.
     fn cost(
         &mut self,
-        data: &[u8],
+        (data, own): (&[u8], Cost),
         owner: &Object,
         scope: Option<ObjectRef>,
         inherited: &Names,
         depth: usize,
     ) -> Checked<Cost> {
-        let mut cost = Cost::stream(data);
+        let mut cost = own;
         self.actual |= memchr::memmem::find(data, b"ActualText").is_some();
         if memchr::memmem::find(data, b"Do").is_none() {
             return Ok(cost);
@@ -388,7 +414,7 @@ impl Page<'_> {
         if plain {
             return Ok(cost);
         }
-        cost = Cost::stream(data);
+        cost = own;
         let ops = parse_content_stream_images_only(data).map_err(|_| BROKEN)?;
         for op in ops {
             if let Operator::Do { name } = op
@@ -436,9 +462,10 @@ impl Page<'_> {
             scope
         };
         self.costs.insert((id, scope), None);
-        let data = decode(self.update, &object, Some(id), self.left.min(CONTENT))?;
+        let data = self.unpacked(&object, id)?;
         self.left -= data.len();
-        let mut cost = self.cost(&data, &object, scope, inherited, depth + 1)?;
+        let own = Cost::stream(&data);
+        let mut cost = self.cost((&data, own), &object, scope, inherited, depth + 1)?;
         cost.forms += 1;
         // Repeated labels are charged as form placements. The library
         // caches matching text in a form, unlike separate page text.
@@ -446,6 +473,22 @@ impl Page<'_> {
         cost.depth += 1;
         self.costs.insert((id, scope), Some(cost));
         Ok(cost)
+    }
+
+    /// The content of a form. Many pages can draw the same one, and all later
+    /// passes read it as well.
+    fn unpacked(&self, form: &Object, id: ObjectRef) -> Checked<Arc<Vec<u8>>> {
+        let pdf = self.update.pdf;
+        let left = self.left.min(CONTENT);
+        let plain = plain(form) && !pdf.is_encrypted();
+        if let Some(known) = pdf.known_form(id).filter(|_| plain) {
+            return (known.len() <= left).then_some(known).ok_or(LARGE);
+        }
+        let data = Arc::new(decode(self.update, form, Some(id), left)?);
+        if plain {
+            pdf.keep_form(id, &data);
+        }
+        Ok(data)
     }
 }
 
@@ -460,7 +503,12 @@ enum Action {
     Skip(&'static str),
 }
 
-fn measure(update: &Update, page: &Object, data: &[u8], exact: bool) -> Checked<(Cost, bool)> {
+fn measure(
+    update: &Update,
+    page: &Object,
+    (data, own): (&[u8], Cost),
+    exact: bool,
+) -> Checked<(Cost, bool)> {
     let mut walk = Page {
         update,
         costs: HashMap::new(),
@@ -468,13 +516,13 @@ fn measure(update: &Update, page: &Object, data: &[u8], exact: bool) -> Checked<
         actual: false,
         exact,
     };
-    let cost = walk.cost(data, page, None, &Names::new(), 0)?;
+    let cost = walk.cost((data, own), page, None, &Names::new(), 0)?;
     Ok((cost, walk.actual))
 }
 
 fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
     let pdf = update.pdf;
-    let page = pdf.get_page(index).map_err(|_| BROKEN)?;
+    let page = pdf.page(index).map_err(|_| BROKEN)?;
     let data = content(update, &page, index)?;
     let allowed = budget(pdf.source_bytes.len());
     let base = Cost::stream(&data);
@@ -482,7 +530,7 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         // Do not draw forms while trying to recover text. Recheck any
         // remaining calls against the same budget.
         if let Some(small) = reduce::paths(&data)
-            && let Ok((cost, _)) = measure(update, &page, &small, false)
+            && let Ok((cost, _)) = measure(update, &page, (&small, Cost::stream(&small)), false)
             && cost.work() <= allowed
         {
             return Ok(Action::Paths(small));
@@ -495,7 +543,7 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         }
         return Ok(Action::Skip(LARGE));
     }
-    if let Ok((cost, actual)) = measure(update, &page, &data, false)
+    if let Ok((cost, actual)) = measure(update, &page, (&data, base), false)
         && cost.work() <= allowed
     {
         if cost.depth > 10
@@ -505,7 +553,7 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         }
         return Ok(Action::Read(actual));
     }
-    let reason = match measure(update, &page, &data, true) {
+    let reason = match measure(update, &page, (&data, base), true) {
         Ok((cost, actual)) if cost.work() <= allowed => return Ok(Action::Read(actual)),
         Ok(_) => "too much work drawing PDF forms",
         Err(BROKEN) => return Err(BROKEN),
@@ -563,7 +611,7 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         let replacement = Object::Dictionary(resources.clone());
         let mut owner = Names::new();
         owner.insert("Resources".into(), replacement.clone());
-        if measure(update, &Object::Dictionary(owner), &data, false)
+        if measure(update, &Object::Dictionary(owner), (&data, base), false)
             .is_ok_and(|(cost, _)| cost.work() <= allowed)
         {
             return Ok(Action::Forms(replacement));

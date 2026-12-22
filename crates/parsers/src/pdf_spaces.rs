@@ -30,6 +30,7 @@
 use super::pdf_signs::{Text, lines, spaced};
 use doctwill_pdf::layout::{TextChar, TextSpan};
 use doctwill_pdf::{NumberMap, PdfDocument};
+use memchr::memmem;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Larger pages keep their text as it is.
@@ -164,8 +165,11 @@ impl<'a> Usual<'a> {
         usual.own = own
             .into_iter()
             .map(|(key, mut widths)| {
-                widths.sort_by(f32::total_cmp);
-                (key, widths[(widths.len() - 1) / 2])
+                let middle = (widths.len() - 1) / 2;
+                (
+                    key,
+                    *widths.select_nth_unstable_by(middle, f32::total_cmp).1,
+                )
             })
             .collect();
         usual
@@ -190,8 +194,11 @@ impl<'a> Usual<'a> {
         usual.widths = widths
             .into_iter()
             .map(|(key, mut widths)| {
-                widths.sort_by(f32::total_cmp);
-                (key, widths[(widths.len() - 1) / 2])
+                let middle = (widths.len() - 1) / 2;
+                (
+                    key,
+                    *widths.select_nth_unstable_by(middle, f32::total_cmp).1,
+                )
             })
             .collect();
         usual
@@ -243,7 +250,7 @@ fn runs(
     lines(spans)
         .into_iter()
         .map(|line| {
-            let mut glyphs = Vec::new();
+            let mut glyphs = Vec::with_capacity(line.iter().map(|span| span.text.len()).sum());
             for span in line {
                 let run = index.get(&(span as *const TextSpan)).copied();
                 let font = usual.font(span);
@@ -342,8 +349,8 @@ struct Line {
 
 /// The middle value, or None if there is none.
 fn median(values: &mut [f32]) -> Option<f32> {
-    values.sort_by(f32::total_cmp);
-    values.get(values.len() / 2).copied()
+    let middle = values.len() / 2;
+    (!values.is_empty()).then(|| *values.select_nth_unstable_by(middle, f32::total_cmp).1)
 }
 
 /// In justified text a line written entirely by moves can be tighter
@@ -674,21 +681,19 @@ fn search(
         }
         size = before + after;
         let (from, to) = (left[before - 1], right[after - 1]);
-        let needle = &letters[from..to];
+        let needle = &letters.as_bytes()[from..to];
         *work += letters.len() + found.letters.len();
         let mut count = 0;
         let mut clear = true;
-        for (other, _) in letters.match_indices(needle) {
+        for other in memmem::find_iter(letters.as_bytes(), needle) {
             clear &= like(other + at - from);
             count += 1;
         }
         if !clear {
             continue;
         }
-        let places: Vec<_> = found
-            .letters
-            .match_indices(needle)
-            .map(|(other, _)| other + at - from)
+        let places: Vec<_> = memmem::find_iter(found.letters.as_bytes(), needle)
+            .map(|other| other + at - from)
             .collect();
         if places.len() <= count {
             return places;
@@ -828,8 +833,11 @@ fn mend(
     if spans.len() > MAX_SPANS || text.len() > MAX_TEXT {
         return None;
     }
-    let found = Text::of(text);
     let page = Page::of(runs(spans, &HashMap::new(), None), true);
+    if page.parts.is_empty() && page.punct_parts.is_empty() && !page.unsure {
+        return None;
+    }
+    let found = Text::of(text);
     let mut spaces = places(&page, &found, text);
     if spaces.is_empty() && !page.unsure {
         return None;

@@ -6,6 +6,7 @@ use doctwill_renderers::Grid;
 use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 mod lists;
 use lists::{Lists, Place};
@@ -385,6 +386,15 @@ fn is_metafile_href(name: &str) -> bool {
         || lower.ends_with(".wmf")
         || lower.ends_with(".emz")
         || lower.ends_with(".wmz")
+}
+
+/// The pictures below an element that name a metafile, and its name.
+fn metafiles<'a>(root: Element<'a>) -> Vec<(Element<'a>, &'a str)> {
+    let images = root
+        .descendants()
+        .filter(|n| tag(*n) == "image" && is_drawing(*n));
+    let named = images.filter_map(|n| Some((n, attr(n, "href")?.trim_start_matches("./"))));
+    named.filter(|(_, href)| is_metafile_href(href)).collect()
 }
 
 /// Whether a `<draw:image>` stands inside a cropped, zero-sized, unparseably-sized,
@@ -976,12 +986,94 @@ fn can_hide(styles: &str) -> bool {
 /// (excluding `<style:header-style>` / `<style:footer-style>` layout properties
 /// and empty self-closing `<style:header/>` tags).
 fn has_margins(styles: &str) -> bool {
-    styles.contains("header>")
-        || styles.contains("header-left>")
-        || styles.contains("header-first>")
-        || styles.contains("footer>")
-        || styles.contains("footer-left>")
-        || styles.contains("footer-first>")
+    let styles = styles.as_bytes();
+    ["header", "footer"].iter().any(|kind| {
+        memchr::memmem::find_iter(styles, kind).any(|at| {
+            let rest = &styles[at + kind.len()..];
+            let ends: [&[u8]; 3] = [b">", b"-left>", b"-first>"];
+            ends.iter().any(|end| rest.starts_with(end))
+        })
+    })
+}
+
+/// Declare the prefixes that most names have before the others. A file declares about 35 at its
+/// root, and the XML library goes through them for each name. Their order says nothing (XML 1.0,
+/// 3.1). A root that is not written in the usual way stays as it is: the message about a damaged
+/// one says where the fault is.
+pub(crate) fn usual_prefixes_first(xml: &mut String) {
+    if let Some((range, sorted)) = sorted_root(xml) {
+        let rest = xml.split_off(range.end);
+        xml.truncate(range.start);
+        xml.push_str(&sorted);
+        xml.push_str(&rest);
+    }
+}
+
+/// What the root of a file declares, in the order of [`usual_prefixes_first`], and its place.
+fn sorted_root(xml: &str) -> Option<(Range<usize>, String)> {
+    const USUAL: [&[u8]; 9] = [
+        b"style",
+        b"text",
+        b"table",
+        b"draw",
+        b"fo",
+        b"office",
+        b"svg",
+        b"presentation",
+        b"calcext",
+    ];
+    // Names that the standard keeps for itself (Namespaces in XML 1.0, 3)
+    const KEPT: [&[u8]; 2] = [
+        b"http://www.w3.org/XML/1998/namespace",
+        b"http://www.w3.org/2000/xmlns/",
+    ];
+    let data = xml.as_bytes();
+    let find = |byte, from: usize| Some(from + memchr::memchr(byte, data.get(from..)?)?);
+    let mut start = find(b'<', 0)?;
+    while data[start..].starts_with(b"<?") {
+        let end = find(b'>', start).filter(|end| data[end - 1] == b'?')?;
+        start = find(b'<', end)?;
+    }
+    let end = find(b'>', start)?;
+    start = find(b' ', start).filter(|start| *start < end)?;
+    let named = |part: &[u8]| {
+        let letter = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+        part.first().is_some_and(u8::is_ascii_alphabetic) && part.iter().all(letter)
+    };
+    let plain = |b: &u8| matches!(b, b' '..=b'~') && !matches!(b, b'&' | b'<');
+    let mut written: Vec<(&[u8], &[u8], Range<usize>)> = Vec::with_capacity(48);
+    let mut at = start;
+    while at < end {
+        // ` prefix:name="value"`
+        let colon = find(b':', at).filter(|_| data[at] == b' ')?;
+        let equals = find(b'=', colon)?;
+        let close = find(b'"', equals + 2).filter(|close| *close < end)?;
+        let (prefix, name) = (&data[at + 1..colon], &data[colon + 1..equals]);
+        let value = &data[equals + 2..close];
+        let usual = data[equals + 1] == b'"' && named(prefix) && named(name);
+        let kept = prefix == b"xmlns" && name.starts_with(b"xml") || KEPT.contains(&value);
+        if !usual || kept || value.is_empty() || !value.iter().all(plain) {
+            return None;
+        }
+        written.push((prefix, name, at..close + 1));
+        at = close + 1;
+    }
+    let declared =
+        |name: &[u8]| name == b"xmlns" || written.iter().any(|w| w.0 == b"xmlns" && w.1 == name);
+    let mut others = written.iter().enumerate();
+    if !others.all(|(i, w)| declared(w.0) && !written[..i].iter().any(|v| v.1 == w.1 && v.0 == w.0))
+    {
+        return None;
+    }
+    written.sort_by_cached_key(|(prefix, name, _)| {
+        let usual = USUAL.iter().position(|usual| usual == name);
+        usual.filter(|_| *prefix == b"xmlns").unwrap_or(USUAL.len())
+    });
+    let mut sorted = String::with_capacity(end - start);
+    for (_, _, place) in written {
+        sorted.push_str(&xml[place]);
+    }
+    Some((start..end, sorted))
 }
 
 /// Master pages actually used by an OpenDocument text document (ODF 1.3 §16.9),
@@ -1207,15 +1299,17 @@ pub(super) fn parse(
     let same = std::ptr::eq(content.as_ptr(), common.as_ptr()) && content.len() == common.len();
     let want_metafiles = matches!(format, Format::Odt | Format::Odp)
         && pictures.as_ref().is_some_and(|p| !p.session.ocr());
-    let outline = match format {
-        Format::Odt => lists::outline(content, common),
+    let given = common;
+    let outline = || match format {
+        Format::Odt => lists::outline(content, given),
         _ => None,
     };
+    // The questions that go through the text of the styles come last.
     let needed = format == Format::Odp
-        || (format == Format::Odt && has_margins(common))
-        || (want_metafiles && !common.is_empty())
+        || want_metafiles
+        || format == Format::Odt && has_margins(common)
         || can_hide(common)
-        || outline.is_some() && lists::unlisted(common)
+        || outline().is_some() && lists::unlisted(common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
@@ -1246,28 +1340,18 @@ pub(super) fn parse(
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
-        styles.lists.unread(common, outline);
+        styles.lists.unread(common, outline());
     }
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
-        let mut scan = |root: Element<'_>, st: &Styles<'_>| {
-            for img in root
-                .descendants()
-                .filter(|n| tag(*n) == "image" && is_drawing(*n))
-            {
-                if let Some(href) = attr(img, "href")
-                    .map(|h| h.trim_start_matches("./"))
-                    .filter(|h| is_metafile_href(h))
-                    && frame_is_cut(img, st)
-                {
-                    cut_hrefs.insert(href.to_owned());
-                }
-            }
+        let mut cut = |found: Vec<(Element<'_>, &str)>, styles: &Styles<'_>| {
+            let cut = found.into_iter().filter(|(n, _)| frame_is_cut(*n, styles));
+            cut_hrefs.extend(cut.map(|(_, href)| href.to_owned()));
         };
-        scan(body, &styles);
-        if let Some(shared) = shared_tree {
-            let shared_styles = Styles::new(shared.root_element(), None);
-            scan(shared.root_element(), &shared_styles);
+        cut(metafiles(body), &styles);
+        let shared = shared_tree.map(|tree| (tree, metafiles(tree.root_element())));
+        if let Some((shared, found)) = shared.filter(|(_, found)| !found.is_empty()) {
+            cut(found, &Styles::new(shared.root_element(), None));
         }
     }
     if format == Format::Ods {
@@ -2388,6 +2472,66 @@ mod tests {
     }
 
     /// The threads that read a batch have 2 MiB.
+    #[test]
+    fn the_usual_prefixes_come_first_and_nothing_else_changes() {
+        let sorted = |xml: &str| {
+            let mut sorted = xml.to_owned();
+            usual_prefixes_first(&mut sorted);
+            assert_eq!(sorted.len(), xml.len());
+            sorted
+        };
+        let start = "<?xml version=\"1.0\"?>\n<office:document-content";
+        let xml = |root: &str| format!("{start}{root}><office:body/></office:document-content>");
+        let (dc, office, text) = (
+            " xmlns:dc=\"urn:dc\"",
+            " xmlns:office=\"urn:office\"",
+            " xmlns:text=\"urn:text\"",
+        );
+        let version = " office:version=\"1.2\"";
+        assert_eq!(
+            sorted(&xml(&[dc, office, version, text].concat())),
+            xml(&[text, office, dc, version].concat())
+        );
+        for unusual in [
+            [dc, text, office, text],
+            [dc, text, office, " other:version=\"1.2\""],
+            [dc, text, office, " version=\"1.2\""],
+            [dc, text, office, " office:title=\"a&#62;b\""],
+            [dc, text, office, " office:title='1'"],
+            [dc, text, office, "\n office:title=\"1\""],
+            [dc, text, office, " office:title=\"a>b\""],
+            [dc, text, office, " office:title=\"a<b\""],
+            [dc, text, office, " office:title=\"a\tb\""],
+            [dc, text, office, " office:a:b=\"1\""],
+            [dc, text, office, ":office=\"1\""],
+            [dc, text, office, " office:title="],
+            [dc, text, office, " office:title=\""],
+            [dc, text, office, " office:title=\"\u{e9}\""],
+            [dc, text, office, " office:1a=\"1\""],
+            [dc, text, office, " xmlns:a=\"\""],
+            [dc, text, office, " xmlns:xml=\"urn:a\""],
+            [
+                dc,
+                text,
+                office,
+                " xmlns:a=\"http://www.w3.org/2000/xmlns/\"",
+            ],
+        ] {
+            let xml = xml(&unusual.concat());
+            assert_eq!(sorted(&xml), xml);
+        }
+        for damaged in [
+            "",
+            "<",
+            "<a",
+            "<?xml",
+            "<?xml?>",
+            "<!DOCTYPE a [<!ENTITY b \"c\">]><a/>",
+        ] {
+            assert_eq!(sorted(damaged), damaged);
+        }
+    }
+
     #[test]
     fn nesting_fits_a_small_stack() {
         let forms = [

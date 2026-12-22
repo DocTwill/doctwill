@@ -21,6 +21,8 @@ struct Line<'a> {
     y: f32,
     em: f32,
     cells: Vec<Cell<'a>>,
+    /// The cell painted last.
+    at: usize,
     digits: bool,
 }
 
@@ -50,6 +52,21 @@ impl Cell<'_> {
 }
 
 impl Line<'_> {
+    /// The cell which a run of size `em` goes on, or the place of a new one.
+    ///
+    /// A row may be painted in two passes, its values first and then the name
+    /// before them. The second pass is the same row if its places are free.
+    fn place(&self, start: f32, end: f32, em: f32) -> Option<(usize, bool)> {
+        let last = &self.cells[self.at];
+        let free = |k: usize| self.cells.get(k).is_none_or(|next| end <= next.start);
+        if start >= last.start - 0.25 * em && free(self.at + 1) {
+            let new = start - last.end >= em * 0.5;
+            return Some((self.at + usize::from(new), new));
+        }
+        let k = self.cells.partition_point(|c| c.start < start);
+        (free(k) && (k == 0 || self.cells[k - 1].end <= start)).then_some((k, true))
+    }
+
     fn counted(&self) -> bool {
         self.digits
             && (3..=48).contains(&self.cells.len())
@@ -212,25 +229,28 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
         {
             return None;
         }
-        if rows.last().is_none_or(|r| {
-            r.axis != axis
-                || (r.y - y).abs() > 0.35 * em
-                || r.cells.last().is_some_and(|c| x < c.start - 0.25 * em)
-        }) {
+        let right = x + s.bbox.width;
+        let place = rows
+            .last()
+            .filter(|r| r.axis == axis && (r.y - y).abs() <= 0.35 * em)
+            .and_then(|r| r.place(x, right, em));
+        if place.is_none() {
             rows.push(Line {
                 axis,
                 y,
                 em,
                 cells: vec![],
+                at: 0,
                 digits: false,
             });
         }
         let row = rows.last_mut()?;
         let t = s.text.trim();
         row.digits |= t.bytes().any(|c| c.is_ascii_digit());
-        if let Some(c) = row.cells.last_mut()
-            && x - c.end < em * 0.5
-        {
+        let (at, new) = place.unwrap_or((0, true));
+        row.at = at;
+        if !new {
+            let c = &mut row.cells[at];
             let sep = last
                 .and_then(|prev| pdf_numbers::join_fragments(prev, s))
                 .unwrap_or(" ");
@@ -268,17 +288,18 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                 c.text.push_str(sep);
             }
             c.text.push_str(t);
-            c.end = c.end.max(x + s.bbox.width);
+            c.end = c.end.max(right);
             c.ink.1 = c.ink.1.max(ink(s, x).1);
             c.runs.push((s, joined || sep.is_empty()));
         } else {
-            row.cells.push(Cell {
+            let cell = Cell {
                 start: x,
-                end: x + s.bbox.width,
+                end: right,
                 ink: ink(s, x),
                 runs: vec![(s, false)],
                 text: t.to_owned(),
-            });
+            };
+            row.cells.insert(at, cell);
         }
         last = Some(s);
     }

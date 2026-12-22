@@ -16,6 +16,34 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// What the name of a font says about its glyphs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NamedGlyphs {
+    /// It has none: text recognition puts such a font under a scan.
+    pub(crate) none: bool,
+    pub(crate) monospace: bool,
+}
+
+const MONOSPACE_NAMES: [&str; 17] = [
+    "COURIER",
+    "CONSOLAS",
+    "MONO",
+    "FIXED",
+    "FIRACODE",
+    "FIRA CODE",
+    "SOURCECODE",
+    "SOURCE CODE",
+    "INCONSOLATA",
+    "MENLO",
+    "JETBRAINS",
+    "CASCADIA",
+    "NIMBUSMON",
+    "MONACO",
+    "LUCIDA CONSOLE",
+    "LUCIDACONSOLE",
+    "COUSINE",
+];
+
 /// Name-derived Standard-14 classification of a font, resolved once and
 /// memoized (see [`FontInfo::std14_memo`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,6 +602,8 @@ pub struct FontInfo {
     /// cascade. `Arc<Mutex<…>>` keeps `FontInfo: Clone` (clones share the memo).
     pub type0_unicode_memo:
         std::sync::Arc<std::sync::Mutex<NumberMap<(u32, usize), Option<String>>>>,
+    /// Modified by DocTwill: the same without a lock, for [`Self::glyph_text`].
+    pub(crate) known_texts: std::sync::Arc<super::known_texts::KnownTexts>,
     /// Pre-computed byte→width lookup for simple (non-Type0) fonts.
     /// Index by byte value (0-255). Built lazily on first advance_position call.
     /// Eliminates per-byte bounds check and subtraction in get_glyph_width.
@@ -584,6 +614,8 @@ pub struct FontInfo {
     pub weight_memo: std::sync::OnceLock<FontWeight>,
     /// Memo of [`FontInfo::is_italic`] — same per-glyph hot path as `weight_memo`.
     pub italic_memo: std::sync::OnceLock<bool>,
+    /// What the name says about the glyphs, for each run of text.
+    pub(crate) glyphs_memo: std::sync::OnceLock<NamedGlyphs>,
     /// Memo of the Standard-14 name classification. `get_standard_font_width`
     /// is called per glyph and otherwise re-strips the subset prefix and
     /// re-scans a 15-name table every time.
@@ -1061,21 +1093,13 @@ impl FontInfo {
                         return None;
                     },
                 };
-                let n = face.number_of_glyphs();
-                // `number_of_glyphs` returns u16; cap the vec at that size.
-                let mut out: Vec<Option<String>> = Vec::with_capacity(n as usize);
-                let mut found_any = false;
-                for g in 0..n {
-                    let name = face
-                        .glyph_name(ttf_parser::GlyphId(g))
-                        .filter(|s| !s.is_empty() && *s != ".notdef")
-                        .map(|s| s.to_string());
-                    if name.is_some() {
-                        found_any = true;
-                    }
-                    out.push(name);
-                }
-                if !found_any {
+                let names = super::program_names::glyph_names(&face).into_iter();
+                let names = names.map(|name| {
+                    name.filter(|s| !s.is_empty() && *s != ".notdef")
+                        .map(str::to_owned)
+                });
+                let out: Vec<Option<String>> = names.collect();
+                if out.iter().all(Option::is_none) {
                     log::debug!(
                         "Font '{}': embedded program has no usable glyph names (post Format 3 or stripped)",
                         self.base_font
@@ -1286,7 +1310,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff2_ref))
                             })
                             .and_then(|(ff2_stream, ff2_ref)| {
-                                doc.decode_stream_with_encryption(&ff2_stream, ff2_ref)
+                                doc.font_program(&ff2_stream, ff2_ref, false)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile2 stream {}: {}",
@@ -1297,13 +1321,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
+                            .inspect(|data| {
                                 log::info!(
                                     "Font '{}' loaded embedded TrueType font ({} bytes)",
                                     base_font,
                                     data.len()
                                 );
-                                Arc::new(data)
                             });
                         (font_data, true) // TrueType - can have cmaps
                     } else if let Some(ff3_obj) = descriptor_dict.get("FontFile3") {
@@ -1327,7 +1350,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff3_ref))
                             })
                             .and_then(|(ff3_stream, ff3_ref)| {
-                                doc.decode_stream_with_encryption(&ff3_stream, ff3_ref)
+                                doc.font_program(&ff3_stream, ff3_ref, true)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile3 stream {}: {}",
@@ -1338,24 +1361,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
-                                // Wrap raw CFF in OpenType container for ttf-parser
-                                let data = if !data.is_empty() && data[0] == 1 && data.len() > 4 {
-                                    log::info!(
-                                        "Font '{}': Wrapping raw CFF in OpenType ({} bytes)",
-                                        base_font,
-                                        data.len()
-                                    );
-                                    wrap_cff_in_opentype(&data)
-                                } else {
-                                    log::info!(
-                                        "Font '{}' loaded embedded CFF/OpenType font ({} bytes)",
-                                        base_font,
-                                        data.len()
-                                    );
-                                    data
-                                };
-                                Arc::new(data)
+                            .inspect(|data| {
+                                log::info!(
+                                    "Font '{}' loaded embedded CFF/OpenType font ({} bytes)",
+                                    base_font,
+                                    data.len()
+                                );
                             });
                         (font_data, false) // CFF - no TrueType cmap
                     } else if let Some(ff_obj) = descriptor_dict.get("FontFile") {
@@ -1376,7 +1387,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff_ref))
                             })
                             .and_then(|(ff_stream, ff_ref)| {
-                                doc.decode_stream_with_encryption(&ff_stream, ff_ref)
+                                doc.font_program(&ff_stream, ff_ref, false)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile stream {}: {}",
@@ -1387,13 +1398,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
+                            .inspect(|data| {
                                 log::info!(
                                     "Font '{}' loaded embedded Type 1 font ({} bytes)",
                                     base_font,
                                     data.len()
                                 );
-                                Arc::new(data)
                             });
                         (font_data, false) // Type 1 - no TrueType cmap
                     } else {
@@ -2191,9 +2201,11 @@ impl FontInfo {
             multi_char_map: diff_multi_char_map,
             byte_to_char_table: std::sync::OnceLock::new(),
             type0_unicode_memo: Default::default(),
+            known_texts: Default::default(),
             byte_to_width_table: std::sync::OnceLock::new(),
             weight_memo: std::sync::OnceLock::new(),
             italic_memo: std::sync::OnceLock::new(),
+            glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
@@ -2668,7 +2680,7 @@ impl FontInfo {
                         continue;
                     }
                 };
-                let font_data = match doc.decode_stream_with_encryption(&ff_stream, ff_ref) {
+                let font_data = match doc.font_program(&ff_stream, ff_ref, *key == "FontFile3") {
                     Ok(data) => data,
                     Err(e) => {
                         log::warn!(
@@ -2681,28 +2693,13 @@ impl FontInfo {
                     }
                 };
                 if !font_data.is_empty() {
-                    // If this is raw CFF data (FontFile3), wrap it in an OpenType
-                    // container so ttf-parser can parse it.
-                    let font_data = if *key == "FontFile3" && !font_data.is_empty()
-                        && font_data[0] == 1 // CFF version 1
-                        && font_data.len() > 4
-                    {
-                        log::info!(
-                            "Font '{}': Wrapping raw CFF in OpenType container ({} bytes)",
-                            base_font,
-                            font_data.len()
-                        );
-                        wrap_cff_in_opentype(&font_data)
-                    } else {
-                        font_data
-                    };
                     log::info!(
                         "Font '{}': Extracted embedded font from {} ({} bytes)",
                         base_font,
                         key,
                         font_data.len()
                     );
-                    return (has_font_program, Some(Arc::new(font_data)));
+                    return (has_font_program, Some(font_data));
                 }
             }
         }
@@ -2712,7 +2709,7 @@ impl FontInfo {
 
 /// Wrap raw CFF font data in a minimal OpenType container so ttf-parser can parse it.
 /// Creates an OpenType font with `head` and `CFF ` tables (both required by ttf-parser).
-fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
+pub(crate) fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
     let num_tables: u16 = 4; // CFF + head + hhea + maxp
     let search_range: u16 = 32; // largest power of 2 <= numTables*16 = 64 → 32 (2 tables)
     let entry_selector: u16 = 2;
@@ -4957,6 +4954,17 @@ impl FontInfo {
         result
     }
 
+    /// Modified by DocTwill: [`Self::text_for_width`] without a lock and a
+    /// copy, once a code was asked for.
+    pub(crate) fn glyph_text(
+        &self,
+        char_code: u32,
+        width: usize,
+    ) -> Option<super::known_texts::GlyphText> {
+        let ask = || self.text_for_width(char_code, width);
+        self.known_texts.text(char_code, width, ask)
+    }
+
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
     fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
@@ -5385,6 +5393,19 @@ impl FontInfo {
         *self.italic_memo.get_or_init(|| {
             let name_lower = self.base_font.to_lowercase();
             name_lower.contains("italic") || name_lower.contains("oblique")
+        })
+    }
+
+    /// Whether the name is one of a font without glyphs or of a typewriter
+    /// font.
+    pub(crate) fn named_glyphs(&self) -> NamedGlyphs {
+        *self.glyphs_memo.get_or_init(|| {
+            let name = self.base_font.to_uppercase();
+            let has = |part: &&str| name.contains(part);
+            NamedGlyphs {
+                none: has(&"GLYPHLESS"),
+                monospace: MONOSPACE_NAMES.iter().any(has),
+            }
         })
     }
 

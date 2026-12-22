@@ -210,11 +210,11 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
     let ch = table[byte as usize];
     if ch != '\0' {
         out.push(ch);
-    } else if let Some(text) = font.char_to_unicode(byte.into()) {
+    } else if let Some(text) = font.glyph_text(byte.into(), 0) {
         // A replacement entry for a control slot is still a positioned
         // blank for layout. Suppress only its unreadable-ink diagnostic
         // when no glyph is assigned, retaining the advance in show_text.
-        if byte < 32 && text == "\u{fffd}" {
+        if byte < 32 && &*text == "\u{fffd}" {
             if let Some(blank) = font.blank_text(byte.into()) {
                 out.push_str(&blank);
                 return;
@@ -2259,7 +2259,15 @@ impl TjBuffer {
     /// into and may note a word space that no string has followed yet: under
     /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
     /// and the letter of another font behind it seemed to step back a line.
+    ///
+    /// The invisible text layer of a scan keeps the width as it was counted.
+    /// There each word has a matrix of its own, and the steps that put such a
+    /// page in order do not yet stand its true widths: a third column, a run
+    /// over the gutter and wide word gaps then mix the lines of its columns.
     fn text_width(&self) -> f32 {
+        if self.is_invisible {
+            return self.accumulated_width;
+        }
         self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
     }
 
@@ -2294,32 +2302,10 @@ impl TjBuffer {
         // fences narrative prose as code (#1024).
         let is_invisible_or_glyphless = state.render_mode == 3
             || state.render_mode == 7
-            || cached_font
-                .as_ref()
-                .is_some_and(|f| f.base_font.to_uppercase().contains("GLYPHLESS"));
+            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
-                if f.flags.is_some_and(|flags| flags & 1 != 0) {
-                    return true;
-                }
-                let name = f.base_font.to_uppercase();
-                name.contains("COURIER")
-                    || name.contains("CONSOLAS")
-                    || name.contains("MONO")
-                    || name.contains("FIXED")
-                    || name.contains("FIRACODE")
-                    || name.contains("FIRA CODE")
-                    || name.contains("SOURCECODE")
-                    || name.contains("SOURCE CODE")
-                    || name.contains("INCONSOLATA")
-                    || name.contains("MENLO")
-                    || name.contains("JETBRAINS")
-                    || name.contains("CASCADIA")
-                    || name.contains("NIMBUSMON")
-                    || name.contains("MONACO")
-                    || name.contains("LUCIDA CONSOLE")
-                    || name.contains("LUCIDACONSOLE")
-                    || name.contains("COUSINE")
+                f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
             });
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
@@ -2926,9 +2912,8 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
                     pending = 0.0;
                     // An unassigned slot advances the pen but provides
                     // no letter to measure tracking between words.
-                    let text = font
-                        .and_then(|f| f.text_for_width(u32::from(code), bytes))
-                        .unwrap_or_default();
+                    let text = font.and_then(|f| f.glyph_text(u32::from(code), bytes));
+                    let text = text.as_deref().unwrap_or_default();
                     if !text.is_empty() && text.chars().all(char::is_whitespace) {
                         gap += font.map_or(0.0, |f| f.width_for_code(code, bytes));
                         spaced = true;
@@ -3598,7 +3583,7 @@ impl<'doc> TextExtractor<'doc> {
                     count += 1;
                     if n == 1
                         && code == 32
-                        && font.is_none_or(|f| f.text_for_width(32, n).as_deref() == Some(" "))
+                        && font.is_none_or(|f| f.glyph_text(32, n).as_deref() == Some(" "))
                     {
                         has_space = true;
                     }
@@ -7333,11 +7318,39 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Whether the character spacing sets every glyph into a column of its own.
     ///
-    /// Words of a heading stand with their letters up to three quarters of an em
-    /// apart. Beyond a whole em, the glyphs of one string are the cells of a row.
-    fn sets_columns(&self) -> bool {
+    /// Beyond an em, digits and signs of one string are the cells of a row.
+    /// Letters are so from two ems on: the words of a heading can stand with
+    /// their letters more than an em apart. A Chinese, Japanese or Korean label
+    /// is one word at any distance, spread over the width of its cell. Beyond
+    /// 40 ems, more than half of a page, there are ornaments at both ends of a
+    /// line. Taken for cells, they hide where the columns of the page end.
+    fn sets_columns<'a>(&self, strings: impl IntoIterator<Item = &'a Vec<u8>>) -> bool {
         let state = self.state_stack.current();
-        (1.0..1000.).contains(&(state.char_space / state.font_size))
+        let apart = state.char_space / state.font_size;
+        if !(1.0..40.0).contains(&apart) {
+            return false;
+        }
+        let Some(font) = state.font.as_deref() else {
+            return false;
+        };
+        let mut cells = false;
+        for string in strings {
+            let glyphs = TextCharIter::new(string, Some(font));
+            let text: String = glyphs
+                .filter_map(|(code, bytes)| font.text_for_width(code.into(), bytes))
+                .collect();
+            let mut shown = text.chars().filter(|c| !c.is_whitespace());
+            if text.contains(crate::pipeline::converters::is_cjk_char) && shown.clone().count() > 1
+            {
+                return false;
+            }
+            cells |= shown.any(|c| match c {
+                '\u{e000}'..='\u{f8ff}' | '\u{fffd}' => false,
+                c if c.is_alphabetic() => apart >= 2.0,
+                c => !c.is_control(),
+            });
+        }
+        cells
     }
 
     /// Show strings whose character spacing sets columns.
@@ -7518,6 +7531,10 @@ impl<'doc> TextExtractor<'doc> {
                                                 _ => buffer.origins.push((at, along)),
                                             }
                                         }
+                                        // Here `along` lies in the units of the matrix: the
+                                        // call sets `pen_offset` to what parts it from the
+                                        // pen in text space. The other two ways to go on
+                                        // return text space, and their offset is 0.
                                         Self::note_word_space(buffer, along);
                                         buffer.accumulated_width = along;
                                         buffer.array_shown = false;
@@ -7786,7 +7803,7 @@ impl<'doc> TextExtractor<'doc> {
                             buffer.accumulated_width += w;
                         }
                     }
-                } else if self.sets_columns() {
+                } else if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else {
                     // No ActualText - use standard text extraction
@@ -7904,7 +7921,10 @@ impl<'doc> TextExtractor<'doc> {
                             self.show_replacement(&actual_text, draw)?;
                         }
                     }
-                } else if self.sets_columns() {
+                } else if self.sets_columns(array.iter().filter_map(|e| match e {
+                    TextElement::String(s) => Some(s),
+                    TextElement::Offset(_) => None,
+                })) {
                     self.show_columns(&array)?;
                 } else {
                     // No ActualText - use standard TJ array processing
@@ -7942,7 +7962,7 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.sets_columns() {
+                if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
@@ -7976,7 +7996,7 @@ impl<'doc> TextExtractor<'doc> {
                     state.glyph_matrix = state.text_matrix;
                 }
 
-                if self.sets_columns() {
+                if self.sets_columns([&text]) {
                     self.show_columns(&[TextElement::String(text)])?;
                 } else if self.extract_spans {
                     if self.tj_span_buffer.is_none() {
@@ -11500,22 +11520,19 @@ impl<'doc> TextExtractor<'doc> {
             let text_matrix = state.text_matrix;
 
             // Get Unicode string using font mapping
-            let unicode_string = if let Some(font) = font {
+            let known = font.and_then(|font| font.glyph_text(char_code as u32, nbytes));
+            let mut ascii = [0; 4];
+            let unicode_string: &str = match (&known, font) {
+                (Some(text), _) => text,
                 // Only a CID or a declared replacement character is a
                 // blank glyph for layout. An unassigned simple-font byte
                 // still advances but supplies no additional position.
-                font.text_for_width(char_code as u32, nbytes)
-                    .unwrap_or_else(|| {
-                        if font.subtype == "Type0" {
-                            "\u{fffd}".to_owned()
-                        } else {
-                            String::new()
-                        }
-                    })
-            } else if char_code < 256 && (char_code as u8).is_ascii() {
-                (char_code as u8 as char).to_string()
-            } else {
-                "?".to_string()
+                (None, Some(font)) if font.subtype == "Type0" => "\u{fffd}",
+                (None, Some(_)) => "",
+                (None, None) if char_code < 256 && (char_code as u8).is_ascii() => {
+                    (char_code as u8 as char).encode_utf8(&mut ascii)
+                }
+                (None, None) => "?",
             };
 
             // Calculate character position in user space
@@ -11586,21 +11603,18 @@ impl<'doc> TextExtractor<'doc> {
             let height_device_space = effective_font_size;
             let rotation_degrees = combined_char.b.atan2(combined_char.a).to_degrees();
 
-            // Guard against malformed fonts
-            let unicode_string = if unicode_string.chars().count() > 8 {
-                unicode_string.chars().next().unwrap_or('?').to_string()
-            } else {
-                unicode_string
-            };
-
             // Process each character in the expanded string (ligatures)
-            let char_count = unicode_string.chars().count();
+            let mut char_count = unicode_string.chars().count();
+            // Guard against malformed fonts
+            if char_count > 8 {
+                char_count = 1;
+            }
             let char_width_device = if char_count > 0 {
                 glyph_width_device_space / char_count as f32
             } else {
                 glyph_width_device_space
             };
-            for (char_index, unicode_char) in unicode_string.chars().enumerate() {
+            for (char_index, unicode_char) in unicode_string.chars().take(char_count).enumerate() {
                 let should_skip = unicode_char == '\0'
                     || (unicode_char.is_control()
                         && unicode_char != '\t'

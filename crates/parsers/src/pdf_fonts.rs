@@ -3,13 +3,10 @@ use super::pdf_cmap::Map;
 use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
-    extractors::TextExtractor,
     object::{Object, ObjectRef},
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
-use ttf_parser::{Face, GlyphId};
 
 /// Codes to compare and bytes to append for one file. Equal maps count once. A
 /// report with a hundred complete fonts needs a third of this.
@@ -19,14 +16,6 @@ const MAX_BYTES: usize = 1 << 26;
 /// Bytes of pages and forms to search for the names of their fonts.
 const MAX_CONTENT: usize = 1 << 28;
 
-/// The library needs only a moment to name the glyphs of a smaller program.
-const MANY_NAMES: usize = 1000;
-const LARGE_PROGRAM: usize = 1 << 15;
-/// Names to keep for all fonts of a document.
-const MAX_NAMES: usize = 1 << 20;
-/// Pages to load fonts for before they are read. The library keeps the content
-/// of so many pages and the fonts of many more.
-const MAX_AHEAD: usize = 64;
 /// Fonts that the library keeps, and sets of them that share a dictionary.
 const KEPT_FONTS: usize = 512;
 const KEPT_SETS: usize = 256;
@@ -40,8 +29,8 @@ struct Fonts<'a> {
     /// Leave out fonts that have other names.
     names: Option<HashSet<String>>,
     seen: HashSet<ObjectRef>,
-    /// Resources to look at, and whether a page itself has them.
-    resources: Vec<(Object, bool)>,
+    /// Resources to look at.
+    resources: Vec<Object>,
     maps: Vec<ObjectRef>,
     /// The number of fonts, and the different sets of them in dictionaries by
     /// the names that they have there.
@@ -57,11 +46,6 @@ struct Fonts<'a> {
     forms: Vec<ObjectRef>,
     /// Glyphs can show text as well, with the fonts of their font.
     glyphs: bool,
-    /// A form, a note or a glyph has fonts of its own.
-    nested: bool,
-    /// The first pages, up to the last one that brings a font with room for
-    /// very many names of glyphs before there are nested fonts.
-    ahead: usize,
 }
 
 impl<'a> Fonts<'a> {
@@ -79,12 +63,10 @@ impl<'a> Fonts<'a> {
             alike: false,
             forms: Vec::new(),
             glyphs: false,
-            nested: false,
-            ahead: 0,
         };
         for index in 0..pages {
             if let Ok(page) = pdf.get_page_for_debug(index) {
-                fonts.page(index, &page);
+                fonts.page(&page);
             }
         }
         // Names have no order. Where a limit ends the work, it has to end at
@@ -106,42 +88,40 @@ impl<'a> Fonts<'a> {
         object
     }
 
-    fn resources(&mut self, owner: Option<&Object>, page: bool) {
+    fn resources(&mut self, owner: Option<&Object>) {
         let entry = owner
             .and_then(Object::as_dict)
             .and_then(|d| d.get("Resources"));
         let entry = self.open(entry);
-        self.resources.extend(entry.map(|entry| (entry, page)));
+        self.resources.extend(entry);
     }
 
-    fn page(&mut self, index: usize, page: &Object) {
-        let plain = !self.nested;
-        self.resources(Some(page), true);
-        self.follow(index, plain, false);
+    fn page(&mut self, page: &Object) {
+        self.resources(Some(page));
+        self.follow(false);
         let notes = page.as_dict().and_then(|page| page.get("Annots"));
         if let Some(Object::Array(notes)) = self.open(notes) {
             for note in &notes {
                 self.appearance(note);
             }
         }
-        self.follow(index, plain, true);
+        self.follow(true);
     }
 
     /// Look at the resources that were found, of a page or of its notes.
-    fn follow(&mut self, index: usize, plain: bool, noted: bool) {
-        while let Some((entry, page)) = self.resources.pop() {
+    fn follow(&mut self, noted: bool) {
+        while let Some(entry) = self.resources.pop() {
             let Some(entry) = entry.as_dict() else {
                 continue;
             };
             if let Some(Object::Dictionary(fonts)) = self.open(entry.get("Font")) {
-                self.nested |= !page;
                 self.keep(&fonts);
                 for (name, entry) in &fonts {
                     if self.names.as_ref().is_some_and(|v| !v.contains(name)) {
                         continue;
                     }
                     let font = self.open(Some(entry));
-                    self.resources(font.as_ref(), false);
+                    self.resources(font.as_ref());
                     let Some(font) = font.as_ref().and_then(Object::as_dict) else {
                         continue;
                     };
@@ -153,10 +133,6 @@ impl<'a> Fonts<'a> {
                     self.glyphs |= font.contains_key("Resources");
                     let map = font.get("ToUnicode").and_then(Object::as_reference);
                     self.maps.extend(map.filter(|id| self.seen.insert(*id)));
-                    let large = || self.program(font).is_some_and(|size| size >= LARGE_PROGRAM);
-                    if page && plain && index < MAX_AHEAD && large() {
-                        self.ahead = index + 1;
-                    }
                 }
             }
             if let Some(Object::Dictionary(forms)) = self.open(entry.get("XObject")) {
@@ -164,7 +140,7 @@ impl<'a> Fonts<'a> {
                     let id = form.as_reference();
                     if id.is_none_or(|id| self.pdf.is_form_xobject(id)) {
                         let form = self.open(Some(form));
-                        self.resources(form.as_ref(), false);
+                        self.resources(form.as_ref());
                     }
                 }
             }
@@ -236,22 +212,6 @@ impl<'a> Fonts<'a> {
         Some(look.finish())
     }
 
-    /// The size of the embedded TrueType program.
-    fn program(&self, font: &HashMap<String, Object>) -> Option<usize> {
-        let open = |entry: Option<&Object>| self.pdf.resolve_object(entry?).ok();
-        let inner = open(font.get("DescendantFonts"));
-        let inner = inner.as_ref().and_then(Object::as_array);
-        let inner = inner.and_then(|fonts| open(fonts.first()));
-        let font = inner.as_ref().and_then(Object::as_dict).unwrap_or(font);
-        let entries = open(font.get("FontDescriptor"))?;
-        let Object::Stream { dict, data } = open(entries.as_dict()?.get("FontFile2"))? else {
-            return None;
-        };
-        let size = open(dict.get("Length1")).and_then(|size| size.as_integer());
-        let size = size.and_then(|size| usize::try_from(size).ok());
-        Some(size.unwrap_or_default().max(data.len()))
-    }
-
     /// The normal look is one form, or one for each state of a button.
     fn appearance(&mut self, note: &Object) {
         let note = self.open(Some(note));
@@ -282,84 +242,7 @@ impl<'a> Fonts<'a> {
             let id = form.as_reference();
             id.is_none_or(|id| self.pdf.is_form_xobject(id))
         });
-        self.resources(look, false);
-    }
-}
-
-/// The names of all glyphs, as the library finds them one after the other. It
-/// walks through the list of names again for every glyph.
-fn glyph_names(program: &[u8]) -> Option<Vec<Option<String>>> {
-    let face = Face::parse(program, 0).ok()?;
-    let post = face.tables().post?;
-    let names: Vec<&str> = post.names().collect();
-    if names.len() < MANY_NAMES {
-        return None;
-    }
-    let tables = face.raw_face().table_records.into_iter();
-    let table = tables
-        .filter(|table| table.tag.to_bytes() == *b"post")
-        .last()?;
-    // The number of glyphs and the place of each name follow the header.
-    let table = program.get(table.offset as usize + 32..)?;
-    let (count, places) = table.split_first_chunk()?;
-    let places = places.as_chunks().0.iter().copied();
-    let places = places.map(u16::from_be_bytes);
-    let mut places = places.take(u16::from_be_bytes(*count).into());
-    // The first places stand for the names of a common set.
-    const COMMON: u16 = 258;
-    let all = (0..face.number_of_glyphs()).map(|glyph| {
-        let outlines = || face.tables().cff.as_ref()?.glyph_name(GlyphId(glyph));
-        let name = match places.next().map(|place| place.checked_sub(COMMON)) {
-            Some(Some(place)) => names.get(usize::from(place)).copied(),
-            Some(None) => post.glyph_name(GlyphId(glyph)),
-            None => None,
-        };
-        let name = name.or_else(outlines)?;
-        (!name.is_empty() && name != ".notdef").then(|| name.to_owned())
-    });
-    Some(all.collect())
-}
-
-/// Leave the names of all glyphs where the library looks for them, before it
-/// reads these pages. It needs time that grows with the square of their number:
-/// one font with the characters of many scripts can take longer than the rest
-/// of a long report.
-///
-/// The library takes one font for another if they differ in nothing that it
-/// compares, and then the first one that it meets counts. So let it load the
-/// fonts itself, page after page, as it does when it reads them.
-pub(super) fn prepare(pdf: &PdfDocument, pages: usize) {
-    let mut left = MAX_NAMES;
-    let mut seen = HashSet::new();
-    for index in 0..pages {
-        let content = pdf.get_page_content_data(index);
-        if !content.is_ok_and(|data| PdfDocument::may_contain_text_public(&data)) {
-            continue;
-        }
-        let page = pdf.get_page_for_debug(index).ok();
-        let page = page.as_ref().and_then(Object::as_dict);
-        let Some(resources) = page.and_then(|page| page.get("Resources")) else {
-            continue;
-        };
-        let mut reader = TextExtractor::new();
-        // What fails here fails again when the page is read.
-        let _ = pdf.load_fonts_public(resources, &mut reader);
-        for (_, font) in reader.get_font_set() {
-            if !seen.insert(Arc::as_ptr(&font)) || font.embedded_glyph_names.get().is_some() {
-                continue;
-            }
-            let program = font.embedded_font_data.as_ref();
-            let program = program.filter(|program| program.len() >= LARGE_PROGRAM);
-            let Some(names) = program.and_then(|program| glyph_names(program)) else {
-                continue;
-            };
-            let Some(rest) = left.checked_sub(names.len()) else {
-                return;
-            };
-            left = rest;
-            let known = names.iter().any(Option::is_some);
-            let _ = font.embedded_glyph_names.set(known.then_some(names));
-        }
+        self.resources(look);
     }
 }
 
@@ -368,8 +251,6 @@ pub(super) struct Corrected {
     pub pdf: PdfDocument,
     /// Character maps that could not be verified.
     pub unverified: usize,
-    /// Pages to prepare, once no other copy of the document is made.
-    pub ahead: usize,
     /// Whether the document can safely be read ahead under the current
     /// limits on the number of cached fonts and resource sets.
     pub steady: bool,
@@ -378,7 +259,7 @@ pub(super) struct Corrected {
 pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
     let fonts = Fonts::of(&pdf, pages, None);
     let steady = fonts.steady();
-    let (maps, ahead) = (fonts.maps, fonts.ahead);
+    let maps = fonts.maps;
     let mut unverified = maps.len();
     let mut copy = None;
     if let Some(mut checked) = Checked::of(&pdf, &maps) {
@@ -393,7 +274,7 @@ pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
         }
         unverified = checked.unverified + checked.unread;
         if checked.update.len() > 0 {
-            copy = checked.update.open(pages);
+            copy = checked.update.open_fonts(pages);
             if copy.is_none() {
                 unverified += checked.misread;
             }
@@ -402,7 +283,6 @@ pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
     Corrected {
         pdf: copy.unwrap_or(pdf),
         unverified,
-        ahead,
         steady,
     }
 }
@@ -728,32 +608,10 @@ mod tests {
         out
     }
 
-    #[test]
-    fn glyphs_have_the_names_that_the_library_finds() {
-        let mut names: Vec<_> = (0..MANY_NAMES).map(|i| format!("uni{i:04X}")).collect();
-        names[7] = ".notdef".into();
-        let data = program(&names);
-        let face = Face::parse(&data, 0).unwrap();
-        let found = glyph_names(&data).unwrap();
-        assert_eq!(found.len(), names.len());
-        for (glyph, name) in found.iter().enumerate() {
-            let known = face.glyph_name(GlyphId(glyph as u16));
-            assert_eq!(name.as_deref(), known.filter(|name| *name != ".notdef"));
-        }
-        assert_eq!(found[1].as_deref(), Some("period"));
-        assert_eq!(found[2].as_deref(), Some("uni03E5"));
-        // A list that breaks off leaves the rest without a name.
-        names[20] = String::new();
-        let found = glyph_names(&program(&names)).map(|found| found.len());
-        assert_eq!(found, None);
-    }
-
     /// A page that shows three codes with each of two fonts. They have the same
     /// program, with many names, and widths of their own.
     fn wide() -> PdfDocument {
-        let names: Vec<_> = (0..3 * MANY_NAMES)
-            .map(|i| format!("uni{i:04X}glyph"))
-            .collect();
+        let names: Vec<_> = (0..3000).map(|i| format!("uni{i:04X}glyph")).collect();
         let data = program(&names);
         let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
         let font = |widths: u32| {
@@ -792,32 +650,13 @@ mod tests {
     }
 
     #[test]
-    fn a_font_with_many_names_is_prepared() {
-        let Corrected { pdf, ahead, .. } = corrected(wide(), 1);
-        assert_eq!(ahead, 1);
-        prepare(&pdf, ahead);
-        let page = pdf.get_page_for_debug(0).unwrap();
-        let resources = &page.as_dict().unwrap()["Resources"];
-        let mut reader = TextExtractor::new();
-        pdf.load_fonts_public(resources, &mut reader).unwrap();
-        let (_, font) = &reader.get_font_set()[0];
-        let known = font.embedded_glyph_names.get().unwrap().as_ref().unwrap();
-        assert_eq!(known.len(), 3 * MANY_NAMES);
-        assert_eq!(known[2].as_deref(), Some("uni0BB5glyph"));
-    }
-
-    #[test]
-    fn a_prepared_page_reads_like_any_other() {
+    fn fonts_of_one_program_keep_their_own_widths() {
         let read = |pdf: &PdfDocument| {
             let spans = pdf.extract_spans(0).unwrap();
             let spans = spans.iter().map(|span| (span.text.clone(), span.bbox));
             spans.collect::<Vec<_>>()
         };
-        let prepared = wide();
-        prepare(&prepared, 1);
-        let spans = read(&prepared);
-        assert_eq!(spans, read(&wide()));
-        // Each font keeps its own widths, whichever is loaded first.
+        let spans = read(&wide());
         let widths: Vec<_> = spans.iter().map(|(_, area)| area.width).collect();
         assert!(
             matches!(widths[..], [a, b] if (a - 18.).abs() < 0.01 && (b - 32.4).abs() < 0.01),

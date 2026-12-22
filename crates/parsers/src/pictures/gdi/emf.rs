@@ -65,13 +65,16 @@ fn pdf<'a>(records: &[(u32, Record<'a>)]) -> Option<&'a [u8]> {
 
 pub(super) fn words<'a>(bytes: &'a [u8], limits: &Limits, crop: Option<Crop>) -> Result<Drawn<'a>> {
     let opened = open(bytes, limits)?;
-    let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
-    drawing.gather(opened.size, crop, opened.framed);
-    let walked = opened
-        .records
-        .iter()
-        .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
-    let mut words = drawing.words(walked)?;
+    let mut words = gathered(|broad| {
+        let mut drawing = Drawing::new("EMF", opened.units, opened.device, limits);
+        drawing.broad = broad;
+        drawing.gather(opened.size, crop, opened.framed);
+        let walked = opened
+            .records
+            .iter()
+            .try_for_each(|&(k, record)| drawing.emf(k, record, opened.dual));
+        (drawing, walked)
+    })?;
     // Without other records beside them, what EMF+ records paint and clip is not looked at
     // closely enough to tell which words show.
     if words.doubt && !opened.dual && opened.records.iter().any(|&(k, r)| plus::holds(k, r)) {
@@ -411,6 +414,7 @@ impl Drawing<'_> {
                         wide,
                         advances,
                         area,
+                        upright: r.dword(24)? != 2,
                     },
                     k,
                 )?;
@@ -420,7 +424,7 @@ impl Drawing<'_> {
             93 | 94 if self.scene.is_some() => self.insert(r.dword(8)?, Self::pattern())?,
             // Records that paint lines, areas or pictures.
             _ if self.canvas.is_none() => (),
-            2..=8 | 85..=91 => self.poly(k, r)?,
+            2..=8 | 42..=47 | 55 | 85..=91 => self.figure_emf(k, r)?,
             15 => {
                 let p = r.pair(8)?;
                 let rect = Rect::from_xywh(p.x, p.y, 1., 1.).ok_or_else(short)?;
@@ -431,6 +435,15 @@ impl Drawing<'_> {
                     None,
                 )?;
             }
+            76 | 77 | 80 | 81 | 114 => self.blit(r, k)?,
+            _ => self.miss(k),
+        }
+        Ok(())
+    }
+    /// Lines, polygons and curves.
+    pub(super) fn figure_emf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
+        match k {
+            2..=8 | 85..=91 => self.poly(k, r)?,
             42 | 43 => {
                 let (Ok(p), Ok(q)) = (r.pair(8), r.pair(16)) else {
                     self.miss(k);
@@ -452,7 +465,7 @@ impl Drawing<'_> {
                 )?;
             }
             44 => self.round_rect(bounds(r.pair(8)?, r.pair(16)?)?, r.pair(24)?)?,
-            45..=47 | 55 => self.arc(
+            _ => self.arc(
                 bounds(r.pair(8)?, r.pair(16)?)?,
                 r.pair(24)?,
                 r.pair(32)?,
@@ -463,8 +476,6 @@ impl Drawing<'_> {
                     _ => arcs::Closure::FromCurrent,
                 },
             )?,
-            76 | 77 | 80 | 81 | 114 => self.blit(r, k)?,
-            _ => self.miss(k),
         }
         Ok(())
     }
@@ -513,7 +524,7 @@ impl Drawing<'_> {
             let points = if append { p.as_slice() } else { &p[1..] };
             let builder = if append {
                 self.dc.current = p[n - 1];
-                self.path.as_mut().unwrap_or(&mut pb)
+                self.open_path().unwrap_or(&mut pb)
             } else {
                 &mut pb
             };

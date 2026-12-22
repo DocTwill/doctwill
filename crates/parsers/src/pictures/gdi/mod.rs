@@ -247,6 +247,10 @@ struct Drawing<'a> {
     frame: Point,
     /// A clip does not simply hold the whole drawing.
     doubt: bool,
+    /// The width of the widest line, in pixels, while the words are gathered.
+    widest: f32,
+    /// Lines from this width on are followed too, because they can hide letters.
+    broad: Option<f32>,
 }
 
 impl<'a> Drawing<'a> {
@@ -280,6 +284,8 @@ impl<'a> Drawing<'a> {
             unread: 0,
             frame: Point::zero(),
             doubt: false,
+            widest: 0.,
+            broad: None,
         }
     }
     fn begin(&mut self, size: Point, dpi: Option<u32>) -> Result<()> {
@@ -332,6 +338,9 @@ impl<'a> Drawing<'a> {
         Ok(())
     }
     fn geometry(&mut self, n: usize) -> Result<()> {
+        if self.canvas.is_none() {
+            return Ok(());
+        }
         self.segments = self.segments.saturating_add(n);
         if self.segments > self.limits.max_blocks.min(65536) {
             return Err(invalid("metafile segment limit exceeded"));
@@ -435,8 +444,14 @@ impl<'a> Drawing<'a> {
     fn pattern() -> Object {
         Object::Pattern(Arc::new(image::RgbImage::new(1, 1)))
     }
+    /// The path that takes what is drawn now. Between its end and its use, lines are drawn at
+    /// once, which only the words of a drawing need to know.
+    fn open_path(&mut self) -> Option<&mut PathBuilder> {
+        let open = self.scene.is_none() || self.tracing();
+        self.path.as_mut().filter(|_| open)
+    }
     fn move_to(&mut self, point: Point) {
-        if let Some(path) = self.path.as_mut() {
+        if let Some(path) = self.open_path() {
             path.move_to(point.x, point.y);
         }
         self.dc.current = point;
@@ -444,11 +459,13 @@ impl<'a> Drawing<'a> {
     fn line_to(&mut self, point: Point) -> Result<()> {
         let from = self.dc.current;
         self.dc.current = point;
-        if let Some(path) = self.path.as_mut() {
+        if let Some(path) = self.open_path() {
             if path.is_empty() {
                 path.move_to(from.x, from.y);
             }
             path.line_to(point.x, point.y);
+        } else if self.canvas.is_none() && self.broad.is_none() {
+            self.drawn();
         } else {
             let mut path = PathBuilder::new();
             path.move_to(from.x, from.y);
@@ -461,6 +478,11 @@ impl<'a> Drawing<'a> {
     }
     fn shape(&mut self, path: Path, fill: bool, stroke: bool) -> Result<()> {
         if self.canvas.is_none() {
+            if let Some(active) = self.open_path() {
+                active.push_path(&path);
+            } else if stroke {
+                self.stroked(&path);
+            }
             return Ok(());
         }
         self.geometry(path.len())?;
@@ -699,6 +721,16 @@ pub(super) fn words<'a>(
     }
 }
 
+/// The words of a drawing from one walk over its records, or from a second one that follows its
+/// lines too, where one of them is wide enough to hide a letter.
+fn gathered<'a>(walk: impl Fn(Option<f32>) -> (Drawing<'a>, Result<()>)) -> Result<Words> {
+    let (mut drawing, mut walked) = walk(None);
+    if let Some(broad) = drawing.hiding() {
+        (drawing, walked) = walk(Some(broad));
+    }
+    drawing.words(walked)
+}
+
 /// Letters of the runs of one drawing that are kept for its words.
 const MAX_LETTERS: usize = 1 << 16;
 
@@ -809,8 +841,8 @@ impl Drawing<'_> {
         });
         let anchor = if self.dc.align & 1 != 0 {
             let from = self.dc.current;
-            let mut end = Point::from_xy(advance, 0.);
-            Transform::from_rotate(font.angle).map_point(&mut end);
+            let t = self.matrix().unwrap_or_default();
+            let end = text.end(Point::from_xy(advance, 0.), font.angle, t);
             self.dc.current = Point::from_xy(from.x + end.x, from.y + end.y);
             from
         } else {
@@ -841,7 +873,12 @@ impl Drawing<'_> {
             Err(_) if blank => return Ok(()),
             t => t?,
         };
-        let turn = Transform::from_rotate(font.angle).post_concat(t);
+        let (angle, scale) = text.stands(font.angle, t);
+        let turn = Transform::from_rotate(angle).post_concat(scale);
+        if turn.sx * turn.sy - turn.kx * turn.ky < 0. {
+            self.unplaced(letters);
+            return Ok(());
+        }
         let measure = |dx: f32, dy: f32| {
             let mut v = Point::from_xy(dx, dy);
             Transform::from_row(turn.sx, turn.ky, turn.kx, turn.sy, 0., 0.).map_point(&mut v);

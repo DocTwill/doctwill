@@ -69,9 +69,10 @@ def tables(text):
     return found
 
 
-def statement(path, count, years, *, size=8, step=15, angle=0, right=True):
+def statement(path, count, years, *, size=8, step=15, angle=0, right=True, first=0):
     """A statement whose rows are painted one by one. Its header has no name for the labels, a row can lack
-    values, and one line is a title over the rows below it."""
+    values, and one line is a title over the rows below it. The cells of a row are painted from the cell `first`
+    on, and then those before it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     if angle:
         page.translate(585, 100)
@@ -88,7 +89,8 @@ def statement(path, count, years, *, size=8, step=15, angle=0, right=True):
     rows.insert(8, ["Memorandum items of the public and the private sector", *[""] * len(years)])
     page.setFont("Helvetica", size)
     for i, row in enumerate(rows):
-        for x, value in zip(xs, row, strict=True):
+        cells = list(zip(xs, row, strict=True))
+        for x, value in cells[first:] + cells[:first]:
             if value and right and x > 40:
                 page.drawRightString(x + 25, top - step * i, value)
             elif value:
@@ -115,6 +117,15 @@ def test_a_row_without_a_value_keeps_the_others_in_their_columns(tmp_path, right
 def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, right, angle):
     path = tmp_path / "debt.pdf"
     rows = statement(path, 14, YEARS[:5], angle=angle, right=right)
+    assert tables(doctwill.load(path).content) == [rows]
+
+
+@pytest.mark.parametrize("first", [1, 4])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
+    # A producer writes the values of a row, and then goes back for the name before them.
+    path = tmp_path / "passes.pdf"
+    rows = statement(path, 20 if angle else 40, YEARS, size=6, step=9, angle=angle, first=first)
     assert tables(doctwill.load(path).content) == [rows]
 
 

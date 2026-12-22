@@ -103,6 +103,48 @@ pub(crate) fn skip_ws(mut input: &[u8]) -> &[u8] {
     input
 }
 
+/// Modified by DocTwill: a real number of up to 15 digits, by its digits before
+/// and after the point. All of them make a whole number that a double holds
+/// exactly, as it does the power of ten, so one division rounds as the standard
+/// library does.
+fn short_real(whole: &[u8], part: &[u8]) -> Option<f64> {
+    const TENS: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    if whole.len() + part.len() > 15 {
+        return None;
+    }
+    let digits = whole.iter().chain(part);
+    let digits = digits.fold(0, |all, digit| all * 10 + u64::from(digit - b'0'));
+    Some(digits as f64 / TENS[part.len()])
+}
+
+#[test]
+fn short_real_numbers_are_those_of_the_standard_library() {
+    let mut state = 7u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    };
+    for _ in 0..200_000 {
+        let digits = format!("{:010}{:010}", next(), next());
+        let digits = &digits[..1 + next() as usize % 17];
+        let (whole, part) = digits.split_at(next() as usize % (digits.len() + 1));
+        for sign in ["", "-", "+"] {
+            let text = format!("{sign}{whole}.{part}");
+            let expected: f64 = format!("{sign}0{whole}.{part}0").parse().unwrap();
+            let (rest, found) = parse_number(text.as_bytes()).unwrap();
+            assert!(rest.is_empty());
+            let Token::Real(found) = found else {
+                panic!("{text} is a real number")
+            };
+            assert_eq!(found.to_bits(), expected.to_bits(), "{text}");
+        }
+    }
+}
+
 /// Parse an integer or real number.
 ///
 /// PDF numbers can be:
@@ -135,6 +177,11 @@ fn parse_number(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 
     // Determine if this is a real or integer
     if frac_part.is_some() {
+        let whole = int_part.unwrap_or_default();
+        if let Some(num) = short_real(whole, frac_part.flatten().unwrap_or_default()) {
+            let num = if sign == Some('-') { -num } else { num };
+            return Ok((input, Token::Real(num)));
+        }
         // Real number - reconstruct the string and parse
         let mut num_str = String::new();
         if sign == Some('-') {

@@ -79,7 +79,7 @@ fn glyphs(array: &[TextElement], font: &FontInfo) -> Vec<Glyph> {
             TextElement::String(text) => {
                 for (code, length) in TextCharIter::new(text, Some(font)) {
                     let width = font.width_for_code(code, length);
-                    let text = font.text_for_width(code.into(), length);
+                    let text = font.glyph_text(code.into(), length);
                     found.push(Glyph {
                         moves: start..at,
                         gap,
