@@ -351,7 +351,9 @@ pub(crate) fn build_context(doc: &PdfDocument, page_index: usize) -> ReadingOrde
     let mcid_order = doc.cached_mcid_order_for_page(&tree, page_index as u32);
 
     if !mcid_order.is_empty() {
-        ctx = ctx.with_mcid_order(mcid_order);
+        ctx = ctx
+            .with_mcid_order(mcid_order)
+            .with_goes_across(doc.cached_goes_across_for_page(page_index as u32));
     }
     // The predicate already vetted the tree as non-suspect, so the strategy's
     // own suspect guard is a no-op here.

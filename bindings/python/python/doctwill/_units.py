@@ -21,7 +21,7 @@ import itertools
 import re
 from collections import defaultdict
 
-from ._index import passage, project, table
+from ._index import _ADDRESS, passage, project, table
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
@@ -170,6 +170,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # enclosing condition or loop header.
     proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
+    if packet.get("kind") == "table" and _ADDRESS.search(text):
+        # The line with the titles and the name of a row in a merged table stays with the values below it.
+        placed = [bool(_ADDRESS.search(text, a, b)) for a, b in lines]
+        proc_openers = {*proc_openers, *(i for i in range(len(lines) - 1) if placed[i] < placed[i + 1])}
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
         a < b

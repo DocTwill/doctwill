@@ -363,6 +363,37 @@ fn structure_object<'a>(
 /// page 1's marked content.
 const ABSENT_PAGE: u32 = u32::MAX;
 
+/// Keep the `/RowSpan` and `/ColSpan` of a table cell (ISO 32000-1:2008,
+/// 14.8.5.7, Table 349) where it takes more than one row or column. `/A` holds
+/// one attribute object or an array of them, with revision numbers in between.
+fn cell_spans(document: &PdfDocument, owners: &Object, spans: &mut HashMap<String, Object>) {
+    let Ok(owners) = resolve_object(document, owners) else {
+        return;
+    };
+    for owner in owners
+        .as_array()
+        .map_or(std::slice::from_ref(&*owners), Vec::as_slice)
+    {
+        let Ok(owner) = resolve_object(document, owner) else {
+            continue;
+        };
+        let Some(entries) = owner
+            .as_dict()
+            .filter(|d| d.get("O").and_then(Object::as_name) == Some("Table"))
+        else {
+            continue;
+        };
+        for key in ["RowSpan", "ColSpan"] {
+            let count = entries
+                .get(key)
+                .and_then(|value| resolve_object(document, value).ok()?.as_integer());
+            if let Some(count) = count.filter(|n| *n > 1) {
+                spans.insert(key.to_owned(), Object::Integer(count));
+            }
+        }
+    }
+}
+
 fn element_header(
     document: &PdfDocument,
     obj: &Object,
@@ -410,7 +441,13 @@ fn element_header(
         });
     }
 
-    // Skip /A (attributes) during text extraction — not needed for reading order.
+    // Of the attributes in /A only the rows and columns that a table cell
+    // takes matter for its text.
+    if matches!(struct_elem.struct_type, StructType::TH | StructType::TD) {
+        if let Some(owners) = dict.get("A") {
+            cell_spans(document, owners, &mut struct_elem.attributes);
+        }
+    }
     // Skip /Alt (alternate description) — not needed for text extraction.
 
     // Get /ActualText (replacement text) - optional, per PDF spec Section 14.9.4
