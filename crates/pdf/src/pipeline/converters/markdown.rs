@@ -1377,7 +1377,7 @@ impl MarkdownOutputConverter {
 
             // Modified by DocTwill: the sign that begins an item, also a dash or star before an item
             // inside another one.
-            let mark = marks.at(idx).or_else(|| {
+            let mark = marks.at(&sorted, idx).or_else(|| {
                 let skip = levels.sign(&sorted, idx)?;
                 Some(marks::Mark { skip, shown: false })
             });

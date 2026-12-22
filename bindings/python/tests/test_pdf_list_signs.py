@@ -46,6 +46,28 @@ def test_the_boxes_of_a_form_stay_beside_their_words(tmp_path: Path):
     assert "- ☐ Flour from the mill\n- ☑ Honey from the garden" in text
 
 
+def test_a_bullet_that_stands_there_twice_marks_one_item(tmp_path: Path):
+    """A program sets a bullet, and somebody typed another one."""
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS):
+        y = 88 + 16 * n
+        runs += [
+            (72, y, "Helvetica", 11, "•"),
+            (90, y, "Helvetica", 11, "•"),
+            (99, y, "Helvetica", 11, words),
+        ]
+    assert LIST in page(tmp_path, runs)
+
+
+def test_a_dash_that_stands_for_no_amount_is_no_item(tmp_path: Path):
+    runs = [*body(72, BEFORE), *body(180, BEFORE)]
+    for n, (words, amount) in enumerate([("Flour", "-"), ("Butter", "-"), ("Honey", "1,775.87")]):
+        runs += [(72, 100 + 22 * n, "Helvetica", 11, words), (324, 100 + 22 * n, "Helvetica", 11, amount)]
+    lines = page(tmp_path, runs).split("\n")
+    assert "Honey 1,775.87" in lines
+    assert not [line for line in lines if line.startswith("-")]
+
+
 def test_a_row_of_boxes_is_no_item(tmp_path: Path):
     lines = [[BEFORE], [0, " every day  ", 0, " on Mondays  ", 0, " never"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐")

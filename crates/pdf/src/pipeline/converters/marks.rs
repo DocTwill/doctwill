@@ -200,9 +200,23 @@ impl Marks {
     }
 
     /// The mark that a span begins with.
-    pub fn at(&self, at: usize) -> Option<Mark> {
+    pub fn at(&self, spans: &[&OrderedTextSpan], at: usize) -> Option<Mark> {
         let line = self.lines.get(self.of[at])?;
-        line.mark.filter(|_| line.from == at)
+        let mark = line.mark?;
+        if line.from == at {
+            return Some(mark);
+        }
+        // The same bullet can stand there twice, such as one of the program and one that was typed.
+        // A blank before the first words of a page belongs to no line.
+        let before = spans.get(line.from..at)?;
+        let c = before.first()?.span.text.trim_start().chars().next()?;
+        let lone = |s: &&OrderedTextSpan| s.span.text.trim().chars().eq([c]);
+        let text = spans[at].span.text.as_str();
+        let again = list_sign(c) && !mark.shown && text.trim_start().starts_with(c);
+        (again && before.len() < 4 && before.iter().all(lone)).then_some(Mark {
+            skip: sign(text)?,
+            shown: false,
+        })
     }
 
     /// The line that holds a span.
@@ -313,15 +327,19 @@ impl Marks {
             false => (kind(c)?, sign(text)?),
         };
         let alone = skip >= text.chars().count();
-        let value = alone && next.is_none() && matches!(c, '-' | '*');
-        // The words can stand a little higher or lower than a sign in another font.
+        // The words can stand a little higher or lower than a sign in another font. A dash with none
+        // is the value of a field, and its words can stand in a field of their own.
         let beside = next.or_else(|| {
-            let below = spans[self.lines.get(n + 1)?.from];
-            let near = (below.span.bbox.y - span.bbox.y).abs() < line.em
-                && (0. ..4. * line.em).contains(&(below.span.bbox.x - span.bbox.right()));
-            (kind == Kind::Sign && near).then_some(&below.span)
+            let below = &spans[self.lines.get(n + 1)?.from].span;
+            let near = (below.bbox.y - span.bbox.y).abs() < line.em
+                && (0. ..4. * line.em).contains(&(below.bbox.x - span.bbox.right()));
+            let field = matches!(c, '-' | '*')
+                && baseline_distance(below, span) < 0.5 * line.em
+                && below.bbox.x > span.bbox.x
+                && word(below.text.chars());
+            (kind == Kind::Sign && near || field).then_some(below)
         });
-        if alone && beside.is_none() && !value {
+        if alone && beside.is_none() {
             return None;
         }
         if alone && beside.is_some_and(|words| raised(span, words)) {
@@ -365,14 +383,12 @@ impl Marks {
             _ if label => true,
             Kind::Sign => !row,
             Kind::Private => word(words()) && !words().any(private),
-            // A column of a table can have a dash or a star for a value.
-            _ => word(words()) || alone && matches!(c, '-' | '*'),
+            _ => word(words()) || beside.is_some_and(|s| word(s.text.chars())),
         };
         if !says {
             return None;
         }
         let words_of = beside.filter(|_| alone).unwrap_or(span);
-        let value = value && beside.is_none();
         let rtl = crate::text::bidi::looks_rtl(&words_of.text);
         let edges = |s: &TextSpan| match rtl {
             true => (-s.bbox.right(), -s.bbox.x),
@@ -387,13 +403,12 @@ impl Marks {
             false => 0.5 * span.font_size * n as f32,
         };
         let (end, place) = match alone {
-            true if value => (to, to),
             true if rtl => (to, edges(words_of).0),
             true => (to, behind(words_of, 0)),
             false => (from + sum(lead + 1), from + sum(skip)),
         };
         // »Quotation marks« touch the word behind them, and so does a hyphen that a line begins with.
-        let touches = alone && !value && !text.ends_with(char::is_whitespace);
+        let touches = alone && !text.ends_with(char::is_whitespace);
         if touches && place - end < 0.1 * line.em && !matches!(kind, Kind::Sign | Kind::Private) {
             return None;
         }
