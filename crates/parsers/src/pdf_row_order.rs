@@ -1118,10 +1118,9 @@ mod tests {
                 text.replace(&format!("0 {rank} 9"), &format!("0 {rank}\n\n9"))
             };
             let first = ranks.iter().fold(text.clone(), cut);
-            let rest = whole.iter().fold(first, |text, row| {
+            whole.iter().fold(first, |text, row| {
                 text.replace(&format!(" {row}"), &format!("\n\n{row}"))
-            });
-            rest
+            })
         };
         let view = ends(&["2", "3", "4", "5"]);
         assert!(

@@ -466,8 +466,8 @@ def test_only_a_short_number_is_raised_in_the_text_under_a_scan(tmp_path, size, 
     rules += b" " + b" ".join(b"%d 640 m %d 700 l S" % (x, x) for x in (72, 142, 432))
     runs = [(10, 78, 682, b"Act"), (10, 148, 682, b"Rule"), (10, 78, 652, b"2"), (10, 148, 652, b"None")]
     x = 72.0
-    line = [(10, 0, b"Of", 2.5), (10, 0, b"July", 2.5), (10, 0, b"7", 0), (11, 0, b",", 2.5), (size, rise, word, 0)]
-    for points, height, text, gap in line:
+    before = [(10, 0, b"Of", 2.5), (10, 0, b"July", 2.5), (10, 0, b"7", 0), (11, 0, b",", 2.5)]
+    for points, height, text, gap in [*before, (size, rise, word, 0)]:
         runs += [(points * scale, x, 600 + height * scale, text)]
         x += (w(text, points) + gap) * scale
     text = b"\n".join(b"BT 3 Tr /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
