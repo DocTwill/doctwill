@@ -15,11 +15,14 @@ use quick_xml::{
 };
 use std::{
     borrow::Cow,
+    cmp::Ordering,
     collections::{HashMap, HashSet},
 };
 
 pub(super) const OPEN: char = '\u{fdd0}';
 pub(super) const CLOSE: char = '\u{fdd1}';
+/// The label of a bullet in a run of mixed lists. No number is written this way.
+pub(super) const BULLET: &str = "- ";
 const LEVELS: usize = 9;
 /// The longest chain of styles that is followed.
 const STYLES: usize = 32;
@@ -29,6 +32,11 @@ const STYLES: usize = 32;
 pub(super) fn shown(text: &str) -> String {
     let bullet = format!("- {OPEN}");
     text.replace(&bullet, "").replace([OPEN, CLOSE], "")
+}
+
+/// The automatic numbers of a cell that holds no other text. A bullet is none.
+pub(super) fn numbers(text: &str) -> String {
+    shown(&text.replace(&format!("{OPEN}{BULLET}{CLOSE}"), ""))
 }
 
 /// Cell text as it was typed.
@@ -49,6 +57,7 @@ struct Level {
     legal: bool,
     style: Option<String>,
     joined: bool,
+    indent: Indent,
 }
 type Levels = [Option<Level>; LEVELS];
 
@@ -57,10 +66,19 @@ impl Level {
     /// `val` of the first child of its name.
     fn read(xml: &mut Tags<'_>, empty: bool) -> Option<Self> {
         let mut values: HashMap<&str, Option<String>> = HashMap::new();
+        let mut indent = Indent::default();
         if !empty {
             children(xml, |xml, tag, empty| {
                 let name = tag.local_name();
                 let name = match name.as_ref() {
+                    "pPr" if !empty => {
+                        return children(xml, |xml, tag, empty| {
+                            if tag.local_name().as_ref() == "ind" {
+                                indent = Indent::read(tag);
+                            }
+                            skip(xml, tag, empty)
+                        });
+                    }
                     "start" => "start",
                     "numFmt" => "numFmt",
                     "lvlText" => "lvlText",
@@ -84,6 +102,7 @@ impl Level {
             legal: values.get("isLgl").is_some_and(|v| is_on(v.as_deref())),
             style: value("pStyle"),
             joined: value("suff").as_deref() == Some("nothing"),
+            indent,
         })
     }
 }
@@ -259,8 +278,154 @@ fn names_heading(name: &str) -> bool {
         && name[..7].eq_ignore_ascii_case("heading")
 }
 
+/// Where the first line of a paragraph begins, in twentieths of a point: the
+/// left edge of the paragraph, and the first line measured from there.
+#[derive(Clone, Copy, Default)]
+struct Indent {
+    left: Option<i32>,
+    first: Option<i32>,
+}
+
+impl Indent {
+    fn read(tag: &BytesStart<'_>) -> Self {
+        let size = |name| twips(attribute(tag, name)?.trim());
+        Self {
+            left: size("start").or_else(|| size("left")),
+            first: size("hanging")
+                .map(i32::saturating_neg)
+                .or_else(|| size("firstLine")),
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            left: self.left.or(other.left),
+            first: self.first.or(other.first),
+        }
+    }
+
+    fn place(self) -> i32 {
+        let first = self.first.unwrap_or_default();
+        self.left.unwrap_or_default().saturating_add(first)
+    }
+}
+
+/// A measure in twentieths of a point. Files of the strict form name the unit.
+fn twips(size: &str) -> Option<i32> {
+    let number = size.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = match &size[number.len()..] {
+        "" => 1.,
+        "pt" => 20.,
+        "pc" | "pi" => 240.,
+        "in" => 1440.,
+        "cm" => 1440. / 2.54,
+        "mm" => 144. / 2.54,
+        _ => return None,
+    };
+    Some((number.parse::<f64>().ok()? * unit) as i32)
+}
+
+/// A paragraph of a list: which list, on which level, and where its number or
+/// bullet stands. `label` is what to show; a bullet has none.
+struct Item {
+    list: String,
+    level: usize,
+    place: i32,
+    label: Option<String>,
+}
+
+/// An item in its run: where the properties of its paragraph end, and how many
+/// items it stands under.
+struct Member {
+    list: String,
+    at: usize,
+    depth: usize,
+    bullet: bool,
+}
+
+/// Items that follow each other. The shared reader begins a new list with each
+/// list of Word, so that bullets under a number stand beside it. A run whose
+/// items stand under those of another list goes to the reader as one list.
+#[derive(Default)]
+struct Run {
+    /// The last item and those that it stands under.
+    over: Vec<Item>,
+    members: Vec<Member>,
+    /// The paragraph just read is an item.
+    goes_on: bool,
+    /// The members of each run that holds more than one list.
+    mixed: Vec<Vec<Member>>,
+}
+
+impl Run {
+    /// How much further in an item of another list has to begin to stand under
+    /// the one before it, in twentieths of a point. Word moves a level by a
+    /// quarter of an inch, 360, or more. A third of that is no level to anybody
+    /// who looks at the page.
+    const STEP: i32 = 120;
+
+    fn paragraph(&mut self) {
+        if !std::mem::take(&mut self.goes_on) {
+            self.end();
+        }
+    }
+
+    /// A paragraph without a mark of its own does not stand between two items.
+    fn pass(&mut self) {
+        self.goes_on |= !self.members.is_empty();
+    }
+
+    fn add(&mut self, item: Item, at: usize) {
+        // The levels of one list say how its items stand to each other, also
+        // after items of another list. Between two lists only the page does.
+        let goes_on = |over: &Item| over.list == item.list && over.level >= item.level;
+        if let Some(i) = self.over.iter().rposition(goes_on) {
+            self.over.truncate(i + 1);
+        }
+        while let Some(over) = self.over.last() {
+            let depth = if over.list == item.list {
+                item.level.cmp(&over.level)
+            } else {
+                match item.place.saturating_sub(over.place) {
+                    step if step > Self::STEP => Ordering::Greater,
+                    step if step < -Self::STEP => Ordering::Less,
+                    _ => Ordering::Equal,
+                }
+            };
+            if depth.is_gt() {
+                break;
+            }
+            self.over.pop();
+            if depth.is_eq() {
+                break;
+            }
+        }
+        let first = self.members.first();
+        if self.over.is_empty() && first.is_some_and(|first| first.list != item.list) {
+            self.end();
+        }
+        self.members.push(Member {
+            list: item.list.clone(),
+            at,
+            depth: self.over.len(),
+            bullet: item.label.is_none(),
+        });
+        self.over.push(item);
+        self.goes_on = true;
+    }
+
+    fn end(&mut self) {
+        self.over.clear();
+        let members = std::mem::take(&mut self.members);
+        if members.iter().any(|item| item.list != members[0].list) {
+            self.mixed.push(members);
+        }
+    }
+}
+
 /// The run to insert at each numbered paragraph of `body`, or `None` when they
-/// need more than `available` bytes. Numbered headings leave their list.
+/// need more than `available` bytes. Items under those of another list also get
+/// the place that the shared reader needs to keep them there.
 /// `skipped` gets a warning for each part too large to read.
 pub(super) fn markers(
     package: &mut Package<'_>,
@@ -303,6 +468,7 @@ pub(super) fn markers(
     // A paragraph with a hidden mark shows its number once a text in it shows.
     let mut waiting = None;
     let mut hidden = false;
+    let mut run = Run::default();
     while let Some(event) = next(&mut xml) {
         let (Event::Start(tag) | Event::Empty(tag)) = &event else {
             continue;
@@ -312,6 +478,9 @@ pub(super) fn markers(
             "pPr" if filled => {
                 let paragraph = Properties::read(&mut xml, "pPr");
                 let hides = paragraph.hidden;
+                if hides || paragraph.removed {
+                    run.pass();
+                }
                 let found = Some((xml.buffer_position() as usize, paragraph));
                 if hides {
                     waiting = found;
@@ -334,7 +503,11 @@ pub(super) fn markers(
             other => {
                 match other {
                     // Text boxes are paragraphs of their own.
-                    "p" => waiting = None,
+                    "p" => {
+                        waiting = None;
+                        run.paragraph();
+                    }
+                    "tc" | "txbxContent" => run.end(),
                     "r" => hidden = false,
                     "vanish" => hidden = is_on(setting(tag).as_deref()),
                     _ => {}
@@ -345,16 +518,36 @@ pub(super) fn markers(
         let Some((at, paragraph)) = shown.filter(|(_, paragraph)| !paragraph.removed) else {
             continue;
         };
-        let Some(label) = lists.next(&paragraph) else {
+        let Some(item) = lists.next(&paragraph) else {
             continue;
         };
-        if !show(body, at, &label, &mut edits, &mut available) {
+        if let Some(label) = &item.label
+            && !show(body, at, label, &mut edits, &mut available)
+        {
             return Ok(None);
         }
-        // The shared reader takes all that follows an item in its list for items
-        // too. The number is written, so a heading needs no list.
-        if lists.heads(&paragraph) && !belongs(body, at, "0", 0, &mut edits, &mut available) {
-            return Ok(None);
+        if lists.heads(&paragraph) {
+            // The shared reader takes all that follows an item in its list for
+            // items too. The number is written, so a heading needs no list.
+            run.end();
+            if !belongs(body, at, "0", 0, &mut edits, &mut available) {
+                return Ok(None);
+            }
+            continue;
+        }
+        run.add(item, at);
+    }
+    run.end();
+    for members in run.mixed {
+        let list = escape(&members[0].list);
+        for item in &members {
+            if item.bullet && !show(body, item.at, BULLET, &mut edits, &mut available) {
+                return Ok(None);
+            }
+            let depth = item.depth.min(LEVELS - 1);
+            if !belongs(body, item.at, &list, depth, &mut edits, &mut available) {
+                return Ok(None);
+            }
         }
     }
     Ok(Some(edits))
@@ -434,6 +627,7 @@ pub(super) struct Properties {
     style: Option<String>,
     list: Option<String>,
     level: Option<usize>,
+    indent: Indent,
     /// It has an outline level, as headings do.
     outline: bool,
     /// A style has the name of a heading.
@@ -452,8 +646,9 @@ impl Properties {
                     "pStyle" | "basedOn" => out.style = setting(&tag),
                     "numId" => out.list = setting(&tag),
                     "ilvl" => out.level = setting(&tag).as_deref().and_then(level),
+                    "ind" => out.indent = Indent::read(&tag),
                     "outlineLvl" => {
-                        out.outline = setting(&tag).as_deref().and_then(level).is_some();
+                        out.outline = setting(&tag).as_deref().and_then(level).is_some()
                     }
                     "name" => out.heading = setting(&tag).as_deref().is_some_and(names_heading),
                     "del" | "moveFrom" => out.removed = true,
@@ -584,19 +779,28 @@ impl Lists {
         }
     }
 
-    /// Whether `body` names a list, or a style with a list, that shows more than
-    /// bullets. Most documents do not.
+    /// Whether `body` names two lists, or one that shows more than bullets, or
+    /// styles with such lists. Most documents do not.
     fn used(&self, body: &str) -> bool {
-        let numbered = |id: &str| {
-            self.lists.get(id).is_some_and(|list| {
-                let shared = self.templates.get(self.template(list));
-                let shared = shared.into_iter().flat_map(|(levels, _)| levels);
-                let mut levels = list.levels.iter().chain(shared).flatten();
-                levels.any(|level| level.format != "bullet")
-            })
-        };
-        let mut styled = self.styles.values().filter_map(|s| s.list.as_deref());
-        styled.any(numbered) || values(body, "numId").any(|(id, _)| numbered(&id))
+        let styled = self.styles.values().filter_map(|s| s.list.as_deref());
+        let named = values(body, "numId").map(|(id, _)| id);
+        let mut seen = None;
+        for id in styled.map(Cow::Borrowed).chain(named) {
+            let Some(list) = self.lists.get(id.as_ref()) else {
+                continue;
+            };
+            if seen.as_ref() == Some(&id) {
+                continue;
+            }
+            let shared = self.templates.get(self.template(list));
+            let shared = shared.into_iter().flat_map(|(levels, _)| levels);
+            let mut levels = list.levels.iter().chain(shared).flatten();
+            if seen.is_some() || levels.any(|level| level.format != "bullet") {
+                return true;
+            }
+            seen = Some(id);
+        }
+        false
     }
 
     /// Whether the shared reader takes `paragraph` for a heading: by its outline
@@ -619,9 +823,10 @@ impl Lists {
         found
     }
 
-    /// Count `paragraph` and return its label with the space that follows it.
-    /// The label is empty if the list shows neither a number nor a bullet.
-    fn next(&mut self, paragraph: &Properties) -> Option<String> {
+    /// Count `paragraph` and return it as an item. Its label ends with the space
+    /// that follows it, and is empty if the list shows neither a number nor a
+    /// bullet.
+    fn next(&mut self, paragraph: &Properties) -> Option<Item> {
         // A direct setting wins over the style, and each half of it is
         // inherited on its own.
         let mut list = paragraph.list.as_deref();
@@ -666,8 +871,31 @@ impl Lists {
                 *count = None;
             }
         }
-        if this.format == "bullet" || this.text.len() > 255 {
+        if this.text.len() > 255 {
             return None;
+        }
+        // The indent of the level counts more than that of a style, unless the
+        // style itself names the list.
+        let mut indent = paragraph.indent;
+        let mut named = paragraph.list.is_some();
+        if named {
+            indent = indent.or(this.indent);
+        }
+        for style in names.iter().filter_map(|name| self.styles.get(*name)) {
+            indent = indent.or(style.indent);
+            if !named && style.list.is_some() {
+                named = true;
+                indent = indent.or(this.indent);
+            }
+        }
+        let item = |label| Item {
+            list: id.clone(),
+            level: depth,
+            place: indent.place(),
+            label,
+        };
+        if this.format == "bullet" {
+            return Some(item(None));
         }
         let mut label = String::new();
         let mut text = this.text.chars().peekable();
@@ -693,10 +921,10 @@ impl Lists {
         let spaced = label.ends_with(char::is_whitespace);
         let label = label.trim();
         if !label.contains(char::is_alphanumeric) {
-            return Some(String::new());
+            return Some(item(Some(String::new())));
         }
         let gap = if this.joined && !spaced { "" } else { " " };
-        Some(format!("{label}{gap}"))
+        Some(item(Some(format!("{label}{gap}"))))
     }
 
     /// A list may take its template from a list style.

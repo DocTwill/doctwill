@@ -1,6 +1,7 @@
 """How items of Word lists stand to each other, on packages built here."""
 
-from test_office_text import level, paragraph, read, word
+import doctwill
+from test_office_text import level, paragraph, read, run, table, text_box, word
 
 NUMBERS, DOTS, DASHES = 1, 2, 3
 
@@ -38,6 +39,119 @@ def lines(*body, **parts):
     return read(word("".join(body), numbering=LISTS, **parts)).content.splitlines()
 
 
+def test_bullets_under_a_number_stay_under_it(tmp_path):
+    body = (
+        item("Prepare the pump", NUMBERS)
+        + item("Close the valve", DOTS, 1)
+        + item("Drain the housing", DOTS, 1)
+        + item("Open the flange", NUMBERS)
+        + item("Six bolts", DOTS, 1)
+        + item("Two of them long", DASHES, 0, indent(2160))
+        + item("Clean it", NUMBERS)
+    )
+    data = word(body, numbering=LISTS)
+    expected = [
+        "1. Prepare the pump",
+        "   - Close the valve",
+        "   - Drain the housing",
+        "2. Open the flange",
+        "   - Six bolts",
+        "     - Two of them long",
+        "3. Clean it",
+    ]
+    assert read(data).content.splitlines() == expected
+    # A passage holds a step together with its points.
+    path = tmp_path / "steps.docx"
+    path.write_bytes(data)
+    (result,) = doctwill.ingest(path)
+    assert [chunk["text"].splitlines() for chunk in result.chunks] == [expected]
+
+
+def test_the_place_on_the_page_decides_between_two_lists():
+    # The first level of another list, moved in by hand.
+    assert lines(item("One", NUMBERS), item("moved in", DOTS, 0, indent(1080)), item("Two", NUMBERS)) == [
+        "1. One",
+        "   - moved in",
+        "2. Two",
+    ]
+    for strict in ('w:start="54pt" w:hanging="18pt"', 'w:start="1.9cm" w:hanging="6.35mm"'):
+        moved = item("moved in", DOTS, 0, f"<w:ind {strict}/>")
+        assert lines(item("One", NUMBERS), moved) == ["1. One", "   - moved in"]
+    # At the same place it is a list of its own, also on another level.
+    apart = ["1. One", "", "- beside", "", "2. Two"]
+    assert lines(item("One", NUMBERS), item("beside", DOTS), item("Two", NUMBERS)) == apart
+    shifted = item("beside", DOTS, 1, indent(720))
+    assert lines(item("One", NUMBERS), shifted, item("Two", NUMBERS)) == apart
+    # A difference that nobody sees is none.
+    near = item("beside", DOTS, 0, indent(820))
+    assert lines(item("One", NUMBERS), near, item("Two", NUMBERS)) == apart
+    # The first line holds the bullet. The text may begin further in or out.
+    hung = item("hung", DOTS, 0, indent(1440, 1080))
+    assert lines(item("One", NUMBERS), hung) == ["1. One", "", "- hung"]
+
+
+def test_items_of_two_lists_can_share_a_place_under_one_item():
+    # An outer list goes on at its own level, also where its item stands further in.
+    assert lines(
+        item("One", NUMBERS),
+        item("lettered", NUMBERS, 1),
+        item("dotted", DOTS, 1),
+        item("lettered again", NUMBERS, 1),
+        item("dotted again", DOTS, 1),
+        item("Two", NUMBERS, 0, indent(2160)),
+        item("Bullet", DASHES),
+        item("Three", DOTS, 1),
+        item("Four", DOTS, 2),
+        item("Bullet", DASHES),
+    ) == [
+        "1. One",
+        "   - a) lettered",
+        "   - dotted",
+        "   - b) lettered again",
+        "   - dotted again",
+        "2. Two",
+        "",
+        "- Bullet",
+        "  - Three",
+        "    - Four",
+        "- Bullet",
+    ]
+
+
+def test_the_value_of_a_cell_is_what_was_typed():
+    cells = [item("Pack", NUMBERS) + item("Tape", DOTS, 1), item("", NUMBERS) + item("", DOTS, 1)]
+    doc = read(word(table([*cells, item("", DOTS, 1)]), numbering=LISTS), include_table_cells=True)
+    assert [cell["text"] for cell in doc.tables[0]["cells"]] == ["Pack\nTape", "2."]
+
+
+def test_the_place_can_come_from_a_style():
+    def style(name, properties, base=""):
+        base = f'<w:basedOn w:val="{base}"/>' if base else ""
+        return f'<w:style w:type="paragraph" w:styleId="{name}">{base}<w:pPr>{properties}</w:pPr></w:style>'
+
+    number = '<w:numPr><w:numId w:val="{}"/></w:numPr>'
+    styles = (
+        style("Step", number.format(NUMBERS))
+        + style("Dot", number.format(DOTS))
+        + style("DotIn", indent(1080), "Dot")
+        + style("Far", indent(2880))
+    )
+    use = '<w:pStyle w:val="{}"/>'
+    step, dot, inner = (
+        lambda text, name=name: paragraph(text, use.format(name)) for name in ("Step", "Dot", "DotIn")
+    )
+    assert lines(step("One"), inner("in"), step("Two"), dot("beside"), styles=styles) == [
+        "1. One",
+        "   - in",
+        "2. Two",
+        "",
+        "- beside",
+    ]
+    # The indent of a list that the paragraph names itself counts more than that of its style.
+    named = item("beside", DOTS, 0, use.format("Far"))
+    assert lines(step("One"), named, styles=styles) == ["1. One", "", "- beside"]
+
+
 def test_a_heading_after_an_item_of_its_list_stays_a_heading():
     def style(name, called, properties):
         name = f'<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{called}"/>'
@@ -63,3 +177,22 @@ def test_a_heading_after_an_item_of_its_list_stays_a_heading():
             "- A point.",
             "# 3. Delivery",
         ]
+
+
+def test_other_text_ends_the_items_that_belong_together():
+    under = item("dot", DOTS, 1)
+    assert lines(item("One", NUMBERS), paragraph("Text"), under) == ["1. One", "", "Text", "", "- dot"]
+    cells = table([item("In a cell", NUMBERS) + under, under])
+    assert lines(item("One", NUMBERS), cells, under)[-1] == "- dot"
+    assert "| 2. In a cell<br>  - dot | - dot |" in lines(item("One", NUMBERS), cells, under)
+    box = item(run("One") + text_box("Aside"), NUMBERS)
+    assert "Aside" in "".join(lines(box, under))
+    inside = "".join((item("Boxed", NUMBERS), under, item("Boxed too", NUMBERS)))
+    boxed = paragraph(f"<w:r><w:pict><w:txbxContent>{inside}</w:txbxContent></w:pict></w:r>")
+    assert lines(boxed) == ["1. Boxed", "   - dot", "2. Boxed too"]
+    # Text that is deleted or hidden does not stand between two items.
+    for gone, words in (
+        ('<w:rPr><w:del w:id="1" w:author="a"/></w:rPr>', run("deleted").replace("w:t", "w:delText")),
+        ("<w:rPr><w:vanish/></w:rPr>", run("hidden", "<w:vanish/>")),
+    ):
+        assert lines(item("One", NUMBERS), paragraph(words, gone), under) == ["1. One", "   - dot"]

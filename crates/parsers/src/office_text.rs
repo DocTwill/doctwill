@@ -7,7 +7,7 @@
 //! what a Markdown reader shows.
 use super::{
     notes,
-    numbering::{self, CLOSE, OPEN},
+    numbering::{self, BULLET, CLOSE, OPEN},
 };
 use office_oxide::{
     DocumentIR,
@@ -233,6 +233,7 @@ impl Writer {
             let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
             let blank = content.is_empty();
             let (marker, width, counted) = match label {
+                Some(label) if label == BULLET => (label, 2, false),
                 Some(label) if is_marker(&label) => {
                     let marker = format!("{} ", label.trim_end());
                     let width = marker.len();
