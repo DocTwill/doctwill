@@ -46,6 +46,7 @@ pub(super) fn source(book: &Book, table: &Table<'_>, at: usize) -> Source {
     };
     let previous = Line {
         row: prior.row,
+        at: line.at,
         cells: sheet.row(prior.row, left, right),
     };
     // A multi-line header can begin with a repeated qualifier. Its
