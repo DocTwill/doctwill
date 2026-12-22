@@ -19871,6 +19871,22 @@ impl PdfDocument {
         )
     }
 
+    /// The same for the runs of a page that `keep` takes, without looking for tables among them.
+    pub fn part_markdown(
+        &self,
+        page_index: usize,
+        keep: impl FnMut(&TextSpan) -> bool,
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        let options = crate::converters::ConversionOptions {
+            extract_tables: false,
+            ..Default::default()
+        };
+        let mut spans = self.page_layout(page_index)?.0;
+        spans.retain(keep);
+        self.to_markdown_inner(page_index, &options, spans, Some(Vec::new()), false)
+    }
+
     /// The same for a page whose `spans` stand in three or more columns, read
     /// one after the other. None for every other page.
     pub fn columns_markdown(

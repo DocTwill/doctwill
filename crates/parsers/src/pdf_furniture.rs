@@ -1653,6 +1653,11 @@ impl Desk {
         }
     }
 
+    /// Where the lines stand that leave the text of the page, and whether that is above it.
+    pub fn lines(&self) -> impl Iterator<Item = (Rect, bool)> + '_ {
+        self.page.lines.iter().map(|l| (l.rect, l.header))
+    }
+
     pub fn title_box(&self, text: &str, at: Option<Rect>) -> Option<Rect> {
         let at = at?;
         if self.page.titles.is_empty() {
