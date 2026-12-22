@@ -257,7 +257,7 @@ CLIPS = {
     ],
     "own rectangle": [
         narrow(20, 20, "SEENa", 0, 0, 100, 60),
-        narrow(100, 60, "LEAKa and more", 0, 60, 160, 100),
+        narrow(100, 60, "LEAKa", 0, 60, 140, 100),
         narrow(200, 100, "LEAKb", 0, 100, 50, 140),
     ],
     "widths that are not stored": [
@@ -278,6 +278,94 @@ def test_a_line_that_the_clip_cuts_keeps_the_runs_before(tmp_path):
     doc = check(records, tmp_path)
     assert doc.content == "SEENa SEENb"
     assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+
+
+def spaced(x, y, text, *widths):
+    """A run whose letters are this wide."""
+    return run(x, y, text)[: -4 * len(text)] + pack(f"{len(text)}I", *widths)
+
+
+def wide(x, y, text):
+    """One record of a WMF with letters 10 units wide."""
+    return (
+        0x0A32,
+        pack("hhHH", y, x, len(text), 0) + text + bytes(len(text) % 2) + pack("h", 10) * len(text),
+    )
+
+
+CUT = {
+    "at the right": ("SEENa SEENb", [clip(0, 0, 155, 160), run(20, 20, "SEENa SEENb LEAKa LEAKb")]),
+    "at the left": ("SEENa", [clip(115, 0, 320, 160), run(20, 20, "LEAKa LEAKb SEENa")]),
+    "at both ends": ("SEENa", [clip(75, 0, 135, 160), run(20, 20, "LEAKa SEENa LEAKb")]),
+    "in the middle": ("SEENa SEENb", [exclude(75, 0, 135, 160), run(20, 20, "SEENa LEAKa SEENb")]),
+    "by its own rectangle": ("SEENa", [narrow(20, 20, "SEENa LEAKa", 0, 0, 100, 60)]),
+    "by two regions": (
+        "SEENa SEENb",
+        [region(COPY, (0, 0, 75, 160), (75, 0, 155, 160)), run(20, 20, "SEENa SEENb LEAKa")],
+    ),
+    # Letters of a script without spaces stand for themselves.
+    "between ideographs": ("SEENa 表示文", [clip(0, 0, 112, 160), run(20, 20, "SEENa 表示文字LEAKa")]),
+    "along its height": ("", [clip(0, 0, 320, 27), run(20, 20, "LEAKa LEAKb")]),
+    "unmeasured": ("", [clip(0, 0, 90, 160), unmeasured(10, 20, "LEAKa LEAKb LEAKc")]),
+    # The word that comes first in the record may stand at the other end.
+    "with Hebrew": ("", [clip(0, 0, 75, 160), run(20, 20, "LEAKa \u05d0\u05d1\u05d2")]),
+    "turned by a mark": ("", [clip(0, 0, 85, 160), run(20, 20, "LEAKa \u202eLEAKb")]),
+    "read from the right": ("", [clip(0, 0, 75, 160), run(20, 20, "LEAKa LEAKb", options=0x80)]),
+    "with letters on one spot": (
+        "SEENa",
+        [clip(0, 0, 90, 160), spaced(20, 20, "LEAKa SEENa LEAKb", *[0] * 6, *[10] * 11)],
+    ),
+    "and painted over": (
+        "",
+        [clip(0, 0, 155, 160), run(20, 20, "LEAKa LEAKb LEAKc"), box(75, 0, 135, 60)],
+    ),
+    "and white on white": ("", [CLEAR, clip(0, 0, 90, 160), ink(0xFFFFFF), run(20, 20, "LEAKa LEAKb")]),
+}
+
+
+@pytest.mark.parametrize("name", CUT)
+def test_the_words_inside_come_out_of_a_run_that_is_cut(name, tmp_path):
+    words, records = CUT[name]
+    doc = check(records, tmp_path)
+    assert doc.content == words
+    left = (
+        "The text of a picture is not read: parts of it"
+        if not words
+        else "Left out 1 run of text in a picture: it"
+    )
+    assert doc.warnings[0] == f"{left} may be hidden."
+
+
+def named(name, weight=400, width=0, italic=0):
+    """A font of a WMF, 20 units high."""
+    data = pack("5h8B", -20, width, 0, 0, weight, italic, 0, 0, 0, 0, 0, 0, 0)
+    return [(0x02FB, data + name.ljust(32, b"\0")), (0x012D, pack("H", 1))]
+
+
+# A record that does not say how wide its letters are: the font, where the clip ends, the letters.
+NAMED = {
+    "Arial": ([], 80, b"SEENa"),
+    "Arial beyond the clip": ([], 60, b"LEAKa"),
+    "bold": (named(b"Arial", weight=700), 74, b"LEAKa"),
+    "stretched": (named(b"Arial", width=16), 80, b"LEAKa"),
+    "narrow": (named(b"Arial", width=5), 50, b"SEENa"),
+    "Times": (named(b"Times New Roman"), 72, b"SEENa"),
+    "italic Times": (named(b"Times New Roman", italic=1), 72, b"LEAKa"),
+    "a font that is not known": (named(b"Verdana"), 80, b"LEAKa"),
+    "a letter that is not known": ([], 100, b"LEAKa\xc4"),
+}
+
+
+@pytest.mark.parametrize("name", NAMED)
+def test_the_widths_of_a_known_font_tell_whether_a_run_is_cut(name, tmp_path):
+    font, end, letters = NAMED[name]
+    records = [*font, (0x0416, rect(0, 0, end, 160)), wtext(10, 20, letters)]
+    assert check(records, tmp_path, "wmf").content == (letters.decode() if b"SEEN" in letters else "")
+
+
+def test_the_words_inside_come_out_of_a_wmf_too(tmp_path):
+    records = [(0x0416, rect(0, 0, 155, 160)), wide(20, 20, b"SEENa SEENb LEAKa LEAKb")]
+    assert check(records, tmp_path, "wmf").content == "SEENa SEENb"
 
 
 COLOURS = {
@@ -383,6 +471,7 @@ def test_letters_come_only_from_another_colour(name, tmp_path):
     check(COLOURS[name], tmp_path)
 
 
+FRAME = ((0, 0), (320, 0), (320, 160), (0, 160))
 COVERS = {
     "box": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), box(0, 0, 150, 160, WHITE)],
     "one word": [CLEAR, run(20, 20, "the LEAKa"), run(200, 20, "SEENa"), box(60, 0, 110, 160, BLACK)],
@@ -400,6 +489,50 @@ COVERS = {
         emr(62, bytes(16)),
     ],
     "polygon without corners": [CLEAR, run(20, 20, "SEENa"), stock(WHITE), polygon()],
+    "frame of two sides": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        run(40, 90, "SEENa"),
+        stock(WHITE),
+        polygon((0, 0), (320, 0), (320, 50), (12, 50), (12, 160), (0, 160)),
+    ],
+    "frame of four sides": [
+        CLEAR,
+        run(20, 20, "SEENa"),
+        stock(WHITE),
+        polygon(*FRAME, (0, 0), (12, 12), (12, 148), (308, 148), (308, 12), (12, 12)),
+    ],
+    "triangle": [
+        CLEAR,
+        run(10, 10, "LEAKa"),
+        run(150, 60, "LEAKb"),
+        run(240, 120, "SEENa"),
+        stock(WHITE),
+        polygon((0, 0), (320, 0), (0, 160)),
+    ],
+    "thick side of a triangle": [
+        CLEAR,
+        run(200, 65, "LEAKa"),
+        run(265, 135, "SEENa"),
+        stock(WHITE),
+        emr(38, pack("IIiiI", 4, 0, 90, 0, 0xFFFFFF)),
+        stock(4),
+        polygon((0, 0), (320, 0), (0, 160)),
+    ],
+    # One of the two rules that fill a polygon leaves its middle free, and the other one does not.
+    "star": [
+        CLEAR,
+        run(20, 10, "SEENa"),
+        run(140, 75, "LEAKa"),
+        stock(WHITE),
+        polygon((160, 0), (250, 158), (10, 60), (310, 60), (70, 158)),
+    ],
+    "polygon that goes around twice": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        stock(WHITE),
+        polygon(*FRAME, *FRAME),
+    ],
     "bitmap": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), dib(0, 0, 150, 160)],
     "pattern": [
         CLEAR,
@@ -582,6 +715,12 @@ WMFS = {
         SEE_THROUGH,
         wtext(10, 20, b"LEAKa"),
         (0x0324, pack("H8h", 4, 0, 0, 150, 0, 150, 90, 0, 80)),
+    ],
+    "in a frame of polygons": [
+        SEE_THROUGH,
+        wtext(10, 20, b"SEENa"),
+        (0x0324, pack("H12h", 6, 0, 160, 0, 0, 320, 0, 319, 1, 1, 1, 1, 159)),
+        (0x0324, pack("H12h", 6, 0, 160, 320, 160, 320, 0, 319, 1, 319, 159, 1, 159)),
     ],
     # A brush that is not read keeps its place among the objects: the second font is object 2.
     "objects": [

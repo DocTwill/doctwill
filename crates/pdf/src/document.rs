@@ -14053,7 +14053,7 @@ impl PdfDocument {
                 return s.bbox.x;
             }
             if s.char_x_offsets.len() == all {
-                s.char_x_offsets[lead].clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                crate::utils::within(s.char_x_offsets[lead], s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (lead as f32 / all as f32)
             }
@@ -14067,8 +14067,8 @@ impl PdfDocument {
             let raw_right = if trimmed == all {
                 s.bbox.x + s.bbox.width
             } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
-                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
-                    .clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                crate::utils::within(end, s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (trimmed as f32 / all as f32)
             };
@@ -17988,6 +17988,16 @@ impl PdfDocument {
                 }
             }
 
+            // Modified by DocTwill: widths in an object of their own. Word writes
+            // a font once for each section, with the same name and the same first
+            // and last letter, and 0 for each letter that the section does not use.
+            if let Some(widths @ Object::Reference(_)) = d.get("Widths") {
+                22u8.hash(&mut hasher);
+                if let Some(widths) = self.resolve_indirect_for_hash(widths) {
+                    Self::hash_pdf_object_deterministic(&widths, &mut hasher);
+                }
+            }
+
             // Simple fonts (Type1/TrueType) carry their embedded program on the
             // top-level /FontDescriptor. Two subset fonts that share a
             // /BaseFont name but embed different glyph programs must not alias.
@@ -18285,9 +18295,9 @@ impl PdfDocument {
             // document gets the first's advances. We hash the simple-font
             // char range + width table and the Type0 default width. Only
             // values present inline on this dict are reachable (this is a pure
-            // function over the font object); a referenced /Widths or the
-            // descendant CIDFont /W array falls back to the coarser key — an
-            // accepted, documented limitation, not a new regression.
+            // function over the font object); a referenced /Widths and the
+            // descendant CIDFont /W array are folded in by
+            // `font_identity_hash_with_descendants`.
             if let Some(Object::Integer(first_char)) = d.get("FirstChar") {
                 7u8.hash(&mut hasher);
                 first_char.hash(&mut hasher);

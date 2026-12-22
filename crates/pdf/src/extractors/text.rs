@@ -2254,6 +2254,15 @@ fn is_collapsed_tw_space(
 }
 
 impl TjBuffer {
+    /// The run's width in text space, up to the end of its last glyph. A `Tm`
+    /// inside the run leaves `accumulated_width` in the units its matrix maps
+    /// into and may note a word space that no string has followed yet: under
+    /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
+    /// and the letter of another font behind it seemed to step back a line.
+    fn text_width(&self) -> f32 {
+        self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
+    }
+
     /// Create a new empty buffer with current state.
     fn new(state: &crate::content::graphics_state::GraphicsState, mcid: Option<u32>) -> Self {
         let cached_font = state.font.clone();
@@ -7506,6 +7515,7 @@ impl<'doc> TextExtractor<'doc> {
                                 ) {
                                     Some(along) => {
                                         buffer.accumulated_width = along;
+                                        buffer.pen_offset = 0.0;
                                         buffer.array_shown = false;
                                         true
                                     }
@@ -7585,6 +7595,7 @@ impl<'doc> TextExtractor<'doc> {
                                         *last_w = (*last_w + gap).max(0.0);
                                     }
                                     buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
                                     true
                                 }
                                 None => false,
@@ -7633,6 +7644,7 @@ impl<'doc> TextExtractor<'doc> {
                                         *last_w = (*last_w + gap).max(0.0);
                                     }
                                     buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
                                     true
                                 }
                                 _ => false,
@@ -9514,7 +9526,7 @@ impl<'doc> TextExtractor<'doc> {
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
-        let total_width = buffer.accumulated_width * buffer.user_h_scale;
+        let total_width = buffer.text_width() * buffer.user_h_scale;
 
         // Use pre-computed values from buffer creation (avoids
         // matrix multiply + sqrt + HashMap lookup + transform_point per flush)
@@ -9902,7 +9914,10 @@ impl<'doc> TextExtractor<'doc> {
                         // multi-point undershoot. Folding keeps
                         // `sum(char_widths) == accumulated_width == matrix
                         // advance` by construction.
-                        self.fold_offset_into_buffer(&mut buffer, *offset);
+                        let last = !array[idx + 1..]
+                            .iter()
+                            .any(|e| matches!(e, TextElement::String(s) if !s.is_empty()));
+                        self.fold_offset_into_buffer(&mut buffer, *offset, last);
                     }
                 }
             }
@@ -9936,7 +9951,8 @@ impl<'doc> TextExtractor<'doc> {
                 buffer.array_shown = true;
                 self.tj_span_buffer = Some(buffer);
             } else {
-                if matches!(array.last(), Some(TextElement::String(_))) {
+                // A move back after the last string is not in the widths.
+                if !matches!(array.last(), Some(TextElement::Offset(o)) if *o <= 0.0) {
                     Self::restore_trailing_negative_tc(&mut buffer);
                 }
                 self.flush_tj_buffer(buffer)?;
@@ -10971,17 +10987,31 @@ impl<'doc> TextExtractor<'doc> {
     /// spacing after it), so it is added to the last recorded advance; if no
     /// glyph has been recorded yet the matrix move alone already positions the
     /// next buffer, so there is nothing to fold.
-    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32) {
-        let Some(last) = buffer.char_widths.last_mut() else {
+    ///
+    /// Behind the `last` string of an array a move back places no glyph of the
+    /// run. It takes back the spacing (`Tc`, `Tw`) that follows the last glyph,
+    /// never the glyph's own width (9.4.3, 9.4.4): Ghostscript ends an array
+    /// with the whole width of its last glyph, `[(s)-20(n)556]TJ`, and sets the
+    /// next letter, of another font, by a matrix of its own right behind it. A
+    /// glyph without a Unicode value (U+FFFD) is no letter: it is left out of
+    /// the text later, and its place is then the gap between two words.
+    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
+        let blank = buffer.unicode.ends_with(' ');
+        let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
         let state = self.state_stack.current();
-        let adv = if state.text_wmode == 0 {
+        let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
         } else {
             -offset / 1000.0 * state.font_size
         };
-        *last += adv;
+        if last && adv < 0.0 && state.text_wmode == 0 && !buffer.unicode.ends_with('\u{fffd}') {
+            let word = if blank { state.word_space } else { 0.0 };
+            let spacing = (state.char_space + word) * state.horizontal_scaling / 100.0;
+            adv = adv.max(-spacing.max(0.0));
+        }
+        *width += adv;
         buffer.accumulated_width += adv;
     }
 
@@ -11253,7 +11283,7 @@ impl<'doc> TextExtractor<'doc> {
                 Self::restore_trailing_negative_tc(&mut buffer);
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
-                let total_width = buffer.accumulated_width * buffer.user_h_scale;
+                let total_width = buffer.text_width() * buffer.user_h_scale;
 
                 // Use pre-computed values from buffer creation (avoids
                 // matrix multiply + sqrt + HashMap lookup per flush)

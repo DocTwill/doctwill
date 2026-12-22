@@ -25,6 +25,13 @@ const EDGE: f32 = 0.1;
 /// where it fills a slide of ten inches. No one can read them there.
 const SMALL: f32 = 1. / 720.;
 
+/// A letter that is read from right to left, or a mark that turns the direction.
+fn turns(c: char) -> bool {
+    crate::pdf_evidence::right_to_left(c)
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+        || c >= '\u{10000}'
+}
+
 fn meet(a: Span, b: Span) -> Option<Span> {
     let both = [
         a[0].max(b[0]),
@@ -215,6 +222,64 @@ struct Area {
     most: Span,
     least: Option<Span>,
     colour: Option<[u8; 3]>,
+    /// The corners of a polygon, which may leave much of its box free, like a frame does.
+    corners: Box<[Point]>,
+    /// How far from its sides the pen may paint that draws them.
+    pen: f32,
+}
+
+impl Area {
+    /// The points of the letters that it can paint at most.
+    fn reach(&self, run: &Run, cells: usize, budget: &mut u64) -> Option<Rows> {
+        *budget = budget.checked_sub(1024 + self.corners.len() as u64)?;
+        let rows = run.body.points(cells, |p| within(self.most, p));
+        if self.corners.is_empty() || rows.none() {
+            return Some(rows);
+        }
+        // Of its sides, only those that pass the height of the run count for its letters.
+        let next = self.corners.iter().cycle().skip(1);
+        let (top, foot) = (run.span[1] - self.pen, run.span[3] + self.pen);
+        let passing = |(a, b): &(&Point, &Point)| a.y.min(b.y) <= foot && a.y.max(b.y) >= top;
+        let sides: Vec<_> = self.corners.iter().zip(next).filter(passing).collect();
+        let (left, right) = (run.span[0] - self.pen, run.span[2] + self.pen);
+        let near = |(a, b): &(&Point, &Point)| a.x.min(b.x) <= right && a.x.max(b.x) >= left;
+        if !sides.iter().any(near) {
+            // No side comes near the run, so that it is wholly inside or outside.
+            let inside = goes_around(&sides, run.body.at(0.5, 0.5));
+            return Some(if inside { rows } else { Rows::default() });
+        }
+        *budget = budget.checked_sub(512 * sides.len() as u64)?;
+        let drawn = |p| sides.iter().any(|(a, b)| away(**a, **b, p) < self.pen);
+        let painted = |p| goes_around(&sides, p) || self.pen > 0. && drawn(p);
+        Some(rows.and(run.body.points(cells, painted)))
+    }
+}
+
+/// How far a point is from a side.
+fn away(a: Point, b: Point, p: Point) -> f32 {
+    let (x, y) = (b.x - a.x, b.y - a.y);
+    let long = (x * x + y * y).max(f32::MIN_POSITIVE);
+    let along = (((p.x - a.x) * x + (p.y - a.y) * y) / long).clamp(0., 1.);
+    (p.x - a.x - along * x).hypot(p.y - a.y - along * y)
+}
+
+/// Whether the sides of a polygon go around a point. A point that they do not go around is left
+/// free by either rule that fills polygons.
+fn goes_around(sides: &[(&Point, &Point)], p: Point) -> bool {
+    let mut turns = 0;
+    for (a, b) in sides {
+        let left = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        if a.y <= p.y && p.y < b.y && left > 0. {
+            turns += 1;
+        } else if b.y <= p.y && p.y < a.y && left < 0. {
+            turns -= 1;
+        }
+    }
+    turns != 0
+}
+
+fn within(span: Span, p: Point) -> bool {
+    p.x >= span[0] && p.x < span[2] && p.y >= span[1] && p.y < span[3]
 }
 
 /// The letters of a run, from their baseline up to where every letter still has a part.
@@ -271,14 +336,13 @@ impl Body {
         // Half as wide as high, like most letters.
         ((2. * self.length / self.size).ceil() as usize).clamp(1, CELLS)
     }
-    /// The points of the letters that a box holds: two for each letter in four rows.
-    fn points(&self, cells: usize, span: Span) -> Rows {
+    /// The points of the letters that are held: two for each letter in four rows.
+    fn points(&self, cells: usize, held: impl Fn(Point) -> bool) -> Rows {
         let mut rows = Rows::default();
         for (j, row) in rows.0.iter_mut().enumerate() {
             for i in 0..2 * cells {
                 let p = self.at((i as f32 + 0.5) / (2 * cells) as f32, (j as f32 + 0.5) / 4.);
-                let inside = p.x >= span[0] && p.x < span[2] && p.y >= span[1] && p.y < span[3];
-                *row |= u128::from(inside) << i;
+                *row |= u128::from(held(p)) << i;
             }
         }
         rows
@@ -457,7 +521,7 @@ impl Scene {
 /// `None` when the drawing has more areas than can be looked at.
 fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     let cells = run.body.cells();
-    let all = run.body.points(cells, ALL);
+    let all = run.body.points(cells, |p| within(ALL, p));
     *budget = budget.checked_sub(areas.len() as u64)?;
     let (below, above) = (&areas[..run.below], &areas[run.above..]);
     if !run.grounded {
@@ -468,8 +532,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
             if meet(area.most, run.span).is_none() {
                 continue;
             }
-            *budget = budget.checked_sub(1024)?;
-            let most = run.body.points(cells, area.most).and(open);
+            let most = area.reach(run, cells, budget)?.and(open);
             if area.colour.is_some_and(|c| near(c, run.ink)) {
                 same = same.or(most);
                 open = open.less(most);
@@ -478,7 +541,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
                 // A picture or a pattern may have the colour of the letters itself, but it
                 // does not say so.
                 if let (Some(_), Some(least)) = (area.colour, area.least) {
-                    open = open.less(run.body.points(cells, least));
+                    open = open.less(run.body.points(cells, |p| within(least, p)));
                 }
             }
             if open.none() {
@@ -496,8 +559,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     let mut over = Rows::default();
     for area in above {
         if meet(area.most, run.span).is_some() {
-            *budget = budget.checked_sub(1024)?;
-            over = over.or(run.body.points(cells, area.most));
+            over = over.or(area.reach(run, cells, budget)?);
         }
     }
     Some(!over.letter())
@@ -534,6 +596,8 @@ impl Drawing<'_> {
                 most,
                 least,
                 colour,
+                corners: Box::default(),
+                pen: 0.,
             });
         }
     }
@@ -609,7 +673,21 @@ impl Drawing<'_> {
             Some(trace) => trace.curve(most),
             None => {
                 let least = (figures == 1).then(|| rectangle(points)).flatten();
+                let before = self.scene.as_ref().map_or(0, |s| s.areas.len());
                 self.brush_over(most, least);
+                let pen = self.dc.pen.width.abs() * f32::from(self.dc.pen.style & 15 != 5);
+                if figures == 1
+                    && most.is_some()
+                    && least.is_none()
+                    && let Ok((x, y)) = self.matrix().map(|t| t.get_scale())
+                    && let Some(scene) = &mut self.scene
+                {
+                    for area in &mut scene.areas[before..] {
+                        area.corners = points.into();
+                        // Half as wide on each side, and wider where two sides meet.
+                        area.pen = pen * x.max(y);
+                    }
+                }
             }
         }
     }
@@ -1073,6 +1151,88 @@ impl Drawing<'_> {
         }
         below
     }
+    /// Whether the clips in force surely show these letters.
+    pub(super) fn clear(&self, body: Body) -> bool {
+        let beside = self.scene.as_ref().and_then(|s| s.beside.as_ref());
+        body.span().is_some_and(|span| {
+            self.dc.shows.shows(span)
+                && self.dc.meta.shows(span)
+                && beside.is_none_or(|b| b.clip.shows(span))
+        })
+    }
+    /// The words that surely show of a run that a clip cuts, with the place of each part, and the
+    /// letters that are left. Nothing shows for sure unless the record says how far each letter
+    /// advances and the letters follow each other from left to right. An ideograph is a word.
+    pub(super) fn uncut(
+        &self,
+        letters: &str,
+        advances: &[Point],
+        body: Body,
+        fits: impl Fn(Body) -> bool,
+    ) -> (Vec<(std::ops::Range<usize>, Body)>, String) {
+        let whole: f32 = advances.iter().map(|a| a.x).sum();
+        let placed = letters.chars().count() == advances.len()
+            && advances.iter().all(|a| a.x >= 0. && a.y == 0.)
+            && whole > 0.
+            && !letters.chars().any(turns);
+        if !placed || self.tracing() {
+            return Default::default();
+        }
+        // Each word: where it begins and ends among the letters, and along the baseline.
+        let mut words: Vec<(std::ops::Range<usize>, [f32; 2])> = Vec::new();
+        let (mut at, mut open) = (0., false);
+        for ((i, c), advance) in letters.char_indices().zip(advances) {
+            let from = at;
+            at += advance.x * body.length / whole;
+            if c.is_whitespace() {
+                open = false;
+                continue;
+            }
+            let alone = c >= '\u{2e80}';
+            match words.last_mut().filter(|_| open && !alone) {
+                Some((word, along)) => (word.end, along[1]) = (i + c.len_utf8(), at),
+                None => words.push((i..i + c.len_utf8(), [from, at])),
+            }
+            open = !alone;
+        }
+        let part = |[from, to]: [f32; 2]| Body {
+            start: Point::from_xy(
+                body.start.x + body.along.x * from,
+                body.start.y + body.along.y * from,
+            ),
+            length: to - from,
+            ..body
+        };
+        let shows =
+            |along| Some(part(along)).filter(|&b| b.length > 0. && self.clear(b) && fits(b));
+        let mut parts: Vec<(std::ops::Range<usize>, Body)> = Vec::new();
+        let (mut from, mut rest, mut kept) = (None, String::new(), 0);
+        for (word, along) in words {
+            // Words that show side by side stay together.
+            let joined = from.and_then(|from| shows([from, along[1]]));
+            if let Some((body, last)) = joined.zip(parts.last_mut()) {
+                (last.0.end, last.1) = (word.end, body);
+            } else if let Some(body) = shows(along) {
+                rest.push_str(&letters[kept..word.start]);
+                from = Some(along[0]);
+                parts.push((word.clone(), body));
+            } else {
+                from = None;
+                continue;
+            }
+            kept = word.end;
+        }
+        rest.push_str(&letters[kept..]);
+        (parts, rest)
+    }
+    /// Letters of a run that no clip surely shows.
+    pub(super) fn concealed(&mut self, letters: String) {
+        if let Some(scene) = &mut self.scene
+            && !letters.trim().is_empty()
+        {
+            scene.hidden.push(letters);
+        }
+    }
     /// A run of text is drawn over so many areas and its background. `body` is as long as its
     /// letters may be, and `fits` says whether the record's own rectangle holds them.
     pub(super) fn lettered(&mut self, piece: words::Piece, body: Body, fits: bool, below: usize) {
@@ -1080,14 +1240,7 @@ impl Drawing<'_> {
         // Text paints its background unless a record says otherwise. Not every viewer keeps to
         // that, so without a record the letters have to show both ways.
         let (opaque, told) = (self.dc.opaque, self.dc.told);
-        let span = body.span();
-        let shows = |span: &Span| {
-            let beside = self.scene.as_ref().and_then(|s| s.beside.as_ref());
-            self.dc.shows.shows(*span)
-                && self.dc.meta.shows(*span)
-                && beside.is_none_or(|b| b.clip.shows(*span))
-        };
-        let shown = span.filter(shows);
+        let shown = body.span().filter(|_| self.clear(body));
         let Some(scene) = &mut self.scene else {
             return;
         };
@@ -1163,6 +1316,8 @@ mod tests {
             most: span,
             least: Some(span),
             colour: Some(colour),
+            corners: Box::default(),
+            pen: 0.,
         }
     }
 

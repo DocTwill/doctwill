@@ -1771,7 +1771,16 @@ impl MarkdownOutputConverter {
                 // bullet `- ` needs its own markdown line regardless
                 // of whether the source PDF rendered the marker
                 // inline with a leading caption.
-                let heading_changed_break = heading_changed && !line_truly_continuous;
+                //
+                // Modified by DocTwill: a line that goes on with an item is part of it, unless a
+                // tag makes it a heading.
+                let below_item =
+                    !same_line && !span_starts_list && is_md_list_item_line(&current_line);
+                let goes_on = below_item
+                    && current_heading_level.is_none()
+                    && !matches!(span.struct_role, Some(StructRole::Heading(_)))
+                    && levels.goes_on(&sorted, idx);
+                let heading_changed_break = heading_changed && !line_truly_continuous && !goes_on;
 
                 // Structure-authoritative paragraph reflow (ISO 32000-1 §14.8.3:
                 // one `<P>` BLSE is a single paragraph that "can be split
@@ -1846,13 +1855,11 @@ impl MarkdownOutputConverter {
                 // geometric gap, a reading-order group change, and a structure
                 // block change (the same `<P>` re-entered). It does NOT override
                 // a list-item transition or a real column gutter.
-                let ends_item = !same_line
-                    && !span_starts_list
-                    && is_md_list_item_line(&current_line)
-                    && levels.over(&sorted, idx);
-                let soft_break = group_flush
-                    || ends_item
-                    || self.is_paragraph_break(span, prev)
+                let ends_item = below_item
+                    && (levels.over(&sorted, idx) || levels.apart(&sorted, idx, base_font_size));
+                let parted = group_flush || self.is_paragraph_break(span, prev);
+                let soft_break = ends_item
+                    || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
                     || block_changed;
                 if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap {
