@@ -18,6 +18,7 @@ Every format was read side by side with other readers on public files. Differenc
 - Words and spaces: fewer words are split or run together where letters are placed one by one or spread by letter, word or horizontal scaling; decimal separators stay with their digits; code keeps its operators, dots and braces; bold and italic marks no longer wrap a lone punctuation mark.
 - Fonts that share a name keep their own widths, letters and weight, as in files where Word writes a font again for each section. False spaces in numbers and words go away, and such files give the same text in every run.
 - A form that several pages draw, such as a header or a stamp, takes letter spacing and scale from each page.
+- Pages with tens of thousands of small pictures, as design programs export them, take a fraction of the time and memory in `ingest()`.
 - Reading order: two columns with full-width lines between them, cards side by side under their headings, rotated text, pages turned by 180 degrees, superscripts, and tagged lines whose parts are stored out of order.
 - Arabic and Hebrew: text that the file marks as reversed, numbers with signs, and right-to-left table cells.
 - Numbered list labels and note labels no longer get a bullet. A link marks only the words that it covers. A choice field gives the label of its value, and a field whose text repeats the page gives it once.

@@ -2470,6 +2470,11 @@ pub(crate) fn parse_filter_chain(
     }
 }
 
+/// The `/ColorSpace` subdictionary of a resource scope: names to resolved
+/// objects.
+pub(crate) type ColorSpaceMap =
+    std::sync::Arc<std::collections::HashMap<String, crate::object::Object>>;
+
 /// Internal image source stored inside a [`PdfImageHandle`].
 #[derive(Clone)]
 enum PdfImageSource {
@@ -2536,7 +2541,7 @@ pub struct PdfImageHandle<'doc> {
     /// `/ColorSpace` (e.g. `/CS0`) the same way the renderer does. Empty when the
     /// image's colour space needs no resource lookup (the common case), which
     /// preserves the original `color_space_map=None` decode path.
-    color_space_resources: std::collections::HashMap<String, crate::object::Object>,
+    color_space_resources: ColorSpaceMap,
     /// For an Indexed image (`[/Indexed base hival lookup]`, §8.6.6.3), the
     /// resolved de-indexed *base* colour space; `None` for non-Indexed images.
     indexed_base: Option<ColorSpace>,
@@ -2611,7 +2616,7 @@ impl<'doc> PdfImageHandle<'doc> {
         let cs_map = if self.color_space_resources.is_empty() {
             None
         } else {
-            Some(&self.color_space_resources)
+            Some(&*self.color_space_resources)
         };
         let mut image = extract_image_from_xobject(Some(self.doc), obj, obj_ref, cs_map)?;
 
@@ -2837,7 +2842,7 @@ pub(crate) fn image_handle_from_xobject<'doc>(
     xobject_dict: &std::collections::HashMap<String, crate::object::Object>,
     ctm: crate::content::Matrix,
     paint_order: usize,
-    color_space_resources: &std::collections::HashMap<String, crate::object::Object>,
+    color_space_resources: &ColorSpaceMap,
 ) -> Option<PdfImageHandle<'doc>> {
     // /Width and /Height may be indirect references (ISO 32000-1 §7.3.10);
     // resolve them the same way `extract_image_from_xobject` does.
@@ -2912,7 +2917,7 @@ pub(crate) fn image_handle_from_inline<'doc>(
     data: Vec<u8>,
     ctm: crate::content::Matrix,
     paint_order: usize,
-    color_space_resources: &std::collections::HashMap<String, crate::object::Object>,
+    color_space_resources: &ColorSpaceMap,
 ) -> Option<PdfImageHandle<'doc>> {
     use crate::object::Object;
 
@@ -2986,4 +2991,49 @@ pub(crate) fn image_handle_from_inline<'doc>(
         color_space_resources: color_space_resources.clone(),
         indexed_base,
     })
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::ColorSpace;
+    use crate::document::tree_tests::from_objects;
+    use std::sync::Arc;
+
+    #[test]
+    fn the_pictures_of_one_scope_share_their_colour_spaces() {
+        let stream = |dict: &str, data: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let picture =
+            "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/C";
+        let doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 1/Kids[3 0 R]>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 90 90]/Contents 4 0 R/Resources<</ColorSpace<</C 7 0 R>>/XObject<</P 5 0 R/X 6 0 R>>>>>>".into(),
+            stream("", "/P Do /X Do q 9 0 0 9 9 9 cm /P Do Q BI /W 1/H 1/BPC 8/CS/C ID a EI /P Do"),
+            stream(picture, "a"),
+            stream(
+                "/Type/XObject/Subtype/Form/BBox[0 0 90 90]/Resources<</ColorSpace<</C/DeviceRGB>>/XObject<</P 5 0 R>>>>",
+                "/P Do /P Do",
+            ),
+            "[/CalGray<</WhitePoint[1 1 1]>>]".into(),
+        ]);
+        let handles = doc.page_image_handles(0).unwrap();
+        // The page, the form twice, the page, its inline picture and the page.
+        let spaces: Vec<_> = handles.iter().map(|h| h.color_space).collect();
+        let (page, form) = (spaces[0], ColorSpace::DeviceRGB);
+        assert_ne!(page, form);
+        assert_eq!(spaces, [page, form, form, page, page, page]);
+        let shared = |a: usize, b: usize| {
+            Arc::ptr_eq(
+                &handles[a].color_space_resources,
+                &handles[b].color_space_resources,
+            )
+        };
+        assert!(shared(0, 3) && shared(0, 4) && shared(0, 5) && shared(1, 2));
+        assert!(!shared(0, 1));
+    }
 }
