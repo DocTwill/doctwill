@@ -1489,3 +1489,40 @@ def test_a_page_number_a_little_lower_than_its_line(tmp_path):
     doc = doctwill.load(path)
     assert doc.content.count("J. Harbour Med.") == doc.content.count("Tadesse") == 1
     assert "296" not in doc.content
+
+
+@pytest.mark.parametrize("size", [18, 20, 28])
+def test_the_title_of_a_slide_stays_on_each_slide(tmp_path, size):
+    # Three slides have one title, not larger than their text. The name of the
+    # council stands on each slide, and the name of the part is small.
+    path = tmp_path / "slides.pdf"
+    page = canvas(path, size=(720, 540))
+    titles = ["Agenda", "Results", "Results", "Results", "Costs", "Costs", "Agenda", "Plan", "Plan", "Thanks"]
+    words = [
+        "harbour",
+        "ferry",
+        "bridge",
+        "library",
+        "budget",
+        "school",
+        "market",
+        "noise",
+        "parking",
+        "water",
+    ]
+    for n, title in enumerate(titles):
+        page.setFont("Helvetica", 12)
+        page.drawString(560, 510, "Part one" if n < 5 else "Part two")
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(40, 480, title)
+        page.setFont("Helvetica", 22)
+        for k in range(4):
+            page.drawString(60, 400 - 70 * k, f"The {words[n]} of the town, point {k + 1}")
+        page.setFont("Helvetica", 22)
+        page.drawString(40, 20, "Town council")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    said = [line.strip("#* ") for line in doc.content.splitlines()]
+    assert [line for line in said if line in titles] == titles
+    assert said.count("Part one") == said.count("Part two") == said.count("Town council") == 1

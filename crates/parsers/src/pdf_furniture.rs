@@ -68,6 +68,11 @@ const FEW: usize = 2;
 const MAX_CHARS: usize = 140;
 /// Not larger than the text, with room for rounding.
 const NOT_LARGER: f32 = 1.05;
+/// Lines of the size of the text that a slide has room for, at most, without
+/// space between them. Public slides have 12 to 27, booklets across 35 to 44.
+const SLIDE: f32 = 30.;
+/// The title of a slide against its text. A running line there is smaller.
+const TITLE: f32 = 0.8;
 /// Space that sets a page number apart from the words of its line, in parts
 /// of the size of the line. A space between words is about a quarter.
 const QUAD: f32 = 0.75;
@@ -744,10 +749,13 @@ fn edge<'a>(
             }
             // Lines can stand further apart in the text than in its running
             // head. The header row of a table has cells and stands close to
-            // its rows, however far apart these stand.
+            // its rows, however far apart these stand. What stands over a
+            // larger title is no line of a text.
             let own = LEADING * row.size;
+            let small = row.size <= TITLE * rows[next].size;
             let near = match run.len().checked_sub(2) {
                 Some(k) => APART * own.max(step(run[k].0, *last)),
+                None if small => APART * own,
                 None => (APART * own).max(FURTHER * pitch),
             };
             shows && cue.again && (row.whole() || cue.counts) && gap > near
@@ -1345,7 +1353,19 @@ impl Furniture {
         // with a picture, can have a title and no text.
         let few = rows.len() < MIN_ROWS;
         let wide = text.map_or(body, |t| if few { t } else { t.max(body) });
-        let cue = |r: &Row| r.cue(wide, (page, only, numbered), &again, margins);
+        // The slides of a chapter can have one title, in letters that are not
+        // larger than its text. A running line has smaller ones, or stands on
+        // most slides.
+        let slide = visible.width > height && SLIDE * wide >= height;
+        let title = |r: &Row, cue: &Cue| {
+            let most = |c: &&Copy| margins.pages(c.mark, true) >= margins.many();
+            let large = slide && r.y > middle && r.size >= TITLE * wide;
+            large && !cue.said && !cue.counts && !again.iter().filter(most).any(|c| c.mark.under(r))
+        };
+        let cue = |r: &Row| {
+            r.cue(wide, (page, only, numbered), &again, margins)
+                .filter(|cue| !title(r, cue))
+        };
         let sides = OnceCell::new();
         let joined = |a: &Row, b: &Row, last: bool| {
             let at = |r: &Row| r.y + 0.3 * r.size;
