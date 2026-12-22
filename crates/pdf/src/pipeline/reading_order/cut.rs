@@ -49,6 +49,8 @@ const NEAR: usize = 64;
 const AROUND: usize = 2;
 /// The longest marker of an item, in bytes.
 const MARKER: usize = 32;
+/// A longer line of several words is running text, by the letter size.
+const RUNNING: f32 = 8.0;
 
 /// What a cut does.
 pub(super) enum Cut {
@@ -716,8 +718,13 @@ impl<'a> Region<'a> {
             let row = first..next.unwrap_or(part.end);
             let last = of(&row, own).last().unwrap_or(first);
             let (lines, below) = (of(&row, own).count(), of(&row, other).count());
-            // The last word of a text can look like a marker too.
-            let (colon, marker) = (self.colon(last), lines == 1 && self.marker(last));
+            // The last word of a running text can look like a marker too.
+            let running = |k: usize| {
+                let line = &self.lines[k];
+                k < last && line.x1 - line.x0 > RUNNING * line.em && self.word(k).is_none()
+            };
+            let marker = self.marker(last) && !of(&row, own).any(running);
+            let colon = self.colon(last);
             let sign = colon || marker;
             // The text begins beside the first line of its label. Beside the last one it is no shorter than the label.
             let level = |k: usize| {
@@ -754,10 +761,21 @@ impl<'a> Region<'a> {
         (fits && labels && sure >= 2.max(with_text / 4)).then_some(rows)
     }
 
-    /// How long the longest line on one side of a part is. More than one column can stand there.
+    /// How wide the lines on one side of a part are together that stand one below the other. More than one column can
+    /// stand there.
     fn wide(&self, part: &Range<usize>, side: Side) -> f32 {
         let lines = self.of(part, side).map(|k| &self.lines[k]);
-        lines.map(|l| l.x1 - l.x0).fold(0.0, f32::max)
+        let mut places: Vec<(f32, f32)> = lines.map(|l| (l.x0, l.x1)).collect();
+        places.sort_by(|a, b| safe_float_cmp(a.0, b.0));
+        let (mut widest, mut start, mut end) = (0.0, 0.0, f32::MIN);
+        for (x0, x1) in places {
+            if x0 >= end {
+                (start, end) = (x0, x1);
+            }
+            end = f32::max(end, x1);
+            widest = f32::max(widest, end - start);
+        }
+        widest
     }
 
     /// The runs of the parts in the order in which the parts are read. In each of them they keep their own order.
@@ -1054,6 +1072,49 @@ mod tests {
         let mut found: Vec<&str> = parts.iter().flatten().map(name).collect();
         found.dedup();
         assert_eq!(found, expected);
+    }
+
+    /// The parts of a cut, each with the names of its runs in the order in which they are read.
+    fn parts(spans: &[TextSpan], x: f32) -> Option<Vec<Vec<&str>>> {
+        let every: Vec<usize> = (0..spans.len()).collect();
+        let Cut::InParts(parts) = Lines::of(spans, &every).judge(x) else {
+            return None;
+        };
+        let name = |&at: &usize| spans[at].text.trim_end_matches(['n', ' ']);
+        let names = |part: &Vec<usize>| part.iter().map(name).collect();
+        Some(parts.iter().map(names).collect())
+    }
+
+    #[test]
+    fn the_number_below_a_short_label_marks_it() {
+        // The rooms of a flat: the number of each stands below that of the flat, and the name of the room between.
+        let mut spans = Vec::new();
+        for k in 0..4 {
+            let y = 430.0 - 30.0 * k as f32;
+            let mut number = run("", 82.0, 103.0, y - 13.0);
+            number.text = format!("2.0{}", k + 1);
+            let mut flat = run("", 82.0, 94.0, y);
+            flat.text = "G1".to_owned();
+            spans.extend([flat, number, run("room|", 126.0, 200.0, y - 6.0)]);
+            spans.push(run("floor|", 126.0, 190.0, y - 16.0));
+        }
+        let found = parts(&spans, 115.0).expect("labels");
+        assert_eq!(found.concat()[..5], ["G1", "2.01", "room|", "floor|", "G1"]);
+    }
+
+    #[test]
+    fn labels_beside_names_that_stand_in_steps_are_narrow() {
+        // The wines of a card: each name is little longer than the price at the right, but they begin at several places.
+        let mut spans = Vec::new();
+        for k in 0..5 {
+            let y = 600.0 - 40.0 * k as f32;
+            let x = 420.0 + 11.0 * (k % 4) as f32;
+            spans.push(run("wine|", x, x + 95.0, y));
+            spans.push(run("grape|", x, x + 80.0, y - 11.0));
+            spans.push(run("price|", 560.0, 635.0, y));
+        }
+        let found = parts(&spans, 555.0).expect("labels");
+        assert_eq!(found.concat()[..4], ["wine|", "grape|", "price|", "wine|"]);
     }
 
     #[test]
