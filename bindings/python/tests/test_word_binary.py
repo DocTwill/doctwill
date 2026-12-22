@@ -11,6 +11,7 @@ BODY, FOOTNOTES, HEADERS, MACROS, COMMENTS, ENDNOTES, BOXES, HEADER_BOXES = rang
 HIDDEN = struct.pack("<HB", 0x083C, 1)
 DELETED = struct.pack("<HB", 0x0800, 1)
 SPECIAL = struct.pack("<HB", 0x0855, 1)
+SUPERSCRIPT, SUBSCRIPT = (struct.pack("<HB", 0x2A48, script) for script in (1, 2))
 # The story of each kind of note, where the file names its references and its texts, and what it says about each.
 NOTES = {
     "footnote": (FOOTNOTES, 0xAA, 0xB2, 2),
@@ -40,11 +41,16 @@ def paragraph_page(ends, records):
 
 
 def style_sheet(styles):
-    """Paragraph styles, each with the number that Word gives a style of its own and with its stored name."""
+    """Paragraph styles, each with the number that Word gives a style of its own and with its stored name. One with
+    properties of characters behind these two is a character style."""
     sheet = struct.pack("<10H", 18, len(styles), 10, 1, 91, 15, 0, 0, 0, 0)
-    for i, (built_in, name) in enumerate(styles):
-        entry = struct.pack("<6H", built_in, 0xFFF1, 2, 0, 0, len(name)) + name.encode("utf-16-le")
-        entry += struct.pack("<4H", 0, 2, i, 0)
+    for i, (built_in, name, *look) in enumerate(styles):
+        kind = (0xFFF2, 1) if look else (0xFFF1, 2)
+        entry = struct.pack("<6H", built_in, *kind, 0, 0, len(name)) + name.encode("utf-16-le")
+        if look:
+            entry += struct.pack("<HH", 0, len(look[0])) + look[0] + bytes(len(look[0]) % 2)
+        else:
+            entry += struct.pack("<4H", 0, 2, i, 0)
         sheet += struct.pack("<H", len(entry)) + entry
     return sheet
 
@@ -75,7 +81,7 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
     place = start if wide else 2 * start | 0x40000000
     if marks:
-        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f")]
+        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f\x07")]
         page += paragraph_page(stops, marks)
         paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
@@ -625,6 +631,73 @@ def test_deleted_text_leaves_a_word_97_file_without_notes(tmp_path):
     checked(path, ["SEEN 1", "SEEN 2"])
     path.write_bytes(boxed([("SEEN 1.\r", b"")], [("SEEN 2", b""), (" LEAK", DELETED)]))
     checked(path, ["SEEN 1", "SEEN 2"])
+
+
+def raised(points):
+    """The properties of text that is moved up by so many half points."""
+    return struct.pack("<Hh", 0x4845, points)
+
+
+def plain(count):
+    """So many paragraphs in the usual style, for `word_97`."""
+    return {"styles": [(0, "Normal")], "marks": [(0, b"")] * count}
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_raised_text_on_a_page_of_many_runs_of_a_word_97_file(tmp_path, wide):
+    # One page of properties holds up to 101 runs. The shared reader leaves out every page of more than 63.
+    runs = [run for i in range(35) for run in [(" 10" if i else "10", b""), (str(i % 10), SUPERSCRIPT)]]
+    path = tmp_path / "powers.doc"
+    path.write_bytes(word_97({BODY: [*runs, ("\r", b"")]}, wide=wide, **plain(1)))
+    line = " ".join(f"10<sup>{i % 10}</sup>" for i in range(35))
+    assert doctwill.load(path).content.lstrip("# ") == line
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_raised_text_of_a_character_style_of_a_word_97_file(tmp_path, wide):
+    looks = [("Mark", SUPERSCRIPT), ("Index", SUBSCRIPT), ("Strong", struct.pack("<HB", 0x0835, 1))]
+    styles = [(0, "Normal"), *((0x0FFE, name, look) for name, look in looks)]
+    mark, index, strong = (struct.pack("<HH", 0x4A30, i) for i in (1, 2, 3))
+    runs = [
+        ("Paid 1,234", b""),
+        ("2", mark),
+        (" for H", b""),
+        ("2", index),
+        ("O, ", b""),
+        ("in full", strong),
+    ]
+    path = tmp_path / "styles.doc"
+    body = [("Report\r", b""), *runs, (".\r", b"")]
+    path.write_bytes(word_97({BODY: body}, wide=wide, styles=styles, marks=plain(2)["marks"]))
+    assert "Paid 1,234<sup>2</sup> for H<sub>2</sub>O, " in doctwill.load(path).content
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_text_of_a_word_97_file_that_is_only_moved_is_not_raised(tmp_path, wide):
+    path = tmp_path / "form.doc"
+    body = [
+        ("Report\r", b""),
+        # A mark, and a mark in two runs
+        ("Paid 1,234", b""),
+        ("2", raised(6)),
+        (" and 56", b""),
+        ("[", raised(8)),
+        ("1]", raised(8)),
+        (" in all\r", b""),
+        # A line that stands in its place on a form, and a word that is moved by half a point
+        ("Name of the company", raised(-6)),
+        ("\r", b""),
+        ("The ", b""),
+        ("second", raised(1)),
+        (" quarter\r", b""),
+    ]
+    path.write_bytes(word_97({BODY: body}, wide=wide, **plain(4)))
+    lines = doctwill.load(path).content.split("\n\n")
+    assert lines[1:] == [
+        "Paid 1,234<sup>2</sup> and 56<sup>[1]</sup> in all",
+        "Name of the company",
+        "The second quarter",
+    ]
 
 
 def test_a_hidden_box_that_shares_its_text_with_the_body(tmp_path):

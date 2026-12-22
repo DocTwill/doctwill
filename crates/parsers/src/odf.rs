@@ -1513,10 +1513,7 @@ pub(super) fn parse(
         reader.block(out, node, 0)?;
     }
     reader.notes(out, 0)?;
-    let feet = std::mem::take(&mut reader.feet).into_values();
-    if !feet.is_empty() {
-        out.field("page_furniture", feet);
-    }
+    std::mem::take(&mut reader.feet).report(out);
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, false, &mut seen_margins)?;
         reader.styles.concealed.set(
@@ -2129,10 +2126,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 
     /// What stands at the edge of a slide, behind its text: its own frames for a header, a foot, a date
-    /// or its number, and then what it shows of its master. Words that an earlier slide has said there
-    /// leave the text.
+    /// or its number, and then what it shows of its master.
     fn feet(&mut self, out: &mut Builder, page: Element<'a>, depth: usize) -> Result<()> {
-        let slide = self.slide;
         for frame in page.children().filter(|n| is_foot(*n)) {
             if self.styles.gone(frame) {
                 self.block(out, frame, depth)?;
@@ -2147,8 +2142,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 if matches!(tag(node), "p" | "h") {
                     let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
                     let text = text.trim();
-                    if !text.is_empty() && self.feet.keeps(slide, place, text) {
-                        out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+                    if !text.is_empty() {
+                        self.feet.write(out, self.slide, place, text)?;
                     }
                 } else {
                     stack.extend(node.children().rev().filter(|n| n.is_element()));
@@ -2167,7 +2162,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let mut seen: HashSet<String> = HashSet::new();
-        let slide = self.slide;
         for (kind, use_attr, switch) in [
             ("header", "use-header-name", "display-header"),
             ("footer", "use-footer-name", "display-footer"),
@@ -2177,9 +2171,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 && let Some(name) = attr(page, use_attr)
                 && let Some(&text) = self.decls.get(&(kind, name))
                 && seen.insert(text.to_owned())
-                && self.feet.keeps(slide, edge(kind), text)
             {
-                out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+                self.feet.write(out, self.slide, edge(kind), text)?;
             }
         }
         let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
@@ -2227,9 +2220,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     if !trimmed.is_empty()
                         && !(untyped && is_field_stub)
                         && seen.insert(trimmed.into())
-                        && self.feet.keeps(slide, place, trimmed)
                     {
-                        out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
+                        self.feet.write(out, self.slide, place, trimmed)?;
                     }
                 } else {
                     stack.extend(node.children().rev().filter(|n| n.is_element()));
