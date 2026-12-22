@@ -113,3 +113,24 @@ def test_the_codes_of_zapf_dingbats_have_the_signs_that_adobe_gave_them(tmp_path
     }
     text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
     assert f"the first shelf {sign} the second shelf" in text
+
+
+def test_a_sign_with_its_name_of_the_registry_of_ibm_marks_a_list(tmp_path: Path):
+    """The fonts of the books of IBM name a sign as code page 437 does, and give no letter for it."""
+    content = [b"BT /F 11 Tf 72 720 Td (%s) Tj ET" % BEFORE.encode()]
+    for n, words in enumerate(GOODS, 1):
+        content.append(
+            b"BT /S 11 Tf 72 %d Td (\\002) Tj /F 11 Tf 16 0 Td (%s) Tj ET" % (720 - 16 * n, words.encode())
+        )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
+        4: stream(b"\n".join(content)),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/BookMaster/FirstChar 2/LastChar 2/Widths[500]"
+        b"/Encoding<</Type/Encoding/Differences[2/SM590000]>>>>",
+    }
+    text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
+    assert "\n".join(f"- {words}" for words in GOODS) in text
