@@ -9,7 +9,7 @@
 //! nothing but the run stands there in the text. All other runs stay as they
 //! are: a wrong mark is worse than none.
 use crate::pdf_stars::Stars;
-use doctwill_core::{Block, Document, Kind, Source};
+use doctwill_core::{Block, Document, Kind, Source, scripts};
 use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -262,7 +262,7 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
     // What came of a window. The runs of lines that are alike share it: the
     // first of them has looked at all their places.
     let mut known: HashMap<_, Option<bool>> = HashMap::new();
-    for run in page.runs.iter().filter(|run| !ordinal(page, run)) {
+    for run in &page.runs {
         // A window shows the run in doubt: narrower ones do so all the more.
         let mut look = |(window, rule): &Window| {
             let wanted = &page.text[window.clone()];
@@ -370,21 +370,6 @@ fn words(content: &str, found: &Letters, page: &Scripts, range: Range<usize>) ->
     let ends = |at: usize| page.text[at..].starts_with('\n') || edge(at);
     (head.is_empty() || places(&page.text, &head).any(|at| ends(at + head.len())))
         && (tail.is_empty() || places(&page.text, &tail).any(edge))
-}
-
-/// The raised letters of `7th` and `no 3` are typography.
-fn ordinal(page: &Scripts, run: &Script) -> bool {
-    const AFTER_DIGIT: [&str; 12] = [
-        "st", "nd", "rd", "th", "er", "re", "ère", "ème", "eme", "ième", "nde", "os",
-    ];
-    if !run.raised || run.before {
-        return false;
-    }
-    let mark = run.shown.to_lowercase();
-    let mut before = page.text[run.part.start..run.at.start].chars().rev();
-    let last = before.next();
-    last.is_some_and(|c| c.is_ascii_digit()) && AFTER_DIGIT.contains(&mark.as_str())
-        || matches!(last, Some('n' | 'N')) && matches!(mark.as_str(), "o" | "os" | "º")
 }
 
 /// Where a run stands in the content, if these letters are its own and nothing
@@ -592,12 +577,23 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
             text.push_str(&content[next.text.clone()]);
             end = next.text.end;
         }
-        let tag = if first.raised { "sup" } else { "sub" };
+        let script = match first.raised {
+            true => scripts::Script::Raised,
+            false => scripts::Script::Lowered,
+        };
+        let text = text.chars().map(|c| if high(c) { same(c) } else { c });
+        let text: String = text.collect();
+        // `7th`, `No` and the sign of a trade mark are raised by custom alone.
+        let before = content[..first.space.start].trim_end_matches('*');
+        let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
+        let after = content[end..].chars().next();
+        if scripts::customary(script, before, bare.unwrap_or(&text), after) {
+            continue;
+        }
+        let [open, close] = script.tags();
         out.push_str(&content[at..first.space.start]);
         out.push_str(&content[first.space.end..first.text.start]);
-        out.push_str(&format!("<{tag}>"));
-        out.extend(text.chars().map(|c| if high(c) { same(c) } else { c }));
-        out.push_str(&format!("</{tag}>"));
+        out.extend([open, &text, close]);
         at = end;
         ends.push((end, out.len()));
     }
@@ -863,6 +859,7 @@ mod tests {
             // The note is marked already, and an ordinal is none.
             (&["as shown^1^ before"], "as shown[^1] before"),
             (&["on the 7^th^ of May"], "on the 7th of May"),
+            (&["the N^o^ 3 of Acme^®^"], "the **N**o 3 of Acme**®**"),
             // The page has the line twice, once with the number on the line.
             (
                 &[
