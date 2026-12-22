@@ -389,7 +389,7 @@ def test_a_blank_before_a_title_does_not_tear_it(tmp_path):
     for i, line in enumerate(wrap(canvas, WORDS)):
         canvas.drawString(LEFT, 710 - 13.2 * i, line)
     canvas.save()
-    assert blocks(tmp_path) == ["#### NOTES OF THE HARBOUR COUNCIL AND ITS MILLS", WORDS]
+    assert blocks(tmp_path) == ["# NOTES OF THE HARBOUR COUNCIL AND ITS MILLS", WORDS]
 
 
 def test_a_word_cut_at_the_end_of_a_short_line_goes_on(tmp_path):

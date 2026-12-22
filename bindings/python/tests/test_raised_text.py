@@ -162,7 +162,9 @@ def test_raised_text_in_merged_cells(tmp_path):
         assert "Volume, m<sup>3</sup>" in packet["text"]
         for unit in packet.units:
             lines = unit["text"].split("\n")
-            assert "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            assert (
+                "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            )
     assert "Hall 7  7,000^a + 10^7" in result.chunks[0].units[0]["text"]
 
 
@@ -177,7 +179,9 @@ def test_the_brackets_of_a_name_stay(tmp_path):
     assert all(text.startswith("Volumes_(old)\n") for text in units)
 
 
-@pytest.mark.parametrize(("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")])
+@pytest.mark.parametrize(
+    ("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")]
+)
 def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, typed, tmp_path):
     rows = "".join(f"<tr><td>Hall {n}</td><td>{n},000</td></tr>" for n in range(9))
     path = tmp_path / "a.html"
