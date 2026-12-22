@@ -193,6 +193,13 @@ impl<'a> Row<'a> {
         self.text.chars().count() < MAX_CHARS
     }
 
+    /// The font of its main text and the size, to half a point.
+    fn face(&self) -> (&str, i32) {
+        let main = self.spans.iter().max_by_key(|s| s.text.len());
+        let font = main.map_or("", |s| s.font_name.as_str());
+        (font, (self.size * 2.).round() as i32)
+    }
+
     /// The file marks the whole line as a header or a footer.
     fn tagged(&self) -> bool {
         self.spans.iter().all(|s| {
@@ -637,7 +644,9 @@ fn pitch(rows: &[Row], body: f32) -> f32 {
 /// the text, as of an item on each page. Space parts the last of them from the
 /// text, which must follow, unless it is the page number alone. A line between
 /// columns that runs from one of them into the text makes it a row of a table,
-/// `joined` to the next: tables repeat their first row on each page.
+/// `joined` to the next: tables repeat their first row on each page. A line can
+/// also stand right beside the text if its page number, apart from its words,
+/// counts on, or if it is `known` by the other pages.
 fn edge<'a>(
     rows: &[Row<'a>],
     order: &[usize],
@@ -645,12 +654,13 @@ fn edge<'a>(
     depth: impl Fn(&Row<'a>) -> f32,
     cue: impl Fn(&Row<'a>) -> Option<Cue>,
     joined: impl Fn(&Row<'a>, &Row<'a>, bool) -> bool,
+    known: impl Fn(&Row<'a>, &Row<'a>) -> bool,
 ) -> Vec<(usize, Cue)> {
     let mut run: Vec<(usize, Cue)> = Vec::new();
     let (mut alone, mut counted) = (0, false);
     for &i in order.iter().take(MAX_LINES) {
         let row = &rows[i];
-        let Some(cue) = row.short().then(|| cue(row)).flatten() else {
+        let Some(cue) = cue(row) else {
             break;
         };
         alone += usize::from(!cue.again);
@@ -679,7 +689,9 @@ fn edge<'a>(
             continue;
         }
         // A page can have nothing below its head that can be read.
-        if cue.counts && (row.bare() || inner.is_none()) {
+        if cue.counts && (cue.apart || inner.is_none())
+            || cue.again && inner.is_some_and(|&next| known(row, &rows[next]))
+        {
             break;
         }
         // An axis or a column of a table has the same number on two pages, a
@@ -1441,9 +1453,16 @@ impl Furniture {
             let large = slide && r.y > middle && r.size >= TITLE * wide;
             large && !cue.said && !cue.counts && !again.iter().filter(most).any(|c| c.mark.under(r))
         };
+        // It stands in its place on most pages of the document, `alike` also
+        // with the same numbers: the text of a page can begin "Question 4".
+        let most = |r: &Row, alike: bool| {
+            let pages = |c: &Copy| margins.pages(c.mark, alike || !c.counts);
+            let mut copies = again.iter().filter(|c| c.mark.under(r));
+            copies.any(|c| pages(c) >= margins.many())
+        };
         let cue = |r: &Row| {
-            r.cue(wide, (page, only, numbered), &again, margins)
-                .filter(|cue| !title(r, cue))
+            let cue = r.cue(wide, (page, only, numbered), &again, margins);
+            cue.filter(|cue| !title(r, cue) && (r.short() || most(r, false)))
         };
         let sides = OnceCell::new();
         let joined = |a: &Row, b: &Row, last: bool| {
@@ -1473,18 +1492,23 @@ impl Furniture {
         };
         let top = visible.y + height;
         let order: Vec<usize> = (0..rows.len()).collect();
-        let mut head = edge(&rows, &order, pitch, |r| (top - r.y) / height, cue, joined);
+        // The title of a form stands right over what is written there, that of
+        // a table over its cells, a head over a full line of the text. A line
+        // of a longer note that each page repeats does not leave without it.
+        let text = |r: &Row| !again.iter().any(|c| c.mark.under(r));
+        let full = |r: &Row| {
+            let wide = 2. * r.rect.width >= visible.width;
+            wide && (r.size - body).abs() <= 0.15 * body && r.whole() && text(r)
+        };
+        let head = |r: &Row| (top - r.y) / height;
+        let over = |r: &Row, next: &Row| r.whole() && full(next) && most(r, true);
+        let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
         let order: Vec<usize> = (0..rows.len()).rev().collect();
-        // No table repeats its last row.
+        let foot = |r: &Row| (r.y - visible.y) / height;
         let never = |_: &Row, _: &Row, _: bool| false;
-        let mut foot = edge(
-            &rows,
-            &order,
-            pitch,
-            |r| (r.y - visible.y) / height,
-            cue,
-            never,
-        );
+        // The rows of a table can end alike. They have one type.
+        let under = |r: &Row, next: &Row| text(next) && r.face() != next.face() && most(r, true);
+        let mut foot = edge(&rows, &order, pitch, foot, cue, never, under);
         if few || head.len() + foot.len() + 2 > rows.len() {
             // The text of the page stays, and with one or two lines of it a
             // page shows too little to tell the others by their place. One

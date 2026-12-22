@@ -1785,3 +1785,44 @@ def test_a_running_line_whose_letters_have_no_width_leaves(tmp_path):
     said = "Downloaded from the quarry library on 5 May"
     assert doc.content.count(said) == 1
     assert furniture(doc) == [(2, "footer", said), (3, "footer", said)]
+
+
+def test_running_lines_right_beside_the_text_leave(tmp_path):
+    # No more space than between two lines of the text.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    head = "Accepted for the next number of the Harbour Gazette, and final but for its page numbers"
+    foot = "Downloaded from the quarry library on 5 May 2020"
+    terms = "Terms of use: no part may be copied, sold or lent without a letter of the board of the harbour, "
+    terms += "which meets on the first day of each month in the old lamp house at the end of the quay."
+    who = (
+        "The sailors",
+        "Two brothers",
+        "All the lamps",
+        "Old ropes",
+        "Her nets",
+        "The boards",
+        "Three boats",
+    )
+    did = ("lay beside", "came back to", "were sold behind", "could be seen from", "went by")
+    lines = []
+    for n in range(1, 7):
+        page.setFont("Times-Roman", 8)
+        page.drawString(72, 741, head)
+        page.setFont("Helvetica", 10)
+        for i in range(56):
+            words = f"{who[(3 * n + i) % 7]} {did[(2 * n + i) % 5]} the quay of the town by the sea, "
+            lines.append(words + f"where {who[(n * i) % 7].lower()} had stood for {n + i} years.")
+            page.drawString(72, 730 - 12 * i, lines[-1])
+        page.setFont("Times-Roman", 7)
+        page.drawString(72, 60, foot)
+        page.setFont("Times-Roman", 6)
+        page.drawString(72, 40, terms)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    # The first copies stay.
+    assert [doc.content.count(line) for line in (head, foot, terms)] == [1, 1, 1]
+    assert all(line in doc.content for line in lines)
+    kept = {n: [t for p, _, t in furniture(doc) if p == n] for n in range(1, 7)}
+    assert all(kept[n] == [head, foot, terms] for n in range(2, 7))
