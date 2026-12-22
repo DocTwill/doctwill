@@ -2091,6 +2091,10 @@ struct TjBuffer {
     keep_order: bool,
     /// The painted text, if its order depends on what stands beside it.
     unturned: Option<Box<Painted>>,
+    /// The width of the first glyph, before a move behind it changes it.
+    first_width: Option<f32>,
+    /// The text goes to the left, as it is read (see `turn_left`).
+    leftward: bool,
     shaped: bool,
     joining_forms: bool,
     /// Codes and letters painted by a composite font, from its first Arabic
@@ -2324,6 +2328,8 @@ impl TjBuffer {
             origins: Vec::new(),
             keep_order: false,
             unturned: None,
+            first_width: None,
+            leftward: false,
             shaped: false,
             joining_forms: false,
             painted: Vec::new(),
@@ -2367,6 +2373,57 @@ impl TjBuffer {
         self.unicode.is_empty()
     }
 
+    /// Some writers show right-to-left text as it is read and move the pen back
+    /// over each glyph (§9.4.3), so the last one stands at the left. Such a run
+    /// gets the place and the widths that it has from left to right. A blank is
+    /// often painted under the letter beside it, so blanks do not tell. Signs
+    /// alone are taken as they stand on the page: their line tells how it is read.
+    fn turn_left(&mut self) {
+        let back = |from: usize, to: usize| {
+            let moved: f32 = self.char_widths[from..to].iter().sum();
+            moved < -0.1 * self.font_size.abs()
+        };
+        let ink = |c: char| !c.is_whitespace();
+        let first = self.unicode.chars().position(ink);
+        let last = self.unicode.chars().rev().position(ink);
+        let last = last.and_then(|n| self.char_widths.len().checked_sub(n + 1));
+        if !first.zip(last).is_some_and(|(a, b)| a < b && back(a, b))
+            || self.wmode != 0
+            || self.mirrored
+            || self.replacement
+            || matches!(self.render_mode, 3 | 7)
+            || self.user_h_scale <= 0.
+            || !self.clusters.is_empty()
+            || self.char_widths.len() != self.unicode.chars().count()
+        {
+            return;
+        }
+        self.leftward = self.unicode.chars().any(crate::text::bidi::rtl_letter);
+        if !self.leftward {
+            if self.unicode.chars().any(char::is_alphanumeric) {
+                return;
+            }
+            self.unicode = self.unicode.chars().rev().collect();
+        }
+        let first = self.first_width.unwrap_or(self.char_widths[0]).max(0.);
+        let mut at = 0.;
+        let mut left = 0f32;
+        // Each glyph reaches as far as the one that was shown before it.
+        let mut end = first;
+        let mut widths: Vec<f32> = Vec::with_capacity(self.char_widths.len());
+        for step in &self.char_widths {
+            left = left.min(at);
+            widths.push((end - at).max(0.));
+            end = at;
+            at += step;
+        }
+        widths.reverse();
+        self.user_pos_x += left * self.user_h_scale;
+        self.accumulated_width = first - left;
+        (self.pen_offset, self.pending_space) = (0., None);
+        self.char_widths = widths;
+    }
+
     /// Resolve one painted buffer before sorting destroys the order
     /// of the advances (§9.4.4). Widths were adjusted for TJ offsets.
     /// An OCR layer and an explicit replacement already supply text.
@@ -2384,6 +2441,9 @@ impl TjBuffer {
     ) -> (String, bool, bool) {
         use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
         let text = std::mem::take(&mut self.unicode);
+        if self.leftward {
+            return (text, true, false);
+        }
         let mut numeric_or_mark = false;
         let mut letters = text.chars().filter(|&c| {
             if !crate::text::rtl_detector::is_rtl_text(c as u32) {
@@ -9573,6 +9633,7 @@ impl<'doc> TextExtractor<'doc> {
         if buffer.is_empty() {
             return Ok(());
         }
+        buffer.turn_left();
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
@@ -11082,9 +11143,13 @@ impl<'doc> TextExtractor<'doc> {
     /// the text later, and its place is then the gap between two words.
     fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
         let blank = buffer.unicode.ends_with(' ');
+        let alone = buffer.char_widths.len() == 1;
         let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
+        if alone {
+            buffer.first_width.get_or_insert(*width);
+        }
         let state = self.state_stack.current();
         let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
@@ -11366,6 +11431,7 @@ impl<'doc> TextExtractor<'doc> {
             }
             if !buffer.is_empty() {
                 Self::restore_trailing_negative_tc(&mut buffer);
+                buffer.turn_left();
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
                 let total_width = buffer.text_width() * buffer.user_h_scale;

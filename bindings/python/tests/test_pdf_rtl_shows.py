@@ -73,6 +73,19 @@ def test_a_right_to_left_name_in_the_address_of_a_page(tmp_path):
     assert "Source: [https://a.net/ילדים-בבית-001-חברה-חדש-שלום](" in read(tmp_path, chars, draws)[-1]
 
 
+def test_glyphs_that_go_to_the_left_by_moves(tmp_path):
+    chars = sorted({c for text in [*HEBREW, "סי\"ל'."] for c in text})
+    back = b" 1200 ".join(b"<%s>" % coded(chars, c) for c in 'סי"ל')
+    signs = b" 1200 ".join(b"<%s>" % coded(chars, c) for c in "'.")
+    draws = [
+        *page(chars),
+        right(chars, "ספר חדש ", 380, 180),
+        b"BT /R 10 Tf 326 180 Td [%s] TJ ET" % back,
+        b"BT /R 10 Tf 302 180 Td [%s] TJ ET" % signs,
+    ]
+    assert read(tmp_path, chars, draws)[-1] == "ספר חדש סי\"ל'."
+
+
 def test_a_vowel_sign_drawn_by_itself_leaves_no_blank(tmp_path):
     chars = sorted({c for text in [*HEBREW, "\u05b9"] for c in text})
     glyphs = "חדש ם\u05b9ולש"
