@@ -5,6 +5,9 @@ use crate::scripts;
 const SHORTEST: usize = 6;
 /// Words with fewer characters than this are no gain when they go.
 const GAIN: usize = 4;
+/// What stands between two levels of a name, as in `2024 / Net`, and how many of them count.
+const LEVEL: &str = " / ";
+const LEVELS: usize = 8;
 
 /// The names, with `…` for the words that each has in common with the one before it: those at its
 /// start and, with `ends`, also those that both end with.
@@ -16,6 +19,31 @@ pub fn brief_names(names: &[&str], ends: bool) -> Vec<String> {
     let name = |i: usize| brief(&words[i], if i > 0 { &words[i - 1] } else { &[] }, ends);
     let name = |i| scripts::tagged(&name(i)).into_owned();
     (0..words.len()).map(name).collect()
+}
+
+/// A name with about `most` characters. `end` cuts a text that is longer, and raised text has marks
+/// in place of its tags. The last level is the name of the column itself, which tells it from its
+/// neighbours, so the ones above it end first: `Loss of power in percent, by the… / 4`.
+pub fn end_name(name: &str, most: usize, end: impl Fn(&str, usize) -> String) -> String {
+    let size = |text: &str| text.chars().take(most + 1).count();
+    let whole = |(over, _): &(&str, &str)| scripts::uncut(over).len() == over.len();
+    let (mut rest, mut room, mut tail) = (name, most, String::new());
+    for _ in 0..LEVELS {
+        let levels = rest.rsplit_once(LEVEL).filter(whole);
+        let Some((over, own)) = levels.filter(|_| size(rest) > room) else {
+            break;
+        };
+        // One more is the sign that a text goes on.
+        let beside = room.saturating_sub(size(over) + LEVEL.len() + 1);
+        let own = end(own, beside.max(room / 2));
+        room = room.saturating_sub(size(&own) + LEVEL.len());
+        if room < size(over).min(SHORTEST) {
+            return format!("… {own}{tail}");
+        }
+        tail = format!("{LEVEL}{own}{tail}");
+        rest = over;
+    }
+    end(rest, room) + &tail
 }
 
 /// Column names that together have room, by `fits`. Where they need more, `…` stands for the words
@@ -36,14 +64,14 @@ pub fn shorter_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option
     }
     let short: Vec<_> = short.iter().map(|name| scripts::untagged(name)).collect();
     let cut = |most: usize| -> Vec<String> {
-        let end = |name: &str| match name.char_indices().nth(most) {
+        let end = |name: &str, most: usize| match name.char_indices().nth(most) {
             Some((end, _)) => {
                 let start = scripts::uncut(&name[..end]);
                 format!("{}…", start.trim_end_matches([' ', '…']))
             }
             None => name.to_owned(),
         };
-        let end = |name| scripts::tagged(&end(name)).into_owned();
+        let end = |name| scripts::tagged(&end_name(name, most, end)).into_owned();
         short.iter().map(|name| end(name)).collect()
     };
     // The most characters of a name with which all of them have room.
@@ -128,6 +156,30 @@ mod tests {
         let cut = "Site | Number of all the… | Average age of all…";
         assert_eq!(short(&long, 48).as_deref(), Some(cut));
         assert_eq!(short(&long, 20), None);
+    }
+
+    #[test]
+    fn the_last_level_of_a_name_ends_last() {
+        let end = |text: &str, most: usize| match text.chars().nth(most) {
+            Some(_) => text.chars().take(most).chain(['…']).collect(),
+            None => text.to_owned(),
+        };
+        let name = "Loss of power in percent / Distance from the coast / 4 km";
+        let ends = |most| end_name(name, most, end);
+        assert_eq!(ends(100), name);
+        let inner = "Loss of power in per… / Distance from the coast / 4 km";
+        assert_eq!(ends(53), inner);
+        assert_eq!(ends(30), "Loss of … / Distance fr… / 4 km");
+        assert_eq!(ends(12), "… 4 km");
+        // A short level above a long one stays.
+        let name = "2024 / Net income of all the plants";
+        assert_eq!(end_name(name, 25, end), "2024 / Net income of all…");
+        assert_eq!(end_name("Net income of all plants", 9, end), "Net incom…");
+        // A sign inside of raised text parts no levels.
+        let note = "Net income\u{fdd2}a / b\u{fdd3}";
+        assert_eq!(end_name(note, 13, end), "Net income\u{fdd2}a …");
+        let deep = "a / ".repeat(100_000) + "Net";
+        assert!(ends(20).chars().count() < 30 && end_name(&deep, 80, end).ends_with("/ a / Net"));
     }
 
     #[test]
