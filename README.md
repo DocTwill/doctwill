@@ -24,7 +24,7 @@ python -m pip install doctwill
 | `doctwill.load(path)` | A `Document`: text, blocks, tables, metadata and warnings | The whole document model; the quick call |
 | `doctwill.ingest(source)` | For each file of a path, folder, ZIP, TAR or list: its status, its warnings and its passages with search units and citations | Putting documents into a search index |
 
-[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) · [Changes](docs/migration.md)
+[Documentation](docs/convert.md) · [Results against five other readers](docs/results.md) · [Python package](https://pypi.org/project/doctwill/) · [Rust crate](https://crates.io/crates/doctwill) · [Downloads](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) · [Changes](docs/migration.md)
 
 ## Convert any document
 
@@ -340,7 +340,7 @@ that you choose or by a function of your own. [Video and audio](docs/video.md)
 ## Command line and Rust
 
 The command is a program of its own and no part of the Python package. The
-[0.3.1 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.1) includes it for Linux (x86-64 and ARM64), macOS
+[0.3.2 release](https://github.com/DocTwill/doctwill/releases/tag/v0.3.2) includes it for Linux (x86-64 and ARM64), macOS
 (Apple silicon and Intel) and Windows x64. The macOS programs are signed ad hoc, not notarized: if macOS blocks a downloaded
 copy, run `xattr -d com.apple.quarantine doctwill` once. `cargo install doctwill-cli --locked` builds it from crates.io,
 with the same tools as a [build from source](#build-from-source). Use your own scan and ZIP for the two names;

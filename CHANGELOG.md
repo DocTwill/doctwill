@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.3.2 (22 December 2026)
+
+Every format was read side by side with other readers on public files. Differences that came from DocTwill were traced to their cause and repaired by general rules, each with a test of its own.
+
+### Hidden text
+
+- **Text drawn in metafile pictures (EMF and WMF)** is read in DOC, PPT, ODT, ODP and RTF files too, as in DOCX and PPTX, but only where every rule that could hide it can be read: cropping, the size the picture is drawn at, clipping inside the picture, the colour below its words, and hidden shapes, groups, slides, layers, styles and paragraphs. Where one of them cannot be read, the picture gives no text, and the warning "The text of a picture is not read: parts of it may be hidden." says so. In 0.3.1, DOC and PPT gave no text from such pictures.
+- **PDF hides more:** annotations and form fields in layers that are switched off, the hiding flags of annotations when the file gives them by reference, and layers that a policy switches (`/OCMD`). A damaged file is rebuilt from its latest revision only, so text that a later save replaced or removed no longer comes back.
+- **What else stays out:** HTML columns hidden by `<col>` or `<colgroup>`, rows and blocks with `visibility: collapse`, styles hidden behind CSS comments, and SVG parts that are not drawn or that their attributes hide. RTF paragraphs and characters whose style is hidden, also through the style that it is based on, and hidden WordArt. DOCX table rows, footnotes and endnotes that a tracked change deleted. Hidden layers and styles of ODP master pages. The alt text of pictures marked decorative.
+
+### PDF
+
+- Encrypted files that use different crypt filters for streams and for strings, `/Identity` included, give their text.
+- Damaged files: a stream with a broken checksum keeps all of its text, ASCII85 data that begins with `<~` is read, and a rebuilt file takes the catalog and pages that are in use.
+- Fonts: Chinese, Japanese and Korean text in simple fonts that use GBK, Big5, Shift-JIS or EUC-KR without a Unicode map; fonts that are not embedded and give only glyph numbers; predefined CFF character sets; the widths of the 14 standard fonts for letters beyond ASCII; and the names of Type 3 fonts.
+- Words and spaces: fewer words are split or run together where letters are placed one by one or spread by letter, word or horizontal scaling; decimal separators stay with their digits; code keeps its operators, dots and braces; bold and italic marks no longer wrap a lone punctuation mark.
+- Reading order: two columns with full-width lines between them, cards side by side under their headings, rotated text, pages turned by 180 degrees, superscripts, and tagged lines whose parts are stored out of order.
+- Arabic and Hebrew: text that the file marks as reversed, numbers with signs, and right-to-left table cells.
+- Numbered list labels and note labels no longer get a bullet. A link marks only the words that it covers. A choice field gives the label of its value, and a field whose text repeats the page gives it once.
+
+### Word (DOC, DOCX)
+
+- DOC: the headers and footers that a section really shows, first page and even pages as set; the authors of comments; and the text of Word 6 and Word 95 files in other single-byte alphabets.
+- DOCX: equations with their operators, fractions, roots and brackets; tabs set by position; emphasis inside a word; links in table cells; text in drawing canvases; parts that a document takes from other files (HTML, MHT, RTF, text, another DOCX); old horizontal merges of table cells; content bound to custom XML or to the document's properties; SmartArt in the order of its outline; and files with decimal or unusual measurements, which failed before.
+- Both: the text of EQ and MACROBUTTON fields that hold no result.
+- Templates and macro files (`.dot`, `.dotx`, `.dotm`, `.docm`) and Word 2003 XML documents are read as Word files.
+
+### PowerPoint (PPT, PPTX)
+
+- PPT: tables with merged cells, WordArt text, PowerPoint 95 decks with their titles and notes, and the slides before a damaged end of the slide list.
+- PPTX: equations; links on shapes and fields; tabs inside a line; content written for newer versions of PowerPoint, in slides and SmartArt; and the preview pictures of embedded objects.
+- Templates, macro files and slide shows (`.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`) are read as PowerPoint files.
+
+### Excel (XLSX, XLSM, XLS, CSV) and macros
+
+- The passages of a macro say what it tests, repeats and writes, in the order of the code. A macro split into several passages keeps its name, its trigger and the conditions around each part, and a macro of thousands of lines is split in seconds, not minutes.
+- `include_macro_source` in `load()`, `ingest()`, `convert()` and `convert_all()`, and `--include-macro-source` on the command line, add the source of each macro with its line numbers. It is off by default, because code can hold passwords and paths; a locked project and the code of a hidden sheet stay out, with a warning.
+- New passages: Power Query queries and data connections, conditional formatting, form and ActiveX controls with the cells that they link, Ribbon buttons and the macros that they call, the titles and captions of UserForms, and every workbook, sheet and form event. The overview lists named values and formulas, and more Excel functions are told in words.
+- The macros of old `.xls` workbooks are read.
+- XLS: the cell formats of Excel 3 and 4 files; a workbook without format records shows its cells.
+- XLSX: spaces at the edges of text runs are kept. Excel comments that have no drawing part, and the threaded comments of Excel 365, are found: `ingest()` gives them as notes, and `load()` leaves them out and counts them in `hidden_content`, as it does other notes. Excel 2003 XML workbooks are read as sheets.
+- CSV: a first line `sep=;`, as Excel writes it, sets the separator and is not data.
+
+### OpenDocument, RTF and others
+
+- ODT: the headers and footers of the master page in use, links, and formulas. ODP: slide headers, footers and dates, the fixed text of master pages, and formulas. ODS: cell annotations are counted in `hidden_content` as notes. Flat OpenDocument files (`.fodt`, `.fods`, `.fodp`) are read like the packed ones.
+- RTF: WordArt and watermark text, and the text of a cell around a nested table in its place.
+- HTML: the labels and links of image maps.
+- Email: calendar invitations, contact cards, enriched and rich text, text parts without a subtype, read receipts, and CSV, TSV and Markdown attachments. A message that ends after its headers keeps its last one.
+- Text files with a UTF-32 byte order mark, Unicode escapes in JSON Lines, and Unicode escapes in the single-line texts of CAD drawings are read as the characters they stand for.
+- An Office or OpenDocument package that is cut off inside its last entry keeps the parts that can be checked.
+
+### Compatibility
+
+- Passages change for workbooks with macros, formulas, named values, controls, queries or conditional formatting, and for files of the formats above that now give more or less text. Rebuild the passages of such files.
+- A DOC, PPT, ODT, ODP or RTF file with a metafile picture whose text is withheld is `partial`, with one warning. Code that treats `partial` as a failure should check the warning.
+- PDF: annotations and form fields in hidden layers no longer appear, and neither does text that a later revision replaced when a damaged file is rebuilt.
+- Files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.fodt`, `.fods` or `.fodp`, and Word 2003 XML and Excel 2003 XML files, are now documents of their kind.
+- Rust: `Options` has a new field, `include_macro_source`. Code that builds `Options` with a struct literal must add it, or end with `..Default::default()`.
+
+### Known limits
+
+- A PDF still gives text that a person does not see in four cases: white text on a white fill, text that a clipping path cuts away, the text of an annotation outside the visible page and the part of a line that begins outside it, and text of a tiny or zero size.
+- PowerPoint 95 decks give no text from metafile pictures.
+
 ## 0.3.1 (21 December 2026)
 
 Repairs of what a trial of 0.3.0 with files of its own found, and of what a look at the public files that 0.3.0 read without giving a word showed.

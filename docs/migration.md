@@ -1,5 +1,9 @@
 # Migrating to DocTwill
 
+## Changes since 0.3.1
+
+Many files give more text, and some give less: workbooks with macros, formulas, named values, controls, Power Query or conditional formatting get new and longer passages, and PDF, Word, PowerPoint, OpenDocument, RTF, HTML and email files give more of what a person sees and less of what is hidden. Rebuild the passages of such files. A DOC, PPT, ODT, ODP or RTF file with a metafile picture whose text is withheld is `partial`, with one warning. In Rust, `Options` has a new field, `include_macro_source`: a struct literal must add it or end with `..Default::default()`. Details: [0.3.2 in the changelog](../CHANGELOG.md#032-22-december-2026).
+
 ## Changes since 0.3.0
 
 Passages and excerpts hold the plain words of the file: where it holds `&`, `<`, `>` or other signs that Markdown escapes, they change, and an index of such files should be rebuilt to get the repaired text. The Markdown, text, HTML, XML and JSON outputs keep their escapes. Some files give more text than before (rows with an empty hidden flag, words drawn in EMF and WMF pictures, PDF forms), and a damaged supporting part no longer fails an Office file. Messages name more; code that matches their wording may need a change. Details: [0.3.1 in the changelog](../CHANGELOG.md#031-21-december-2026).
