@@ -262,24 +262,26 @@ impl Shapes {
     }
 }
 
-/// Pictures by their bytes, sorted by length so that few have to be compared.
+/// Pictures by their bytes. They are kept by length, so that only a picture as long as one of them
+/// is looked at.
 #[derive(Default)]
-struct Leftovers(HashMap<usize, Vec<Vec<u8>>>);
+struct Leftovers(HashMap<usize, HashSet<Vec<u8>>>);
 
 impl Leftovers {
     fn add(&mut self, data: &[u8]) {
-        self.0.entry(data.len()).or_default().push(data.to_vec());
+        let alike = self.0.entry(data.len()).or_default();
+        alike.insert(data.to_vec());
     }
     fn remove(&mut self, data: &[u8]) {
         if let Some(alike) = self.0.get_mut(&data.len()) {
-            alike.retain(|held| held != data);
+            alike.remove(data);
         }
     }
     fn contains(&self, data: &[u8]) -> bool {
-        (self.0.get(&data.len())).is_some_and(|alike| alike.iter().any(|held| held == data))
+        (self.0.get(&data.len())).is_some_and(|alike| alike.contains(data))
     }
     fn is_empty(&self) -> bool {
-        self.0.values().all(Vec::is_empty)
+        self.0.values().all(HashSet::is_empty)
     }
 }
 
