@@ -54,7 +54,7 @@ pub(super) struct Column {
     pub x1: f32,
 }
 
-fn enumerator(text: &str) -> bool {
+pub(super) fn enumerator(text: &str) -> bool {
     let t = text.trim_matches(|c: char| "()[].:•▪●○■◦‣–—-*".contains(c));
     // Signs without a letter or a digit name nothing, whatever a symbol font shows for them.
     let sign = |c: char| !c.is_alphanumeric();

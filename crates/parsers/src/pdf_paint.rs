@@ -1368,6 +1368,25 @@ impl Joints {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty() && self.cuts.is_empty()
+    }
+
+    /// The place between two texts.
+    pub fn between(&mut self, before: &str, after: &str) {
+        self.close();
+        let letters = |c: &char| c.is_alphanumeric();
+        let last = before.chars().rev().filter(letters).take(WINDOW);
+        let last: Vec<char> = last.collect();
+        if last.is_empty() {
+            return;
+        }
+        self.text.extend(last.iter().rev());
+        self.cuts.push(self.text.len());
+        self.text.extend(after.chars().filter(letters).take(WINDOW));
+        self.close();
+    }
+
     fn close(&mut self) {
         let end = self.text.len();
         for cut in self.cuts.drain(..) {
