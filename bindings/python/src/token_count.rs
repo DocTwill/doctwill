@@ -10,7 +10,7 @@ use super::{
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 // Bound stored text independently of the input. A miss is always measured,
-// including when a document has filled the cache.
+// including when a document has filled the cache. A longer piece takes room from the rows.
 const KEY: usize = 96;
 /// A register of companies or places has some twenty thousand different words.
 const ENTRIES: usize = 1 << 16;
@@ -222,10 +222,16 @@ impl Counter {
 
     /// Bound both the storage for strings and the number of entries.
     fn retain(&mut self, text: &str, n: usize) {
-        if self.rows.len() < 65536 && text.len() <= (32 << 20) - self.retained {
-            self.retained += text.len();
+        if self.rows.len() < 65536 && self.charge(text) {
             self.rows.insert(text.into(), n);
         }
+    }
+
+    /// Whether there is room for another long string.
+    fn charge(&mut self, text: &str) -> bool {
+        let fits = text.len() <= (32 << 20) - self.retained;
+        self.retained += if fits { text.len() } else { 0 };
+        fits
     }
 
     pub(super) fn tokens(&mut self, text: &str) -> Option<usize> {
@@ -256,14 +262,11 @@ impl Counter {
             return (end, 1);
         }
         let piece = &text[at..end];
-        if piece.len() > KEY {
-            return (end, o200k::count(piece.as_bytes()));
-        }
         if let Some(&count) = self.counts.get(piece) {
             return (end, count as usize);
         }
         let count = o200k::count(piece.as_bytes());
-        if self.counts.len() < ENTRIES {
+        if self.counts.len() < ENTRIES && (piece.len() <= KEY || self.charge(piece)) {
             self.counts.insert(piece.into(), count as u32);
         }
         (end, count)

@@ -93,18 +93,23 @@ fn merge(piece: &[u8], mut end: impl FnMut(usize)) {
 
 /// The same with a queue, for a piece whose pairs take too long to search again for each join.
 fn long(piece: &[u8], mut end: impl FnMut(usize)) {
+    /// So many bits say where a part starts. The other ones hold a place in the vocabulary.
+    const PART: u32 = 40;
     struct Part {
         before: usize,
         end: usize,
         /// The pair that this part is with the next one.
         pair: u32,
     }
+    // The place and the pair that starts there, in one number: the smallest is the next to join.
+    let key = |pair: u32, at: usize| Reverse(u64::from(pair) << PART | at as u64);
     let n = piece.len();
+    assert!(n < 1 << PART, "a piece of a text in memory");
     let mut queue = BinaryHeap::with_capacity(n);
     let mut parts: Vec<_> = (0..n)
         .map(|at| {
             let pair = piece.get(at..at + 2).map_or(NONE, place);
-            queue.extend((pair != NONE).then_some(Reverse((pair, at))));
+            queue.extend((pair != NONE).then(|| key(pair, at)));
             Part {
                 before: at.wrapping_sub(1),
                 end: at + 1,
@@ -112,7 +117,8 @@ fn long(piece: &[u8], mut end: impl FnMut(usize)) {
             }
         })
         .collect();
-    while let Some(Reverse((pair, at))) = queue.pop() {
+    while let Some(Reverse(next)) = queue.pop() {
+        let (pair, at) = ((next >> PART) as u32, (next & ((1 << PART) - 1)) as usize);
         // A pair that is gone, because one of its halves is.
         if parts[at].pair != pair {
             continue;
@@ -131,7 +137,7 @@ fn long(piece: &[u8], mut end: impl FnMut(usize)) {
             let end = parts.get(parts[at].end).map(|next| next.end);
             let pair = end.map_or(NONE, |end| place(&piece[at..end]));
             parts[at].pair = pair;
-            queue.extend((pair != NONE).then_some(Reverse((pair, at))));
+            queue.extend((pair != NONE).then(|| key(pair, at)));
         }
     }
     let mut at = 0;
