@@ -82,10 +82,11 @@ def doc(rows, end=row_end):
                 cell = ""
             text += (cell or "") + "\r\x07"[depth == 1]
             marks.append(IN_TABLE + inner + struct.pack("<HB", 0x244B, depth > 1))
-        edges, cells = end(ends, ["" if isinstance(cell, list) else cell for cell in texts])
+        edges, cells, *more = end(ends, ["" if isinstance(cell, list) else cell for cell in texts])
         size = struct.pack("<HH", 0xD608, len(edges + cells) + 1)
         text += "\r\x07"[depth == 1]
-        marks.append(IN_TABLE + inner + struct.pack("<HB", 0x244C, depth > 1) + size + edges + cells)
+        row = struct.pack("<HB", 0x244C, depth > 1) + size + edges + cells + b"".join(more)
+        marks.append(IN_TABLE + inner + row)
 
     for row in rows:
         add(*row, 1)
