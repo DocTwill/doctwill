@@ -43,8 +43,10 @@ NAMES = UNIT // 2
 # Tokens that an excerpt holds with its names: a hit gives as much text as the search reads for one unit.
 EXCERPT = UNIT
 _LETTER = re.compile(r"[^\W\d_]")
-# The most characters of a title or label of rows that units repeat, as in passages.
+# The most characters of a title or label of rows that units repeat, and the most titles that follow each other as the
+# levels of one, as in passages.
 _LABEL = 120
+_LEVELS = 3
 # Bytes of a macro's description that a hit gives as a whole, about 512 tokens in any script. The index text of a
 # macro is much shorter than its description, so that a long one would fit in one unit, and a reader of the hit would
 # lose its last steps.
@@ -206,12 +208,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
         table_of[first : last + 1] = [-1] * (last + 1 - first)
         columns[-1] = _shorter(names, size // 2, tokens)
         written[-1] = names
-    groups = _groups(text, lines, table_of, written)
+    titled = getattr(packet, "_titled", False)
+    groups, held = _groups(text, lines, table_of, written, titled, size // _SHARE, tokens)
     # Procedure and source blocks start with a header and trigger preamble. Repeat that preamble on
     # later search units so every split stretch keeps the macro name, what starts it, and any active
     # enclosing condition or loop header.
     proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
+    # A title stays with the rows below it.
+    proc_openers = {*proc_openers, *held}
     if merged:
         # A title, and the line with the labels of a row in a merged table, stay with the values below them.
         placed = [_ADDRESS.search(text, a, b) for a, b in lines]
@@ -675,34 +680,53 @@ def _tables(text, lines, borders=()):
     return table_of, headers
 
 
-def _groups(text, lines, table_of, names):
+def _groups(text, lines, table_of, names, titled, room, tokens):
     """For the rows of the Markdown tables of a passage, the rows that name their group, as a passage repeats them
-    where it goes on with a table: the title above them, which stands alone in its row, and the label of the rows
-    above that a row with an empty first cell goes on with. A table without `names` of its columns has none."""
-    found = {}
+    where it goes on with a table: the titles above them, the label that stands alone in its row, and the label of
+    the rows above that a row with an empty first cell goes on with. Also gives the lines of the titles. A table
+    without `names` of its columns has none.
+
+    A title is as wide as its table, which is `titled` then: nothing follows it, not even the empty cell behind a
+    label. Titles that follow each other are the levels of one, unless they are so many that they make a list. The
+    nearest ones that fit in `room` count."""
+    found, held = {}, set()
     known = {table for table, line in names.items() if len(line.replace("|", " ").split()) > 1}
-    table = label = None
-    title = above = ""
+    blank = "  |" if titled else ""
+    table = None
     for i, (a, b) in enumerate(lines):
         if table_of[i] not in known:
             continue
         if table_of[i] != table:
-            table, label, title, above = table_of[i], None, "", ""
-        if text.startswith("|  |", a, b):
+            table, titles, run, group, label, above = table_of[i], [], 0, "", None, ""
+        # Rows that begin with an empty cell go on with the label above them.
+        alone = "" if not titled and text.startswith("\n|  |", b) else _alone(text, a, b)
+        if alone and titled and not text.endswith("  |", a, b):
+            if not 0 < run < _LEVELS:
+                titles = []
+            if titles:
+                found[i] = "\n".join(titles)
+            titles = [*titles, alone]
+            while len(titles) > 1 and sum(tokens(line) + 1 for line in titles) > room:
+                titles = titles[1:]
+            run, group, label, above = run + 1, "", None, ""
+            held.add(i)
+            continue
+        run, last = 0, ""
+        if alone:
+            group, label, above = "", None, ""
+        elif text.startswith("|  |", a, b):
             if label is not None:
                 label, above = None, _label(text, *lines[label])
+                above = above and above + blank
             # A row of amounts without a label is a sum, and not one that belongs to the last label.
             if above and _LETTER.search(text, a, b):
-                found[i] = f"{title}\n{above}" if title else above
-                continue
-        elif not text.startswith("\n|  |", b) and (alone := _alone(text, a, b)):
-            label, title, above = None, alone, ""
-            continue
+                last = above
         else:
             label = i
-        if title:
-            found[i] = title
-    return found
+        if named := [line for line in (*titles, group, last) if line]:
+            found[i] = "\n".join(named)
+        group = alone and alone + blank or group
+    return found, held
 
 
 # A cell of a merged table that the name of its column stands in front of.

@@ -1,6 +1,6 @@
 use super::{
     media, pdf_evidence,
-    pdf_furniture::{Desk, Furniture, Labels},
+    pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
     picture, ruled,
@@ -858,6 +858,7 @@ fn write(
     let notes = links::Annotations::of(pdf);
     let mut desk = Desk::default();
     let labels = Labels::new(pdf, pages);
+    let mut margins: Option<Margins> = None;
     let mut boxes = Map::new();
     let mut routes = Vec::new();
     let mut unread = Vec::new();
@@ -1155,14 +1156,15 @@ fn write(
                     .get_page_rotation(i)
                     .is_ok_and(|turn| turn.rem_euclid(360) == 0);
             if level {
-                let bands = pdf.band_runs();
                 let shown = Rect::from_points(vx, vy, vx2, vy2);
-                let bands = bands.as_deref().map(Vec::as_slice);
+                if margins.is_none() {
+                    margins = pdf.band_runs().map(Margins::new);
+                }
                 desk.start(Furniture::find(
                     &spans,
                     i,
                     shown,
-                    bands,
+                    margins.as_ref(),
                     pdf.text_size(),
                     &labels,
                     !drawings.is_empty(),

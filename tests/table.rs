@@ -60,19 +60,20 @@ fn each_passage_names_the_table_the_columns_and_the_labels_above() {
              |  |  | 15.0 | 18 |\n| Asia |\n| East | Osaka | 7.5 | 9 |"
         )]
     );
-    let cut = texts(&doc, 88);
+    let cut = texts(&doc, 91);
     assert_eq!(
         cut,
         [
             format!("{names}\n| Europe |\n| North | Oslo | 12.5 | 14 |"),
-            // The row leaves out both labels that stand above it.
-            format!("{names}\n| Europe |\n| North |\n|  | Bergen | 2.5 | 4 |"),
+            // The row leaves out both labels that stand above it. An empty cell tells the second
+            // one from a title as wide as the table.
+            format!("{names}\n| Europe |\n| North |  |\n|  | Bergen | 2.5 | 4 |"),
             // A sum without a label belongs to no city.
             format!("{names}\n| Europe |\n|  |  | 15.0 | 18 |\n| Asia |"),
             format!("{names}\n| Asia |\n| East | Osaka | 7.5 | 9 |"),
         ]
     );
-    let all = passages(&doc, 88, 88, 0).unwrap();
+    let all = passages(&doc, 91, 91, 0).unwrap();
     // The caption is cited once, and no passage holds it alone. Repeated lines are not cited.
     let blocks: Vec<Vec<&str>> = (all.iter())
         .map(|p| {
