@@ -397,7 +397,7 @@ struct PageSpans {
 }
 
 /// What a page has beside its spans.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PageRest {
     pub drawings: Arc<Vec<Vec<TextSpan>>>,
     /// The raised and lowered runs, which the spans no longer tell: they stand
@@ -413,6 +413,7 @@ pub struct HeaderPage(Option<(RawPage, bool)>);
 /// a page may have many fewer spans than the buffer originally held.
 struct PendingPage {
     spans: Box<[TextSpan]>,
+    drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<PendingGlyphs>,
     raised: Option<Scripts>,
 }
@@ -421,7 +422,7 @@ impl PendingPage {
     fn into_raw(self) -> RawPage {
         RawPage {
             spans: self.spans.into_vec(),
-            drawings: Vec::new(),
+            drawings: self.drawings,
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
             raised: self.raised,
         }
@@ -563,14 +564,14 @@ impl PendingSpans {
         }
     }
 
-    fn keep(
-        &mut self,
-        page: usize,
-        spans: Vec<TextSpan>,
-        glyphs: Option<Vec<TextChar>>,
-        raised: Option<Scripts>,
-    ) {
-        if spans.is_empty() {
+    fn keep(&mut self, page: usize, raw: RawPage) {
+        let RawPage {
+            spans,
+            drawings,
+            glyphs,
+            raised,
+        } = raw;
+        if spans.is_empty() && drawings.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
@@ -578,7 +579,11 @@ impl PendingSpans {
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
             + spans.len() * std::mem::size_of::<TextSpan>()
             + raised.as_ref().map_or(0, Scripts::bytes);
-        for span in &spans {
+        for drawing in &drawings {
+            bytes += drawing.capacity() * std::mem::size_of::<TextSpan>()
+                + 4 * std::mem::size_of::<Vec<TextSpan>>();
+        }
+        for span in spans.iter().chain(drawings.iter().flatten()) {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
                 + (span.char_widths.capacity() + span.char_x_offsets.capacity())
@@ -604,10 +609,26 @@ impl PendingSpans {
             page,
             PendingPage {
                 spans: spans.into_boxed_slice(),
+                drawings,
                 glyphs,
                 raised,
             },
         );
+    }
+}
+
+/// Sort the letters of a page by their height, the lowest first, letters of one
+/// height in the order that they have. They come line by line from the top, so
+/// mostly the lines only have to change places.
+fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
+    let compare = |a: u32, b: u32| crate::utils::safe_float_cmp(y(a), y(b));
+    if letters.is_sorted_by(|&a, &b| compare(a, b).is_ge()) {
+        letters.reverse();
+        letters
+            .chunk_by_mut(|&a, &b| compare(a, b).is_eq())
+            .for_each(<[u32]>::reverse);
+    } else {
+        letters.sort_by(|&a, &b| compare(a, b));
     }
 }
 
@@ -12520,12 +12541,7 @@ impl PdfDocument {
         if slanted {
             by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
         }
-        by_y.sort_by(|&a, &b| {
-            crate::utils::safe_float_cmp(
-                accurate[a as usize].origin_y,
-                accurate[b as usize].origin_y,
-            )
-        });
+        from_the_lowest(&mut by_y, |i| accurate[i as usize].origin_y);
         let ys: Vec<f32> = by_y
             .iter()
             .map(|&i| accurate[i as usize].origin_y)
@@ -16349,22 +16365,17 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let Some((raw, reusable)) = read(pi).0 else {
+            let Some((page, reusable)) = read(pi).0 else {
                 continue;
             };
-            let RawPage {
-                spans,
-                glyphs,
-                raised,
-                ..
-            } = raw;
+            let spans = &page.spans;
             let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
             let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
             // The header pass uses raw runs, before postprocess_spans.
-            let body = &spans[..body_len(&spans)];
+            let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16435,7 +16446,7 @@ impl PdfDocument {
             }
             if self.reuse_header_spans && reusable && current != Some(pi) {
                 let mut pending = self.pending_spans.lock_or_recover();
-                pending.keep(pi, spans, glyphs, raised);
+                pending.keep(pi, page);
             }
             if !has_body_content {
                 continue;
@@ -16705,18 +16716,10 @@ impl PdfDocument {
             }
         }
 
-        // The marked-content replacement path uses a separate character
-        // cursor. Skip speculative work before the first such operator.
-        // A false match can only force the normal character reading.
-        if reusable
-            && self.reuse_header_spans
-            && glyph_bytes > 0
-            && memchr::memmem::find(&content_data, b"/ActualText").is_none()
-        {
+        if reusable && self.reuse_header_spans && glyph_bytes > 0 {
             extractor.collect_glyphs(glyph_bytes);
         }
         let (spans, drawings) = extractor.read_spans(&content_data, true)?;
-        // A partially captured form cannot supply the character layer.
         let reusable = reusable && extractor.can_reuse_spans();
         let glyphs = if reusable {
             extractor.take_glyphs()
@@ -16733,8 +16736,6 @@ impl PdfDocument {
         } else {
             guard.insert(page_index, mc_set);
         }
-        // The pending header cache only budgets ordinary page spans.
-        let reusable = reusable && drawings.is_empty();
         Ok((
             RawPage {
                 spans,
@@ -22640,58 +22641,113 @@ mod header_pass_tests {
         assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
     }
 
+    /// The first pass keeps `page` with its letters, and what it kept is what a
+    /// document without that pass reads.
+    fn is_read_once(open: &dyn Fn() -> PdfDocument, page: usize, what: &str) {
+        let (mut doc, control) = (open(), open());
+        doc.reuse_header_spans();
+        for pdf in [&doc, &control] {
+            pdf.extract_spans(1 - page).unwrap();
+        }
+        let kept = |doc: &PdfDocument| {
+            let pending = doc.pending_spans.lock_or_recover();
+            pending.pages.get(&page).map(|p| p.glyphs.is_some())
+        };
+        assert_eq!(kept(&doc), Some(true), "{what}");
+        assert_eq!(kept(&control), None, "{what}");
+        let drawings = |doc: &PdfDocument| format!("{:?}", doc.page_layout(page).unwrap());
+        assert_eq!(drawings(&doc), drawings(&control), "{what}");
+        assert_eq!(kept(&doc), None, "{what}");
+        assert_eq!(read(&doc, page), read(&control, page), "{what}");
+        assert_eq!(
+            doc.extract_chars(page).unwrap(),
+            control.extract_chars(page).unwrap(),
+            "{what}"
+        );
+    }
+
     #[test]
-    fn a_parent_tag_can_be_shared_unless_its_text_changes_during_the_form() {
+    fn a_form_in_a_tag_is_read_once_also_if_the_tag_replaces_its_text() {
         let form = "BT /F 12 Tf 12 80 Td (inside) Tj ET";
-        for (call, reusable) in [
-            ("/Artifact BMC /X Do EMC ", true),
-            ("/Span <</MCID 2>> BDC /X Do EMC ", true),
-            ("/Span <</ActualText (caption)>> BDC /X Do EMC ", false),
+        for call in [
+            "/Artifact BMC /X Do EMC ",
+            "/Span <</MCID 2>> BDC /X Do EMC ",
+            "/Span <</ActualText (caption)>> BDC /X Do EMC ",
         ] {
-            let mut doc = invocation(form, call);
-            doc.reuse_header_spans();
-            let control = invocation(form, call);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert_eq!(
-                doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                reusable,
-                "{call}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1), "{call}");
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap(),
-                "{call}"
-            );
+            is_read_once(&|| invocation(form, call), 1, call);
         }
     }
 
     #[test]
-    fn forms_that_change_page_state_are_read_again() {
+    fn forms_that_change_page_state_are_read_once() {
         for form in [
             "BT /F 10 Tf [(first) -800 (second)] TJ ET",
             "/Artifact BMC BT /F 8 Tf (footer) Tj ET EMC",
             "/Missing Do BT /F 8 Tf (tail) Tj ET",
             "BT /F 8 Tf 30 90 Td (item) Tj ET 1 2 3 4 re",
+            "/Span <</ActualText (other)>> BDC BT /F 8 Tf (words) Tj ( here) Tj ET EMC BT /F 8 Tf (tail) Tj ET",
         ] {
-            let mut doc = with_form(form);
-            doc.reuse_header_spans();
-            let control = with_form(form);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert!(
-                !doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                "{form}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1));
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap()
-            );
+            is_read_once(&|| with_form(form), 1, form);
         }
+    }
+
+    #[test]
+    fn nested_forms_and_placed_drawings_are_read_once() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "BT /F 12 Tf 65 300 Td (row one) Tj 0 -40 Td (row two) Tj ET";
+        // The inner form shows a part of its text, the outer one twice the form.
+        for page in [
+            "/X Do ".to_owned(),
+            "/X Do q 1 0 0 1 0 -90 cm /X Do Q ".to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q BT /F 9 Tf 200 200 Td (Pump and) Tj 0 -12 Td (valve) Tj ET Q EMC "
+                .to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q 0 0 300 260 re W n /X Do Q EMC ".to_owned(),
+        ] {
+            let objects = [
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 7 0 R>>/XObject<</X 8 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>".into(),
+                stream("", text),
+                stream("", &format!("{page}{text}")),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 300 250]/Resources<</Font<</F 7 0 R>>/XObject<</Y 9 0 R>>>>",
+                    "BT /F 9 Tf 20 200 Td (outer) Tj ET q 1 0 0 1 30 20 cm /Y Do Q /Y Do",
+                ),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 90 60]/Resources<</Font<</F 7 0 R>>>>",
+                    "BT /F 9 Tf 10 20 Td (inner) Tj 200 200 Td (cut off) Tj ET",
+                ),
+            ];
+            is_read_once(&|| from_objects(&objects), 1, &page);
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_form_that_cannot_be_read_is_read_again() {
+        use super::tree_tests::from_objects;
+        let text = "/X Do BT /F 12 Tf 65 300 Td (row) Tj ET";
+        let page = "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>";
+        let mut doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 2/Kids[3 0 R 7 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+            page.into(),
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Filter/Unknown/Length 3>>\nstream\nabc\nendstream".into(),
+            page.into(),
+        ]);
+        doc.reuse_header_spans();
+        doc.extract_spans(0).unwrap();
+        assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+        assert_eq!(read(&doc, 1), read(&doc, 0));
     }
 
     #[test]
@@ -22738,6 +22794,36 @@ mod header_pass_tests {
     }
 
     #[test]
+    fn letters_from_the_top_down_only_swap_their_lines() {
+        use std::cell::Cell;
+        let sorted = |ys: &[f32]| {
+            let looks = Cell::new(0);
+            let mut found: Vec<u32> = (0..ys.len() as u32).collect();
+            from_the_lowest(&mut found, |i| {
+                looks.set(looks.get() + 1);
+                ys[i as usize]
+            });
+            let mut expected: Vec<u32> = (0..ys.len() as u32).collect();
+            expected.sort_by(|&a, &b| crate::utils::safe_float_cmp(ys[a as usize], ys[b as usize]));
+            assert_eq!(found, expected, "{ys:?}");
+            looks.get()
+        };
+        // Sixty lines of eighty letters: two looks at each pair of neighbours.
+        let lines: Vec<f32> = (0..4800).map(|i| 700.0 - (i / 80) as f32 * 11.5).collect();
+        assert!(sorted(&lines) <= 4 * lines.len());
+        for ys in [
+            &[][..],
+            &[1.0],
+            &[2.0, 2.0, 2.0],
+            &[f32::NAN, f32::INFINITY, 3.0, 0.0, -0.0, 0.0, -1.0, -1.0],
+            &[3.0, 1.0, 2.0, 2.0, f32::NAN, 1.0],
+            &[1.0, 2.0, 3.0],
+        ] {
+            sorted(ys);
+        }
+    }
+
+    #[test]
     fn a_coalesced_run_does_not_hold_its_input_buffer() {
         let mut spans = Vec::with_capacity(4096);
         spans.push(TextSpan::default());
@@ -22745,7 +22831,13 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None, None);
+        pending.keep(
+            0,
+            RawPage {
+                spans,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             pending
                 .pages
@@ -22765,22 +22857,39 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None, None);
-        pending.keep(
-            1,
+        pending.keep(0, RawPage::default());
+        let large = || {
             vec![TextSpan {
                 char_widths: Vec::with_capacity(1024),
                 ..Default::default()
-            }],
-            None,
-            None,
+            }]
+        };
+        pending.keep(
+            1,
+            RawPage {
+                spans: large(),
+                ..Default::default()
+            },
+        );
+        pending.keep(
+            1,
+            RawPage {
+                drawings: vec![large()],
+                ..Default::default()
+            },
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None, None);
+            pending.keep(
+                page,
+                RawPage {
+                    spans: vec![TextSpan::default()],
+                    ..Default::default()
+                },
+            );
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));
