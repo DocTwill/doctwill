@@ -1006,6 +1006,7 @@ mod tests {
             (&["as shown^1^ before"], "as shown[^1] before"),
             (&["on the 7^th^ of May"], "on the 7th of May"),
             (&["the N^o^ 3 of Acme^®^"], "the **N**o 3 of Acme**®**"),
+            (&["only $14.^95^ each"], "only **$14.**95 each"),
             // The page has the line twice, once with the number on the line.
             (
                 &[
