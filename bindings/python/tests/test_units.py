@@ -125,6 +125,19 @@ def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(titl
     assert "\n".join([first, second, *rest]) == packet["text"]
 
 
+@pytest.mark.parametrize(("words", "goes"), [(15, True), (30, True), (48, False)])
+def test_a_paragraph_that_introduces_the_next_one_goes_with_it(words, goes):
+    # A colon at the end says that the next paragraph is what this one speaks of. One that takes more than half of a
+    # unit stays: it says enough by itself, and what it introduces would have little room beside it.
+    introduction = f"{_sentence(1, words)[:-1]}:"
+    assert (UNIT // 8 < count_tokens(introduction) < UNIT // 2) == goes
+    blocks = [_sentence(0), introduction, _sentence(2, 60), _sentence(3)]
+    packet = _packet("Manual", blocks)
+    first, second, *rest = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert "\n".join([first, second, *rest]) == packet["text"]
+    assert first.endswith(blocks[0] if goes else introduction)
+
+
 @pytest.mark.parametrize("line", ["**The valves are closed.**", "Valves", "**Valve** 7 is closed", "|", "**"])
 def test_a_line_that_announces_nothing_stays_in_the_unit_above(line):
     blocks = [_sentence(0), line, _sentence(1, 60), _sentence(2)]

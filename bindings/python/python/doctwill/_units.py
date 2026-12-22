@@ -935,18 +935,21 @@ def _continued(packet, text, lines, table_of, headers):
     return first, last, names
 
 
-def _announces(line, measure):
-    """Whether a line is the title of what follows it: a short heading, or where the document does not mark it as one, a
-    short line that is bold from end to end and no sentence, or one with a colon at its end."""
+def _announces(line, measure, most=UNIT // 2):
+    """Whether a line announces what follows it: a short heading, or where the document does not mark it as one, a short
+    line that is bold from end to end and no sentence, or a paragraph of fewer than `most` tokens with a colon at its
+    end. A longer one says enough by itself, and what it introduces would have little room beside it in a unit."""
     line = line.strip()
     bare = line.rstrip("*_ ")
     if line.startswith("|") or not _LETTER.search(bare):
         return False
-    if not bare.endswith((":", "：")) and heading_text(line) == line:
+    if not bare.endswith((":", "：")):
+        most = FEW
         plain = line.split("**")[::2]
-        if len(plain) < 2 or any(part.strip("*_ ") for part in plain) or bare.endswith(_ENDS):
+        bold = len(plain) > 1 and not any(part.strip("*_ ") for part in plain) and not bare.endswith(_ENDS)
+        if not bold and heading_text(line) == line:
             return False
-    return len(line.encode()) < FEW or measure(line) < FEW
+    return len(line.encode()) < most or measure(line) < most
 
 
 def _pieces(text, a, b, budget, measure):
@@ -1065,7 +1068,7 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         top += 1
     while (line := text.rfind("\n", end, bottom)) >= 0:
         last = text[line + 1 : bottom]
-        if last and (bottom == len(text) or not _announces(last, measure)):
+        if last and (bottom == len(text) or not _announces(last, measure, FEW)):
             break
         bottom = line
     shown = {line.strip() for line in text[top:start].split("\n")}
