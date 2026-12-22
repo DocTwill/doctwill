@@ -3,11 +3,14 @@
 use super::lex::{Syntax, Words};
 use regex::Regex;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     sync::LazyLock,
 };
 
 const TEXT: usize = 1024;
+/// Names of one project that are kept with their judgement.
+const NAMES: usize = 1 << 14;
 pub(super) const HOME: &str = "[workbook folder]";
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -72,6 +75,18 @@ pub(super) struct Kept {
     /// Variables and constants that modules declare outside of their procedures.
     pub names: HashSet<String>,
     pub texts: HashSet<String>,
+    /// Names that were judged before. The code uses them again and again.
+    judged: RefCell<HashMap<String, bool>>,
+}
+
+impl Kept {
+    pub fn new(names: HashSet<String>, texts: HashSet<String>) -> Self {
+        Self {
+            names,
+            texts,
+            judged: RefCell::default(),
+        }
+    }
 }
 
 /// Whether something in `t` speaks of a secret, which can then stand beside it.
@@ -146,14 +161,10 @@ pub(super) fn private(name: &str) -> bool {
 pub(super) fn public(s: &str) -> bool {
     safe(s) && plain(s)
 }
-/// The same for joined texts, which can be longer.
-pub(super) fn all_public(s: &str) -> bool {
-    clean(s) && plain(s)
-}
 /// Whether a text holds no path, address or setting. The signs of those also have other uses: a
 /// date or a choice such as `yes/no`, a sign on its own, an equals sign between words, and the
 /// backslash in front of a file's name where the code names the folder.
-fn plain(s: &str) -> bool {
+pub(super) fn plain(s: &str) -> bool {
     if ["\\\\", "//", HOME].iter().any(|sign| s.contains(sign))
         || s.contains('=') && s.contains(';')
     {
@@ -301,6 +312,18 @@ pub(super) struct Values {
 }
 
 impl Values {
+    /// The same as `private`, for a name of the code.
+    pub fn private(&self, name: &str) -> bool {
+        let mut judged = self.kept.judged.borrow_mut();
+        if let Some(&known) = judged.get(name) {
+            return known;
+        }
+        let found = private(name);
+        if judged.len() < NAMES {
+            judged.insert(name.to_owned(), found);
+        }
+        found
+    }
     pub fn number(&self, t: &Words) -> Option<i32> {
         let (sign, rest) = match t.key(0) {
             "-" => (-1, &t[1..]),

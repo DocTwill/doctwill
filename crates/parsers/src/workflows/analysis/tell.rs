@@ -48,11 +48,15 @@ pub(super) fn counted<'t, 'a>(
 }
 
 impl Line<'_> {
-    /// What `say` makes of an expression, with the variables that it names.
+    /// What `say` makes of an expression, with the variables that it names. The first pass only
+    /// collects what the second one has to know, and nobody reads its words.
     pub(super) fn words(
         &self,
         say: impl FnOnce(&mut Teller<'_>) -> Option<String>,
     ) -> Option<(String, Vec<String>)> {
+        if self.state.collect {
+            return None;
+        }
         self.state.places.work.get().checked_sub(1)?;
         let places = &self.state.places;
         let mut teller = places.teller(self.context, self.symbols, &self.proc.module);

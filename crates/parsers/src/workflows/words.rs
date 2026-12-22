@@ -8,7 +8,7 @@ use super::{
     analysis::Symbols,
     lex::{Syntax, Words, identifier},
     places::{Context, Held, Place, Places},
-    values::{GAP, all_public, asked, clean, private, public, safe, safe_formula},
+    values::{GAP, asked, clean, plain, private, public, safe, safe_formula},
 };
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};
@@ -235,6 +235,7 @@ pub(super) struct Teller<'a> {
     /// All texts in quotes, one behind the other. The code may have cut a word into pieces. Where
     /// something else stands between them, there is a gap.
     quotes: String,
+    texts: usize,
     /// What the texts are parts of.
     pub built: Built,
     /// How often the words name something that people type.
@@ -259,6 +260,7 @@ impl<'a> Teller<'a> {
             names: HashSet::new(),
             lost: false,
             quotes: String::new(),
+            texts: 0,
             built: Built::Words,
             typed: 0,
         }
@@ -266,11 +268,12 @@ impl<'a> Teller<'a> {
     /// Whether the words may be shown as a whole. One name or text that has to stay private hides
     /// everything beside it, because what stands there can be the secret.
     pub fn open(&self) -> bool {
+        let values = &self.places.values;
         let hidden = |name: &String| {
-            name != super::analysis::ACTIVE && (private(name) || self.places.values.secret(name))
+            name != super::analysis::ACTIVE && (values.private(name) || values.secret(name))
         };
-        let kept = |name: &String| private(name) || self.places.values.secret(&name.to_lowercase());
-        self.built.shows(&self.quotes)
+        let kept = |name: &String| values.private(name) || values.secret(&name.to_lowercase());
+        self.built.shows(&self.quotes, self.texts < 2)
             && !self.used.iter().any(hidden)
             && !self.names.iter().any(kept)
     }
@@ -383,6 +386,7 @@ impl<'a> Teller<'a> {
                 return None;
             }
             self.quotes.push_str(&text);
+            self.texts += 1;
             return Some((atom(shown(&text))?, 1));
         }
         self.gap();
@@ -1174,11 +1178,13 @@ pub(super) enum Built {
     Formula,
 }
 impl Built {
-    /// Whether all texts of an expression may be shown, one behind the other.
-    fn shows(self, quotes: &str) -> bool {
+    /// Whether all texts of an expression may be shown, one behind the other. `quoted` has looked
+    /// for secrets in each of them, which is enough for a single one.
+    fn shows(self, quotes: &str, single: bool) -> bool {
+        let clean = |quotes: &str| single || clean(quotes);
         match self {
             _ if quotes.chars().all(|c| c == GAP) => true,
-            Self::Words => all_public(quotes),
+            Self::Words => plain(quotes) && clean(quotes),
             Self::File => {
                 let setting = [';', '=', '\n', '\r'];
                 let away = quotes.contains("\\\\") || quotes.contains("//");

@@ -424,10 +424,9 @@ fn passwords(entries: &mut [Procedure], symbols: &mut Symbols) {
     }
     let known = |name: &&String| symbols.variables.contains(*name) || symbols.fixed.contains(*name);
     let names = entries.iter().flat_map(|p| p.secrets.iter());
-    symbols.kept = Rc::new(Kept {
-        names: names.filter(known).cloned().collect(),
-        texts: entries.iter_mut().flat_map(|p| p.kept.drain(..)).collect(),
-    });
+    let names = names.filter(known).cloned().collect();
+    let texts = entries.iter_mut().flat_map(|p| p.kept.drain(..));
+    symbols.kept = Rc::new(Kept::new(names, texts.collect()));
 }
 
 pub(super) fn procedures(
@@ -1584,6 +1583,11 @@ impl Line<'_> {
         self.tell(action, text, vec![]);
     }
     fn tell(&mut self, action: &'static str, text: String, mut uses: Vec<String>) {
+        if self.state.collect {
+            let step = Step::new(self.number, action, String::new(), 0);
+            self.proc.steps.push(step);
+            return;
+        }
         if !self.state.lead.is_empty() {
             uses.extend(self.state.leads.iter().cloned());
         }
@@ -1622,6 +1626,9 @@ impl Line<'_> {
         detail: &str,
         mut uses: Vec<String>,
     ) {
+        if self.state.collect {
+            return self.add(action, String::new());
+        }
         uses.extend(p.uses.iter().cloned());
         uses.extend(p.somewhere().then(|| ACTIVE.to_owned()));
         self.tell(action, format!("{verb} {}{detail}", p.words()), uses);
