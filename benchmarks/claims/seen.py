@@ -12,8 +12,8 @@ LibreOffice wrote no file has no reference (the status MissingSheet).
 A file's reference is a set of kinds. A main kind counts for every text measure. A kind of its own gets rows of its
 own and is never charged. A neutral kind, text shown only on request or whose visibility the file does not settle, is
 neither rewarded nor charged. An exempt kind names words of the main kinds that are neutral as well (rules 17 and 18 of
-CONDITIONS-033.md); `score --as-032` counts them as main words, as 0.3.2 was counted. Text that nobody sees is in no
-kind, so a reader that writes it is charged.
+CONDITIONS-033.md), and a kind of halves the words of the main kinds that a reader may join (rule 19); `score --as-032`
+counts without both, as 0.3.2 was counted. Text that nobody sees is in no kind, so a reader that writes it is charged.
 
 - DOCX: main `body` (the paragraphs without hidden text, without text moved away or deleted under tracked changes and
   without the legacy copy of a drawing; a line break or tab parts words, a non-breaking hyphen is a hyphen, white text
@@ -58,7 +58,8 @@ kind, so a reader that writes it is charged.
   the benchmark's refs), less `unseen`, the tokens of the words that nobody sees (clipped, invisible, transparent,
   covered, white, outside the crop box, with no glyph, or a second paint of a word over itself). Page numbers,
   running heads and watermarks are seen; exempt `copies`, the seen words of the later copies of running heads and feet
-  (seen_pdf.later_copies()). The tokens leave the reference as a multiset, so the seen words have no places and no
+  (seen_pdf.later_copies()); halves `divided`, the words that the end of a line divides, two tokens each
+  (seen_pdf.divided()). The tokens leave the reference as a multiset, so the seen words have no places and no
   reading order; a reader that prints words nobody sees is charged for them in words not invented.
 
 Writes OUT/refs/<file>.json.z ({"format", "kinds": {kind: text}, "left_out": {reason: count}}) and
@@ -111,6 +112,7 @@ DEV = frozenset("0123")
 MAIN, OWN, NEUTRAL = "main", "own", "neutral"
 UNSEEN = "unseen"  # tokens that leave the main kinds: a reader that prints them is charged
 EXEMPT = "exempt"  # tokens of the main kinds that are neutral (rules 17 and 18 of CONDITIONS-033.md)
+HALVES = "halves"  # tokens of the main kinds, two by two, that a reader may write as one word (rule 19)
 _SHEET = {
     "cells": MAIN,
     "shapes": OWN,
@@ -151,7 +153,12 @@ KINDS = {  # format -> kind -> its role
     "xlsx": _SHEET,
     "xlsm": _SHEET,
     "html": {"body": MAIN, "title": NEUTRAL, "options": NEUTRAL, "alt": NEUTRAL},
-    "pdf": {"text": MAIN, "unseen": UNSEEN, "copies": EXEMPT},  # the later copies of running heads and feet
+    "pdf": {
+        "text": MAIN,
+        "unseen": UNSEEN,
+        "copies": EXEMPT,  # the later copies of running heads and feet
+        "divided": HALVES,  # the words that the end of a line divides
+    },
 }
 LINE_ORDER = frozenset(
     {"charts"}
@@ -1974,9 +1981,10 @@ def pdf_places(path, scratch):
 
 
 def pdf(path, reference, scratch):
-    """The kinds of a PDF: the old reference as it stands, the tokens nobody sees and those of the later copies of
-    running heads and feet, one word a line; with the unseen tokens by reason."""
+    """The kinds of a PDF: the old reference as it stands, the tokens nobody sees, those of the later copies of
+    running heads and feet and the halves of the divided words, one word a line; with the unseen tokens by reason."""
     kinds, left = {"text": [reference], "unseen": [], "copies": []}, Counter()
+    kinds["divided"] = [" ".join(pair) for pair in seen_pdf().divided(path, words)]
     for page_places in pdf_places(path, scratch):
         for place in page_places:
             if place["unseen"]:
@@ -1987,13 +1995,14 @@ def pdf(path, reference, scratch):
     return kinds, left
 
 
-def exempt(path, fmt, kinds, scratch):
-    """The kind that rule 17 or 18 of CONDITIONS-033.md adds to a reference made before them, {kind: text}: nothing else
+def added(path, fmt, kinds, scratch):
+    """The kinds that rules 17 to 19 of CONDITIONS-033.md add to a reference made before them, {kind: text}: nothing else
     of the reference changes. Of a PDF, Poppler's words alone say it, unless a word of a later copy is also among the
     unseen ones: then the whole rule of the seen words is run again to tell which copy nobody sees."""
+    more = {}
     if fmt == "pptx":
         with zipfile.ZipFile(path) as z:
-            lines = pptx(z)["covered"]
+            more["covered"] = pptx(z)["covered"]
     elif fmt == "pdf":
         rule = seen_pdf()
         pages = rule.printed(path)
@@ -2003,10 +2012,8 @@ def exempt(path, fmt, kinds, scratch):
         ]
         if set(words(kinds.get("unseen", ""))) & set(words("\n".join(lines))):
             lines = [" ".join(w["copies"]) for page in pdf_places(path, scratch) for w in page if w["copies"]]
-    else:
-        lines = []
-    text = "\n".join(lines)
-    return {{"pptx": "covered", "pdf": "copies"}[fmt]: text} if text.strip() else {}
+        more = {"copies": lines, "divided": [" ".join(pair) for pair in rule.divided(path, words)]}
+    return {k: "\n".join(lines) for k, lines in more.items() if "".join(lines).strip()}
 
 
 def build(job):
@@ -2100,8 +2107,8 @@ def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
     """The measures of one reader's words against one file's reference, its kinds already in words; `lines` gives
     the words of each line of the kinds in LINE_ORDER, whose trigrams stay within a line. The tokens of an unseen kind
     leave the main kinds, which then have no places and no reading order; `old` keeps them, as the old reference
-    has them. The tokens of an exempt kind leave the main kinds and are neutral; `as_032` keeps them, by the rules
-    of 0.3.2."""
+    has them. The tokens of an exempt kind leave the main kinds and are neutral, and a word that a kind of halves
+    knows counts as its two halves; `as_032` does neither, by the rules of 0.3.2."""
     roles = KINDS[fmt]
     main = [t for k, role in roles.items() if role == MAIN for t in tokens.get(k, [])]
     shown = Counter(t for k, role in roles.items() if role in (MAIN, OWN) for t in tokens.get(k, []))
@@ -2116,6 +2123,8 @@ def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
     neutral += free
     whole, found = Counter(main) - free, Counter(rendered)
     expected, shown = whole - gone, shown - free - gone
+    if not (old or as_032):
+        found = halved(found, tokens, fmt, expected)
     grams = Counter()
     for k, role in roles.items():
         if unseen:
@@ -2157,6 +2166,22 @@ def measure(tokens, fmt, rendered, lines=None, old=False, as_032=False):
             row[f"{k}_expected"] = own.total()
             row[f"{k}_matched"] = (own & found).total()
     return row
+
+
+def halved(found, tokens, fmt, expected):
+    """The words of a text, those that it joins over the end of a line counted as their two halves (rule 19 of
+    CONDITIONS-033.md): as often as the pages divide the word, as far as the text lacks a half, and only where it has
+    the joined word more often than the pages show it in one piece. A text with the two halves stays as it is."""
+    found = Counter(found)
+    for halves in (tokens.get(k, []) for k, role in KINDS[fmt].items() if role == HALVES):
+        for (a, b), n in Counter(zip(halves[::2], halves[1::2])).items():
+            lacking = max(expected[a] - found[a], expected[b] - found[b])
+            n = min(n, found[a + b] - expected[a + b], lacking)
+            if n > 0:
+                found[a + b] -= n
+                found[a] += n
+                found[b] += n
+    return found
 
 
 def exempt_tokens(tokens, fmt):
@@ -2379,7 +2404,7 @@ def main():
     scoring.add_argument(
         "--as-032",
         action="store_true",
-        help="count by the rules of 0.3.2, without rules 16 to 18 of CONDITIONS-033.md",
+        help="count by the rules of 0.3.2, without rules 16 to 19 of CONDITIONS-033.md",
     )
     a = p.parse_args()
     if a.command == "refs" and {"xlsx", "xlsm"} & set(a.formats):

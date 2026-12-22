@@ -652,7 +652,9 @@ def test_the_kinds_have_the_roles_of_the_conditions():
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
     assert seen.KINDS["xlsm"] == seen.KINDS["xlsx"]
     # unseen words leave the text; so do later copies of running heads, which are neutral then (CONDITIONS-033.md)
-    assert seen.KINDS["pdf"] == {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT}
+    # and a reader may join the halves of the words that the end of a line divides
+    roles = {"text": seen.MAIN, "unseen": seen.UNSEEN, "copies": seen.EXEMPT, "divided": seen.HALVES}
+    assert seen.KINDS["pdf"] == roles
     exempt = {(fmt, k) for fmt in seen.FORMATS for k, role in seen.KINDS[fmt].items() if role == seen.EXEMPT}
     assert exempt == {("pdf", "copies"), ("pptx", "covered")}
 
@@ -1370,7 +1372,7 @@ def test_text_wholly_under_a_later_shape_of_the_slide_is_neutral(tmp_path):
     ]
     # the main kinds are as before
     assert "under block" in kinds["slides"] and "Hidden title" in kinds["charts"]
-    assert seen.exempt(path, "pptx", {}, tmp_path) == {"covered": kinds["covered"]}
+    assert seen.added(path, "pptx", {}, tmp_path) == {"covered": kinds["covered"]}
     # a reader that writes these words and one that leaves them out are counted alike
     tokens = {k: seen.words(t) for k, t in kinds.items()}
     whole = [t for k in ("slides", "charts") for t in tokens[k]]
@@ -1634,7 +1636,7 @@ def test_later_copies_of_running_heads_and_feet_are_neutral(tmp_path):
     assert (kinds["unseen"], dict(left)) == ([], {})
     kinds = {k: "\n".join(v) for k, v in kinds.items()}
     # the same from Poppler's words alone, as an addition to a reference made before the rule
-    assert seen.words(seen.exempt(path, "pdf", {"text": text}, tmp_path)["copies"]) == seen.words(
+    assert seen.words(seen.added(path, "pdf", {"text": text}, tmp_path)["copies"]) == seen.words(
         kinds["copies"]
     )
     # a reader that gives each head once, one that repeats them and one that drops all but the first count alike
@@ -1672,7 +1674,38 @@ def test_a_later_copy_that_nobody_sees_is_unseen_and_not_neutral(tmp_path):
     assert (" ".join(kinds["unseen"]), dict(left)) == ("yearly report", {"invisible": 2})
     assert " ".join(kinds["copies"]) == "yearly report yearly report"  # pages 2 and 4
     stored = {"text": text, "unseen": "\n".join(kinds["unseen"])}
-    assert seen.exempt(path, "pdf", stored, tmp_path) == {"copies": "\n".join(kinds["copies"])}
+    assert seen.added(path, "pdf", stored, tmp_path) == {"copies": "\n".join(kinds["copies"])}
+
+
+def test_a_word_that_the_end_of_a_line_divides_counts_joined_or_in_two(tmp_path):
+    """Rule 19 of CONDITIONS-033.md."""
+    lines = ("The con-", "gress met in the well-", "known town from 1990-", "2000 and the congress wrote")
+    pages = [
+        "".join(pdf_text(72, 200 + 14 * i, line) for i, line in enumerate((*lines, "an unfin-"))),
+        pdf_text(72, 200, "ished story"),  # over the end of the page
+    ]
+    path = write_pdf(tmp_path / "divided.pdf", pages)
+    text = subprocess.run(
+        ["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, check=True
+    ).stdout
+    kinds = {k: "\n".join(v) for k, v in seen.pdf(path, text, tmp_path)[0].items()}
+    assert kinds["divided"] == "con gress\nwell known\nunfin ished"  # a number is no word that a line divides
+    assert seen.added(path, "pdf", {"text": text}, tmp_path) == {"divided": kinds["divided"]}
+    tokens = {k: seen.words(t) for k, t in kinds.items()}
+    halves = tokens["text"]
+    joined = seen.words(
+        "The congress met in the wellknown town from 1990-2000 and the congress wrote an unfinished story"
+    )
+    assert len(halves) == len(joined) + 3
+    for printed in (halves, joined):
+        row = seen.measure(tokens, "pdf", printed)
+        assert (row["recall"], row["precision"], row["reported"]) == (1.0, 1.0, len(halves))
+    old = seen.measure(tokens, "pdf", joined, as_032=True)
+    assert (old["matched"], old["reported"]) == (len(joined) - 3, len(joined))
+    # a word is not two halves where the text lacks none, or where no line divides it
+    assert seen.measure(tokens, "pdf", [*halves, "congress"])["precision"] < 1
+    other = [t for t in joined if t not in ("from", "1990")] + ["from1990"]
+    assert seen.measure(tokens, "pdf", other)["matched"] == len(halves) - 2
 
 
 def test_the_marks_that_0_3_2_did_not_know_are_no_words(tmp_path):

@@ -20,7 +20,8 @@ the token. Everything else is seen, page numbers, running heads and watermarks i
 old reference less the tokens that are not seen, counted as a multiset.
 
 Since 23 December 2026 (rule 18 of CONDITIONS-033.md) it also names the seen words that belong to a later copy of a
-running head or foot, by Poppler's words and their places alone (later_copies()).
+running head or foot, by Poppler's words and their places alone (later_copies()), and the two halves of the words that
+the end of a line divides, by Poppler's lines alone (rule 19, divided()).
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ EDGE = 1 / 8  # running heads stand in the top eighth of a page, running feet in
 LEVEL = 3.0  # points between the heights of two copies of a running head, at most
 COPIES = 3  # pages on which it stands, at least
 PART = 1.5  # a gap wider than this many heights of a word parts the left, the middle and the right of a head
+LINE_OR_WORD = re.compile(r"<(line)\b|<word [^>]*>([^<]*)</word>")
+HYPHENS = "-\u00ad\u2010"  # the hyphen, the soft hyphen and U+2010, at the end of a line
 
 
 def transparent(span):
@@ -435,6 +438,34 @@ def later_copies(pages, words):
             for n, line in [(n, line) for n in sorted(copies) for line in copies[n]][1:]:
                 later[n].update(line)
     return later
+
+
+def divided(pdf, words):
+    """The words that the end of a line divides, in the order of the pages: [(first half, second half), ...], by the
+    tokenizer `words`. The lines and their order are Poppler's (pdftotext -bbox-layout), over the ends of columns and
+    pages too. The last word of a line ends with a hyphen after a letter, and the next line begins with a letter; the
+    halves are the last token of the one word and the first of the other. The page does not say whether the hyphen
+    belongs to the word. The rule knows of no reader."""
+    found = subprocess.run(
+        ["pdftotext", "-bbox-layout", str(pdf), "-"],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=TIMEOUT,
+        check=False,
+    ).stdout
+    pairs, last, begins = [], "", False
+    for line, text in LINE_OR_WORD.findall(found):
+        if line:
+            begins = True
+            continue
+        word = unicodedata.normalize("NFKC", html.unescape(text))
+        if begins and last[-1:] in HYPHENS and last[-2:-1].isalpha() and word[:1].isalpha():
+            pair = [*words(last)[-1:], *words(word)[:1]]
+            if len(pair) == 2 and words(" ".join(pair)) == pair:
+                pairs.append(tuple(pair))
+        last, begins = word, False
+    return pairs
 
 
 def places(pdf, scratch, words):

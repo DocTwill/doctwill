@@ -53,7 +53,8 @@ and what was known then. Nothing here changes a number of 0.3.2.
     - **Neutral as well** are a chart that lies so, and a shape in a group that lies wholly beside the slide while its
       group does not. Single shapes and whole groups beside the slide have been out of the reference from the beginning.
     - **Counted as before** are a placeholder whose place stands only in the layout, and the shapes of a turned group:
-      the program does not work out where they lie.
+      the program does not work out where they lie. The rule is also stricter than the eye at the edge of a box: a box
+      whose empty edge reaches a point or two past the later shape counts as before, though nobody can read its text.
     - **It helps DocTwill,** which will leave such text out and say how much it left out. In the rehearsal 117 of 2,366
       PPTX files had such text, 23,957 words. The rule raises the words found of DocTwill's next version by 0.7 points.
       Those of the other readers move by 0.02 points at most, their words really there by 0.12.
@@ -80,8 +81,27 @@ and what was known then. Nothing here changes a number of 0.3.2.
     - **It helps DocTwill and most of the others.** In the rehearsal the words found rise by 1.5 points for the next
       version of DocTwill and by 1.0 for 0.3.2, by 1.7 for Docling, 0.9 for Xberg, 0.5 for MarkItDown and PyMuPDF4LLM,
       and by less than 0.1 for Tika. The words really there fall for everybody, by 0.3 points at most.
+19. **Words that the end of a line divides in PDF files.** *Written on 23 December 2026, 06:16.* A word that the end
+    of a line divides counts as its two halves, whether a reader joins it or not. The page has `con-` at the end of a
+    line and `gress` below it, and the reference holds the two halves as two words. A reader that wrote `congress` had
+    missed both and invented one. **This rule is not blind either:** we wrote it after we had seen that the next
+    version of DocTwill joins more such words than 0.3.2, 76 of 100 in place of 69, and that this counted as a loss.
+    - **Which words these are, Poppler's lines say, and no reader** (`pdftotext -bbox-layout`). The last word of a line
+      ends with a hyphen after a letter, and the next line begins with a letter, over the ends of columns and pages
+      too. In the rehearsal 2,496 of 6,538 PDF files had such words, 176,005 among 30 million words.
+    - **How they count.** A joined word is taken for its two halves as often as the pages divide the word, as far as the
+      text lacks a half, and only where the text has the joined word more often than the pages show it in one piece. A
+      text with the two halves stays as it is.
+    - **What the rule forgives.** The page does not say whether the hyphen belongs to the word, so `wellknown` passes
+      for `well-` and `known`. Some files show it elsewhere: they have the word with its hyphen inside a line, and
+      nowhere in one piece. That is so for 3.4 % of the words that PyMuPDF4LLM joins, 2.7 % for Docling, 0.6 % for
+      Xberg and 0.05 % for DocTwill.
+    - **It helps the readers that join, and it changes no order.** In the rehearsal the words found rise by 0.9 points
+      for the next version of DocTwill and for Docling, by 0.8 for 0.3.2 and for Xberg and by 0.5 for PyMuPDF4LLM, their
+      words really there by 0.4 to 0.5. Tika and MarkItDown write the two halves; their values move by less than 0.01
+      points. No reader loses a word by the rule in any of the files.
 
-**Both values.** `seen.py score --as-032` counts without rules 16 to 18; on the 8,904 PDF and PPTX files of the
+**Both values.** `seen.py score --as-032` counts without rules 16 to 19; on the 8,904 PDF and PPTX files of the
 rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
 really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
 cut by rule 16. The search without the model is run both ways, and the page says in how many questions its result
