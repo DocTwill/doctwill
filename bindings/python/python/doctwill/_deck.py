@@ -16,6 +16,7 @@ import io
 import posixpath
 import zipfile
 from collections.abc import Iterator
+from functools import partial
 from typing import IO
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
@@ -136,6 +137,7 @@ class _Package:
             self._members = self._archive
         self._spent = 0
         self._trees: dict[str, ET.Element] = {}
+        self._shapes: dict[str, tuple[str | None, list[tuple]] | None] = {}
         self._rels: dict[str, list[tuple[str, str, str]]] = {}
         self._positions: dict[tuple[str, int, str], int | None] = {}
         self._targets: dict[str, dict[str, str]] = {}
@@ -175,10 +177,51 @@ class _Package:
             raise ValueError(f"The part {name} of the deck is beyond the reading limits.")
         return data
 
+    def _native(self, read: str, name: str) -> tuple | None:
+        """What a method of the native archive makes of a part, behind the size of the part. None if only the
+        parser can read it."""
+        if self._archive is None:
+            return None
+        found = getattr(self._archive, read)(name, min(_PART_BYTES, _DECK_BYTES - self._spent))
+        if found is not None:
+            self._spent += found[0]
+        return found
+
+    def shapes(self, name: str) -> tuple[str | None, list[tuple]] | None:
+        """What a slide says of its showing, and the shapes on it, a layout or a master, as ``shapes.rs`` gives
+        them. None if only the parser can read the part."""
+        if name not in self._shapes:
+            found = self._native("read_shapes", name)
+            self._shapes[name] = None if found is None else found[1:]
+        return self._shapes[name]
+
+    def _links(self, path: str) -> list[tuple[str, str, str, bool]]:
+        """The id, type and target of each link in a list, and whether it leads out of the package."""
+        found = self._native("read_links", path)
+        if found is not None:
+            return found[1]
+        return [
+            (
+                link.get("Id", ""),
+                link.get("Type", ""),
+                link.get("Target", ""),
+                link.get("TargetMode") == "External",
+            )
+            for link in self.xml(path).iter(_RELS + "Relationship")
+        ]
+
+    def _outline(self, name: str) -> bytes | None:
+        """A part without the elements that this module asks nothing about, such as fonts and animations:
+        ``outline.rs`` names them. None if the parser has to see the whole part."""
+        found = self._native("read_outline", name)
+        return None if found is None else found[1]
+
     def xml(self, name: str) -> ET.Element:
         if name not in self._trees:
             try:
-                data = self.blob(name)
+                data = self._outline(name)
+                if data is None:
+                    data = self.blob(name)
                 parser = _parser(data)
                 parser.feed(data)
                 self._trees[name] = parser.close()
@@ -193,9 +236,8 @@ class _Package:
             path = posixpath.join(folder, "_rels", base + ".rels")
             found = []
             if path in self._members or path.lower() in self._members:
-                for rel in self.xml(path).iter(_RELS + "Relationship"):
-                    target = rel.get("Target")
-                    if rel.get("TargetMode") == "External" or not target:
+                for key, kind, target, outside in self._links(path):
+                    if outside or not target:
                         continue
                     if target.startswith("/"):
                         resolved = posixpath.normpath(target.lstrip("/"))
@@ -203,7 +245,7 @@ class _Package:
                         resolved = posixpath.normpath(posixpath.join(folder, target))
                     if resolved not in self._members and unquote(resolved) in self._members:
                         resolved = unquote(resolved)
-                    found.append((rel.get("Id", ""), rel.get("Type", ""), resolved))
+                    found.append((key, kind, resolved))
             self._rels[part] = found
         return self._rels[part]
 
@@ -363,30 +405,105 @@ class Shape:
         return _Image(package.blob(package.related(self._slide.part, rid)))
 
 
+class _Plain:
+    """A shape that ``shapes.rs`` has read, with what `Shape` tells of an element."""
+
+    def __init__(self, read: tuple, slide: Slide, top: bool):
+        (
+            kind,
+            self.shape_id,
+            self.hidden,
+            self.description,
+            self._place,
+            self._turn,
+            self.child_frame,
+            holder,
+            self.ends,
+            self.text,
+            self._image,
+            self._parts,
+        ) = read
+        self._slide = slide
+        self._ph = holder if top and kind in ("sp", "pic", "film") else None
+        self.is_group = kind == "grpSp"
+        self.is_picture = kind == "pic" and self._ph is None
+        self.is_line = kind == "cxnSp"
+        self.has_text_frame = kind == "sp"
+
+    def bounds(self):
+        values = list(self._place)
+        if None in values:
+            for i, name in enumerate(_GEOMETRY):
+                if values[i] is None:
+                    values[i] = (self._slide._inherited(self._ph, name) if self._ph else None) or 0
+        return values
+
+    @property
+    def rotation(self) -> float:
+        return self._turn % 21_600_000 / 60_000
+
+    @property
+    def shapes(self) -> list[_Plain]:
+        return [_Plain(shape, self._slide, False) for shape in self._parts]
+
+    @property
+    def image(self) -> _Image:
+        if self._image is None:
+            raise ValueError(f"Picture {self.shape_id} has no embedded image.")
+        package = self._slide._package
+        return _Image(package.blob(package.related(self._slide.part, self._image)))
+
+
+def _holders(package: _Package, part: str) -> Iterator[tuple]:
+    """The type and number of each placeholder of a layout or master, whether it is a text shape, and a
+    function that gives a measure of its own place."""
+    read = package.shapes(part)
+    if read is None:
+        tree = package.xml(part).find(f"{_P}cSld/{_P}spTree")
+        for element in _shape_elements(tree):
+            mark = _placeholder(element)
+            if mark is not None:
+                own = partial(_own, element)
+                yield mark.get("type", "obj"), mark.get("idx", "0"), element.tag == _P + "sp", own
+        return
+    for kind, _, _, _, place, _, _, holder, *_ in read[1]:
+        if holder is not None:
+            yield *holder, kind == "sp", dict(zip(_GEOMETRY, place, strict=True)).get
+
+
 class Slide:
     """One slide: its own element and its shapes."""
 
     def __init__(self, package: _Package, part: str):
         self._package = package
         self.part = part
-        self._element = package.xml(part)
+        self._read = package.shapes(part)
+        self._element = package.xml(part) if self._read is None else None
         self._layout = None
 
     @property
+    def show(self) -> str:
+        """What the slide says of its showing."""
+        show = self._element.get("show") if self._read is None else self._read[0]
+        return "1" if show is None else show
+
+    @property
     def shapes(self):
+        if self._read is not None:
+            return (_Plain(shape, self, True) for shape in self._read[1])
         # A shape knows its slide. Keeping that shape on the slide would
         # retain the whole package until cyclic garbage collection.
         tree = self._element.find(f"{_P}cSld/{_P}spTree")
         return (Shape(e, self, True) for e in _shape_elements(tree))
 
-    def _inherited(self, ph: ET.Element, name: str) -> int | None:
+    def _inherited(self, ph: ET.Element | tuple, name: str) -> int | None:
         """A placeholder's place on the layout, then on the master."""
         if self._layout is None:
             self._layout = self._package.related_by(self.part, "slideLayout") or ""
         layout_part = self._layout
         if not layout_part:
             return None
-        idx = int(ph.get("idx", "0"))
+        idx = ph[1] if isinstance(ph, tuple) else int(ph.get("idx", "0"))
         key = layout_part, idx, name
         cache = self._package._positions
         if key not in cache:
@@ -394,24 +511,19 @@ class Slide:
         return cache[key]
 
     def _lookup(self, layout_part, idx, name):
-        tree = self._package.xml(layout_part).find(f"{_P}cSld/{_P}spTree")
-        for element in _shape_elements(tree):
-            mark = _placeholder(element)
-            if mark is None or int(mark.get("idx", "0")) != idx:
+        for kind, number, text, own in _holders(self._package, layout_part):
+            if int(number) != idx:
                 continue
-            own = _own(element, name)
-            if own is not None or element.tag != _P + "sp":
-                return own
-            kind = _MASTER_TYPE.get(mark.get("type", "obj"))
+            found = own(name)
+            if found is not None or not text:
+                return found
+            kind = _MASTER_TYPE.get(kind)
             master = self._package.related_by(layout_part, "slideMaster")
             if kind is None or master is None:
                 return None
-            masters = self._package.xml(master).find(f"{_P}cSld/{_P}spTree")
-            for item in _shape_elements(masters):
-                found = _placeholder(item)
-                if found is not None and found.get("type", "obj") == kind:
-                    return _own(item, name)
-            return None
+            return next(
+                (own(name) for other, _, _, own in _holders(self._package, master) if other == kind), None
+            )
         return None
 
 
@@ -423,11 +535,14 @@ class Presentation:
         main = self._package.related_by("", "officeDocument")
         if main is None:
             raise KeyError("The package names no main document.")
-        root = self._package.xml(main)
-        if root.tag != _P + "presentation":
-            raise ValueError("The package holds no presentation.")
         self._main = main
-        self._ids = [s.get(_R + "id") for s in root.findall(f"{_P}sldIdLst/{_P}sldId")]
+        found = self._package._native("read_slides", main)
+        if found is None:
+            root = self._package.xml(main)
+            if root.tag != _P + "presentation":
+                raise ValueError("The package holds no presentation.")
+            found = None, [s.get(_R + "id") for s in root.findall(f"{_P}sldIdLst/{_P}sldId")]
+        self._ids = found[1]
 
     @property
     def slides(self) -> Iterator[Slide]:

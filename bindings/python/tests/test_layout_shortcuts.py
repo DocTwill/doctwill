@@ -1,0 +1,222 @@
+"""The shortcuts of the passage graph find what the plain reading of each rule finds."""
+
+import random
+import re
+from statistics import median
+
+from doctwill import _index, structure
+from doctwill.layout import _NUMERIC_FIELD, DocumentGraph, _field_runs
+
+
+def _fields(blocks):
+    """Three or more fields with different names in a run of one place."""
+    found, runs, before = set(), [[]], None
+    for i, kind, _, source, text in blocks:
+        place = [source.get(k) for k in ("sheet", "page", "slide", "layout", "table_index")]
+        pair = _NUMERIC_FIELD.fullmatch(text.strip()) if kind == "text" else None
+        if place != before or not pair:
+            runs.append([])
+        if pair:
+            runs[-1].append((i, pair[1].casefold()))
+        before = place
+    for members in runs:
+        if len({name for _, name in members}) >= 3:
+            found.update(i for i, _ in members)
+    return found
+
+
+def test_runs_of_fields_are_found_by_their_last_character():
+    rng = random.Random(3)
+    texts = [
+        "Flow rate 12",
+        " level 3, ",
+        "Pressure -4.5%",
+        "Head +1,200.50",
+        "Total ٣",
+        "Pump",
+        "",
+        "7",
+        "a 1 2",
+    ]
+    texts += [
+        "Flow\n5",
+        "Flow 5 bar",
+        "x_1 2",
+        "Speed 3.",
+        "Speed 3²",
+        "FLOW RATE 9\n",
+        "Depth 1.2.3",
+        "Größe 4",
+    ]
+    held = 0
+    for _ in range(3000):
+        blocks = [
+            (
+                i,
+                rng.choice(["text"] * 9 + ["heading"]),
+                1,
+                {"page": rng.choice((1, 1, 1, 1, 2))},
+                rng.choice(texts),
+            )
+            for i in range(rng.randrange(14))
+        ]
+        found = _field_runs(blocks)
+        assert found == _fields(blocks), blocks
+        held += bool(found)
+    assert held > 500
+
+
+def _headings(graph):
+    """What `_candidates` says of itself, every question asked of every block."""
+    body = [b for b in graph.blocks if b.kind in structure._TEXT]
+    heights = [structure._height(b) for b in body if len(b.text) > 45 and b.source.get("bbox_pt")]
+    usual = median(heights) if heights else 0
+    found = []
+    for i, b in enumerate(graph.blocks):
+        text = " ".join(re.sub(r"(?:\*\*|__|^#{1,6}\s+)", "", b.text).split())
+        level = structure._numbering(text)
+        capitals = text.isupper() and sum(c.isalpha() for c in text) >= 5
+        large = usual > 0 and structure._height(b) >= usual * 1.25 and "\n" not in b.text
+        bold = b.text.strip().startswith("**") and b.text.strip().endswith("**")
+        if (
+            b in body
+            and b.text
+            and len(b.text) <= 192
+            and 2 <= len(text) <= 150
+            and any(c.isalpha() for c in text)
+            and "|" not in text
+            and not re.search(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}", text)
+            and (level or bold or capitals or large or b.kind == "heading")
+            and (level or (len(text) <= 112 and text[-1] not in ".,。；;" and len(text.split()) <= 14))
+        ):
+            found.append((b.id, i, text, level or (2 if large or capitals else 3)))
+    return found
+
+
+def test_headings_are_found_whatever_is_asked_first():
+    rng = random.Random(5)
+    words = [
+        "Pump",
+        "VALVE",
+        "1.2",
+        "Section 4",
+        "**",
+        "__",
+        "#",
+        "## ",
+        "|",
+        "...",
+        "…",
+        "12 13 14 ",
+        "第三章",
+        "x.",
+    ]
+    words += [" ", "\n", "Chapter IV", "maintenance of the pumps", "ALARMS", ";", "3,000", "§ 2", "é"]
+    held = 0
+    for _ in range(1500):
+        graph = DocumentGraph("a.pdf", "d")
+        for _ in range(rng.randrange(1, 9)):
+            text = "".join(rng.choices(words, k=rng.randrange(1, 9)))
+            kind = rng.choice(["text", "text", "text", "heading", "table"])
+            size = rng.choice((8, 8, 8, 12))
+            graph.add(kind, text, {"page": 1, **({"bbox_pt": [0, 0, 9, size]} if rng.random() < 0.8 else {})})
+        found = [(r["id"], r["position"], r["title"], r["level"]) for r in structure._candidates(graph)]
+        repeated = {t for t in (r[2].casefold() for r in _headings(graph))}
+        many = {t for t in repeated if sum(r[2].casefold() == t for r in _headings(graph)) > 3}
+        native = {b.id for b in graph.blocks if b.kind == "heading"}
+        assert found == [r for r in _headings(graph) if r[0] in native or r[2].casefold() not in many]
+        held += bool(found)
+    assert held > 500
+
+
+def test_the_first_character_tells_which_texts_have_no_number():
+    def plain(text):
+        if structure._SCOPE.match(text):
+            return 1
+        if structure._SUB.match(text):
+            return 2
+        found = structure._NUM.match(text)
+        return min(6, 1 + found[1].count(".")) if found else None
+
+    # Without regard to case, i and s also match a letter outside ASCII, and a digit can be of any script.
+    names = ["chapter", "part", "appendix", "annex", "book", "volume"]
+    names += ["section", "article", "claim", "note", "item"]
+    names += [name.upper() for name in names] + [
+        "\u017fection",
+        "\u0131tem",
+        "\u0130tem",
+        "\uff30art",
+        "Tank",
+    ]
+    texts = [f"{name} {number}" for name in names for number in ("4", "IV", "B", "\u0664", "")]
+    texts += [
+        "§ 2",
+        "§§2",
+        "第三章",
+        "第3條",
+        "壹、",
+        "三、",
+        "1.2 x",
+        "\u0661.\u0662 x",
+        "\uff11.\uff12 x",
+        "1.2",
+        "12",
+    ]
+    texts += [mark + text for mark in ("", " ", "(", "-", "x") for text in texts]
+    texts += ["", *map(chr, range(0x250)), *(chr(n) + "ection 4" for n in range(0x250))]
+    assert [structure._numbering(text) for text in texts] == [plain(text) for text in texts]
+    assert sum(structure._numbering(text) is not None for text in texts) > 100
+
+
+def test_the_heading_path_of_a_section_is_measured_once():
+    graph = DocumentGraph("a.docx", "d")
+    parent = None
+    for name in ("Pumps of the river station", "Maintenance"):
+        parent = graph.add("heading", name, {"page": 1}, parent)
+    for n in range(300):
+        graph.add("text", f"Step {n} of the yearly check of the pumps.", {"page": 1}, parent)
+    asked = []
+    chunks = graph.chunks(max_size=400, measure=lambda text: asked.append(text) or len(text))
+    path = "Pumps of the river station › Maintenance"
+    assert all(c.text.startswith(path + "\n") for c in chunks) and len(chunks) > 20
+    assert asked.count(path + "\n") == 1
+
+
+def test_the_lines_of_a_document_are_listed_when_somebody_asks():
+    texts = ("The report names every pump of the plant and says", "when it was looked at.", "PUMPS", "Ann")
+    asked = []
+
+    def blocks():
+        asked.append(True)
+        for number, text in enumerate(texts, 1):
+            yield "text", {"type": "lines", "first": number, "last": number}, text
+
+    lines = structure.Lines(blocks())
+    assert not asked
+    told = [lines.joined(at) for at in (1, 0, 2, 3)]
+    assert asked == [True]
+    whole = structure.Lines(list(blocks()))
+    assert told == [whole.joined(at) for at in (1, 0, 2, 3)] and True in told
+
+
+def test_links_are_looked_for_only_where_one_can_be_left():
+    def plain(text):
+        lines, code = text.split("\n"), False
+        for i, line in enumerate(lines):
+            if _index._FENCE.match(line):
+                code = not code
+            elif not code:
+                line = _index._LINK.sub(_index._label, _index._LINK.sub(_index._label, line))
+                lines[i] = _index._AFTER.sub(
+                    lambda target: _index._title("", target[2]) + _index._apart(target), line
+                )
+        return "\n".join(lines)
+
+    parts = ["[", "]", "(", ")", "](", "![", "a b", "https://a.b/c", "/x", ' "T"', " ", "\n", "\n```\n", "|"]
+    parts += ["[a](/b)", '[![p](/q "P")](https://r.s)', "[[1]](/c)", "[](mailto:a@b.c)", "[x](y)"]
+    draw = random.Random(11)
+    texts = ["".join(draw.choices(parts, k=draw.randint(1, 12))) for _ in range(6000)]
+    left = [_index.unlinked(text) for text in texts]
+    assert left == [plain(text) for text in texts]
+    assert _index.unlinked('[![p](/q "Q")](https://r.s) [[1]](/c)') == 'p "Q" [[1]]'
+    assert sum(a != b for a, b in zip(texts, left, strict=True)) > 1000

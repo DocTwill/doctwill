@@ -272,72 +272,46 @@ pub(super) fn replace(
     copy(package, parts, &HashMap::new(), &Default::default(), None)
 }
 
-/// An ordinary slide package has distinct UTF-8 names, with each part
-/// preceding the directory. Keep the full rewrite for unusual entries.
-pub(super) fn editable(
-    package: &mut Package<'_>,
-    parts: &HashMap<String, String>,
-) -> Option<Vec<String>> {
-    if package.has_duplicate_names()
-        || package.offset() != 0
-        || !package.comment().is_empty()
-        || package.transcode
-    {
-        return None;
-    }
-    // hide_file shifts later directory records. Bound that work by
-    // the bytes a rewrite would otherwise copy.
-    let shifts = package.len().checked_mul(parts.len())?;
-    let cost = shifts.checked_mul(size_of::<usize>())?;
-    let mut unchanged = 0u64;
-    let mut names = Vec::new();
-    let mut end = 0;
-    for i in 0..package.len() {
-        let file = package.by_index_raw(i).ok()?;
-        let name = file.name().ok()?;
-        if file.header_start() < end
-            || file.encrypted()
-            || name.as_bytes() != file.name_raw()
-            || !matches!(
-                file.compression(),
-                CompressionMethod::Stored | CompressionMethod::Deflated
-            )
-        {
+/// Whether a deck is one of the larger ones, which go on without a part that is not UTF-8. The other
+/// decks are read again then, as damaged files.
+pub(super) fn goes_on(bytes: &[u8], parts: &HashMap<String, String>) -> bool {
+    let Ok(mut package) = ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let mut large = || {
+        if package.has_duplicate_names() || package.offset() != 0 || !package.comment().is_empty() {
             return None;
         }
-        end = file.data_start()?.checked_add(file.compressed_size())?;
-        if parts.contains_key(name.as_ref()) {
-            names.push(name.into_owned());
-        } else {
-            unchanged = unchanged.checked_add(file.compressed_size())?;
+        let entries = package.len().checked_mul(parts.len())?;
+        let cost = entries.checked_mul(size_of::<usize>())?;
+        let (mut unchanged, mut changed, mut end) = (0u64, 0, 0);
+        for i in 0..package.len() {
+            let file = package.by_index_raw(i).ok()?;
+            let name = file.name().ok()?;
+            let plain = [CompressionMethod::Stored, CompressionMethod::Deflated];
+            if file.header_start() < end
+                || file.encrypted()
+                || name.as_bytes() != file.name_raw()
+                || !plain.contains(&file.compression())
+            {
+                return None;
+            }
+            end = file.data_start()?.checked_add(file.compressed_size())?;
+            if parts.contains_key(name.as_ref()) {
+                changed += 1;
+            } else {
+                unchanged = unchanged.checked_add(file.compressed_size())?;
+            }
         }
-    }
-    // The shared reader scales its text budget down on small inputs.
-    // Above this point neither style of replacement can affect the cap.
-    let text_limit = office_oxide::limits::max_text_chars() as u64;
-    let scale = office_oxide::limits::TEXT_BUDGET_CHARS_PER_INPUT_BYTE;
-    (names.len() == parts.len()
-        && end <= package.central_directory_start()
-        && unchanged >= text_limit.div_ceil(scale).max(cost as u64))
-    .then_some(names)
-}
-
-/// Replace the directory in the owned input. The original data of a changed
-/// slide is no longer indexed. In particular no picture has to pass through
-/// the ZIP writer. Its original compression, sizes and CRC still apply.
-pub(super) fn append(
-    bytes: Vec<u8>,
-    parts: &HashMap<String, String>,
-    names: Vec<String>,
-) -> Result<Vec<u8>> {
-    let mut output = ZipWriter::new_append(Cursor::new(bytes)).map_err(invalid)?;
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for name in names {
-        output.hide_file(&name).map_err(invalid)?;
-        output.start_file(&name, stored).map_err(invalid)?;
-        output.write_all(parts[&name].as_bytes())?;
-    }
-    Ok(output.finish().map_err(invalid)?.into_inner())
+        let text = office_oxide::limits::max_text_chars() as u64;
+        let least = text.div_ceil(office_oxide::limits::TEXT_BUDGET_CHARS_PER_INPUT_BYTE);
+        Some(
+            changed == parts.len()
+                && end <= package.central_directory_start()
+                && unchanged >= least.max(cost as u64),
+        )
+    };
+    large() == Some(true)
 }
 
 /// A private view for readers which need one spelling of a part name.
@@ -379,47 +353,6 @@ pub(super) fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn deck(size: usize) -> Vec<u8> {
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        zip.start_file("ppt/slides/slide1.xml", stored).unwrap();
-        zip.write_all(b"<slide>original</slide>").unwrap();
-        zip.start_file("ppt/media/image1.jpg", stored).unwrap();
-        zip.write_all(&vec![17; size]).unwrap();
-        zip.finish().unwrap().into_inner()
-    }
-
-    #[test]
-    fn replacing_a_slide_keeps_the_original_media_stream_and_checksum() {
-        let mut bytes = deck(100_000);
-        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
-        let image = archive.by_index_raw(1).unwrap().data_start().unwrap() as usize;
-        bytes[image] ^= 1;
-        let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap());
-        let parts = HashMap::from([("ppt/slides/slide1.xml".into(), "<slide>合計</slide>".into())]);
-        let names = editable(&mut package, &parts).unwrap();
-        let updated = append(bytes, &parts, names).unwrap();
-        let mut zip = ZipArchive::new(Cursor::new(updated)).unwrap();
-        assert_eq!(zip.len(), 2);
-        let mut body = String::new();
-        zip.by_name("ppt/slides/slide1.xml")
-            .unwrap()
-            .read_to_string(&mut body)
-            .unwrap();
-        assert_eq!(body, "<slide>合計</slide>");
-        let mut file = zip.by_name("ppt/media/image1.jpg").unwrap();
-        assert_eq!(file.data_start(), Some(image as u64));
-        assert!(file.read_to_end(&mut Vec::new()).is_err());
-    }
-
-    #[test]
-    fn a_small_package_keeps_the_original_rewrite_and_text_limit() {
-        let bytes = deck(20);
-        let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap());
-        let parts = HashMap::from([("ppt/slides/slide1.xml".into(), "<slide/>".into())]);
-        assert!(editable(&mut package, &parts).is_none());
-    }
 
     #[test]
     fn an_ampersand_that_begins_no_reference_stands_for_itself() {

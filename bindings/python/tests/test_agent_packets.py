@@ -6,6 +6,37 @@ import doctwill
 import pytest
 
 
+def test_compact_byte_bound_preserves_escaped_values_and_packet_limits(monkeypatch):
+    from doctwill import agent
+    from doctwill._native import _fits_bytes, _TokenCounter, count_tokens
+
+    def measure(text):
+        return count_tokens(text)
+
+    measure._byte_bound = True
+    measure._counter = _TokenCounter()
+    payload = {"k\n🚰": [0.01, -(2**63), None, {}, [], True, {"x": '\0\t"\\ö'}]}
+    encoded = agent._encode(payload)
+    n = count_tokens(encoded)
+    assert not _fits_bytes(payload, len(encoded.encode()) - 1)
+    assert not agent._fits(payload, n - 1, measure)
+    assert agent._fits(payload, n, measure)
+    assert not agent._fits(payload, len(encoded) - 1, len)
+    for value in (float("nan"), float("inf"), 10**1000, object()):
+        assert not _fits_bytes({"k": value}, 4096)
+    with pytest.raises(ValueError, match="Out of range"):
+        agent._fits({"number": float("nan")}, 4096, measure)
+    cycle = []
+    cycle.append(cycle)
+    assert not _fits_bytes({"k": cycle}, 4096)
+
+    def unnecessary(_):
+        raise AssertionError("A small valid packet needs no serialization")
+
+    monkeypatch.setattr(agent, "_encode", unnecessary)
+    assert agent._fits(payload, 4096, measure)
+
+
 def test_native_schema_record_and_table():
     source = b'{"account":"000123","adjustment":-1.25}\n'
     rec = doctwill.load_bytes("input.jsonl", source).to_agent()

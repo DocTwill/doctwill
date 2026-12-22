@@ -1,7 +1,12 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
+mod json_size;
+mod o200k;
+mod o200k_tables;
+mod outline;
 mod parsed;
 mod png;
+mod shapes;
 mod stream;
 mod token_count;
 mod workbook;
@@ -1039,17 +1044,8 @@ fn archive(data: &[u8]) -> Option<&'static str> {
 /// Ordinary text only. The vocabulary is compiled in, with no tokenizer download.
 #[pyfunction]
 fn count_tokens(py: Python<'_>, text: &str) -> PyResult<usize> {
-    py.detach(|| tokens(text))
+    py.detach(|| token_count::ordinary(text))
         .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
-}
-
-fn tokens(text: &str) -> Option<usize> {
-    doctwill::quietly(|| tiktoken_rs::o200k_base_singleton().count_ordinary(text)).ok()
-}
-
-/// The same for a limit. Text that has no token count takes one token per byte, the most there is.
-fn count(text: &str) -> usize {
-    tokens(text).unwrap_or(text.len())
 }
 
 /// Where each token of `count_tokens` ends in the text, counted in characters. A token that ends inside
@@ -1057,21 +1053,17 @@ fn count(text: &str) -> usize {
 #[pyfunction]
 fn token_ends(py: Python<'_>, text: &str) -> PyResult<Vec<usize>> {
     py.detach(|| {
-        doctwill::quietly(|| {
-            let bpe = tiktoken_rs::o200k_base_singleton();
-            let mut ends = Vec::new();
-            let (mut bytes, mut chars) = (0, 0);
-            let mut starts = text.char_indices().map(|(at, _)| at).peekable();
-            for token in bpe._decode_native_and_split(bpe.encode_ordinary(text)) {
-                bytes += token.len();
-                while starts.next_if(|&at| at < bytes).is_some() {
-                    chars += 1;
-                }
-                ends.push(chars);
+        let mut ends = Vec::new();
+        let mut chars = 0;
+        let mut starts = text.char_indices().map(|(at, _)| at).peekable();
+        token_count::ends(text, |end| {
+            while starts.next_if(|&at| at < end).is_some() {
+                chars += 1;
             }
-            ends
+            ends.push(chars);
         })
-        .map_err(|_| PyValueError::new_err("Cannot tokenize this input"))
+        .map(|()| ends)
+        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     })
 }
 
@@ -1155,7 +1147,11 @@ fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, Py
 #[pyfunction]
 fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec<String>> {
     let names: Vec<_> = names.iter().map(|name| &**name).collect();
-    let fits = |names: &[String]| count(&format!("| {} |", names.join(" | "))) <= room;
+    let fits = |names: &[String]| {
+        let row = format!("| {} |", names.join(" | "));
+        // Text that has no token count takes one token per byte, the most there is.
+        token_count::ordinary(&row).unwrap_or(row.len()) <= room
+    };
     py.detach(|| doctwill::shorter_names(&names, fits))
 }
 
@@ -1206,6 +1202,9 @@ fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyRes
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stream::register(m)?;
+    m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json, m)?)?;
+    m.add_function(wrap_pyfunction!(json_size::_json_within, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;
     m.add_class::<deck::Archive>()?;
     m.add_class::<token_count::Counter>()?;
