@@ -227,7 +227,8 @@ impl Walk<'_> {
             } else {
                 // Text that nobody reads needs no answer.
                 for run in &mut self.runs[runs] {
-                    (run.points, run.layer, run.core) = (None, false, Area::NONE);
+                    (run.points, run.cut) = (None, None);
+                    (run.layer, run.core) = (false, Area::NONE);
                 }
             }
         }
