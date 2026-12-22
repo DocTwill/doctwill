@@ -6,6 +6,7 @@ mod o200k_tables;
 mod outline;
 mod parsed;
 mod png;
+mod shapes;
 mod stream;
 mod token_count;
 mod workbook;

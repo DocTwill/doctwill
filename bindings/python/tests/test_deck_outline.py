@@ -252,18 +252,21 @@ def test_a_deck_reads_the_same_with_and_without_outlines(monkeypatch):
     def read():
         (slide,) = _deck.Presentation(io.BytesIO(data.getvalue())).slides
         spent = slide._package._spent
-        assert slide._element.get("show") == "1"
+        assert slide.show == "1"
         return spent, [
             (s.shape_id, s.bounds(), s.rotation, s.description, s.text, s.is_picture, s.is_line and s.ends)
             for s in slide.shapes
         ]
 
+    found = read()
+    assert found[1][0][4] == "Pump & valve \v"
+    # The same through ElementTree: from what the outline leaves, then from the whole part.
     parts = []
     outline = _deck._Package._outline
+    monkeypatch.setattr(_deck._Package, "shapes", lambda self, name: None)
     monkeypatch.setattr(
         _deck._Package, "_outline", lambda self, name: parts.append(name) or outline(self, name)
     )
-    found = read()
-    assert "ppt/s.xml" in parts and found[1][0][4] == "Pump & valve \v"
+    assert read() == found and "ppt/s.xml" in parts
     monkeypatch.setattr(_deck._Package, "_outline", lambda self, name: None)
     assert read() == found

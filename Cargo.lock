@@ -919,6 +919,7 @@ dependencies = [
  "pyo3",
  "pythonize",
  "regex-syntax",
+ "roxmltree",
  "serde",
  "tiktoken-rs",
  "zip",

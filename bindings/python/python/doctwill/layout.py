@@ -1012,7 +1012,7 @@ def _slides(graph, path, ocr, include_notes, native=None):
     for number, slide in enumerate(deck.slides, 1):
         ids = {}
         pending.clear()
-        shows = truth(slide._element.get("show", "1"))
+        shows = truth(slide.show)
         if not shows:
             if shows is None:
                 graph.warnings.append(f"Left out slide {number}: it does not say clearly whether it shows.")
