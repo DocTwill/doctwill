@@ -338,7 +338,7 @@ pub(super) struct Look {
     pub filled: Vec<usize>,
     /// The order of reading, if it is not that of the file.
     pub order: Option<Order>,
-    /// The title, if no placeholder says so.
+    /// The title, if no placeholder says so, or if it is only the first lines of one.
     pub title: Option<Title>,
 }
 
@@ -598,6 +598,13 @@ impl<'a> Scene<'a> {
         let title = texts.title(shapes, size[1]);
         let look = (&*spots, &gone, &texts, title);
         let mut order = self.order(package, xml, shapes, look, size);
+        let title = title.or_else(|| {
+            let read = order.iter().flat_map(Order::values).flatten().copied();
+            let shown = |at: &usize| shapes[*at].titled() && !gone.contains(at);
+            let at = read.chain(0..shapes.len()).find(shown)?;
+            let cut = self.cut(package, xml, &shapes[at], size);
+            Some(Title { at, cut })
+        });
         // What is cut off from the title follows it.
         if let (None, Some(Title { at, cut: Some(_) })) = (&order, title) {
             order = Some(slide_order::leading(&nodes(shapes), at));
@@ -648,6 +655,26 @@ impl<'a> Scene<'a> {
             });
         }
         texts
+    }
+
+    /// Where the title ends in a placeholder for it that holds more: smaller lines below it.
+    fn cut(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shape: &Shape,
+        [width, height]: [f64; 2],
+    ) -> Option<(usize, usize)> {
+        let markup = &xml[shape.span.clone()];
+        // Most titles are one paragraph.
+        memchr::memmem::find_iter(markup.as_bytes(), "</a:p>").nth(1)?;
+        let mut said = Said::default();
+        let usual = self.usual(package, shape);
+        letters::read(markup, &usual, [0.0, 0.0, width, height], Some(&mut said));
+        let first = slide_titles::first(&said.lines);
+        let below = said.lines.get(first).filter(|_| first > 0)?;
+        let start = shape.span.start;
+        Some((start + said.from, start + below.at))
     }
 
     /// What holds for the letters of a text that says nothing of them.

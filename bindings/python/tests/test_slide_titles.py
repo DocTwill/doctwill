@@ -132,6 +132,17 @@ def test_the_first_lines_of_a_text_can_be_the_title():
     assert content(text(BODY, line("Results", 2000), line(SAID[0]))) == ["Results", SAID[0]]
 
 
+def test_smaller_lines_in_the_placeholder_of_a_title_are_text():
+    title = text(HEAD, line("Results", 4000), line("Board of the year", 2000), kind="ctrTitle")
+    assert content(GREW, title) == ["## Results", "Board of the year", *SAID]
+    # Lines alike are one title, as before.
+    both = text(HEAD, line("Results", 4000), line("of the year", 4000), kind="title")
+    assert content(both, GREW) == ["## Results of the year", *SAID]
+    # So is a title that ends in larger letters.
+    both = text(HEAD, line("Results", 2000), line("of the year", 4000), kind="title")
+    assert content(both, GREW) == ["## Results of the year", *SAID]
+
+
 def linked(data, address):
     link = f'<Relationship Id="web" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{address}" TargetMode="External"/>'
     part = "ppt/slides/_rels/slide1.xml.rels"

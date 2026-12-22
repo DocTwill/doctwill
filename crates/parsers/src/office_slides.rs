@@ -2080,7 +2080,8 @@ fn slide(
     let read = order.iter().flat_map(Order::values).flatten().copied();
     let first = title.map(|title| title.at);
     let first = first.or_else(|| read.chain(0..shapes.len()).find(|&at| shapes[at].titled()));
-    if let Some(Title { at, cut }) = title
+    let marked = title.map(|title| (title, shapes[title.at].titled()));
+    if let Some((Title { at, cut }, titled)) = marked
         && let Some(mark) = shapes[at].become_holder(xml, "title")
     {
         // The lines below the title become a box of their own, which says of itself what the whole one says.
@@ -2090,6 +2091,9 @@ fn slide(
                 .filter(|(range, _)| shape.span.start <= range.start && range.end <= from)
                 .cloned()
                 .collect();
+            if let (true, Some(mark)) = (titled, &shape.mark) {
+                own.push((mark.clone(), String::new()));
+            }
             package::sort(&mut own);
             let end = xml[..body.end].rfind("</").unwrap_or(body.end);
             let mut next = xml[end..shape.span.end].to_owned();
@@ -2097,7 +2101,9 @@ fn slide(
             edits.push((below..below, next));
             count += 1;
         }
-        edits.push(mark);
+        if !titled {
+            edits.push(mark);
+        }
     }
     for (at, shape) in shapes.iter().enumerate() {
         let title = matches!(shape.holder, Some((Family::Title, _))) && Some(at) != first;
