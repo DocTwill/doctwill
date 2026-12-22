@@ -62,6 +62,11 @@ const SAME: f32 = 0.04;
 const SMALLEST: f32 = 1.0;
 /// How many of the nine points of a glyph must show.
 const ENOUGH: u32 = 3;
+/// The longer side of the largest page that letters and papers have, in points.
+/// A plan is looked at in parts. One that is some times as long may have letters
+/// that are as many times smaller, but not below the second number.
+const PAGE: f32 = 1100.0;
+const ON_A_PLAN: f32 = 0.1;
 /// All points of a glyph.
 const ALL: u16 = 0x1ff;
 /// Letters that say something without the rest of their word. Few words of any
@@ -132,7 +137,7 @@ impl PdfDocument {
         let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
         let scope = Rc::new(Scope::new(resources, None));
-        let read = |traced: Option<Traced>| {
+        let read = |smallest: f32, traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
             walk.traced = traced;
             walk.frames.push(Frame {
@@ -140,17 +145,21 @@ impl PdfDocument {
                 scope: Rc::clone(&scope),
                 drawn: Drawn::Page,
             });
+            walk.smallest = smallest;
             walk.read(0, State::new(area), 0);
             walk.annotate(&drawings);
             walk
         };
-        let walk = read(None);
+        let mut walk = read(SMALLEST, None);
+        if walk.is_plan() {
+            walk = read((PAGE / walk.length()).max(ON_A_PLAN), None);
+        }
         let layers = walk.runs.iter();
         let scanned = layers.map(|run| run.layer.then(|| walk.scanned(run)));
         let scanned: Vec<_> = scanned.collect();
         // Letters that no picture shows may be drawn as lines.
         let traced = match scanned.iter().flatten().any(|read| read.contains(&false)) {
-            true => read(Some(Traced::new(&walk))).into_traced(),
+            true => read(walk.smallest, Some(Traced::new(&walk))).into_traced(),
             false => None,
         };
         walk.finish(&scanned, traced.as_ref())
@@ -1250,6 +1259,8 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
+    /// The font size below which letters are dots.
+    smallest: f32,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1302,6 +1313,7 @@ impl<'d> Walk<'d> {
             layers: doc.catalog().map_or(true, |catalog| {
                 let catalog = catalog.as_dict();
                 catalog.is_none_or(|catalog| catalog.contains_key("OCProperties"))
+            smallest: SMALLEST,
             }),
             absent: HashMap::new(),
             pictured: false,
@@ -1911,7 +1923,31 @@ impl<'d> Walk<'d> {
         let high = em * (m.c * m.c + m.d * m.d).sqrt();
         let area = em * em * stretch * (m.a * m.d - m.b * m.c).abs();
         // Also where one of them is no number.
-        !(wide >= SMALLEST && high >= SMALLEST && area >= SMALLEST * wide.max(high))
+        let least = self.smallest;
+        !(wide >= least && high >= least && area >= least * wide.max(high))
+    }
+
+    /// The longer side of the sheet, in points.
+    fn length(&self) -> f32 {
+        let Area([x0, y0, x1, y1]) = self.page;
+        (x1 - x0).max(y1 - y0) * self.unit
+    }
+
+    /// Whether the page is a plan: a sheet larger than a page to be read as a
+    /// whole, most of whose letters would be dots on such a page. They stand
+    /// apart, each text at what it names. A text that is hidden by its size
+    /// stands in one piece.
+    fn is_plan(&self) -> bool {
+        if self.length() <= PAGE {
+            return false;
+        }
+        let runs = self.runs.iter().filter(|run| !run.layer);
+        let (small, large): (Vec<_>, Vec<_>) = runs.partition(|run| self.too_small(run));
+        let letters = |runs: &[&Run]| runs.iter().map(|run| run.count).sum::<usize>();
+        let around = small.iter().map(|run| run.core);
+        let around = around.reduce(|all, core| all.join(&core));
+        let own: f32 = small.iter().map(|run| run.core.size()).sum();
+        letters(&small) > letters(&large) && around.is_some_and(|all| own < all.size() / 10.0)
     }
 
     /// Whether text may have the colour of what lies under it.
