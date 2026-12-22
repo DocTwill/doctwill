@@ -28,6 +28,8 @@ const PART: usize = 8 << 20;
 const TOTAL: usize = 32 << 20;
 /// A larger photo stays: the shared reader has rules of its own for it.
 const PHOTO: usize = 64 << 20;
+/// A longer list of links is not searched for the layout of its slide.
+const LIST: usize = 1 << 20;
 /// The lengths of a local header, of a record of the directory and of the record behind them, each
 /// without its names and comments (APPNOTE 4.3.7, 4.3.12 and 4.3.16).
 const LOCAL: usize = 30;
@@ -158,14 +160,80 @@ pub(super) struct Parts {
 
 /// The XML parts, without those that no pass reads or reads only the start of. They can be long.
 fn wanted(name: &[u8]) -> bool {
+    const FOLDERS: [&[u8]; 5] = [
+        b"customXml/",
+        b"xl/pivotCache/",
+        b"xl/theme/",
+        b"ppt/notesMasters/",
+        b"ppt/handoutMasters/",
+    ];
+    const PARTS: [&[u8]; 7] = [
+        b"xl/calcChain.xml",
+        b"word/fontTable.xml",
+        b"word/stylesWithEffects.xml",
+        b"word/webSettings.xml",
+        b"ppt/presProps.xml",
+        b"ppt/tableStyles.xml",
+        b"ppt/viewProps.xml",
+    ];
     let ends = |end: &[u8]| {
         let start = name.len().checked_sub(end.len());
         start.is_some_and(|at| name[at..].eq_ignore_ascii_case(end))
     };
     (ends(b".xml") || ends(b".rels") || ends(b".vml"))
-        && !name.starts_with(b"customXml/")
-        && !name.starts_with(b"xl/pivotCache/")
-        && name != b"xl/calcChain.xml"
+        && !FOLDERS.iter().any(|folder| name.starts_with(folder))
+        && !PARTS.contains(&name)
+}
+
+/// The files in folders of this name that a list of links names.
+fn links<'a>(list: &'a [u8], folder: &[u8]) -> impl Iterator<Item = &'a [u8]> {
+    let values = list.split(|b| matches!(b, b'"' | b'\''));
+    values.filter_map(move |value| {
+        let slash = value.iter().rposition(|&b| b == b'/')?;
+        value[..slash]
+            .ends_with(folder)
+            .then(|| &value[slash + 1..])
+    })
+}
+
+/// The layouts and the theme that the slides and the list of them link to. A template brings a dozen
+/// layouts, and nobody reads one that no slide uses.
+fn used(bytes: &[u8], directory: usize, records: &[usize]) -> HashSet<Vec<u8>> {
+    let mut files = HashSet::new();
+    let (mut inflate, mut list) = (Decompressor::new(), Vec::new());
+    for &at in records {
+        let name = name(bytes, at).unwrap_or_default();
+        if !name.starts_with(b"ppt/slides/_rels/") && name != b"ppt/_rels/presentation.xml.rels" {
+            continue;
+        }
+        let Some(entry) = entry(bytes, directory, at, LIST) else {
+            continue;
+        };
+        let mut text = entry.data(bytes);
+        if entry.deflated {
+            list.resize(entry.size, 0);
+            if inflate.deflate_decompress(text, &mut list) != Ok(entry.size) {
+                continue;
+            }
+            text = &list;
+        }
+        for folder in [&b"slideLayouts"[..], b"theme"] {
+            files.extend(links(text, folder).map(<[u8]>::to_vec));
+        }
+    }
+    files
+}
+
+/// Whether an entry is a layout or a theme of a presentation, or its links, that is not `used`.
+fn spare(name: &[u8], used: &HashSet<Vec<u8>>) -> bool {
+    let folders = [&b"ppt/slideLayouts/"[..], b"ppt/theme/"];
+    let mut files = folders
+        .iter()
+        .filter_map(|folder| name.strip_prefix(*folder));
+    files.next().is_some_and(|file| {
+        let file = file.strip_prefix(b"_rels/").unwrap_or(file);
+        !used.contains(file.strip_suffix(b".rels").unwrap_or(file))
+    })
 }
 
 /// An entry of this size at most that can move, by its record.
@@ -207,9 +275,10 @@ fn entry(bytes: &[u8], directory: usize, at: usize, most: usize) -> Option<Entry
 pub(super) fn find(bytes: &[u8]) -> Option<Parts> {
     let (directory, records) = directory(bytes)?;
     let mut total = 0;
+    let used = used(bytes, directory, &records);
     let entries: Vec<_> = records
         .into_iter()
-        .filter(|&at| name(bytes, at).is_some_and(wanted))
+        .filter(|&at| name(bytes, at).is_some_and(|name| wanted(name) && !spare(name, &used)))
         .filter_map(|at| entry(bytes, directory, at, PART))
         .filter(|entry| {
             let fits = entry.deflated && total + entry.size <= TOTAL;
@@ -275,13 +344,7 @@ fn photos(bytes: &[u8]) -> Option<(usize, Vec<Entry>)> {
         if LISTS.iter().any(|folder| name.starts_with(folder))
             && let Some(list) = entry(bytes, directory, at, PART).filter(|list| !list.deflated)
         {
-            let values = list.data(bytes).split(|b| matches!(b, b'"' | b'\''));
-            linked.extend(values.filter_map(|value| {
-                let slash = value.iter().rposition(|&b| b == b'/')?;
-                value[..slash]
-                    .ends_with(b"media")
-                    .then(|| &value[slash + 1..])
-            }));
+            linked.extend(links(list.data(bytes), b"media"));
         }
     }
     let photo = |&at: &usize| {
@@ -530,6 +593,64 @@ mod tests {
         assert!(!new.has_overlapping_entries().unwrap());
         // Nothing is left to hold.
         assert!(find(&held).is_none());
+    }
+
+    #[test]
+    fn a_layout_or_theme_that_no_slide_uses_stays_packed() {
+        let link = |target: &str| {
+            format!(
+                "<Relationships><Relationship Id=\"rId1\" Target=\"{target}\"/></Relationships>"
+            )
+        };
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let packed = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, body) in [
+            ("ppt/_rels/presentation.xml.rels", link("theme/theme1.xml")),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                link("../slideLayouts/slideLayout2.xml"),
+            ),
+            (
+                "ppt/slides/_rels/slide2.xml.rels",
+                link("/ppt/slideLayouts/slideLayout11.xml"),
+            ),
+            ("ppt/slideLayouts/slideLayout1.xml", String::new()),
+            ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", link("a")),
+            ("ppt/slideLayouts/slideLayout2.xml", String::new()),
+            ("ppt/slideLayouts/_rels/slideLayout2.xml.rels", link("a")),
+            ("ppt/slideLayouts/slideLayout11.xml", String::new()),
+            ("ppt/slideMasters/slideMaster1.xml", String::new()),
+            ("ppt/theme/theme1.xml", String::new()),
+            ("ppt/theme/theme2.xml", String::new()),
+            ("ppt/notesMasters/notesMaster1.xml", String::new()),
+            ("ppt/viewProps.xml", String::new()),
+        ] {
+            zip.start_file(name, packed).unwrap();
+            zip.write_all(format!("{body}{}", "<p:sp/>".repeat(90)).as_bytes())
+                .unwrap();
+        }
+        let file = zip.finish().unwrap().into_inner();
+        let held = find(&file).unwrap().hold(file.clone());
+        assert_eq!(told(&held), told(&file));
+        let zip = open(&held);
+        let moved: Vec<_> = (0..zip.len())
+            .map(|i| zip.by_index_data(i).unwrap())
+            .filter(|part| part.header_start() >= file.len() as u64)
+            .map(|part| String::from_utf8_lossy(part.name_raw()).into_owned())
+            .collect();
+        assert_eq!(
+            moved,
+            [
+                "ppt/_rels/presentation.xml.rels",
+                "ppt/slides/_rels/slide1.xml.rels",
+                "ppt/slides/_rels/slide2.xml.rels",
+                "ppt/slideLayouts/slideLayout2.xml",
+                "ppt/slideLayouts/_rels/slideLayout2.xml.rels",
+                "ppt/slideLayouts/slideLayout11.xml",
+                "ppt/slideMasters/slideMaster1.xml",
+                "ppt/theme/theme1.xml",
+            ]
+        );
     }
 
     #[test]
