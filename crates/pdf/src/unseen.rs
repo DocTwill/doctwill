@@ -2306,10 +2306,10 @@ impl<'d> Walk<'d> {
             let part = letter.copies.iter().any(|(text, _)| parts[*text]);
             let copies = letter.copies.iter().rev();
             let best = copies.max_by_key(|(text, place)| worth[*text][*place]);
+            let best = best.filter(|_| !letter.whole);
             for copy in &letter.copies {
-                if part || letter.copies.len() == 1 && !letter.whole {
-                    let keeps = best == Some(copy) && !letter.whole;
-                    let points = if keeps { letter.shown } else { 0 };
+                if part || letter.whole || letter.copies.len() == 1 {
+                    let points = if best == Some(copy) { letter.shown } else { 0 };
                     if let Some(own) = &mut self.runs[texts[copy.0].0].points {
                         own[copy.1] = points;
                     }
