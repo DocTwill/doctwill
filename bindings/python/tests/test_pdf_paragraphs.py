@@ -197,10 +197,14 @@ def test_one_tag_around_the_page_does_not_join_its_entries(tmp_path):
     assert text.strip().split("\n\n") == [" ".join(lines) for lines in entries]
 
 
-def signs(path, lines, step=27):
-    """Lines in a script without blanks and small letters, whose letters are all 14 wide."""
+def signs(path, lines, step=27, inset=0):
+    """Lines in a script without blanks and small letters, whose letters are all 14 wide. The ones
+    below the first can be set in."""
     used = "".join(sorted(set("".join(lines))))
-    shown = b" ".join(b"%s Tj 0 %g Td" % (codes(x, used, width=2), -step) for x in lines)
+    moves = [inset, *[0] * len(lines)]
+    shown = b" ".join(
+        b"%s Tj %g %g Td" % (codes(x, used, width=2), move, -step) for x, move in zip(lines, moves)
+    )
     letters = stream(to_unicode(array(b" ", signs=used, width=2), width=2))
     font = composite(extra=b"/ToUnicode 7 0 R").replace(b"/DW 600", b"/DW 1000")
     plain(path / "a.pdf", font, shown, {7: letters})
@@ -300,6 +304,23 @@ def test_an_ellipsis_is_no_row_of_points(tmp_path):
         "Oldenbruck had a new mill, and the wheel turned for forty years without a rest.",
     ]
     assert typed(tmp_path, lines) == [" ".join(lines)]
+
+
+def test_lines_of_an_item_behind_a_painted_blank(tmp_path):
+    items = [
+        ["• 4 YEARS OR 40,000 MILES", " FROM DOOR TO DOOR", " WITHOUT THE TYRES"],
+        ["• 8 YEARS OR 90,000 MILES", " FOR THE ENGINE AND ALL OF ITS PARTS,", " HELP ON THE ROAD"],
+        ["• FIRST VISIT TO THE GARAGE"],
+    ]
+    text = typed(tmp_path, [line for lines in items for line in lines])
+    assert text == ["\n".join("".join(lines).replace("• ", "- ") for lines in items)]
+
+
+@pytest.mark.parametrize("dot", "・･ㆍ")
+def test_a_middle_dot_begins_an_item(tmp_path, dot):
+    lines = ["● 水車小屋の新しい部屋", f"{dot}北の川の水車（二階）", f"{dot}南の川の水車（一階）"]
+    text = signs(tmp_path, lines, step=20, inset=28)
+    assert text == [lines[0].replace("● ", "- "), *lines[1:]]
 
 
 def test_numbered_titles_in_chinese_are_no_text(tmp_path):

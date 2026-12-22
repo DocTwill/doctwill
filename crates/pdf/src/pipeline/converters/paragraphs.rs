@@ -20,6 +20,9 @@ const TITLE: usize = 200;
 const ROW: usize = 5;
 /// The lines that an entry of a table of contents can have above the one with its number.
 const ENTRY: usize = 4;
+/// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
+/// a line, so there it is the sign of an item.
+pub(super) const DOTS: [char; 3] = ['・', '･', 'ㆍ'];
 
 /// What the lines of a column say about a line and the one above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +33,7 @@ pub(super) enum Turn {
     /// makes one of the two lines.
     Edge,
     /// The line above ends an entry of a table of contents with the number of its page, or this one
-    /// begins such an entry.
+    /// begins such an entry or an item behind a middle dot.
     Entry,
     /// Nothing shows that a paragraph begins.
     On,
@@ -84,6 +87,8 @@ struct Line {
     bare: (bool, bool),
     /// Whether leaders stand behind its last word, and a number behind them.
     leaders: (bool, bool),
+    /// Whether it begins with a middle dot of Japanese or Korean.
+    dot: bool,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -213,6 +218,7 @@ impl Line {
                 last.is_some_and(caseless),
             ),
             leaders: leaders(text, false),
+            dot: text.starts_with(DOTS),
         }
     }
 
@@ -396,7 +402,9 @@ impl<'a> Column<'a> {
             return Turn::On;
         }
         let back = b.leaders.1 && a.x0 - b.x0 > 0.5 * a.em;
-        if a.leaders.1 && !b.small || back {
+        // In a column as narrow as a letter or two a dot stands wherever it comes.
+        let dot = b.dot && b.count > 2;
+        if a.leaders.1 && !b.small || back || dot {
             return Turn::Entry;
         }
         let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
