@@ -41,6 +41,8 @@ pub(crate) struct Marks {
 #[derive(Clone, Copy)]
 pub(crate) struct Line<'a> {
     pub row: u32,
+    /// Its place among the rows of its block, where those that nobody sees are left out.
+    pub at: u32,
     pub cells: &'a [Cell],
 }
 
@@ -604,7 +606,7 @@ impl<'a> Reader<'a, '_> {
                 && cell_at(next, cell.column).is_some_and(|below| self.alike(cell, below))
         };
         line.cells[0].column != table.columns[0]
-            && next.row == line.row + 1
+            && next.at == line.at + 1
             && next.cells.len() > 1
             && header_like(next)
             && line.cells.iter().all(goes_on)
@@ -887,7 +889,8 @@ fn parted(table: &Table<'_>, at: usize) -> bool {
         line.is_some_and(|line| cell_at(line, m.start.1).is_some())
     };
     let mut tall = table.merges.iter().take_while(|m| m.start.0 <= above);
-    below > above + 1 && !tall.any(|m| m.end.0 + 1 >= below && named(m))
+    table.lines[at].at > table.lines[at - 1].at + 1
+        && !tall.any(|m| m.end.0 + 1 >= below && named(m))
 }
 
 /// The cell whose merged range lies over this position at the top of the table.

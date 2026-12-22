@@ -1,6 +1,9 @@
 //! OpenDocument text and presentations, and what spreadsheets share with them: the text of a
 //! paragraph, styles that hide things, and elements that stand for many rows or columns.
-use super::{bands::MAX_COLUMNS, media::Pictures};
+use super::{
+    bands::{LINE, MAX_COLUMNS},
+    media::Pictures,
+};
 use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use roxmltree::{Node, NodeId};
@@ -140,8 +143,13 @@ impl Runs {
     }
 
     pub fn contains(&self, at: usize) -> bool {
+        self.end(at).is_some()
+    }
+
+    /// The end of the range with this row or column.
+    pub fn end(&self, at: usize) -> Option<usize> {
         let i = self.0.partition_point(|run| run.0 <= at);
-        i > 0 && at < self.0[i - 1].1
+        self.0[..i].last().map(|run| run.1).filter(|&end| at < end)
     }
 
     /// The index of a row or column among those that show.
@@ -260,6 +268,8 @@ pub(super) struct Styles<'a> {
     bold: HashSet<(&'a str, &'a str)>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: HashSet<&'a str>,
+    /// The heights of rows and the widths of columns below `bands::LINE`, in points.
+    sizes: HashMap<(&'a str, &'a str), f32>,
     /// The data styles, and those of the cell styles.
     patterns: HashMap<&'a str, Pattern<'a>>,
     data: HashMap<&'a str, &'a str>,
@@ -285,6 +295,22 @@ pub(super) struct Styles<'a> {
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
     pub unseen: std::cell::Cell<usize>,
+}
+
+/// A length such as `0.45cm` in points.
+fn points(length: &str) -> Option<f32> {
+    let unit = length.trim();
+    let unit = unit.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    let unit = match unit {
+        "cm" => 72.0 / 2.54,
+        "mm" => 7.2 / 2.54,
+        "in" => 72.0,
+        "pt" => 1.0,
+        "pc" => 12.0,
+        "px" => 0.75,
+        _ => return None,
+    };
+    parse_leading_number(length).map(|size| (size * unit) as f32)
 }
 
 /// Parse a leading finite floating-point number (including optional scientific
@@ -536,6 +562,7 @@ impl<'a> Styles<'a> {
             hidden: Option<bool>,
             bold: Option<bool>,
             secret: Option<bool>,
+            size: Option<f32>,
             cropped: Option<bool>,
             data: Option<&'a str>,
             list: Option<&'a str>,
@@ -585,6 +612,14 @@ impl<'a> Styles<'a> {
                     let hidden = match tag(set) {
                         "table-properties" => attr(set, "display").map(|v| v == "false"),
                         "drawing-page-properties" => attr(set, "visibility").map(|v| v == "hidden"),
+                        "table-row-properties" => {
+                            own.size = attr(set, "row-height").and_then(points);
+                            None
+                        }
+                        "table-column-properties" => {
+                            own.size = attr(set, "column-width").and_then(points);
+                            None
+                        }
                         "table-cell-properties" => {
                             own.secret = attr(set, "cell-protect")
                                 .map(|v| v.split(' ').any(|v| v == "hidden-and-protected"));
@@ -629,6 +664,7 @@ impl<'a> Styles<'a> {
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
+            let mut size = None;
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -637,6 +673,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 secret = secret.or(style.secret);
+                size = size.or(style.size);
                 cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
                 list = list.or(style.list);
@@ -658,6 +695,8 @@ impl<'a> Styles<'a> {
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
             }
+            let size = size.filter(|&size| size < LINE);
+            (styles.sizes).extend(size.map(|size| ((family, name), size)));
             if family == "paragraph" && list == Some("") {
                 styles.unlisted.insert(name);
             }
@@ -711,6 +750,14 @@ impl<'a> Styles<'a> {
     pub fn hides(&self, family: &str, node: Element<'_>) -> bool {
         !self.hidden.is_empty()
             && attr(node, "style-name").is_some_and(|name| self.hidden.contains(&(family, name)))
+    }
+
+    /// The height of a row or the width of a column in points, if that is small.
+    pub fn size(&self, family: &str, node: Element<'_>) -> Option<f32> {
+        if self.sizes.is_empty() {
+            return None;
+        }
+        (self.sizes.get(&(family, attr(node, "style-name")?))).copied()
     }
 
     pub fn is_bold(&self, family: &str, name: &str) -> bool {

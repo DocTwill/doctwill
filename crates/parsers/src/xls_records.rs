@@ -6,7 +6,7 @@
 //! sheets. A record that is cut short is never taken as a proof that something shows.
 mod shapes;
 use super::{
-    bands::Hiding,
+    bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
     xls_pages::Page,
 };
@@ -488,6 +488,11 @@ pub(super) struct Shown {
     others: bool,
     open_rows: Vec<u16>,
     columns: Vec<bool>,
+    /// Rows that show and are lower than `bands::LINE`, in ascending order, each with its height in
+    /// twentieths of a point, and the widths of all columns in parts of a digit, where the file has
+    /// one below that size.
+    low: Vec<(u16, u16)>,
+    narrow: Vec<u16>,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
     /// A drawing and a note claim the same id. The note reader would otherwise print a
@@ -505,6 +510,19 @@ impl Hiding for Shown {
     fn column(&self, column: u32) -> bool {
         self.columns.get(column as usize).copied().unwrap_or(false)
     }
+    fn low(&self, row: u32) -> Option<f32> {
+        let at = self.low.binary_search_by_key(&row, |&(row, _)| row.into());
+        at.ok().map(|at| f32::from(self.low[at].1) / 20.0)
+    }
+    fn narrow(&self, column: u32) -> Option<f32> {
+        let width = self.narrow.get(column as usize).copied()?;
+        (width > 0).then(|| points(width))
+    }
+}
+
+/// The width of a column in points. The file counts it in parts of a digit.
+fn points(width: u16) -> f32 {
+    f32::from(width) / 256.0 * DIGIT
 }
 
 /// Number formats, fonts and XF records collected from a single-sheet BIFF2–4 stream.
@@ -608,11 +626,13 @@ impl Shown {
                         _ => word(data, 8).map(|flags| flags & 1 != 0),
                     };
                     sheet.hide_columns(word(data, 0), word(data, 2), hidden);
+                    sheet.narrow_columns(word(data, 0), word(data, 2), word(data, 4));
                 }
                 // COLWIDTH of Excel 2
                 0x0024 => {
                     let end = |at: usize| data.get(at).copied().map(u16::from);
                     sheet.hide_columns(end(0), end(1), word(data, 2).map(|width| width == 0));
+                    sheet.narrow_columns(end(0), end(1), word(data, 2));
                 }
                 // DATEMODE, FONT, XF and FORMAT in single-sheet BIFF2–4 streams.
                 0x0022 if biff == Biff::Single => {
@@ -695,10 +715,19 @@ impl Shown {
             .retain(|row| rows.binary_search(row).is_err());
         sheet.open_rows.sort_unstable();
         sheet.open_rows.dedup();
+        sheet.low.sort_unstable();
+        sheet.low.dedup_by_key(|&mut (row, _)| row);
         Some(sheet)
     }
 
     fn hide_row(&mut self, data: &[u8], hidden: Option<bool>) {
+        // The highest bit says that the row has the usual height.
+        if let (Some(row), Some(size)) = (word(data, 0), word(data, 6))
+            && size > 0
+            && f32::from(size) < LINE * 20.0
+        {
+            self.low.push((row, size));
+        }
         match (word(data, 0), hidden) {
             (None, _) => self.unclear = Some("rows or columns"),
             (Some(row), Some(false)) if self.others => self.open_rows.push(row),
@@ -728,6 +757,17 @@ impl Shown {
                 }
             }
             _ => self.unclear = Some("rows or columns"),
+        }
+    }
+
+    fn narrow_columns(&mut self, first: Option<u16>, last: Option<u16>, width: Option<u16>) {
+        if let (Some(first), Some(last), Some(width)) = (first, last, width)
+            && usize::from(first) < COLUMNS
+            && first <= last
+            && points(width) < LINE
+        {
+            self.narrow.resize(COLUMNS, 0);
+            self.narrow[first.into()..=usize::from(last).min(COLUMNS - 1)].fill(width);
         }
     }
 
@@ -1164,6 +1204,27 @@ mod tests {
         assert!(sheet(&[entry(0x207, text), entry(CONTINUE, b"\x01\x34")]).short_cells);
         assert!(sheet(&[entry(0x207, text), entry(0x0201, &[0; 6])]).short_cells);
         assert!(sheet(&[words(0xbd, [1, 0, 0, 0, 0, u16::MAX])]).short_cells);
+    }
+
+    #[test]
+    fn thin_rows_and_columns_have_a_size() {
+        let row = |row, size| words(0x0208, [row, 0, 0, size, 0, 0, 0, 0]);
+        let shown = sheet(&[
+            row(4, 119),
+            row(1, 60),
+            row(2, 0),
+            row(3, 120),
+            row(5, 0x8000 | 100),
+            column(1, 2, 128, 0),
+            column(3, 3, 400, 0),
+            column(250, 900, 256, 0),
+            column(9, 8, 1, 0),
+        ]);
+        let low = (0..9).filter_map(|row| Some((row, shown.low(row)?)));
+        assert_eq!(low.collect::<Vec<_>>(), [(1, 3.0), (4, 5.95)]);
+        let narrow = (0..240).filter_map(|column| Some((column, shown.narrow(column)?)));
+        assert_eq!(narrow.collect::<Vec<_>>(), [(1, 2.625), (2, 2.625)]);
+        assert_eq!((shown.narrow(255), shown.narrow(256)), (Some(5.25), None));
     }
 
     #[test]
