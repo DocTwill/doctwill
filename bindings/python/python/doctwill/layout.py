@@ -647,8 +647,9 @@ def _boundary(text, end):
     return end
 
 
-def _split(text, prefix, budget, measure):
-    """Cut only between Unicode characters, preferring a word boundary.
+def _split(text, prefix, budget, measure, sentences=False):
+    """Cut only between Unicode characters, preferring a word boundary, or with `sentences` the end of a sentence that
+    stands in the second half of a part.
 
     A measure that tells where its tokens end (`measure.token_ends`) places each cut from them, and one exact
     measurement usually confirms it. Any other measure is searched by halving."""
@@ -675,6 +676,10 @@ def _split(text, prefix, budget, measure):
                 at = _boundary(text, low)
                 if measure(prefix + text[:at]) <= budget:
                     low = at
+        if sentences and low < len(text):
+            from ._units import sentence_end
+
+            low = sentence_end(text, low // 2, low) or low
         yield prefix + text[:low]
         text = text[low:]
         done += low

@@ -533,7 +533,9 @@ def test_a_passage_of_a_word_table_cites_its_rows(tmp_path):
     for chunk, (first, last) in zip(chunks, spans):
         # The line above the table is its title. The first passage cites it.
         assert chunk["text"].startswith("Loads of the pumps\n| Part | Load |\n"), chunk
-        assert ("items 1-2" in chunk["cite"]) == (first == 1) and f"| Pump {last - 1} |" in chunk["text"], chunk
+        assert ("items 1-2" in chunk["cite"]) == (first == 1) and f"| Pump {last - 1} |" in chunk["text"], (
+            chunk
+        )
         assert first == 1 or f"| Pump {first - 1} |" in chunk["text"], chunk
         assert chunk["packet"]["data"]["rows"] == [first, last]
     # The line above the table shares the passage of the whole table.

@@ -43,6 +43,9 @@ NAMES = UNIT // 2
 # Tokens that an excerpt holds with its names: a hit gives as much text as the search reads for one unit.
 EXCERPT = UNIT
 _LETTER = re.compile(r"[^\W\d_]")
+# The end of a sentence. A number or a small letter behind the sign goes on with it, as in "No. 7" or "e.g. a pump", and
+# a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps".
+_SENTENCE = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
 # The signs that end a sentence or a part of one.
 _ENDS = (".", "!", "?", "…", ",", ";", "。", "！", "？", "，", "；")
 # The most characters of a title or label of rows that units repeat, and the most titles that follow each other as the
@@ -53,8 +56,6 @@ _LEVELS = 3
 # macro is much shorter than its description, so that a long one would fit in one unit, and a reader of the hit would
 # lose its last steps.
 MACRO = 2048
-# The end of a sentence, where a piece of a line at the end of an excerpt is cut first.
-_SENTENCE = re.compile(r"[.!?](?=\s)|[。！？]")
 # Characters per token that no text exceeds in practice: a stretch longer than this many characters for each
 # token of room is measured from one end only, so that a line of a megabyte is not counted for every unit in it.
 _WIDEST = 32
@@ -229,7 +230,11 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # A title stays with the rows below it, and with the text that it announces.
     titles = set()
     if packet.get("kind") not in {"procedure", "code"}:
-        titles = {i for i, line in enumerate(lines) if table_of[i] is None and _announces(text[slice(*line)], tokens)}
+        titles = {
+            i
+            for i, line in enumerate(lines)
+            if table_of[i] is None and _announces(text[slice(*line)], tokens)
+        }
     proc_openers = {*proc_openers, *held, *titles}
     if merged:
         # A title, and the line with the labels of a row in a merged table, stay with the values below them.
@@ -436,6 +441,22 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # The tables with so many columns that no unit has room for all their names: their rows are cut too.
     crowded = {r for r, line in columns.items() if not line and re.search(r"\w", written[r])}
 
+    def filled(i, a, b):
+        """The end of the piece of line i, from `a` on, that fills the current unit: whole sentences, or whole cells of a
+        row. A piece of a sentence or cell fills it only where the unit has too few words of its own; otherwise the
+        end is `a`."""
+        left = room - used - 1
+        if left < 8:
+            return a
+        cut = next(_pieces(text, a, b, left, tokens))[1]
+        if is_row(i):
+            pipes = _cells(text[a:b])
+            return a + (pipes[bisect_right(pipes, cut - a) - 1] or cut - a)
+        if cut == b:
+            return b
+        own = sum(seg[2] + 1 for seg in current if not seg[4] and seg[5] not in titles)
+        return sentence_end(text, a, cut) or (a if own >= FEW else cut)
+
     def showing():
         """The slide of the current unit's last block that has one."""
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
@@ -486,12 +507,12 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # A line longer than a unit fills the room left in this one, then goes on in units of its own: no unit
             # holds a heading, a running line or a short line alone above it. A row of a table joins only the names
             # above it.
-            cut = next(_pieces(text, a, b, room - used - 1, tokens))[1]
-            if is_row(i):
-                # It goes on with a whole cell, if one ends here.
-                pipes = _cells(text[a:b])
-                cut = a + (pipes[bisect_right(pipes, cut - a) - 1] or cut - a)
-            current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
+            cut = filled(i, a, b)
+            if cut == a:
+                carry_heading()
+                cut = filled(i, a, b) if current else a
+            if cut > a:
+                current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
             flush()
             if cut >= b:
                 continue
@@ -509,8 +530,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 flush(part)
         elif not current and n > room:
             for start, end in _pieces(text, a, b, max(room, 8), tokens):
-                current = [[start, end, tokens(text[start:end]), owner[i], False, i]]
                 flush()
+                current = [[start, end, tokens(text[start:end]), owner[i], False, i]]
+            # The lines below join the last piece.
+            used = current[0][2] + 1
         else:
             current.append([a, b, n, owner[i], context[i], i])
             used += n + 1
@@ -900,11 +923,12 @@ def _announces(line, measure):
 
 
 def _pieces(text, a, b, budget, measure):
-    """Places that cut one long line between words, each at most `budget` tokens of `measure`."""
+    """Places that cut one long line where sentences end or else between words, each at most `budget` tokens of
+    `measure`."""
     from .layout import _split
 
     at = a
-    for part in _split(text[a:b], "", budget, measure):
+    for part in _split(text[a:b], "", budget, measure, sentences=True):
         yield at, at + len(part)
         at += len(part)
 
@@ -1007,13 +1031,22 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         # The next line below is longer than what is left: a piece of it, as the fill of a unit takes one.
         stop = min(rest[1], rest[0] + _WIDEST * room)
         cut = next(_pieces(text, rest[0], stop, room - 1, measure))[1]
-        ends = [m.end() for m in _SENTENCE.finditer(text, rest[0] + (cut - rest[0]) // 2, cut)]
-        bottom = ends[-1] if ends else cut
+        end = sentence_end(text, rest[0] + (cut - rest[0]) // 2, cut)
+        bottom = rest[0] + len(text[rest[0] : end].rstrip()) if end else cut
     shown = {line.strip() for line in text[top:start].split("\n")}
     kept = [part for part in names.split("\n") if part.strip() not in shown] if names else []
     if group and text.startswith(group[-1], top) and top < start:
         kept = [part for part in kept if part != group[-1]]
     return top, bottom, "\n".join(kept)
+
+
+def sentence_end(text, start, end):
+    """The end of the last sentence that ends in text[start:end], behind the space that follows it, or None."""
+    found = None
+    for m in _SENTENCE.finditer(text, start, end + 1):
+        if m.end() <= end and not (m[1] and (m[1].islower() or m[1].isnumeric())):
+            found = m.end()
+    return found
 
 
 def _line_end(text, at):

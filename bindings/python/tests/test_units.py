@@ -106,7 +106,14 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
 
 @pytest.mark.parametrize(
     "title",
-    ["**Valves**", "***Valves*, 2019**", "**3.** **Valves**", "The valves need these parts:", "**阀门**", "下表列出阀门："],
+    [
+        "**Valves**",
+        "***Valves*, 2019**",
+        "**3.** **Valves**",
+        "The valves need these parts:",
+        "**阀门**",
+        "下表列出阀门：",
+    ],
 )
 def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(title):
     # A bold line, or one with a colon at its end, is a title that the document does not mark as a heading.
@@ -530,6 +537,41 @@ def test_one_long_line_is_cut_between_words_into_units_that_fit():
     for index_text, start, end, *_ in found:
         assert count_tokens(index_text) <= UNIT
         assert end == len(line) or line[end - 1] == " "
+
+
+@pytest.mark.parametrize(
+    ("sentence", "ends"),
+    [
+        # No sentence ends before a number or a small letter.
+        (
+            "De pomp Nr. {k} levert ca. 3.5 liter (zie blz. 4) aan het bekken van Aldby.",
+            ("bekken van Aldby.",),
+        ),
+        ("Is pump {k} safe? “It is,” says the report of the third year.", ("third year.", "safe?")),
+        ("第{k}台水泵每天向水池供水十二升，并在夜间停止运行。", ("夜间停止运行。",)),
+    ],
+)
+def test_one_long_line_is_cut_where_a_sentence_ends(sentence, ends):
+    space = " " if sentence.isascii() or "“" in sentence else ""
+    line = space.join(sentence.format(k=k) for k in range(1, 120))
+    packet = {"kind": "text", "text": line, "evidence": [{"id": "g1"}]}
+    found = units(packet)
+    assert len(found) > 3 and "".join(line[a:b] for _, a, b, *_ in found) == line
+    for index_text, start, end, *_ in found:
+        assert count_tokens(index_text) <= UNIT and line[start:end].rstrip().endswith(ends)
+    # Each unit is filled with as many sentences as it can hold.
+    assert all(count_tokens(text) > UNIT - 40 for text, *_ in found[:-1])
+
+
+def test_the_rest_of_a_long_line_shares_a_unit_with_the_lines_below_it():
+    paragraph = " ".join(f"De pomp {k} levert twaalf liter per seconde aan het bekken." for k in range(32))
+    below = ["Het bekken ligt in het noorden.", "Het is in 1998 gebouwd."]
+    packet = _packet("Pompen", [paragraph, *below])
+    text = packet["text"]
+    found = units(packet)
+    assert UNIT < count_tokens(paragraph) < 2 * UNIT and len(found) == 2
+    assert text[found[1][1] :].startswith("De pomp") and found[1][2] == len(text)
+    assert found[1][3] == ["g0", "g1", "g2"]
 
 
 def test_short_lines_with_repeated_and_distinct_owners_keep_exact_unit_boundaries():
