@@ -31,7 +31,7 @@ from ._native import (
 from ._row_units import separate_tables
 from ._slide_blocks import aside
 from ._title import lead, title
-from ._units import place
+from ._units import UNIT, place
 from ._workflows import add_source, add_workflows
 from .agent import AgentDocument, _fits
 from .layers import ChunkPacket, LayeredRecord, layered_records
@@ -205,6 +205,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     cost._byte_bound = True
     cost._line_tokens = tokens.lines
     cost._counter = tokens.count if isinstance(tokens.count, _TokenCounter) else None
+    # The names of the columns of a wide table have to fit in the search units that repeat them.
+    cost._unit = UNIT
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
@@ -493,6 +495,10 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
             result.warnings.append("Review incomplete context or packet limitations.")
     if linked:
         result.chunks.extend(linked)
+    if result.chunks and (unread := doc._unread_pictures()):
+        # The text of `load()` has a sign at the place of each. It is no word to search for, and a file with
+        # pictures is read as far as it goes: the status stays.
+        result.warnings.append(unread)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 

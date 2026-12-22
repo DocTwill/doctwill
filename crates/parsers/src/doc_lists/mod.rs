@@ -12,6 +12,7 @@ mod notes;
 mod old;
 mod pictures;
 mod records;
+mod scripts;
 mod symbols;
 
 use super::notes::Marks;
@@ -116,10 +117,11 @@ impl Labels {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
         };
+        let settled = scripts::settle(&mut doc, &table).unwrap_or(false);
         self.pages = dense::Pages::read(&doc, &table, name).unwrap_or_default();
         (self.even, self.title_pages) = records::margins(&doc, &table);
         let may_hide = records::may_hide(&doc, &table);
-        let expanded = records::expand_visible_fields(&mut doc, &table);
+        let expanded = records::expand_visible_fields(&mut doc, &table) | settled;
         let mut notes = notes::Notes::read(&doc, &table).unwrap_or_default();
         let drawn = long(&doc, 0x22e).unwrap_or(0) != 0;
         if !numbered

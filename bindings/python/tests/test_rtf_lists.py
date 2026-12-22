@@ -29,11 +29,11 @@ def test_the_letter_that_stands_for_a_bullet(tmp_path):
     [
         (
             r"By {\b 28}{\b\super th}{\b  May}, in {\i the 21}{\i\super st}{\i  century}.",
-            "By **28^{th} May**, in *the 21^{st} century*.",
+            "By **28th May**, in *the 21st century*.",
         ),
-        (r"By {\b 28{\super th} May, {\i the {\sub 2}nd}}.", "By **28^{th} May,** ***the _{2}nd***."),
+        (r"By {\b 28{\super th} May, {\i the {\sub 2}nd}}.", "By **28th May,** ***the <sub>2</sub>nd***."),
         # Raised letters of another kind, and a raised sign that is no letter
-        (r"{\b 10 m}{\super 2}{\b  of land}", "**10 m**^{2} **of land**"),
+        (r"{\b 10 m}{\super 2}{\b  of land}", "**10 m**<sup>2</sup> **of land**"),
         (r"{\b Mill{\super\'ae} of 1902}", "**Mill® of 1902**"),
     ],
 )

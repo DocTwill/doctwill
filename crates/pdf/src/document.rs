@@ -3,6 +3,7 @@
 
 use crate::encryption::EncryptionHandler;
 use crate::error::{Error, Result};
+use crate::extractors::raised::Scripts;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
 use crate::object::{Object, ObjectRef};
 use crate::parser::parse_object;
@@ -386,6 +387,22 @@ struct RawPage {
     spans: Vec<TextSpan>,
     drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<Vec<TextChar>>,
+    raised: Option<Scripts>,
+}
+
+/// What a page gives before any reader looks at it.
+struct PageSpans {
+    spans: Arc<Vec<TextSpan>>,
+    rest: PageRest,
+}
+
+/// What a page has beside its spans.
+#[derive(Clone)]
+pub struct PageRest {
+    pub drawings: Arc<Vec<Vec<TextSpan>>>,
+    /// The raised and lowered runs, which the spans no longer tell: they stand
+    /// on the line of their word.
+    pub raised: Option<Arc<Scripts>>,
 }
 
 /// Modified by DocTwill: a page as the pass for running headers reads it, if
@@ -397,6 +414,7 @@ pub struct HeaderPage(Option<(RawPage, bool)>);
 struct PendingPage {
     spans: Box<[TextSpan]>,
     glyphs: Option<PendingGlyphs>,
+    raised: Option<Scripts>,
 }
 
 impl PendingPage {
@@ -405,6 +423,7 @@ impl PendingPage {
             spans: self.spans.into_vec(),
             drawings: Vec::new(),
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
+            raised: self.raised,
         }
     }
 }
@@ -544,14 +563,21 @@ impl PendingSpans {
         }
     }
 
-    fn keep(&mut self, page: usize, spans: Vec<TextSpan>, glyphs: Option<Vec<TextChar>>) {
+    fn keep(
+        &mut self,
+        page: usize,
+        spans: Vec<TextSpan>,
+        glyphs: Option<Vec<TextChar>>,
+        raised: Option<Scripts>,
+    ) {
         if spans.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
         // Allow for the hash bucket, slack in the index and allocator headers.
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
-            + spans.len() * std::mem::size_of::<TextSpan>();
+            + spans.len() * std::mem::size_of::<TextSpan>()
+            + raised.as_ref().map_or(0, Scripts::bytes);
         for span in &spans {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
@@ -579,6 +605,7 @@ impl PendingSpans {
             PendingPage {
                 spans: spans.into_boxed_slice(),
                 glyphs,
+                raised,
             },
         );
     }
@@ -772,8 +799,7 @@ pub struct PdfDocument {
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
     /// the second from cache.
-    page_spans_cache:
-        Mutex<BoundedEntryCache<usize, (Arc<Vec<TextSpan>>, Arc<Vec<Vec<TextSpan>>>)>>,
+    page_spans_cache: Mutex<BoundedEntryCache<usize, PageSpans>>,
     /// Per-page character cache for the unfiltered (`extract_chars`) result.
     /// `postprocess_spans` needs the same char sequence the public API returns,
     /// so without this every span extraction re-parses the content stream a
@@ -11065,6 +11091,14 @@ impl PdfDocument {
         crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
     }
 
+    /// Modified by DocTwill: whether the tags name any heading, so that the levels are the author's. Ask
+    /// after the pages have been read.
+    pub fn tags_name_headings(&self) -> bool {
+        let pages = self.structure_content_cache.get().into_iter();
+        let mut content = pages.flat_map(|pages| pages.values()).flatten();
+        content.any(|item| item.heading_level.is_some())
+    }
+
     /// Page's MCID reading order from the all-pages traversal cache
     /// (`structure_content_cache`, populated once). `build_context` previously
     /// re-walked the whole tree per page (≈ O(pages²) on a tagged document);
@@ -11452,7 +11486,7 @@ impl PdfDocument {
     ///
     /// Vector of TextSpan objects in reading order
     pub fn extract_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
-        let (mut spans, drawings) = self.page_spans(page_index)?;
+        let (mut spans, PageRest { drawings, .. }) = self.page_spans(page_index)?;
         if !drawings.is_empty() {
             let side = spans.split_off(body_len(&spans));
             spans.extend(drawings.iter().flatten().cloned());
@@ -11464,21 +11498,22 @@ impl PdfDocument {
         Ok(spans)
     }
 
-    /// Body, diagonal lines and placed drawings for the document loader.
+    /// Body, diagonal lines, placed drawings and raised runs for the document
+    /// loader.
     pub fn page_layout(
         &self,
         page_index: usize,
-    ) -> Result<(Vec<TextSpan>, Vec<TextSpan>, Arc<Vec<Vec<TextSpan>>>)> {
-        let (mut spans, drawings) = self.page_spans(page_index)?;
+    ) -> Result<(Vec<TextSpan>, Vec<TextSpan>, PageRest)> {
+        let (mut spans, rest) = self.page_spans(page_index)?;
         let side = spans.split_off(body_len(&spans));
-        Ok((spans, side, drawings))
+        Ok((spans, side, rest))
     }
 
-    fn page_spans(&self, page_index: usize) -> Result<(Vec<TextSpan>, Arc<Vec<Vec<TextSpan>>>)> {
+    fn page_spans(&self, page_index: usize) -> Result<(Vec<TextSpan>, PageRest)> {
         // Serve repeat per-page extractions from cache (the converters reach
         // here twice per page; see `page_spans_cache`).
         if let Some(cached) = self.page_spans_cache.lock_or_recover().get(&page_index) {
-            return Ok(((*cached.0).clone(), Arc::clone(&cached.1)));
+            return Ok(((*cached.spans).clone(), cached.rest.clone()));
         }
         let pending = self
             .pending_spans
@@ -11493,11 +11528,18 @@ impl PdfDocument {
             self.cache_chars(page_index, chars);
         }
         let spans = self.postprocess_spans(page_index, page.spans)?;
-        let drawings = Arc::new(page.drawings);
-        self.page_spans_cache
-            .lock_or_recover()
-            .insert(page_index, (Arc::new(spans.clone()), Arc::clone(&drawings)));
-        Ok((spans, drawings))
+        let rest = PageRest {
+            drawings: Arc::new(page.drawings),
+            raised: page.raised.map(Arc::new),
+        };
+        self.page_spans_cache.lock_or_recover().insert(
+            page_index,
+            PageSpans {
+                spans: Arc::new(spans.clone()),
+                rest: rest.clone(),
+            },
+        );
+        Ok((spans, rest))
     }
 
     /// Return the runs that can share page axes and those read separately.
@@ -16254,9 +16296,15 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let Some((RawPage { spans, glyphs, .. }, reusable)) = read(pi).0 else {
+            let Some((raw, reusable)) = read(pi).0 else {
                 continue;
             };
+            let RawPage {
+                spans,
+                glyphs,
+                raised,
+                ..
+            } = raw;
             let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
@@ -16334,7 +16382,7 @@ impl PdfDocument {
             }
             if self.reuse_header_spans && reusable && current != Some(pi) {
                 let mut pending = self.pending_spans.lock_or_recover();
-                pending.keep(pi, spans, glyphs);
+                pending.keep(pi, spans, glyphs, raised);
             }
             if !has_body_content {
                 continue;
@@ -16639,6 +16687,7 @@ impl PdfDocument {
                 spans,
                 glyphs,
                 drawings,
+                raised: extractor.take_raised(),
             },
             reusable,
         ))
@@ -20058,6 +20107,9 @@ impl PdfDocument {
         // documents are no-ops.
         self.apply_actualtext_to_ordered_spans(page_index, &mut ordered_spans);
 
+        // Modified by DocTwill: tags can cut a printed line and part its pieces.
+        Self::join_lines_cut_by_tags(&mut ordered_spans);
+
         // Repair single-line LTR tagged blocks whose MCIDs were listed out of
         // visual X order by an auto-tagger (e.g. Acrobat XFA small-caps spans).
         Self::repair_scrambled_tagged_ltr_lines(&mut ordered_spans);
@@ -20077,6 +20129,183 @@ impl PdfDocument {
         Ok(Self::join_soft_hyphen_wraps(&markdown))
     }
 
+    /// Whether a run that the tags have ordered stands on a level line of text from left to right.
+    fn on_tagged_line(s: &crate::pipeline::OrderedTextSpan) -> bool {
+        let r = &s.span;
+        s.block_id.is_some()
+            && s.order_info.source == crate::pipeline::ReadingOrderSource::StructureTree
+            && r.wmode == 0
+            && r.rotation_degrees.abs() < 1.0
+            && !r.mirrored
+            && !r.rtl_draw_logical
+            && !r.rtl_keep_order
+            && r.bbox.x.is_finite()
+            && r.bbox.y.is_finite()
+            && r.bbox.width.is_finite()
+            && r.font_size.is_finite()
+            && r.font_size > 0.0
+            && !crate::text::bidi::looks_rtl(&r.text)
+    }
+
+    /// Put the pieces of a printed line together that belong to different tags.
+    ///
+    /// Added by DocTwill. Word gives the pieces of a line with tracked changes a tag each and lists
+    /// some of them behind the rest of the page ("K | eeping bees t | hrough t | he winter"). Pieces
+    /// of one line with no gap between them are one line, whatever the tags say. They follow the
+    /// one that the tags read first. Two columns can stand as close in a scan: then the lines around
+    /// this one end and begin at the same place too.
+    ///
+    /// A word that the tags cut also shows that they part no paragraphs there. Its tags count as one
+    /// and, if they hold nothing but this line, say nothing about the lines around it.
+    fn join_lines_cut_by_tags(ordered_spans: &mut Vec<crate::pipeline::OrderedTextSpan>) {
+        use crate::pipeline::{OrderedTextSpan, StructRole};
+        use crate::utils::safe_float_cmp;
+        /// The tag that stands for all that words join with this one.
+        fn head(joined: &mut HashMap<u32, u32>, tag: u32) -> u32 {
+            let (mut head, mut at) = (tag, tag);
+            while let Some(&next) = joined.get(&head) {
+                head = next;
+            }
+            while let Some(next) = joined.get_mut(&at) {
+                at = std::mem::replace(next, head);
+            }
+            head
+        }
+        let piece = |s: &OrderedTextSpan| {
+            Self::on_tagged_line(s)
+                && s.actualtext_replacement.is_none()
+                && !s.span.text.is_empty()
+                && matches!(s.struct_role, None | Some(StructRole::Heading(_)))
+        };
+        let spans = &*ordered_spans;
+        let mut order: Vec<usize> = (0..spans.len()).filter(|&i| piece(&spans[i])).collect();
+        let parted = |a: usize, b: usize| spans[a].block_id != spans[b].block_id;
+        if !order.windows(2).any(|w| parted(w[0], w[1])) {
+            return;
+        }
+        let foot = |i: usize| spans[i].span.bbox.y;
+        let em = |a: usize, b: usize| spans[a].span.font_size.min(spans[b].span.font_size);
+        let level = |a: usize, b: usize| (foot(a) - foot(b)).abs() <= 0.1 * em(a, b);
+        order.sort_by(|&a, &b| safe_float_cmp(foot(b), foot(a)).then(a.cmp(&b)));
+        for line in order.chunk_by_mut(|&a, &b| level(a, b)) {
+            line.sort_by(|&a, &b| {
+                safe_float_cmp(spans[a].span.bbox.x, spans[b].span.bbox.x).then(a.cmp(&b))
+            });
+        }
+        // The line of each run, and where each tag begins and ends on its lines from the top.
+        let mut rows = vec![0; spans.len()];
+        let mut reach: HashMap<Option<u32>, Vec<(usize, f32, f32)>> = HashMap::new();
+        for (row, line) in order.chunk_by(|&a, &b| level(a, b)).enumerate() {
+            for &i in line {
+                rows[i] = row;
+                let (from, to) = (spans[i].span.bbox.x, spans[i].span.bbox.right());
+                let lines = reach.entry(spans[i].block_id).or_default();
+                match lines.last_mut() {
+                    Some(last) if last.0 == row => last.2 = last.2.max(to),
+                    _ => lines.push((row, from, to)),
+                }
+            }
+        }
+        // The next lines of the tag of a run above and below it.
+        let around = |i: usize| {
+            let (lines, row) = (&reach[&spans[i].block_id], rows[i]);
+            let at = lines.partition_point(|line| line.0 < row);
+            let near = &lines[at.saturating_sub(4)..lines.len().min(at + 5)];
+            near.iter().filter(move |line| line.0 != row)
+        };
+        let columns = |a: usize, b: usize| {
+            let (left, right) = (spans[a].span.bbox.right(), spans[b].span.bbox.x);
+            let room = 0.5 * em(a, b);
+            around(a).count().min(around(b).count()) > 0
+                && around(a).all(|line| line.2 <= left + room)
+                && around(b).all(|line| line.1 >= right - room)
+        };
+        let touch = |a: usize, b: usize| {
+            let (left, right) = (&spans[a].span, &spans[b].span);
+            level(a, b)
+                && (left.font_size - right.font_size).abs() <= 0.05 * em(a, b)
+                && (right.bbox.x - left.bbox.right()).abs() <= 0.1 * em(a, b)
+                && !(parted(a, b) && columns(a, b))
+        };
+        let letter = |c: char| c.is_alphabetic() && !crate::pipeline::converters::is_cjk_char(c);
+        let cuts_word = |a: usize, b: usize| {
+            parted(a, b)
+                && spans[a].span.text.ends_with(letter)
+                && spans[b].span.text.starts_with(letter)
+        };
+        // The place of each run: that of the first piece of its line, and its number among them.
+        let mut places: Vec<(usize, usize)> = (0..spans.len()).map(|i| (i, 0)).collect();
+        let mut joined = HashMap::new();
+        let (mut torn, mut moved) = (Vec::new(), false);
+        for line in order.chunk_by(|&a, &b| touch(a, b)) {
+            let first = line.iter().copied().min().unwrap_or(0);
+            if line.windows(2).any(|w| parted(w[0], w[1]))
+                && line.iter().enumerate().any(|(k, &i)| i != first + k)
+            {
+                line.iter()
+                    .enumerate()
+                    .for_each(|(k, &i)| places[i] = (first, k));
+                moved = true;
+            }
+            let before = torn.len();
+            for w in line.windows(2).filter(|w| cuts_word(w[0], w[1])) {
+                if let (Some(a), Some(b)) = (spans[w[0]].block_id, spans[w[1]].block_id) {
+                    let (a, b) = (head(&mut joined, a), head(&mut joined, b));
+                    if a != b {
+                        joined.insert(a.max(b), a.min(b));
+                    }
+                    torn.truncate(before);
+                    torn.push(line);
+                }
+            }
+        }
+        if !torn.is_empty() {
+            let mut tags: Vec<Option<u32>> = Vec::with_capacity(spans.len());
+            // A run of each tag, and whether the tag has others above or below it.
+            let mut lines: HashMap<u32, (usize, bool)> = HashMap::new();
+            for (i, s) in spans.iter().enumerate() {
+                let tag = s.block_id.map(|tag| head(&mut joined, tag));
+                if let Some(tag) = tag.filter(|_| !s.span.text.trim().is_empty()) {
+                    let (seen, several) = lines.entry(tag).or_insert((i, false));
+                    *several |= (foot(*seen) - foot(i)).abs() > 0.5 * em(*seen, i);
+                }
+                tags.push(tag);
+            }
+            let mut roles = Vec::new();
+            for line in torn {
+                // The kind of the tags that hold most of its letters.
+                let mut kinds: Vec<(Option<StructRole>, usize)> = Vec::new();
+                for &i in line {
+                    let (role, letters) = (spans[i].struct_role, spans[i].span.text.len());
+                    match kinds.iter_mut().find(|kind| kind.0 == role) {
+                        Some(kind) => kind.1 += letters,
+                        None => kinds.push((role, letters)),
+                    }
+                    tags[i] = tags[i].filter(|tag| lines.get(tag).is_some_and(|tag| tag.1));
+                }
+                let role = kinds
+                    .iter()
+                    .max_by_key(|kind| kind.1)
+                    .and_then(|kind| kind.0);
+                roles.extend(line.iter().map(|&i| (i, role)));
+            }
+            for (s, tag) in ordered_spans.iter_mut().zip(tags) {
+                s.block_id = tag;
+            }
+            for (i, role) in roles {
+                ordered_spans[i].struct_role = role;
+            }
+        }
+        if moved {
+            let mut placed: Vec<_> = places.into_iter().zip(ordered_spans.drain(..)).collect();
+            placed.sort_by_key(|(place, _)| *place);
+            ordered_spans.extend(placed.into_iter().map(|(_, s)| s));
+            for (i, s) in ordered_spans.iter_mut().enumerate() {
+                s.reading_order = i;
+            }
+        }
+    }
+
     /// Repair scrambled same-baseline LTR spans inside a single tagged block.
     ///
     /// Auto-taggers (such as Adobe Acrobat adding XFA fields over an InDesign
@@ -20088,24 +20317,6 @@ impl PdfDocument {
     /// X-sorted non-whitespace spans form one contiguous line (no column
     /// gutter), restore visual left-to-right order.
     fn repair_scrambled_tagged_ltr_lines(ordered_spans: &mut [crate::pipeline::OrderedTextSpan]) {
-        use crate::pipeline::ReadingOrderSource;
-        let is_eligible = |s: &crate::pipeline::OrderedTextSpan| -> bool {
-            let r = &s.span;
-            s.block_id.is_some()
-                && s.order_info.source == ReadingOrderSource::StructureTree
-                && r.wmode == 0
-                && r.rotation_degrees.abs() < 1.0
-                && !r.mirrored
-                && !r.rtl_draw_logical
-                && !r.rtl_keep_order
-                && r.bbox.x.is_finite()
-                && r.bbox.y.is_finite()
-                && r.bbox.width.is_finite()
-                && r.font_size.is_finite()
-                && r.font_size > 0.0
-                && !crate::text::bidi::looks_rtl(&r.text)
-        };
-
         let mut i = 0;
         let mut any_reordered = false;
         while i < ordered_spans.len() {
@@ -20134,7 +20345,7 @@ impl PdfDocument {
             if slice.len() >= 2
                 && slice
                     .iter()
-                    .all(|s| is_eligible(s) && s.struct_role == first_role)
+                    .all(|s| Self::on_tagged_line(s) && s.struct_role == first_role)
             {
                 let ink_indices: Vec<usize> = slice
                     .iter()
@@ -22456,7 +22667,7 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None);
+        pending.keep(0, spans, None, None);
         assert_eq!(
             pending
                 .pages
@@ -22476,7 +22687,7 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None);
+        pending.keep(0, Vec::new(), None, None);
         pending.keep(
             1,
             vec![TextSpan {
@@ -22484,13 +22695,14 @@ mod header_pass_tests {
                 ..Default::default()
             }],
             None,
+            None,
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None);
+            pending.keep(page, vec![TextSpan::default()], None, None);
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));
