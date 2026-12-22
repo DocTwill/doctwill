@@ -2440,7 +2440,8 @@ impl TjBuffer {
         in_reversed_chars: bool,
     ) -> (String, bool, bool) {
         use crate::text::bidi::{
-            logical_run, lone_word, presentation, rtl_letter, stands_still, visual_order,
+            attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
+            visual_order,
         };
         let text = std::mem::take(&mut self.unicode);
         if self.leftward {
@@ -2533,50 +2534,14 @@ impl TjBuffer {
             .cached_font
             .as_ref()
             .is_some_and(|font| font.subtype == "Type0");
-        if needs_position && self.origins.is_empty() {
-            if in_reversed_chars {
-                self.keep_order = false;
-                return (text, false, true);
-            }
-            // A later show at this size can establish the direction for
-            // this page. Keep only visible, strictly advancing simple runs.
-            // The marks of a composite font advance by nothing; its letters
-            // must still advance one after the other.
-            let advancing = if composite {
-                let mut at = 0.;
-                let glyphs: Vec<(char, f32)> = (text.chars().zip(&self.char_widths))
-                    .map(|(c, &w)| {
-                        at += w;
-                        (c, at - w)
-                    })
-                    .collect();
-                visual_order(&glyphs) || stands_still(&glyphs, self.font_size.abs())
-            } else {
-                self.char_widths.iter().all(|w| w.is_finite() && *w > 0.)
-            };
-            if self.clusters.is_empty()
-                && (composite
-                    || self.cached_font.as_ref().is_some_and(|f| {
-                        f.subtype == "TrueType"
-                            && f.to_unicode.is_some()
-                            && f.diff_glyph_names.is_empty()
-                    }))
-                && self.char_widths.len() == text.chars().count()
-                && advancing
-                && self.user_h_scale > 0.
-            {
-                candidates.insert(sequence, self.joining_forms);
-            }
-            self.keep_order = resolved;
-            return (text, resolved, false);
-        }
         let mut x = self.user_pos_x;
         let mut widths = self.char_widths.iter();
         let mut clusters = self.clusters.iter().peekable();
         let mut positions = Vec::new();
         let mut origins = self.origins.iter().peekable();
         let mut previous_letter = false;
-        // A composite run without its own evidence waits for the page.
+        // A run without its own evidence waits for the page. Its marks advance
+        // by nothing; its letters must still advance one after the other.
         let mut deferred = false;
         for (i, c) in text.char_indices() {
             let explicit = origins.next_if(|&&(at, _)| at == i);
@@ -2589,17 +2554,7 @@ impl TjBuffer {
             let inside = clusters.peek().is_some_and(|r| r.start < i && i < r.end);
             if !inside {
                 if needs_position && rtl_letter(c) {
-                    if previous_letter && explicit.is_none() {
-                        if !composite {
-                            if in_reversed_chars {
-                                self.keep_order = false;
-                                return (text, false, true);
-                            }
-                            self.keep_order = resolved;
-                            return (text, resolved, false);
-                        }
-                        deferred = true;
-                    }
+                    deferred |= previous_letter && explicit.is_none();
                     previous_letter = true;
                 }
                 positions.push((c, x));
@@ -2617,12 +2572,16 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, false, true);
             }
-            if self.clusters.is_empty()
-                && widths.as_slice().is_empty()
+            if widths.as_slice().is_empty()
                 && (visual_order(&positions)
                     || stands_still(&positions, self.effective_font_size.abs()))
             {
-                candidates.insert(sequence, false);
+                candidates.insert(sequence, self.joining_forms);
+                let (grouped, words) = attach_marks(&text, &positions, &self.clusters);
+                self.unturned = (grouped != text || !words.is_empty()).then(|| {
+                    let text = grouped;
+                    Box::new(Painted { text, words })
+                });
             }
             self.keep_order = resolved;
             return (text, resolved, false);
@@ -2650,8 +2609,7 @@ impl TjBuffer {
                 proofs.insert(sequence);
             }
             if positions.iter().any(|&(c, _)| crate::text::bidi::mark(c)) {
-                let (grouped, clusters) =
-                    crate::text::bidi::attach_marks(&text, &positions, &self.clusters);
+                let (grouped, clusters) = attach_marks(&text, &positions, &self.clusters);
                 self.unturned = Painted::of(&grouped, &clusters);
                 return (logical_run(&grouped, &clusters), true, false);
             }
@@ -2684,6 +2642,13 @@ impl TjBuffer {
             .filter(|c| crate::text::rtl_detector::is_arabic_letter(*c as u32))
             .nth(1)
             .is_some();
+    }
+
+    /// Whether two codes of a simple font for one letter can only be two of its
+    /// joined forms. Codes that the file names itself can also be two styles of
+    /// one glyph, such as `uni064A` and `uni064A.bold`.
+    fn codes_tell_forms(font: &FontInfo) -> bool {
+        font.subtype != "Type0" && font.to_unicode.is_some() && font.diff_glyph_names.is_empty()
     }
 
     /// In visual order a dual-joining letter between two Arabic letters
@@ -2812,8 +2777,8 @@ impl TjBuffer {
                     .extend(std::iter::repeat_n(eff_w / n as f32, n));
             }
         }
-        if font.to_unicode.is_some()
-            && !self.joining_forms
+        if !self.joining_forms
+            && Self::codes_tell_forms(font)
             && !self.unicode[start_of_show..].is_ascii()
         {
             self.joining_forms = Self::joining_forms(&[bytes], table);
@@ -5950,12 +5915,23 @@ impl<'doc> TextExtractor<'doc> {
         if shaped.is_empty() {
             return;
         }
+        // One program writes all the text of a page in one way, so a run in a face or size
+        // of its own, such as a headline, is painted like the others. A line that a second
+        // program has put on the page without shaping it tells by its spelling.
         for span in &mut self.spans {
             if self.arabic_runs.contains_key(&span.sequence)
-                && key(span).is_some_and(|k| shaped.contains(&k))
+                && (key(span).is_some_and(|k| shaped.contains(&k))
+                    || !crate::text::bidi::spelled_in_order(&span.text))
             {
-                span.rtl_painted = Painted::of(&span.text, &[]);
-                span.text = crate::text::bidi::logical_run(&span.text, &[]);
+                let Painted { text, words } = match span.rtl_painted.take() {
+                    Some(waiting) => *waiting,
+                    None => Painted {
+                        text: std::mem::take(&mut span.text),
+                        words: Vec::new(),
+                    },
+                };
+                span.rtl_painted = Painted::of(&text, &words);
+                span.text = crate::text::bidi::logical_run(&text, &words);
                 span.rtl_keep_order = false;
             }
         }
@@ -10129,7 +10105,7 @@ impl<'doc> TextExtractor<'doc> {
         gaps: &[usize],
         first: usize,
     ) {
-        let Some(font) = font.filter(|f| f.subtype != "Type0") else {
+        let Some(font) = font.filter(|f| TjBuffer::codes_tell_forms(f)) else {
             return;
         };
         let mut words = Vec::with_capacity(gaps.len() + 1);
