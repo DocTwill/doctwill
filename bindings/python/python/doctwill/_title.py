@@ -3,6 +3,7 @@
 A person names a document by its title or topic. A passage from the middle of a report rarely repeats either,
 so without them its vector cannot match a question that names the report. The title comes from the document
 alone: the title that its file states, when the opening text bears it out, else the heading that opens it.
+Where a letter, a report or minutes have neither, their title is typed on the first lines and formatted by hand.
 Many programs write a default title (a template name, "untitled", a file name), and such a title is not in
 the text. The packet text and its citations do not change.
 """
@@ -23,6 +24,14 @@ _UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "
 # The opening of a document: as many blocks as several pages hold.
 _OPENING = 200
 _LONGEST = 250
+# Formats of word processors whose files often have no heading at all.
+_TYPED = {"odt", "rtf"}
+# The first lines hold a title, and often a second part or a date, in so many lines and letters. Text begins with a
+# sentence, and a label such as `Date: 3 May` leads the particulars.
+_LINES = 3
+_LETTERS = 150
+_ENDS = (".", ",", ";", ":", "!", "?", "。", "，", "；", "：", "！", "？")
+_LABEL = re.compile(r"(?:\S+\s+){0,2}\S*[:：](?:\s|$)")
 # A title takes at most this share of the text that an encoder averages, so that it cannot outweigh a
 # short passage: a page footer under the title would otherwise match every question that names the document.
 _SHARE = 4
@@ -45,7 +54,32 @@ def title(doc, graph) -> str:
         if b.kind in {"title", "heading"} and b.parent is None:
             text = _plain(b.text)
             return text if len(text) <= _LONGEST and _named(text) else ""
-    return ""
+    return _typed(opening) if doc.metadata.get("format") in _TYPED else ""
+
+
+def _typed(opening):
+    """The short lines at the top of a document without a heading, up to the first text, table, label or heading
+    of a part, which is often one word, such as "Contents"."""
+    lines = []
+    for b in opening:
+        text = _plain(b.text)
+        if not any(map(str.isalnum, text)):
+            continue
+        part = lines and not _named(text) and not any(map(str.isdigit, text))
+        if (
+            b.kind != "text"
+            or b.text.strip().count("\n") > 1
+            or len(" ".join([*lines, text])) > _LETTERS
+            or text.endswith(_ENDS)
+            or _LABEL.match(text)
+            or part
+        ):
+            break
+        lines.append(text)
+        if len(lines) == _LINES:
+            break
+    text = " ".join(lines)
+    return text if _named(text) else ""
 
 
 def shows(text, name):

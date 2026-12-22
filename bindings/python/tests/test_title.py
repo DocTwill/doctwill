@@ -1,9 +1,11 @@
 """The document title leads the index text of a passage that does not show it."""
 
 import time
+import zipfile
 from types import SimpleNamespace
 
 import doctwill
+import pytest
 from doctwill._title import _plain, lead, title
 from doctwill.layout import DocumentGraph
 
@@ -134,3 +136,68 @@ def test_ingest_puts_the_title_on_passages_from_the_middle_of_a_document(tmp_pat
     assert all(text.startswith("Plant water manual") for text in texts)
     assert all(p["document"]["title"] == "Plant water manual" for p in doc.chunks)
     assert not any(p["text"].startswith("Plant water manual\nPlant water manual") for p in doc.chunks)
+
+
+TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
+
+
+@pytest.mark.parametrize(
+    ("blocks", "name"),
+    [
+        (
+            ["**Export of Pumps**", "of Cultural Interest", "2010/11", "All pumps count"],
+            "Export of Pumps of Cultural Interest 2010/11",
+        ),
+        (["Care of Pumps\nMinutes of 3 May", "We met at noon."], "Care of Pumps Minutes of 3 May"),
+        (["幫浦維護作業要點", "本要點適用於全部幫浦。"], "幫浦維護作業要點"),
+        # Particulars, the first part, a table, an address and a sentence end it.
+        (["Pump Care Forum", "Meeting date: 3 May 2023", "Mill Road"], "Pump Care Forum"),
+        (["Care of Pumps", "Contents", "1 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", TABLE, "1 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "Mill Road 3\nLeeds\nLS1 4AP"], "Care of Pumps"),
+        (["Care of Pumps", "Oil the shaft."], "Care of Pumps"),
+        # A logo in an empty table
+        ([("table", "|  |  |\n| --- | --- |"), ".", "Care of Pumps"], "Care of Pumps"),
+        # Text, a word and a table name nothing.
+        (["We met on 3 May and looked at all the pumps of the mill.", "Care of Pumps"], ""),
+        (["All pumps of the mill and of the farm " * 5, "Care of Pumps"], ""),
+        (["Minutes", TABLE], ""),
+        ([TABLE, "Care of Pumps"], ""),
+        # A heading is the title as before.
+        (["Pump Care Forum", ("heading", "Minutes of 3 May")], "Minutes of 3 May"),
+    ],
+)
+def test_the_first_lines_of_a_letter_or_a_report_name_it(blocks, name):
+    blocks = [block if isinstance(block, tuple) else ("text", block) for block in blocks]
+    for form in ("odt", "rtf"):
+        assert title(SimpleNamespace(metadata={"format": form}), _graph(*blocks)) == name
+    if blocks[-1][0] != "heading":
+        assert title(SimpleNamespace(metadata={"format": "pdf"}), _graph(*blocks)) == ""
+
+
+def test_ingest_names_a_report_whose_title_is_only_typed(tmp_path):
+    lines = [
+        "Care of Pumps",
+        "Minutes of 3 May 2023",
+        *["Oil the shaft of the pump every week, and look at the seals."] * 120,
+    ]
+    rtf, odt = tmp_path / "a.rtf", tmp_path / "a.odt"
+    rtf.write_text(
+        r"{\rtf1\ansi{\b " + r"\par ".join(lines[:2]) + r"}\par " + r"\par ".join(lines[2:]) + r"\par}"
+    )
+    names = "".join(f' xmlns:{n}="urn:oasis:names:tc:opendocument:xmlns:{n}:1.0"' for n in ("office", "text"))
+    body = "".join(f"<text:p>{line}</text:p>" for line in lines)
+    with zipfile.ZipFile(odt, "w") as package:
+        package.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        text = f"<office:body><office:text>{body}</office:text></office:body>"
+        package.writestr("content.xml", f"<office:document-content{names}>{text}</office:document-content>")
+    for path in (rtf, odt):
+        (item,) = doctwill.ingest([path], chunk_size=512)
+        records = [text for text, _ in item.records()]
+        assert len(item.chunks) > 2 and len(records) > 2
+        assert all(
+            chunk["document"]["title"] == "Care of Pumps Minutes of 3 May 2023" for chunk in item.chunks
+        )
+        assert all("Care of Pumps" in text and "3 May 2023" in text for text in records)
+        # The text of the passages stays as the file has it.
+        assert sum("Care of Pumps" in chunk["text"] for chunk in item.chunks) == 1
