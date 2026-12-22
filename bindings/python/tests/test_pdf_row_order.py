@@ -731,6 +731,24 @@ def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
     assert "for more." in plain
 
 
+def test_a_column_painted_after_the_others_goes_into_the_rows(tmp_path):
+    """The name of the goods stands in the middle of each row and is painted at the end of the page."""
+    path = tmp_path / "goods.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", 9)
+    rows, step = [], 24
+    for i in range(12):
+        rows.append([f"A80{191 + 7 * i:05}", "FLEXIDUCT ALLIANCE", f"{i + 1} 1/4 in", f"{100 + 5 * i} m"])
+        for x, value in zip([60, 400, 500], [rows[i][0], *rows[i][2:]], strict=True):
+            page.drawString(x, 700 - step * i, value)
+    page.drawString(60, 380, "The tubes are used on farms and in factories.")
+    for i, row in enumerate(rows):
+        page.drawString(180, 700 - step * i, row[1])
+    page.save()
+    text = doctwill.load(path).content
+    assert tables(text) == [rows]
+    assert "The tubes are used on farms and in factories." in text
+
 
 @pytest.mark.parametrize("slope", [0.003, 0.006, 0.009])
 def test_the_rows_of_a_slanted_scan_stay_whole(tmp_path, slope):

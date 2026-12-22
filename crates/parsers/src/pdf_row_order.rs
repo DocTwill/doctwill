@@ -713,6 +713,86 @@ fn read<'a>(
     None
 }
 
+/// Puts what was painted in another pass between two cells of a row into that row: nothing else on
+/// a page stands between two pieces of one line. The lines of a cell go together, so that the head
+/// of a column keeps its last line.
+fn filled(rows: Vec<Line>) -> Vec<Line> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let axis = rows[a].axis.cmp(&rows[b].axis);
+        axis.then(rows[b].y.total_cmp(&rows[a].y))
+    });
+    // The row that each piece goes to.
+    let mut into: Vec<Option<usize>> = vec![None; rows.len()];
+    let mut from = 0;
+    for (n, &i) in order.iter().enumerate() {
+        let row = &rows[i];
+        let near = 0.35 * row.em;
+        while rows[order[from]].axis != row.axis || rows[order[from]].y > row.y + near {
+            from += 1;
+        }
+        if row.cells.len() < 2 {
+            continue;
+        }
+        let same = |&&j: &&usize| rows[j].axis == row.axis && rows[j].y >= row.y - near;
+        let below = order[n..].iter().take_while(same);
+        for &j in order[from..n].iter().chain(below).take(ALIKE * ALIKE) {
+            let piece = &rows[j].cells;
+            let (start, end) = (piece[0].ink.0, piece[piece.len() - 1].ink.1);
+            let gap = |pair: &[Cell]| pair[0].ink.1 < start && end < pair[1].ink.0;
+            if j != i && into[j].is_none() && row.cells.windows(2).any(gap) {
+                into[j] = Some(i);
+            }
+        }
+    }
+    let goes_on = |a: &Line, b: &Line| {
+        let sides = |row: &Line| (row.cells[0].ink.0, row.cells[row.cells.len() - 1].ink.1);
+        a.axis == b.axis
+            && (0.5..1.6).contains(&((a.y - b.y) / a.em.max(b.em)))
+            && overlap(sides(a), sides(b)) > 0.
+    };
+    let mut at = 0;
+    while at < rows.len() {
+        let more = rows[at..]
+            .windows(2)
+            .take_while(|pair| goes_on(&pair[0], &pair[1]));
+        let end = at + 1 + more.count();
+        if into[at..end].iter().any(Option::is_none) {
+            into[at..end].fill(None);
+        }
+        at = end;
+    }
+    // A piece that is itself a row for others stays where it is, and so does one that is painted
+    // over another one.
+    let hosts: HashSet<usize> = into.iter().flatten().copied().collect();
+    let mut out: Vec<_> = rows.into_iter().map(Some).collect();
+    for (at, row) in into.into_iter().enumerate() {
+        let Some(row) = row.filter(|_| !hosts.contains(&at)) else {
+            continue;
+        };
+        let (Some(piece), Some(mut whole)) = (out[at].take(), out[row].take()) else {
+            continue;
+        };
+        let sides = (
+            piece.cells[0].ink.0,
+            piece.cells[piece.cells.len() - 1].ink.1,
+        );
+        if whole
+            .cells
+            .iter()
+            .all(|cell| overlap(cell.ink, sides) <= 0.)
+        {
+            whole.digits |= piece.digits;
+            whole.cells.extend(piece.cells);
+            whole.cells.sort_by(|a, b| a.ink.0.total_cmp(&b.ink.0));
+        } else {
+            out[at] = Some(piece);
+        }
+        out[row] = Some(whole);
+    }
+    out.into_iter().flatten().collect()
+}
+
 /// Joins the pieces of rows that another reading has in one line: `whole` tells whether it has these
 /// letters so. The lines of a scan are not quite level, and the end of a long one can stand below
 /// its begin.
@@ -980,7 +1060,7 @@ pub(super) fn recover(
     {
         return None;
     }
-    let mut rows = lines(spans, current)?;
+    let mut rows = filled(lines(spans, current)?);
     let painted = LazyCell::new(painted);
     let whole = LazyCell::new(|| {
         let lines = painted.as_deref().unwrap_or_default().lines();
@@ -1619,6 +1699,35 @@ mod tests {
         let mut table = vec![true, false, false, true];
         assert_eq!(texts(mended(rows(), &mut table, |_| true)).len(), 4);
         assert_eq!(table, [true, false, false, true]);
+    }
+
+    #[test]
+    fn what_is_painted_later_goes_between_two_cells_with_all_its_lines() {
+        let row = |y: f32| printed(&[(50., 90., "A8"), (400., 430., "100 m")], y, 9.);
+        let piece = |y: f32, text: &'static str| printed(&[(150., 260., text)], y, 9.);
+        let texts =
+            |rows: Vec<Line>| -> Vec<_> { filled(rows).iter().map(|r| r.string(" ")).collect() };
+        let column = vec![
+            row(700.),
+            row(676.),
+            piece(700., "Tube"),
+            piece(676., "Rope"),
+        ];
+        assert_eq!(texts(column), ["A8 Tube 100 m", "A8 Rope 100 m"]);
+        // The last line of a head on the row of another one stays with its first line.
+        let head = vec![row(700.), piece(711., "Name of"), piece(700., "the goods")];
+        assert_eq!(texts(head), ["A8 100 m", "Name of", "the goods"]);
+        // One that is painted twice stands there once.
+        let twice = vec![
+            row(700.),
+            piece(700., "Tube"),
+            row(640.),
+            piece(700., "Tube"),
+        ];
+        assert_eq!(texts(twice), ["A8 Tube 100 m", "A8 100 m", "Tube"]);
+        // What stands beside a row is none of its pieces.
+        let beside = vec![row(700.), printed(&[(450., 500., "Quay")], 700., 9.)];
+        assert_eq!(texts(beside), ["A8 100 m", "Quay"]);
     }
 
     #[test]
