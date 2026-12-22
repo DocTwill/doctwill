@@ -18,7 +18,11 @@ _SUB = re.compile(
     re.IGNORECASE,
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
+# The ASCII characters that a text which one of these three matches can begin with.
+_BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
+# Leaders of a list of contents, and three numbers in a row.
+_LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 # An entry of a contents list ends in its page, which a tab or a row of signs sets off from the title.
 _ENTRY = re.compile(r"\s*\S+\s+\S.*?(?:\t| {3}|(?:[.…·_]\s?){3})\s*(?:\d{1,4}|[ivxlc]{1,7})\W*$")
 # These characters take the room of two letters, and a line can end between any two of them.
@@ -56,7 +60,9 @@ def _scope(b):
 
 
 def _clean(text):
-    return " ".join(_MARKUP.sub("", text).split())
+    if "**" in text or "__" in text or text.startswith("#"):
+        text = _MARKUP.sub("", text)
+    return " ".join(text.split())
 
 
 def _height(b):
@@ -67,6 +73,9 @@ def _height(b):
 
 
 def _numbering(text):
+    first = text[:1]
+    if first not in _BEGINS and first.isascii():
+        return None
     if _SCOPE.match(text):
         return 1
     if _SUB.match(text):
@@ -84,12 +93,15 @@ class Lines:
     """The lines of a text file as they stand below each other, from the kind, the source and the text of its blocks."""
 
     def __init__(self, blocks):
-        self._blocks, self._joined = list(blocks), {}
+        self._blocks, self._joined = blocks, {}
 
     def joined(self, at):
         """How a line goes on with the lines around it. `True` is a part of a wrapped text: it ends, or the line above
         ends, where the next word had no room. `False` stands right below a line that ends no sentence."""
         if at not in self._joined:
+            if not self._joined:
+                # Few documents have a line that somebody asks about.
+                self._blocks = list(self._blocks)
             self._read(at)
         return self._joined[at]
 
@@ -141,12 +153,10 @@ def _candidates(graph):
         if b.attributes.get("numeric_field") or len(b.text) > 192:
             continue
         text = _clean(b.text)
-        if not 2 <= len(text) <= 150 or not any(c.isalpha() for c in text):
-            continue
-        if "|" in text or re.search(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}", text):
+        if not 2 <= len(text) <= 150:
             continue
         level = _numbering(text)
-        bold = b.text.strip().startswith("**") and b.text.strip().endswith("**")
+        bold = "**" in b.text and b.text.strip().startswith("**") and b.text.strip().endswith("**")
         capitals = text.isupper() and sum(v.isalpha() for v in text) >= 5
         large = body > 0 and _height(b) >= body * 1.25 and "\n" not in b.text
         if not (level or bold or capitals or large or b.kind == "heading"):
@@ -160,6 +170,9 @@ def _candidates(graph):
         if not level and (
             len(text) > 112 or text.endswith((".", ",", "。", "；", ";")) or len(text.split()) > 14
         ):
+            continue
+        # The slowest questions come last, for the few lines that are left.
+        if "|" in text or _LISTED.search(text) or not any(c.isalpha() for c in text):
             continue
         if b.kind == "heading":
             reason = "native"
@@ -181,6 +194,8 @@ def _candidates(graph):
         }
         seen[text.casefold()] += 1
         out.append(rec)
+    if not out:
+        return out
     pages = len({b.source.get("page") for b in graph.blocks})
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
 

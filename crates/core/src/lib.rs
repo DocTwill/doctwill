@@ -694,6 +694,7 @@ impl Builder {
             _ => (),
         }
     }
+    #[inline]
     pub fn append(&mut self, text: &str) -> Result<()> {
         if text.len()
             > self

@@ -120,6 +120,11 @@ pub(crate) enum Said {
     Lines(Words),
 }
 
+/// Whether [`said`] can find anything in a picture, by its first bytes.
+pub(crate) fn may_say(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b, 8]) || is_metafile(bytes)
+}
+
 /// The text that a picture holds itself, for a reader without OCR: only an EMF
 /// or a WMF, compressed or not, says it. Nothing for other pictures, nor for a
 /// metafile that only wraps a bitmap. A crop leaves the words of the part that is left.
@@ -625,6 +630,24 @@ mod tests {
         let asked = small.spawn(|| roomy(|| Ok(deep(4096)))).unwrap().join();
         assert_eq!(asked.unwrap().unwrap(), 4096);
         assert!(roomy(|| -> Result<()> { panic!("a fault in a decoder") }).is_err());
+    }
+
+    #[test]
+    fn only_a_metafile_may_hold_text_of_its_own() {
+        use std::io::Write;
+        let mut emf = vec![0; 108];
+        emf[0] = 1;
+        emf[40..44].copy_from_slice(b" EMF");
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        packed.write_all(&emf).unwrap();
+        let wmf = b"\xd7\xcd\xc6\x9a".to_vec();
+        for file in [emf, packed.finish().unwrap(), wmf] {
+            assert!(may_say(&file));
+        }
+        for file in [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff", b"<svg/>", b""] {
+            assert!(!may_say(file));
+            assert!(said(file, &Limits::default(), None).unwrap().is_none());
+        }
     }
 
     #[test]

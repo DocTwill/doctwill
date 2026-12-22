@@ -4,7 +4,9 @@
 use super::package::Package;
 use doctwill_core::{Builder, Error, Format, Result, invalid};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use flate2::{Decompress, FlushDecompress};
 use std::{collections::HashMap, io::Read};
+use zip::{CompressionMethod, read::ZipFileEntry};
 
 /// Even without a declaration the first XML character is whitespace or
 /// '<'. Both have a zero high byte in UTF-16. A valid UTF-8 XML part
@@ -106,6 +108,74 @@ pub(crate) fn convert(out: &mut Builder, name: &str, raw: &[u8]) -> Option<Strin
     Some(rewrite(text.into_owned()))
 }
 
+/// So much of a part tells its encoding, unless its declaration is longer.
+const HEAD: usize = 256;
+
+/// The lists of links and of the types of the parts.
+fn links(name: &str) -> bool {
+    name.ends_with(".rels") || name == super::links::TYPES
+}
+
+/// Whether an XML declaration goes on behind these first bytes of a part.
+fn cut(head: &[u8]) -> bool {
+    let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    head.starts_with(b"<?xml") && !head.contains(&b'>')
+}
+
+/// The bytes that hold a part in the file.
+fn held<'a>(file: &'a [u8], part: &ZipFileEntry<'_>) -> Option<&'a [u8]> {
+    const LOCAL: usize = 30;
+    let header = file.get(usize::try_from(part.header_start()).ok()?..)?;
+    let length = |at| Some(u16::from_le_bytes(header.get(at..at + 2)?.try_into().ok()?).into());
+    let more: usize = length(26)?;
+    let data = header.get(LOCAL + more + length(28)?..)?;
+    let data = data.get(..usize::try_from(part.compressed_size()).ok()?)?;
+    (header.starts_with(b"PK\x03\x04") && !part.encrypted()).then_some(data)
+}
+
+/// Whether a part is in UTF-8, as far as its bytes in the file tell. Most parts are, and a reader for
+/// each of them takes longer than this look: it needs new room to inflate. The links of a package are
+/// checked on the way where they are stored as they are. [`probe`] decides about every other part.
+fn usual(
+    file: &[u8],
+    part: &ZipFileEntry<'_>,
+    name: &str,
+    inflate: &mut Decompress,
+    check: &mut impl FnMut(&str, &str),
+) -> bool {
+    let Some(data) = held(file, part) else {
+        return false;
+    };
+    let stored =
+        part.compression() == CompressionMethod::Stored && part.size() == data.len() as u64;
+    if links(name) {
+        if !stored || needs_conversion(data) || crc32fast::hash(data) != part.crc32() {
+            return false;
+        }
+        if let Ok(xml) = std::str::from_utf8(data) {
+            check(name, xml);
+        }
+        return true;
+    }
+    let mut room = [0; HEAD];
+    let head = if stored {
+        &data[..data.len().min(HEAD)]
+    } else {
+        let head = &mut room[..part.size().min(HEAD as u64) as usize];
+        inflate.reset(false);
+        if part.compression() != CompressionMethod::Deflated
+            || inflate
+                .decompress(data, head, FlushDecompress::None)
+                .is_err()
+            || inflate.total_out() != head.len() as u64
+        {
+            return false;
+        }
+        head
+    };
+    !cut(head) && !needs_conversion(head)
+}
+
 /// Optional parts stay optional. Relationships will also be checked
 /// for missing names, so use their bytes here while the stream is open.
 fn probe(
@@ -117,17 +187,12 @@ fn probe(
     let mut part = package.by_index(index).ok()?;
     let expected = crate::tree::check(&part).ok()?;
     let name = part.name().ok()?.into_owned();
-    let mut head = [0; 256];
+    let mut head = [0; HEAD];
     let prefix = expected.min(head.len() as u64) as usize;
     part.read_exact(&mut head[..prefix]).ok()?;
     let head = &head[..prefix];
-    let long = head
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(head)
-        .starts_with(b"<?xml")
-        && !head.contains(&b'>');
-    let links = name.ends_with(".rels") || name == super::links::TYPES;
-    if !links && !long && !needs_conversion(head) {
+    let links = links(&name);
+    if !links && !cut(head) && !needs_conversion(head) {
         return None;
     }
     let mut bytes = Vec::with_capacity((expected as usize).min(64 << 10));
@@ -158,6 +223,8 @@ pub(super) fn unicode(
     let mut room = remaining;
     // Legacy worksheet controls store XML in VML drawing parts.
     let workbook = matches!(out.doc.metadata.format, Format::Xlsx | Format::Xlsm);
+    let file = package.zip.clone().into_inner().into_inner();
+    let mut inflate = Decompress::new(false);
     for index in 0..package.len() {
         let part = package.by_index_data(index).map_err(invalid)?;
         let name = part.name().map_err(invalid)?;
@@ -166,6 +233,9 @@ pub(super) fn unicode(
                 || ext.eq_ignore_ascii_case("rels")
                 || (workbook && ext.eq_ignore_ascii_case("vml"))
         }) {
+            continue;
+        }
+        if usual(file, &part, &name, &mut inflate, &mut check) {
             continue;
         }
         let Some((name, text, expected)) = probe(out, package, index, &mut check) else {
@@ -179,4 +249,101 @@ pub(super) fn unicode(
         edits.insert(name, text);
     }
     Ok(edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_core::Limits;
+    use std::io::{Cursor, Write};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+    /// How many parts of a package need no reader. The reader of each of them must find nothing to change
+    /// and give the same links to check.
+    fn passed(file: &[u8]) -> usize {
+        let Ok(zip) = ZipArchive::new(Cursor::new(file)) else {
+            return 0;
+        };
+        let (mut package, mut inflate) = (Package::new(zip), Decompress::new(false));
+        let mut passed = 0;
+        for index in 0..package.len() {
+            let mut told = [Vec::new(), Vec::new()];
+            let part = package.by_index_data(index).unwrap();
+            let Ok(name) = part.name() else {
+                continue;
+            };
+            let mut check = |name: &str, xml: &str| told[0].push(format!("{name}: {xml}"));
+            let usual = usual(file, &part, &name, &mut inflate, &mut check);
+            let path = std::path::Path::new("a.docx");
+            let mut out = Builder::new(path, Format::Docx, &[], Limits::default()).unwrap();
+            let mut check = |name: &str, xml: &str| told[1].push(format!("{name}: {xml}"));
+            let found = probe(&mut out, &mut package, index, &mut check);
+            if usual {
+                assert!(found.is_none() && out.doc.warnings.is_empty());
+                assert_eq!(told[0], told[1]);
+                passed += 1;
+            } else {
+                assert!(told[0].is_empty());
+            }
+        }
+        passed
+    }
+
+    #[test]
+    fn a_look_at_the_file_passes_only_over_parts_that_a_reader_would_leave() {
+        let xml = |label: &str, text: &str| {
+            format!("<?xml version=\"1.0\" encoding=\"{label}\"?><a>{text}</a>").into_bytes()
+        };
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let long = format!(
+            "<?xml version=\"1.0\" {}encoding=\"big5\"?><a/>",
+            " ".repeat(300)
+        );
+        let parts: [(&str, Vec<u8>, bool); 12] = [
+            ("a.xml", xml("UTF-8", &"合計 12.5 ".repeat(90)), true),
+            ("b.xml", b"\xef\xbb\xbf<a/>".to_vec(), true),
+            ("c.xml", Vec::new(), true),
+            ("d.xml", xml("windows-1252", "\u{7f}"), false),
+            ("e.xml", wide("<a>wide</a>"), false),
+            ("f.xml", long.into_bytes(), false),
+            ("g.xml", xml("utf-8", ""), true),
+            ("_rels/a.xml.rels", xml("UTF-8", "<b/>"), true),
+            ("_rels/b.xml.rels", xml("UTF-16", "<b/>"), false),
+            ("_rels/c.xml.rels", b"<a>\xff</a>".to_vec(), true),
+            ("[Content_Types].xml", xml("utf-8", "<Types/>"), true),
+            ("h.xml", b"<a/>".repeat(3000), true),
+        ];
+        for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, bytes, _) in &parts {
+                let options = SimpleFileOptions::default().compression_method(method);
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            let file = zip.finish().unwrap().into_inner();
+            // The links are read here only if they are stored as they are.
+            let usual = |(name, _, usual): &&(&str, Vec<u8>, bool)| {
+                *usual && (method == CompressionMethod::Stored || !links(name))
+            };
+            assert_eq!(passed(&file), parts.iter().filter(usual).count());
+            // Damage of all kinds: other names, methods, flags, sizes, checksums and data.
+            let mut random = 20_261_222_u64;
+            let mut next = |below: usize| {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (random >> 33) as usize % below
+            };
+            let mut some = 0;
+            for _ in 0..6000 {
+                let mut copy = file.clone();
+                for _ in 0..=next(3) {
+                    let at = next(copy.len());
+                    copy[at] = [next(256) as u8, 0, 0xff, copy[at] ^ (1 << next(8))][next(4)];
+                }
+                some += passed(&copy);
+            }
+            assert!(some > 20_000);
+        }
+    }
 }
