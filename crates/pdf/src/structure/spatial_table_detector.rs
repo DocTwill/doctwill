@@ -4480,6 +4480,10 @@ fn cell_span_separator(prev: &TextSpan, current: &TextSpan) -> &'static str {
         return if gap { " " } else { "" };
     }
 
+    if let Some(on) = crate::text::ideographs::runs_on(prev, current) {
+        return if on { "" } else { " " };
+    }
+
     let prev_end_x = prev.bbox.x + prev.bbox.width;
     let gap = current.bbox.x - prev_end_x;
     let font_size = prev.font_size.max(current.font_size).max(1.0);
