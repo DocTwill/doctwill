@@ -146,3 +146,30 @@ def test_a_bracket_whose_partner_stands_on_the_line_above_is_not_turned(tmp_path
     for seen in (False, True):
         found = " ".join(draw(tmp_path, [*lines, above, below], seen=seen))
         assert "(ילדים, שלום" in found and "שנת 2009). חברה" in found
+
+
+def test_the_words_of_a_cell_stand_in_the_order_of_their_line(tmp_path):
+    rows = [
+        [[("R", "שם החברה")], [("R", "מספר "), ("L", "ISO 9001"), ("R", " שנתי")]],
+        [
+            [("R", "דוח ("), ("L", "Android"), ("R", ") חדש")],
+            [("R", "סעיף "), ("L", "12"), ("S", ":"), ("R", " בית")],
+        ],
+        [[("R", "ילדים בבית ספר")], [("R", "כתב "), ("L", "2109/20"), ("R", " פרטיות")]],
+    ]
+    chars = letters([cell for row in rows for cell in row])
+    draws = [b"%d 160 m %d 280 l S" % (x, x) for x in (60, 220, 380)]
+    draws += [b"60 %d m 380 %d l S" % (y, y) for y in (160, 200, 240, 280)]
+    for row, cells in enumerate(rows):
+        for right, cell in zip((372, 212), cells, strict=True):
+            for font, text in cell:
+                right -= 6 * len(text)
+                code = (
+                    bytes(chars.index(c) + 65 for c in (text if font == "L" else text[::-1])).hex().encode()
+                )
+                draws.append(
+                    b"BT /%s 10 Tf %d %d Td <%s> Tj ET" % (font.encode(), right, 256 - 40 * row, code)
+                )
+    found = " ".join(read(tmp_path, chars, draws))
+    for cell in (cell for row in rows for cell in row):
+        assert f" {''.join(text for _, text in cell)} |" in found

@@ -16825,9 +16825,13 @@ impl PdfDocument {
         use crate::layout::{clustering, Word};
         // Keep the ordered body in place. Moving each span into another
         // buffer would copy the page just to discard its order metadata.
-        let spans = crate::pipeline::page_order::body_order(self, page_index)?;
+        let mut spans = crate::pipeline::page_order::body_order(self, page_index)?;
         if spans.is_empty() {
             return Ok(Default::default());
+        }
+        let stretch = |s: &crate::pipeline::OrderedTextSpan| s.span.rtl_place.map(|p| p.0);
+        for runs in spans.chunk_by_mut(|a, b| stretch(a).is_some() && stretch(a) == stretch(b)) {
+            runs.sort_by_key(|run| run.span.rtl_place);
         }
 
         // Materialize each span's chars ONCE (to_chars allocates + decodes); the
@@ -16896,7 +16900,18 @@ impl PdfDocument {
             // follows the first's highest — a dropped whitespace char (or a
             // glyph of another word) in between would occupy that index.
             let mut word_src_ranges: Vec<(usize, usize)> = Vec::new();
-            if clustering::ordered_line(span_chars) {
+            let place = span.rtl_place.filter(|_| span.glyphs_as_read().is_some());
+            if let Some((stretch, before)) = place {
+                // The text of such a run holds its blanks, and its words stand
+                // in it as they are read.
+                for range in clustering::word_ranges(span_chars, f32::INFINITY) {
+                    word_src_ranges.push((range.start, range.end - 1));
+                    let mut word = Word::from_span(span, &span_chars[range.clone()]);
+                    word.rtl_place = Some((stretch, before + range.start as u32));
+                    words.push(word);
+                    continues_prev.push(false);
+                }
+            } else if clustering::ordered_line(span_chars) {
                 for range in clustering::word_ranges(span_chars, word_gap) {
                     word_src_ranges.push((range.start, range.end - 1));
                     words.push(Word::from_span(span, &span_chars[range]));
@@ -16999,7 +17014,14 @@ impl PdfDocument {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                if let Some(prev) = merged.last_mut() {
+                let both = merged.last().and_then(|w| w.rtl_place).zip(word.rtl_place);
+                if both.is_some() {
+                    let prev = merged.last_mut().unwrap();
+                    if prev.goes_on_in(&word) {
+                        prev.absorb(word);
+                        continue;
+                    }
+                } else if let Some(prev) = merged.last_mut() {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;
@@ -17631,10 +17653,10 @@ impl PdfDocument {
                 rotation_degrees: 0.0,
                 wmode: 0,
                 text_rise: 0.0,
-                rtl_draw_logical: false,
+                rtl_draw_logical: w.rtl_place.is_some(),
                 rtl_keep_order: false,
                 rtl_painted: None,
-                rtl_place: None,
+                rtl_place: w.rtl_place,
                 rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,

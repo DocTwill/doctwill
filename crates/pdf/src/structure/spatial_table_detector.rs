@@ -3024,10 +3024,7 @@ fn split_rows_by_text_positions(
                     Some(b)
                 };
 
-                let cell_spans = matching_indices
-                    .iter()
-                    .filter_map(|&idx| spans.get(idx).cloned())
-                    .collect::<Vec<_>>();
+                let cell_spans = words_of_cell(&matching_indices, spans);
 
                 new_row.cells.push(TableCell {
                     text: cell_text,
@@ -3361,10 +3358,7 @@ fn assign_spans_to_intersection_grid(
                 xs[ci + 1] - xs[ci],
                 ys[ri + 1] - ys[ri],
             );
-            let cell_spans = grid_spans[ri][ci]
-                .iter()
-                .filter_map(|&idx| spans.get(idx).cloned())
-                .collect::<Vec<_>>();
+            let cell_spans = words_of_cell(&grid_spans[ri][ci], spans);
 
             row.cells.push(TableCell {
                 text: cell_text,
@@ -4343,10 +4337,7 @@ fn grid_to_table(
                 .iter()
                 .filter_map(|&idx| spans.get(idx).and_then(|s| s.mcid))
                 .collect::<Vec<_>>();
-            let cell_spans = cell_span_indices
-                .iter()
-                .filter_map(|&idx| spans.get(idx).cloned())
-                .collect::<Vec<_>>();
+            let cell_spans = words_of_cell(cell_span_indices, spans);
 
             table_row.cells.push(TableCell {
                 text: cell_text,
@@ -4392,6 +4383,22 @@ fn grid_to_table(
         col_count: num_cols,
         bbox,
     }
+}
+
+/// The words of a cell. Those of lines that were put in reading order know
+/// their place, and stand in that order in the places that they take up.
+fn words_of_cell(indices: &[usize], spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut words: Vec<_> = indices.iter().filter_map(|&i| spans.get(i)).collect();
+    let placed = |word: &&TextSpan| word.rtl_place.is_some();
+    let mut order: Vec<_> = words.iter().copied().filter(placed).collect();
+    if order.len() > 1 {
+        order.sort_by_key(|word| word.rtl_place);
+        let slots = words.iter_mut().filter(|word| placed(word));
+        for (slot, word) in slots.zip(order) {
+            *slot = word;
+        }
+    }
+    words.into_iter().cloned().collect()
 }
 
 fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String {
@@ -4453,6 +4460,13 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     }
     lines.push(current_line);
 
+    // Words of a line that was put in reading order know their place in it.
+    for line in &mut lines {
+        if line.iter().all(|(span, _)| span.rtl_place.is_some()) {
+            line.sort_by_key(|(span, _)| span.rtl_place);
+        }
+    }
+
     lines
         .iter()
         .map(|line| {
@@ -4480,6 +4494,11 @@ fn cell_span_separator(prev: &TextSpan, current: &TextSpan) -> &'static str {
     // Already-present whitespace at the join point — never duplicate.
     if prev.text.ends_with(' ') || current.text.starts_with(' ') {
         return "";
+    }
+
+    if prev.rtl_place.is_some() && current.rtl_place.is_some() {
+        let gap = crate::pipeline::converters::has_horizontal_gap(prev, current);
+        return if gap { " " } else { "" };
     }
 
     let prev_end_x = prev.bbox.x + prev.bbox.width;

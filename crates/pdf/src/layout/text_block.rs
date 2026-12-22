@@ -642,6 +642,9 @@ pub struct TextBlock {
     /// reading frame instead of guessing from bbox aspect.
     #[serde(skip_serializing_if = "is_zero_f32", default)]
     pub rotation_degrees: f32,
+    /// See the field of that name in [`TextSpan`].
+    #[serde(skip)]
+    pub(crate) rtl_place: Option<(u32, u32)>,
 }
 
 impl TextBlock {
@@ -671,7 +674,17 @@ impl TextBlock {
             mcid: span.mcid,
             sequence: span.sequence,
             rotation_degrees: span.rotation_degrees,
+            rtl_place: None,
         }
+    }
+
+    /// Whether `other` is read right behind this block, without a blank. Both
+    /// belong to lines that were put in reading order.
+    pub(crate) fn goes_on_in(&self, other: &TextBlock) -> bool {
+        let end = self
+            .rtl_place
+            .map(|p| (p.0, p.1 as usize + self.glyph_count));
+        end.is_some() && end == other.rtl_place.map(|p| (p.0, p.1 as usize))
     }
 
     /// Append `other`'s glyphs to this block, growing the bbox to their union
