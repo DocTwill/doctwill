@@ -84,8 +84,15 @@ pub(crate) fn mark(c: char) -> bool {
 }
 
 /// If a mark was drawn just before its base, its origin can lie in
-/// the next glyph's advance. Put it after that base for rule L3.
-pub(crate) fn attach_marks(glyphs: &mut [(char, f32)]) {
+/// the next glyph's advance. Put it after that base for rule L3. `glyphs` holds
+/// the first letter and the origin of each glyph, `clusters` the glyphs of
+/// several letters; both the new text and its clusters come back.
+pub(crate) fn attach_marks(
+    text: &str,
+    glyphs: &[(char, f32)],
+    clusters: &[std::ops::Range<usize>],
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut order: Vec<usize> = (0..glyphs.len()).collect();
     let mut i = 0;
     while i < glyphs.len() {
         if !mark(glyphs[i].0) {
@@ -98,11 +105,29 @@ pub(crate) fn attach_marks(glyphs: &mut [(char, f32)]) {
         }
         if let Some(&(base, x)) = glyphs.get(i) {
             if rtl_letter(base) && glyphs[start..i].iter().all(|&(_, at)| at >= x) {
-                glyphs[start..=i].rotate_right(1);
+                order[start..=i].rotate_right(1);
             }
         }
         i += 1;
     }
+    let mut inside = clusters.iter().peekable();
+    let mut starts = Vec::with_capacity(glyphs.len() + 1);
+    for (at, _) in text.char_indices() {
+        while inside.next_if(|r| r.end <= at).is_some() {}
+        if !inside.peek().is_some_and(|r| r.start < at) {
+            starts.push(at);
+        }
+    }
+    starts.push(text.len());
+    let (mut out, mut moved) = (String::with_capacity(text.len()), Vec::new());
+    for n in order {
+        let from = out.len();
+        out.push_str(&text[starts[n]..starts[n + 1]]);
+        if out[from..].chars().nth(1).is_some() {
+            moved.push(from..out.len());
+        }
+    }
+    (out, moved)
 }
 
 /// Moves the blanks at the ends of a right-to-left text to the other end: from
@@ -168,6 +193,15 @@ pub(crate) fn visual_order(chars_with_x: &[(char, f32)]) -> bool {
     mean.is_finite() && mean > 0. && steady && back * 2 < steps
 }
 
+/// Whether the letters of a run stand on one another, by less than a tenth of
+/// the font size: some producers close a joint up by the spacing of the letters.
+/// Their places then show no direction, and the other runs of the page tell.
+pub(crate) fn stands_still(chars_with_x: &[(char, f32)], size: f32) -> bool {
+    let letters = || chars_with_x.iter().filter(|(c, _)| rtl_letter(*c));
+    let first = letters().next().map_or(0., |(_, x)| *x);
+    letters().nth(1).is_some() && letters().all(|(_, x)| (x - first).abs() < 0.1 * size)
+}
+
 /// A word of a single glyph, such as a lam-alef, with blanks beside it. Its one
 /// origin shows no direction, but the blanks stand where they are painted.
 pub(crate) fn lone_word(chars_with_x: &[(char, f32)]) -> bool {
@@ -178,169 +212,6 @@ pub(crate) fn lone_word(chars_with_x: &[(char, f32)]) -> bool {
             .iter()
             .all(|(c, _)| c.is_whitespace() || rtl_letter(*c))
         && chars_with_x.windows(2).all(|w| w[0].1 < w[1].1)
-}
-
-/// Unicode bidi-isolation markers (UAX #9 §2.4).
-///
-/// These four code points isolate a directional run from the
-/// surrounding paragraph, preventing the Unicode Bidirectional
-/// Algorithm from re-ordering neutral characters (parentheses, commas,
-/// spaces) across the boundary.
-///
-/// Crate-internal only: not part of the public Rust API and explicitly
-/// excluded from the cbindgen-generated C header (`pub(crate)` prevents
-/// cbindgen from re-emitting these as `#define` macros in
-/// `include/pdf_oxide_c/pdf_oxide.h`).
-pub(crate) mod isolation {
-    /// U+2066 LEFT-TO-RIGHT ISOLATE — wraps an LTR run inside an RTL
-    /// paragraph (e.g. an English brand name embedded in Hebrew prose).
-    pub(crate) const LRI: char = '\u{2066}';
-    /// U+2067 RIGHT-TO-LEFT ISOLATE — wraps an RTL run inside an LTR
-    /// paragraph (e.g. a Hebrew phrase embedded in English prose).
-    pub(crate) const RLI: char = '\u{2067}';
-
-    /// U+2069 POP DIRECTIONAL ISOLATE — closes the innermost open
-    /// isolate (LRI / RLI / FSI).
-    pub(crate) const PDI: char = '\u{2069}';
-}
-
-/// Per-char strong-direction classification used by
-/// [`wrap_rtl_isolates`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharDir {
-    /// Strong RTL letter (Hebrew, Arabic, Arabic Supplement,
-    /// Arabic Extended-A, Arabic Presentation Forms).
-    Rtl,
-    /// Strong LTR letter (Latin, Greek, Cyrillic, CJK, etc.).
-    Ltr,
-    /// Neutral / weak — whitespace, digits, punctuation, ASCII
-    /// numerals. Inherits direction from surrounding strong chars.
-    Neutral,
-}
-
-fn classify(c: char) -> CharDir {
-    let cp = c as u32;
-    if crate::text::rtl_detector::is_rtl_text(cp) {
-        return CharDir::Rtl;
-    }
-    if c.is_alphabetic() {
-        return CharDir::Ltr;
-    }
-    CharDir::Neutral
-}
-
-/// Wrap directional runs in `text` with Unicode bidi-isolation
-/// markers (UAX #9 §2.4) so that surrounding paragraph context cannot
-/// re-order neutral characters across the run boundary.
-///
-/// The function scans `text` once, grouping contiguous chars by their
-/// strong direction (RTL / LTR / Neutral; neutrals are absorbed into
-/// the surrounding strong run). When a run's direction differs from
-/// `block_is_rtl`, the run is wrapped with the appropriate isolate
-/// markers:
-///
-/// - `block_is_rtl == false`: RTL runs wrapped with `U+2067` (RLI) …
-///   `U+2069` (PDI). LTR runs left bare (they match the block
-///   direction).
-/// - `block_is_rtl == true`: LTR runs wrapped with `U+2066` (LRI) …
-///   `U+2069` (PDI). RTL runs left bare.
-///
-/// Pure-direction strings (all chars match the block direction, or
-/// the string has no strong chars at all) are returned untouched. The
-/// caller may safely call this on every markdown span — the cost on a
-/// pure-LTR English string is one strong-char scan with no
-/// allocation.
-///
-/// This is the markdown-emission-side companion to
-/// `visual_order` (private). The detector decides which content-
-/// stream runs to re-order at extraction time so the output text is
-/// in logical order; this function decides which logical-order runs
-/// to isolate at markdown-emission time so that downstream UAX #9
-/// renderers (Pandoc, GitHub, VS Code preview, Obsidian) don't
-/// re-shuffle neutrals across the boundary.
-///
-/// Markdown output only — `extract_text` and other plain-text
-/// converters MUST NOT call this. Plain-text consumers do not honour
-/// UAX #9 and would render the markers as literal garbage.
-pub fn wrap_rtl_isolates(text: &str, block_is_rtl: bool) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    // Fast path: no RTL chars at all and block is LTR → no wrapping
-    // possible. Same on the symmetric side. This keeps pure-LTR
-    // documents byte-identical to the pre-fix output.
-    let has_rtl = looks_rtl(text);
-    if !block_is_rtl && !has_rtl {
-        return text.to_string();
-    }
-    let has_ltr = text.chars().any(|c| classify(c) == CharDir::Ltr);
-    if block_is_rtl && !has_ltr {
-        return text.to_string();
-    }
-
-    // Build runs: contiguous chars with same strong direction.
-    // Neutrals attach to the previous strong run; if a neutral leads
-    // the string, it attaches to the first strong run that follows.
-    let chars: Vec<char> = text.chars().collect();
-    let mut runs: Vec<(CharDir, Vec<char>)> = Vec::new();
-    let mut pending_neutrals: Vec<char> = Vec::new();
-    for c in chars {
-        let dir = classify(c);
-        match dir {
-            CharDir::Neutral => {
-                if let Some(last) = runs.last_mut() {
-                    last.1.push(c);
-                } else {
-                    pending_neutrals.push(c);
-                }
-            }
-            CharDir::Rtl | CharDir::Ltr => {
-                if let Some(last) = runs.last_mut() {
-                    if last.0 == dir {
-                        last.1.push(c);
-                        continue;
-                    }
-                }
-                let mut buf = std::mem::take(&mut pending_neutrals);
-                buf.push(c);
-                runs.push((dir, buf));
-            }
-        }
-    }
-    // Trailing-only-neutrals input (no strong chars at all) — return
-    // as-is; nothing to isolate.
-    if runs.is_empty() {
-        return text.to_string();
-    }
-    // If pending_neutrals was never absorbed (only happens when the
-    // text starts with neutrals AND has no strong chars at all, which
-    // is already handled above) — fold them back into the first run
-    // for safety.
-    if !pending_neutrals.is_empty() {
-        let mut tail = pending_neutrals;
-        runs[0].1.append(&mut tail);
-    }
-
-    let mut out = String::with_capacity(text.len() + runs.len() * 6);
-    for (dir, run_chars) in runs {
-        let run_text: String = run_chars.into_iter().collect();
-        match (block_is_rtl, dir) {
-            (false, CharDir::Rtl) => {
-                out.push(isolation::RLI);
-                out.push_str(&run_text);
-                out.push(isolation::PDI);
-            }
-            (true, CharDir::Ltr) => {
-                out.push(isolation::LRI);
-                out.push_str(&run_text);
-                out.push(isolation::PDI);
-            }
-            _ => {
-                out.push_str(&run_text);
-            }
-        }
-    }
-    out
 }
 
 /// The existing numeric-fragment operation. Its callers can have bare

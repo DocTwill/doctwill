@@ -752,6 +752,28 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         return Vec::new();
     }
 
+    // Several steps below ask for the rows, and most pages end before that.
+    let found_rows = std::cell::OnceCell::new();
+    let rows = || found_rows.get_or_init(|| detect_rows(spans, config.row_tolerance));
+    let edge_columns = detect_text_edge_columns(spans, config);
+    // The table of a grid, if it passes the gates of a probe. The columns that
+    // are taken in the end pass the same ones, so what a probe found is kept.
+    let passes = |grid: &GridStructure| {
+        if !validate_table_structure_internal(grid, config) {
+            return None;
+        }
+        let table = grid_to_table(grid, spans, None);
+        let holds = is_valid_table(&table)
+            && passes_spatial_quality_gate(&table)
+            && !looks_like_prose_paragraph(&table);
+        holds.then_some(table)
+    };
+    let table_of = |columns: &[ColumnCluster]| {
+        let grid = assign_spans_to_cells(spans, columns, rows());
+        passes(&grid).map(|table| (grid, table))
+    };
+    let mut known = None;
+
     // The pitch cap is a REFINEMENT, so probe it the same way the finer
     // text-edge lattice is probed below: adopt it only when the grid it
     // produces still passes every emission gate, and otherwise keep the
@@ -763,35 +785,22 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // produced a table. Measured across the corpus, the cap moved 255 table
     // pages to prose and 59 the other way — the same mechanism in both
     // directions, so the gains were not evidence the rule was right.
-    let columns_uncapped = detect_columns(
-        spans,
-        config.column_tolerance,
-        config.column_merge_threshold,
-        None,
-    );
-    let columns_capped = detect_columns(
-        spans,
-        config.column_tolerance,
-        config.column_merge_threshold,
-        Some(config),
-    );
-    let mut columns = if columns_capped.len() == columns_uncapped.len() {
-        columns_capped
+    let clusters = cluster_columns(spans, config.column_tolerance);
+    let threshold = config.column_merge_threshold;
+    let capped_threshold = threshold_on_pitch(threshold, &edge_columns);
+    let mut columns = if capped_threshold == threshold {
+        merge_columns(clusters, threshold)
     } else {
-        let probe_rows = detect_rows(spans, config.row_tolerance);
-        let capped_holds = probe_rows.len() >= 2
+        let columns_uncapped = merge_columns(clusters.clone(), threshold);
+        let columns_capped = merge_columns(clusters, capped_threshold);
+        if columns_capped.len() != columns_uncapped.len()
+            && rows().len() >= 2
             && columns_capped.len() >= config.min_table_columns.max(2)
             && columns_capped.len() <= config.max_table_columns
-            && {
-                let g = assign_spans_to_cells(spans, &columns_capped, &probe_rows);
-                validate_table_structure_internal(&g, config) && {
-                    let t = grid_to_table(&g, spans, None);
-                    is_valid_table(&t)
-                        && passes_spatial_quality_gate(&t)
-                        && !looks_like_prose_paragraph(&t)
-                }
-            };
-        if capped_holds {
+        {
+            known = table_of(&columns_capped);
+        }
+        if columns_capped.len() == columns_uncapped.len() || known.is_some() {
             columns_capped
         } else {
             columns_uncapped
@@ -815,9 +824,9 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // If greedy clustering produced too many columns, try text-edge
     // detection which looks for X positions that recur across multiple rows.
     if columns.len() > config.max_table_columns {
-        let te_columns = detect_text_edge_columns(spans, config);
-        if te_columns.len() >= config.min_table_columns.max(2) && te_columns.len() < columns.len() {
-            columns = te_columns;
+        let enough = edge_columns.len() >= config.min_table_columns.max(2);
+        if enough && edge_columns.len() < columns.len() {
+            columns = edge_columns.clone();
         }
     }
 
@@ -830,35 +839,22 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // a coarser greedy set into more (still bounded) columns. The numeric-
     // predominance gate keeps prose / label-value tables (e.g. Google-Docs
     // exports) on the greedy path untouched.
-    let numeric_spans = spans
-        .iter()
-        .filter(|s| is_numeric_cell(s.text.trim()))
-        .count();
-    if numeric_spans >= 10 && columns.len() <= config.max_table_columns {
-        let te_columns = detect_text_edge_columns(spans, config);
-        if te_columns.len() > columns.len()
-            && te_columns.len() >= 5
-            && te_columns.len() <= config.max_table_columns
-            && is_regular_lattice(&te_columns)
-        {
-            // Adopt the finer lattice ONLY when it still forms a fully valid
-            // grid. A sparse split that fails the quality gate would otherwise
-            // drop the whole table to prose — worse than the merged-column
-            // baseline. Probing here means the refinement can only refine a
-            // table that stays valid, never demote one.
-            let probe_rows = detect_rows(spans, config.row_tolerance);
-            if probe_rows.len() >= 2 {
-                let probe_grid = assign_spans_to_cells(spans, &te_columns, &probe_rows);
-                if validate_table_structure_internal(&probe_grid, config) {
-                    let probe_table = grid_to_table(&probe_grid, spans, None);
-                    if is_valid_table(&probe_table)
-                        && passes_spatial_quality_gate(&probe_table)
-                        && !looks_like_prose_paragraph(&probe_table)
-                    {
-                        columns = te_columns;
-                    }
-                }
-            }
+    let numeric = |s: &&TextSpan| is_numeric_cell(s.text.trim());
+    if edge_columns.len() > columns.len()
+        && edge_columns.len() >= 5
+        && edge_columns.len() <= config.max_table_columns
+        && is_regular_lattice(&edge_columns)
+        && spans.iter().filter(numeric).count() >= 10
+        && rows().len() >= 2
+    {
+        // Adopt the finer lattice ONLY when it still forms a fully valid
+        // grid. A sparse split that fails the quality gate would otherwise
+        // drop the whole table to prose — worse than the merged-column
+        // baseline. Probing here means the refinement can only refine a
+        // table that stays valid, never demote one.
+        if let Some(found) = table_of(&edge_columns) {
+            columns = edge_columns;
+            known = Some(found);
         }
     }
 
@@ -866,7 +862,7 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         return Vec::new();
     }
 
-    let rows = detect_rows(spans, config.row_tolerance);
+    let rows = rows();
     if rows.len() < 2 {
         return Vec::new();
     }
@@ -881,19 +877,11 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // columns can flip a borderline case that baseline rejected on the
     // quality gate into a spurious table (observed on annots.pdf link
     // lists and right_to_left_01.pdf Arabic prose in the 70-PDF sweep).
-    let orig_grid = assign_spans_to_cells(spans, &columns, &rows);
-    if !validate_table_structure_internal(&orig_grid, config) {
+    let list = |table: &Table| looks_like_bulleted_list(table) || looks_like_cjk_prose(table);
+    let known = known.or_else(|| table_of(&columns));
+    let Some((mut grid, mut found)) = known.filter(|(_, table)| !list(table)) else {
         return Vec::new();
-    }
-    let orig_table = grid_to_table(&orig_grid, spans, None);
-    if !is_valid_table(&orig_table)
-        || !passes_spatial_quality_gate(&orig_table)
-        || looks_like_prose_paragraph(&orig_table)
-        || looks_like_bulleted_list(&orig_table)
-        || looks_like_cjk_prose(&orig_table)
-    {
-        return Vec::new();
-    }
+    };
 
     // Issue #6/#5: drop "phantom" columns created by a single cell whose
     // words are spaced apart (e.g. an agenda "Receiving Dock Inspection"
@@ -905,28 +893,18 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     // re-joining the words into their true cell. Skipped for small
     // tables (< 3 rows) where every column legitimately spans all rows.
     if rows.len() >= 3 {
-        columns = filter_columns_by_row_coverage(&columns, &rows, spans);
-        if columns.len() < config.min_table_columns.max(2) {
+        let kept = filter_columns_by_row_coverage(&columns, rows, spans);
+        if kept.len() < config.min_table_columns.max(2) {
             return Vec::new();
         }
-    }
-
-    let table = |grid: &GridStructure| {
-        if !validate_table_structure_internal(grid, config) {
-            return None;
+        // With all columns kept, the grid is the one that passed.
+        if kept.len() < columns.len() {
+            match table_of(&kept).filter(|(_, table)| !list(table)) {
+                Some(new) => (grid, found) = new,
+                None => return Vec::new(),
+            }
         }
-        let table = grid_to_table(grid, spans, None);
-        let refused = !is_valid_table(&table)
-            || !passes_spatial_quality_gate(&table)
-            || looks_like_prose_paragraph(&table)
-            || looks_like_bulleted_list(&table)
-            || looks_like_cjk_prose(&table);
-        (!refused).then_some(table)
-    };
-    let grid = assign_spans_to_cells(spans, &columns, &rows);
-    let Some(found) = table(&grid) else {
-        return Vec::new();
-    };
+    }
     if lines_of_text(&grid, spans) {
         return Vec::new();
     }
@@ -936,7 +914,8 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
         joined.columns.len() >= config.min_table_columns.max(2)
             && divided_texts(joined, spans) * 10 <= joined.rows.len()
     });
-    vec![joined.as_ref().and_then(table).unwrap_or(found)]
+    let joined = joined.and_then(|joined| passes(&joined));
+    vec![joined.filter(|table| !list(table)).unwrap_or(found)]
 }
 
 #[derive(Debug, Clone)]
@@ -1139,12 +1118,8 @@ fn matching_cluster<'a, T>(
     None
 }
 
-fn detect_columns(
-    spans: &[TextSpan],
-    column_tolerance: f32,
-    merge_threshold: f32,
-    cap_to_pitch: Option<&TableDetectionConfig>,
-) -> Vec<ColumnCluster> {
+/// The left edges of the runs in clusters, from left to right.
+fn cluster_columns(spans: &[TextSpan], column_tolerance: f32) -> Vec<ColumnCluster> {
     // Sort span indices by X coordinate before clustering for deterministic results.
     let mut sorted_indices: Vec<usize> = (0..spans.len()).collect();
     sorted_indices
@@ -1174,7 +1149,12 @@ fn detect_columns(
 
     // Sort columns by center before merge pass.
     columns.sort_by(|a, b| crate::utils::safe_float_cmp(a.x_center, b.x_center));
+    columns
+}
 
+/// How close two columns are one: no closer than on the pitch of the table, if
+/// the columns that recur down the page have one.
+fn threshold_on_pitch(merge_threshold: f32, pitch_columns: &[ColumnCluster]) -> f32 {
     // `merge_threshold` is a fixed absolute-point gap; on its own it breaks
     // down as column count grows and the table's actual pitch shrinks (a
     // dense numeric table with a 12pt column pitch has every adjacent pair
@@ -1232,10 +1212,7 @@ fn detect_columns(
     // rows, which is what a column is. A dense numeric lattice still has those
     // on a regular pitch and keeps the cap; an indented index has too few to
     // clear the lattice floor and keeps the fixed threshold.
-    let pitch_columns = cap_to_pitch
-        .map(|c| detect_text_edge_columns(spans, c))
-        .unwrap_or_default();
-    let effective_merge_threshold = if is_regular_lattice(&pitch_columns) {
+    if is_regular_lattice(pitch_columns) {
         let mut gaps: Vec<f32> = pitch_columns
             .windows(2)
             .map(|w| w[1].x_center - w[0].x_center)
@@ -1250,15 +1227,16 @@ fn detect_columns(
         }
     } else {
         merge_threshold
-    };
+    }
+}
 
-    // Post-clustering merge pass: merge adjacent columns whose centers are
-    // within merge_threshold of each other or whose X ranges overlap.
+/// Merge neighbouring columns whose centres are within `merge_threshold` of
+/// each other or whose X ranges overlap.
+fn merge_columns(columns: Vec<ColumnCluster>, merge_threshold: f32) -> Vec<ColumnCluster> {
     let mut merged: Vec<ColumnCluster> = Vec::new();
     for col in columns {
         let should_merge = merged.last().is_some_and(|prev: &ColumnCluster| {
-            (col.x_center - prev.x_center).abs() < effective_merge_threshold
-                || col.x_min <= prev.x_max
+            (col.x_center - prev.x_center).abs() < merge_threshold || col.x_min <= prev.x_max
         });
         if should_merge {
             let prev = merged.last_mut().unwrap();
@@ -3024,10 +3002,7 @@ fn split_rows_by_text_positions(
                     Some(b)
                 };
 
-                let cell_spans = matching_indices
-                    .iter()
-                    .filter_map(|&idx| spans.get(idx).cloned())
-                    .collect::<Vec<_>>();
+                let cell_spans = words_of_cell(&matching_indices, spans);
 
                 new_row.cells.push(TableCell {
                     text: cell_text,
@@ -3361,10 +3336,7 @@ fn assign_spans_to_intersection_grid(
                 xs[ci + 1] - xs[ci],
                 ys[ri + 1] - ys[ri],
             );
-            let cell_spans = grid_spans[ri][ci]
-                .iter()
-                .filter_map(|&idx| spans.get(idx).cloned())
-                .collect::<Vec<_>>();
+            let cell_spans = words_of_cell(&grid_spans[ri][ci], spans);
 
             row.cells.push(TableCell {
                 text: cell_text,
@@ -4343,10 +4315,7 @@ fn grid_to_table(
                 .iter()
                 .filter_map(|&idx| spans.get(idx).and_then(|s| s.mcid))
                 .collect::<Vec<_>>();
-            let cell_spans = cell_span_indices
-                .iter()
-                .filter_map(|&idx| spans.get(idx).cloned())
-                .collect::<Vec<_>>();
+            let cell_spans = words_of_cell(cell_span_indices, spans);
 
             table_row.cells.push(TableCell {
                 text: cell_text,
@@ -4392,6 +4361,22 @@ fn grid_to_table(
         col_count: num_cols,
         bbox,
     }
+}
+
+/// The words of a cell. Those of lines that were put in reading order know
+/// their place, and stand in that order in the places that they take up.
+fn words_of_cell(indices: &[usize], spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut words: Vec<_> = indices.iter().filter_map(|&i| spans.get(i)).collect();
+    let placed = |word: &&TextSpan| word.rtl_place.is_some();
+    let mut order: Vec<_> = words.iter().copied().filter(placed).collect();
+    if order.len() > 1 {
+        order.sort_by_key(|word| word.rtl_place);
+        let slots = words.iter_mut().filter(|word| placed(word));
+        for (slot, word) in slots.zip(order) {
+            *slot = word;
+        }
+    }
+    words.into_iter().cloned().collect()
 }
 
 fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String {
@@ -4453,6 +4438,13 @@ fn extract_cell_text(cell_span_indices: &[usize], spans: &[TextSpan]) -> String 
     }
     lines.push(current_line);
 
+    // Words of a line that was put in reading order know their place in it.
+    for line in &mut lines {
+        if line.iter().all(|(span, _)| span.rtl_place.is_some()) {
+            line.sort_by_key(|(span, _)| span.rtl_place);
+        }
+    }
+
     lines
         .iter()
         .map(|line| {
@@ -4480,6 +4472,11 @@ fn cell_span_separator(prev: &TextSpan, current: &TextSpan) -> &'static str {
     // Already-present whitespace at the join point — never duplicate.
     if prev.text.ends_with(' ') || current.text.starts_with(' ') {
         return "";
+    }
+
+    if prev.rtl_place.is_some() && current.rtl_place.is_some() {
+        let gap = crate::pipeline::converters::has_horizontal_gap(prev, current);
+        return if gap { " " } else { "" };
     }
 
     let prev_end_x = prev.bbox.x + prev.bbox.width;
@@ -4881,6 +4878,33 @@ mod spatial_search_tests {
                 .unwrap();
             assert_eq!(nearest_center(&centers, point, true), reference);
         }
+    }
+
+    #[test]
+    fn a_table_without_lines_is_measured_once() {
+        let spans: Vec<_> = (0..40)
+            .flat_map(|i| [72.0, 144.0, 216.0].map(|x| span(x, 16.0 * i as f32)))
+            .collect();
+        let config = TableDetectionConfig::default();
+        TABLE_PROBES.with(|count| count.set(0));
+        let edges = detect_text_edge_columns(&spans, &config);
+        let clusters = cluster_columns(&spans, config.column_tolerance);
+        let columns = merge_columns(clusters, config.column_merge_threshold);
+        let rows = detect_rows(&spans, config.row_tolerance);
+        assign_spans_to_cells(&spans, &columns, &rows);
+        assert_eq!(
+            filter_columns_by_row_coverage(&columns, &rows, &spans).len(),
+            3
+        );
+        assert!(edges.len() >= 3);
+        let each_step_once = TABLE_PROBES.with(|count| count.replace(0));
+        assert_eq!(detect_tables_from_spans(&spans, &config).len(), 1);
+        // Each step looks at every run. What follows looks at every row.
+        let all = TABLE_PROBES.with(|count| count.get());
+        assert!(
+            all < each_step_once + spans.len(),
+            "{all}, {each_step_once}"
+        );
     }
 
     #[test]
