@@ -4,6 +4,7 @@
 //! ornament and skips it. Where a sign has a font of its own, "8.45 ± 0.05"
 //! becomes "8.45 0.05" and "SVA ≥ 40 mm" becomes "SVA 40 mm". Put such signs
 //! back between the words they stand between on the page.
+use super::pdf_evidence::right_to_left;
 use doctwill_pdf::layout::TextSpan;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -283,6 +284,12 @@ impl Text {
     }
 }
 
+/// Whether a character of the text is this sign of the page. The hyphen that a
+/// font calls a soft one shows as a hyphen on the page.
+fn stands_for(c: char, sign: char) -> bool {
+    c == sign || c == '\u{ad}' && dash(sign)
+}
+
 fn leading(text: &str, signs: &[char]) -> usize {
     text.len() - text.trim_start_matches(signs).len()
 }
@@ -298,8 +305,9 @@ fn after<'a>(text: &'a str, signs: &[Sign]) -> Option<(String, &'a str)> {
     let mut changed = false;
     for sign in signs {
         let at = leading(rest, &[' ']);
-        if rest[at..].starts_with(sign.c) {
-            let end = at + sign.c.len_utf8();
+        let next = rest[at..].chars().next();
+        if let Some(c) = next.filter(|c| stands_for(*c, sign.c)) {
+            let end = at + c.len_utf8();
             new.push_str(&rest[..end]);
             rest = &rest[end..];
         } else if !sign.alone {
@@ -328,8 +336,9 @@ fn before<'a>(text: &'a str, gap: &Gap, signs: &[Sign]) -> Option<(&'a str, Stri
     let mut changed = false;
     for sign in signs.iter().rev() {
         let end = rest.trim_end_matches(' ');
-        if end.ends_with(sign.c) {
-            let at = end.len() - sign.c.len_utf8();
+        let last = end.chars().next_back();
+        if let Some(c) = last.filter(|c| stands_for(*c, sign.c)) {
+            let at = end.len() - c.len_utf8();
             new.insert_str(0, &rest[at..]);
             rest = &rest[..at];
         } else if !sign.alone || marker(sign.c) || end.ends_with(dash) {
@@ -508,7 +517,8 @@ impl Restorer<'_> {
                 return;
             }
         }
-        let own = |sign: &Sign| text.contains(sign.c) || !left && sign.apart && dash(sign.c);
+        let there = |sign: &Sign| text.contains(|c| stands_for(c, sign.c));
+        let own = |sign: &Sign| there(sign) || !left && sign.apart && dash(sign.c);
         if signs.iter().any(|sign| sign.alone && own(sign)) {
             return;
         }
@@ -547,7 +557,16 @@ pub fn restore(spans: &[TextSpan], text: &str) -> Option<String> {
     let mut places: Vec<_> = page
         .gaps
         .iter()
-        .filter(|(_, gap)| {
+        .filter(|(at, gap)| {
+            // The lines are read from left to right here. In a word that is
+            // read from the right, a sign would come to stand at its other end.
+            let sides = page.letters[..**at].chars().next_back().into_iter();
+            if sides
+                .chain(page.letters[**at..].chars().next())
+                .any(right_to_left)
+            {
+                return false;
+            }
             let mut alone = gap.signs.iter().filter(|sign| sign.alone);
             // Many signs in a row lead the eye to the next column.
             alone.clone().count() < 4

@@ -3352,7 +3352,7 @@ impl PageRenderer {
                 }
                 Operator::Tf { font, size } => {
                     let gs = gs_stack.current_mut();
-                    gs.font = self.fonts.get(font).cloned();
+                    gs.font = self.fonts.get(font).cloned().map(Into::into);
                     gs.text_wmode = gs.font.as_ref().map_or(0, |f| f.wmode);
                     // Resolve CharProcs in the stream that selected the
                     // font, before Do can change the meaning of this name.

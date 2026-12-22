@@ -6,6 +6,9 @@
 //! A damaged part that the text can do without is left to [`mend`]. Only the
 //! beginning of one that breaks off is known then. After a wrong checksum
 //! nobody knows which bytes are the right ones, and nothing of it counts.
+//! A part that holds the text itself is read all the same, up to the first
+//! fault in its markup and with a notice, unless it can hide something. The
+//! numbers of a sheet can be wrong without a sign, so a sheet is left out.
 use super::{links, mend, package_limit};
 use crate::{services::Session, tree};
 use bytes::Bytes;
@@ -18,6 +21,9 @@ use std::{
     path::Path,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+/// The place of a sheet that is left out.
+const SHEET: &str = "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>";
 
 /// Whether a file can be read a second time: nobody has been asked anything yet. A picture that
 /// says its text itself asks nobody.
@@ -363,6 +369,72 @@ fn proven(space: &[u8], entry: &Entry<'_>, left: &mut usize) -> Result<Option<Ve
     Ok(None)
 }
 
+/// Whether a part holds text itself: a document, a slide, a sheet or the strings of a workbook.
+fn telling(format: Format, key: &str) -> bool {
+    match format {
+        // Some programs number it.
+        Format::Docx => key.starts_with("word/document") && key.ends_with(".xml"),
+        Format::Pptx => key.starts_with("ppt/slides/") && key.ends_with(".xml"),
+        Format::Xlsx | Format::Xlsm => {
+            key == "xl/sharedstrings.xml"
+                || key.starts_with("xl/worksheets/") && key.ends_with(".xml")
+        }
+        _ => key == "content.xml",
+    }
+}
+
+/// What a part with a wrong checksum says before the first fault in its markup, and whether that is
+/// all of it. `None` when nothing can be read, or when the part can hide something.
+fn doubtful(format: Format, body: &[u8]) -> Result<Option<(String, bool)>> {
+    let read = crate::xml_salvage::before_fault(format, body)?;
+    let told = |text: &str| format == Format::Pptx || text.contains("body>");
+    Ok(read.filter(|(text, _)| told(text) && !may_hide(format, text)))
+}
+
+/// Whether anything in a part hides what it stands on. The mark that does so can be damaged like every
+/// other byte, so a name that differs from it in one letter of four counts too. A mark of which less is
+/// left is not found.
+fn may_hide(format: Format, xml: &str) -> bool {
+    let marks: &[&str] = match format {
+        Format::Docx => &["vanish", "specVanish", "moveFrom", "hidden"],
+        Format::Pptx => &["hidden", "show"],
+        _ => &[
+            "display",
+            "visibility",
+            "is-hidden",
+            "hidden-text",
+            "hidden-paragraph",
+            "tracked-changes",
+        ],
+    };
+    let mark = |name: &str| {
+        marks.iter().any(|mark| {
+            let other = mark.bytes().zip(name.bytes()).filter(|(a, b)| a != b);
+            mark.len() == name.len() && other.count() * 4 <= mark.len()
+        })
+    };
+    // The style of an old drawing is one value.
+    if format == Format::Docx && xml.contains("visibility:hidden") {
+        return true;
+    }
+    let mut reader = Reader::from_str(xml);
+    loop {
+        let tag = match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => tag,
+            Ok(Event::Eof) => return false,
+            Ok(_) => continue,
+            Err(_) => return true,
+        };
+        // The styles of an OpenDocument file say of a sheet that it shows, too.
+        let mut names = tag.attributes().flatten().filter(|attribute| {
+            format == Format::Pptx || !matches!(attribute.value.as_ref(), "true" | "visible")
+        });
+        if mark(tag.local_name().as_ref()) || names.any(|a| mark(a.key.local_name().as_ref())) {
+            return true;
+        }
+    }
+}
+
 /// A package whose parts are all verified, what was wrong with it, and the parts that are missing
 /// from it, each with what could still be read of it.
 #[derive(Default)]
@@ -372,6 +444,60 @@ struct Rebuilt {
     /// The sheet that breaks off.
     cut: Option<String>,
     lost: HashMap<String, String>,
+    /// The parts with a wrong checksum that hold text, and how much of each is in the copy.
+    doubts: Vec<(String, Kept)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    All,
+    Beginning,
+    Nothing,
+}
+
+/// The faults of the parts whose checksum is wrong, each by the name that a reader of the file knows.
+/// A package that has lost all of its slides or shown sheets says nothing.
+fn doubted(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    format: Format,
+    doubts: Vec<(String, Kept)>,
+) -> Result<Vec<String>> {
+    let mut names = HashMap::new();
+    if format == Format::Pptx {
+        let (first, slides) = super::silent::slide_parts(zip).unwrap_or_default();
+        let numbers = (0..).map(|place| format!("slide {}", first.saturating_add(place)));
+        names.extend(slides.into_iter().zip(numbers));
+    } else if matches!(format, Format::Xlsx | Format::Xlsm) {
+        let links = crate::sheet_media::relations(zip, links::MAIN)?;
+        let parts: HashMap<_, _> = links.into_iter().map(|link| (link.id, link.part)).collect();
+        let main = tree::text(zip, links::MAIN)?;
+        let main = tree::parse(&main)?;
+        let sheets = main.descendants().filter(|node| {
+            node.has_tag_name("sheet") && !crate::visibility::away(node.attribute("state"))
+        });
+        names.extend(sheets.filter_map(|sheet| {
+            let part = parts.get(super::names::relationship(sheet, "id")?)?;
+            Some((part.clone(), format!("sheet {}", sheet.attribute("name")?)))
+        }));
+    }
+    let lost = doubts.iter().filter(|(_, kept)| *kept == Kept::Nothing);
+    if lost.filter(|(part, _)| names.contains_key(part)).count() >= names.len().max(1) {
+        return Err(invalid("no part passed its checksum"));
+    }
+    let faults = doubts.into_iter().map(|(part, kept)| {
+        let name = match names.get(&part) {
+            Some(name) => format!("{name} ({part})"),
+            None => part,
+        };
+        match kept {
+            Kept::All => format!("wrong checksum of {name}, so words of it can be wrong"),
+            Kept::Beginning => format!(
+                "wrong checksum of {name}, kept only what stands before the first fault, and words of it can be wrong"
+            ),
+            Kept::Nothing => format!("lost {name}, its checksum is wrong"),
+        }
+    });
+    Ok(faults.collect())
 }
 
 #[cold]
@@ -402,13 +528,25 @@ pub(crate) fn recover(
     if !known || !input.starts_with(b"PK\x03\x04") {
         return Ok(None);
     }
+    let rebuilt = rebuild(input, format, limits)?.unwrap_or_default();
+    let doubt = !rebuilt.doubts.is_empty();
+    match complete(input, format, rebuilt) {
+        // Then the wrong checksum is what there is to say.
+        Err(Error::Invalid(_) | Error::Io(_)) if doubt => Ok(None),
+        result => result,
+    }
+}
+
+/// Puts something in the place of the parts that are lost, and tells what is wrong with the package.
+fn complete(input: &[u8], format: Format, rebuilt: Rebuilt) -> Result<Option<(Bytes, String)>> {
     let Rebuilt {
         copy,
         mut faults,
         cut,
         lost,
-    } = rebuild(input, format, limits)?.unwrap_or_default();
-    let whole = faults.is_empty() && cut.is_none();
+        doubts,
+    } = rebuilt;
+    let whole = faults.is_empty() && cut.is_none() && doubts.is_empty();
     // The package can be whole, and one of its parts still hold nothing that can be read.
     let source = if whole { input } else { &copy };
     let mut notes = String::new();
@@ -420,6 +558,7 @@ pub(crate) fn recover(
     let workbook = matches!(format, Format::Xlsx | Format::Xlsm);
     let mut zip = ZipArchive::new(Cursor::new(copy.as_slice())).map_err(invalid)?;
     visibility(&mut zip, format)?;
+    faults.extend(doubted(&mut zip, format, doubts)?);
     if workbook {
         let main = tree::text(&mut zip, links::MAIN)?;
         let rels = tree::text(&mut zip, links::LINKS)?;
@@ -502,6 +641,7 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
     let mut at = 0;
     let mut cut = None;
     let mut lost = HashMap::new();
+    let mut doubts = Vec::new();
     let workbook = matches!(format, Format::Xlsx | Format::Xlsm);
     // The end of the space of a part: where the next one or the directory begins.
     let space = |at: usize| {
@@ -667,6 +807,32 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
             at = next.min(input.len());
             continue;
         }
+        // The data does not agree with its checksum, or stops making sense on the way.
+        if let Some(next) = next
+            && telling(format, &key)
+            && !(complete && verified(local, start + used, &body, listed))
+            && (complete || used < payload.len())
+        {
+            let strings = key == "xl/sharedstrings.xml";
+            let kept = match workbook {
+                // The strings before a fault keep their numbers.
+                true if strings => body.utf8_chunks().next().map(|s| (s.valid().into(), true)),
+                true => None,
+                false => doubtful(format, &body)?,
+            };
+            let (text, kept) = match kept {
+                Some((text, true)) => (text, Kept::All),
+                Some((text, false)) => (text, Kept::Beginning),
+                None if format == Format::Pptx => (super::slides::EMPTY.to_owned(), Kept::Nothing),
+                None if workbook => (SHEET.to_owned(), Kept::Nothing),
+                None => return Ok(None),
+            };
+            doubts.push((name.to_owned(), kept));
+            writer.start_file(name, stored).map_err(invalid)?;
+            writer.write_all(text.as_bytes())?;
+            at = next.min(input.len());
+            continue;
+        }
         if complete {
             require!(descriptor || used == packed);
             let (sum, n) = if descriptor {
@@ -777,6 +943,7 @@ fn rebuild(input: &[u8], format: Format, limits: Limits) -> Result<Option<Rebuil
         faults,
         cut,
         lost,
+        doubts,
     }))
 }
 

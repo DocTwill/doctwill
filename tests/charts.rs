@@ -799,11 +799,13 @@ fn a_chart_without_values_invents_none() {
         .replace("<c:v>7</c:v>", "<c:v> </c:v>");
     let nothing = space("<c:plotArea><c:lineChart/></c:plotArea>");
     let doc = workbook(&[empty, nothing]).load("empty.xlsx");
-    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. Series: Output. \
-        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n# Plan B";
+    // The names along its axis show, and the cells beside them stay empty.
+    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. \
+        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n\
+        | Category | Output |\n| --- | --- |\n| North |  |\n| South |  |\n\n# Plan B";
     assert!(doc.content.contains(expected), "{}", doc.content);
     assert_eq!(doc.content.matches("chart").count(), 2);
-    assert_eq!(doc.tables.len(), 2);
+    assert_eq!(doc.tables.len(), 3);
 }
 
 #[test]

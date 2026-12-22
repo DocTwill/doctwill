@@ -1,6 +1,10 @@
 //! OpenDocument text and presentations, and what spreadsheets share with them: the text of a
 //! paragraph, styles that hide things, and elements that stand for many rows or columns.
-use super::{bands::MAX_COLUMNS, media::Pictures, slide_feet::Feet};
+use super::{
+    bands::{LINE, MAX_COLUMNS},
+    media::Pictures,
+    slide_feet::Feet,
+};
 use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use roxmltree::{Node, NodeId};
@@ -140,8 +144,13 @@ impl Runs {
     }
 
     pub fn contains(&self, at: usize) -> bool {
+        self.end(at).is_some()
+    }
+
+    /// The end of the range with this row or column.
+    pub fn end(&self, at: usize) -> Option<usize> {
         let i = self.0.partition_point(|run| run.0 <= at);
-        i > 0 && at < self.0[i - 1].1
+        self.0[..i].last().map(|run| run.1).filter(|&end| at < end)
     }
 
     /// The index of a row or column among those that show.
@@ -260,6 +269,8 @@ pub(super) struct Styles<'a> {
     bold: HashSet<(&'a str, &'a str)>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: HashSet<&'a str>,
+    /// The heights of rows and the widths of columns below `bands::LINE`, in points.
+    sizes: HashMap<(&'a str, &'a str), f32>,
     /// The data styles, and those of the cell styles.
     patterns: HashMap<&'a str, Pattern<'a>>,
     data: HashMap<&'a str, &'a str>,
@@ -285,6 +296,22 @@ pub(super) struct Styles<'a> {
     pub concealed: std::cell::Cell<usize>,
     /// Pictures that do not show; a frame or group counts once.
     pub unseen: std::cell::Cell<usize>,
+}
+
+/// A length such as `0.45cm` in points.
+fn points(length: &str) -> Option<f32> {
+    let unit = length.trim();
+    let unit = unit.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+    let unit = match unit {
+        "cm" => 72.0 / 2.54,
+        "mm" => 7.2 / 2.54,
+        "in" => 72.0,
+        "pt" => 1.0,
+        "pc" => 12.0,
+        "px" => 0.75,
+        _ => return None,
+    };
+    parse_leading_number(length).map(|size| (size * unit) as f32)
 }
 
 /// Parse a leading finite floating-point number (including optional scientific
@@ -536,6 +563,7 @@ impl<'a> Styles<'a> {
             hidden: Option<bool>,
             bold: Option<bool>,
             secret: Option<bool>,
+            size: Option<f32>,
             cropped: Option<bool>,
             data: Option<&'a str>,
             list: Option<&'a str>,
@@ -585,6 +613,14 @@ impl<'a> Styles<'a> {
                     let hidden = match tag(set) {
                         "table-properties" => attr(set, "display").map(|v| v == "false"),
                         "drawing-page-properties" => attr(set, "visibility").map(|v| v == "hidden"),
+                        "table-row-properties" => {
+                            own.size = attr(set, "row-height").and_then(points);
+                            None
+                        }
+                        "table-column-properties" => {
+                            own.size = attr(set, "column-width").and_then(points);
+                            None
+                        }
                         "table-cell-properties" => {
                             own.secret = attr(set, "cell-protect")
                                 .map(|v| v.split(' ').any(|v| v == "hidden-and-protected"));
@@ -629,6 +665,7 @@ impl<'a> Styles<'a> {
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
+            let mut size = None;
             // A chain of parents can be a circle in a damaged file.
             for _ in 0..32 {
                 let Some(style) = next.and_then(|name| all.get(&(family, name))) else {
@@ -637,6 +674,7 @@ impl<'a> Styles<'a> {
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
                 secret = secret.or(style.secret);
+                size = size.or(style.size);
                 cropped = cropped.or(style.cropped);
                 data = data.or(style.data);
                 list = list.or(style.list);
@@ -658,6 +696,8 @@ impl<'a> Styles<'a> {
             if hidden == Some(true) {
                 styles.hidden.insert((family, name));
             }
+            let size = size.filter(|&size| size < LINE);
+            (styles.sizes).extend(size.map(|size| ((family, name), size)));
             if family == "paragraph" && list == Some("") {
                 styles.unlisted.insert(name);
             }
@@ -711,6 +751,14 @@ impl<'a> Styles<'a> {
     pub fn hides(&self, family: &str, node: Element<'_>) -> bool {
         !self.hidden.is_empty()
             && attr(node, "style-name").is_some_and(|name| self.hidden.contains(&(family, name)))
+    }
+
+    /// The height of a row or the width of a column in points, if that is small.
+    pub fn size(&self, family: &str, node: Element<'_>) -> Option<f32> {
+        if self.sizes.is_empty() {
+            return None;
+        }
+        (self.sizes.get(&(family, attr(node, "style-name")?))).copied()
     }
 
     pub fn is_bold(&self, family: &str, name: &str) -> bool {
@@ -1465,10 +1513,7 @@ pub(super) fn parse(
         reader.block(out, node, 0)?;
     }
     reader.notes(out, 0)?;
-    let feet = std::mem::take(&mut reader.feet).into_values();
-    if !feet.is_empty() {
-        out.field("page_furniture", feet);
-    }
+    std::mem::take(&mut reader.feet).report(out);
     if let Some(ms) = margin_styles.as_mut() {
         reader.emit_odt_margins(out, ms, &odt_masters, false, &mut seen_margins)?;
         reader.styles.concealed.set(
@@ -2081,10 +2126,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 
     /// What stands at the edge of a slide, behind its text: its own frames for a header, a foot, a date
-    /// or its number, and then what it shows of its master. Words that an earlier slide has said there
-    /// leave the text.
+    /// or its number, and then what it shows of its master.
     fn feet(&mut self, out: &mut Builder, page: Element<'a>, depth: usize) -> Result<()> {
-        let slide = self.slide;
         for frame in page.children().filter(|n| is_foot(*n)) {
             if self.styles.gone(frame) {
                 self.block(out, frame, depth)?;
@@ -2099,8 +2142,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 if matches!(tag(node), "p" | "h") {
                     let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
                     let text = text.trim();
-                    if !text.is_empty() && self.feet.keeps(slide, place, text) {
-                        out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+                    if !text.is_empty() {
+                        self.feet.write(out, self.slide, place, text)?;
                     }
                 } else {
                     stack.extend(node.children().rev().filter(|n| n.is_element()));
@@ -2119,7 +2162,6 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let mut seen: HashSet<String> = HashSet::new();
-        let slide = self.slide;
         for (kind, use_attr, switch) in [
             ("header", "use-header-name", "display-header"),
             ("footer", "use-footer-name", "display-footer"),
@@ -2129,9 +2171,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 && let Some(name) = attr(page, use_attr)
                 && let Some(&text) = self.decls.get(&(kind, name))
                 && seen.insert(text.to_owned())
-                && self.feet.keeps(slide, edge(kind), text)
             {
-                out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+                self.feet.write(out, self.slide, edge(kind), text)?;
             }
         }
         let Some(master) = attr(page, "master-page-name").and_then(|key| self.masters.get(key))
@@ -2179,9 +2220,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     if !trimmed.is_empty()
                         && !(untyped && is_field_stub)
                         && seen.insert(trimmed.into())
-                        && self.feet.keeps(slide, place, trimmed)
                     {
-                        out.block(trimmed, Kind::Text, Source::Slide { slide }, None)?;
+                        self.feet.write(out, self.slide, place, trimmed)?;
                     }
                 } else {
                     stack.extend(node.children().rev().filter(|n| n.is_element()));

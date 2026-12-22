@@ -1,7 +1,7 @@
-"""Check automatic XLS routing, row fidelity and exact differences with the conversion path.
+"""Check the rows of old XLS workbooks against xlrd and, on request, against a LibreOffice conversion.
 
 The compatibility hash uses the original workbook verifier. Independent
-xlrd checks read the stored BIFF cells for workbooks routed to Rust.
+xlrd checks read the stored BIFF cells.
 """
 
 import argparse

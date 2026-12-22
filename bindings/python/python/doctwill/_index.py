@@ -13,6 +13,8 @@ GAP = "  "
 # there a pipe did no measurable harm.
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
+# A small one of these shares its passage with the text beside it (`_beside`).
+FIGURES = frozenset({"table", "chart"})
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
 # A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
 # its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
@@ -67,13 +69,15 @@ def lettered(packet, text: str) -> str:
 
 
 def shared(packet: dict):
-    """The place [start, end) of the table in a passage that also shows the text beside it (`_beside`), else None."""
-    if packet.get("kind") != "table":
+    """The place [start, end) of the table or chart in a passage that also shows the text beside it (`_beside`), else
+    None."""
+    kind = packet.get("kind")
+    if kind not in FIGURES:
         return None
     evidence = packet.get("evidence") or ()
     if "kind" not in next(iter(evidence), {}):
         return None
-    return next((e["span"] for e in evidence if e["kind"] == "table" and "span" in e), None)
+    return next((e["span"] for e in evidence if e["kind"] == kind and "span" in e), None)
 
 
 def projections(packet: dict):
