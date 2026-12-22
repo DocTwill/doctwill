@@ -59,3 +59,20 @@ def test_two_numbers_of_a_plan_are_not_joined_by_a_point(tmp_path):
     draws += [show(chars, text, 60 + 17 * n, 180) for n, text in enumerate(["38", "39"])]
     found = read(tmp_path, chars, [*draws, *table(chars)])
     assert [line for line in found if "3" in line] == ["38 39"]
+
+
+def test_a_table_parts_the_items_around_it(tmp_path):
+    """The items of a list are the titles of tables: each stands above its own."""
+    chars = signs(*ITEMS, "-")
+    draws = []
+    for text, y in zip(ITEMS, (284, 270, 146), strict=True):
+        draws += [show(chars, "-", 374, y), right(chars, text, 356, y)]
+    found = "\n".join(read(tmp_path, chars, [*draws, *table(chars, top=250), *table(chars, top=120)]))
+    first = found.index(ROW)
+    places = [
+        found.index(f"- {ITEMS[0]}\n- {ITEMS[1]}"),
+        first,
+        found.index(f"- {ITEMS[2]}"),
+        found.rindex(ROW),
+    ]
+    assert places == sorted(places) and first < places[-1]

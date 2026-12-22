@@ -8,7 +8,7 @@ use super::{Desk, Positions, clean_key, compose::displayed, links, paint, row_or
 use crate::pdf_numbers::Values;
 use doctwill_core::quietly;
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// Some paragraphs of the page, one of its tables, or a line of its furniture.
 #[derive(Debug, PartialEq)]
@@ -79,8 +79,8 @@ pub(super) fn read(
     // A paragraph without a place of its own stands behind the one before.
     let mut last = Rect::new(0., f32::MAX, 0., 0.);
     let mut paragraphs = Vec::new();
-    for text in view.split("\n\n").filter(|p| !p.trim().is_empty()) {
-        last = positions.start(text).unwrap_or(last);
+    for text in parted(&spans, &view, areas) {
+        last = positions.start(&text).unwrap_or(last);
         paragraphs.push((last, text));
     }
     let places: Vec<Rect> = paragraphs.iter().map(|p| p.0).collect();
@@ -95,13 +95,66 @@ pub(super) fn read(
             (Some(table), _) => out.push(Piece::Table(table)),
             (None, Some(Piece::Text(text))) => {
                 text.push_str("\n\n");
-                text.push_str(paragraphs[at].1);
+                text.push_str(&paragraphs[at].1);
             }
-            (None, _) => out.push(Piece::Text(paragraphs[at].1.to_owned())),
+            (None, _) => out.push(Piece::Text(paragraphs[at].1.to_string())),
         }
     }
     out.extend(pieces(feet));
     Some((spans, out))
+}
+
+/// The paragraphs of the view. It knows of no table and joins the items of a list that stand above and below one, so
+/// such a list falls into the items between the tables.
+fn parted<'a>(spans: &[TextSpan], view: &'a str, areas: &[Rect]) -> Vec<Cow<'a, str>> {
+    let paragraphs = || view.split("\n\n").filter(|p| !p.trim().is_empty());
+    let several = |p: &str| p.trim().contains('\n') && !p.contains("```");
+    if !paragraphs().any(several) {
+        return paragraphs().map(Cow::from).collect();
+    }
+    let mut positions = Positions::new(spans, clean_key);
+    let mut out = Vec::new();
+    for text in paragraphs() {
+        let (mut from, mut at) = (0, 0);
+        let mut above: Option<Rect> = None;
+        for line in text.split_inclusive('\n') {
+            let place = positions.start(line);
+            let table = |(a, b)| areas.iter().any(|t| between(&a, t, &b));
+            if several(text) && above.zip(place).is_some_and(table) {
+                out.push(list(&text[from..at]));
+                from = at;
+            }
+            above = place.or(above);
+            at += line.len();
+        }
+        out.push(match from {
+            0 => text.into(),
+            _ => list(&text[from..]),
+        });
+    }
+    out
+}
+
+/// Some items of a list as a list of their own, whose first item stands at the edge.
+fn list(items: &str) -> Cow<'_, str> {
+    let items = items.trim_end_matches('\n');
+    let inset = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = inset(items);
+    if first == 0 {
+        return items.into();
+    }
+    let lines = items.split_inclusive('\n');
+    lines
+        .map(|line| &line[inset(line).min(first)..])
+        .collect::<String>()
+        .into()
+}
+
+/// Whether a table stands below one line and above another one.
+fn between(above: &Rect, table: &Rect, below: &Rect) -> bool {
+    let middle = table.y + 0.5 * table.height;
+    let beside = |r: &Rect| r.x < table.x + table.width && table.x < r.x + r.width;
+    above.y >= middle && below.y + below.height <= middle && (beside(above) || beside(below))
 }
 
 /// The view with the rows of its values in order. A reading by lines that falls into more pieces than the
@@ -235,6 +288,26 @@ mod tests {
             [0, 3, 1, 2]
         );
         assert_eq!(order(&[], &[], &[second, table]), [1, 0]);
+    }
+
+    #[test]
+    fn a_table_stands_between_the_line_above_it_and_the_line_below() {
+        let table = at(50., 300., 500., 100.);
+        let (above, below) = (at(60., 420., 200., 12.), at(60., 270., 200., 12.));
+        assert!(between(&above, &table, &below));
+        assert!(!between(&below, &table, &above));
+        assert!(!between(&above, &table, &at(60., 402., 200., 12.)));
+        // The list of another column goes on beside the table.
+        let beside = |y: f32| at(560., y, 40., 12.);
+        assert!(!between(&beside(420.), &table, &beside(270.)));
+    }
+
+    #[test]
+    fn the_items_behind_a_table_begin_a_list_at_the_edge() {
+        let items = "    - in the third level\n      - below it\n    - beside it\n- in the first\n";
+        let shown = "- in the third level\n  - below it\n- beside it\n- in the first";
+        assert_eq!(list(items), shown);
+        assert_eq!(list("- one\n  - two\n"), "- one\n  - two");
     }
 
     #[test]
