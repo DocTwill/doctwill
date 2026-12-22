@@ -362,9 +362,9 @@ def _form(content, box="0 0 612 792", more=""):
     return _stream(content.encode(), head.encode())
 
 
-def _picture(shade):
+def _picture(shade, more=b""):
     head = b"/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceGray"
-    return _stream(bytes([shade] * 64), head)
+    return _stream(bytes([shade] * 64), head + more)
 
 
 def _hex(text):
@@ -452,6 +452,10 @@ def _pieces(x, y, text, count=8):
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
 SHEET = "1 g 0 0 612 792 re f 0 g\n"
+SCAN = "q 612 0 0 792 0 0 cm /X1 Do Q\n"
+WHITE_LAYER = "1 g\n" + "".join(
+    _t(80, 640 - 16 * n, f"SEEN_{n} the words of a scan stand under its picture") for n in range(12)
+)
 STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
 LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
 CROP = "/CropBox[100 100 500 700]"
@@ -644,6 +648,48 @@ UNSEEN = {
         FORM,
         "",
         {6: _picture(230)},
+    ),
+    # Recognised text in white under the picture: NAPS2, press services.
+    "a scan over its white words": (WHITE_LAYER + SCAN, FORM, "", {6: _picture(230)}),
+    "a white sheet and a scan over white words": (WHITE_LAYER + SHEET + SCAN, FORM, "", {6: _picture(230)}),
+    "a scan in strips over its white words": (
+        WHITE_LAYER + "".join(f"q 612 0 0 99 0 {693 - 99 * i} cm /X1 Do Q\n" for i in range(8)),
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a cutting over its white words": (
+        BODY.replace("704", "706")
+        + WHITE_LAYER
+        + _t(80, 40, "LEAK_below it")
+        + "q 500 0 0 600 60 60 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a black bar over white words under a scan": (
+        WHITE_LAYER + _t(72, 200, "LEAK_barred") + "0 g 70 195 200 20 re f\n" + SCAN,
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a photo over the white foot of a page": (
+        "1 g\n" + _t(72, 40, "LEAK_foot of page 30") + SCAN + "1 g\n" + _t(72, 600, "SEEN_title"),
+        FORM,
+        "",
+        {6: _picture(20)},
+    ),
+    "a small photo over white words": (
+        BODY + WHITE_LAYER.replace("SEEN", "LEAK") + "q 500 0 0 300 60 380 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(230)},
+    ),
+    "a picture that shines through over white words": (
+        BODY + WHITE_LAYER.replace("SEEN", "LEAK") + SCAN,
+        FORM,
+        "",
+        {6: _picture(230, b"/SMask 7 0 R"), 7: _picture(20)},
     ),
     # Clipped away.
     "clipped": (BODY + "q 0 0 9 9 re W n\n" + _t(200, 600, "LEAK_out") + "Q\n" + _t(72, 580, "SEEN_after"),),

@@ -63,6 +63,9 @@ const ALL: u16 = 0x1ff;
 /// Letters that say something without the rest of their word. Few words of any
 /// language are as long.
 const REST: usize = 16;
+/// Letters of a page of text. A title or the foot of a page that a photo covers
+/// has some tens of them, the text layer of a scan a thousand or more.
+const LAYER: usize = 200;
 /// The width in points of a line that text can lie on or under.
 const BAND: f32 = 3.0;
 /// Forms within forms deeper than this are drawn by no real producer.
@@ -959,6 +962,9 @@ struct Run {
     /// The same as the clip leaves it, before words are made whole. None for
     /// text that no clip cuts.
     cut: Option<Vec<u16>>,
+    /// Both for text in the colour of its ground, without that judgement. A
+    /// picture that is painted over it takes the ground away.
+    pale: Option<Pale>,
     /// Other runs at the same place give all letters that this one loses.
     copy: bool,
     /// Not painted: the text layer of a scan, or hidden text.
@@ -1128,8 +1134,18 @@ struct Sequence {
     replaced: Option<Replaced>,
 }
 
-/// A run, its points without and with the ground, and its core.
-type Hidden = (usize, Option<Vec<u16>>, Option<Vec<u16>>, Area);
+/// What a clip leaves of each glyph, and which of its points show.
+type Pale = Box<(Option<Vec<u16>>, Vec<u16>)>;
+
+/// A run, its points without and with the ground, the same for text in the
+/// colour of its ground, and its core.
+type Hidden = (
+    usize,
+    Option<Vec<u16>>,
+    Option<Vec<u16>>,
+    Option<Pale>,
+    Area,
+);
 
 struct Walk<'d> {
     doc: &'d PdfDocument,
@@ -1159,6 +1175,8 @@ struct Walk<'d> {
     /// the page that pictures have covered since then.
     sheet: Vec<Hidden>,
     scan: Area,
+    /// Whether there is text in the colour of its ground.
+    pale: bool,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1191,6 +1209,7 @@ impl<'d> Walk<'d> {
             notes: Vec::new(),
             sheet: Vec::new(),
             scan: Area::NONE,
+            pale: false,
             last: None,
             off: 0,
             traced: None,
@@ -1581,8 +1600,9 @@ impl<'d> Walk<'d> {
             let run = &self.runs[index];
             let core = run.core;
             if sheet {
-                let before = (index, run.cut.clone(), run.points.clone(), core);
-                self.sheet.push(before);
+                let (cut, points) = (run.cut.clone(), run.points.clone());
+                self.sheet
+                    .push((index, cut, points, run.pale.clone(), core));
             }
             let free = if paint.covers(&core) {
                 vec![0; run.count]
@@ -1599,11 +1619,14 @@ impl<'d> Walk<'d> {
             };
             let run = &mut self.runs[index];
             let points = run.points.get_or_insert_with(|| vec![ALL; free.len()]);
-            for points in run.cut.iter_mut().chain([&mut *points]) {
+            let pale = run.pale.iter_mut().map(|pale| &mut **pale);
+            let pale = pale.flat_map(|(cut, points)| cut.iter_mut().chain([points]));
+            for points in run.cut.iter_mut().chain([&mut *points]).chain(pale) {
                 let pairs = points.iter_mut().zip(&free);
                 pairs.for_each(|(points, free)| *points &= free);
             }
-            let mut left = run.cut.iter().chain([&*points]).flatten();
+            let pale = run.pale.iter().map(|pale| &pale.1);
+            let mut left = run.cut.iter().chain([&*points]).chain(pale).flatten();
             if left.all(|points| *points == 0) {
                 // Nothing more can happen to it.
                 run.core = Area::NONE;
@@ -1700,13 +1723,14 @@ impl<'d> Walk<'d> {
             mark: marks.first().copied(),
             points: None,
             cut: None,
+            pale: None,
             copy: false,
             layer: marks.is_empty() && !clips,
             clips,
             continued: false,
         };
-        let (points, cut) = if self.too_small(&run) || clips && marks.is_empty() {
-            (Some(vec![0; count]), None)
+        let (points, cut, pale) = if self.too_small(&run) || clips && marks.is_empty() {
+            (Some(vec![0; count]), None, None)
         } else {
             let inside = self.may(state.clip.points) && state.clip.covers(&core);
             let clip = (!inside).then_some(&state.clip);
@@ -1714,9 +1738,17 @@ impl<'d> Walk<'d> {
                 !marks.is_empty() && self.faint(&marks, &core) && !run.kind.coloured(self.doc);
             let compare = clip.is_some() || faint;
             let found = compare.then(|| self.compare(&run, operands, clip, &marks, faint));
-            found.map_or((None, None), |(points, cut)| (Some(points), cut))
+            found.map_or((None, None, None), |(points, cut, pale)| {
+                (Some(points), cut, pale)
+            })
         };
-        self.runs.push(Run { points, cut, ..run });
+        self.pale |= pale.is_some();
+        self.runs.push(Run {
+            points,
+            cut,
+            pale,
+            ..run
+        });
         self.last = Some(index);
         if clips {
             let first = match state.letters.is_empty() {
@@ -1781,7 +1813,8 @@ impl<'d> Walk<'d> {
     }
 
     /// The points of each glyph that the clip lets through and that stand out
-    /// from what lies under them, and what the clip leaves if it cuts any.
+    /// from what lies under them, what the clip leaves if it cuts any, and both
+    /// without the ground if that takes any away.
     fn compare(
         &mut self,
         run: &Run,
@@ -1789,12 +1822,12 @@ impl<'d> Walk<'d> {
         clip: Option<&Clip>,
         marks: &[Mark],
         faint: bool,
-    ) -> (Vec<u16>, Option<Vec<u16>>) {
+    ) -> (Vec<u16>, Option<Vec<u16>>, Option<Pale>) {
         let work = clip.map_or(0, |clip| clip.points) + run.count * GLYPH;
         if !self.may(work) {
-            return (vec![0; run.count], None);
+            return (vec![0; run.count], None, None);
         }
-        let mut cut = None;
+        let (mut cut, mut pale) = (None, None);
         let mut found = vec![ALL; run.count];
         let mut spots = Vec::with_capacity(run.count);
         run.kind
@@ -1829,6 +1862,7 @@ impl<'d> Walk<'d> {
             };
             let all = stand_out.iter().all(|points| *points == ALL);
             if !(all || self.striped(&run.core, marks) || self.on_sign(&run.core, marks)) {
+                pale = (!run.clips).then(|| Box::new((cut.clone(), found.clone())));
                 for points in cut.iter_mut().chain([&mut found]) {
                     let pairs = points.iter_mut().zip(&stand_out);
                     pairs.for_each(|(points, stand_out)| *points &= stand_out);
@@ -1837,9 +1871,9 @@ impl<'d> Walk<'d> {
         }
         if !self.may(0) {
             found.fill(0);
-            cut = None;
+            (cut, pale) = (None, None);
         }
-        (found, cut)
+        (found, cut, pale)
     }
 
     /// Whether text stands out from a larger sign, such as the triangle of a
@@ -1885,10 +1919,13 @@ impl<'d> Walk<'d> {
     }
 
     /// A picture as large as the page is a scan of it. What the page has under
-    /// it, and under a sheet that is painted before it, is its text layer.
+    /// it, and under a sheet that is painted before it, is its text layer. Some
+    /// producers write it in white, also under the scan of a cutting that fills
+    /// most of its page. The colour of so many letters then says nothing.
     fn uncover(&mut self, state: &State, id: ObjectRef) {
         let through = state.mixed || state.masked || state.mixed_group;
-        if self.sheet.is_empty() || self.off > 0 || through || state.marks()[0].1 < 1.0 {
+        let none = self.sheet.is_empty() && !self.pale;
+        if none || self.off > 0 || through || state.marks()[0].1 < 1.0 {
             return;
         }
         let picture = self.doc.load_object(id);
@@ -1912,9 +1949,25 @@ impl<'d> Walk<'d> {
         let goes_on = same(0) && touch(1) || same(1) && touch(0);
         self.scan = if goes_on { self.scan.join(&new) } else { new };
         if self.scan.covers(&self.most()) {
-            for (index, cut, points, core) in std::mem::take(&mut self.sheet) {
+            for (index, cut, points, pale, core) in std::mem::take(&mut self.sheet) {
                 let run = &mut self.runs[index];
-                (run.cut, run.points, run.core) = (cut, points, core);
+                (run.cut, run.points, run.pale, run.core) = (cut, points, pale, core);
+            }
+        }
+        if self.pale && 2.0 * self.scan.size() > self.page.size() && self.may(self.runs.len()) {
+            let scan = self.scan;
+            let under = |run: &Run| {
+                let shows = |pale: &Pale| pale.1.iter().any(|points| *points > 0);
+                scan.covers(&run.core) && run.pale.as_ref().is_some_and(shows)
+            };
+            let letters = self.runs.iter().filter(|run| under(run));
+            if letters.map(|run| run.count).sum::<usize>() < LAYER {
+                return;
+            }
+            for run in self.runs.iter_mut().filter(|run| under(run)) {
+                if let Some((cut, points)) = run.pale.as_deref() {
+                    (run.cut, run.points) = (cut.clone(), Some(points.clone()));
+                }
             }
         }
     }
