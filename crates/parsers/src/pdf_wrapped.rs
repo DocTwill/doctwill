@@ -767,6 +767,10 @@ impl Wrapped {
         if inside.is_some_and(|n| n >= whole) {
             return Some(Fate::Pair);
         }
+        // One letter by itself is no second half of a word: "II- o cargo".
+        if !long(&right) {
+            return Some(Fate::Open);
+        }
         // "leftand" can be a slip where "left" stands alone more often.
         let slip = whole == 0 || alone.of(&left) >= whole;
         if slip && SURE.contains(&right.as_str()) {
