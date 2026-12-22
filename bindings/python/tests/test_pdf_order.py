@@ -627,3 +627,63 @@ def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
     painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
     doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
     assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())
+
+
+TITLES = [
+    [
+        "Creation of a division for the south and of a division",
+        "for the east of Europe",
+        "and for the north of Asia",
+    ],
+    [
+        "Return of the division of the countries in Latin America",
+        "to the group of experts",
+        "of the United Nations",
+    ],
+    [
+        "Declaration on the aims and on the work of the group",
+        "of experts on geographical",
+        "names in all languages",
+    ],
+]
+BODY = [
+    "The Conference,",
+    "Noting that the group of experts has done the work that it was given,",
+    "Noting also that the names of many places are written in several ways,",
+    "Recalling what it said on the names of places in its first resolution,",
+    "Recommends as follows.",
+    "The group meets again before the next conference, in the same place,",
+    "and tells the conference what it has found.",
+]
+
+
+@pytest.mark.parametrize("lines", [1, 2, 3])
+def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
+    """Its second line stands between the numbers, as the label of several table rows does."""
+    content, top, expected = b"", 80, ""
+    for number, title in enumerate(TITLES, 1):
+        content += t(90, top, f"VI/{number}", font=b"F2")
+        for line in title[:lines]:
+            content += t(135, top, line, font=b"F2")
+            top += 12
+        expected += f"VI/{number}" + "".join(title[:lines])
+        for line in BODY:
+            top += 12
+            content += t(90, top, line)
+            expected += line
+        top += 30
+    path = write(
+        tmp_path / "hang.pdf",
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
+            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
+            **FONTS,
+        },
+    )
+    text = doctwill.load(path).content
+    assert key(text) == key(expected), text
