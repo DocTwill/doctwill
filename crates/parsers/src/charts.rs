@@ -249,7 +249,7 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
 
 /// Whether the look of a run raises or lowers its text. The height is a part of the size of the
 /// letters.
-fn raised(look: Node<'_, '_>) -> Option<Script> {
+pub(super) fn raised(look: Node<'_, '_>) -> Option<Script> {
     match look
         .attribute("baseline")?
         .trim_end_matches('%')
@@ -544,7 +544,7 @@ fn printed<'a>(
             });
         // The same words say nothing more when some of them are raised.
         let repeats = |text: &str| {
-            let words: String = scripts::parts(text).map(|(_, words)| words).collect();
+            let words = scripts::bare(text);
             words == category || words == item.name
         };
         let mut text = match &typed {
