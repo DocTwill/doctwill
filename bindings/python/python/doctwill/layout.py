@@ -547,6 +547,27 @@ class DocumentGraph:
         return chunks
 
 
+# A Markdown link. Its words can hold a picture, and its target one level of parentheses.
+_LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
+# The most characters of a link behind a cut: more than most programs allow a web address.
+_LONGEST_LINK = 4096
+
+
+def _boundary(text, end):
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
+    but before a link and not inside it. The cut stays in the second half, so a longer link is cut."""
+    half = end // 2
+    space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    end = space + 1 if space >= 0 else end
+    if text.find("](", half, end + _LONGEST_LINK) >= 0:
+        for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
+            if link.start() >= end:
+                break
+            if link.end() > end and link.start():
+                return link.start()
+    return end
+
+
 def _split(text, prefix, budget, measure):
     """Cut only between Unicode characters, preferring a word boundary.
 
@@ -572,9 +593,9 @@ def _split(text, prefix, budget, measure):
                     continue
                 raise ValueError("One character exceeds max_size")
             if low < len(text):
-                at = max(text.rfind(c, low // 2, low) for c in (" ", "\n", "。"))
-                if at >= 0 and measure(prefix + text[: at + 1]) <= budget:
-                    low = at + 1
+                at = _boundary(text, low)
+                if measure(prefix + text[:at]) <= budget:
+                    low = at
         yield prefix + text[:low]
         text = text[low:]
         done += low
@@ -592,8 +613,7 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
             return 0
         end = len(text) if at >= len(stops) - 1 else min(len(text), stops[at] - done)
         if end < len(text):
-            space = max(text.rfind(c, end // 2, end) for c in (" ", "\n", "。"))
-            end = space + 1 if space >= 0 else end
+            end = _boundary(text, end)
         over = measure(prefix + text[:end]) - budget
         if over <= 0:
             return end
