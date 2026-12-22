@@ -5,6 +5,7 @@ use super::{
     values::{asked, guarded, private, public},
     words::{Built, Thing, list},
 };
+use crate::folders::{self, Last};
 
 /// Stands for a value that the code computes in a way that has no words.
 const NO_WORDS: &str = "a value that has no words here";
@@ -264,7 +265,10 @@ impl Line<'_> {
             false => None,
         };
         let told = match grows(&t[..at + 2], value) {
-            _ if path.is_some() => path.map(|path| (format!("{verb} {path}"), vec![])),
+            _ if path.is_some() => path.map(|path| {
+                let file = folders::path(&path, Last::File);
+                (format!("{verb} {file}"), vec![])
+            }),
             Some((_, more)) => self.words(|teller| teller.part(more)).map(|(text, uses)| {
                 (
                     format!("puts {text} behind the {} of the email", t.raw(at + 1)),
@@ -410,7 +414,10 @@ impl Line<'_> {
             let hidden = at >= from || !name.is_empty() && private(arg.raw(0));
             let told = match hidden && !matches!(value.key(0), "true" | "false") {
                 true => Some(("a value that is not shown".to_owned(), vec![])),
-                false if at == 0 && files(method) => self.built(Built::File, value),
+                false if at == 0 && files(method) => {
+                    let folder = method.contains("folder");
+                    self.built(if folder { Built::Folder } else { Built::File }, value)
+                }
                 false => self.words(|teller| teller.part(value)),
             };
             unknown += usize::from(told.is_none());
@@ -522,19 +529,20 @@ impl Line<'_> {
         if value.is_empty() {
             return false;
         }
+        let what = match name {
+            "mkdir" | "rmdir" => Built::Folder,
+            "name" => Built::Either,
+            _ if action == "file" => Built::File,
+            _ => Built::Words,
+        };
         let mut uses = vec![];
         let mut known = true;
         let mut part = |value: &Words| {
-            if action == "file"
+            if let Some(last) = what.last()
                 && let Some(path) = self.state.places.path_text(value)
             {
-                return path;
+                return folders::path(&path, last).into_owned();
             }
-            let what = if action == "file" {
-                Built::File
-            } else {
-                Built::Words
-            };
             let told = self.built(what, value);
             known &= told.is_some();
             let (text, more) = told.unwrap_or_else(|| (NO_WORDS.to_owned(), vec![]));

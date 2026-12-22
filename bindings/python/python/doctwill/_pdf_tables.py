@@ -159,6 +159,12 @@ def _caption(block):
     )
 
 
+def near(upper, lower):
+    """Whether what stands in the box `upper` can belong to what stands in `lower` below it: not far above it, and over
+    a part of its width."""
+    return min(upper[2], lower[2]) > max(upper[0], lower[0]) and lower[1] - upper[3] < _APART
+
+
 def _next_to(rows, index, step):
     """The table that a caption can name, in one direction. Between them there can be only other tables
     and their captions, as where tables stand side by side."""
@@ -168,9 +174,7 @@ def _next_to(rows, index, step):
             area = block.source.get("bbox_pt")
             if not (box and area):
                 return block
-            shared = min(box[2], area[2]) - max(box[0], area[0])
-            gap = area[1] - box[3] if step > 0 else box[1] - area[3]
-            if shared > 0 and gap < _APART:
+            if near(box, area) if step > 0 else near(area, box):
                 return block
         elif not _caption(block):
             return None

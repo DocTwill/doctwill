@@ -143,6 +143,23 @@ def test_overlapping_kashidas_do_not_hide_the_order_of_the_letters(tmp_path):
     assert read(tmp_path, face, shown) == LINE + " المســحوب"
 
 
+@pytest.mark.parametrize(
+    "line", ["دراسة ميدانية في محافظة", "قرار اللجنة", "إدارة الأسرار والأخبار في الدار"]
+)
+@pytest.mark.parametrize("back", [600, 650, 800])
+def test_a_reh_drawn_under_its_alef_does_not_hide_the_order(tmp_path, line, back):
+    # Word sets a reh so far to the left that it starts where the alef after
+    # it starts, or before it. The other letters show the way of the line.
+    face = Face()
+    shown = kerned(face.visual(LINE)) + b" 0 -20 Td [<"
+    codes = face.visual(line)
+    letter = {code: key[0] for key, code in face.codes.items()}
+    for before, code in zip([3, *codes], codes):
+        kerning = letter[before] + letter[code] == "ار"
+        shown += (b"> %d <" % back if kerning else b"") + b"%04x" % code
+    assert read(tmp_path, face, shown + b">] TJ") == LINE + " " + line
+
+
 @pytest.mark.parametrize("shaped", [False, True], ids=["one code per letter", "shaped forms"])
 def test_text_painted_in_reading_order_stays_as_it_is(tmp_path, shaped):
     # A program that writes the logical text into the string gives no

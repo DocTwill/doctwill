@@ -9,6 +9,7 @@ mod display;
 mod dxf;
 #[cfg(test)]
 mod effort;
+mod folders;
 mod legacy_cad;
 mod odf;
 mod ods;
@@ -30,6 +31,8 @@ pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
+#[doc(hidden)]
+pub use pdf::page_table;
 pub use services::Scope;
 pub use unseen::unseen;
 

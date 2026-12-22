@@ -33,6 +33,68 @@ pub fn parse_object_stream(stream_obj: &Object) -> Result<HashMap<u32, Object>> 
     parse_object_stream_with_decryption(stream_obj, None, 0, 0)
 }
 
+/// Modified by DocTwill: the unpacked data of an object stream. Each of its
+/// objects can be parsed without the others.
+#[derive(Debug)]
+pub(crate) struct Unpacked {
+    data: Vec<u8>,
+    /// Where the objects begin.
+    first: usize,
+    /// The number of each object and its place behind `first`, by number. Those
+    /// with the same number stay in the order of the stream.
+    places: Vec<(u32, usize)>,
+}
+
+impl Unpacked {
+    /// The memory that this takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.data.capacity() + self.places.capacity() * std::mem::size_of::<(u32, usize)>()
+    }
+
+    fn parse(&self, (number, offset): (u32, usize)) -> Option<Object> {
+        let objects_data = &self.data[self.first..];
+        // The offset is relative to the start of objects_data
+        if offset >= objects_data.len() {
+            log::warn!(
+                "Object {} offset {} is beyond stream data length {}",
+                number,
+                offset,
+                objects_data.len()
+            );
+            return None;
+        }
+        match parse_object(&objects_data[offset..]) {
+            Ok((_remaining, obj)) => Some(obj),
+            Err(e) => {
+                log::warn!(
+                    "Failed to parse object {} from stream at offset {}: {:?}",
+                    number,
+                    offset,
+                    e
+                );
+                None
+            }
+        }
+    }
+
+    /// All objects by number. Of several with one number the last counts that
+    /// can be parsed.
+    pub(crate) fn objects(&self) -> HashMap<u32, Object> {
+        let places = self.places.iter();
+        places
+            .filter_map(|&place| Some((place.0, self.parse(place)?)))
+            .collect()
+    }
+
+    /// The object that [`Self::objects`] has under this number.
+    pub(crate) fn object(&self, number: u32) -> Option<Object> {
+        let end = self.places.partition_point(|place| place.0 <= number);
+        let same = self.places[..end].iter().rev();
+        let mut same = same.take_while(|place| place.0 == number);
+        same.find_map(|&place| self.parse(place))
+    }
+}
+
 /// Parse an object stream with optional decryption.
 ///
 /// PDF Spec: Object streams (PDF 1.5+) can be encrypted like any other stream.
@@ -63,6 +125,17 @@ pub fn parse_object_stream_with_decryption(
     obj_num: u32,
     gen_num: u32,
 ) -> Result<HashMap<u32, Object>> {
+    Ok(unpack(stream_obj, decryption_fn, obj_num, gen_num)?.objects())
+}
+
+/// Unpack an object stream without parsing its objects. See
+/// [`parse_object_stream_with_decryption`] for the arguments and the errors.
+pub(crate) fn unpack(
+    stream_obj: &Object,
+    decryption_fn: Option<&dyn Fn(&[u8]) -> Result<Vec<u8>>>,
+    obj_num: u32,
+    gen_num: u32,
+) -> Result<Unpacked> {
     // Extract stream dictionary and data
     let dict = match stream_obj {
         Object::Stream { dict, .. } => dict,
@@ -129,44 +202,13 @@ pub fn parse_object_stream_with_decryption(
 
     // Parse the pairs section (before /First)
     let pairs_data = &decoded_data[..first];
-    let pairs = parse_object_number_pairs(pairs_data, n)?;
-
-    // Parse the objects section (after /First)
-    let objects_data = &decoded_data[first..];
-    let mut result = HashMap::new();
-
-    for (obj_num, offset_in_data) in pairs {
-        // The offset is relative to the start of objects_data
-        if offset_in_data >= objects_data.len() {
-            log::warn!(
-                "Object {} offset {} is beyond stream data length {}",
-                obj_num,
-                offset_in_data,
-                objects_data.len()
-            );
-            continue;
-        }
-
-        // Parse the object starting at this offset
-        let obj_data = &objects_data[offset_in_data..];
-        match parse_object(obj_data) {
-            Ok((_remaining, obj)) => {
-                result.insert(obj_num, obj);
-            }
-            Err(e) => {
-                log::warn!(
-                    "Failed to parse object {} from stream at offset {}: {:?}",
-                    obj_num,
-                    offset_in_data,
-                    e
-                );
-                // Continue parsing other objects even if one fails
-                continue;
-            }
-        }
-    }
-
-    Ok(result)
+    let mut places = parse_object_number_pairs(pairs_data, n)?;
+    places.sort_by_key(|place| place.0);
+    Ok(Unpacked {
+        data: decoded_data,
+        first,
+        places,
+    })
 }
 
 /// Parse the pairs section of an object stream.
@@ -265,4 +307,30 @@ fn read_integer_string(data: &[u8]) -> Option<(&[u8], String)> {
 
     let int_str = String::from_utf8_lossy(&data[..i]).to_string();
     Some((&data[i..], int_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_object_is_the_same_as_among_all() {
+        // The second 4 cannot be parsed, the second 5 can, and 7 lies behind
+        // the end. The numbers are in no order.
+        let data = "9 0 4 2 5 4 4 6 5 8 7 99 1 2 3 ) 8";
+        let first = data.find("1 2").unwrap() as i64;
+        let entries = [("N", 6), ("First", first)];
+        let entries = entries.map(|(key, value)| (key.to_owned(), Object::Integer(value)));
+        let stream = Object::Stream {
+            dict: entries.into_iter().collect(),
+            data: data.as_bytes().to_vec().into(),
+        };
+        let unpacked = unpack(&stream, None, 0, 0).unwrap();
+        let all = unpacked.objects();
+        let expected = [(4, 2), (5, 8), (9, 1)].map(|(id, value)| (id, Object::Integer(value)));
+        assert_eq!(all, HashMap::from(expected));
+        for id in 0..12 {
+            assert_eq!(unpacked.object(id).as_ref(), all.get(&id), "{id}");
+        }
+    }
 }

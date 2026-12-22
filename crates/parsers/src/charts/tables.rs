@@ -1,10 +1,12 @@
 //! Arrange the series of a chart in tables, and write them with a heading or caption.
 use super::{Cells, Plan, Series, sentence};
+use crate::folders;
 use doctwill_core::{Builder, Kind, ParentCell, Result, Source};
 use doctwill_renderers::Grid;
 use office_oxide::core::markdown::escape_text;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
 };
@@ -261,9 +263,23 @@ fn heading(kinds: &[String], title: &str) -> String {
     text
 }
 
-/// The ranges behind the chart as the file writes them, also for a linked workbook.
+/// The sources of a series. The workbook that they stand in, when it is another one, has lost its
+/// folders: they often hold the name of a person. PowerPoint writes `[C:\Plans\b.xlsx]Sheet1!$A$2` without
+/// quotes too.
+fn ranges<'a>(series: &Series<'a>) -> [Cow<'a, str>; 3] {
+    series.ranges.map(|range| match range.contains('\'') {
+        true => folders::formula(range),
+        false => folders::text(range),
+    })
+}
+
+/// The ranges behind the chart, in Markdown, also for a linked workbook.
 fn sources(series: &[Series]) -> String {
-    let labels = || series.iter().map(|s| s.ranges[0]).filter(|r| !r.is_empty());
+    let ranges: Vec<_> = series
+        .iter()
+        .map(|s| ranges(s).map(|range| range.replace('\\', "\\\\")))
+        .collect();
+    let labels = || ranges.iter().map(|r| &r[0]).filter(|r| !r.is_empty());
     let first = labels().next();
     let shared = labels().all(|r| Some(r) == first);
     let mut parts = Vec::new();
@@ -275,11 +291,9 @@ fn sources(series: &[Series]) -> String {
         };
         parts.push(format!("{word}: {range}."));
     }
-    let values: Vec<_> = series
-        .iter()
-        .filter(|s| !s.ranges[1].is_empty())
-        .map(|s| {
-            let [labels, values, sizes] = s.ranges;
+    let values: Vec<_> = std::iter::zip(series, &ranges)
+        .filter(|(_, ranges)| !ranges[1].is_empty())
+        .map(|(s, [labels, values, sizes])| {
             let mut text = format!("{} {values}", escape_text(&s.name));
             if !shared && !labels.is_empty() {
                 text += &format!(" by {labels}");
@@ -382,7 +396,7 @@ impl Chart {
             details.push(format!("Series left out: {}.", plan.omitted_series));
         }
         let series = plan.series.iter().map(|s| {
-            let [categories, values, sizes] = s.ranges;
+            let [categories, values, sizes] = ranges(s);
             json!({"name": s.name, "categories": categories, "values": values, "sizes": sizes,
                 "points": s.values.len()})
         });

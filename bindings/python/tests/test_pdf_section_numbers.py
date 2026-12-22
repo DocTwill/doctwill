@@ -193,6 +193,23 @@ def test_a_numbered_clause_in_bold_type_is_text(tmp_path):
     assert headings(path) == []
 
 
+def test_the_words_below_the_number_of_a_table_are_its_caption(tmp_path):
+    path = tmp_path / "caption.pdf"
+    page = canvas(path)
+    for y, font, words in [
+        (740, "Helvetica-Bold", "4.1 Description of the use"),
+        (712, "Helvetica-Oblique", "Table 1."),
+        (688, "Helvetica-Bold", "1.1 Cleaning of the boats (at the quay)"),
+    ]:
+        page.setFont(font, 11)
+        page.drawString(72, y, words)
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY * 3):
+        page.drawString(72, 660 - 14 * i, line)
+    page.save()
+    assert headings(path) == ["4.1 Description of the use"]
+
+
 def test_each_passage_knows_its_numbered_section(tmp_path):
     titles = ["1. Introduction", "2. General Profile of Firms", "3. Outlook"]
     path = tmp_path / "sections.pdf"

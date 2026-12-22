@@ -108,6 +108,12 @@ pub struct Style<'a> {
     pub lead: &'a str,
     /// Whether the names of the columns are the header of a Markdown table, not a line of their own.
     pub rule: bool,
+    /// Whether each title has a line of its own. Otherwise ` › ` stands between them.
+    pub lines: bool,
+    /// The block of the caption, where the caller found it. It can also stand below the table.
+    pub caption: Option<usize>,
+    /// The names of the columns, where the table goes on with another one and has none itself.
+    pub names: Option<&'a [String]>,
 }
 
 /// Fills passages with the rows of `doc.tables[at]`.
@@ -120,9 +126,12 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
     let texts = texts.collect::<Result<Vec<_>>>()?;
     // The bytes of a small table prove that it fits. To count its tokens, the vocabulary would have
     // to be loaded, which takes longer than everything else.
-    let titles = above(doc, at).0;
-    let lines = (texts.iter().copied()).chain(titles.iter().map(String::as_str));
-    let bytes: usize = lines.chain([style.lead]).map(|line| line.len() + 1).sum();
+    let above = above(doc, at, style.caption);
+    let mut lines: Vec<_> = texts.iter().copied().chain([style.lead]).collect();
+    lines.extend(above.titles.iter().map(String::as_str));
+    lines.extend(above.caption.as_deref());
+    lines.extend(style.names.into_iter().flatten().map(String::as_str));
+    let bytes: usize = lines.iter().map(|line| line.len() + 1).sum();
     let small = Room {
         measure: &str::len,
         ..*room
@@ -136,11 +145,12 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
         _ if room.size < LEAST => 0..0,
         // A table that goes on from the page before has the names in a block of their own.
         None if blocks.len() > table.rows => 0..1,
+        _ if style.names.is_some() => 0..0,
         // Without a row below them they name nothing.
         Some(&first) if first > 0 && (first..texts.len()).contains(&last) => first - 1..last,
         _ => 0..0,
     };
-    let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style);
+    let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style, above);
     let mut rows = Rows::new(table);
     for (i, text) in texts.iter().enumerate() {
         if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
@@ -161,7 +171,11 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
     }
     filler.end();
     // In the order of the document, and groups of columns beside each other.
-    let key = |(g, piece): &(usize, Piece)| (piece.area, piece.blocks.first().copied(), *g);
+    let own = table.start_block..table.end_block;
+    let key = |(g, piece): &(usize, Piece)| {
+        let first = piece.blocks.iter().find(|block| own.contains(block));
+        (piece.area, first.copied(), *g)
+    };
     filler.done.sort_by_key(key);
     Ok(filler.done.into_iter().map(|(_, piece)| piece).collect())
 }
@@ -380,8 +394,10 @@ struct Filler<'a> {
     groups: Vec<Group>,
     /// What stands above the table, and that with the titles in its own first rows.
     titles: [Line; 2],
-    /// The blocks of the titles that each passage shows in full, until one has them.
-    above: Range<usize>,
+    /// The same with the whole of a long caption, which the passage that cites it shows.
+    whole: Option<[Line; 2]>,
+    /// The blocks of the titles that a passage shows in full, until one has them.
+    above: Vec<usize>,
     /// What names the rows to come: the last titles as wide as the table, which belong together
     /// where they follow each other, then the last row with nothing but a label, and the last label
     /// at the left.
@@ -404,9 +420,11 @@ impl<'a> Filler<'a> {
         texts: &[&str],
         head: Range<usize>,
         room: &'a Room<'a>,
-        Style { lead, rule }: Style,
+        style: Style,
+        above: Above,
     ) -> Self {
         let table = &doc.tables[at];
+        let rule = style.rule;
         let first = doc.blocks.get(table.start_block);
         let sheet = first.is_some_and(|block| matches!(block.source, Source::Sheet { .. }));
         let grid = Grid::read(table, texts, head.end, sheet);
@@ -455,7 +473,8 @@ impl<'a> Filler<'a> {
             width: table.columns,
             groups: Vec::new(),
             titles: Default::default(),
-            above: 0..0,
+            whole: None,
+            above: Vec::new(),
             over: Vec::new(),
             section: None,
             label: None,
@@ -467,9 +486,12 @@ impl<'a> Filler<'a> {
         };
         let all = 0..table.columns;
         let mut groups = vec![all];
-        // The names can stand in a table further up.
-        if !head.is_empty() || table.header_table.is_some() && room.size >= LEAST {
-            let names = table.headers.iter().map(|name| shorten(name, LABEL));
+        // The names can stand in a table further up, or on the page before.
+        let other = style.names.filter(|_| head.is_empty());
+        let named = other.is_some() || table.header_table.is_some();
+        if !head.is_empty() || named && room.size >= LEAST {
+            let names = other.unwrap_or(&table.headers);
+            let names = names.iter().map(|name| shorten(name, LABEL));
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
             groups = filler.arrange(&sample, rule);
@@ -487,23 +509,41 @@ impl<'a> Filler<'a> {
             }
             filler.anew |= groups.len() > 1;
             let size: usize = texts[..head.end].iter().map(|text| room.of(text)).sum();
-            filler.same = !filler.head.is_empty() && !filler.anew && !rule && size <= room.size / 2;
+            // A line below the first row makes it the header of a Markdown table.
+            let kept = !rule || filler.head == (0..1);
+            filler.same = !filler.head.is_empty() && !filler.anew && kept && size <= room.size / 2;
         }
         if room.size >= LEAST {
-            let (mut titles, mut blocks) = above(doc, at);
-            if !lead.is_empty() && room.of(lead) <= room.size / 4 {
-                titles.insert(0, lead.to_owned());
+            let Above {
+                mut titles,
+                caption,
+                mut blocks,
+            } = above;
+            if !style.lead.is_empty() && room.of(style.lead) <= room.size / 4 {
+                titles.insert(0, style.lead.to_owned());
             }
-            let (count, line) = filler.path(&titles);
-            if count < titles.len() {
-                blocks.start = blocks.end;
-            }
+            let outer = titles.len();
             titles.append(&mut own);
-            let (count, all) = filler.path(&titles);
-            if whole && count == titles.len() && !filler.same {
-                blocks.end += head.start;
+            let lines = |titles: &[String]| {
+                let (above, first) = filler.path(&titles[..outer], style.lines);
+                let (count, all) = filler.path(titles, style.lines);
+                ([first, all], above == outer, count == titles.len())
+            };
+            let (repeated, mut fit, mut all_fit) = lines(&titles);
+            let mut first = None;
+            if let Some(caption) = caption {
+                titles[outer - 1] = caption;
+                let shown;
+                (shown, fit, all_fit) = lines(&titles);
+                first = fit.then_some(shown);
             }
-            (filler.titles, filler.above) = ([line, all], blocks);
+            if !fit {
+                blocks.clear();
+            }
+            if whole && all_fit && !filler.same {
+                blocks.extend(table.start_block..table.start_block + head.start);
+            }
+            (filler.titles, filler.whole, filler.above) = (repeated, first, blocks);
         }
         let group = |columns: Range<usize>| Group {
             names: filler.header(&columns, rule),
@@ -522,10 +562,10 @@ impl<'a> Filler<'a> {
     }
 
     /// As many titles as fit into a quarter of a passage, the outermost first.
-    fn path(&self, titles: &[String]) -> (usize, Line) {
+    fn path(&self, titles: &[String], lines: bool) -> (usize, Line) {
         let mut best = (0, Line::default());
         for count in 1..=titles.len() {
-            let text = titles[..count].join(" › ");
+            let text = titles[..count].join(if lines { "\n" } else { " › " });
             let line = self.room.line(text.clone(), text);
             if line.size > self.room.size / 4 {
                 break;
@@ -696,20 +736,27 @@ impl<'a> Filler<'a> {
     /// A new passage below the titles, if they leave room for `size`.
     fn titled(&mut self, own: usize, size: usize) -> Open {
         let mut open = Open::default();
-        let title = &self.titles[own];
-        if title.size + size <= self.room.size + 1 {
-            open.add(title);
-            open.blocks.extend(mem::take(&mut self.above));
-        } else {
+        let limit = self.room.size + 1;
+        if !self.above.is_empty() {
+            let title = &self.whole.as_ref().unwrap_or(&self.titles)[own];
+            if title.size + size <= limit {
+                open.add(title);
+                open.blocks.append(&mut self.above);
+                return open;
+            }
             self.alone(own);
+        }
+        let title = &self.titles[own];
+        if title.size + size <= limit {
+            open.add(title);
         }
         open
     }
 
     /// Gives the titles a passage of their own if none has shown them yet.
     fn alone(&mut self, own: usize) {
-        let blocks: Vec<_> = mem::take(&mut self.above).collect();
-        let Line { text, index, .. } = &self.titles[own];
+        let blocks = mem::take(&mut self.above);
+        let Line { text, index, .. } = &self.whole.as_ref().unwrap_or(&self.titles)[own];
         if !blocks.is_empty() && !text.is_empty() {
             self.written += text.len();
             let piece = Piece {
@@ -917,6 +964,9 @@ impl<'a> Filler<'a> {
             return self.cut(g, block, text);
         }
         let quarter = self.room.size / 4;
+        if self.whole.is_some() {
+            self.alone(1);
+        }
         let mut above = Open::default();
         above.add(&self.titles[1]);
         let mut fields = Vec::new();
@@ -937,7 +987,7 @@ impl<'a> Filler<'a> {
             }
         }
         let limit = self.room.size + 1;
-        let mut blocks: Vec<_> = mem::take(&mut self.above).collect();
+        let mut blocks = mem::take(&mut self.above);
         // The names of empty cells are still missing.
         let shown: HashSet<_> = cells.iter().map(|cell| &self.names[cell.column]).collect();
         let columns = (0..self.labels).chain(self.groups[g].columns.clone());
@@ -1018,6 +1068,7 @@ impl<'a> Filler<'a> {
         self.end();
         self.grid.spread = false;
         (self.names, self.titles, self.labels) = Default::default();
+        self.whole = None;
         (self.over, self.section, self.label) = Default::default();
         self.groups = vec![Group {
             columns: 0..self.width,
@@ -1111,22 +1162,47 @@ fn title(cells: &[Cell]) -> (String, bool) {
     (title, filled().count() < 2)
 }
 
-/// What stands right above a table and not in its rows: the place in a drawing, a caption, or the
-/// title over the columns, which a sheet can hold in a small table of its own. With the blocks
-/// that this shows in full.
-fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
+/// What stands above the rows of a table and not in them.
+#[derive(Default)]
+struct Above {
+    /// As each passage repeats it, the outermost first. The start of a long caption stands for it.
+    titles: Vec<String>,
+    /// The whole of this caption, the last title, where the caller knows its block.
+    caption: Option<String>,
+    /// The blocks that this shows in full.
+    blocks: Vec<usize>,
+}
+
+/// The place in a drawing, and the caption that the caller found or the one right above the table,
+/// or the title over the columns, which a sheet can hold in a small table of its own.
+fn above(doc: &Document, at: usize, caption: Option<usize>) -> Above {
     let table = &doc.tables[at];
     let start = table.start_block;
-    let mut titles: Vec<_> = place(&table.source).into_iter().collect();
+    let titles: Vec<_> = place(&table.source).into_iter().collect();
+    let mut above = Above {
+        titles,
+        ..Above::default()
+    };
+    if let Some(caption) = caption
+        && let Some(text) = doc.plain_text(caption)
+        && let text = text.trim()
+        && !text.is_empty()
+    {
+        above.titles.push(shorten(text, LABEL));
+        above.caption = (!short(text)).then(|| text.to_owned());
+        above.blocks.push(caption);
+        return above;
+    }
     let block = start.checked_sub(1).map(|i| &doc.blocks[i]);
     let Some(block) = block.filter(|block| same_area(&block.source, &table.source)) else {
-        return (titles, start..start);
+        return above;
     };
     if block.kind == Kind::Caption
         && let Some(text) = doc.plain_text(start - 1)
     {
-        titles.push(shorten(text.trim(), LABEL));
-        return (titles, start - usize::from(short(text.trim()))..start);
+        above.titles.push(shorten(text.trim(), LABEL));
+        above.blocks.extend(short(text.trim()).then_some(start - 1));
+        return above;
     }
     let small = at.checked_sub(1).map(|i| &doc.tables[i]).filter(|small| {
         small.end_block == start
@@ -1135,10 +1211,10 @@ fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
             && small.header_table.is_none()
     });
     let Some(small) = small else {
-        return (titles, start..start);
+        return above;
     };
     let (Some(wide), Some(under)) = (columns(small), columns(table)) else {
-        return (titles, start..start);
+        return above;
     };
     let over = |cell: &Cell| {
         let (first, last) = (wide.start + cell.column, wide.start + cell.right);
@@ -1155,9 +1231,12 @@ fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
         if !whole {
             first = i + 1;
         }
-        titles.extend(Some(title).filter(|title| !title.is_empty()));
+        above
+            .titles
+            .extend(Some(title).filter(|title| !title.is_empty()));
     }
-    (titles, first..start)
+    above.blocks.extend(first..start);
+    above
 }
 
 /// The columns of a table in its sheet: `B2:D9` has 1 to 3.

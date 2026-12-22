@@ -18,26 +18,6 @@ const COLONS: [char; 2] = [':', '：'];
 const UNITS: &str = "年月日時时分秒週周人名回件個个円元歳岁階層层度点枚冊本台組组題题";
 const SPANS: &str = "間间前後后以目末初頃中号年";
 
-/// The words for a table and a picture in languages that number them as they number a section:
-/// "1. Taulukko" is Finnish for "Table 1".
-const COUNTED: &[&str] = &[
-    "taulukko",
-    "kuvio",
-    "kuva",
-    "táblázat",
-    "ábra",
-    "kép",
-    "tabel",
-    "joonis",
-    "tabula",
-    "attēls",
-    "lentelė",
-    "pav",
-    "paveikslas",
-    "taula",
-    "irudia",
-];
-
 /// A larger number without a full stop is that of a house or counts what is named behind it:
 /// "100 Domain Drive". Hardly a document has as many chapters.
 const CHAPTERS: usize = 99;
@@ -106,8 +86,8 @@ fn capitals(text: &str) -> bool {
 /// None without a number, and where the words behind it say that it numbers no section. A title
 /// goes on with a capital or in a script that has none, a quantity with its unit ("4.2 days"). A
 /// day goes on with its month and year ("12 March 2021"), a verse with the short name of its book
-/// ("1 Sam. 16"), and in some languages a caption with its word ("1. Taulukko"). A step or a clause ends as a sentence does ("1. Open the lid."), unless it is set
-/// in capitals.
+/// ("1 Sam. 16"), and in some languages a caption with its word ("1. Taulukko"). A step or a clause
+/// ends as a sentence does ("1. Open the lid."), unless it is set in capitals.
 pub fn numbered_title(text: &str) -> Option<&str> {
     let number = number(text.trim())?;
     let (title, bare) = (number.title, !number.closed);
@@ -356,6 +336,14 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> Option<(String, u8)
     if !opens || !lists::bold(spans, at) {
         return None;
     }
+    // Below "Table 1." stand the words of its caption.
+    let mut above = spans[..at].iter().rev().map(|s| s.span.text.trim());
+    if above
+        .find(|text| !text.is_empty())
+        .is_some_and(caption_number)
+    {
+        return None;
+    }
     let mut line = String::new();
     let mut last: Option<&TextSpan> = None;
     let runs = spans[at..].iter().map(|s| &s.span);
@@ -435,16 +423,12 @@ const CAPTIONS: &[&str] = &[
     "ilustração",
     "tabella",
     "grafico",
-    // Dutch, Swedish, Danish, Norwegian, Finnish, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
+    // Dutch, Swedish, Danish, Norwegian, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
     "figuur",
-    "tabel",
     "afbeelding",
     "grafiek",
     "figur",
     "tabell",
-    "kuva",
-    "taulukko",
-    "kuvio",
     "rys",
     "rysunek",
     "wykres",
@@ -486,32 +470,75 @@ const CAPTIONS: &[&str] = &[
     "사진",
 ];
 
+/// The same in languages that number them as they number a section: "1. Taulukko" is Finnish for
+/// "Table 1". A word stands in one of the two lists.
+const COUNTED: &[&str] = &[
+    "taulukko",
+    "taulu",
+    "kuvio",
+    "kuva",
+    "táblázat",
+    "ábra",
+    "kép",
+    "tabel",
+    "joonis",
+    "tabula",
+    "attēls",
+    "lentelė",
+    "pav",
+    "paveikslas",
+    "taula",
+    "irudia",
+];
+
+/// Whether a word names a picture, a table or the like.
+fn named(word: &str) -> bool {
+    let word = word.to_lowercase();
+    CAPTIONS.contains(&word.as_str()) || COUNTED.contains(&word.as_str())
+}
+
 /// Whether a line begins with the number of a picture, a table or the like: "Figure 3", "Tab. 2-1",
 /// "Supplementary Table S4", "图 3".
 pub fn caption(text: &str) -> bool {
+    captioned(text).is_some()
+}
+
+/// Whether a line has the number of a picture or a table and nothing else, so that the words of the
+/// caption stand below it.
+pub fn caption_number(text: &str) -> bool {
+    captioned(text).is_some_and(|words| !words.contains(char::is_alphanumeric))
+}
+
+/// The words behind the number of a picture, a table or the like. None without such a number.
+fn captioned(text: &str) -> Option<&str> {
     let mut rest = text.trim_start_matches(|c: char| !c.is_alphanumeric());
     for _ in 0..3 {
         if let Some(behind) = rest.strip_prefix(['表', '图', '圖', '図']) {
-            return behind.trim_start().starts_with(char::is_numeric);
+            let number = behind.trim_start();
+            let words = number.trim_start_matches(|c: char| c.is_numeric() || "-–.".contains(c));
+            return number.starts_with(char::is_numeric).then_some(words);
         }
         let end = rest
             .find(|c: char| !c.is_alphabetic())
             .unwrap_or(rest.len());
         let (word, behind) = rest.split_at(end);
         if word.is_empty() {
-            return false;
+            return None;
         }
         let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        if CAPTIONS.contains(&word.to_lowercase().as_str()) {
+        if named(word) {
             // "3", "S4", "ES-1" and "IV", but no word
-            let number = behind.split_whitespace().next().unwrap_or_default();
+            let (number, words) = behind
+                .split_once(char::is_whitespace)
+                .unwrap_or((behind, ""));
             let number = number.trim_end_matches(|c: char| !c.is_alphanumeric());
-            return number.chars().take(4).any(char::is_numeric)
+            let counts = number.chars().take(4).any(char::is_numeric)
                 || !number.is_empty() && number.bytes().all(|b| b"IVX".contains(&b));
+            return counts.then_some(words);
         }
         rest = behind;
     }
-    false
+    None
 }
 
 /// A printed line of one column, in the order in which the page is read.
@@ -691,6 +718,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_word_for_a_table_stands_in_one_list() {
+        let words: HashSet<_> = CAPTIONS.iter().chain(COUNTED).collect();
+        assert_eq!(words.len(), CAPTIONS.len() + COUNTED.len());
+    }
+
+    #[test]
     fn captions_begin_with_a_word_and_a_number() {
         for text in [
             "Figure 3. Boats",
@@ -726,6 +759,27 @@ mod tests {
             "",
         ] {
             assert!(!caption(text), "{text}");
+        }
+        for text in [
+            "Table 1.",
+            "Taulu 1.",
+            "FIGURE 3:",
+            "Table IV",
+            "表 1",
+            "图2-1.",
+            "Supplementary Table S4",
+        ] {
+            assert!(caption_number(text), "{text}");
+        }
+        for text in [
+            "Table 1. Boats",
+            "表1船",
+            "Figure 3 Boats",
+            "Chapter 4",
+            "4.1",
+            "",
+        ] {
+            assert!(!caption_number(text), "{text}");
         }
     }
 
