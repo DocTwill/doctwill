@@ -8,8 +8,9 @@ use std::{collections::HashSet, mem};
 
 /// Joins the edges of different rows that a person takes for one. `edges` holds those of all rows
 /// in ascending order, `rows` where the cells of each row end. Two edges stay apart if a row has a
-/// cell between them, or if they lie half as far from each other as a cell beside them is wide.
-/// So at least half of each cell stays in its column. Of edges that are one, the first remains.
+/// cell between them, or if one lies half as far from the edge that most rows have as a cell beside
+/// them is wide. So the middle of each cell stays in its column. Of edges that are one, the first
+/// remains.
 pub(crate) fn join<R: Iterator<Item = f64>>(edges: &mut Vec<f64>, rows: impl Iterator<Item = R>) {
     // For each edge, the width of the narrowest cell beside it, and the rows that have it.
     let mut room = vec![f64::INFINITY; edges.len()];
@@ -35,16 +36,21 @@ pub(crate) fn join<R: Iterator<Item = f64>>(edges: &mut Vec<f64>, rows: impl Ite
         before = row;
     }
     // Edges that are one follow each other: the last of them, for the first, and the first, for
-    // the last. The nearest are joined first.
+    // the last. The nearest are joined first. For the first also the one that most rows have.
     let mut last: Vec<usize> = (0..edges.len()).collect();
-    let mut first = last.clone();
+    let (mut first, mut most) = (last.clone(), last.clone());
+    let uses: Vec<usize> = users.iter().map(HashSet::len).collect();
     let mut order: Vec<usize> = (1..edges.len()).collect();
     order.sort_by(|&a, &b| (edges[a] - edges[a - 1]).total_cmp(&(edges[b] - edges[b - 1])));
     let mut joined = vec![false; edges.len()];
     for right in order {
         let (left, end) = (first[right - 1], last[right]);
         let narrow = room[left].min(room[right]);
-        if edges[end] - edges[left] >= narrow / 2. {
+        let mut middle = most[left];
+        if uses[most[right]] > uses[middle] {
+            middle = most[right];
+        }
+        if (edges[end] - edges[middle]).max(edges[middle] - edges[left]) >= narrow / 2. {
             continue;
         }
         let (small, large) = if users[left].len() < users[right].len() {
@@ -58,7 +64,7 @@ pub(crate) fn join<R: Iterator<Item = f64>>(edges: &mut Vec<f64>, rows: impl Ite
         let (some, mut all) = (mem::take(&mut users[small]), mem::take(&mut users[large]));
         all.extend(some);
         users[left] = all;
-        room[left] = narrow;
+        (room[left], most[left]) = (narrow, middle);
         (last[left], first[end]) = (end, left);
         joined[right] = true;
     }
@@ -111,8 +117,13 @@ mod tests {
         let rows: Vec<Vec<f64>> = (0..9)
             .map(|i| vec![1000. + 90. * f64::from(i), 3000.])
             .collect();
-        let rows: Vec<&[f64]> = rows.iter().map(Vec::as_slice).collect();
+        let mut rows: Vec<&[f64]> = rows.iter().map(Vec::as_slice).collect();
         assert_eq!(joined(&rows), [1000., 1540., 3000.]);
+        // More rows have the one in the middle, and the others lie near it on both sides.
+        rows.push(&[1360., 3000.]);
+        rows.push(&[3000.]);
+        rows.push(&[1360., 3000.]);
+        assert_eq!(joined(&rows), [1000., 3000.]);
     }
 
     #[test]
