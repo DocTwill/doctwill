@@ -2345,6 +2345,10 @@ impl MarkdownOutputConverter {
             // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
+            // Modified by DocTwill: the star of a note is no mark of emphasis.
+            if span.span.text_rise.abs() >= 0.1 {
+                text_str = text_str.replace('*', super::STAR_SENTINEL);
+            }
 
             // Confirmed inline footnote marker: replace the raw superscript
             // token (e.g. "1" / "*") with markdown footnote-reference
@@ -2724,6 +2728,9 @@ impl MarkdownOutputConverter {
         final_result = super::merge_key_value_pairs(&final_result);
         if final_result.contains(super::ASIDE_SENTINEL) {
             final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        }
+        if final_result.contains(super::STAR_SENTINEL) {
+            final_result = final_result.replace(super::STAR_SENTINEL, "*");
         }
 
         // Band-aid post-processing for known extraction-quality issues
@@ -3131,6 +3138,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         })
     {
         return false;
+    }
+    // The mark of a note or of trade, raised at its word.
+    if sign.text_rise.abs() >= 0.1 {
+        return true;
     }
     // A soft hyphen shows at the end of a line, behind the first half of a word.
     if text == "\u{ad}" {

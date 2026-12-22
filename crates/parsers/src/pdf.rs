@@ -61,6 +61,8 @@ mod pictures;
 mod side_by_side;
 #[path = "pdf_titled.rs"]
 mod titled;
+#[path = "pdf_values.rs"]
+mod values;
 #[path = "pdf_weave.rs"]
 mod weave;
 
@@ -1958,7 +1960,9 @@ fn write<'p>(
         out.field("unread_pages", unread);
     }
     super::pdf_ligatures::finish(&mut out.doc);
-    raised.mark(&mut out.doc, out.limits.max_output_bytes);
+    if raised.mark(&mut out.doc, out.limits.max_output_bytes) {
+        values::settle(&mut out.doc);
+    }
     plain_bars(&mut out.doc, &converted);
     Ok(())
 }
