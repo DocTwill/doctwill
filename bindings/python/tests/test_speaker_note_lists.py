@@ -204,7 +204,7 @@ def test_slides_that_share_a_page_of_notes_stay_within_the_output_limit(tmp_path
     deck.save(data)
     links = r"ppt/slides/_rels/slide\d\.xml\.rels"
     shared = rewritten(data.getvalue(), links, lambda xml: re.sub(r"notesSlide\d", "notesSlide1", xml))
-    _, notes = doctwill.Loader(max_output_bytes=2100)._deck("a.pptx", shared)
+    _, notes = doctwill.Loader(max_output_bytes=2100)._noted("a.pptx", shared)
     assert notes == [(i, "Pump " * 100) for i in range(1, 5)]
     with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
-        doctwill.Loader(max_output_bytes=1900)._deck("a.pptx", shared)
+        doctwill.Loader(max_output_bytes=1900)._noted("a.pptx", shared)

@@ -4,7 +4,7 @@
 //! With OCR, pictures among the parts are read where they stand.
 use super::{Node, html, html_reading, shallow, unseen};
 use crate::services::Session;
-use doctwill_core::{Builder, Kind, Limits, Result, Source};
+use doctwill_core::{Builder, Kind, Limits, Result, Source, marks};
 use mail_parser::{
     Addr, Address, DateTime, HeaderName, Message, MessagePart, MimeHeaders, PartType,
 };
@@ -139,17 +139,13 @@ impl Reader<'_, '_> {
             (file, None) => file.map(clean),
         };
         if let Some(title) = title {
-            let marks = "#".repeat(usize::from(level));
-            self.out.block(
-                &format!("{marks} {title}"),
-                Kind::Heading,
-                at.clone(),
-                Some(level),
-            )?;
+            let mark = marks::own(&("#".repeat(usize::from(level)) + " "));
+            self.out
+                .prose(&(mark + &title), Kind::Heading, at.clone(), Some(level))?;
         }
         let lines = headers(message);
         if !lines.is_empty() {
-            self.out.block(&lines, Kind::Text, at.clone(), None)?;
+            self.out.prose(&lines, Kind::Text, at.clone(), None)?;
         }
         let pictures = pictures(message);
         let mut names = vec![];
@@ -179,8 +175,8 @@ impl Reader<'_, '_> {
                     if let Some(name) = part.attachment_name().map(clean)
                         && !name.is_empty()
                     {
-                        self.out
-                            .block(&format!("**{name}**"), Kind::Text, source(id), None)?;
+                        let name = marks::own("**") + &name + &marks::own("**");
+                        self.out.prose(&name, Kind::Text, source(id), None)?;
                     }
                     let parent = if place.is_some() { level } else { 0 };
                     self.text(part, text, source(id), parent)?;
@@ -222,7 +218,7 @@ impl Reader<'_, '_> {
             .collect();
         if !names.is_empty() {
             let text = format!("Attachments: {}", names.join(", "));
-            self.out.block(&text, Kind::Text, at, None)?;
+            self.out.prose(&text, Kind::Text, at, None)?;
         }
         for id in attached {
             if level >= MAX_LEVEL {
@@ -250,13 +246,9 @@ impl Reader<'_, '_> {
                         .map(|s| clean(&s))
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "text/plain".into());
-                    let marks = "#".repeat(usize::from(level + 1));
-                    self.out.block(
-                        &format!("{marks} {title}"),
-                        Kind::Heading,
-                        source(id),
-                        Some(level + 1),
-                    )?;
+                    let mark = marks::own(&("#".repeat(usize::from(level + 1)) + " "));
+                    self.out
+                        .prose(&(mark + &title), Kind::Heading, source(id), Some(level + 1))?;
                     self.text(part, text, source(id), level + 1)?;
                 }
                 _ => {}
@@ -306,7 +298,7 @@ impl Reader<'_, '_> {
             let text = text.trim();
             if !text.is_empty() {
                 self.words = true;
-                self.out.block(text, Kind::Text, source, None)?;
+                self.out.prose(text, Kind::Text, source, None)?;
             }
         }
         Ok(())
@@ -1474,7 +1466,7 @@ fn headers(message: &Message) -> String {
             lines.push(format!("Date: {date}"));
         }
     }
-    lines.join("  \n")
+    lines.join(&marks::own("  \n"))
 }
 
 /// Addresses as people write them: `Name <address>`, and groups as

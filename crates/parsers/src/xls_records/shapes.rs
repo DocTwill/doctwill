@@ -1,7 +1,8 @@
 //! Worksheet drawing text. BIFF interleaves Obj and TxO with the OfficeArt stream. The two
 //! empty client records identify where to attach them (MS-XLS 2.4.170, 2.5.194–195).
 use super::{
-    Biff, CONTINUE, Drawing, Object, Records, Shown, entry, long, place, record, whole, word,
+    Biff, CONTINUE, Drawing, Note, Object, Records, Shown, characters, entry, long, place, record,
+    whole, word,
 };
 use crate::sheet_shapes::{Shape, alternative, paragraph};
 use std::collections::{HashMap, HashSet};
@@ -70,6 +71,31 @@ fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
+/// The letters of a note, as far as they are there. What its records say of the looks of the text
+/// does not matter for them.
+fn letters(data: &[u8], stream: &[u8], at: &mut usize) -> String {
+    let size = |at| usize::from(word(data, at).unwrap_or(0));
+    let (count, mut runs) = (size(10), size(12));
+    let mut units = Vec::new();
+    while units.len() < count
+        && let Some((&flag, bytes)) = more(stream, at).and_then(<[u8]>::split_first)
+    {
+        if flag & 1 == 0 {
+            units.extend(bytes.iter().copied().map(u16::from));
+        } else {
+            let pairs = bytes.as_chunks::<2>().0.iter().copied();
+            units.extend(pairs.map(u16::from_le_bytes));
+        }
+    }
+    units.truncate(count);
+    while runs > 0
+        && let Some(looks) = more(stream, at)
+    {
+        runs = runs.saturating_sub(looks.len().max(1));
+    }
+    String::from_utf16_lossy(&units)
+}
+
 /// One OfficeArt stream and its client records. Each worksheet and each chart has its own
 /// coordinate system and its own object id namespace.
 #[derive(Default)]
@@ -86,7 +112,7 @@ pub(super) struct Art {
     /// FtCmo ids must be unique within this substream. True for a note.
     ids: HashMap<u16, bool>,
     duplicates: HashSet<u16>,
-    notes: Vec<(u16, (u16, u16))>,
+    notes: Vec<(u16, Note)>,
     /// The texts of the notes, by the numbers of their drawings.
     said: HashMap<u16, String>,
 }
@@ -171,7 +197,11 @@ impl Art {
             }
             0x001c if biff == Biff::Unicode => {
                 if let (Some(id), Some(cell)) = (word(data, 6), word(data, 0).zip(word(data, 2))) {
-                    self.notes.push((id, cell));
+                    let author = word(data, 8).zip(data.get(10)).and_then(|(count, &flags)| {
+                        characters(&data[11..], count.into(), flags & 1 != 0)
+                    });
+                    let text = String::new();
+                    self.notes.push((id, Note { cell, author, text }));
                 }
             }
             _ => {}
@@ -215,12 +245,13 @@ impl Art {
     pub fn finish(mut self, sheet: &mut Shown) {
         self.keep();
         self.unclaimed();
-        for (id, cell) in self.notes {
+        for (id, mut note) in self.notes {
             if self.ids.get(&id) == Some(&false) || self.duplicates.contains(&id) {
-                sheet.disputed.insert(cell);
+                sheet.disputed.insert(note.cell);
                 self.duplicates.insert(id);
             } else if let Some(text) = self.said.remove(&id) {
-                sheet.notes.push((cell, text));
+                note.text = text;
+                sheet.notes.push(note);
             }
         }
         for object in &mut self.objects {
@@ -266,8 +297,14 @@ impl Caption {
         self.secret = word(data, 0).is_some_and(|flags| flags & 0x8000 != 0);
         self.broken |= !linked || !self.expects_text || self.text.is_some();
         self.expects_text = false;
+        let mut from = *at;
         let text = textbox(data, stream, at);
         self.broken |= text.is_none();
+        let text = text.or_else(|| {
+            let text = self.note.then(|| letters(data, stream, &mut from))?;
+            *at = from.max(*at);
+            Some(text)
+        });
         self.text = Some(text.unwrap_or_default());
     }
 

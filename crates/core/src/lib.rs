@@ -5,6 +5,8 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+pub mod emphasis;
+pub mod marks;
 mod names;
 #[doc(hidden)]
 pub mod plain;
@@ -18,7 +20,7 @@ pub mod signs;
 pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::{brief_names, shorter_names};
+pub use names::{brief_names, end_name, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};

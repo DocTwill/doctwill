@@ -81,8 +81,9 @@ pub(crate) mod xml;
 use crate::{
     charts::Exchange,
     picture_signs::{Sign, Signs},
-    services::Session,
+    services::{Beside, Session},
 };
+use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use joined::Joined;
 use office_oxide::{
@@ -868,7 +869,7 @@ fn read(
             if heard > limit {
                 return Err(Error::Limit("max_output_bytes", limit));
             }
-            notes.push((index + 1, text.to_string()));
+            notes.push((Beside::Slide(index + 1), text.to_string()));
         }
         if let Some(sheets) = &sheets
             && !sheets.strip(out, index, &mut section)
@@ -993,8 +994,9 @@ fn read(
                 render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
-        if let Some(sheets) = &sheets {
+        if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;
         if kind == Office::Pptx {
@@ -1072,11 +1074,10 @@ fn picture(
         linked = image.source_url.is_some();
     }
     let shown = writer.markdown(&mut item);
-    let shown = shown.trim();
+    let shown = trim(&shown);
     if linked && !shown.is_empty() {
         // The address of a picture that lies elsewhere is a sign of its own.
-        out.block(shown, Kind::Text, source.clone(), None)?;
-        out.escaped();
+        out.prose(shown, Kind::Text, source.clone(), None)?;
     } else if !words.is_empty() {
         out.picture(&words, shown, source.clone())?;
     }
@@ -1134,17 +1135,17 @@ fn render(
     };
     let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
-    let (text, charts) = session.charts.cut(md.trim());
+    let (text, charts) = session.charts.cut(trim(&md));
     let (text, alt_chunks) = writer.chunks.cut(&text);
+    let text = trim(&text);
     if !text.is_empty() {
-        let captions = captions.unwrap_or_else(|| text::is_caption(&text));
+        let captions = captions.unwrap_or_else(|| text::is_caption(&parts(text).0));
         let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind
         };
-        out.block(&text, kind, source.clone(), level)?;
-        out.escaped();
+        out.prose(text, kind, source.clone(), level)?;
     }
     for chunk in alt_chunks {
         writer.chunks.emit(chunk, out, session, &source, None)?;
@@ -1321,14 +1322,12 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), scripts::plain(&plain).into_owned());
+                    literals.insert((r + 1, column + 1), words(&plain).into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert(
-                        (r + 1, column + 1),
-                        scripts::plain(numbering::shown(&plain).trim()).into_owned(),
-                    );
+                    let plain = words(numbering::shown(&plain).trim()).into_owned();
+                    literals.insert((r + 1, column + 1), plain);
                 }
             }
             values.push(numbering::shown(&text).trim().to_owned());
@@ -1387,8 +1386,8 @@ fn render_table(
 
 pub(super) fn sheet_title(out: &mut Builder, name: &str, labeled: bool) -> Result<()> {
     let label = if labeled { "Sheet: " } else { "" };
-    out.block(
-        &format!("# {label}{name}"),
+    out.prose(
+        &(own("# ") + label + name),
         Kind::Heading,
         Source::Sheet {
             sheet: name.into(),

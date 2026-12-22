@@ -241,7 +241,7 @@ impl Drawing {
             _ => return Ok(()),
         };
         if !value.is_empty() {
-            out.block(
+            out.prose(
                 &value,
                 Kind::Text,
                 Source::Cad {
