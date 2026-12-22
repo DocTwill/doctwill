@@ -262,9 +262,10 @@ impl<'a> Positions<'a> {
     }
 
     /// Where a paragraph stands. `runs` tells whether a running line has the
-    /// letters of a paragraph too.
+    /// letters of a paragraph too. The page does not show where a link leads.
     fn locate(&mut self, text: &str, runs: impl Fn(&str) -> bool) -> Option<Rect> {
         self.matched.clear();
+        let text = &*links::shown(text);
         let key = (self.key)(text);
         let mut rest = key.as_str();
         while !rest.is_empty() {
@@ -298,7 +299,7 @@ impl<'a> Positions<'a> {
         let [_, tail @ ..] = &self.matched[..] else {
             return None;
         };
-        let key = (self.key)(text);
+        let key = (self.key)(&links::shown(text));
         for indices in [&self.matched[..tail.len()], tail] {
             if indices
                 .iter()

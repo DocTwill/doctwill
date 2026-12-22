@@ -164,3 +164,29 @@ def test_an_address_with_brackets_is_a_link(tmp_path):
     text = doctwill.load(path).content.strip()
     words = "Light in the harbour, part one of the study of all lamps and their colours."
     assert text == f"[{words}](https://example.org/JHEP11%282017%29188)"
+
+
+def test_a_paragraph_with_a_link_has_its_whole_place(tmp_path):
+    """The page does not show the address, so the lines behind the link belong to the paragraph too."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "place.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    start = "We thank the "
+    lines = (
+        start + "harbour office for the lists of all boats that came in",
+        "between April and June, and the pilots for their notes on the",
+        "tides, which are printed at the end of this report.",
+    )
+    for n, words in enumerate(lines):
+        canvas.drawString(72, 700 - 12 * n, words)
+    left = 72 + stringWidth(start, "Helvetica", 10)
+    right = left + stringWidth("harbour office", "Helvetica", 10)
+    canvas.linkURL("https://example.org/office", (left, 698, right, 709), relative=0, thickness=0)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("](https://example.org/office)") == 1
+    (box,) = doc.metadata["block_boxes"].values()
+    assert box[1] <= 792 - 700 and box[3] >= 792 - 676
