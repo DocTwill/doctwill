@@ -2705,6 +2705,25 @@ impl FontInfo {
     }
 }
 
+/// Put the list of the tables of a TrueType or OpenType program in the order of
+/// their names. The format asks for this order (OpenType 1.9, "Table Directory"),
+/// and a reader that looks for a table by halving the list finds none without it.
+/// Some writers leave the tables as they come.
+pub(crate) fn sort_tables(program: &mut [u8]) {
+    let is_font = |start: &[u8]| matches!(start, [0, 1, 0, 0] | b"true" | b"OTTO");
+    let Some((start, rest)) = program.split_at_mut_checked(12) else {
+        return;
+    };
+    let count = usize::from(u16::from_be_bytes([start[4], start[5]]));
+    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_font(&start[..4])) else {
+        return;
+    };
+    let (records, _) = list.as_chunks_mut::<16>();
+    if !records.is_sorted_by_key(|record| [record[0], record[1], record[2], record[3]]) {
+        records.sort_by_key(|record| [record[0], record[1], record[2], record[3]]);
+    }
+}
+
 /// Wrap raw CFF font data in a minimal OpenType container so ttf-parser can parse it.
 /// Creates an OpenType font with `head` and `CFF ` tables (both required by ttf-parser).
 pub(crate) fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
