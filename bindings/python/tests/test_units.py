@@ -125,6 +125,30 @@ def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(titl
     assert "\n".join([first, second, *rest]) == packet["text"]
 
 
+@pytest.mark.parametrize("size", [300, 700])
+def test_a_paragraph_longer_than_a_passage_is_cut_where_sentences_end(tmp_path, size):
+    said = " ".join(f"Cart {n} left the yard before noon." for n in range(150))
+    path = tmp_path / "carts.md"
+    path.write_text(f"# Carts\n\n{said}\n")
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    parts = [chunk["text"].removeprefix("# Carts\n").strip() for chunk in item.chunks]
+    assert len(parts) > 1 and " ".join(parts) == said
+    assert all(part.endswith("noon.") for part in parts)
+
+
+@pytest.mark.parametrize(("words", "goes"), [(15, True), (30, True), (48, False)])
+def test_a_paragraph_that_introduces_the_next_one_goes_with_it(words, goes):
+    # A colon at the end says that the next paragraph is what this one speaks of. One that takes more than half of a
+    # unit stays: it says enough by itself, and what it introduces would have little room beside it.
+    introduction = f"{_sentence(1, words)[:-1]}:"
+    assert (UNIT // 8 < count_tokens(introduction) < UNIT // 2) == goes
+    blocks = [_sentence(0), introduction, _sentence(2, 60), _sentence(3)]
+    packet = _packet("Manual", blocks)
+    first, second, *rest = [packet["text"][a:b] for _, a, b, *_ in units(packet)]
+    assert "\n".join([first, second, *rest]) == packet["text"]
+    assert first.endswith(blocks[0] if goes else introduction)
+
+
 @pytest.mark.parametrize("line", ["**The valves are closed.**", "Valves", "**Valve** 7 is closed", "|", "**"])
 def test_a_line_that_announces_nothing_stays_in_the_unit_above(line):
     blocks = [_sentence(0), line, _sentence(1, 60), _sentence(2)]
@@ -746,11 +770,11 @@ def test_each_table_of_a_passage_names_its_own_rows_and_prose_after_a_table_name
         part = "prose" if a >= after else "fees" if a >= second else "flows"
         seen.add(part)
         # The heading of the passage, then the column names of the table that the unit's rows belong to. A unit
-        # that starts with the column names of its table repeats nothing.
+        # that starts with the column names of its table has them already.
         if part == "flows":
             assert names == "Planta de agua\n| Bomba | Caudal |" and "Cliente" not in unit["text"]
         elif a == second:
-            assert names == "" and "Bomba" not in unit["text"]
+            assert names == "Planta de agua" and "Bomba" not in unit["text"]
         elif part == "fees":
             assert names == "Planta de agua\n| Cliente | Tarifa |" and "Bomba  Caudal" not in unit["text"]
         else:

@@ -328,7 +328,7 @@ def test_the_titles_of_a_cover_are_headings(tmp_path):
     assert all(line.startswith("#") for line in blocks(tmp_path)[:4])
 
 
-@pytest.mark.parametrize("sign, kept", [("f095", True), ("f0b7", False)], ids=["telephone", "dot"])
+@pytest.mark.parametrize("sign, kept", [("f095", True), ("2022", False)], ids=["telephone", "dot"])
 def test_a_picture_before_a_title_is_no_sign_of_an_item(tmp_path, sign, kept):
     font = composite(extra=b"/ToUnicode 7 0 R")
     picture = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <%s>\nendbfchar" % sign.encode(), width=2))}
