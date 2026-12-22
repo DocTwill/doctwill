@@ -270,6 +270,9 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                         text
                     };
                     doctwill_layout::text(out, text, format == Format::Md)?;
+                    if format == Format::Md {
+                        properties::front_matter(out, text);
+                    }
                 }
                 Format::Json | Format::Jsonl => {
                     data::json(out, text, options.strict_jsonl, original_text.as_deref())?

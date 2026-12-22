@@ -125,3 +125,37 @@ def test_underlined_headings_stand_above_their_passages(tmp_path):
     assert len(item.chunks) > 1
     assert all(chunk["text"].startswith("Pump manual") and "Care" in chunk["text"] for chunk in item.chunks)
     assert not any("===" in chunk["text"] or "---" in chunk["text"] for chunk in item.chunks)
+
+
+@pytest.mark.parametrize(
+    ("front", "properties"),
+    [
+        (
+            '---\ntitle: "The \\"big\\" pump"\n# comment\nauthor: Kim\ndate: 2026-01-02\nweight: 10\n---',
+            {"title": 'The "big" pump', "author": "Kim", "created": "2026-01-02"},
+        ),
+        (
+            "---\ntitle: 'Kim''s pump' \ndescription: A pump # so far\ntags: [a, b]\n...",
+            {"title": "Kim's pump", "description": "A pump"},
+        ),
+        ('+++\ntitle = "Pump"\n+++', {"title": "Pump"}),
+        ("---\nnested:\n  title: No\ntitle: >\n  Folded\n---", None),
+        # Not at the beginning of the file, or without an end
+        ("Text\n\n---\ntitle: No\n\n---", None),
+        ("---\ntitle: No\n", None),
+    ],
+)
+def test_what_a_file_says_about_itself(front, properties):
+    doc = load(f"{front}\n\n# Care\n\nOil the shaft.")
+    assert doc.metadata.get("properties") == properties
+    assert [text for kind, text in blocks(doc) if kind == "heading"] == ["# Care"]
+
+
+def test_the_title_of_a_file_stands_on_its_passages(tmp_path):
+    path = tmp_path / "pump.md"
+    path.write_text(
+        "---\ntitle: Pump manual\n---\n\n## Care\n\n" + "Oil the shaft every week. " * 400, encoding="utf-8"
+    )
+    (item,) = doctwill.ingest([path], chunk_size=512)
+    units = [text for text, _ in item.records()]
+    assert len(units) > 1 and all("Pump manual" in text for text in units)
