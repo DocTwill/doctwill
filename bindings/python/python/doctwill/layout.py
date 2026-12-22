@@ -282,6 +282,25 @@ class DocumentGraph:
         from . import _records
         from ._units import UNIT
 
+        # The heading path of each parent, as far as it fits: the blocks of a section share it.
+        paths = {}
+
+        def path_of(parent):
+            path = []
+            visited = set()
+            while parent:
+                if parent in visited:
+                    raise ValueError("Cycle in layout parents")
+                visited.add(parent)
+                node = lookup[parent]
+                if node.text:
+                    path.append(node.text)
+                parent = node.parent
+            heading = " › ".join(reversed(path))
+            if heading and measure(heading + "\n") > max_size // 2:
+                heading = next((v for v in path if v and measure(v + "\n") <= max_size // 2), "")
+            return heading
+
         # JSON records gather here. With pack_neighbors, neighbours of one array or stream share a passage
         # while its text and its index text fit one search unit, so that the passage is found whole and
         # given whole. Records are counted in tokens line by line: a caller's measure may count the bytes
@@ -380,20 +399,9 @@ class DocumentGraph:
             ):
                 flush()
             previous = key
-            path = []
-            parent = b.parent
-            visited = set()
-            while parent:
-                if parent in visited:
-                    raise ValueError("Cycle in layout parents")
-                visited.add(parent)
-                node = lookup[parent]
-                if node.text:
-                    path.append(node.text)
-                parent = node.parent
-            heading = " › ".join(reversed(path))
-            if heading and measure(heading + "\n") > max_size // 2:
-                heading = next((v for v in path if v and measure(v + "\n") <= max_size // 2), "")
+            heading = paths.get(b.parent)
+            if heading is None:
+                heading = paths[b.parent] = path_of(b.parent)
             if b.kind == "table" and self._native is not None:
                 parts = self._cut_table(b, heading, lookup, max_size, measure)
                 shown = parts[0].block_ids[1:] if parts else []
@@ -430,7 +438,7 @@ class DocumentGraph:
                     heading = caption
             text = b.text
             # Keep merged ranges whole even where they span many visual rows.
-            rows = text.splitlines()
+            rows = text.splitlines() if b.kind == "table" else ()
             if b.kind == "table":
                 cells = b.attributes.get("cells")
                 if cells:
@@ -675,18 +683,27 @@ def _field_runs(blocks):
     matches = set()
     run = []
     area = None
+
+    def close():
+        if len({label for _, label in run}) >= 3:
+            matches.update(key for key, _ in run)
+        run.clear()
+
     for i, kind, _, source, text in blocks:
+        text = text.strip() if kind == "text" else ""
+        # A field ends with its number, and few lines of prose do.
+        number = text[-1:].isdecimal() or text.endswith((",", "%"))
+        pair = _NUMERIC_FIELD.fullmatch(text) if number else None
+        if not pair:
+            if run:
+                close()
+            continue
         scope = tuple(source.get(k) for k in ("sheet", "page", "slide", "layout", "table_index"))
-        pair = _NUMERIC_FIELD.fullmatch(text.strip()) if kind == "text" else None
-        if scope != area or not pair:
-            if len({label for _, label in run}) >= 3:
-                matches.update(key for key, _ in run)
-            run.clear()
-        if pair:
-            run.append((i, pair[1].casefold()))
+        if scope != area:
+            close()
+        run.append((i, pair[1].casefold()))
         area = scope
-    if len({label for _, label in run}) >= 3:
-        matches.update(key for key, _ in run)
+    close()
     return matches
 
 
@@ -1034,7 +1051,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     for number, slide in enumerate(deck.slides, 1):
         ids = {}
         pending.clear()
-        shows = truth(slide._element.get("show", "1"))
+        shows = truth(slide.show)
         if not shows:
             if shows is None:
                 graph.warnings.append(f"Left out slide {number}: it does not say clearly whether it shows.")

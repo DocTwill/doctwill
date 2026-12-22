@@ -9,9 +9,10 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-tiktoken-rs = "=0.12.1"
+foldhash = { version = "0.2", default-features = false }
 doctwill.workspace = true
 pythonize = "0.27"
+roxmltree = "0.21"
 serde.workspace = true
 zip.workspace = true
 pyo3 = { version = "0.27", features = ["abi3-py310"] }
@@ -20,6 +21,15 @@ pyo3 = { version = "0.27", features = ["abi3-py310"] }
 # v3 can leave the child of a fork blocked on a page-map mutex held
 # by a vanished reader. v2 has no such global page map.
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls", "v2"] }
+
+# build.rs makes tables of the vocabulary, and of the classes of characters that its pattern is made
+# of. The tests compare them with the tokenizer itself.
+[build-dependencies]
+tiktoken-rs = "=0.12.1"
+regex-syntax = "0.8"
+
+[dev-dependencies]
+tiktoken-rs = "=0.12.1"
 
 [lib]
 name = "_native"

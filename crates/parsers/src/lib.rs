@@ -20,6 +20,7 @@ mod workflows;
 pub mod worksheet;
 mod xls;
 mod xls_filepass;
+mod xls_outline;
 mod xls_package;
 mod xls_records;
 pub use cad::lettering;

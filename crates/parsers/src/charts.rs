@@ -10,7 +10,7 @@ mod extended;
 mod office;
 mod sheets;
 mod tables;
-pub(crate) use office::StandIns;
+pub(crate) use office::{Exchange, StandIns};
 pub(crate) use sheets::Sheets;
 
 use crate::{sheet_media::links, visibility::flagged};

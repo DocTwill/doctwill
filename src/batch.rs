@@ -2,7 +2,7 @@ mod window;
 
 use crate::{
     Document, Error, Format, Loader, Result, archive,
-    input::{named, open_file, read_bytes},
+    input::{fill, named, open_file, read_bytes},
     reading, route,
 };
 use doctwill_core::invalid;
@@ -148,6 +148,9 @@ fn read_file(
 ) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     data.try_reserve_exact(size).map_err(invalid)?;
+    if size <= limit {
+        fill(&mut source, &mut data)?;
+    }
     let mut charged = size;
     loop {
         doctwill_core::cancel::check()?;
@@ -388,12 +391,7 @@ impl Inputs {
             .into_owned();
         let lower = name.to_ascii_lowercase();
         let limit = loader.options.limits.max_input_bytes;
-        let file = open_file(&path, limit)?;
-        let size = file.metadata()?.len();
-        if size > limit as u64 {
-            return Err(Error::Limit("max_input_bytes", limit));
-        }
-        let size = size as usize;
+        let (file, size) = open_file(&path, limit)?;
         let data = read_file(file, size, limit, |_, _| {})?;
         let data = doctwill_parsers::project_input(&path, data, loader.options.limits)?;
         // The content decides whether the file is an archive. The name decides
@@ -490,8 +488,8 @@ impl<T> Producer<'_, T> {
         if matches!(Format::detect(path), Ok(Format::Pbip | Format::Pbir)) {
             let limits = self.loader.options.limits;
             let read = || {
-                let file = open_file(path, limits.max_input_bytes)?;
-                let data = read_bytes(file, limits.max_input_bytes)?;
+                let (file, size) = open_file(path, limits.max_input_bytes)?;
+                let data = read_bytes(file, size, limits.max_input_bytes)?;
                 doctwill_parsers::project_input(path, data, limits)
             };
             let result = reading("Power BI project", read);
@@ -499,15 +497,7 @@ impl<T> Producer<'_, T> {
             return self.window.submit(name, size, 0, || Input::Member(result));
         }
         let limit = self.loader.options.limits.max_input_bytes;
-        let open = || -> Result<_> {
-            let file = open_file(path, limit)?;
-            let size = file.metadata()?.len();
-            if size > limit as u64 {
-                return Err(Error::Limit("max_input_bytes", limit));
-            }
-            Ok((file, size as usize))
-        };
-        match open() {
+        match open_file(path, limit) {
             Ok((file, size)) => self
                 .window
                 .submit(name, size, 0, || Input::File(file, size, limit)),
@@ -602,7 +592,7 @@ impl<T> Producer<'_, T> {
                 children.retain(|p| !referenced.contains(p));
                 children.sort_unstable();
                 stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
-            } else if self.all_files || Format::detect(&path).is_ok() {
+            } else if self.all_files || Format::is_read_in_batch(&path) {
                 self.path(relative(root, &path)?, &path)?;
             }
         }
@@ -638,7 +628,7 @@ impl<T> Producer<'_, T> {
             Some(invalid("duplicate archive member"))
         } else if size > limit as u64 {
             Some(Error::Limit("max_input_bytes", limit))
-        } else if !self.all_files {
+        } else if !self.all_files && !Format::is_read_in_batch(Path::new(&name)) {
             Format::detect(Path::new(&name)).err()
         } else {
             None

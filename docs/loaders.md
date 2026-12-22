@@ -126,6 +126,9 @@ with closing(Loader().batch("inbox", workers=8, max_batch_bytes=256 << 20)) as b
 Use `Loader.batch_files(paths, ...)` for a list in its original order. `batch` walks a
 directory in sorted depth-first order, or an archive in member order. The CLI
 equivalent is `doctwill inbox -f batch --workers 8 --max-batch-bytes 268435456`.
+Both go by the [names of the files](convert.md#what-goes-in): in a directory `batch` passes over
+a file with an unknown extension, and in an archive such a member gives an error item.
+`ingest` and `convert_all` try every file and tell its format by the content.
 A folder or a list can hold any number of files: `max_entries` counts the
 members of an archive only, as its listing comes from the data itself. The walk
 does not follow links. A folder mounted inside itself gives one error item and

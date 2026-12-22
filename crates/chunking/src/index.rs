@@ -542,6 +542,15 @@ fn tag(name: &str) -> bool {
 /// Copies one line or cell without paired strong marks. Text in backticks stays as it is, and
 /// so does everything after a backtick that never closes.
 fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
+    // Most cells have none of the signs that mean something, and stay as they are.
+    let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
+    match text.as_bytes().iter().any(sign) {
+        true => marked(out, text, escapes),
+        false => out.push_str(text),
+    }
+}
+
+fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     let bytes = text.as_bytes();
     let run = |at: usize| {
         let same = |b: &&u8| **b == bytes[at];
@@ -727,4 +736,28 @@ pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         cell(&mut out, 0, name, &[], Keep::All);
     }
     out.replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_without_marks_is_copied_as_the_long_way_would() {
+        let signs = ["a", "é", " ", "|", "*", "`", "\\", "<br>", "&amp;"];
+        let mut texts = vec![String::new()];
+        for from in 0..820 {
+            // All texts of up to four of these signs.
+            texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
+        }
+        let lists: [Escapes; 4] = [&[], CELL, HTML, Written::Plain.escapes()];
+        for text in texts {
+            for escapes in lists {
+                let (mut short, mut long) = (String::new(), String::new());
+                inline(&mut short, &text, escapes);
+                marked(&mut long, &text, escapes);
+                assert_eq!(short, long, "{text:?}");
+            }
+        }
+    }
 }

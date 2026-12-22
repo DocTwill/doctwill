@@ -157,7 +157,7 @@ For a first vector index embed `packet.units`: the `detail` layers of a passage 
 
 ## Worksheets
 
-`ingest()` packs the rows of an XLSX or XLSM table into passages of up to `chunk_size` tokens.
+`ingest()` packs the rows of an XLSX or XLSM table into passages of up to `chunk_size` tokens. The same holds for their [templates and add-ins](convert.md#what-goes-in).
 
 ~~~text
 Orders!A4:E5 › Orders of the northern plant

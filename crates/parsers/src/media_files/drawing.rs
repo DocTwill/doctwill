@@ -9,18 +9,22 @@ use crate::{
 use doctwill_core::{Limits, Source};
 use std::collections::{HashMap, HashSet};
 
-fn names_media(xml: &str) -> bool {
-    [
-        "videoFile",
-        "quickTimeFile",
-        "audioFile",
-        "wavAudioFile",
-        "media",
-        "snd",
-        "sndTgt",
-    ]
-    .iter()
-    .any(|word| xml.contains(word))
+/// The elements that name a sound or a film.
+pub(crate) const MEDIA: [&str; 7] = [
+    "videoFile",
+    "quickTimeFile",
+    "audioFile",
+    "wavAudioFile",
+    "media",
+    "snd",
+    "sndTgt",
+];
+
+/// Whether one of these words stands in a text.
+pub(crate) fn names(xml: &str, words: &[&str]) -> bool {
+    let xml = xml.as_bytes();
+    let found = |word: &&str| memchr::memmem::find(xml, word.as_bytes()).is_some();
+    words.iter().any(found)
 }
 
 fn slides(zip: &mut Package<'_>) -> Option<HashMap<String, usize>> {
@@ -56,10 +60,15 @@ struct Link {
 fn links(zip: &mut Package<'_>, owner: &str) -> Option<HashMap<String, Link>> {
     let (parent, name) = owner.rsplit_once('/')?;
     let xml = tree::text(zip, &format!("{parent}/_rels/{name}.rels")).ok()?;
-    if !["/video", "/audio", "/media"]
-        .iter()
-        .any(|t| xml.contains(t))
-    {
+    if !names(&xml, &["/video", "/audio", "/media"]) {
+        return None;
+    }
+    // Pictures stand in a folder with the name of one of these types. The type itself ends with it.
+    let ends = |word: &&str| {
+        let mut found = memchr::memmem::find_iter(xml.as_bytes(), word.as_bytes());
+        found.any(|at| matches!(xml.as_bytes().get(at + word.len()), Some(b'"' | b'\'')))
+    };
+    if !["video", "audio", "media"].iter().any(ends) && !xml.contains('&') {
         return None;
     }
     let tree = tree::parse(&xml).ok()?;
@@ -113,14 +122,14 @@ enum Owner<'a> {
 
 impl Inventory {
     pub fn slide(&mut self, zip: &mut Package<'_>, limits: &Limits, name: &str, xml: &str) {
-        if !names_media(xml) {
+        let Some(links) = links(zip, name).filter(|_| names(xml, &MEDIA)) else {
             return;
-        }
+        };
         let numbers = self
             .slides
             .get_or_insert_with(|| slides(zip).unwrap_or_default());
         if let Some(&number) = numbers.get(name) {
-            self.drawing(zip, limits, name, xml, Owner::Slide(number));
+            self.drawing(zip, limits, &links, xml, Owner::Slide(number));
         }
     }
 
@@ -132,11 +141,10 @@ impl Inventory {
         xml: &str,
         source: Option<Source>,
     ) {
-        if !names_media(xml) {
-            return;
+        if let Some(links) = links(zip, name).filter(|_| names(xml, &MEDIA)) {
+            let cuts = crate::word_pictures::hidden_media(zip, xml);
+            self.drawing(zip, limits, &links, xml, Owner::Word(&cuts, source));
         }
-        let cuts = crate::word_pictures::hidden_media(zip, xml);
-        self.drawing(zip, limits, name, xml, Owner::Word(&cuts, source));
     }
 
     pub fn sheet(
@@ -148,8 +156,8 @@ impl Inventory {
         name: &str,
         sheet: &Hidden,
     ) {
-        if names_media(xml) {
-            self.drawing(zip, limits, part, xml, Owner::Sheet(name, sheet));
+        if let Some(links) = links(zip, part).filter(|_| names(xml, &MEDIA)) {
+            self.drawing(zip, limits, &links, xml, Owner::Sheet(name, sheet));
         }
     }
 
@@ -157,13 +165,10 @@ impl Inventory {
         &mut self,
         zip: &mut Package<'_>,
         limits: &Limits,
-        part: &str,
+        links: &HashMap<String, Link>,
         xml: &str,
         owner: Owner<'_>,
     ) {
-        let Some(links) = links(zip, part) else {
-            return;
-        };
         let Ok(doc) = tree::parse(xml) else { return };
         let root = doc.root_element();
         let hidden_slide = root

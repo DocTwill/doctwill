@@ -90,9 +90,13 @@ def unlinked(text):
         if _FENCE.match(line):
             code = not code
         elif not code and "](" in line:
-            # A link can hold a picture.
-            line = _LINK.sub(_label, _LINK.sub(_label, line))
-            lines[i] = _AFTER.sub(lambda target: _title("", target[2]) + _apart(target), line)
+            line = _LINK.sub(_label, line)
+            if "](" in line:
+                # A link can hold a picture.
+                line = _AFTER.sub(
+                    lambda target: _title("", target[2]) + _apart(target), _LINK.sub(_label, line)
+                )
+            lines[i] = line
     return "\n".join(lines)
 
 

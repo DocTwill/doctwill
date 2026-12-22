@@ -16,7 +16,7 @@ def test_short_lines_cost_one_pass_over_their_text():
         counted.append(len(text))
         return tokens(text)
 
-    measure._line_tokens = tokens.line
+    measure._line_tokens = tokens.lines
     chunks = graph.chunks(4096, measure=measure)
     assert [len(c.block_ids) for c in chunks] == [2048, 2048, 904]
     assert sum(counted) <= sum(len(c.text) for c in chunks)
@@ -34,7 +34,7 @@ def test_internal_line_breaks_headings_and_splits_match_whole_passage_measuremen
             return tokens(text)
 
         before = graph.chunks(limit, measure=measure)
-        measure._line_tokens = tokens.line
+        measure._line_tokens = tokens.lines
         assert graph.chunks(limit, measure=measure) == before
 
 

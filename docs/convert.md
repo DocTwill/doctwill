@@ -39,6 +39,13 @@ A part that the text can do without costs only what it held, with a warning that
 | Image files | PNG, JPEG, BMP, WebP, TIFF, GIF, HEIC, AVIF, DIB, ICO, PNM, TGA, PCX, PSD, PICT, JPEG 2000, JPEG XL, JPEG XR |
 | Images with limited support | EPS (embedded preview), EMF, WMF, static SVG and the compressed forms EMZ, WMZ and SVGZ |
 
+Templates, add-ins and flat XML files count as the documents that they hold:
+
+- Excel: `.xltx`, `.xltm`, `.xlam`, `.xlt` and `.xla`. The sheets of an add-in are read like those of a workbook, although Excel does not show them. A sheet, row or column that the file itself hides stays out, as in a workbook.
+- Word: `.docm`, `.dotx`, `.dotm` and `.dot`.
+- PowerPoint: `.pptm`, `.potx`, `.potm`, `.ppsx`, `.ppsm`, `.pot` and `.ppa`.
+- OpenDocument: `.ott`, `.odm`, `.oth`, `.fodt`, `.ots`, `.fods`, `.otp` and `.fodp`.
+
 Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` share a format name. The reader renders supported drawing commands with local fonts and reports skipped records or unavailable fonts. An uncompressed SVG document keeps its existing XML or plain text. OCR and PNG export render a [limited set of SVG elements](ocr.md#every-picture-like-object). An empty metafile or EPS file without a supported preview can return identifying metadata and a warning. A request for its pixels, including OCR or image export, can raise `UnsupportedFormatError`. Archives contain separate documents and have their own batch limits. [Reading pictures](ocr.md#every-picture-like-object) · [Batch limits](loaders.md#reading-many-files)
 
 ## What comes out

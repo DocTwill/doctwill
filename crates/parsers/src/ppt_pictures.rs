@@ -178,7 +178,7 @@ impl Shapes {
         shared.iter().chain(&self.own)
     }
 
-    /// The pictures that some shape that shows them crops or draws at zero/sub-point size, or that
+    /// The metafiles that some shape that shows them crops or draws at zero/sub-point size, or that
     /// no live visible slide/active master shape shows. `None` when drawing or persist structures
     /// were truncated so visibility/cropping cannot be ruled out.
     pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<Cut> {
@@ -210,7 +210,9 @@ impl Shapes {
             } else {
                 Some(None)
             };
-            if let Some(crop) = crop {
+            if let Some(crop) = crop
+                && crate::pictures::may_say(&image.data)
+            {
                 found.add(doctwill_core::sha256(&image.data), crop);
             }
         }

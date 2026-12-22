@@ -36,111 +36,52 @@ pub(crate) fn format_visible_field(instr: &str, unicode: bool) -> Option<String>
 /// Fast negative pre-check on XML / UTF-8 text (DOCX): true only when the
 /// text contains a candidate `EQ` or `MACROBUTTON` keyword.
 pub(crate) fn has_utf8_keyword(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() < 3 {
-        return false;
-    }
-    for i in 0..bytes.len() - 1 {
-        let b0 = bytes[i];
-        if (b0 == b'E' || b0 == b'e')
-            && (bytes[i + 1] == b'Q' || bytes[i + 1] == b'q')
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && bytes
-                .get(i + 2)
-                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'\\')
-        {
-            return true;
-        }
-        if (b0 == b'M' || b0 == b'm')
-            && bytes
-                .get(i..i + 11)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"MACROBUTTON"))
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && bytes.get(i + 11).is_some_and(u8::is_ascii_whitespace)
-        {
-            return true;
-        }
-    }
-    false
+    has_utf8_keyword_bytes(text.as_bytes())
 }
 
 /// Fast negative pre-check on binary DOC `WordDocument` bytes: requires at
 /// least one field-begin byte `0x13` plus a candidate ASCII or UTF-16LE `EQ`
 /// or `MACROBUTTON` keyword.
 pub(crate) fn has_doc_keyword(doc: &[u8]) -> bool {
-    if memchr::memchr(0x13, doc).is_none() {
-        return false;
-    }
-    if has_utf8_keyword_bytes(doc) {
-        return true;
-    }
-    has_utf16le_keyword(doc)
+    memchr::memchr(0x13, doc).is_some() && (has_utf8_keyword_bytes(doc) || has_utf16le_keyword(doc))
 }
 
+// Both searches go from one `Q` or `M` to the next, which are rare in text.
+
 fn has_utf8_keyword_bytes(bytes: &[u8]) -> bool {
-    if bytes.len() < 3 {
-        return false;
-    }
-    for i in 0..bytes.len() - 1 {
-        let b0 = bytes[i];
-        if (b0 == b'E' || b0 == b'e')
-            && (bytes[i + 1] == b'Q' || bytes[i + 1] == b'q')
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+    let begins = |at: usize| at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+    memchr::memchr2_iter(b'Q', b'q', bytes).any(|q| {
+        q > 0
+            && bytes[q - 1].eq_ignore_ascii_case(&b'E')
+            && begins(q - 1)
             && bytes
-                .get(i + 2)
+                .get(q + 1)
                 .is_some_and(|b| b.is_ascii_whitespace() || *b == b'\\')
-        {
-            return true;
-        }
-        if (b0 == b'M' || b0 == b'm')
-            && bytes
-                .get(i..i + 11)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"MACROBUTTON"))
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-            && bytes.get(i + 11).is_some_and(u8::is_ascii_whitespace)
-        {
-            return true;
-        }
-    }
-    false
+    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
+        bytes
+            .get(at..at + 11)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"MACROBUTTON"))
+            && begins(at)
+            && bytes.get(at + 11).is_some_and(u8::is_ascii_whitespace)
+    })
 }
 
 fn has_utf16le_keyword(bytes: &[u8]) -> bool {
-    if bytes.len() < 6 {
-        return false;
-    }
-    let eq_unit = |at: usize, ch: u8| -> bool {
-        bytes.get(at + 1) == Some(&0) && bytes[at].eq_ignore_ascii_case(&ch)
-    };
-    let prev_not_alnum = |at: usize| -> bool {
-        at < 2 || bytes[at - 1] != 0 || !bytes[at - 2].is_ascii_alphanumeric()
-    };
-    for i in 0..bytes.len() - 5 {
-        if bytes[i + 1] != 0 {
-            continue;
-        }
-        if (bytes[i] == b'E' || bytes[i] == b'e')
-            && eq_unit(i + 2, b'Q')
-            && prev_not_alnum(i)
-            && bytes.get(i + 5) == Some(&0)
-            && (bytes[i + 4].is_ascii_whitespace() || bytes[i + 4] == b'\\')
-        {
-            return true;
-        }
-        if (bytes[i] == b'M' || bytes[i] == b'm')
-            && i + 24 <= bytes.len()
-            && prev_not_alnum(i)
-            && b"MACROBUTTON"
-                .iter()
-                .enumerate()
-                .all(|(k, &c)| eq_unit(i + k * 2, c))
-            && bytes[i + 23] == 0
-            && bytes[i + 22].is_ascii_whitespace()
-        {
-            return true;
-        }
-    }
-    false
+    let unit = |at: usize| (bytes.get(at + 1) == Some(&0)).then(|| bytes[at]);
+    let eq_unit = |at: usize, ch: u8| unit(at).is_some_and(|b| b.eq_ignore_ascii_case(&ch));
+    let begins = |at: usize| at < 2 || !unit(at - 2).is_some_and(|b| b.is_ascii_alphanumeric());
+    memchr::memchr2_iter(b'Q', b'q', bytes).any(|q| {
+        q >= 2
+            && eq_unit(q, b'Q')
+            && eq_unit(q - 2, b'E')
+            && begins(q - 2)
+            && unit(q + 2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\')
+    }) || memchr::memchr2_iter(b'M', b'm', bytes).any(|at| {
+        let mut keyword = b"MACROBUTTON".iter().enumerate();
+        keyword.all(|(k, &c)| eq_unit(at + k * 2, c))
+            && begins(at)
+            && unit(at + 22).is_some_and(|b| b.is_ascii_whitespace())
+    })
 }
 
 fn parse_macrobutton(rest: &str) -> Option<String> {
@@ -666,6 +607,78 @@ fn has_top_level(bytes: &[u8], target: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rule itself: no letter or digit before a keyword, and white space behind it, or a backslash
+    /// behind `EQ`. In UTF-16 every character of these has a zero byte.
+    fn keyword(bytes: &[u8], step: usize) -> bool {
+        let unit = |at: usize| {
+            let high = step == 1 || bytes.get(at + 1) == Some(&0);
+            bytes.get(at).copied().filter(|_| high)
+        };
+        (0..bytes.len()).any(|at| {
+            let is = |word: &str| {
+                let mut letters = word.bytes().enumerate();
+                letters
+                    .all(|(k, c)| unit(at + k * step).is_some_and(|b| b.eq_ignore_ascii_case(&c)))
+            };
+            let behind = |count: usize| unit(at + count * step);
+            let begins = at < step || !unit(at - step).is_some_and(|b| b.is_ascii_alphanumeric());
+            let equation =
+                is("EQ") && behind(2).is_some_and(|b| b.is_ascii_whitespace() || b == b'\\');
+            let button = is("MACROBUTTON") && behind(11).is_some_and(|b| b.is_ascii_whitespace());
+            begins && (equation || button)
+        })
+    }
+
+    #[test]
+    fn the_quick_search_finds_every_keyword_of_a_field() {
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut parts: Vec<Vec<u8>> = vec![vec![0], vec![0xff], vec![0x13], b"Q".to_vec()];
+        for text in [
+            "EQ",
+            "eq ",
+            "Eq\\",
+            "x",
+            " ",
+            "\t",
+            "9",
+            "M",
+            "m",
+            "MACROBUTTON",
+            "macrobutton\n",
+        ] {
+            parts.extend([text.as_bytes().to_vec(), wide(text)]);
+        }
+        parts.extend([b"MACRO".to_vec(), b"BUTTON ".to_vec(), wide("\u{5408}")]);
+        let mut random = 7_u64;
+        let mut next = |below: usize| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 33) as usize % below
+        };
+        let mut found = [0; 4];
+        for _ in 0..40_000 {
+            let bytes: Vec<u8> = (0..next(9))
+                .flat_map(|_| parts[next(parts.len())].clone())
+                .collect();
+            let (narrow, broad) = (keyword(&bytes, 1), keyword(&bytes, 2));
+            assert_eq!(has_utf8_keyword_bytes(&bytes), narrow, "{bytes:?}");
+            assert_eq!(has_utf16le_keyword(&bytes), broad, "{bytes:?}");
+            let field = bytes.contains(&0x13) && (narrow || broad);
+            assert_eq!(has_doc_keyword(&bytes), field, "{bytes:?}");
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                assert_eq!(has_utf8_keyword(text), narrow);
+            }
+            for (count, is) in found
+                .iter_mut()
+                .zip([narrow, broad, field, !narrow && !broad])
+            {
+                *count += usize::from(is);
+            }
+        }
+        assert!(found.iter().all(|&count| count > 2000), "{found:?}");
+    }
 
     #[test]
     fn formats_phonetic_ruby_and_equations_and_macrobuttons() {

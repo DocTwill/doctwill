@@ -216,10 +216,9 @@ impl Book {
 
     /// The reference of a cell that belongs to this sheet.
     pub(super) fn refer(&self, sheet: usize, cell: &Cell, name: Option<usize>) -> CellRef {
-        let cells = &self.sheets[sheet].cells;
         CellRef {
             sheet: sheet as u32,
-            cell: cells.partition_point(|c| (c.row, c.column) < (cell.row, cell.column)) as u32,
+            cell: self.sheets[sheet].position(cell) as u32,
             name: name.map_or(UNNAMED, |n| n as u32),
         }
     }
@@ -711,9 +710,11 @@ impl<'m> Maker<'m> {
             }
             self.limit(packet);
             let index = packet.index.as_deref().unwrap_or(&packet.text);
-            let near = |text: &str| text.len() <= self.stretch || self.count(text) <= self.stretch;
+            let near =
+                |text: &str| text.len() <= self.stretch || self.tally.fits(text, self.stretch);
             // Few words can stand for many rows of amounts, which are too much for one hit.
-            if (index.len() <= self.unit || self.count(index) <= self.unit) && near(&packet.text) {
+            if (index.len() <= self.unit || self.tally.fits(index, self.unit)) && near(&packet.text)
+            {
                 packet.units.clear();
                 continue;
             }
