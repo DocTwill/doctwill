@@ -9,6 +9,10 @@ use std::ops::Range;
 const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
+/// The names of columns are rarely longer than this, and a shorter text with a full stop can be one.
+const SENTENCE: usize = 60;
+/// Rows of sums or codes above the names, at most.
+const SUMS: usize = 3;
 
 /// Only mark lower tiers when a named span divides into named children
 /// at every step. A title, a merged body row or an empty group cannot do so.
@@ -97,6 +101,27 @@ pub(super) fn group_depth(rows: &[Vec<String>], merges: &[Merge], width: usize) 
     divides.into_iter().all(|v| v).then_some(depth)
 }
 
+/// The rows of a header that begins with titles as wide as the table: the titles and one or two rows
+/// of names. Only names above two columns of values count, as no form with labels and answers has.
+pub(super) fn titled_depth(rows: &[Vec<String>], merges: &[Merge], width: usize) -> Option<usize> {
+    let lines = Lines::new(&rows[..rows.len().min(SAMPLE)], merges);
+    let first = lines.cells.iter().position(|line| line.len() > 1)?;
+    let title = |line: &Vec<Cell>| match line[..] {
+        [cell] => cell.column == 0 && cell.right + 1 == width && cell.bottom == cell.top,
+        _ => false,
+    };
+    if width < 3 || !(1..=3).contains(&first) || !lines.cells[..first].iter().all(title) {
+        return None;
+    }
+    let names = lines.header(first);
+    if names.start != first || names.len() > 2 || names.end + 1 >= lines.cells.len() {
+        return None;
+    }
+    let above = lines.above(names.end - 1, names.end);
+    let named = above.filter(|(_, what)| *what == Above::Name).count();
+    (named >= 2).then_some(names.end)
+}
+
 #[derive(Clone, Copy)]
 struct Cell {
     column: usize,
@@ -105,6 +130,8 @@ struct Cell {
     top: usize,
     bottom: usize,
     kind: Shown,
+    /// Whether it is a letter such as `X` or `[c]`, which can stand in the place of a number.
+    letter: bool,
 }
 
 impl Cell {
@@ -126,9 +153,12 @@ pub struct Header {
 }
 
 impl Header {
+    /// How many rows at the top it looks at.
+    pub const ROWS: usize = SAMPLE;
+
     /// Keeps a row while it can be part of the header or tell where it ends.
     pub fn row<'a>(&mut self, fields: impl Iterator<Item = &'a str>) {
-        if self.rows.len() < SAMPLE {
+        if self.rows.len() < Self::ROWS {
             self.rows.push(fields.map(str::to_owned).collect());
         }
     }
@@ -190,6 +220,29 @@ fn label(text: &str) -> Option<Label> {
     (text.match_indices(colon).any(calls)).then_some(Label::WithValue)
 }
 
+/// Whether a text is longer than a name and a sentence ends in it.
+fn prose(text: &str) -> bool {
+    // A character of Chinese or Japanese says about as much as three letters.
+    let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
+    if text.chars().map(size).sum::<usize>() < SENTENCE {
+        return false;
+    }
+    let ends = |(at, sign): (usize, &str)| {
+        let mut after = text[at + sign.len()..].chars();
+        match after.next() {
+            // `1. Costs`
+            _ if at < SENTENCE / 3 => false,
+            None => true,
+            Some(c) if c.is_whitespace() => !after
+                .find(|c| c.is_alphanumeric())
+                .is_some_and(char::is_lowercase),
+            Some(_) => !sign.is_ascii(),
+        }
+    };
+    text.match_indices(['.', '!', '?', '。', '！', '？', '।', '۔', '؟'])
+        .any(ends)
+}
+
 struct Lines<'a> {
     rows: &'a [Vec<String>],
     /// The filled cells of each row, with those that reach down into it.
@@ -217,13 +270,14 @@ impl<'a> Lines<'a> {
                 let (right, bottom) = anchor(top, column).map_or((column, top), |m| {
                     (column + m.colspan.max(1) - 1, top + m.rowspan.max(1) - 1)
                 });
-                let kind = Shown::of(text);
+                let mut word = text.trim().trim_matches(['[', ']', '(', ')']).chars();
                 line.push(Cell {
                     column,
                     right,
                     top,
                     bottom,
-                    kind,
+                    kind: Shown::of(text),
+                    letter: word.next().is_some_and(char::is_alphabetic) && word.next().is_none(),
                 });
             }
             line.extend(tall);
@@ -292,8 +346,26 @@ impl<'a> Lines<'a> {
         let most = lines.iter().map(Vec::len).max().unwrap_or(0);
         let full = |row: usize| lines[row].len() * 2 > most;
         // The names fill most columns and come before the first full row of values. Only titles,
-        // notes, groups of columns, and pairs of a label and its value stand above them.
-        let body = (first..lines.len()).find(|&row| full(row) && !self.can_name(row));
+        // notes, groups of columns, and pairs of a label and its value stand above them. A line of
+        // such pairs can hold numbers as well, as in `Level: | 22 | Month: | 3`.
+        let values =
+            |from: usize| (from..lines.len()).find(|&row| full(row) && !self.can_name(row));
+        let named = |rows: Range<usize>| {
+            (rows.start..rows.end).any(|row| full(row) && self.can_name(row) && !self.notes(row))
+        };
+        let mut body = values(first);
+        while let Some(row) = body.filter(|&row| self.notes(row))
+            && let Some(next) = values(row + 1).filter(|&next| named(row + 1..next))
+        {
+            body = Some(next);
+        }
+        // Sums can stand above the names, and so can codes or the numbers of the columns.
+        if let Some(row) = body.filter(|&row| row < first + SUMS && !named(first..row))
+            && let Some(names) =
+                (row + 1..=row + SUMS).find(|&row| self.stands_out(row) && full(row))
+        {
+            body = values(names + 1);
+        }
         let last = body.unwrap_or(lines.len());
         let rows = || (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
         let score = |row: usize| {
@@ -314,12 +386,18 @@ impl<'a> Lines<'a> {
                 None => return 0..0,
             },
         };
-        if self.form(head) {
+        if self.form(head) || self.tells(head) {
             return 0..0;
         }
         let mut top = head;
-        while top > 0 && head - top + 1 < DEPTH && self.groups(top - 1, top) {
-            top -= 1;
+        // Names that reach down can leave a row between that has nothing of its own.
+        let empty = |row: usize| self.own(row).is_empty() && !lines[row].is_empty();
+        let above = |top: usize| (0..top).rev().find(|&row| !empty(row));
+        while let Some(row) = above(top)
+            && head - row < DEPTH
+            && self.groups(row, top)
+        {
+            top = row;
         }
         let mut end = head + 1;
         while end - top < DEPTH {
@@ -331,6 +409,37 @@ impl<'a> Lines<'a> {
             end = next + 1;
         }
         top..end
+    }
+
+    /// Whether a row names columns although values stand above it: its words differ, and three of
+    /// them or more stand above most values. In a form, words in brackets explain what stands above,
+    /// and a cell can list several amounts.
+    fn stands_out(&self, row: usize) -> bool {
+        if row + 1 >= self.cells.len() || !self.can_name(row) || self.notes(row) {
+            return false;
+        }
+        let line = self.own(row);
+        let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
+        let brackets = |w: &str| w.starts_with(['(', '（']) && w.ends_with([')', '）']);
+        let amounts = |w: &str| w.split_whitespace().all(|n| Shown::of(n) == Shown::Number);
+        let others = (words.iter()).filter(|w| brackets(w) || amounts(w));
+        let others = others.count();
+        words.sort_unstable();
+        words.dedup();
+        // A merged name counts once, however many columns it covers.
+        let (mut names, mut without) = (Vec::new(), 0);
+        for (column, what) in self.above(row, row + 1) {
+            match over(&self.cells[row], column) {
+                Some(cell) if matches!(what, Above::Name | Above::Group) => names.push(cell.column),
+                _ => without += 1,
+            }
+        }
+        names.dedup();
+        names.len() > 2
+            && names.len() >= without * 3
+            && others * 2 < line.len()
+            && words.len() * 8 >= line.len() * 7
+            && !line.iter().any(|cell| cell.letter)
     }
 
     /// Whether a row says the same in two columns.
@@ -348,10 +457,16 @@ impl<'a> Lines<'a> {
     fn notes(&self, row: usize) -> bool {
         let line = self.own(row);
         let label = |cell: &Cell| label(self.text(cell));
+        let mut below = (row + 1..self.rows.len()).map(|row| self.own(row));
+        let below = below.find(|line| !line.is_empty());
+        let title = below.is_some_and(|line| line.len() == 1);
         let note = |(at, cell): &(usize, &&Cell)| match label(cell) {
-            Some(Label::Alone) => line.get(at + 1).is_some_and(|next| {
-                next.column == cell.right + 1 && label(next) != Some(Label::Alone)
-            }),
+            Some(Label::Alone) => match line.get(at + 1) {
+                Some(next) if next.column == cell.right + 1 => label(next) != Some(Label::Alone),
+                // A form that nobody has filled in yet, above the title of a table. Other names
+                // stand below a name such as `of which:`.
+                _ => title && cell.right + 1 < self.rows[row].len(),
+            },
             what => what.is_some(),
         };
         line.iter().enumerate().filter(note).count() * 2 >= line.len()
@@ -367,6 +482,25 @@ impl<'a> Lines<'a> {
         let below = (first + 1..self.cells.len()).filter(|&row| self.own(row).len() > 1);
         let below: Vec<_> = below.map(labels).collect();
         labels(first) && below.iter().filter(|&&labels| labels).count() * 2 > below.len()
+    }
+
+    /// Whether half of a row are sentences, above others that are as well. Such a table lays out
+    /// a text, as those of minutes and glossaries do, and its first row is one of them all.
+    fn tells(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let sentences = |cell: &&&Cell| prose(self.text(cell));
+        let below = |cell: &&&Cell| {
+            let rows = self.cells[row + 1..].iter();
+            let cells = rows.enumerate().filter_map(|(at, line)| {
+                over(line, cell.column).filter(|cell| cell.top == row + 1 + at)
+            });
+            let (told, all) = cells.fold((0, 0), |(told, all), cell| {
+                (told + usize::from(prose(self.text(cell))), all + 1)
+            });
+            told * 2 > all
+        };
+        let told = line.iter().filter(sentences).filter(below).count();
+        told > 0 && told * 2 >= line.len()
     }
 
     /// Whether a row above the names has groups of columns, and not a title or a note.
@@ -397,6 +531,14 @@ impl<'a> Lines<'a> {
         let line = self.own(row);
         let above = &self.cells[top..row];
         if self.cells[row].is_empty() || !self.can_name(row) {
+            return false;
+        }
+        // A text over the labels and the values together is the title of the rows below it.
+        let values = |column: usize| self.values[row + 1][column].is_some();
+        if let [only] = line[..]
+            && !values(only.column)
+            && (only.column + 1..=only.right).any(values)
+        {
             return false;
         }
         let named = |column: usize| above.iter().any(|line| over(line, column).is_some());
@@ -456,24 +598,28 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// Reads the rows from below and counts what each column holds.
+/// Reads the rows from below and counts what each column holds. A text over several columns, such as
+/// a note below the table, says nothing about any but the first.
 fn values(cells: &[Vec<Cell>]) -> Vec<Vec<Option<Shown>>> {
     let ends = cells.iter().filter_map(|line| line.last());
     let columns = ends.map(|cell| cell.right + 1).max().unwrap_or(0);
-    let mut seen = vec![(0, 0, None); columns];
+    let mut seen = vec![(0, 0, 0, None); columns];
     let mut values = vec![vec![None; columns]];
     for (row, line) in cells.iter().enumerate().rev() {
         for cell in line.iter().filter(|cell| cell.top == row) {
-            for (all, found, kind) in &mut seen[cell.column..=cell.right] {
-                *all += usize::from(cell.kind != Shown::Nothing);
+            let text = cell.kind == Shown::Text;
+            let right = if text { cell.column } else { cell.right };
+            for (all, letters, found, kind) in &mut seen[cell.column..=right] {
+                *letters += usize::from(cell.letter);
+                *all += usize::from(cell.kind != Shown::Nothing && !cell.letter);
                 if matches!(cell.kind, Shown::Number | Shown::Year | Shown::Date) {
                     *found += 1;
                     *kind = kind.filter(|&k| k == Shown::Number).or(Some(cell.kind));
                 }
             }
         }
-        let most = |&(all, found, kind): &(usize, usize, Option<Shown>)| {
-            kind.filter(|_| found * 3 >= all * 2)
+        let most = |&(all, letters, found, kind): &(usize, usize, usize, Option<Shown>)| {
+            kind.filter(|_| found * 3 >= all * 2 && found * 4 >= all + letters)
         };
         values.push(seen.iter().map(most).collect());
     }

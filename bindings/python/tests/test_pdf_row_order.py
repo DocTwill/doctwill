@@ -53,6 +53,71 @@ def test_ordered_rows_preserve_fields_and_locations(tmp_path, angle, heading):
     assert "Zone 0" in texts[1]
 
 
+def tables(text):
+    """The Markdown tables of a text, each a list of rows of cells."""
+    found, last = [], ""
+    for line in text.split("\n"):
+        if line.startswith("|"):
+            if not last.startswith("|"):
+                found.append([])
+            found[-1].append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        last = line
+    for rows in found:
+        assert set(rows[1]) == {"---"}
+        assert len({len(row) for row in rows}) == 1
+        del rows[1]
+    return found
+
+
+def statement(path, count, years, *, size=8, step=15, angle=0, right=True):
+    """A statement whose rows are painted one by one. Its header has no name for the labels, a row can lack
+    values, and one line is a title over the rows below it."""
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    if angle:
+        page.translate(585, 100)
+        page.rotate(angle)
+    top = 490 if angle else 710
+    xs = [40, *(570 - 40 * (len(years) - j) for j in range(len(years)))]
+    rows = [["", *years]]
+    for i in range(count):
+        # A wide value and a narrow one do not reach over each other's column.
+        values = [f"{(7 * i + 3 * j + 11) * 10 ** (i % 4):,}" for j in range(len(years))]
+        rows.append(
+            [f"Creditor group {i + 1}", *("" if (i + 2 * j) % 5 == 0 else v for j, v in enumerate(values))]
+        )
+    rows.insert(8, ["Memorandum items of the public and the private sector", *[""] * len(years)])
+    page.setFont("Helvetica", size)
+    for i, row in enumerate(rows):
+        for x, value in zip(xs, row, strict=True):
+            if value and right and x > 40:
+                page.drawRightString(x + 25, top - step * i, value)
+            elif value:
+                page.drawString(x, top - step * i, value)
+    page.save()
+    return rows
+
+
+YEARS = ["1970", "1980", "1990", "1994", "1995", "1996", "1997", "1998", "1999", "2000"]
+
+
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_row_without_a_value_keeps_the_others_in_their_columns(tmp_path, right, angle):
+    path = tmp_path / "debt.pdf"
+    rows = statement(path, 20 if angle else 40, YEARS, size=6, step=9, angle=angle, right=right)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+
+
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, right, angle):
+    path = tmp_path / "debt.pdf"
+    rows = statement(path, 14, YEARS[:5], angle=angle, right=right)
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
     path = tmp_path / "columns.pdf"
     report(path, order="column")

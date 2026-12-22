@@ -169,7 +169,11 @@ pub(super) struct Lists<'a> {
 impl<'a> Lists<'a> {
     pub(super) fn from_table(doc: &[u8], table: &'a [u8]) -> Option<Self> {
         let headers = part(doc, table, 0x2e2)?;
-        let start = (long(doc, 0x2e2)? as usize).checked_add(headers.len())?;
+        // FibRgFcLcb97.lcbPlfLst should cover only cLst and the LSTFs, but some files of
+        // Word 97 count the levels behind them as well. Without lists there is no table.
+        let size = word(headers, 0).map_or(0, |count| 2 + 28 * usize::from(count));
+        let headers = headers.get(..size)?;
+        let start = (long(doc, 0x2e2)? as usize).checked_add(size)?;
         let overrides = part(doc, table, 0x2ea)?;
         let offset = long(doc, 0x2ea)? as usize;
         let end = if offset >= start { offset } else { table.len() };
@@ -177,14 +181,13 @@ impl<'a> Lists<'a> {
     }
 
     fn read(headers: &[u8], mut levels: &'a [u8], mut data: &'a [u8]) -> Option<Self> {
-        // FibRgFcLcb97.lcbPlfLst includes only cLst and the LSTFs. Each
-        // LSTF ends in flags after nine two-byte style ids, then grfhic.
-        let count = word(headers, 0)? as usize;
-        if count > i16::MAX as usize || headers.len() != 2 + 28 * count {
+        let headers = headers.get(2..).unwrap_or_default().as_chunks::<28>().0;
+        if headers.len() > i16::MAX as usize {
             return None;
         }
         let mut definitions = HashMap::new();
-        for header in headers[2..].as_chunks::<28>().0 {
+        for header in headers {
+            // An LSTF ends in flags after nine two-byte style ids, then grfhic.
             let id = long(header, 0)?;
             let mut def = Definition::default();
             let size = if header[26] & 1 == 0 { LEVELS } else { 1 };

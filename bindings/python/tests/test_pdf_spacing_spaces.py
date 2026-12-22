@@ -182,3 +182,50 @@ def test_punctuation_adjacent_character_spacing_restores_spaces(tmp_path):
     text = read(tmp_path, content)
     assert "One of the most useful aspects of Go (and a paper" in text, text
     assert "error, skilled today. In flag.Value 3.14 len(s) book) is open." in text, text
+
+
+def page(path, content):
+    """One page with a standard font."""
+    return write(
+        path,
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+            b"/Resources<</Font<</F 5 0 R>>>>>>",
+            4: stream(content.encode()),
+            5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        },
+    )
+
+
+@pytest.mark.parametrize("ems", [1.2, 2.4, 4.75])
+def test_spacing_of_more_than_an_em_parts_the_cells_of_a_row(tmp_path, ems):
+    """Distiller writes a row whose values have one digit as one string: the spacing parts them, and moves take
+    it back between the letters of the label."""
+    rows = [("Bonds", "00040091"), ("Loans", "12034050"), ("Grants", "00000000"), ("Leases", "70000300")]
+    lines = []
+    for i, (name, values) in enumerate(rows):
+        label = f"){1000 * ems:g}(".join(name)
+        lines.append(f"8 0 0 8 60 {700 - 12 * i} Tm {ems} Tc [({label})-6000({values})] TJ 0 Tc")
+    text = doctwill.load(page(tmp_path / "row.pdf", f"BT /F 1 Tf {' '.join(lines)} ET")).content
+    shown = [" ".join(line.replace("|", " ").split()) for line in text.split("\n")]
+    for name, values in rows:
+        assert " ".join([name, *values]) in shown
+
+
+@pytest.mark.parametrize("operator", ["Tj", "'", '"', "TJ"])
+def test_every_operator_parts_the_cells_of_a_row(tmp_path, operator):
+    show = {"Tj": "T* ({}) Tj", "TJ": "T* [({})] TJ", "'": "({}) '", '"': '0 20 ({}) "'}[operator]
+    rows = " ".join(show.format(row) for row in ("LMMJVSD", "1234567", "8901234"))
+    text = doctwill.load(page(tmp_path / "days.pdf", f"BT /F 10 Tf 20 Tc 14 TL 60 700 Td {rows} ET")).content
+    assert "| L | M | M | J | V | S | D |" in text
+    assert "| 8 | 9 | 0 | 1 | 2 | 3 | 4 |" in text
+
+
+@pytest.mark.parametrize("ems", [0.2, 0.5, 0.9])
+def test_the_letters_of_a_spaced_heading_stay_together(tmp_path, ems):
+    text = doctwill.load(
+        page(tmp_path / "heading.pdf", f"BT /F 14 Tf {14 * ems:g} Tc 60 700 Td (SUMMARY TABLES) Tj ET")
+    ).content
+    assert "SUMMARY TABLES" in text

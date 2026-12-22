@@ -127,6 +127,57 @@ def test_a_passage_cites_its_macro_and_its_formula(tmp_path):
         assert chunk["cite"] != "work.xlsm", chunk
 
 
+def test_a_function_says_which_cells_call_it_and_a_search_finds_it_by_their_names(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    code = (
+        "Public Function KvAdj(q, t)\r\nKvAdj = q * 1.07 ^ (t - 20)\r\nEnd Function\r\n"
+        "Function Max(a, b)\r\nIf a > b Then Max = a Else Max = b\r\nEnd Function\r\n"
+        "Function Unasked(a)\r\nUnasked = a + 1\r\nEnd Function\r\n"
+        "Function Elsewhere(a)\r\nElsewhere = a - 1\r\nEnd Function"
+    )
+    (tmp_path / "vba.bin").write_bytes(project(code, "Pumps"))
+    path = tmp_path / "pumps.xlsm"
+    with writer.Workbook(path) as made:
+        made.add_vba_project(str(tmp_path / "vba.bin"))
+        sheet = made.add_worksheet("Pump test")
+        bold = made.add_format({"bold": True})
+        sheet.write_row("A1", ["Run", "Flow", "Oil temperature", "Flow at 20 degrees", "Larger flow"], bold)
+        for row in range(2, 6):
+            sheet.write_row(row - 1, 0, [f"R-{row}", 10 * row, 20 + row])
+            sheet.write_formula(row - 1, 3, f"=KvAdj(B{row},C{row})", None, 11.5 * row)
+            sheet.write_formula(row - 1, 4, f"=MAX(B{row},D{row})", None, 11.5 * row)
+        # The same function without a name for its cell, in a hidden row and on a hidden sheet.
+        sheet.write_formula("H9", "=Pumps.KvAdj(B2,30)", None, 39.3)
+        sheet.write("A12", "LEAKrow")
+        sheet.write_formula("D12", '=KvAdj(LEN("LEAKtext"),1)', None, 1)
+        sheet.set_row(11, None, None, {"hidden": True})
+        # A function of another file with a name that a macro has as well.
+        sheet.write_formula("K9", "='[tools.xlam]Any'!Elsewhere(B2)", None, 19)
+        store = made.add_worksheet("LEAKsheet")
+        store.write("A1", "LEAKhead", bold)
+        store.write_formula("A2", "=KvAdj(1,2)", None, 1)
+        store.hide()
+
+    (doc,) = doctwill.ingest(path)
+    macros = [(text, p) for text, p in doc.records() if p["kind"] == "procedure"]
+    # The one that cells call has a passage of its own, the others are too short for one.
+    ((index, called),) = [(text, p) for text, p in macros if "Macro Pumps.KvAdj" in p["text"]]
+    assert called["text"].split("\n")[:3] == [
+        "Macro Pumps.KvAdj (lines 1–3) · function",
+        "Starts when Excel calculates Flow at 20 degrees (D2:D5), H9 on sheet Pump test",
+        "Gets q and t",
+    ]
+    assert "Flow at 20 degrees" in index and "D2:D5" not in index
+    # The overview lists what starts by itself, such as an event, and no function of the cells.
+    (overview,) = [p["text"] for _, p in doc.records() if p["kind"] == "workbook"]
+    assert "KvAdj" not in overview and "4 macros in Pumps" in overview
+    others = "\n".join(p["text"] for _, p in macros if p is not called)
+    assert all(f"Macro Pumps.{name} (" in others for name in ("Max", "Unasked", "Elsewhere"))
+    assert "Starts" not in others
+    units = [unit for p in doc.chunks for unit in p.units]
+    assert "LEAK" not in json.dumps([*map(dict, doc.chunks), units, doc.warnings])
+
+
 @pytest.mark.parametrize("state", ["hidden", "veryHidden"])
 def test_sheet_code_is_read_without_disclosing_the_sheet(tmp_path, state):
     code = (
@@ -197,6 +248,28 @@ def test_search_terms_do_not_compete_with_cell_citations(tmp_path):
     assert "Report!X20" not in index
     assert "Report!X19" in packet["text"] and "Report!X20" in packet["text"]
     assert "lines 3–7" in packet["text"]
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "words"),
+    [
+        ("Module1", "ImportBankStatement", ["import bank statement"]),
+        ("modCustomerOrders", "send_PDF_report", ["send PDF report", "mod customer orders"]),
+        ("Actions", "PDFReport2025", ["PDF report 2025"]),
+        ("Actions", "RAISE_RENTS", ["raise rents"]),
+        ("Actions", "Archive", []),
+    ],
+)
+def test_the_words_of_a_macro_name_can_be_found(tmp_path, module, name, words):
+    path = tmp_path / "names.xlsm"
+    code = f'Sub {name}()\r\nSheets("Data").Range("A1").Value = 5\r\nEnd Sub'
+    path.write_bytes(macro_book(project(code, module=module)))
+    (doc,) = doctwill.ingest(path)
+    ((index, packet),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    assert index.splitlines()[-1 - len(words) :] == [f"Excel VBA macro {module}.{name}", *words]
+    # The passage itself stays as the code has it.
+    assert f"{module}.{name}" in packet["text"]
+    assert not any(line in packet["text"] for line in words)
 
 
 def modules(*parts, keys=""):
@@ -479,7 +552,7 @@ def test_split_macro_units_and_chunks_keep_header_and_trigger(tmp_path):
     (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
     assert len(proc.units) >= 2
     for u in proc.units:
-        assert "Macro Rules.Classify" in u["text"]
+        assert "Excel VBA macro Rules.Classify" in u["text"]
         assert "Classify Tiers" in u["text"]
         assert "Macro Rules.Classify" in u["excerpt"]
         assert "Classify Tiers" in u["excerpt"]
@@ -754,7 +827,7 @@ def test_long_macro_search_units_keep_enclosing_loop_and_condition(tmp_path):
     assert len(proc.units) >= 2
     # Every split unit retains the macro preamble and active loop/branch context.
     for unit in proc.units[1:]:
-        assert "Macro Tiers.ApplyTiers" in unit["text"]
+        assert "Excel VBA macro Tiers.ApplyTiers" in unit["text"]
         assert "Apply Tiers" in unit["text"]
         assert "for each r from 2 to 50" in unit["text"]
     # The unit holding TIER-STEP-45 is still nested inside the ALPHA branch, and no unit ends on a dangling opener.
@@ -762,3 +835,155 @@ def test_long_macro_search_units_keep_enclosing_loop_and_condition(tmp_path):
     assert "if tag is “ALPHA”" in step45["text"]
     for unit in proc.units:
         assert not unit["text"].rstrip().endswith(":")
+
+
+def test_the_last_steps_of_a_long_macro_can_be_found_and_read(tmp_path):
+    # The short words of these steps fit in one search unit, while the description is much longer than a hit gives.
+    moves = [
+        f'    Worksheets("Ledger").Cells(line, {n}).Value = Worksheets("Till").Cells(row, {n + 3}).Value'
+        for n in range(1, 25)
+    ]
+    code = "\n".join(
+        [
+            "Sub CloseTheTill()",
+            "    Dim row As Long, line As Long",
+            "    For row = 5 To 40",
+            "        line = row + 100",
+            *moves,
+            "    Next row",
+            '    Worksheets("Till").Range("K2").Value = Worksheets("Till").Range("K2").Value + 1',
+            '    MsgBox "The till is closed, please count the drawer"',
+            "End Sub",
+        ]
+    )
+    path = tmp_path / "till.xlsm"
+    path.write_bytes(
+        macro_book(
+            modules(("DayEnd", "Module", code)),
+            controls=vml(control("Button", "Close the day", macro="[0]!DayEnd.CloseTheTill")),
+        )
+    )
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    steps = [line for line in proc["text"].split("\n") if line.lstrip().startswith("• ")]
+    assert len(proc.units) >= 2
+    # Each part has the words for its own steps, and what a hit gives holds them. Together they hold all.
+    for unit in proc.units:
+        assert len(unit["excerpt"]) <= 1600
+        assert "Close the day" in unit["text"] and "Excel VBA macro DayEnd.CloseTheTill" in unit["text"]
+        assert "(line " not in unit["text"]
+        assert "Macro DayEnd.CloseTheTill (lines 1–32)" in unit["excerpt"]
+        assert ("count the drawer" in unit["text"]) <= ("count the drawer" in unit["excerpt"])
+    assert all(any(step.strip() in unit["excerpt"] for unit in proc.units) for step in steps)
+    assert "count the drawer" in proc.units[-1]["text"]
+    assert "count the drawer" not in proc.units[0]["text"]
+    # The whole macro is still one record.
+    assert "count the drawer" in index and "(line " not in index
+
+
+def covered(packet):
+    """The text of a passage that lies in no search unit."""
+    end, missing = 0, ""
+    for unit in packet.units:
+        start, stop = unit["span"]
+        missing += packet["text"][end:start]
+        end = stop
+    return (missing + packet["text"][end:]).strip()
+
+
+def test_equal_steps_of_a_long_macro_keep_a_unit_each(tmp_path):
+    # Only the line of the code tells these blocks apart, once their short words leave out the line numbers.
+    block = [
+        f'    Worksheets("Summary").Range("{c}4").Value = Worksheets("Till").Range("{c}9").Value'
+        for c in "ABCDEFGHIJKLMNOPQRST"
+    ]
+    lines = ["Sub Quarter()"]
+    for _ in range(5):
+        lines += ['    MsgBox "Next month"', *block]
+    path = tmp_path / "quarter.xlsm"
+    path.write_bytes(macro_book(modules(("Months", "Module", "\n".join([*lines, "End Sub"])))))
+    (doc,) = doctwill.ingest(path)
+    (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
+    assert len(proc.units) >= 5
+    assert covered(proc) == ""
+    texts = [" ".join(unit["text"].split()) for unit in proc.units]
+    assert len(set(texts)) == len(texts)
+
+
+def test_a_macro_with_many_callers_keeps_its_steps(tmp_path):
+    # Some number of callers fills a unit of their own, and the next one has the very words of the whole macro.
+    steps = "\n".join(
+        f'    MsgBox "Shift {n} of the chosen day starts at the north gate"' for n in range(3, 15)
+    )
+    alone = 0
+    for count in range(24, 40):
+        callers = [f"Sub WhenTheDayButtonNumber{n}IsPressed()\n    ShowTheDay\nEnd Sub" for n in range(count)]
+        code = "\n".join([*callers, f"Sub ShowTheDay()\n{steps}\nEnd Sub"])
+        path = tmp_path / f"days{count}.xlsm"
+        path.write_bytes(macro_book(modules(("Days", "Module", code))))
+        (doc,) = doctwill.ingest(path)
+        (proc,) = [p for p in doc.chunks if p["text"].startswith("Macro Days.ShowTheDay ")]
+        alone += "• " not in proc["text"][slice(*proc.units[0]["span"])]
+        assert covered(proc) == ""
+        assert any("Shift 14 of the chosen day" in unit["text"] for unit in proc.units)
+        assert any("Shift 14 of the chosen day" in unit["excerpt"] for unit in proc.units)
+    assert alone
+
+
+def test_an_early_exit_adds_no_empty_words_to_the_search(tmp_path):
+    # Every step behind the exit only runs where the macro got that far. That says nothing about the step.
+    code = """Sub SendTheRota()
+    If Worksheets("Rota").Range("B2").Value = "" Then Exit Sub
+    Worksheets("Rota").Range("H2").Value = "sent"
+    MsgBox "The rota is on its way to the crew"
+End Sub"""
+    path = tmp_path / "rota.xlsm"
+    path.write_bytes(macro_book(modules(("Crew", "Module", code))))
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    assert "exits the procedure" in proc["text"] and "branch is taken" not in index
+    assert [line for line in index.split("\n") if "rota is on its way" in line] == [
+        "shows a message “The rota is on its way to the crew”"
+    ]
+
+
+def test_the_names_in_the_steps_can_be_found_by_their_words(tmp_path):
+    # People ask for the unit price, while the code says `unitPrice`. Who knows the name finds it as well.
+    steps = [
+        "Sub Prices()",
+        "    Dim unitPrice As Double, stock_level As Long, i As Long",
+        '    unitPrice = Worksheets("Raw_Data").Range("B2").Value',
+        '    stock_level = Worksheets("Raw_Data").Range("C2").Value',
+        '    Worksheets("Offer").Range("B4").Value = unitPrice * stock_level',
+        '    Worksheets("Offer").PageSetup.Orientation = xlLandscape',
+        '    MsgBox "Written by priceList"',
+    ]
+    for name, more in (("short", []), ("long", [f'    MsgBox "Offer {n} is on its way"' for n in range(90)])):
+        path = tmp_path / f"{name}.xlsm"
+        path.write_bytes(macro_book(modules(("Offers", "Module", "\n".join([*steps, *more, "End Sub"])))))
+        (doc,) = doctwill.ingest(path)
+        ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+        assert (len(proc.units) > 1) == bool(more)
+        for text in (index, proc.units[0]["text"]):
+            assert "sets unitPrice to " in text
+            (said,) = [line for line in text.split("\n") if "unit price" in line]
+            assert set(said.split(", ")) == {"unit price", "stock level", "raw data", "page setup"}
+
+
+def test_the_search_knows_by_what_a_macro_filters(tmp_path):
+    # A field with nothing but its number says little. What the rows must have says more, also without a quoted text.
+    code = """Sub ShowMine()
+    Dim chosen As String
+    chosen = InputBox("Whose orders?")
+    Worksheets("Orders").UsedRange.AutoFilter Field:=2
+    Worksheets("Orders").UsedRange.AutoFilter Field:=3, Criteria1:=chosen
+End Sub"""
+    path = tmp_path / "mine.xlsm"
+    path.write_bytes(macro_book(modules(("Lists", "Module", code))))
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    filters = [line for line in index.split("\n") if line.startswith("filters ")]
+    assert "by field 2 for all values (line 4)" in proc["text"]
+    assert len(filters) == 2 and filters[1].endswith(" by field 3 for chosen")
+    # A person asks how to see all rows again, not for the number of the column.
+    assert filters[0].endswith(" for all values") and " by " not in filters[0]

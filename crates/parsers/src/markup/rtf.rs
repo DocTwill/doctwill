@@ -230,6 +230,16 @@ struct Field {
     link: Option<Option<usize>>,
 }
 
+impl Field {
+    /// The name of a field with the number of the page or the count of pages
+    fn numbers(&self) -> Option<&'static str> {
+        let name = self.instruction.split_whitespace().next()?;
+        ["PAGE", "NUMPAGES", "SECTIONPAGES"]
+            .into_iter()
+            .find(|known| name.eq_ignore_ascii_case(known))
+    }
+}
+
 #[derive(Default)]
 struct PictureBuf {
     bytes: Vec<u8>,
@@ -266,6 +276,10 @@ struct Flow {
     frames: Vec<Block>,
     /// The indents and levels of the list entries that hold the next one.
     nest: Vec<(i32, usize)>,
+    /// A header or footer, or a part of one
+    margin: bool,
+    /// Whether the paragraph holds the number of its page, and the count of all pages
+    numbered: (bool, bool),
 }
 
 #[derive(Default)]
@@ -455,11 +469,17 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         out.field("title", title);
     }
     let body = reader.flows.pop().map(|flow| flow.blocks);
-    // Headers and footers of several sections often repeat.
+    // Headers and footers of several sections often repeat, also with another layout for the
+    // pages on the left and on the right.
     let mut seen = HashSet::new();
     reader.margins.retain(|block| match block {
-        Block::Text { text, .. } => seen.insert(text.clone()),
-        Block::Table(_) | Block::Picture { .. } => true,
+        Block::Text { text, .. } => seen.insert(same(text)),
+        Block::Table(plan) => {
+            let cells = plan.rows.iter().flatten().map(|(_, text)| text.as_str());
+            let words = same(&cells.collect::<Vec<_>>().join(" "));
+            !plan.nested.is_empty() || !words.is_empty() && seen.insert(words)
+        }
+        Block::Picture { .. } => true,
     });
     let parts = [
         body.unwrap_or_default(),
@@ -476,7 +496,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
                 }
             }
         }
-        session.cut = Some(Some(cut));
+        session.cut = Some(Some(cut.into()));
     }
     for part in parts {
         write(out, session, part)?;
@@ -494,6 +514,24 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         crate::without_text::pictures(out, "the document");
     }
     Ok(())
+}
+
+/// Whether a line above or below a page says no more than "Page 3 of 10". `counted` allows the
+/// number of all pages.
+fn numbers_its_page(text: &str, counted: bool) -> bool {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|w| !counted || !w.chars().all(|c| c.is_ascii_digit()));
+    crate::office::margins::only_numbers(&words.collect::<Vec<_>>().join(" "))
+}
+
+/// The words of a text, whatever its marks and spaces. A text without words stands for itself.
+fn same(text: &str) -> String {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    if words.is_empty() {
+        return text.trim().to_owned();
+    }
+    words.join(" ")
 }
 
 fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
@@ -529,9 +567,9 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         }
         // An entry deeper than one level below the one above would read as code.
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
-        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
         above = depth;
         let start = out.start_block()?;
+        out.append(&"    ".repeat(depth.unwrap_or(0)))?;
         out.append(&text)?;
         let kind = if level.is_some() {
             Kind::Heading
@@ -967,6 +1005,7 @@ impl Reader<'_> {
                     }),
                 }
             }
+            Place::Label if look.hidden || look.deleted => {}
             Place::Label => self.flow().label.push_str(text),
             Place::Title => self.title.push_str(text),
             Place::Instruction => {
@@ -1421,6 +1460,7 @@ impl Reader<'_> {
             "row" => self.row(1)?,
             "nestrow" => self.row(self.depth().max(2))?,
             "chftn" => self.marked = self.flows.len() == 1,
+            "chpgn" => self.flow().numbered.0 = true,
             "trowd" => {
                 *self.shape() = Rc::default();
                 self.edge = Edge::default();
@@ -1670,6 +1710,12 @@ impl Reader<'_> {
                 let Some(field) = self.fields.last_mut() else {
                     return true;
                 };
+                let margin = self.flows.last().is_some_and(|flow| flow.margin);
+                if field.place == Place::Body && margin && field.numbers() == Some("PAGE") {
+                    // It is the number of the page that was laid out last.
+                    self.state.place = Place::Skip;
+                    return true;
+                }
                 if field.place == Place::Body {
                     let links = &mut self.links;
                     let link = *field.link.get_or_insert_with(|| {
@@ -1787,7 +1833,11 @@ impl Reader<'_> {
         self.state.nested = false;
         self.state.in_object = false;
         self.state.end = End::Flow(part);
-        self.flows.push(Flow::default());
+        let margin = part == Part::Margin || part == Part::Frame && self.flow().margin;
+        self.flows.push(Flow {
+            margin,
+            ..Flow::default()
+        });
     }
 
     fn leave(&mut self, part: Part) -> Result<()> {
@@ -1844,6 +1894,14 @@ impl Reader<'_> {
         let Some(field) = self.fields.pop() else {
             return;
         };
+        let flow = self.flows.last_mut().expect("the body is always open");
+        if field.place == Place::Body {
+            match field.numbers() {
+                Some("PAGE") => flow.numbered.0 = true,
+                Some(_) => flow.numbered.1 = true,
+                None => {}
+            }
+        }
         let mut words = words(&field.instruction).into_iter();
         let text = match words.next().as_deref() {
             Some("FORMCHECKBOX") => match field.chosen.unwrap_or(field.default) {
@@ -1961,8 +2019,11 @@ impl Reader<'_> {
             .or_else(|| self.styles.get(&paragraph.style).copied())
             .filter(|level| (0..9).contains(level) && depth == 0);
         let flow = self.flows.last_mut().expect("the body is always open");
+        // The line above or below a page is no heading.
+        let heading = heading.filter(|_| !flow.margin);
         let runs = std::mem::take(&mut flow.runs);
         let label = std::mem::take(&mut flow.label);
+        let numbered = std::mem::take(&mut flow.numbered);
         let label = label.trim();
         let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
         let text = if depth > 0 || heading.is_some() {
@@ -1975,10 +2036,14 @@ impl Reader<'_> {
             return Err(full);
         };
         self.room = room;
+        if flow.margin && numbered.0 && numbers_its_page(&text, numbered.1) {
+            text.clear();
+        }
         let frames = std::mem::take(&mut flow.frames);
         let listed = !text.is_empty() && !label.is_empty() && heading.is_none();
         if !text.is_empty() {
-            if label.chars().any(char::is_alphanumeric) {
+            // The bullet of the second level in Word is the letter o of a font like Courier New.
+            if label != "o" && label.chars().any(char::is_alphanumeric) {
                 text = format!("{label} {text}");
             } else if listed {
                 text = format!("- {text}");

@@ -1,5 +1,6 @@
 //! Generate a compound Word document, including its piece table and PAPXs.
 //! No installed office suite or binary fixtures required.
+use super::records::long;
 use doctwill_core::{Document, Options};
 use std::{
     io::{Cursor, Write},
@@ -341,6 +342,27 @@ fn a_cut_override_never_falls_back_to_sequential_digits() {
 }
 
 #[test]
+fn a_list_table_can_count_its_levels_in_its_size_or_be_missing() {
+    let omitted = |doc: &Document| doc.warnings.iter().any(|w| w.contains("list labels"));
+    let level = || vec![lvl(1, 0, "\0.")];
+    let rows = [("One", 1, 0, false), ("Two", 1, 0, false)];
+    let doc = load(make_with(&rows, level(), &[vec![]], |doc, _| {
+        let [lists, overrides] = [0x2e2, 0x2ea].map(|at| long(doc, at).unwrap() as usize);
+        put(doc, 0x2e6, overrides - lists);
+    }));
+    assert_eq!(lines(&doc), ["1. One", "2. Two"]);
+    assert!(!omitted(&doc));
+
+    // Without lists there is no list table, only an empty table of overrides.
+    let missing = |ilfo| {
+        let rows = [("One", ilfo, 0, false)];
+        load(make_with(&rows, level(), &[], |doc, _| put(doc, 0x2e6, 0)))
+    };
+    assert!(!omitted(&missing(0)));
+    assert!(omitted(&missing(1)));
+}
+
+#[test]
 fn an_invisible_counter_can_set_the_parent_number_without_printing_a_line() {
     let doc = load(make_with(
         &[("甲", 1, 0, false), ("", 1, 0, false), ("乙", 1, 1, false)],
@@ -366,23 +388,78 @@ fn an_invisible_counter_can_set_the_parent_number_without_printing_a_line() {
 }
 
 #[test]
+fn the_end_of_a_section_alone_takes_no_number() {
+    let build = |text: &str| {
+        let rows = [
+            ("One", 1, 0, false),
+            (text, 1, 0, false),
+            ("Two", 1, 0, false),
+        ];
+        let end = 5 + text.len();
+        let levels = vec![lvl(1, 0, "\0.")];
+        load(make_with(&rows, levels, &[vec![]], |doc, table| {
+            // The mark of the second paragraph ends the first of two sections.
+            doc[2048 + 2 * (end - 1)] = 12;
+            let mut sections = [0xff; 36];
+            for (i, cp) in [0, end, end + 4].into_iter().enumerate() {
+                put(&mut sections, 4 * i, cp);
+            }
+            append(doc, table, 0xca, &sections);
+        }))
+    };
+    assert_eq!(lines(&build("")), ["1. One", "2. Two"]);
+    assert_eq!(lines(&build("Last")), ["1. One", "2. Last", "3. Two"]);
+}
+
+#[test]
 fn separate_stories_never_consume_the_body_counter_or_each_others() {
+    let record = |tag: u16, data: &[u8]| {
+        let size = (data.len() as u32).to_le_bytes();
+        [&[15, 0][..], &tag.to_le_bytes(), &size, data].concat()
+    };
+    let shape = |id: u8, flags: u8| record(0xf004, &record(0xf00a, &[id, 0, 0, 0, flags, 0, 0, 0]));
     let doc = load(make_with(
         &[
-            ("本", 1, 0, false),
+            // The shape of the box is anchored to the first character.
+            ("\u{8}本", 1, 0, false),
             ("注", 1, 0, false),
             ("評", 1, 0, false),
             ("枠", 1, 0, false),
         ],
         vec![lvl(2, 4, "(\0)")],
         &[vec![]],
-        |doc, _| {
-            for field in [0x4c, 0x50, 0x5c, 0x64] {
-                put(doc, field, 2);
+        |doc, table| {
+            for (field, length) in [(0x4c, 3), (0x50, 2), (0x5c, 2), (0x64, 2)] {
+                put(doc, field, length);
             }
+            let page = &mut doc[3584..];
+            put(page, 0, 2048);
+            put(page, 4, 2050);
+            (page[8], page[511]) = (200, 1);
+            page[400..404].copy_from_slice(&[3, 0x55, 8, 1]);
+            let index = [2048u32, 2050, 7].map(u32::to_le_bytes).concat();
+            append(doc, table, 0xfa, &index);
+            let mut place = [0; 34];
+            put(&mut place, 4, 3);
+            put(&mut place, 8, 7);
+            append(doc, table, 0x1da, &place);
+            let mut texts = [0; 56];
+            put(&mut texts, 4, 2);
+            put(&mut texts, 8, 3);
+            put(&mut texts, 12 + 14, 7);
+            append(doc, table, 0x25a, &texts);
+            let drawing = record(
+                0xf002,
+                &record(0xf003, &[shape(1, 5), shape(7, 0)].concat()),
+            );
+            let drawings = [record(0xf000, &[]), vec![0], drawing].concat();
+            append(doc, table, 0x22a, &drawings);
         },
     ));
-    assert_eq!(lines(&doc), ["(b) 本", "(b) 注", "(b) 評", "(b) 枠"]);
+    assert_eq!(
+        lines(&doc),
+        ["(b) 本", "(b) 枠", "(b) 注", "**Comment:** (b) 評"]
+    );
 }
 
 #[test]

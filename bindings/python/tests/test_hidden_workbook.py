@@ -564,6 +564,39 @@ def test_old_workbooks_hide_the_same(tmp_path):
     assert "***" in said["load"] and "***" in said["ingest"]
 
 
+@pytest.mark.parametrize("ending", ["xlsx", "xls"])
+def test_general_for_texts_shows_them_and_nothing_or_other_words_hide_them(tmp_path, ending):
+    codes = {
+        "SEEN1": "0;-0;0;General",
+        "SEEN2": "#,##0;[Red]-#,##0;0;[Blue]General",
+        "SEEN3": "0;-0;0;@",
+        "SEEN4": "0;-0;0",
+        "LEAK1": "0;-0;0;",
+        "LEAK2": ";;;",
+        "LEAK3": '0;-0;0;"closed"',
+        "LEAK4": "General;-General;General;",
+    }
+    f = tmp_path / f"texts.{ending}"
+    if ending == "xlsx":
+        with writer.Workbook(f) as book:
+            sheet = book.add_worksheet("Texts")
+            for r, (word, code) in enumerate(codes.items()):
+                sheet.write(r, 0, f"Item {r}")
+                sheet.write(r, 1, word, book.add_format({"num_format": code}))
+    else:
+        xlwt = pytest.importorskip("xlwt")
+        book = xlwt.Workbook()
+        sheet = book.add_sheet("Texts")
+        for r, (word, code) in enumerate(codes.items()):
+            sheet.write(r, 0, f"Item {r}")
+            sheet.write(r, 1, word, xlwt.easyxf(num_format_str=code))
+        book.save(str(f))
+    said = everything(f)
+    assert not [reader for reader, text in said.items() if "LEAK" in text]
+    for reader in ("load", "ingest", "rows"):
+        assert [word for word in codes if word in said[reader]] == ["SEEN1", "SEEN2", "SEEN3", "SEEN4"]
+
+
 def test_a_converted_workbook_hides_the_same(tmp_path, monkeypatch):
     """Old workbooks with formulas go through LibreOffice. What it writes is asked the same."""
     from doctwill.workbook import reader

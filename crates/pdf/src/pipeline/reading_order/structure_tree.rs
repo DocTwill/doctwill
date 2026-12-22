@@ -8,6 +8,7 @@ use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderInfo};
 use crate::structure::McidScope;
+use std::collections::HashSet;
 
 use super::{ArticleThreadStrategy, ReadingOrderContext, ReadingOrderStrategy, XYCutStrategy};
 
@@ -80,7 +81,14 @@ impl StructureTreeStrategy {
 /// 3. If crossings exceed `2 * (num_columns - 1)` the order is zigzagging
 ///    (a column-respecting order crosses columns only at bottom-of-one /
 ///    top-of-next transitions).
-fn mcid_order_zigzags_columns(spans: &[TextSpan], mcid_order: &[McidKey], page: u32) -> bool {
+///
+/// `left_out` names content that does not count.
+fn mcid_order_zigzags_columns(
+    spans: &[TextSpan],
+    mcid_order: &[McidKey],
+    left_out: &HashSet<McidKey>,
+    page: u32,
+) -> bool {
     // Build ordered list of (span_index, x_center) in MCID order
     let mcid_to_idx: std::collections::HashMap<McidKey, usize> = spans
         .iter()
@@ -89,6 +97,7 @@ fn mcid_order_zigzags_columns(spans: &[TextSpan], mcid_order: &[McidKey], page: 
         .collect();
     let ordered_x: Vec<f32> = mcid_order
         .iter()
+        .filter(|k| !left_out.contains(k))
         .filter_map(|k| mcid_to_idx.get(k))
         .map(|&i| spans[i].bbox.x + spans[i].bbox.width * 0.5)
         .collect();
@@ -137,6 +146,40 @@ fn mcid_order_zigzags_columns(spans: &[TextSpan], mcid_order: &[McidKey], page: 
     crossings > 3
 }
 
+/// Order the runs of a paragraph that is one marked-content sequence.
+///
+/// Its text is shown in the order in which it reads (ISO 32000-1:2008,
+/// 14.8.2.3.1). A page that was taken for one with columns hands it over column
+/// by column, and each line of the paragraph is cut where a wide blank stood in
+/// all of them. The drawing order goes back up the page less often then. Where
+/// it does not, each line keeps the order it has. So does content with wider
+/// gaps in its lines, such as a table in a single sequence.
+fn in_drawing_order(runs: &mut [(TextSpan, usize)]) {
+    let em = |span: &TextSpan| span.font_size.max(1.0);
+    let climbs = |order: &[usize]| {
+        let pairs = order
+            .windows(2)
+            .map(|pair| (&runs[pair[0]].0, &runs[pair[1]].0));
+        pairs
+            .filter(|(a, b)| b.bbox.y - a.bbox.y > 0.5 * em(a))
+            .count()
+    };
+    let mut order: Vec<usize> = (0..runs.len()).collect();
+    let given = climbs(&order);
+    if given == 0 {
+        return;
+    }
+    order.sort_by_key(|&i| runs[i].0.sequence);
+    let flows = order.windows(2).all(|pair| {
+        let (a, b) = (&runs[pair[0]].0, &runs[pair[1]].0);
+        (a.bbox.y - b.bbox.y).abs() > 0.5 * em(a)
+            || b.bbox.x - (a.bbox.x + a.bbox.width) < 2.0 * em(a)
+    });
+    if flows && climbs(&order) < given {
+        runs.sort_by_key(|(span, _)| span.sequence);
+    }
+}
+
 impl Default for StructureTreeStrategy {
     fn default() -> Self {
         Self::new()
@@ -169,7 +212,17 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
         // untrustworthy for reading order (common in PDFs where the
         // authoring tool assigned MCIDs in content-stream order without
         // respecting column visual order). Fall back to geometric.
-        if mcid_order_zigzags_columns(&spans, mcid_order, context.page_number) {
+        //
+        // The cells of a table row and the label of a list item stand beside
+        // what follows them by nature, so the order has to zigzag without them
+        // too: every table with a wide gap between two columns would make the
+        // tags of its page look wrong.
+        let zigzags = |left_out: &HashSet<McidKey>| {
+            mcid_order_zigzags_columns(&spans, mcid_order, left_out, context.page_number)
+        };
+        if zigzags(&HashSet::new())
+            && (context.goes_across.is_empty() || zigzags(&context.goes_across))
+        {
             log::debug!("MCID order zigzags across columns, falling back to geometric ordering");
             return self.fallback_order(spans, context);
         }
@@ -232,6 +285,9 @@ impl ReadingOrderStrategy for StructureTreeStrategy {
 
         // Sort spans by their structure tree order
         with_mcid.sort_by_key(|(_, order)| *order);
+        with_mcid
+            .chunk_by_mut(|a, b| a.1 == b.1)
+            .for_each(in_drawing_order);
 
         // Build result: tagged spans first (in structure order), then untagged
         let mut result = Vec::new();

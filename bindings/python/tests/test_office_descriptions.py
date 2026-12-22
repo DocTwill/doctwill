@@ -2,12 +2,13 @@
 
 import io
 import json
+import zipfile
 
 import doctwill
 import pytest
-from test_hidden_pictures import drawing, one_cell, para, run, word
+from test_hidden_pictures import RELATIONSHIP, W, drawing, one_cell, para, run, word
 from test_hidden_workbook import picture as png
-from test_office_text import deck, picture, shape
+from test_office_text import deck, picture, replaced, shape
 from test_sheet_shapes import book, box
 
 CAPTIONS = (
@@ -104,6 +105,31 @@ def test_office_descriptions_share_worksheet_rules(tmp_path, ext):
             "自動產生",
         ):
             assert value not in text
+
+
+def test_a_comment_on_a_picture_follows_the_picture_and_its_caption():
+    # Its mark stands in the paragraph of the picture, which has no words.
+    body = [
+        para(run(drawing(1, "Turbine")), run('<w:commentReference w:id="4"/>')),
+        para(run("<w:t>Figure 1: The mill</w:t>")),
+        para(run("<w:t>After it.</w:t>")),
+    ]
+    link = f'<Relationship Id="c" Type="{RELATIONSHIP}/comments" Target="comments.xml"/></Relationships>'
+    data = replaced(
+        word(body, {1: png().getvalue()}),
+        "word/_rels/document.xml.rels",
+        lambda text: text.replace("</Relationships>", link),
+    )
+    out = io.BytesIO(data)
+    with zipfile.ZipFile(out, "a") as package:
+        remark = para(run("<w:t>Too dark.</w:t>"))
+        package.writestr(
+            "word/comments.xml",
+            f'<w:comments {W}><w:comment w:id="4" w:author="Ada">{remark}</w:comment></w:comments>',
+        )
+    doc = doctwill.load_bytes("mill.docx", out.getvalue())
+    remark = "**Comment (Ada):** Too dark."
+    assert doc.content.split("\n\n") == ["*Turbine*", "Figure 1: The mill", remark, "After it."]
 
 
 def test_chart_descriptions_are_not_series_or_titles(tmp_path):

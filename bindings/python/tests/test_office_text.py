@@ -422,6 +422,230 @@ def test_notes_take_the_number_the_reader_sees():
     assert doc.tables[0]["cells"][0]["text"] == "Limit"
 
 
+NOTE = '<w:{0} w:id="{1}"{2}>{3}</w:{0}>'.format
+
+
+def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
+    """Word shows a footnote on the page of its mark and a comment beside its words. At the end of the
+    document they would stand under the last heading, in a passage without the text that they are about."""
+    title = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/></w:style>'
+    head = '<w:pStyle w:val="H"/>'
+    data = word(
+        paragraph("Prices", head)
+        + paragraph(run("Forty euros") + reference("footnote", 1) + run(" each.") + reference("comment", 1))
+        + paragraph("Dates", head)
+        + paragraph(run("Due on Monday.") + reference("endnote", 1) + reference("comment", 2))
+        + paragraph(run("Paid later.") + reference("footnote", 1) + reference("footnote", 2))
+        + paragraph("Last chapter", head)
+        + paragraph("Final words."),
+        styles=title,
+        footnotes=NOTE("footnote", 1, "", paragraph("Without tax."))
+        + NOTE("footnote", 2, "", paragraph("In cash.") + paragraph("Or by card.")),
+        endnotes=NOTE("endnote", 1, "", paragraph("A bank holiday.")),
+        comments=NOTE("comment", 1, ' w:author="Ada"', paragraph("Check forty."))
+        + NOTE("comment", 2, ' w:author="Bob"', paragraph("Check Monday.")),
+    )
+    doc = read(data)
+    assert [block_text(doc, block) for block in doc.blocks] == [
+        "# Prices",
+        "Forty euros[^1] each.",
+        "[^1]: Without tax.",
+        "**Comment (Ada):** Check forty.",
+        "# Dates",
+        "Due on Monday.[^i]",
+        "**Comment (Bob):** Check Monday.",
+        "Paid later.[^1][^2]",
+        "[^2]: In cash.\n\n    Or by card.",
+        "# Last chapter",
+        "Final words.",
+        "[^i]: A bank holiday.",
+    ]
+    assert [b["source"]["element"] for b in doc.blocks[:11]] == list(range(1, 12))
+    file = tmp_path / "notes.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file, chunk_size=60)
+    prices = next(c["text"] for c in result.chunks if "Forty euros" in c["text"])
+    assert "Without tax." in prices and "Check forty." in prices and "Check Monday." not in prices
+    texts = "\n".join(c["text"] for c in result.chunks)
+    assert texts.index("Check Monday.") < texts.index("Last chapter") < texts.index("Final words.")
+
+
+def test_a_table_and_a_list_stay_inside_their_note():
+    """Markdown ends a note at a line that is not indented, so a table of which only the first row was
+    indented was no table any more."""
+    look = numbering(level(0, "%1."), level(1, "%2."))
+    broken = "<w:p><w:r><w:t>Over</w:t><w:br/><w:t>under.</w:t></w:r></w:p>"
+    notes = (
+        paragraph("By size:") + table(map(paragraph, "AB"), map(paragraph, "CD")) + paragraph("Without tax."),
+        listed("One") + listed("Deeper", 1) + listed("Two") + broken,
+    )
+    notes = "".join(NOTE("footnote", i, "", note) for i, note in enumerate(notes, 1))
+    body = paragraph(run("Prices.") + reference("footnote", 1) + reference("footnote", 2))
+    doc = read(word(body, numbering=look, footnotes=notes))
+    assert doc.content.split("\n\n", 1)[1] == (
+        "[^1]: By size:\n\n    | A | B |\n    | --- | --- |\n    | C | D |\n\n    Without tax.\n\n"
+        "[^2]: 1. One\n       1. Deeper\n    2. Two\n\n    Over  \n    under."
+    )
+
+
+def test_notes_of_lists_and_tables_keep_to_their_item_and_table():
+    look = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
+    notes = "".join(NOTE("footnote", i, "", paragraph(f"Note {i}.")) for i in range(1, 8))
+    comments = "".join(NOTE("comment", i, "", paragraph(f"Remark {i}.")) for i in range(1, 3))
+    nut = paragraph(run("Nut") + reference("footnote", 5))
+    body = (
+        listed(run("Cut") + reference("footnote", 1))
+        + listed(run("Sew") + reference("comment", 1), 1)
+        + listed(run("Iron") + reference("footnote", 2), 1)
+        + listed("Pack")
+        # A single entry with a label is a paragraph of its own.
+        + paragraph("Between")
+        + listed(run("Ship") + reference("footnote", 3))
+        + paragraph(run("Table 1: Sizes") + reference("footnote", 4))
+        + paragraph("")
+        + table([nut, paragraph(run("4") + reference("comment", 2))])
+        + paragraph("After it.")
+        + table([paragraph(run("Bolt") + reference("footnote", 6)), paragraph("7")])
+        + paragraph("Table 2: Masses")
+        + paragraph(run("End") + reference("footnote", 7))
+    )
+    doc = read(word(body, numbering=look, footnotes=notes, comments=comments))
+    assert [block_text(doc, block) for block in doc.blocks] == [
+        (
+            "1. Cut[^1]\n   [^1]: Note 1.\n   - a) Sew\n     **Comment:** Remark 1.\n"
+            "   - b) Iron[^2]\n     [^2]: Note 2.\n2. Pack"
+        ),
+        "Between",
+        "3. Ship[^3]",
+        "[^3]: Note 3.",
+        "Table 1: Sizes[^4]",
+        "| Nut[^5] | 4 |\n| --- | --- |",
+        "[^4]: Note 4.",
+        "[^5]: Note 5.",
+        "**Comment:** Remark 2.",
+        "After it.",
+        "| Bolt[^6] | 7 |\n| --- | --- |",
+        "Table 2: Masses",
+        "[^6]: Note 6.",
+        "End[^7]",
+        "[^7]: Note 7.",
+    ]
+
+
+def test_notes_and_comments_that_word_does_not_show_are_withheld_and_counted(tmp_path):
+    """Files keep notes and comments after the text that referred to them is gone, or with text that is
+    deleted or hidden. Word shows none of them. Every word that must not come out contains LEAK."""
+    hide = "<w:vanish/>"
+    quiet = f'<w:style w:type="paragraph" w:styleId="Quiet"><w:rPr>{hide}</w:rPr></w:style>'
+
+    def mark(kind, number, look=""):
+        return f'<w:r><w:rPr>{look}</w:rPr><w:{kind}Reference w:id="{number}"/></w:r>'
+
+    def about(number, words, look=""):
+        begin, end = (f'<w:commentRange{side} w:id="{number}"/>' for side in ("Start", "End"))
+        return begin + words + end + mark("comment", number, look)
+
+    def deleted(content):
+        return f'<w:del w:id="90" w:author="a" w:date="2024-01-01T00:00:00Z">{content}</w:del>'
+
+    # Word 97 hides the mark of every comment, and shows the comment.
+    mark97 = '<w:rStyle w:val="Mark"/>' + hide
+    row = '<w:tr><w:trPr>{}</w:trPr><w:tc><w:tcPr><w:tcW w:w="900" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>'.format
+    body = (
+        paragraph(run("Shown") + mark("footnote", 1) + mark("footnote", 2, hide) + mark("endnote", 1))
+        + paragraph(run("Again") + mark("footnote", 5, hide) + mark("footnote", 5))
+        + paragraph(run("Cut") + deleted(mark("footnote", 4) + mark("comment", 4)))
+        + paragraph(about(1, run("old"), mark97) + about(2, run("LEAKwords", hide)) + run(" end"))
+        + paragraph(about(7, run("LEAKstyle")), '<w:pStyle w:val="Quiet"/>')
+        + "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>"
+        + row("", paragraph("Row"))
+        + row('<w:del w:id="91" w:author="a"/>', paragraph(about(8, run("LEAKrow"))))
+        + "</w:tbl>"
+        + paragraph("Last.")
+    )
+    inside = {1: "SEENnote", 2: "LEAKhidden", 3: "LEAKalone", 4: "LEAKgone", 5: "SEENtwice"}
+    remarks = {
+        1: "SEENold",
+        2: "LEAKon",
+        3: "LEAKalone",
+        4: "LEAKgone",
+        5: "SEENin",
+        6: "LEAKin",
+        7: "LEAKon",
+        8: "LEAKgone",
+        9: "LEAKgone",
+    }
+    more = {1: about(5, run(" with")) + deleted(mark("comment", 9)), 3: about(6, run(" with"))}
+    data = word(
+        body,
+        styles=quiet,
+        footnotes="".join(
+            NOTE("footnote", i, "", paragraph(run(text) + more.get(i, ""))) for i, text in inside.items()
+        ),
+        # An empty one that nothing refers to hides nothing.
+        endnotes="".join(
+            NOTE("endnote", i, "", paragraph(text)) for i, text in ((1, "SEENend"), (2, "LEAKend"), (3, " "))
+        ),
+        comments="".join(NOTE("comment", i, "", paragraph(text)) for i, text in remarks.items()),
+    )
+    doc = read(data)
+    assert "Cut\n\nold end\n\n**Comment:** SEENold\n\n" in doc.content
+    assert "[^1]: SEENnote with\n\n**Comment:** SEENin\n\n" in doc.content
+    # Text that the document deletes is not hidden, nor are its notes.
+    assert doc.metadata["hidden_content"] == {"text": 2, "notes": 3, "comments": 5}
+    file = tmp_path / "notes.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file)
+    passages = "\n".join(chunk["text"] for chunk in result.chunks)
+    units = "\n".join(text for text, _ in result.records())
+    for view in (doc.content, passages, units):
+        assert "LEAK" not in view
+        assert all(word in view for word in ("SEENnote", "SEENtwice", "SEENend", "SEENold", "SEENin"))
+
+
+def test_the_mark_of_a_comment_outlives_an_equation_and_a_paragraph_that_is_gone():
+    def symbol(text, look="", more=""):
+        return f"<m:r>{f'<w:rPr>{look}</w:rPr>' if look else ''}{f'<m:t>{text}</m:t>' if text else ''}{more}</m:r>"
+
+    def equation(*runs):
+        math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        return f"<m:oMath {math}>{''.join(runs)}</m:oMath>"
+
+    def mark(number):
+        return f'<w:commentReference w:id="{number}"/>'
+
+    hide = "<w:vanish/>"
+    gone = '<w:pPr><w:rPr><w:del w:id="90" w:author="a"/></w:rPr></w:pPr>'
+    cut = '<w:del w:id="91" w:author="a"><w:r><w:delText>LEAK</w:delText></w:r></w:del>'
+    body = (
+        # Word writes the mark of a comment on an equation into the equation.
+        paragraph(run("Let ") + equation(symbol("a=b"), symbol("", "", mark(1))) + run(" hold."))
+        + paragraph(run("Then ") + equation(symbol("c"), symbol("LEAK", hide), symbol("", hide, mark(2))))
+        # What is left of a deleted paragraph stands in the next one, or alone at the end.
+        + f"<w:p>{gone}{reference('comment', 3)}{cut}</w:p>"
+        + paragraph("After it.")
+        + f"<w:p>{gone}{reference('comment', 4)}{cut}</w:p><w:p/>"
+    )
+    words = {1: "Always?", 2: "LEAK", 3: "Why?", 4: "And this?"}
+    doc = read(word(body, comments="".join(NOTE("comment", i, "", paragraph(t)) for i, t in words.items())))
+    assert doc.content.split("\n\n") == [
+        "Let a=b hold.",
+        "**Comment:** Always?",
+        "Then c",
+        "After it.",
+        "**Comment:** Why?",
+        "**Comment:** And this?",
+    ]
+    assert doc.metadata["hidden_content"]["comments"] == 1
+
+
+def test_a_note_stays_where_the_ids_of_a_file_do_not_fit_together():
+    # The text refers to a note that is not there, so the one that nothing refers to can be the one it means.
+    note = NOTE("footnote", 40, "", paragraph("Without tax."))
+    doc = read(word(paragraph(run("Forty euros") + reference("footnote", 4)), footnotes=note))
+    assert doc.content.endswith("]: Without tax.") and "hidden_content" not in doc.metadata
+
+
 def notes_of(body, settings="", footnotes=(), endnotes=()):
     """The lines of a document with the given notes, as (id, text) pairs."""
     note = '<w:{0} w:id="{1}"><w:p><w:r><w:{0}Ref/></w:r>{2}</w:p></w:{0}>'.format
@@ -463,6 +687,17 @@ def test_notes_show_the_marks_that_the_document_sets():
     assert lines[0] == "Text[^*] next[^1]"
     assert "[^1]: numbered note" in lines and any(line.startswith("[^*]:") for line in lines)
 
+    # The mark can be a sign of a symbol font. The text after it stays text, also when the sign
+    # is blank or missing.
+    sign = '<w:sym w:font="Symbol" w:char="F0A7"/>'
+    for mark in (sign, sign.replace("/>", "></w:sym>"), sign.replace("A7", "20"), ""):
+        own = f'<w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/>{mark}</w:r>'
+        body = paragraph(run("Text") + own + run(" goes on after it") + reference("footnote", 2))
+        lines = notes_of(body, footnotes=[(1, "own mark"), (2, "numbered note")])
+        if "A7" in mark:
+            assert lines == ["Text[^♣] goes on after it[^1]", "[^♣]: own mark", "[^1]: numbered note"]
+        assert lines[0].startswith("Text[^") and " goes on after it[^" in lines[0]
+
 
 def test_notes_that_restart_keep_marks_of_their_own():
     first = run("First") + reference("footnote", 1)
@@ -473,13 +708,12 @@ def test_notes_that_restart_keep_marks_of_their_own():
     restart = '<w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr>'
     body = paragraph(first, "<w:sectPr/>") + paragraph(second) + "<w:sectPr/>"
     lines = notes_of(body, restart, footnotes=notes)
-    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
-    assert {"[^1]: one", "[^1-2]: two", "[^2]: three"} <= set(lines)
+    assert lines == ["First[^1]", "[^1]: one", "Second[^1-2] third[^2]", "[^1-2]: two", "[^2]: three"]
     # Numbers restart on each page that the file marks.
     restart = '<w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr>'
     page = "<w:r><w:lastRenderedPageBreak/></w:r>"
     lines = notes_of(paragraph(first) + paragraph(page + second), restart, footnotes=notes)
-    assert lines[:2] == ["First[^1]", "Second[^1-2] third[^2]"]
+    assert lines == ["First[^1]", "[^1]: one", "Second[^1-2] third[^2]", "[^1-2]: two", "[^2]: three"]
 
 
 @pytest.mark.parametrize(
@@ -737,6 +971,110 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_a_line_above_a_table_may_repeat_its_alternative_title():
+    grid = table([paragraph("Town"), paragraph("Rain")], [paragraph("Mill"), paragraph("7 mm")])
+    title = '<w:tblCaption w:val="Rain in May"/>'
+    for told in (title, title.replace("/>", "></w:tblCaption>"), title.replace("May", "June")):
+        named = grid.replace("<w:tbl>", f"<w:tbl><w:tblPr>{told}</w:tblPr>")
+        lines = read(word(paragraph("It rained.") + paragraph("Rain in May") + named)).content.split("\n\n")
+        # Word shows the line and never the title.
+        assert lines == ["It rained.", "Rain in May", "| Town | Rain |\n| --- | --- |\n| Mill | 7 mm |"]
+
+
+def test_the_caption_style_names_a_caption_in_any_language(tmp_path):
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/></w:style>'
+        for i, name in (("Beschriftung", "caption"), ("Abbildungsverzeichnis", "table of figures"))
+    )
+    caption, entry = (f'<w:pStyle w:val="{i}"/>' for i in ("Beschriftung", "Abbildungsverzeichnis"))
+    rows = [[paragraph("Stadt"), paragraph("Regen in Millimetern")]]
+    rows += [[paragraph(f"Ort {i}"), paragraph(f"{i} {'mm am Tag ' * 9}")] for i in range(80)]
+    marked = paragraph(run("Tabelle 7: Niederschlag im Mai") + reference("footnote", 2), caption)
+    note = f'<w:footnote w:id="2">{paragraph("Gemessen um sieben Uhr.")}</w:footnote>'
+    body = paragraph("Figure 1 The harbour", entry) + paragraph("Es regnete viel.")
+    body += marked + table(*rows) + paragraph("Im Juni blieb es trocken.")
+    path = tmp_path / "regen.docx"
+    path.write_bytes(word(body, styles=styles, footnotes=note))
+    doc = doctwill.load(path)
+    kinds = [(b["kind"], block_text(doc, b)[:30]) for b in doc.blocks if not b["kind"].startswith("table")]
+    assert kinds == [
+        ("text", "Figure 1 The harbour"),
+        ("text", "Es regnete viel."),
+        ("caption", "Tabelle 7: Niederschlag im Mai"),
+        ("text", "[^1]: Gemessen um sieben Uhr."),
+        ("text", "Im Juni blieb es trocken."),
+    ]
+    # Every part of the long table names it.
+    [result] = doctwill.ingest(path, chunk_size=2048)
+    parts = [chunk["text"] for chunk in result.chunks if "| Ort " in chunk["text"]]
+    assert len(parts) > 1 and all("Tabelle 7: Niederschlag im Mai" in part for part in parts)
+
+
+def test_a_drop_cap_stands_in_its_word():
+    def cap(letters, kind, wrapper="{}"):
+        frame = (
+            f'<w:framePr w:dropCap="{kind}" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+        )
+        return wrapper.format(paragraph(run(letters, '<w:position w:val="-6"/><w:sz w:val="116"/>'), frame))
+
+    sheet = numbering(level(0, "%1."))
+    number = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    deleted = f'<w:del w:id="9">{run("X").replace("w:t", "w:delText")}</w:del>'
+    body = [
+        cap("O", "drop") + paragraph("nce upon a time there was a mill."),
+        cap("I", "margin") + paragraph("t stood by the river."),
+        cap("“T", "drop") + paragraph("he wheel turns,” she said.", number),
+        # Other frames stand beside the text.
+        cap("Note", "none") + paragraph("The mill was sold."),
+        # Nothing follows the letters, or they are gone.
+        cap("Z", "drop") + table([paragraph("cell")]),
+        f'<w:p><w:pPr><w:framePr w:dropCap="drop"/></w:pPr>{deleted}</w:p>' + paragraph("Last."),
+    ]
+    assert read(word("".join(body), numbering=sheet)).content.split("\n\n") == [
+        "Once upon a time there was a mill.",
+        "It stood by the river.",
+        "1. “The wheel turns,” she said.",
+        "Note",
+        "The mill was sold.",
+        "Z",
+        "| cell |\n| --- |",
+        "Last.",
+    ]
+
+
+def test_the_title_of_a_word_file_is_a_heading(tmp_path):
+    names = {"Titel": "Title", "Untertitel": "Subtitle", "berschrift1": "heading 1"}
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/><w:rPr><w:b/></w:rPr></w:style>'
+        for i, name in names.items()
+    )
+    title, subtitle, heading = (f'<w:pStyle w:val="{i}"/>' for i in names)
+    text = "The quay was measured in spring, and every bollard on it was given a number. " * 4
+    body = paragraph(run("Repair of") + "<w:r><w:br/></w:r>" + run("the northern quay"), title)
+    body += paragraph("For the harbour board", subtitle) + paragraph("", title)
+    for part in ("Survey of the quay", "Cost of the work"):
+        body += paragraph(part, heading) + paragraph(text)
+    body += table([paragraph("Annex", title)])
+    path = tmp_path / "quay.docx"
+    path.write_bytes(word(body, styles=styles))
+    doc = doctwill.load(path)
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == [
+        "# Repair of the northern quay",
+        "# Survey of the quay",
+        "# Cost of the work",
+    ]
+    assert "\n**For the harbour board**\n" in doc.content and "| Annex |" in doc.content
+    # A passage names the document by its title and not by its first chapter.
+    [result] = doctwill.ingest(path)
+    titles = {packet["document"].get("title") for _, packet in result.records()}
+    assert titles == {"Repair of the northern quay"}
+    # A row of such paragraphs is a form in large type.
+    form = [paragraph(f"{name}:", title) for name in ("Name", "School", "Address", "Phone", "Seats")]
+    doc = read(word(paragraph("Seat booking", title) + paragraph(text) + "".join(form), styles=styles))
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == ["# Seat booking"]
+    assert "\n\n**Address:**\n\n" in doc.content
+
+
 def shape(text, place=None, kind="", hidden=False, paragraphs=None):
     """A text box. `place` is its left, top, width and height."""
     frame = ""
@@ -934,7 +1272,8 @@ def test_hidden_defaults_count_runs_without_exposing_their_words():
 
 def test_hidden_text_of_notes_and_comments_is_counted_as_in_the_body():
     hidden, off = "<w:vanish/>", '<w:vanish w:val="0"/>'
-    body = paragraph(run("Claim") + reference("footnote", 1) + reference("endnote", 1))
+    marks = [reference(kind, 1) for kind in ("footnote", "endnote", "comment")]
+    body = paragraph(run("Claim") + "".join(marks))
 
     def note(kind, content, more=""):
         return f'<w:{kind} w:id="1"{more}><w:p>{content}</w:p></w:{kind}>'
@@ -1104,7 +1443,9 @@ def test_wordprocessingml_2003_xml_reads_prose_tables_and_hides_vanished_text(ex
     assert "**Summary**" in doc.content
     assert "[Spec](https://example.org/spec)" in doc.content
     assert "Running Header" in doc.content
-    assert "Comment (Alice)" in doc.content and "Check figures" in doc.content
+    # The comment stands below its paragraph, before the next one.
+    remark = doc.content.index("**Comment (Alice):** Check figures")
+    assert doc.content.index("**Summary**") < remark < doc.content.index("Intro before inline table")
     assert len(doc.tables) == 1
     assert 'colspan="2"' in doc.content and "Quarter" in doc.content
     assert "Q1" in doc.content and "120" in doc.content
@@ -1430,6 +1771,37 @@ def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
     assert "Locale comma and hex." in doc.content
     assert "| Col1 | Col2 |" in doc.content
     assert "SECRET_VANISHED" not in doc.content
+
+
+def test_tables_and_counts_of_a_chunk_refer_to_the_whole_document(tmp_path):
+    """The tables of an embedded page kept the block numbers of that page, so its header row was
+    missing from the later passages of a long table."""
+    rows = "".join(f"<tr><td>Item {i}</td><td>{i} euros</td></tr>" for i in range(200))
+    page = (
+        "<p>Inside.</p><table><tr><th>Name</th><th>Price</th></tr>{}</table><p style='display:none'>LEAK</p>"
+    )
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    body = paragraph("First.") + paragraph("Second.") + '<w:altChunk r:id="c1"/>'
+    body += paragraph("Between.") + '<w:altChunk r:id="c2"/>' + paragraph("Last.")
+    files = {
+        "word/document.xml": f"<w:document {space}><w:body>{body}</w:body></w:document>",
+        "word/a.html": page.format("<tr><td>Bolt</td><td>4</td></tr>"),
+        "word/b.html": page.format(rows),
+    }
+    links = {"word/document.xml": [("c1", "aFChunk", "a.html"), ("c2", "aFChunk", "b.html")]}
+    data = package("word/document.xml", "wordprocessingml.document", files, links)
+    doc = read(data)
+    assert "LEAK" not in doc.content and doc.metadata["hidden_content"] == {"text": 2}
+    small, large = doc.tables
+    for table, count in ((small, 2), (large, 201)):
+        blocks = doc.blocks[table["start_block"] : table["end_block"]]
+        assert [b["kind"] for b in blocks] == ["table_header"] + ["table_row"] * (count - 1)
+    assert block_text(doc, doc.blocks[small["end_block"]]) == "Between."
+    file = tmp_path / "a.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file, chunk_size=1024)
+    parts = [c["text"] for c in result.chunks if "euros |" in c["text"]]
+    assert len(parts) > 1 and all("| Name | Price |" in text for text in parts)
 
 
 def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():

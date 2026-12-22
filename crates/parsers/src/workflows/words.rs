@@ -1,18 +1,22 @@
 //! The expressions of a macro in words: what it tests, how far it counts and what it writes.
 //!
-//! Every part of an expression has to be known. Otherwise none of it is told, and the step says no
-//! more than that there is a condition or a write. Nothing is calculated and no code is quoted:
-//! texts pass the same filter as everywhere else, and names are those that the code declares.
+//! A part without words of its own stands as the code writes it, `rs.Fields(“state”)`, which claims
+//! nothing about it. Nothing is calculated. Texts pass the same filter as everywhere else. One text
+//! or name that has to stay private leaves the whole expression untold, and then the step says no
+//! more than that there is a condition or a write.
 use super::{
     analysis::Symbols,
-    lex::{Syntax, Words, identifier},
+    lex::{Syntax, Token, Words, identifier, numeral},
     places::{Context, Held, Place, Places},
-    values::{private, public},
+    values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula},
 };
-use std::collections::HashSet;
+use regex::Regex;
+use std::{collections::HashSet, sync::LazyLock};
 
 /// Bytes of one expression. A longer one explains nothing. Formulas of cells have the same bound.
 const LONG: usize = 700;
+/// Bytes of one text in it.
+const QUOTE: usize = 400;
 /// Brackets and arguments inside of each other.
 const DEPTH: usize = 24;
 
@@ -171,6 +175,52 @@ fn constant(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Something without words of its own: its names as the code writes them, the cells or the sheet that
+/// it belongs to, and the variables in all that.
+#[derive(Clone, Default)]
+pub(super) struct Thing {
+    names: String,
+    of: Option<String>,
+    uses: Vec<String>,
+    /// What kind of a thing of another program it is.
+    pub kind: Option<Held>,
+}
+impl Thing {
+    pub fn words(&self) -> String {
+        match &self.of {
+            Some(of) => format!("{} of {of}", self.names),
+            None => self.names.clone(),
+        }
+    }
+    /// The words without the last member: `pt.PivotCache` for `pt.PivotCache.Refresh`.
+    pub fn without(&self, last: &str) -> Option<String> {
+        let end = self.names.len().checked_sub(last.len())?;
+        if !self.names.get(end..)?.eq_ignore_ascii_case(last) {
+            return None;
+        }
+        match (self.names[..end].strip_suffix('.'), &self.of) {
+            (Some(names), Some(of)) => Some(format!("{names} of {of}")),
+            (Some(names), None) => Some(names.to_owned()),
+            (None, of) => of.clone().filter(|_| end == 0),
+        }
+    }
+    /// Many arguments say little where the thing is named again and again.
+    pub fn shorten(&mut self) {
+        if self.names.len() <= 60 {
+            return;
+        }
+        let (mut depth, mut quoted) = (0, false);
+        self.names.retain(|c| {
+            quoted = quoted && c != '”' || c == '“';
+            let inside = quoted || c == '”';
+            depth += i32::from(c == '(' && !inside);
+            let outside = depth == 0;
+            depth -= i32::from(c == ')' && !inside);
+            outside
+        });
+    }
+}
+
 pub(super) struct Teller<'a> {
     pub places: &'a Places,
     pub context: &'a Context,
@@ -178,10 +228,20 @@ pub(super) struct Teller<'a> {
     pub module: &'a str,
     /// The variables that the words name, in lower case.
     pub used: HashSet<String>,
-    /// All texts in quotes, one behind the other. The code may have cut a word into pieces.
+    /// All other names that stand there as in the code.
+    names: HashSet<String>,
+    /// Something has to stay untold, so that no other words are tried around it.
+    lost: bool,
+    /// All texts in quotes, one behind the other. The code may have cut a word into pieces. Where
+    /// something else stands between them, there is a gap.
     quotes: String,
-    /// Variables that the macro gives to something that asks for a password.
-    secrets: &'a HashSet<String>,
+    texts: usize,
+    /// What the texts are parts of.
+    pub built: Built,
+    /// How often the words name something that people type.
+    typed: usize,
+    /// The condition shows nothing but names, so that it may name a password.
+    bare: bool,
 }
 
 type Told = Option<Said>;
@@ -199,17 +259,25 @@ impl<'a> Teller<'a> {
             symbols,
             module,
             used: HashSet::new(),
+            names: HashSet::new(),
+            lost: false,
             quotes: String::new(),
-            secrets: &places.secrets,
+            texts: 0,
+            built: Built::Words,
+            typed: 0,
+            bare: false,
         }
     }
     /// Whether the words may be shown as a whole. One name or text that has to stay private hides
     /// everything beside it, because what stands there can be the secret.
     pub fn open(&self) -> bool {
+        let values = &self.places.values;
         let hidden = |name: &String| {
-            name != super::analysis::ACTIVE && (private(name) || self.secrets.contains(name))
+            name != super::analysis::ACTIVE && (values.private(name) || values.secret(name))
         };
-        (self.quotes.is_empty() || public(&self.quotes)) && !self.used.iter().any(hidden)
+        let kept = |name: &String| values.private(name) || values.secret(&name.to_lowercase());
+        self.built.shows(&self.quotes, self.texts < 2)
+            && (self.bare || !self.used.iter().any(hidden) && !self.names.iter().any(kept))
     }
 
     /// An expression as a value.
@@ -222,11 +290,66 @@ impl<'a> Teller<'a> {
     }
     /// An expression as a condition, for the word `if`.
     pub fn test(&mut self, t: &Words) -> Option<String> {
+        self.bare = self.only_names(t);
+        self.tested(t)
+    }
+    fn tested(&mut self, t: &Words) -> Option<String> {
         Some(self.all(t, 0)?.condition().text)
+    }
+    /// Whether a condition only asks if something private is there or compares it with another
+    /// name: `apiKey = ""`, `Len(pw) = 0`, `typed <> password`. Beside it stands no text, no number
+    /// and no constant, which could say what the password is.
+    fn only_names(&self, t: &Words) -> bool {
+        let values = &self.places.values;
+        let ends = |at: usize| matches!(t.key(at), "" | ")" | "and" | "or");
+        let field = |at: usize| t.key(at) == "." && matches!(t.key(at + 1), "value" | "text");
+        let shows = |word: &Token| match &*word.key {
+            "string literal" => word.raw != "\"\"",
+            "date literal" | "bracket" => true,
+            key if identifier(word.raw) => values.constants.contains_key(key),
+            key => key != "0" && key.starts_with(|c: char| c.is_ascii_digit()),
+        };
+        // A name with what belongs to it, and where it ends.
+        let name = |at: usize| {
+            let form = usize::from(t.key(at) == "me" && t.key(at + 1) == ".") * 2;
+            let end = at + form + 1;
+            identifier(t.raw(end - 1)).then_some(end + if field(end) { 2 } else { 0 })
+        };
+        let alone = |at: usize| {
+            let (mut start, mut end) = (at, at + 1 + if field(at + 1) { 2 } else { 0 });
+            if start > 1 && t.key(start - 1) == "." && t.key(start - 2) == "me" {
+                start -= 2;
+            }
+            let mut long = false;
+            while start > 1 && t.key(start - 1) == "(" && t.key(end) == ")" {
+                match t.key(start - 2) {
+                    "trim" if !long => {}
+                    "len" if !long => long = true,
+                    "isempty" | "isnull" if !long => return true,
+                    _ => return false,
+                }
+                (start, end) = (start - 2, end + 1);
+            }
+            let before = start == 0 || matches!(t.key(start - 1), "(" | "and" | "or" | "not");
+            let same = matches!(t.key(end), "=" | "<>");
+            if long {
+                return (same || t.key(end) == ">") && t.key(end + 1) == "0" && ends(end + 2);
+            }
+            let nothing = t.raw(end + 1) == "\"\"" || t.key(end + 1) == "vbnullstring";
+            let other = |at: usize| t.key(at) != "(" && name(at).is_some_and(ends);
+            before && same && (nothing && ends(end + 2) || other(end + 1))
+                || before && t.key(end) == "is" && t.key(end + 1) == "nothing" && ends(end + 2)
+                || same_before(t, start) && ends(end)
+        };
+        let private = |at: usize| {
+            identifier(t.raw(at)) && (values.private(t.raw(at)) || values.secret(t.key(at)))
+        };
+        !t.iter().any(shows) && (0..t.len()).filter(|&at| private(at)).all(alone)
     }
     /// What `Select Case` compares with its entries.
     pub fn subject(&mut self, t: &Words) -> Option<String> {
-        Some(self.all(t, 0)?.within(Level::Where))
+        let subject = self.all(t, 0)?.within(Level::Where);
+        (self.typed == 0 || !self.places.login).then_some(subject)
     }
     /// What the subject has to be for the entries of one `Case`.
     pub fn cases(&mut self, x: &str, t: &Words) -> Option<String> {
@@ -234,7 +357,7 @@ impl<'a> Teller<'a> {
         for entry in list(t) {
             // `Select Case True` takes the first condition that holds.
             if x == "true" {
-                tests.push(self.test(entry)?);
+                tests.push(self.tested(entry)?);
             } else if entry.key(0) == "is" {
                 let right = self.all(&entry[2..], 0)?;
                 tests.push(compare(entry.key(1), x, right)?.text);
@@ -263,17 +386,49 @@ impl<'a> Teller<'a> {
     fn all(&mut self, t: &Words, depth: usize) -> Told {
         let left = self.places.work.get().checked_sub(t.len())?;
         self.places.work.set(left);
-        let (said, n) = self.expression(t, 0, depth)?;
+        self.gap();
+        let told = self.expression(t, 0, depth);
+        self.gap();
+        let (said, n) = told?;
         (n == t.len() && n > 0).then_some(said)
+    }
+
+    fn gap(&mut self) {
+        if !self.quotes.ends_with(GAP) {
+            self.quotes.push(GAP);
+        }
     }
 
     fn expression(&mut self, t: &Words, least: u8, depth: usize) -> Option<(Said, usize)> {
         if depth > DEPTH {
             return None;
         }
+        let before = self.typed;
         let (mut left, mut i) = self.operand(t, depth)?;
         while let Some(strong) = strength(t.key(i)).filter(|&s| s >= least) {
-            let (right, n) = self.expression(&t[i + 1..], strong + 1, depth + 1)?;
+            let between = self.typed;
+            let (mut right, n) = self.expression(&t[i + 1..], strong + 1, depth + 1)?;
+            // Of a long text its beginning says what it is.
+            if t.key(i) == "&" && left.text.len() + right.text.len() + 8 > LONG {
+                if !left.text.ends_with(MORE) {
+                    left.text.push_str(MORE);
+                }
+                i += 1 + n;
+                continue;
+            }
+            // What people type where a macro speaks of a password is compared with one.
+            if self.places.login && matches!(t.key(i), "=" | "<>" | "like") {
+                let typed = [
+                    (between > before, &mut right),
+                    (self.typed > between, &mut left),
+                ];
+                for (typed, other) in typed {
+                    let digits = other.text.bytes().all(|c| c.is_ascii_digit());
+                    if typed && (other.text.contains('“') || digits && other.text.len() > 2) {
+                        *other = atom("a text that is not shown")?;
+                    }
+                }
+            }
             left = pair(t.key(i), left, right)?;
             i += 1 + n;
         }
@@ -281,10 +436,109 @@ impl<'a> Teller<'a> {
     }
 
     fn operand(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
-        let digits = |at: usize| {
-            let raw = t.raw(at);
-            !raw.is_empty() && raw.bytes().all(|c| c.is_ascii_digit())
+        if t.key(0) == "string literal" {
+            let text = self.built.quoted(t.raw(0))?;
+            if self.places.values.kept.texts.contains(&text) {
+                return None;
+            }
+            self.quotes.push_str(&text);
+            self.texts += 1;
+            return Some((atom(shown(&text))?, 1));
+        }
+        self.gap();
+        let mut found = self.other(t, depth);
+        // One of several things that a call gives: `Split(line, ";")(2)`.
+        while let Some((said, n)) = &found
+            && t.key(*n) == "("
+            && t.key(*n - 1) == ")"
+        {
+            let entry = self.entry(said, t[*n..].arguments().0, depth);
+            found = entry.map(|entry| (entry, t.after(*n)));
+        }
+        self.gap();
+        if found.as_ref().is_some_and(|(_, n)| self.folder(&t[..*n])) {
+            self.quotes.push(OWN);
+        }
+        found
+    }
+    /// Whether an operand is the folder of the workbook, or one that Windows names.
+    fn folder(&self, t: &Words) -> bool {
+        matches!(t.key(0), "environ" | "curdir")
+            || t.len() == 3 && t.key(0) == "activeworkbook" && t.key(2) == "path"
+            || t.len() < 4
+                && (self.places.values.expression(t, true))
+                    .is_some_and(|value| value.starts_with(HOME))
+    }
+    /// What people answer in a dialog for files, with the kinds of files, the title and the name
+    /// that they see there. `at` is where these three stand in the call.
+    fn dialog(&mut self, text: &str, join: &str, t: &Words, at: [usize; 3], depth: usize) -> Told {
+        let mut text = text.to_owned();
+        // `Text (*.txt), *.txt, All files (*.*), *.*` has a pattern behind each kind. Only a text
+        // that stands there is looked at: a constant can hold what has to stay private.
+        let kinds = t.arg("filefilter", at[0]);
+        let typed = (kinds.iter()).all(|word| matches!(&*word.key, "string literal" | "&"));
+        let kinds = typed.then(|| self.places.values.text(kinds)).flatten();
+        let kinds = kinds.filter(|kinds| public(kinds));
+        let parts: Vec<_> = (kinds.iter()).flat_map(|kinds| kinds.split(',')).collect();
+        let kinds: Vec<_> = (parts.chunks(2))
+            .filter(|kind| !kind.iter().any(|part| part.contains("*.*")))
+            .map(|kind| kind[0].trim())
+            .filter(|kind| !kind.is_empty())
+            .take(KINDS)
+            .map(|kind| format!("“{kind}”"))
+            .collect();
+        if !kinds.is_empty() {
+            text = format!("{text} {join} {}", kinds.join(" or "));
+        }
+        if let Some(title) = self.aside(t.arg("title", at[1]), depth) {
+            text = format!("{text} in the dialog {title}");
+        }
+        if let Some(name) = self.aside(t.arg("initialfilename", at[2]), depth) {
+            text = format!("{text} (by default {name})");
+        }
+        said(text, Level::Where)
+    }
+    /// Words that may be missing. Where there are none for `t` or where they show something
+    /// private, the sentence goes on without them.
+    fn aside(&mut self, t: &Words, depth: usize) -> Option<String> {
+        let mut own = Teller::new(self.places, self.context, self.symbols, self.module);
+        let said = own.all(t, depth + 1)?.within(Level::Join);
+        (own.open() && !own.lost).then_some(())?;
+        self.gap();
+        self.quotes.push_str(&own.quotes);
+        self.gap();
+        self.texts += own.texts;
+        self.typed += own.typed;
+        self.used.extend(own.used);
+        self.names.extend(own.names);
+        Some(said)
+    }
+    /// One entry of a list that an expression gives. The code counts the parts of a text from 0.
+    fn entry(&mut self, list: &Said, at: &Words, depth: usize) -> Told {
+        (at.position(",").is_none() && !at.is_empty()).then_some(())?;
+        let which = self.all(at, depth + 1)?.within(Level::Where);
+        let text = &list.text;
+        let mut entry = match (which.parse::<usize>(), text.strip_prefix(PARTS)) {
+            (Ok(n), Some(rest)) => said(format!("part {}{rest}", n + 1), Level::Where)?,
+            (_, Some(_)) => said(format!("entry {which} (from 0) of {text}"), Level::Where)?,
+            _ if text.ends_with(')') && list.level == Level::Atom => {
+                atom(format!("{text}({which})"))?
+            }
+            _ => said(format!("entry {which} of {text}"), Level::Where)?,
         };
+        entry.flag = true;
+        Some(entry)
+    }
+    /// An operand that is no text in quotes.
+    fn other(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
+        // `Now()` is the same as `Now`.
+        if matches!(t.key(0), "now" | "date" | "time" | "timer")
+            && t.key(1) == "("
+            && t.key(2) == ")"
+        {
+            return Some((atom(constant(t.key(0))?)?, 3));
+        }
+        let digits = |at: usize| numeral(t.raw(at));
         match t.key(0) {
             "" => None,
             "+" => {
@@ -311,11 +565,6 @@ impl<'a> Teller<'a> {
                 let (inner, _) = t.arguments();
                 Some((self.all(inner, depth + 1)?, t.after(0)))
             }
-            "string literal" => {
-                let text = quoted(t.raw(0))?;
-                self.quotes.push_str(text.trim_matches(['“', '”']));
-                Some((atom(text)?, 1))
-            }
             "date literal" => Some((atom(t.raw(0).trim_matches('#'))?, 1)),
             // A number with a fraction falls into three words, or into two without a leading zero.
             "." if digits(1) => Some((atom(format!("0.{}", t.raw(1)))?, 2)),
@@ -323,8 +572,172 @@ impl<'a> Teller<'a> {
                 Some((atom(format!("{}.{}", t.raw(0), t.raw(2)))?, 3))
             }
             _ if digits(0) => Some((atom(t.raw(0))?, 1)),
-            _ => self.named(t, depth),
+            // `&HFF` is a number of the base 16.
+            "&" if t.key(1).starts_with(['h', 'o'])
+                && t.key(1)[1..].bytes().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                Some((atom(format!("&{}", t.raw(1)))?, 2))
+            }
+            // The functions of the language, also under the name of their library.
+            "vba" if t.key(1) == "." && identifier(t.raw(2)) => {
+                let (said, n) = self.operand(&t[2..], depth + 1)?;
+                Some((said, n + 2))
+            }
+            "typeof" => {
+                let at = t.position("is")?;
+                let what = self.all(&t[1..at], depth + 1)?.within(Level::Where);
+                let mut end = at + 1;
+                while t.key(end + 1) == "." {
+                    end += 2;
+                }
+                let kind = Some(t.raw(end)).filter(|kind| identifier(kind))?;
+                Some((
+                    test(
+                        format!("{what} is a {kind}"),
+                        format!("{what} is no {kind}"),
+                    )?,
+                    end + 1,
+                ))
+            }
+            _ => match self.named(t, depth) {
+                None if !self.lost => {
+                    let written = self.written(t, depth);
+                    self.lost |= written.is_none();
+                    written
+                }
+                named => named,
+            },
         }
+    }
+
+    /// What a statement is about where that has no words of its own, and how far its names reach.
+    pub fn thing(&mut self, t: &Words, depth: usize) -> Option<(Thing, usize)> {
+        let place = self.places.path(t, self.context);
+        let place = place.filter(|(place, _)| !place.workbook && !place.vague);
+        let (mut thing, from) = if let Some((place, n)) = place {
+            place.facet.is_none().then_some(())?;
+            let active = place.somewhere();
+            self.used.extend(place.uses.iter().cloned());
+            self.used
+                .extend(active.then(|| super::analysis::ACTIVE.to_owned()));
+            let of = Some(place.words());
+            (
+                Thing {
+                    of,
+                    ..Thing::default()
+                },
+                n,
+            )
+        } else if t.key(0) == "." {
+            (self.places.things.last()?.clone()?, 0)
+        } else {
+            identifier(t.raw(0)).then_some(())?;
+            self.names.insert(t.raw(0).to_owned());
+            // Words for where the cells were would mislead after they have moved.
+            if t.key(1) != "(" && !self.places.moved.contains(t.key(0)) {
+                self.used.insert(t.key(0).to_owned());
+            }
+            let names = t.raw(0).to_owned();
+            (
+                Thing {
+                    names,
+                    ..Thing::default()
+                },
+                1,
+            )
+        };
+        self.used.extend(thing.uses.iter().cloned());
+        let (names, end) = self.members(thing.names, t, from, depth)?;
+        if end > from {
+            thing.kind = thing.kind.map(|_| Held::Foreign);
+        }
+        thing.names = names;
+        thing.uses = self.used.iter().cloned().collect();
+        (!thing.names.is_empty()).then_some((thing, end))
+    }
+
+    /// A part without words of its own, as the code writes it. What it gives is not claimed.
+    fn written(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
+        if t.key(0) == "." {
+            let (thing, end) = self.thing(t, depth)?;
+            let mut said = said(thing.words(), Level::Where)?;
+            said.flag = true;
+            return Some((said, end));
+        }
+        let new = usize::from(t.key(0) == "new");
+        identifier(t.raw(new)).then_some(())?;
+        self.names.insert(t.raw(new).to_owned());
+        if new == 0 && t.key(1) != "(" {
+            self.used.insert(t.key(0).to_owned());
+        }
+        let (text, end) = self.members(t.raw(new).to_owned(), t, new + 1, depth)?;
+        let mut said = match new {
+            0 => atom(text)?,
+            _ => said(format!("a new {text}"), Level::Where)?,
+        };
+        // Code that compares nothing asks for something that is true or false.
+        said.flag = end > new + 1;
+        Some((said, end))
+    }
+
+    /// Goes on with the members and arguments that stand behind `text`, from `i` on.
+    fn members(
+        &mut self,
+        mut text: String,
+        t: &Words,
+        mut i: usize,
+        depth: usize,
+    ) -> Option<(String, usize)> {
+        loop {
+            match t.key(i) {
+                "(" => {
+                    let given = self.given(t.key(i - 1), t[i..].arguments().0, depth)?;
+                    text = format!("{text}({given})");
+                    i = t.after(i);
+                }
+                "." if identifier(t.raw(i + 1)) => {
+                    let last = !matches!(t.key(i + 2), "." | "(");
+                    self.typed += usize::from(last && matches!(t.key(i + 1), "value" | "text"));
+                    // Its value is what everything else is asked for.
+                    if !(last && t.key(i + 1) == "value" && !text.is_empty()) {
+                        self.names.insert(t.raw(i + 1).to_owned());
+                        text.push_str(if text.is_empty() { "" } else { "." });
+                        text.push_str(t.raw(i + 1));
+                    }
+                    i += 2;
+                }
+                // A field of a database by its name.
+                "!" if identifier(t.raw(i + 1)) || t.key(i + 1) == "bracket" => {
+                    let name = t.raw(i + 1).trim_matches(['[', ']']);
+                    public(name).then_some(())?;
+                    self.names.insert(name.to_owned());
+                    text = format!("{text}!{}", t.raw(i + 1));
+                    i += 2;
+                }
+                _ => return Some((text, i)),
+            }
+            (text.len() <= LONG).then_some(())?;
+        }
+    }
+
+    /// The arguments of a call that has no words, in their order and with the names that they have.
+    fn given(&mut self, call: &str, t: &Words, depth: usize) -> Option<String> {
+        let from = asked(call, t);
+        let mut all = vec![];
+        for (at, arg) in list(t).into_iter().enumerate() {
+            let (name, value) = match arg.key(1) {
+                ":=" => (format!("{} = ", arg.raw(0)), &arg[2..]),
+                _ => (String::new(), arg),
+            };
+            let hidden = at >= from || !name.is_empty() && private(arg.raw(0));
+            all.push(match value.key(0) {
+                "" => name,
+                "true" | "false" => name + value.raw(0),
+                _ if hidden => format!("{name}a value that is not shown"),
+                _ => name + &self.all(value, depth + 1)?.value().text,
+            });
+        }
+        Some(all.join(", "))
     }
 
     fn named(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
@@ -342,20 +755,34 @@ impl<'a> Teller<'a> {
         }
         if at == 2 && t.key(0) == "application" {
             if let Some((place, n)) = self.places.path(t, self.context) {
-                return self.cell(&place, t, n);
+                return self.cell(&place, t, n, depth);
             }
             let inner = t[3..].arguments().0;
             let end = if t.key(3) == "(" { t.after(3) } else { 3 };
             // What Excel does beside the functions of the worksheet.
             let said = match t.key(2) {
-                "intersect" => self.function("intersect", &list(inner), depth)?,
+                "intersect" => self.function("Intersect", &list(inner), depth)?,
                 "inputbox" => {
                     let question = self.all(inner.arg("prompt", 0), depth + 1)?;
                     let question = question.within(Level::Join);
-                    said(format!("the answer to {question}"), Level::Where)?
+                    let start = inner.arg("default", 2);
+                    let start = match start.is_empty() {
+                        true => String::new(),
+                        false => {
+                            let start = self.all(start, depth + 1)?.within(Level::Join);
+                            format!(" (by default {start})")
+                        }
+                    };
+                    said(format!("the answer to {question}{start}"), Level::Where)?
                 }
-                "getopenfilename" => said("the file that the user picks", Level::Where)?,
-                "getsaveasfilename" => said("the file name that the user gives", Level::Where)?,
+                "getopenfilename" => {
+                    let text = "the file that the user picks";
+                    self.dialog(text, "from", inner, [0, 2, usize::MAX], depth)?
+                }
+                "getsaveasfilename" => {
+                    let text = "the file name that the user gives";
+                    self.dialog(text, "for", inner, [1, 3, 0], depth)?
+                }
                 "union"
                 | "run"
                 | "evaluate"
@@ -394,13 +821,17 @@ impl<'a> Teller<'a> {
             }
         }
         let declared = self.places.holds(key);
+        if t.key(1) == "!" {
+            return None;
+        }
+        self.typed += usize::from(self.places.typed.contains(key));
         // `x Is Nothing` asks about the variable, not about the cell that it holds.
         if t.key(1) == "is" && identifier(t.raw(0)) && constant(key).is_none() {
             self.used.insert(key.to_owned());
             return Some((atom(t.raw(0))?, 1));
         }
         if let Some((place, n)) = self.places.path(t, self.context) {
-            return self.cell(&place, t, n);
+            return self.cell(&place, t, n, depth);
         }
         if !identifier(t.raw(0)) {
             return None;
@@ -420,23 +851,34 @@ impl<'a> Teller<'a> {
                 _ => None,
             };
             if let Some(said) = said {
+                self.typed += usize::from(matches!(t.key(at + 1), "value" | "text"));
                 self.used.insert(name.to_lowercase());
                 return Some((said, at + 2));
             }
         }
         if t.key(1) == "(" {
             let (inner, args) = (t.after(1), list(t[1..].arguments().0));
-            if t.key(inner) == "." {
+            // Such a call stands as the code writes it.
+            let named = |arg: &&Words| arg.is_empty() || arg.key(1) == ":=";
+            let password = asked(key, t[1..].arguments().0) < args.len();
+            let mut end = inner;
+            while t.key(end) == "(" {
+                end = t.after(end);
+            }
+            if t.key(end) == "." || args.iter().any(named) || password {
                 return None;
             }
             if declared.is_none() && self.symbols.lookup(self.module, key).is_none() {
-                return Some((self.function(key, &args, depth)?, inner));
+                return Some((self.function(t.raw(0), &args, depth)?, inner));
             }
-            let parts: Option<Vec<_>> = args
-                .iter()
-                .map(|arg| Some(self.all(arg, depth + 1)?.value().text))
-                .collect();
-            let parts = parts?.join(", ");
+            let called = declared.map_or_else(|| self.symbols.lookup(self.module, key), |_| None);
+            let parts = args.iter().enumerate().map(|(at, arg)| {
+                match called.is_some_and(|called| self.symbols.asks(called, at)) {
+                    true => Some("a value that is not shown".to_owned()),
+                    false => Some(self.all(arg, depth + 1)?.value().text),
+                }
+            });
+            let parts = parts.collect::<Option<Vec<_>>>()?.join(", ");
             self.used.insert(key.to_owned());
             let text = match declared {
                 Some(Held::List) => format!("the entry of {} for {parts}", t.raw(0)),
@@ -479,6 +921,7 @@ impl<'a> Teller<'a> {
         if let Some(value) = self.places.values.constants.get(key)
             && public(value)
             && !private(t.raw(0))
+            && !self.places.values.secret(key)
         {
             let number = value.bytes().all(|c| c.is_ascii_digit() || c == b'.');
             let value = match number {
@@ -536,8 +979,17 @@ impl<'a> Teller<'a> {
         })
     }
 
+    /// A property of cells or of a sheet that has no words of its own: `MergeCells of Data!A1`.
+    fn part_of(&mut self, what: &str, t: &Words, n: usize, depth: usize) -> Option<(Said, usize)> {
+        let (text, end) = self.members(String::new(), t, n, depth)?;
+        (!text.is_empty()).then_some(())?;
+        let mut said = said(format!("{text} of {what}"), Level::Where)?;
+        said.flag = true;
+        Some((said, end))
+    }
+
     /// What stands in cells, or where they are.
-    fn cell(&mut self, place: &Place, t: &Words, n: usize) -> Option<(Said, usize)> {
+    fn cell(&mut self, place: &Place, t: &Words, n: usize, depth: usize) -> Option<(Said, usize)> {
         if place.workbook || place.vague {
             return None;
         }
@@ -566,9 +1018,10 @@ impl<'a> Teller<'a> {
         let where_ = place.words();
         let dot = |at: usize, word: &str| t.key(n + at) == "." && t.key(n + at + 1) == word;
         if place.is_sheet() {
-            let name =
-                dot(0, "name").then(|| said(format!("the name of {where_}"), Level::Where))??;
-            return Some((name, n + 2));
+            if dot(0, "name") {
+                return Some((said(format!("the name of {where_}"), Level::Where)?, n + 2));
+            }
+            return self.part_of(&where_, t, n, depth);
         }
         // `column C, row r` is more than one word, which a name for it makes whole again.
         let level = match place.address.is_none() && where_.contains(", ") {
@@ -612,10 +1065,14 @@ impl<'a> Teller<'a> {
             return Some((hidden?, n + 2));
         }
         if dot(0, "address") {
-            return Some((
-                said(format!("the address of {where_}"), Level::Where)?,
-                n + 2,
-            ));
+            // Its arguments only say how the address is written.
+            let end = if t.key(n + 2) == "(" {
+                t.after(n + 2)
+            } else {
+                n + 2
+            };
+            let text = format!("the address of {where_}");
+            return Some((said(text, Level::Where)?, end));
         }
         for (word, what) in [("rows", "rows"), ("columns", "columns"), ("cells", "cells")] {
             if dot(0, word) && dot(2, "count") {
@@ -623,11 +1080,14 @@ impl<'a> Teller<'a> {
                 return Some((said(text, Level::Where)?, n + 4));
             }
         }
-        if dot(0, "count") {
+        if dot(0, "count") || dot(0, "countlarge") {
             let text = format!("the number of cells of {where_}");
             return Some((said(text, Level::Where)?, n + 2));
         }
-        (t.key(n) != "." && t.key(n) != "(").then_some(())?;
+        if t.key(n) == "." {
+            return self.part_of(&where_, t, n, depth);
+        }
+        (t.key(n) != "(").then_some(())?;
         let mut said = said(where_, level)?;
         said.plain = true;
         Some((said, n))
@@ -639,8 +1099,9 @@ impl<'a> Teller<'a> {
             .collect()
     }
 
-    /// Functions of the language. One that has no words here leaves the expression untold.
-    fn function(&mut self, name: &str, args: &[&Words], depth: usize) -> Told {
+    /// Functions of the language. One that has no words here stands as the code writes it.
+    fn function(&mut self, own: &str, args: &[&Words], depth: usize) -> Told {
+        let name = &own.to_lowercase()[..];
         if name == "intersect"
             && let [a, b] = args
         {
@@ -658,16 +1119,18 @@ impl<'a> Teller<'a> {
                 Level::Choice,
             );
         }
+        // A mask of numbers or dates can have signs that a text of people would not show.
+        let signs = |c: char| "yYmMdDhHnNsS0#.,:/- %".contains(c);
         if name == "format"
             && let [x, mask] = args
             && mask.len() == 1
+            && let Some(mask) = mask.raw(0).strip_prefix('"')
+            && let Some(mask) = mask.strip_suffix('"')
+            && !mask.is_empty()
+            && mask.chars().all(signs)
         {
-            // A mask of numbers or dates can have signs that a text of people would not show.
-            let mask = mask.raw(0).strip_prefix('"')?.strip_suffix('"')?;
-            let signs = |c: char| "yYmMdDhHnNsS0#.,:/- %".contains(c);
             let x = self.all(x, depth + 1)?.within(Level::Join);
-            return (!mask.is_empty() && mask.chars().all(signs))
-                .then(|| said(format!("{x} in the form {mask}"), Level::Where))?;
+            return said(format!("{x} in the form {mask}"), Level::Where);
         }
         if let "dateadd" | "datediff" = name {
             return self.calendar(name, args, depth);
@@ -679,7 +1142,9 @@ impl<'a> Teller<'a> {
             "isempty" | "isnumeric" | "isdate" | "iserror" | "isnull" => Level::Where,
             _ => Level::Atom,
         };
-        let p = self.parts(args, depth, most)?;
+        let all: Option<Vec<_>> = args.iter().map(|arg| self.all(arg, depth + 1)).collect();
+        let all = all?;
+        let p: Vec<_> = all.iter().map(|one| one.clone().within(most)).collect();
         let p: Vec<_> = p.iter().map(String::as_str).collect();
         let text = match (name, &p[..]) {
             ("isempty", [x]) => return test(format!("{x} is empty"), format!("{x} is not empty")),
@@ -740,8 +1205,20 @@ impl<'a> Teller<'a> {
             ("instr", [x, what]) => format!("the place of {what} in {x}"),
             ("instr", [_, x, what]) if raw[0] == "1" => format!("the place of {what} in {x}"),
             ("replace", [x, old, new]) => format!("{x} with {new} in place of {old}"),
+            ("inputbox", [question, _, start, ..])
+                if *start != "empty text" && !start.is_empty() =>
+            {
+                format!("the answer to {question} (by default {start})")
+            }
             ("msgbox" | "inputbox", [question, ..]) => format!("the answer to {question}"),
-            ("split", [x, sign]) => format!("the parts of {x} between {sign}"),
+            ("split", [x]) => format!("{PARTS} of {x} between spaces"),
+            ("split", [x, sign, ..])
+                if args
+                    .get(2)
+                    .is_none_or(|n| n.key(0) == "-" && n.raw(1) == "1") =>
+            {
+                format!("{PARTS} of {x} between {sign}")
+            }
             ("join", [x, sign]) => format!("the parts of {x} joined with {sign}"),
             ("dateserial", [y, m, d]) => format!("the date with year {y}, month {m} and day {d}"),
             ("timeserial", [h, m, s]) => {
@@ -751,7 +1228,15 @@ impl<'a> Teller<'a> {
             ("ubound", [x, n]) => format!("the last index of {x} in dimension {n}"),
             ("lbound", [x]) => format!("the first index of {x}"),
             ("array", [_, ..]) => format!("the list {}", p.join(", ")),
-            _ => return None,
+            _ => {
+                self.names.insert(own.to_owned());
+                // An array without a declaration looks the same.
+                self.used.insert(name.to_owned());
+                let all: Vec<_> = all.into_iter().map(|one| one.value().text).collect();
+                let mut said = atom(format!("{own}({})", all.join(", ")))?;
+                said.flag = true;
+                return Some(said);
+            }
         };
         said(text, Level::Where)
     }
@@ -813,7 +1298,7 @@ impl<'a> Teller<'a> {
             ("vlookup", [what, area, n, "false" | "0"]) => {
                 format!("column {n} of {area} in the row whose first cell is {what}")
             }
-            (_, [_, ..]) if name.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            (_, [_, ..]) if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
                 return atom(format!("{}({})", name.to_ascii_uppercase(), p.join(", ")));
             }
             _ => return None,
@@ -822,8 +1307,21 @@ impl<'a> Teller<'a> {
     }
 }
 
+/// Whether what starts at `at` is compared with a name in front of it.
+fn same_before(t: &Words, at: usize) -> bool {
+    let mut start = at.wrapping_sub(2);
+    if at < 2 || !matches!(t.key(at - 1), "=" | "<>") {
+        return false;
+    }
+    while start > 1 && t.key(start - 1) == "." {
+        start -= 2;
+    }
+    identifier(t.raw(start))
+        && (start == 0 || matches!(t.key(start - 1), "(" | "and" | "or" | "not"))
+}
+
 /// The arguments of a call. A named one has no place in a list, so that it leaves the call untold.
-fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
+pub(super) fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
     let mut all = vec![];
     while !t.is_empty() {
         let first = t.first_arg();
@@ -833,14 +1331,93 @@ fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
     all
 }
 
-fn quoted(raw: &str) -> Option<String> {
-    let text = raw.get(1..raw.len() - 1)?.replace("\"\"", "\"");
-    Some(match text.as_str() {
+/// What `Split` gives.
+const PARTS: &str = "the parts";
+/// Kinds of files to name that a dialog offers.
+const KINDS: usize = 3;
+/// Stands where the words leave out the rest of a long text.
+const MORE: &str = " & …";
+
+/// What an expression builds. The words screen the texts in it by that.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Built {
+    Words,
+    /// The name of a file with its folders, as the steps about files tell it.
+    File,
+    /// A formula of the worksheet.
+    Formula,
+    /// What a search looks for, with the signs of a regular expression.
+    Pattern,
+}
+impl Built {
+    /// Whether all texts of an expression may be shown, one behind the other. `quoted` has looked
+    /// for secrets in each of them, which is enough for a single one.
+    fn shows(self, quotes: &str, single: bool) -> bool {
+        let clean = |quotes: &str| single || clean(quotes);
+        match self {
+            _ if quotes.chars().all(|c| matches!(c, GAP | OWN)) => true,
+            Self::Words => plain(quotes) && clean(quotes),
+            Self::File => {
+                let setting = [';', '=', '\n', '\r'];
+                let away = quotes.contains("\\\\") || quotes.contains("//");
+                clean(quotes) && !quotes.contains(setting) && !away
+            }
+            Self::Pattern => clean(quotes),
+            // Any number stands for what the code fills in.
+            Self::Formula => safe_formula(&quotes.trim_matches(GAP).replace(GAP, "1")),
+        }
+    }
+    /// What stands in quotes. `shows` looks at it together with the texts beside it.
+    fn quoted(self, raw: &str) -> Option<String> {
+        let mut text = raw.get(1..raw.len() - 1)?.replace("\"\"", "\"");
+        if self == Self::Words && text.contains('<') && TAG.is_match(&text) {
+            let bare = untagged(&text);
+            if bare != "\n" && !bare.is_empty() || !public(&text) {
+                text = bare;
+            }
+        }
+        // A long text without a space is data, which nobody reads.
+        let data = text.len() > QUOTE && text.is_ascii() && !text.contains(char::is_whitespace);
+        (!data && safe(&text)).then_some(text)
+    }
+}
+/// A text as the words show it.
+fn shown(text: &str) -> String {
+    match text {
         "" => "empty text".into(),
-        " " => "a space".into(),
-        _ if public(&text) && text.chars().any(|c| !c.is_whitespace()) => format!("“{text}”"),
-        _ => return None,
-    })
+        "\n" => "a line break".into(),
+        _ if text.chars().all(char::is_whitespace) => match text.chars().count() {
+            1 => "a space".into(),
+            n => format!("{n} spaces"),
+        },
+        _ if text.len() > QUOTE => {
+            let cut = text
+                .char_indices()
+                .map(|(at, _)| at)
+                .take_while(|&at| at < QUOTE);
+            format!("“{}…”", &text[..cut.last().unwrap_or(0)])
+        }
+        _ => format!("“{text}”"),
+    }
+}
+/// Marks of a page or a mail in HTML. Their words are what people read.
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)</?(p|br|div|tr|td|th|li|ul|ol|h[1-6]|hr|table|thead|tbody|b|i|u|em|strong|span|a|font|html|body|head|center|small|img)(\s[^<>]*)?/?>",
+    )
+    .unwrap()
+});
+fn untagged(text: &str) -> String {
+    let bare = TAG.replace_all(text, |found: &regex::Captures<'_>| {
+        let inner = ["b", "i", "u", "em", "strong", "span", "a", "font", "small"];
+        let inner = inner.iter().any(|tag| found[1].eq_ignore_ascii_case(tag));
+        if inner { "" } else { " " }
+    });
+    let words: Vec<_> = bare.split_whitespace().collect();
+    match words.is_empty() {
+        true if bare.contains(' ') => "\n".into(),
+        _ => words.join(" "),
+    }
 }
 fn compare(op: &str, left: &str, right: Said) -> Told {
     let empty = right.text == "empty text";
@@ -871,6 +1448,18 @@ fn pair(op: &str, left: Said, right: Said) -> Told {
             "and" => (Level::And, " and "),
             _ => (Level::Or, " or "),
         };
+        // With a number it picks bits. Two conditions would say something else.
+        let number = |x: &Said| {
+            let digits = x.text.strip_prefix("&").unwrap_or(&x.text);
+            x.level == Level::Atom
+                && digits.chars().all(|c| c.is_ascii_alphanumeric())
+                && (digits.len() < x.text.len() || digits.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if number(&left) || number(&right) {
+            let word = if op == "and" { "And" } else { "Or" };
+            let (left, right) = (left.within(Level::Atom), right.within(Level::Atom));
+            return said(format!("{left} {word} {right}"), Level::Join);
+        }
         let both = [left, right].map(|one| {
             let one = one.condition();
             match one.level > level || (one.level == Level::And && level == Level::Or) {

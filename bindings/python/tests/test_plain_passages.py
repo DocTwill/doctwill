@@ -237,10 +237,10 @@ def test_words_that_a_picture_draws_itself_are_told_as_they_are():
 
 def test_a_markdown_file_keeps_the_lines_of_its_author():
     data = b"# R&amp;D\n\nA \\*star\\* and $\\{x\\}$.\n\n| a | b |\n| --- | --- |\n| R&amp;D \\| x | y |\n"
-    (chunk,) = passages("notes.md", data, 4096)
-    assert "A \\*star\\* and $\\{x\\}$." in chunk["text"]
-    assert "| R&amp;D \\| x | y |" in chunk["text"]
-    assert "R&D | x  y" in chunk["embed"][0]["text"]
+    prose, table = passages("notes.md", data, 4096)
+    assert "A \\*star\\* and $\\{x\\}$." in prose["text"]
+    assert "| R&amp;D \\| x | y |" in table["text"]
+    assert "R&D | x  y" in table["embed"][0]["text"]
     native = doctwill.load_bytes("notes.md", data).passages(400)
     assert any("R&D | x  y" in p["index_text"] for p in native)
 

@@ -9,7 +9,7 @@
 use crate::services::Session;
 use doctwill_core::{Builder, Kind, Result, Source};
 use office_oxide::cfb::CfbReader;
-use std::io::Cursor;
+use std::io::{Read, Seek};
 
 const CONTAINER: u32 = 0xFFFF;
 const ROOT: u32 = 0x0003;
@@ -44,30 +44,25 @@ struct WalkFrame<'a> {
 /// If `bytes` is a PowerPoint 95 CFB presentation, parse its slides and notes
 /// into `out` and return `Ok(true)`. Returns `Ok(false)` for PowerPoint 97+
 /// or any non-PPT95 file so the normal pipeline handles it untouched.
-pub(crate) fn try_parse(out: &mut Builder, bytes: &[u8], session: &mut Session) -> Result<bool> {
-    if memchr::memmem::find(bytes, b"Microsoft (R) PowerPoint").is_none()
-        && memchr::memmem::find(bytes, b"P\0e\0r\0s\0i\0s\0t\0e\0n\0t\0S\0t\0o\0r\0a\0g\0e")
-            .is_none()
-    {
-        return Ok(false);
-    }
-    let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
-        return Ok(false);
-    };
-    // Dual-storage "PowerPoint 95 & 97" decks carry a richer PPT 97-2003 copy
-    // under PP97_DUALSTORAGE; leave those to the PPT 97+ pipeline.
-    if file
-        .open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document")
-        .is_ok()
-    {
-        return Ok(false);
-    }
+pub(crate) fn try_parse(
+    out: &mut Builder,
+    file: &mut CfbReader<impl Read + Seek>,
+    session: &mut Session,
+) -> Result<bool> {
     let header = file.open_stream("Header").ok();
     let has_psd = file.has_stream("PersistentStorage Directory");
     let header_is_ppt = header
         .as_deref()
         .is_some_and(|h| h.starts_with(b"Microsoft (R) PowerPoint"));
     if !has_psd && !header_is_ppt {
+        return Ok(false);
+    }
+    // Dual-storage "PowerPoint 95 & 97" decks carry a richer PPT 97-2003 copy
+    // under PP97_DUALSTORAGE; leave those to the PPT 97+ pipeline.
+    if file
+        .open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document")
+        .is_ok()
+    {
         return Ok(false);
     }
     let Ok(stream) = file.open_stream("PowerPoint Document") else {

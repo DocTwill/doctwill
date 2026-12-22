@@ -70,8 +70,8 @@ pub(super) struct Content {
     styles: Option<StyleSheet>,
     /// Custom XML parts keyed by uppercase `ds:itemID`, loaded lazily on `<w:dataBinding>`.
     custom_xml: Option<std::collections::HashMap<String, String>>,
-    /// Footnote/endnote ids removed inside tracked-deleted table rows.
-    pub deleted_notes: [std::collections::HashSet<u32>; 2],
+    /// Ids of notes and comments that tracked-deleted table rows refer to.
+    pub deleted_notes: super::notes::Ids,
 }
 
 impl Content {
@@ -209,7 +209,8 @@ impl Content {
                         .skip(1)
                         .any(|n| word(n) && n.has_tag_name("p"));
                     let formatted = super::math::format(node, &|run| self.hidden(run));
-                    let replacement = math_xml(&prefix, &formatted, in_para);
+                    let marks = self.marks(node, xml, &prefix);
+                    let replacement = math_xml(&prefix, &formatted, &marks, in_para);
                     self.charge(replacement.len().saturating_sub(node.range().len()))?;
                     through = node.range().end;
                     edits.push((node.range(), replacement));
@@ -300,6 +301,24 @@ impl Content {
             base.push(')');
         }
         base
+    }
+
+    /// Runs with the marks of the notes and comments on an equation, which its text cannot hold.
+    fn marks(&self, equation: Node<'_, '_>, xml: &str, prefix: &str) -> String {
+        let mut runs = String::new();
+        for mark in equation.descendants().filter(|n| word(*n)) {
+            let name = mark.tag_name().name();
+            let above = || mark.ancestors().take_while(|n| *n != equation);
+            if matches!(
+                name,
+                "footnoteReference" | "endnoteReference" | "commentReference"
+            ) && !above().any(|n| word(n) && matches!(n.tag_name().name(), "del" | "moveFrom"))
+                && !above().any(|n| n.tag_name().name() == "r" && self.hidden(n))
+            {
+                runs += &format!("<{prefix}r>{}</{prefix}r>", &xml[mark.range()]);
+            }
+        }
+        runs
     }
 
     fn hidden(&self, run: Node<'_, '_>) -> bool {
@@ -827,7 +846,7 @@ fn append_drawing_para(p: Node<'_, '_>, prefix: &str, shape_link: Option<&str>, 
             && matches!(item.tag_name().name(), "oMathPara" | "oMath")
         {
             let formatted = super::math::format(item, &|_| false);
-            inner.push_str(&math_xml(prefix, &formatted, true));
+            inner.push_str(&math_xml(prefix, &formatted, "", true));
         } else if item.tag_name().name() == "m"
             && let Some(omath) = item.children().find(|n| {
                 n.is_element()
@@ -836,7 +855,7 @@ fn append_drawing_para(p: Node<'_, '_>, prefix: &str, shape_link: Option<&str>, 
             })
         {
             let formatted = super::math::format(omath, &|_| false);
-            inner.push_str(&math_xml(prefix, &formatted, true));
+            inner.push_str(&math_xml(prefix, &formatted, "", true));
         }
     }
     if !inner.is_empty() {
@@ -977,8 +996,8 @@ fn append_drawing_table(tbl: Node<'_, '_>, prefix: &str, out: &mut String) {
     }
 }
 
-fn math_xml(prefix: &str, text: &str, in_para: bool) -> String {
-    if text.is_empty() {
+fn math_xml(prefix: &str, text: &str, marks: &str, in_para: bool) -> String {
+    if text.is_empty() && marks.is_empty() {
         return String::new();
     }
     let mut runs = String::new();
@@ -993,6 +1012,7 @@ fn math_xml(prefix: &str, text: &str, in_para: bool) -> String {
             ));
         }
     }
+    runs.push_str(marks);
     if in_para {
         runs
     } else {
@@ -1395,6 +1415,7 @@ impl Content {
                 let kind = match desc.tag_name().name() {
                     "footnoteReference" => 0,
                     "endnoteReference" => 1,
+                    "commentReference" => 2,
                     _ => continue,
                 };
                 if let Some(id) = package::attribute(desc, "id")

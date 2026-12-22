@@ -109,6 +109,7 @@ impl Grid {
             columns,
             headers: Vec::new(),
             header_rows: Vec::new(),
+            header_table: None,
             merges,
             range,
             cells: out.include_table_cells.then(Vec::new),
@@ -315,6 +316,17 @@ pub fn grid(
     merges: Vec<Merge>,
     source: Source,
 ) -> Result<()> {
+    headed_grid(out, fields, merges, source, 0)
+}
+
+/// A grid of which the file itself calls the first rows a header, or none (0).
+pub fn headed_grid(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    merges: Vec<Merge>,
+    source: Source,
+    header: usize,
+) -> Result<()> {
     let width = fields.iter().map(Vec::len).max().unwrap_or_default();
     if width == 0 {
         return Ok(());
@@ -325,10 +337,16 @@ pub fn grid(
         drawable(out, fields, width, merges)
     };
     let mut grid = Grid::new(out, source.clone(), fields.len(), width, merges, None)?;
-    if out.doc.metadata.format == doctwill_core::Format::Pdf && !grid.table.merges.is_empty() {
+    if header > 0 {
+        grid.set_header_rows(header);
+    } else if out.doc.metadata.format == doctwill_core::Format::Pdf && !grid.table.merges.is_empty()
+    {
         // The tiers are inferred from the same cells as the metadata.
         // They are not a declaration by the file.
-        grid.header_rows = header::group_depth(fields, &grid.table.merges, width).unwrap_or(1);
+        let merges = &grid.table.merges;
+        grid.header_rows = header::group_depth(fields, merges, width)
+            .or_else(|| header::titled_depth(fields, merges, width))
+            .unwrap_or(1);
     }
     for row in fields {
         grid.row(out, row, source.clone())?;

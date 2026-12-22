@@ -98,7 +98,7 @@ def docx(path, body, parts=(), even=False, media=None, part_rels=None, settings=
             '<w:rPr><w:sz w:val="56"/></w:rPr></w:style></w:styles>',
         )
         for name, (kind, xml) in parts.items():
-            root = {"header": "w:hdr", "footer": "w:ftr", "footnotes": "w:footnotes"}[kind]
+            root = {"header": "w:hdr", "footer": "w:ftr"}.get(kind, f"w:{kind}")
             package.writestr(f"word/{name}.xml", f"<{root} {NS}>{xml}</{root}>")
         for name, rels_xml in (part_rels or {}).items():
             package.writestr(
@@ -219,23 +219,55 @@ def test_sections_with_footers_of_their_own_read_each_where_the_section_ends(tmp
     ]
 
 
-def test_a_footer_stands_after_the_body_and_before_the_notes_that_end_the_document(tmp_path):
-    # One section with a footer and no header; its note is read at the end of the document.
-    note = (
-        '<w:footnote w:id="1"><w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>'
-        '<w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Counted in May 2024.</w:t></w:r></w:p>'
-        "</w:footnote>"
+def test_a_comment_on_a_header_or_footer_stands_after_it(tmp_path):
+    mark = '<w:r><w:commentReference w:id="{}"/></w:r>'.format
+    remark = '<w:comment w:id="{}" w:author="Ada">{}</w:comment>'.format
+    body = (
+        p("Survey of the north bank.")
+        + sect(("header", "default", "h1"), ("footer", "default", "f1"))
+        + p("Survey of the south bank.")
+        + sect(last=True)
     )
-    mark = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>'
-    body = p(runs=run("Flow rose by a third.") + mark) + sect(("footer", "default", "f1"), last=True)
-    parts = {"f1": ("footer", p("Hydrology unit, Leeds")), "footnotes": ("footnotes", note)}
+    parts = {
+        "h1": ("header", p(runs=run("River office") + mark(1)) + p("Leeds")),
+        "f1": ("footer", p(runs=run("Draft") + mark(2))),
+        "comments": ("comments", remark(1, p("Which one?")) + remark(2, p("Until May."))),
+    }
+    doc = doctwill.load(docx(tmp_path / "remarks.docx", body, parts))
+    assert sources(doc) == [
+        ("River office", "header", 1),
+        ("**Comment (Ada):** Which one?", "header", 1),
+        ("Leeds", "header", 1),
+        ("Survey of the north bank.", "element", None),
+        ("Draft", "footer", 1),
+        ("**Comment (Ada):** Until May.", "footer", 1),
+        ("Survey of the south bank.", "element", None),
+    ]
+
+
+def test_a_footer_stands_after_the_body_and_before_the_notes_that_end_the_document(tmp_path):
+    # One section with a footer and no header. On the page a footnote stands above the footer; the
+    # endnotes end the document.
+    note = (
+        '<w:{0} w:id="1"><w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>'
+        '<w:{0}Ref/></w:r><w:r><w:t xml:space="preserve"> {1}</w:t></w:r></w:p></w:{0}>'
+    ).format
+    mark = '<w:r><w:{}Reference w:id="1"/></w:r>'.format
+    text = run("Flow rose by a third.") + mark("footnote") + mark("endnote")
+    body = p(runs=text) + sect(("footer", "default", "f1"), last=True)
+    parts = {
+        "f1": ("footer", p("Hydrology unit, Leeds")),
+        "footnotes": ("footnotes", note("footnote", "Counted in May 2024.")),
+        "endnotes": ("endnotes", note("endnote", "The river board.")),
+    }
     doc = doctwill.load(docx(tmp_path / "noted.docx", body, parts))
     text = doc.content
     assert text.count("Hydrology unit, Leeds") == 1
     assert (
         text.index("Flow rose by a third.")
-        < text.index("Hydrology unit, Leeds")
         < text.index("Counted in May")
+        < text.index("Hydrology unit, Leeds")
+        < text.index("The river board.")
     )
 
 

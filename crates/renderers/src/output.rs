@@ -913,6 +913,7 @@ mod tests {
             columns: 2,
             headers: vec!["Item".into(), "Cost".into()],
             header_rows: vec![1],
+            header_table: None,
             merges: vec![],
             range: Some("B2:C3".into()),
             cells: None,

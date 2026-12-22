@@ -416,6 +416,7 @@ pub(super) fn render(
                         columns: width,
                         headers,
                         header_rows: vec![1],
+                        header_table: None,
                         merges: Vec::new(),
                         range: None,
                         cells,

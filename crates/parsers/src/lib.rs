@@ -4,6 +4,7 @@ pub mod biff;
 mod cad;
 mod charts;
 mod data;
+mod data_tables;
 mod display;
 mod dxf;
 #[cfg(test)]
@@ -77,9 +78,12 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_hidden;
+mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;
 mod ppt_tables;
+mod printed;
 mod properties;
 pub mod route;
 mod ruled;
@@ -89,6 +93,7 @@ mod sheet_media;
 mod sheet_shapes;
 mod spreadsheet;
 mod spreadsheet_links;
+mod symbol_fonts;
 mod text_damage;
 mod to_png;
 mod tree;
@@ -270,7 +275,15 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     } else {
                         text
                     };
-                    doctwill_layout::text(out, text, format == Format::Md)?;
+                    if format == Format::Md {
+                        doctwill_layout::text(out, text, true)?;
+                        properties::front_matter(out, text);
+                    } else if let Some((text, margins)) = printed::clear(text) {
+                        doctwill_layout::text(out, &text, false)?;
+                        out.field("page_furniture", margins);
+                    } else {
+                        doctwill_layout::text(out, text, false)?;
+                    }
                 }
                 Format::Json | Format::Jsonl => {
                     data::json(out, text, options.strict_jsonl, original_text.as_deref())?

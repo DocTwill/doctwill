@@ -50,19 +50,22 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     f = tmp_path / "plan.md"
     f.write_text(PLAN)
     doc = ingest(f)
-    first, *rest = doc.chunks
+    first, second, *rest = doc.chunks
     assert first["text"] == (
-        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
+        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |"
     )
-    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
+    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
+    assert second["text"] == "Plan **2024**\nSee **note** and `a | b`."
+    assert second["index_text"] == "Plan 2024\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}
     assert all(p["index_text"] == p["text"] for p in rest)
     for (text, packet), record in zip(doc.records(), doc.layered_records(), strict=True):
         assert record["layers"][0]["text"] == text == packet["index_text"]
     # A passage that fits in one search unit is that unit.
-    assert not [v for v in first.layers if v["kind"] == "detail"]
-    (unit,) = first.units
-    assert unit["text"] == first["index_text"] and unit["span"] == [0, len(first["text"])]
+    for packet in (first, second):
+        assert not [v for v in packet.layers if v["kind"] == "detail"]
+        (unit,) = packet.units
+        assert unit["text"] == packet["index_text"] and unit["span"] == [0, len(packet["text"])]
 
 
 @pytest.mark.parametrize("size", [40, 90, 4096])
@@ -109,7 +112,7 @@ def test_the_view_never_costs_a_packet_its_context(tmp_path, monkeypatch):
         return next(p for p in doc.chunks(budget, measure=measure, graph_aided=True) if "Pump" in p["text"])
 
     fallback = view = 0
-    for budget in range(350, 2000, 50):
+    for budget in range(450, 2000, 50):
         new = table(budget)
         with monkeypatch.context() as m:
             m.setattr("doctwill.agent.project", lambda packet, text: text)
@@ -121,8 +124,7 @@ def test_the_view_never_costs_a_packet_its_context(tmp_path, monkeypatch):
             view += new["index_text"] != old["index_text"]
     # Some budgets hold the context only with the original text, and the larger ones hold the view.
     assert fallback and view
-    expected = "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
-    assert table(30000, len)["index_text"] == expected
+    assert table(30000, len)["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
 
 
 def test_a_short_view_is_held_to_the_budget_and_not_to_a_token_count(tmp_path):
@@ -179,7 +181,7 @@ def test_merged_cells_keep_their_address(tmp_path):
     assert cells[1, 2] == ("EUR", 1, 2) and cells[2, 1] == ("Pump", 2, 1) and cells[2, 2][0] == "1 | 2"
 
 
-def test_slide_tables_drop_pipes_only_where_every_row_has_the_same_width(tmp_path):
+def test_slide_tables_drop_the_pipes_that_part_their_cells_alone(tmp_path):
     pptx = pytest.importorskip("pptx")
     book = pptx.Presentation()
     slide = book.slides.add_slide(book.slide_layouts[6])
@@ -195,18 +197,19 @@ def test_slide_tables_drop_pipes_only_where_every_row_has_the_same_width(tmp_pat
     f = tmp_path / "deck.pptx"
     book.save(f)
     plain, piped = [p for p in ingest(f).chunks if p["kind"] == "table"]
-    assert "Pump | -5" in plain["text"] and "x | a | b" in piped["text"]
-    assert plain["index_text"].splitlines()[-3:] == ["Item  EUR", "Pump  -5", r"\\host\a"]
-    assert piped["index_text"] == piped["text"]
+    assert "| Pump | -5 |" in plain["text"] and r"| x | a \| b |" in piped["text"]
+    assert plain["index_text"].splitlines()[-3:] == ["Item  EUR", "Pump", r"\\host\a"]
+    assert piped["index_text"].splitlines()[-2:] == ["Rule  Match", "x  a | b"]
 
 
 def test_passages_carry_the_view_and_graph_chunks_keep_their_default(tmp_path):
     f = tmp_path / "plan.md"
     f.write_text(PLAN)
-    (passage,) = doctwill.load(f).passages()
-    assert "| Pump | -5.2 |" in passage["text"] and "cat a | grep **b**" in passage["index_text"]
-    assert passage["index_text"].startswith("Plan 2024\nItem  EUR\nPump\nA | B\n")
-    assert doctwill.embedding_layers(passage)[0]["text"] == passage["index_text"]
+    _, table, prose = doctwill.load(f).passages()
+    assert "| Pump | -5.2 |" in table["text"] and "cat a | grep **b**" in prose["index_text"]
+    assert table["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
+    for passage in (table, prose):
+        assert doctwill.embedding_layers(passage)[0]["text"] == passage["index_text"]
     chunk = doctwill.read_layout(f).chunks(graph_aided=True)[0]
     # A graph chunk keeps the documented default, where both texts are equal.
     assert chunk.index_text == chunk.text
@@ -294,3 +297,49 @@ def test_a_link_is_indexed_by_its_label_and_by_its_target_only_without_one():
     )
     ((said, _),) = IngestedDocument("a", "ok", chunks=[other]).records()
     assert said == "See [the intro](#intro), plan and 年報."
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        # Pages of one site name each other without the name of the site.
+        (
+            "See [the intro](/docs/intro), [next](../next.html), [all](?page=all).",
+            "See the intro, next, all.",
+        ),
+        ("![Plan](//cdn.example.org/plan.png) or [call](tel:+15550100)", "Plan or call"),
+        ("[Seal](https://example.org/wiki/Seal_(part)) of steel", "Seal of steel"),
+        # A title says more than the label, or the same.
+        (
+            'The [Act](/acts/69 "Resource Management Act 1991") in the [News](https://example.org/n "news")',
+            'The Act "Resource Management Act 1991" in the News',
+        ),
+        ('[![Logo](/logo.png) Home](/ "Our first page")', 'Logo Home "Our first page"'),
+        ('[a [b] c](/x "More")', '[a [b] c] "More"'),
+        # Nothing else parts the entries of a menu.
+        ("[Blog](/blog)[News](https://example.org/news)![Logo](/logo.png)", "Blog News Logo"),
+        ("the [Wittgenstei](/w)n family", "the Wittgenstein family"),
+        # Brackets of a text are no link.
+        ("handlers[i](event), [sic](see below), [1](a) and [the intro](#intro)", None),
+    ],
+)
+def test_no_address_of_a_link_is_a_word_of_the_passage(text, said):
+    packet = ChunkPacket({"kind": "normal", "text": text, "evidence": [{"id": "g1"}]})
+    ((index, same),) = IngestedDocument("a", "ok", chunks=[packet]).records()
+    assert index == (said or text) and same["text"] == text
+
+
+@pytest.mark.parametrize("size", [200, 1024])
+def test_the_units_of_a_page_hold_no_addresses(tmp_path, size):
+    page = tmp_path / "page.html"
+    entry = "<li><a href='/reports/{0}/index.html' title='Report {0} (new)'>Seal {0}</a> of steel</li>"
+    heading = "<h2><a href='/seals/list.html?sort=name'>All seals</a></h2>"
+    page.write_text(heading + "<ul>" + "".join(entry.format(n) for n in range(200)) + "</ul>")
+    (item,) = doctwill.ingest([page], chunk_size=size)
+    units = [unit["text"] for chunk in item.chunks for unit in chunk.units]
+    layers = [layer["text"] for chunk in item.chunks for layer in chunk.layers]
+    assert not any(".html" in text or "](" in text for text in units + layers)
+    assert all(f'Seal {n} "Report {n} (new)" of steel' in "\n".join(units) for n in range(200))
+    assert len(units) > 5 and all("All seals" in text.split("\n")[0] for text in units)
+    # The passage itself keeps them.
+    assert "(/reports/7/index.html" in "\n".join(chunk["text"] for chunk in item.chunks)

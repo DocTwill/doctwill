@@ -2,6 +2,8 @@
 mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
+#[path = "office_bullets.rs"]
+pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
@@ -15,7 +17,7 @@ mod links;
 #[path = "office_main.rs"]
 pub(crate) mod main;
 #[path = "office_margins.rs"]
-mod margins;
+pub(crate) mod margins;
 #[path = "office_marks.rs"]
 mod marks;
 #[path = "office_math.rs"]
@@ -29,7 +31,7 @@ mod nesting;
 #[path = "office_notes.rs"]
 mod notes;
 #[path = "office_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 #[path = "office_opc.rs"]
 mod opc;
 #[path = "office_origins.rs"]
@@ -50,7 +52,7 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
-pub(crate) use text::comment_marker;
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -59,9 +61,16 @@ use crate::services::Session;
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
+    cfb::CfbReader,
     ir::{Element, Section},
+    pptx::{BulletStyle, TextBody},
 };
-use std::io::{Cursor, Read};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+    rc::Rc,
+    sync::Arc,
+};
 use zip::ZipArchive;
 
 /// A slide often needs several parts. Use the shared Office reader's
@@ -111,6 +120,7 @@ fn read(
     let mut marks = notes::Marks::default();
     let mut chunks = altchunk::Chunks::default();
     let mut even = false;
+    let mut master_bullets = Vec::new();
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
         format,
@@ -282,6 +292,7 @@ fn read(
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
+            crate::visibility::left_out(out, "shapes", found.shapes);
             let nested = found.nested;
             if nested > 0 {
                 out.warn(format!("Tables nested more than {} levels deep: {nested}. Their text was read as paragraphs of the cell around them.", nesting::DEPTH));
@@ -313,6 +324,9 @@ fn read(
                 } else {
                     aligned = Some(package::replace(&mut package, &parts)?);
                 }
+            }
+            if session.notes.is_some() {
+                master_bullets = bullets::notes_master(&mut package);
             }
             crate::visibility::left_out(out, "shapes", hidden.shapes);
             crate::visibility::left_out(out, "pictures", hidden.pictures);
@@ -481,10 +495,21 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
-    if kind == Office::Ppt && crate::ppt95::try_parse(out, &bytes, session)? {
+    let mut streams = None;
+    if kind == Office::Ppt
+        && let Ok(mut file) = CfbReader::new(Cursor::new(&bytes[..]))
+    {
+        if crate::ppt95::try_parse(out, &mut file, session)? {
+            return Ok(());
+        }
+        streams = crate::ppt_pictures::streams(&mut file);
+    }
+    let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
+    if let Some(deck) = &mut streams
+        && !crate::ppt_hidden::conceal(&mut bytes, deck, std::mem::take(&mut shapes.covered), out)
+    {
         return Ok(());
     }
-    let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
@@ -492,17 +517,19 @@ fn read(
         labels.conceal(&mut original, out);
         bytes = original.into();
     }
-    if kind == Office::Ppt
-        && let Some(padded) = crate::ppt_outline::pad(&bytes)
+    if let Some(old) = &streams
+        && let Some(padded) = crate::ppt_outline::pad(&bytes, &old.main)
     {
         bytes = padded.into();
+        streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
+    let doc_bytes = (kind == Office::Doc).then(|| bytes.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -529,6 +556,11 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = document.to_ir();
+    if let Some(doc) = document.as_docx() {
+        let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+    }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {
@@ -536,14 +568,23 @@ fn read(
     }
     if let Some(labels) = labels {
         even = labels.even();
-        session.cut = Some(labels.cut(document.as_doc()));
-        labels.apply(&mut ir, out);
+        session.cut = Some(labels.cut(document.as_doc()).map(Into::into));
+        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
     }
-    if let Some(ppt_raw) = ppt_raw.as_deref() {
-        crate::ppt_tables::apply(ppt_raw, &mut ir);
+    // The notes of each slide, for an index that reads them beside the text.
+    let mut spoken = match &session.notes {
+        Some(_) => spoken(&document, &master_bullets),
+        None => Vec::new(),
+    };
+    if let Some(streams) = streams {
+        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir, &mut spoken);
+        // The cells of tables are told by their text, so its signs are drawn after them.
+        for section in &mut ir.sections {
+            crate::symbol_fonts::draw(&mut section.elements);
+        }
     }
     reports::remove(&document, &mut ir);
-    let origins: Vec<_> = document
+    let mut origins: Vec<_> = document
         .as_pptx()
         .into_iter()
         .flat_map(|deck| {
@@ -553,6 +594,13 @@ fn read(
                 .map(|(slide, section)| origins::for_slide(slide, section))
         })
         .collect();
+    if let Some(deck) = document.as_pptx() {
+        let slides = deck.slides.iter().zip(&mut ir.sections);
+        for ((slide, section), ids) in slides.zip(&mut origins) {
+            bullets::apply(slide, section);
+            bullets::diagrams(section, ids);
+        }
+    }
     let mut shape_ids = Vec::new();
     let count = document
         .as_pptx()
@@ -611,26 +659,6 @@ fn read(
             .count();
         crate::visibility::left_out(out, "notes", notes);
     }
-    // The notes body of each slide, for an index that reads them beside the text. A text atom
-    // ends its paragraphs with `\r` and a soft return with `\x0B`; blank lines say nothing.
-    let mut spoken: Vec<String> = match (&session.notes, document.as_ppt()) {
-        (Some(_), Some(deck)) => deck
-            .slides
-            .iter()
-            .map(|slide| {
-                let lines: Vec<&str> = slide
-                    .text_runs
-                    .iter()
-                    .filter(|run| run.text_type == office_oxide::ppt::TextType::Notes)
-                    .flat_map(|run| run.text.split(['\r', '\n', '\u{b}']))
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .collect();
-                lines.join("\n")
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
     if kind == Office::Ppt {
         session.cut = Some(shapes.cut(document.as_ppt()));
     }
@@ -654,13 +682,24 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
+    if matches!(kind, Office::Doc | Office::Docx)
+        && let Some(last) = ir.sections.last_mut()
+    {
+        writer.set_aside(&mut last.elements);
+    }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
     let mut silent = silent::Silent::default();
+    // A pass that failed may have left some notes.
+    session.notes.iter_mut().for_each(Vec::clear);
+    let mut heard = 0;
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
+        if matches!(kind, Office::Doc | Office::Docx) {
+            text::entitle(&mut section.elements);
+        }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {
             // Hidden sheets and slides.
@@ -672,10 +711,15 @@ fn read(
             continue;
         }
         if let Some(notes) = session.notes.as_mut()
-            && let Some(text) = spoken.get_mut(index).map(std::mem::take)
-            && !text.is_empty()
+            && let Some(text) = spoken.get(index)
+            && !text.trim().is_empty()
         {
-            notes.push((index + 1, text));
+            heard += text.len();
+            let limit = out.limits.max_output_bytes;
+            if heard > limit {
+                return Err(Error::Limit("max_output_bytes", limit));
+            }
+            notes.push((index + 1, text.to_string()));
         }
         unseen.strip(out, index, &mut section.elements);
         if let Some(sheets) = &sheets
@@ -713,7 +757,12 @@ fn read(
         };
         let before = out.doc.blocks.len();
         let mut ids = origins.get(index).into_iter().flatten();
-        for item in section.elements {
+        let holds = if writer.waits() {
+            text::holds(&section.elements)
+        } else {
+            Vec::new()
+        };
+        for (at, item) in section.elements.into_iter().enumerate() {
             // A footer stands before the notes that end the document.
             if matches!(item, Element::Footnote(_) | Element::Endnote(_)) {
                 margins.end(out, session, &mut writer)?;
@@ -747,6 +796,12 @@ fn read(
                 // Element ranges include every paragraph in a text box and every row of a chart.
                 shape_ids.resize(start, None);
                 shape_ids.resize(out.doc.blocks.len(), Some(id));
+            }
+            while !holds.get(at).is_some_and(|&holds| holds)
+                && let Some(note) = writer.called()
+            {
+                element += 1;
+                render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
         if let Some(sheets) = &sheets {
@@ -816,16 +871,13 @@ fn render(
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
     };
+    let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let trimmed = text.trim_matches('*');
-        let kind = if kind == Kind::Text
-            && ["Table ", "Figure ", "表 ", "圖 "].iter().any(|prefix| {
-                trimmed.starts_with(prefix)
-                    && trimmed[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
-            }) {
+        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind
@@ -844,6 +896,52 @@ fn render(
         crate::media::drawn(out, session, source, &data)?;
     }
     Ok(())
+}
+
+/// The notes of each slide of a deck. A text atom of a binary one ends its paragraphs with `\r` and a
+/// soft return with `\x0B`; blank lines say nothing. Its lists come with those of the slides.
+fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> Vec<Rc<str>> {
+    if let Some(deck) = document.as_pptx() {
+        // Any number of slides can name one page of notes.
+        let mut known: HashMap<_, Rc<str>> = HashMap::new();
+        let notes = deck.slides.iter().map(|slide| slide.notes.as_ref());
+        let mut spoken = |notes: &Arc<TextBody>| {
+            let text = || bullets::spoken(notes, master).into();
+            (known.entry(Arc::as_ptr(notes)).or_insert_with(text)).clone()
+        };
+        return notes
+            .map(|notes| notes.map_or_else(Rc::default, &mut spoken))
+            .collect();
+    }
+    let slides = document.as_ppt().map_or(&[][..], |deck| &deck.slides);
+    let spoken = slides.iter().map(|slide| {
+        let runs = slide.text_runs.iter();
+        let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
+        let lines = runs.flat_map(|run| run.text.split(['\r', '\n', '\u{b}']));
+        let lines: Vec<&str> = lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.join("\n").into()
+    });
+    spoken.collect()
+}
+
+/// No page or column ends inside a cell, and a drawn line has no text. The shared reader still
+/// splits a paragraph there and would write a form feed.
+fn drop_breaks(content: &mut Vec<Element>) {
+    let drawn = |item: &Element| {
+        matches!(
+            item,
+            Element::PageBreak | Element::ColumnBreak | Element::ThematicBreak
+        )
+    };
+    content.retain(|item| !drawn(item));
+    for item in content {
+        if let Element::TextBox(frame) = item {
+            drop_breaks(&mut frame.content);
+        }
+    }
 }
 
 /// Paragraphs of one cell are lines of one value, without a blank line between.
@@ -904,6 +1002,7 @@ fn render_table(
                     crate::media::drawn(out, session, source.clone(), data)?;
                 }
             }
+            drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
             let section = Section {

@@ -547,6 +547,27 @@ class DocumentGraph:
         return chunks
 
 
+# A Markdown link. Its words can hold a picture, and its target one level of parentheses.
+_LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
+# The most characters of a link behind a cut: more than most programs allow a web address.
+_LONGEST_LINK = 4096
+
+
+def _boundary(text, end):
+    """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
+    but before a link and not inside it. The cut stays in the second half, so a longer link is cut."""
+    half = end // 2
+    space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
+    end = space + 1 if space >= 0 else end
+    if text.find("](", half, end + _LONGEST_LINK) >= 0:
+        for link in _LINK.finditer(text, half, end + _LONGEST_LINK):
+            if link.start() >= end:
+                break
+            if link.end() > end and link.start():
+                return link.start()
+    return end
+
+
 def _split(text, prefix, budget, measure):
     """Cut only between Unicode characters, preferring a word boundary.
 
@@ -572,9 +593,9 @@ def _split(text, prefix, budget, measure):
                     continue
                 raise ValueError("One character exceeds max_size")
             if low < len(text):
-                at = max(text.rfind(c, low // 2, low) for c in (" ", "\n", "。"))
-                if at >= 0 and measure(prefix + text[: at + 1]) <= budget:
-                    low = at + 1
+                at = _boundary(text, low)
+                if measure(prefix + text[:at]) <= budget:
+                    low = at
         yield prefix + text[:low]
         text = text[low:]
         done += low
@@ -592,8 +613,7 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
             return 0
         end = len(text) if at >= len(stops) - 1 else min(len(text), stops[at] - done)
         if end < len(text):
-            space = max(text.rfind(c, end // 2, end) for c in (" ", "\n", "。"))
-            end = space + 1 if space >= 0 else end
+            end = _boundary(text, end)
         over = measure(prefix + text[:end]) - budget
         if over <= 0:
             return end
@@ -674,6 +694,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from .structure import Lines, is_entry
+
     try:
         doc = native if native is not None else Loader(ocr=ocr).load(path)
     except NativeUnsupported as exc:
@@ -687,12 +709,13 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     table_ids = []
     blocks = doc._compat_blocks(plain=True)
     fields = _field_runs(blocks)
+    lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in meta else ()
     # The speaker notes of a slide, by its number, follow the text of the slide: before the next slide and before
     # the text of the masters, which stands after every slide.
     spoken = list(reversed(notes))
-    for index, kind, level, source, text in blocks:
+    for place, (index, kind, level, source, text) in enumerate(blocks):
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
@@ -708,6 +731,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             and index not in fields
             and len(text) <= 140
             and (marker := _SECTION.match(text.strip()))
+            and not lines.joined(place)
+            and not is_entry(text)
         ):
             kind = "heading"
             unit = marker.group().lower()
@@ -850,8 +875,9 @@ def _pages(graph, path, ocr, native=None):
                 graph.link(block, "caption", last.id)
         last = graph.blocks[-1]
     if pdf:
-        from ._pdf_tables import connect
+        from ._pdf_tables import captions, connect
 
+        captions(graph)
         connect(
             graph,
             getattr(doc.metadata, "table_continuations", ()),
@@ -887,19 +913,31 @@ def _word_pages(graph, path):
                 b.source["pagination"] = "libreoffice"
 
 
-def _slides(graph, path, ocr, include_notes, native=None):
+def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     from ._deck import Presentation
     from ._native import Loader
     from ._slide_blocks import by_slide, group_labels, label
     from .workbook.package import flagged, truth
 
-    if native is None:
+    def held():
+        if not isinstance(path, Path):
+            return path.getvalue()
+        # One byte more than the reader takes shows that a file is too large.
+        with path.open("rb") as stream:
+            return stream.read((64 << 20) + 1)
+
+    if native is not None:
+        # The passages of a deck name the values of a table as those of the other formats do. A graph that
+        # was read by itself keeps the plain rows of its blocks.
+        graph._native, graph._ids = native, {}
+    else:
         loader = Loader(include_table_cells=True)
-        native = (
-            loader.load(path)
-            if isinstance(path, Path)
-            else loader.load_bytes(graph.filename, path.getvalue())
-        )
+        if include_notes:
+            native, notes = loader._deck(graph.filename, held())
+        elif isinstance(path, Path):
+            native = loader.load(path)
+        else:
+            native = loader.load_bytes(graph.filename, held())
     if native.metadata.get("package_recovered"):
         from ._native import _DeckArchive, _recover_package
 
@@ -907,11 +945,7 @@ def _slides(graph, path, ocr, include_notes, native=None):
         if not isinstance(path, _DeckArchive):
             import io
 
-            if isinstance(path, Path):
-                with path.open("rb") as stream:
-                    data = stream.read((64 << 20) + 1)
-            else:
-                data = path.getvalue()
+            data = held()
             if hashlib.sha256(data).hexdigest() == graph.digest:
                 result = _recover_package(data, "slides.pptx", 256 << 20)
                 if result is None:
@@ -920,6 +954,7 @@ def _slides(graph, path, ocr, include_notes, native=None):
             elif isinstance(path, Path):
                 raise ValueError("Presentation changed during extraction")
     readings = by_slide(native)
+    spoken = dict(notes) if include_notes else {}
     deck = Presentation(str(path) if isinstance(path, Path) else path)
     pending = []
 
@@ -986,7 +1021,11 @@ def _slides(graph, path, ocr, include_notes, native=None):
                     parent = group
             if block.kind == "heading":
                 parent = None
+            if graph._native is not None and block.table is not None:
+                source = {**source, "table_index": block.table}
             bid = graph.add(block.kind, block.text, source, parent, **block.attributes)
+            if graph._native is not None:
+                graph._ids[block.index] = bid
             if "shape" in source:
                 ids[source["shape"]] = bid
             if block.kind == "heading":
@@ -1009,15 +1048,8 @@ def _slides(graph, path, ocr, include_notes, native=None):
         for a, b in pending:
             if a in ids and b in ids:
                 graph.link(ids[a], "connected_to", ids[b])
-        if include_notes:
-            note = (
-                slide.notes_slide.notes_text_frame.text
-                if slide.has_notes_slide and slide.notes_slide.notes_text_frame
-                else None
-            )
-            if note and note.strip():
-                # A line break within a paragraph of the notes is a line of the passage.
-                graph.add("notes", note.replace("\v", "\n"), {"type": "notes", "slide": number})
+        if note := spoken.get(number):
+            graph.add("notes", note, {"type": "notes", "slide": number})
     # Fixed text from a layout or master belongs to the document. A slide
     # without a readable shape tree still has its native slide citation.
     for blocks in readings.values():
