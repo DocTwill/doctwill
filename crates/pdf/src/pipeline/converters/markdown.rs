@@ -1826,10 +1826,11 @@ impl MarkdownOutputConverter {
             // that set body and heading text in the same point size
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
-                Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 // Modified by DocTwill: an item with a sign is no title, and neither is a line of a
-                // longer text, whatever its letters.
+                // longer text, whatever its letters. Programs that write the tags by themselves call
+                // the items of a list in large letters headings.
                 _ if item || item_line == Some(marks.line(idx)) => None,
+                Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
                     self.printed_level(&sorted, idx, base_font_size)
@@ -2247,10 +2248,8 @@ impl MarkdownOutputConverter {
             }
 
             // Standalone bullet-glyph span → markdown list marker.
-            // Modified by DocTwill: where the tags call an item a heading, it is one.
-            let titled = span_heading_level.is_some();
             if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
-                if !titled && !current_line.ends_with("- ") {
+                if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
@@ -2334,7 +2333,7 @@ impl MarkdownOutputConverter {
                     Some(sign) => words.trim_start_matches(sign).trim_start(),
                     None => words,
                 };
-                if !titled && !current_line.ends_with("- ") {
+                if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }

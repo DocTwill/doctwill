@@ -222,6 +222,17 @@ def test_a_title_of_two_lines_keeps_the_level_of_its_tag(tmp_path, apart):
     ]
 
 
+def test_items_that_the_tags_call_headings_are_items(tmp_path):
+    items = ["Bread for the villages", "Wheels for the mills", "Letters for the port"]
+    titles = [("H1", [(45, 747 - 24 * n, 18, True, f"- {words}")]) for n, words in enumerate(items)]
+    page = [*titles, paragraph(640, 6)]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    assert "#" not in content
+    assert [line for line in content.split("\n") if line.startswith("- ")] == [
+        f"- **{words}**" for words in items
+    ]
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
