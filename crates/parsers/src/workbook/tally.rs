@@ -5,7 +5,8 @@
 //! always cut: before a space, and on both sides of a number. Inside of a word they can need more
 //! tokens for the whole than for its parts, so that a word stays whole. Where that is not possible,
 //! [`Tally::total`] says that the sum proves nothing.
-use std::cell::RefCell;
+use super::Count;
+use std::{cell::RefCell, rc::Rc};
 
 /// The longest piece that is measured at once, so that no input makes a tokenizer slow.
 const PIECE: usize = 192;
@@ -76,7 +77,7 @@ struct Words {
 }
 
 impl Words {
-    fn count(&mut self, word: &str, measure: &dyn Fn(&str) -> usize) -> usize {
+    fn count(&mut self, word: &str, measure: &Count<'_>) -> usize {
         if self.places.is_empty() {
             self.places = vec![0; SLOTS];
         }
@@ -122,18 +123,18 @@ fn is_word(b: u8) -> bool {
 }
 
 pub(super) struct Tally<'m> {
-    measure: &'m dyn Fn(&str) -> usize,
+    measure: Rc<Count<'m>>,
     words: RefCell<Words>,
     digits: [usize; 3],
 }
 
 impl<'m> Tally<'m> {
-    pub fn new(measure: &'m dyn Fn(&str) -> usize) -> Self {
+    pub fn new(measure: Rc<Count<'m>>) -> Self {
         Self {
-            measure,
             words: RefCell::default(),
             // Tokenizers take digits in groups of three, and all groups of one length alike.
             digits: ["7", "42", "365"].map(|digits| measure(digits).max(1)),
+            measure,
         }
     }
 
@@ -141,7 +142,7 @@ impl<'m> Tally<'m> {
         if word.len() > KEY {
             return (self.measure)(word);
         }
-        self.words.borrow_mut().count(word, self.measure)
+        self.words.borrow_mut().count(word, &*self.measure)
     }
 
     /// Goes through the pieces of a text with the start, the end and the count of each one, until
@@ -274,7 +275,7 @@ mod tests {
             calls.set(calls.get() + 1);
             text.len().div_ceil(4)
         };
-        let tally = Tally::new(&measure);
+        let tally = Tally::new(Rc::new(&measure));
         let before = calls.get();
         let line = "North | 1234567 | North";
         // North 2, ` |` 1, space 1, 123 456 7, ` |` 1, ` North` 2
@@ -292,7 +293,7 @@ mod tests {
             word.bytes()
                 .fold(7, |sum, b| (sum * 31 + usize::from(b)) % 251)
         };
-        let tally = Tally::new(&measure);
+        let tally = Tally::new(Rc::new(&measure));
         let words: Vec<_> = (0..3 * SLOTS)
             .map(|n| {
                 format!(" w{}", "xyz".repeat(n % 9)) + &(n * 7919).to_string().replace('1', "é")
@@ -337,7 +338,7 @@ mod tests {
             calls.set(calls.get() + 1);
             s.len()
         };
-        let tally = Tally::new(&measure);
+        let tally = Tally::new(Rc::new(&measure));
         let before = calls.get();
         assert!(!tally.fits("wide header\nmany more rows", 3));
         assert_eq!(calls.get() - before, 1);
@@ -393,7 +394,7 @@ mod tests {
             "a", "Bc", " ", "  ", "\n", "1", "234", "²", "(", ").", "/", "表格", "\u{a0}", "…",
             " |", "é", "\u{3000}",
         ];
-        let tally = Tally::new(&strict);
+        let tally = Tally::new(Rc::new(strict));
         let (mut seed, mut sure, mut unsure) = (7u32, 0, 0);
         for _ in 0..20_000 {
             let mut text = String::new();
@@ -418,7 +419,7 @@ mod tests {
 
     #[test]
     fn reach_stops_between_characters() {
-        let tally = Tally::new(&|text: &str| text.chars().count());
+        let tally = Tally::new(Rc::new(|text: &str| text.chars().count()));
         let text = "表格 表格 12";
         for room in 0..=text.chars().count() {
             let end = tally.reach(text, room);
@@ -438,7 +439,7 @@ mod tests {
             longest.set(longest.get().max(text.len()));
             text.len()
         };
-        let tally = Tally::new(&measure);
+        let tally = Tally::new(Rc::new(&measure));
         assert_eq!(tally.total(&"ä".repeat(20_000)), (40_000, false));
         assert!(longest.get() <= PIECE + 4);
     }

@@ -1,7 +1,10 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
 #[path = "reading.rs"]
 pub(crate) mod reading;
-use crate::digest::Digest;
+use crate::{
+    digest::Digest,
+    workbook::{Count, Measure},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use doctwill_core::{
@@ -575,14 +578,12 @@ impl Services {
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<crate::workbook::Workbook> {
         doctwill_core::reading("workbook", || {
-            self.read_workbook(path, bytes, options, size, true, &|text| {
-                callback(|| measure(text))
-            })
+            self.read_workbook(path, bytes, options, size, true, Measure::Own(measure))
         })
     }
 
     /// `workbook` for a caller that looks only at the passages, which show the formulas beside their
-    /// cells: the metadata has no list of them.
+    /// cells: the metadata has no list of them. With `measure` each thread makes its own counter.
     #[doc(hidden)]
     pub fn passages(
         &self,
@@ -590,12 +591,10 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
         size: usize,
-        measure: &dyn Fn(&str) -> usize,
+        measure: &(dyn Fn() -> Box<Count<'static>> + Sync),
     ) -> Result<crate::workbook::Workbook> {
         doctwill_core::reading("workbook", || {
-            self.read_workbook(path, bytes, options, size, false, &|text| {
-                callback(|| measure(text))
-            })
+            self.read_workbook(path, bytes, options, size, false, Measure::Each(measure))
         })
     }
 
@@ -606,7 +605,7 @@ impl Services {
         options: Options,
         size: usize,
         listed: bool,
-        measure: &dyn Fn(&str) -> usize,
+        measure: Measure<'_>,
     ) -> Result<crate::workbook::Workbook> {
         use doctwill_core::Format;
         // The name of a template, an add-in or a copy does not say what it is, but the content does.
