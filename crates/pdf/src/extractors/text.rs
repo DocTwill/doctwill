@@ -241,6 +241,8 @@ use std::sync::{Arc, Weak};
 mod drop_initial;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
+#[path = "struck_signs.rs"]
+mod struck_signs;
 #[path = "traced.rs"]
 mod traced;
 
@@ -4720,6 +4722,7 @@ impl<'doc> TextExtractor<'doc> {
         };
         for drawing in &mut drawings {
             std::mem::swap(&mut self.spans, drawing);
+            struck_signs::join(&mut self.spans);
             self.detect_rtl_draw_direction();
             self.simple_sort_spans();
             self.deduplicate_overlapping_spans(&[]);
@@ -4736,6 +4739,7 @@ impl<'doc> TextExtractor<'doc> {
         // columns, raised letters and overprints are decided, even when
         // the same words are painted at the same origin in both directions.
         let slanted: Vec<_> = self.spans.extract_if(.., |s| s.is_slanted()).collect();
+        struck_signs::join(&mut self.spans);
 
         // Detect RTL glyph DRAW DIRECTION on the raw stream order, BEFORE the
         // reading-order sort destroys it (ISO 32000-1 §14.8.2.3.3 method 1).

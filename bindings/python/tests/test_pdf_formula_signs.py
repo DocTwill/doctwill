@@ -1,0 +1,80 @@
+"""The signs of a formula stay in it: none is an ornament, and a slash over a sign says "not".
+
+TeX sets a formula with several fonts. A sum hangs from a place far above its line, the slash of "≠"
+is drawn without a width just before the "=", and the "=" between two fractions has no letter on its
+line. Each case has a near miss, where the sign is an ornament or stands for itself.
+"""
+
+import doctwill
+import pytest
+from test_pdf_characters import stream, write
+
+H = 792
+# The large signs have the widths of an extension font, by which their size is known.
+SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
+SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "[": 417, "]": 417, "√": 833, "−": 778}
+CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
+
+
+def page(path, content):
+    pairs = b"".join(b"<%02X> <%04X>\n" % (code, ord(sign)) for sign, code in CODES.items())
+    cmap = (
+        b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(CODES), pairs)
+    )
+    widths = b" ".join(b"%d" % width for width in SIGNS.values())
+    letters = b" ".join([b"500"] * 224)
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>" % H,
+        4: stream(content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 255/Widths[%s]"
+        b"/Encoding/WinAnsiEncoding>>" % letters,
+        6: b"<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+CMEX10/FirstChar 1/LastChar %d"
+        b"/Widths[%s]/ToUnicode 7 0 R>>" % (len(SIGNS), widths),
+        7: stream(cmap),
+    }
+    return write(path, objects)
+
+
+def t(x, top, words, size=10):
+    """Words, or signs of the second font, from this place on."""
+    sign = all(c in CODES for c in words)
+    shown = b"".join(b"%02X" % (CODES[c] if sign else ord(c.encode("cp1252"))) for c in words)
+    font = b"S" if sign else b"F"
+    return b"BT /%s %.1f Tf 1 0 0 1 %.2f %.2f Tm <%s> Tj ET\n" % (font, size, x, H - top, shown)
+
+
+PROSE = [
+    "The nodes of the graph are numbered from the left to the right side of the page",
+    "and every edge has a weight that is known before the first step of the method",
+]
+
+
+def read(path, content, foot=400):
+    """The text of a page with prose above and below, its words one blank apart."""
+    prose = b"".join(t(72, top + 14 * n, line) for top in (100, foot) for n, line in enumerate(PROSE))
+    text = doctwill.load(page(path / "a.pdf", prose + content)).content
+    return " ".join(text.replace("*", "").split())
+
+
+@pytest.mark.parametrize("sign, struck", [("=", "≠"), ("∈", "∉"), ("≡", "≢"), ("⊂", "⊄")])
+def test_a_slash_over_a_sign_says_not(tmp_path, sign, struck):
+    line = t(72, 200, "so that this holds for all j ") + t(217, 200, "\u0338")
+    line += t(217, 200, sign) + t(230, 200, "i in the set")
+    text = read(tmp_path, line)
+    assert f"for all j {struck} i in the set" in text
+
+
+def test_a_slash_and_its_sign_in_one_run(tmp_path):
+    text = read(tmp_path, t(72, 200, "where the value of x ") + t(177, 200, "\u0338∈") + t(188, 200, "D is zero"))
+    assert "of x ∉ D is zero" in text
+
+
+def test_a_slash_beside_a_sign_strikes_nothing(tmp_path):
+    line = t(72, 200, "so that this holds for all j ") + t(217, 200, "\u0338")
+    text = read(tmp_path, line + t(225, 200, "= i in the set"))
+    assert "≠" not in text
+    assert "= i in the set" in text
