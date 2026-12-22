@@ -1928,6 +1928,7 @@ impl MarkdownOutputConverter {
                                 current_line.push(' ');
                             }
                         } else if !current_line.trim_end().ends_with('-')
+                            && !current_line.ends_with(' ')
                             && !vertical_neighbors(prev, span)
                         {
                             // A line wrapped mid-word at a hyphen (`frozen-` /
@@ -1935,7 +1936,8 @@ impl MarkdownOutputConverter {
                             // (a space after the hyphen) is never correct. Whether
                             // to also DROP the hyphen is genuinely ambiguous (a real
                             // compound `frozen-thawed` keeps it), so leave the hyphen
-                            // and only suppress the spurious space.
+                            // and only suppress the spurious space. A line that
+                            // ends with a painted space has its space already.
                             current_line.push(' ');
                         }
                     }
