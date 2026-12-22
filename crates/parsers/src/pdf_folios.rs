@@ -218,14 +218,14 @@ impl Printed {
         None
     }
 
-    /// The number of its page at one end of a running line whose words stay.
-    /// One that counts on but is not the number of this page, and has no word
-    /// that says so, can be a value beside its label.
-    pub fn of(row: &Row, page: usize, header: bool) -> Option<Self> {
+    /// The page number of a running line whose words stay: one that is the
+    /// number of this page, that has a word that says so, or that `counts` on
+    /// from page to page. Any other can be a value beside its label.
+    pub fn of(row: &Row, page: usize, header: bool, counts: bool) -> Option<Self> {
         let folio = row.folio(page).filter(|f| f.apart)?;
         let text = row.text.get(folio.at)?.to_owned();
         let named = text.chars().filter(|c| c.is_alphabetic()).count() > 1;
-        (named || value(&text) == Some(page + 1)).then(|| Self {
+        (counts || named || value(&text) == Some(page + 1)).then(|| Self {
             header,
             text,
             size: row.size,

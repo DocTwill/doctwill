@@ -1296,7 +1296,10 @@ impl Furniture {
         // Lines that the file marks as its headers and footers.
         let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
         // What of a first copy is not among the words of the rest of the page.
-        let first = |row: &Row, leaves: Leaves, header: bool, rest: &dyn Fn(&str) -> bool| {
+        let first = |row: &Row,
+                     (leaves, counts): (Leaves, bool),
+                     header: bool,
+                     rest: &dyn Fn(&str) -> bool| {
             let named = leaves == Leaves::Named;
             let mut parts = (named || leaves == Leaves::Said).then(|| row.parts(page))?;
             // Beside a name, a number or a letter makes no other line.
@@ -1305,7 +1308,7 @@ impl Furniture {
                 parts.retain(name);
             }
             parts.retain(|part| !rest(part));
-            let number = folios::Printed::of(row, page, header);
+            let number = folios::Printed::of(row, page, header, counts);
             Some(First {
                 parts,
                 named,
@@ -1318,7 +1321,7 @@ impl Furniture {
         let shared = shared.filter(|(_, leaves)| *leaves != Leaves::Never);
         for (row, leaves) in shared.take(MAX_TAGGED) {
             let header = row.y > middle;
-            let first = first(row, leaves, header, &said);
+            let first = first(row, (leaves, false), header, &said);
             found.add(row, page, header, &[], first);
         }
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
@@ -1442,7 +1445,7 @@ impl Furniture {
         let said = |words: &str| said.get_or_init(others).contains(words);
         let leaves = |(_, cue): &&(usize, Cue)| cue.leaves != Leaves::Never;
         for &(i, ref cue) in head.iter().filter(leaves) {
-            let first = first(&rows[i], cue.leaves, true, &said);
+            let first = first(&rows[i], (cue.leaves, cue.counts), true, &said);
             found.add(&rows[i], page, true, &again, first);
         }
         for &(i, ref cue) in foot.iter().rev().filter(leaves) {
@@ -1454,7 +1457,7 @@ impl Furniture {
             {
                 continue;
             }
-            let first = first(&rows[i], cue.leaves, false, &said);
+            let first = first(&rows[i], (cue.leaves, cue.counts), false, &said);
             found.add(&rows[i], page, false, &again, first);
         }
         // A distant small copy of a large title may have supplied its

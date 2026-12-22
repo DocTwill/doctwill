@@ -451,11 +451,11 @@ def test_a_value_beside_its_label_is_not_a_separate_folio(tmp_path, first_label)
     page = canvas(path)
     if first_label:
         page.addPageLabel(0, style=PDFPageLabel.ARABIC, start=first_label)
-    for n in range(3):
+    for n, members in enumerate((20, 24, 19)):
         text(page, n + 1)
         page.setFont("Helvetica", 10)
         page.drawString(72, 43, "Members in attendance")
-        page.drawRightString(516, 43, str(20 + n))
+        page.drawRightString(516, 43, str(members))
         page.showPage()
     page.save()
     doc = doctwill.load(path)
@@ -552,8 +552,11 @@ def test_incomplete_or_prefixed_label_is_no_evidence(tmp_path, pairs):
     assert furniture(doc) == []
 
 
-@pytest.mark.parametrize("fmt", ["A:{:02}", "Partie 4–{}", "Pg. – {}", "Vol. III | {}"])
-def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
+@pytest.mark.parametrize(
+    ("fmt", "first"),
+    [("A:{:02}", "A:11"), ("Partie 4–{}", "Partie 4–11"), ("Pg. – {}", ""), ("Vol. III | {}", "Vol. III")],
+)
+def test_running_labels_need_no_separate_number_run(tmp_path, fmt, first):
     path = tmp_path / "book.pdf"
     page = canvas(path)
     for n in range(1, 4):
@@ -563,8 +566,9 @@ def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
         page.showPage()
     page.save()
     doc = doctwill.load(path)
-    # A page number says nothing, so its first copy leaves too.
-    assert (fmt.format(11) in doc.content) is not fmt.startswith("Pg")
+    # A page number says nothing, so it leaves the first copy too.
+    said = [line for line in doc.content.split("\n") if line and "minutes" not in line]
+    assert said == [first] * bool(first)
     for n in (2, 3):
         assert fmt.format(n + 10) not in doc.content
         assert (n, "footer", fmt.format(n + 10)) in furniture(doc)
@@ -1572,3 +1576,27 @@ def test_a_page_number_between_dashes_at_one_end_of_a_line(tmp_path, spaced):
     doc = doctwill.load(path)
     assert doc.content.count("Harbour Office") == 1
     assert not re.search(r"- ?\d ?-", doc.content)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_the_number_of_a_first_copy_leaves_when_it_counts_on(tmp_path, left):
+    # An article begins on page 313 of its journal. The words of its running
+    # lines stay where they come first, the numbers of the pages leave there too.
+    path = tmp_path / "article.pdf"
+    page = canvas(path)
+    for n in range(313, 318):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if left and n % 2 == 0:
+            page.drawString(72, 43, str(n))
+            page.drawRightString(516, 43, "Moreno and Gomes")
+        else:
+            page.drawString(72, 43, "Topic 3: the use of models")
+            page.drawRightString(516, 43, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Topic 3: the use of models") == 1
+    assert doc.content.count("Moreno and Gomes") == int(left)
+    numbers = [text for _, _, line in furniture(doc) for text in line.split() if text.isdigit()]
+    assert sorted(numbers) == [str(n) for n in range(313, 318)]
