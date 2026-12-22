@@ -238,6 +238,11 @@ def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_pat
         "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
         "≥60%": [(">", line), ("60%", b"")],
         "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        "Below ≤-5": [("Below ", b""), ("<", line), ("-5", b"")],
+        # An arrow, and a word between two signs.
+        "Go on -> page 7": [("Go on -", b""), (">", line), (" page 7", b"")],
+        "Back <- page 6": [("Back ", b""), ("<", line), ("- page 6", b"")],
+        "Type <b> for bold": [("Type ", b""), ("<", line), ("b", b""), (">", line), (" for bold", b"")],
         # The words beside it are underlined too, or there is no line.
         "p < 5": [("p < 5", line)],
         "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],

@@ -757,6 +757,12 @@ def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
         more + run("60%"): "≥60%",
         run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
         run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        run("Below ") + less + run("-5 °C"): "Below ≤-5 °C",
+        # An arrow, and a word between two signs.
+        run("Go on -") + more + run(" page 7"): "Go on -> page 7",
+        run("Back ") + less + run("- page 6"): "Back <- page 6",
+        run("Type ") + less + run("b") + more + run(" for bold"): "Type \\<b> for bold",
+        run("Type ") + less + run("i&gt; for italics"): "Type \\<i> for italics",
         # The words beside it are underlined too, or there is no line.
         run("p &lt; 5", line): "p < 5",
         run("p", line) + blank + less + run(" 5"): "p < 5",
