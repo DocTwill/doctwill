@@ -440,11 +440,11 @@ fn html_listings_are_fenced_and_never_change() {
     // Headings, lists and tables do not belong to the listing around them.
     let doc = read(
         "page.html",
-        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1</table><br>end</pre>",
+        "<pre>Intro\n<h2>1. <a href=#s>Scope</a></h2>\ntext <table><tr><td>1<td>2</table><br>end</pre>",
     );
     assert_eq!(
         doc.content,
-        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 |\n| --- |\n\n```\nend\n```"
+        "```\nIntro\n```\n\n## 1. [Scope](#s)\n\n```\ntext\n```\n\n| 1 | 2 |\n| --- | --- |\n\n```\nend\n```"
     );
     assert_eq!(kinds(&doc, Kind::Heading), ["## 1. [Scope](#s)"]);
     assert_eq!(doc.tables.len(), 1);
@@ -524,9 +524,10 @@ fn html_links_name_their_target_once() {
             "### [Card](/c)\n\none",
         ),
         ("<a href='/l'><ol><li>1</li></ol></a>", "1.  [1](/l)"),
+        ("<a href='/t'><table><tr><td>1</table></a>", "[1](/t)"),
         (
-            "<a href='/t'><table><tr><td>1</table></a>",
-            "| 1 |\n| --- |",
+            "<a href='/t'><table><tr><td>1<td>2</table></a>",
+            "| 1 | 2 |\n| --- | --- |",
         ),
         (
             "<img src='data:image/gif;base64,AA' data-src=b.png alt=B>",
@@ -636,12 +637,23 @@ fn html_tables_that_only_place_content_are_read_in_order() {
             "<table><tr><th>Notes<tr><td><p>a</p><p>b</p></table>",
             (2, 1),
         ),
-        ("<table border=1><tr><td><p>a</p><p>b</p></table>", (1, 1)),
-        ("<table><tr><td>one</table>", (1, 1)),
+        (
+            "<table border=1><tr><td><p>a</p><p>b</p><td>c</table>",
+            (1, 2),
+        ),
+        ("<table><tr><td>one<td>two</table>", (1, 2)),
     ] {
         let doc = read("page.html", table);
         assert_eq!(doc.tables.len(), 1, "{table}");
         assert_eq!((doc.tables[0].rows, doc.tables[0].columns), cells);
+    }
+    // One cell has nothing beside it that it could belong to.
+    for (table, text) in [
+        ("<table border=1><tr><td><p>a</p><p>b</p></table>", "a\n\nb"),
+        ("<table><tr><td>one</table>", "one"),
+    ] {
+        let doc = read("page.html", table);
+        assert_eq!((&*doc.content, doc.tables.len()), (text, 0), "{table}");
     }
 }
 
@@ -649,7 +661,7 @@ fn html_tables_that_only_place_content_are_read_in_order() {
 fn html_lists_keep_their_labels_and_nesting() {
     assert_eq!(
         html("<ol><li>one<ol type=a><li>x<li value=27>y</ol><li value=5>five<li><li>seven</ol>"),
-        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n\n6.\n\n7.  seven"
+        "1.  one\n\n    a. x\n\n    aa. y\n\n5.  five\n6.\n7.  seven"
     );
     assert_eq!(
         html("<ol type=I start=4><li>a<li>b</ol><ol reversed><li>c<li>d</ol><ul><li><li>e</ul>"),
@@ -751,7 +763,7 @@ fn deep_html_keeps_text_and_shallow_structure_on_pages_and_in_mail() {
 fn deep_tables_keep_their_text_in_the_last_safe_cell() {
     let html = format!(
         "{}deepest{}",
-        "<table border=1><tr><td>label ".repeat(45),
+        "<table border=1><tr><td>no<td>label ".repeat(45),
         "</td></tr></table>".repeat(45)
     );
     let doc = read("a.html", &html);
@@ -1771,11 +1783,15 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
         "SUMMARY:Quarterly Turbine\\, Valve \r\n Review\r\n",
         "DTSTART;TZID=Asia/Taipei:20261222T093000\r\n",
         "DTEND;TZID=Asia/Taipei:20261222T103000\r\n",
+        "RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20270331T010000Z;INTERVAL=2\r\n",
         "LOCATION:Room 4B\\; Building 2\r\n",
         "ORGANIZER;CN=\"Alice Lin\":mailto:alice@example.org\r\n",
         "ATTENDEE;CN=Bob Wu:mailto:bob@example.org\r\n",
         "DESCRIPTION:Bring notes\\nCheck specs\r\n",
         "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:AlarmNoise\r\nEND:VALARM\r\n",
+        "END:VEVENT\r\n",
+        "BEGIN:VEVENT\r\n",
+        "SUMMARY:Valve holiday\r\nDTSTART;VALUE=DATE:20261224\r\nDURATION:P1D\r\n",
         "END:VEVENT\r\n",
         "END:VCALENDAR\r\n",
         "--cal--\r\n",
@@ -1788,8 +1804,10 @@ fn mail_reads_calendar_invites_and_normalizes_crlf_status_lines() {
         "Reporting-MTA: dns; mx.example\nAction: delivered",
         "## invite.ics",
         "Summary: Quarterly Turbine, Valve Review",
-        "Start: 20261222T093000 (Asia/Taipei)",
-        "End: 20261222T103000 (Asia/Taipei)",
+        "Start: 2026-12-22 09:30 (Asia/Taipei)",
+        "End: 2026-12-22 10:30 (Asia/Taipei)",
+        "Repeats: every 2 weeks, until 2027-03-31 01:00 UTC",
+        "Summary: Valve holiday\nStart: 2026-12-24\nDuration: 1 d",
         "Location: Room 4B; Building 2",
         "Organizer: Alice Lin <alice@example.org>",
         "Attendees: Bob Wu <bob@example.org>",

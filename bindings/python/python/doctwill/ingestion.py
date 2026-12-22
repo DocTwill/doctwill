@@ -85,18 +85,18 @@ def _spoken(warning, noted):
 
 
 def _graph(doc, data, name, ocr, notes=()):
+    # The passages give the speaker notes of each shown slide: what the speaker says there is part of what the
+    # deck tells, as the notes of worksheet cells are in the passages of a workbook. The native reader gives
+    # them beside its document.
     meta = doc.metadata
     fmt = meta["format"]
     graph = DocumentGraph(name.name, meta["sha256"])
     if fmt == "pptx" and ocr is None:
         deck = data if isinstance(data, _DeckArchive) else io.BytesIO(data)
-        # The passages give the speaker notes of each shown slide: what the speaker says there is part of what
-        # the deck tells, as the notes of worksheet cells are in the passages of a workbook.
-        _slides(graph, deck, None, True, native=doc)
+        _slides(graph, deck, None, True, native=doc, notes=notes)
     elif fmt in ("docx", "pdf"):
         _pages(graph, name, ocr, doc)
     else:
-        # The native reader of a PPT deck gives the speaker notes of each shown slide beside its document.
         _native_graph(graph, name, ocr, doc, notes)
     return graph
 
@@ -384,7 +384,7 @@ def _one(
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
-    if fmt in ("ppt", "pps"):
+    if fmt in ("pptx", "ppt", "pps"):
         doc, notes = Loader(**options)._deck(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []

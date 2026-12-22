@@ -28,8 +28,8 @@
 //! drawn digit by digit is still one number, and scripts that write no spaces
 //! between their words get none.
 use super::pdf_signs::{Text, lines, spaced};
-use doctwill_pdf::PdfDocument;
 use doctwill_pdf::layout::{TextChar, TextSpan};
+use doctwill_pdf::{NumberMap, PdfDocument};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Larger pages keep their text as it is.
@@ -96,7 +96,7 @@ struct Glyph {
 
 /// The letters of the runs by character, size and place: the font of each
 /// and the bottom and top of its run.
-type Letters = HashMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
+type Letters = NumberMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
 
 /// The usual widths of the letters of the runs: the fonts and sizes of the
 /// runs by number, and the width of each letter in each of them, the lower
@@ -105,9 +105,9 @@ type Letters = HashMap<(char, u32, i64), Vec<(usize, f32, f32)>>;
 #[derive(Default)]
 struct Usual<'a> {
     fonts: HashMap<(&'a str, u32), usize>,
-    widths: HashMap<(usize, char), f32>,
+    widths: NumberMap<(usize, char), f32>,
     /// The glyphs' own widths, without the character spacing, if read.
-    own: HashMap<(usize, char), f32>,
+    own: NumberMap<(usize, char), f32>,
 }
 
 impl<'a> Usual<'a> {
@@ -123,7 +123,7 @@ impl<'a> Usual<'a> {
             return usual;
         };
         let place = |x: f32| (x / ORIGIN).round() as i64;
-        let mut letters: Letters = HashMap::new();
+        let mut letters = Letters::default();
         for span in spans {
             let Some(font) = usual.font(span) else {
                 continue;
@@ -143,7 +143,7 @@ impl<'a> Usual<'a> {
                 }
             }
         }
-        let mut own: HashMap<(usize, char), Vec<f32>> = HashMap::new();
+        let mut own: NumberMap<(usize, char), Vec<f32>> = NumberMap::default();
         for c in chars {
             if c.char.is_whitespace() || !c.advance_width.is_finite() || c.advance_width <= 0. {
                 continue;
@@ -173,7 +173,7 @@ impl<'a> Usual<'a> {
 
     fn of(spans: &'a [TextSpan]) -> Self {
         let mut usual = Self::default();
-        let mut widths: HashMap<(usize, char), Vec<f32>> = HashMap::new();
+        let mut widths: NumberMap<(usize, char), Vec<f32>> = NumberMap::default();
         for span in spans {
             let count = span.text.chars().count();
             if span.char_widths.len() != count || span.char_x_offsets.len() != count {

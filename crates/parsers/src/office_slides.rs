@@ -5,9 +5,11 @@
 //! inherits its place from the layout last. The shape tree is the order that
 //! PowerPoint lists as reading order and hands to screen readers. Without
 //! positions the reader's stable sort keeps it. A drawing that was taken apart
-//! into text boxes may list them from the bottom up; its positions stay.
+//! into text boxes may list them from the bottom up; it is read by place, each
+//! group as one shape.
 use super::package::{self, Edits, Package};
 use super::xml::Tags;
+use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -30,6 +32,10 @@ pub(super) const EMPTY: &str = concat!(
 );
 /// Bytes on each side of an equals sign in which the name and the value of a flag stand.
 const NEAR: usize = 64;
+/// What a field for the number of its slide says of itself.
+const NUMBERED: &str = r#"type="slidenum""#;
+/// The deepest level of a line of a diagram. Deeper ones stand beside it.
+const LEVELS: usize = 32;
 
 /// What the slides of a presentation hide.
 #[derive(Default)]
@@ -63,6 +69,8 @@ pub(super) fn arrange(
         .map(|name| name.into_owned())
         .collect();
     let mut parts = HashMap::new();
+    let mut numbers = None;
+    let mut long = false;
     for name in names {
         let diagram = name.starts_with("ppt/diagrams/");
         let xml = match package::text(package, &name) {
@@ -77,14 +85,35 @@ pub(super) fn arrange(
             }
             xml => xml?,
         };
+        let short = xml.as_deref().and_then(package::shortened);
+        let mut drawn = short.is_some();
+        long |= drawn;
+        let xml = short.or(xml);
+        let signs = xml.as_deref().and_then(draw_signs);
+        drawn |= signs.is_some();
+        let mut xml = signs.or(xml);
+        if name.starts_with("ppt/slides/")
+            && let Some(text) = &xml
+            && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+        {
+            let numbers = numbers.get_or_insert_with(|| slide_numbers(package));
+            let own = numbers.get(&name);
+            if let Some(updated) = own.and_then(|own| number(text, own)) {
+                (xml, drawn) = (Some(updated), true);
+            }
+        }
         if !name.starts_with("ppt/slides/") && !diagram {
             if let Some(mut text) = xml {
-                let mut changed = false;
+                let mut changed = drawn;
                 if let Some(updated) = super::names::canonical(&text) {
                     text = updated;
                     changed = true;
                 }
                 if let Some(updated) = resolve_alternate_content(&text, limits)? {
+                    text = updated;
+                    changed = true;
+                }
+                if let Some(updated) = spoken(&text, &name, skipped, hidden) {
                     text = updated;
                     changed = true;
                 }
@@ -99,10 +128,11 @@ pub(super) fn arrange(
             continue;
         }
         if diagram {
-            if let Some(text) = xml
-                && let Some(updated) = prepare_diagram(&text, limits, false)?
-            {
-                parts.insert(name, updated);
+            if let Some(text) = xml {
+                let updated = prepare_diagram(&text, limits, false)?;
+                if let Some(updated) = updated.or(drawn.then_some(text)) {
+                    parts.insert(name, updated);
+                }
             }
             continue;
         }
@@ -116,15 +146,23 @@ pub(super) fn arrange(
             } else {
                 Some(std::collections::HashSet::new())
             };
-            let needs_post = has_enrichment_candidate(&text) || has_ole;
+            let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
+            let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
             if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
-                let mut changed = updated.is_some();
+                let mut changed = drawn || updated.is_some();
                 let mut body = updated.or(backup);
                 if let Some(ref current) = body
                     && let Some(enriched) = enrich_slide_xml(current, limits)?
                 {
                     body = Some(enriched);
+                    changed = true;
+                }
+                if pictures
+                    && let Some(ref current) = body
+                    && let Some(dotted) = super::bullets::dots(current)
+                {
+                    body = Some(dotted);
                     changed = true;
                 }
                 if let Some(ref current) = body
@@ -145,14 +183,219 @@ pub(super) fn arrange(
         // A slide that cannot be followed stays as stored, for the shared reader to judge. That
         // one would tell what the slide hides.
         if conceals(package.by_name(&name).map_err(invalid)?)? {
-            skipped.push(format!(
-                "Left out {name}: it hides something, and cannot be read far enough to tell what."
-            ));
+            skipped.push(unclear(&name));
             hidden.guessed = true;
             parts.insert(name, EMPTY.into());
         }
     }
+    // A program that writes placeholders in the long form does so in every part.
+    if long {
+        shorten_layouts(package, &mut parts);
+    }
     Ok(parts)
+}
+
+fn unclear(name: &str) -> String {
+    format!("Left out {name}: it hides something, and cannot be read far enough to tell what.")
+}
+
+/// A page of notes without the shapes that it hides, or `None` when it hides none. Those with words are
+/// added to `hidden`. Nothing is left of a page that hides something if nobody can tell what.
+fn spoken(
+    xml: &str,
+    name: &str,
+    skipped: &mut Vec<String>,
+    hidden: &mut Concealed,
+) -> Option<String> {
+    if !xml.contains("hidden") {
+        return None;
+    }
+    let Ok((found, _)) = scan(xml) else {
+        let hides = conceals(xml.as_bytes()).unwrap_or(true);
+        return hides.then(|| {
+            skipped.push(unclear(name));
+            EMPTY.to_owned()
+        });
+    };
+    let edits = found.edits;
+    let words = edits
+        .iter()
+        .filter(|(range, _)| worded(&xml[range.clone()], true));
+    hidden.shapes += words.count();
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// The number that each slide shows, by the name of its part. Slides that do not show count too.
+fn slide_numbers(package: &mut Package<'_>) -> HashMap<String, String> {
+    let (first, parts) = super::silent::slide_parts(package).unwrap_or_default();
+    let numbers = (0..).map(|place| first.saturating_add(place).to_string());
+    parts.into_iter().zip(numbers).collect()
+}
+
+/// Give the layouts and masters their placeholders in the short form.
+#[cold]
+fn shorten_layouts(package: &mut Package<'_>, parts: &mut HashMap<String, String>) {
+    let of_layout = |name: &str| {
+        name.ends_with(".xml")
+            && (name.starts_with("ppt/slideLayouts/") || name.starts_with("ppt/slideMasters/"))
+    };
+    let names = package.file_names().filter_map(|name| name.ok());
+    let names: Vec<_> = names
+        .filter(|name| of_layout(name))
+        .map(|name| name.into_owned())
+        .collect();
+    for name in names {
+        if let Ok(Some(xml)) = package::text(package, &name)
+            && let Some(short) = package::shortened(&xml)
+        {
+            parts.insert(name, short);
+        }
+    }
+}
+
+/// A slide whose fields for its number show it. The words that the file keeps for such a field are those
+/// of the last program that drew it. Google keeps the sign that stands for any number on a layout, `‹#›`,
+/// and a slide that a program moved may keep its old number.
+fn number(xml: &str, number: &str) -> Option<String> {
+    let (mut edits, mut through) = (Edits::new(), 0);
+    for at in memmem::find_iter(xml.as_bytes(), NUMBERED) {
+        if at < through {
+            continue;
+        }
+        let from = xml[..at].rfind('<')? + 1;
+        through = at + xml[at..].find('<')?;
+        let name = xml[from..at]
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()?;
+        let Some(prefix) = name.strip_suffix("fld").filter(|own| !own.contains('>')) else {
+            continue;
+        };
+        let end = at + xml[at..].find(&format!("</{name}>"))?;
+        through = end;
+        let (open, close) = (format!("<{prefix}t>"), format!("</{prefix}t>"));
+        let Some(start) = xml[at..end].find(&open) else {
+            continue;
+        };
+        let start = at + start + open.len();
+        let Some(words) = xml[start..end]
+            .find(&close)
+            .map(|length| start..start + length)
+        else {
+            continue;
+        };
+        // The digits of another script are the number too.
+        let old = &xml[words.clone()];
+        if old != number && !old.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
+            edits.push((words, number.to_owned()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// A part of a deck with the signs that its symbol fonts draw, if it has text in such fonts. The font
+/// that a run names for symbols (`a:sym`) draws the codes of signs alone: PowerPoint leaves it on the
+/// letters typed after a sign.
+pub(super) fn draw_signs(xml: &str) -> Option<String> {
+    const FACE: &str = "typeface=\"";
+    /// Every name of a symbol font has one of these. A deck names a font for each run, so a look
+    /// at all the names would cost more than this.
+    const NAMED: [&str; 2] = ["dings", "ymbol"];
+    /// More text than this in symbol fonts, in one part, stays as it is: a sign takes up to four
+    /// bytes in place of one.
+    const ROOM: usize = 64 << 20;
+    let bytes = xml.as_bytes();
+    let drawn = |name: &str| {
+        // Most parts name these fonts for bullets alone.
+        memmem::find_iter(bytes, name).any(|at| {
+            let before = &bytes[at.saturating_sub(40)..at];
+            let start = before.iter().rposition(|&byte| byte == b'"');
+            !start.is_some_and(|start| before[..start].ends_with(b"buFont typeface="))
+        })
+    };
+    if !NAMED.into_iter().any(drawn) {
+        return None;
+    }
+    let mut edits = Edits::new();
+    let (mut room, mut through) = (ROOM, 0);
+    for at in memmem::find_iter(xml.as_bytes(), FACE) {
+        // Most parts name these fonts for bullets alone.
+        let name = xml[at + FACE.len()..].split('"').next()?;
+        if at < through || Font::named(name).is_none() || xml[..at].ends_with("buFont ") {
+            continue;
+        }
+        let from = xml[..at].rfind('<')?;
+        let Some((words, letters, signs)) = run_text(xml, from, &mut through) else {
+            continue;
+        };
+        let raw = &xml[words.clone()];
+        // A comment or the like within the words is none of them.
+        let Some(old) = (quick_xml::escape::unescape(raw).ok()).filter(|_| !raw.contains('<'))
+        else {
+            continue;
+        };
+        room = room.checked_sub(raw.len())?;
+        let new = symbol_fonts::drawn(&old, letters, signs);
+        if new != old {
+            edits.push((words, escape(&new).into_owned()));
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
+}
+
+/// Where the words of a run stand, and the symbol fonts that it names for letters and for signs. One
+/// of these is the element at `from`. The run ends at `through`: no byte is read twice.
+fn run_text(
+    xml: &str,
+    from: usize,
+    through: &mut usize,
+) -> Option<(Range<usize>, Option<Font>, Option<Font>)> {
+    let mut reader = Reader::from_str(&xml[from..]);
+    reader.config_mut().allow_unmatched_ends = true;
+    let (mut letters, mut signs) = (None, None);
+    let (mut properties, mut start, mut words) = (true, None, None);
+    let mut depth = 0usize;
+    loop {
+        let before = from + reader.buffer_position() as usize;
+        let Ok(event) = reader.read_event() else {
+            *through = xml.len();
+            return None;
+        };
+        let after = from + reader.buffer_position() as usize;
+        *through = after;
+        let (tag, open) = match &event {
+            Event::Start(tag) => (tag, true),
+            Event::Empty(tag) => (tag, false),
+            Event::End(tag) => {
+                let name = tag.local_name();
+                match (depth, name.as_ref()) {
+                    // The end of the properties of a run, and not of the end of a paragraph.
+                    (0, "rPr") => properties = false,
+                    (0, _) => break,
+                    (1, "t") if !properties => words = start.take().map(|start| start..before),
+                    _ => {}
+                }
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        if properties && depth == 0 {
+            let face = tag.try_get_attribute("typeface").ok().flatten();
+            let font = face.and_then(|face| Font::named(&face.value));
+            match tag.local_name().as_ref() {
+                "latin" => letters = font,
+                "sym" => signs = font,
+                _ => {}
+            }
+        } else if open && depth == 0 && tag.local_name().as_ref() == "t" {
+            start = Some(after);
+        }
+        depth += usize::from(open);
+    }
+    words
+        .filter(|_| letters.or(signs).is_some())
+        .map(|words| (words, letters, signs))
 }
 
 /// Prepare a SmartArt data part (`word/diagrams/data*.xml` or `ppt/diagrams/data*.xml`):
@@ -171,7 +414,7 @@ pub(super) fn prepare_diagram(
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
-    if let Some(updated) = diagram_order(current) {
+    if let Some(updated) = diagram_order(current, !word) {
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
@@ -259,9 +502,10 @@ fn flatten_word_diagram_text(xml: &str) -> Option<String> {
 
 /// Reorder `<dgm:pt>` elements inside `<dgm:ptLst>` into depth-first pre-order
 /// following `<dgm:cxnLst>` `parOf` parent-child connections sorted by `srcOrd`
-/// (ECMA-376 Part 1 §21.4.3). Pure permutation of existing point slices: never
-/// grows the XML and never drops any point.
-fn diagram_order(xml: &str) -> Option<String> {
+/// (ECMA-376 Part 1 §21.4.3). Never drops any point. With `levels`, each line of a
+/// diagram with points below others gets a run in front that names its level, for
+/// the lists of [`super::bullets::diagrams`].
+fn diagram_order(xml: &str, levels: bool) -> Option<String> {
     if memmem::find(xml.as_bytes(), b"cxnLst").is_none()
         || memmem::find(xml.as_bytes(), b"ptLst").is_none()
     {
@@ -323,20 +567,32 @@ fn diagram_order(xml: &str) -> Option<String> {
     for kids in children.values_mut() {
         kids.sort_unstable_by_key(|&(ord, cxn_idx, _)| (ord, cxn_idx));
     }
+    // The lines of the points that belong to another one. The others are the diagram itself and what
+    // stands between two points.
+    let lines = pts.iter().zip(&has_parent);
+    let lines = lines.map(|(pt, below)| match below {
+        true if levels => point_lines(*pt),
+        _ => Vec::new(),
+    });
+    let lines: Vec<_> = lines.collect();
     let mut visited = vec![false; pts.len()];
     let mut order = Vec::with_capacity(pts.len());
-    let dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
-        let mut stack = vec![start];
-        while let Some(u) = stack.pop() {
+    let mut depths = vec![0usize; pts.len()];
+    let mut dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
+        let mut stack = vec![(start, 0)];
+        while let Some((u, depth)) = stack.pop() {
             if visited[u] {
                 continue;
             }
             visited[u] = true;
+            depths[u] = depth;
             order.push(u);
+            // Nothing shows that something hangs below a point without words.
+            let below = depth + usize::from(!lines[u].is_empty());
             if let Some(kids) = children.get(&u) {
                 for &(_, _, v) in kids.iter().rev() {
                     if !visited[v] {
-                        stack.push(v);
+                        stack.push((v, below));
                     }
                 }
             }
@@ -357,18 +613,47 @@ fn diagram_order(xml: &str) -> Option<String> {
             dfs(i, &mut visited, &mut order);
         }
     }
-    if order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
+    let nested = (depths.iter().zip(&lines)).any(|(&depth, lines)| depth > 0 && !lines.is_empty());
+    if !nested && order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
         return None;
     }
     let span_start = pts[0].range().start;
     let span_end = pts[pts.len() - 1].range().end;
     let mut out = String::with_capacity(xml.len());
     out.push_str(&xml[..span_start]);
+    let mut first = true;
     for idx in order {
-        out.push_str(&xml[pts[idx].range()]);
+        let mut from = pts[idx].range().start;
+        for (n, words) in lines[idx].iter().enumerate().filter(|_| nested) {
+            let level = (n == 0).then(|| depths[idx].min(LEVELS));
+            let mark = super::bullets::level(std::mem::take(&mut first), level);
+            let a = words.parent().map(package::prefix).unwrap_or_default();
+            let at = words.range().start;
+            out += &xml[from..at];
+            out += &format!("<{a}r><{a}t>{mark}</{a}t></{a}r>");
+            from = at;
+        }
+        out.push_str(&xml[from..pts[idx].range().end]);
     }
     out.push_str(&xml[span_end..]);
     Some(out)
+}
+
+/// The first piece with words of each line of a point.
+fn point_lines<'a, 'i>(point: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    fn named(node: &Node<'_, '_>, name: &str) -> bool {
+        node.tag_name().name() == name
+    }
+    let words = |piece: &Node<'_, '_>| {
+        let mut texts = piece.descendants().filter(|node| named(node, "t"));
+        texts.any(|text| text.text().is_some_and(|text| !text.trim().is_empty()))
+    };
+    let body = point.children().find(|node| named(node, "t"));
+    let lines = body.into_iter().flat_map(|body| body.children());
+    let lines = lines.filter(|node| named(node, "p"));
+    lines
+        .filter_map(|line| line.children().find(words))
+        .collect()
 }
 
 /// A SmartArt point is a DrawingML text body. The shared reader joins all
@@ -689,10 +974,10 @@ fn has_enrichment_candidate(xml: &str) -> bool {
     memmem::find(bytes, b"oMath").is_some()
         || memmem::find(bytes, b"hlinkClick").is_some()
         || super::containers::has_element_tag(xml, b"decorative")
-        || memmem::find(bytes, b":tab/").is_some()
-        || memmem::find(bytes, b":tab>").is_some()
-        || memmem::find(bytes, b"<tab/").is_some()
-        || memmem::find(bytes, b"<tab>").is_some()
+        || memmem::find_iter(bytes, b"tab").any(|at| {
+            matches!(bytes.get(at + 3), Some(b'/' | b'>'))
+                && matches!(bytes[..at].last(), Some(b':' | b'<'))
+        })
 }
 
 fn hlink_self_closing(hlink: Node<'_, '_>, xml: &str) -> Option<String> {
@@ -1369,10 +1654,22 @@ struct Shape {
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     filled: bool,
+    kind: Kind,
+    /// The shape that it stands in.
+    owner: Option<usize>,
     /// The left, top, width and height that it sets itself.
     place: Option<[i64; 4]>,
+    /// The element that holds its left and top.
+    corner: Option<Range<usize>>,
     /// How far its own frame is read: `spPr`, then `xfrm` in it, and the corner and size.
     frame: Frame,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Group,
+    Other,
 }
 
 #[derive(Default)]
@@ -1410,8 +1707,7 @@ struct Open {
 /// The findings of one slide.
 #[derive(Default)]
 struct Slide {
-    /// The innermost shape if it is a text shape. A group or picture
-    /// suspends the outer shape just as a nested text shape does.
+    /// The innermost shape.
     current: Option<usize>,
     edits: Edits,
     positions: Edits,
@@ -1472,7 +1768,7 @@ pub(super) fn visible(
         Some(xml) => match scan(xml) {
             Ok((found, _)) => {
                 let mut edits = found.edits;
-                edits.retain(|(range, _)| worded(&xml[range.clone()]));
+                edits.retain(|(range, _)| worded(&xml[range.clone()], false));
                 return (!edits.is_empty()).then(|| package::splice(xml, edits));
             }
             Err(_) => conceals(xml.as_bytes()).unwrap_or(true),
@@ -1483,10 +1779,10 @@ pub(super) fn visible(
     hides.then(|| EMPTY.to_owned())
 }
 
-/// Whether a piece of a tree of shapes holds a shape with words that is no placeholder. The shared
-/// reader takes the words of such shapes from a layout or a master, and nothing else of them: a
-/// placeholder there only prompts for the words of a slide.
-fn worded(piece: &str) -> bool {
+/// Whether a piece of a tree of shapes holds a shape with words that is no placeholder, or any with words
+/// if `placeholders` count too. The shared reader takes the words of such shapes from a layout or a
+/// master, and nothing else of them: a placeholder there only prompts for the words of a slide.
+fn worded(piece: &str, placeholders: bool) -> bool {
     let mut reader = Tags::new(piece, false);
     // For each open shape: whether it is a placeholder, and whether it has words.
     let mut shapes: Vec<(bool, bool)> = Vec::new();
@@ -1510,7 +1806,11 @@ fn worded(piece: &str) -> bool {
             }
             Ok(Event::End(tag)) => match tag.local_name().as_ref() {
                 "t" => text = false,
-                "sp" if shapes.pop().is_some_and(|(ph, words)| words && !ph) => return true,
+                "sp" if (shapes.pop())
+                    .is_some_and(|(ph, words)| words && (placeholders || !ph)) =>
+                {
+                    return true;
+                }
                 _ => {}
             },
             Ok(Event::Eof) => return false,
@@ -1549,7 +1849,9 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
             titled |= shape.filled;
         }
     }
-    if count > 1 && !upward(&shapes) {
+    if count > 1 && upward(&shapes) {
+        edits.extend(ranks(xml, &shapes));
+    } else if count > 1 {
         edits.append(&mut positions);
     }
     Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
@@ -1594,7 +1896,7 @@ fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
             }
             _ if tree != Some(true) || open.is_empty() => {}
             Event::Start(ref tag) | Event::Empty(ref tag) => {
-                let role = begin(&mut found, &mut open, tag, start);
+                let role = begin(&mut found, &mut open, tag, start..end);
                 open.push(Open { start, role });
                 if matches!(event, Event::Empty(_)) {
                     close(&mut found, &mut open, end);
@@ -1628,7 +1930,12 @@ fn odd() -> quick_xml::Error {
 }
 
 /// Note what a new element of the shape tree is.
-fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usize) -> Role {
+fn begin(
+    found: &mut Slide,
+    open: &mut [Open],
+    tag: &BytesStart<'_>,
+    Range { start, end }: Range<usize>,
+) -> Role {
     let name = tag.local_name();
     let name = name.as_ref();
     let parent = open.len() - 1;
@@ -1648,16 +1955,21 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
         "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp" => {
             let undo = found.lengths();
             found.count += usize::from(matches!(name, "sp" | "pic" | "graphicFrame"));
-            found.current = (name == "sp").then(|| {
-                found.shapes.push(Shape {
-                    parent: open[parent].start,
-                    title: None,
-                    filled: false,
-                    place: None,
-                    frame: Frame::default(),
-                });
-                found.shapes.len() - 1
+            found.shapes.push(Shape {
+                parent: open[parent].start,
+                title: None,
+                filled: false,
+                kind: match name {
+                    "sp" => Kind::Text,
+                    "grpSp" => Kind::Group,
+                    _ => Kind::Other,
+                },
+                owner: sp,
+                place: None,
+                corner: None,
+                frame: Frame::default(),
             });
+            found.current = Some(found.shapes.len() - 1);
             Role::Shape {
                 hidden: None,
                 parent_shape: sp,
@@ -1690,7 +2002,8 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
         "t" => Role::Text(false),
         _ => Role::Other,
     };
-    // The frame that a shape sets itself: the first `xfrm` of its first `spPr`.
+    // The frame that a shape sets itself: the first `xfrm` of its first `spPr`. That of a table or
+    // chart stands in the shape itself.
     if let Some(index) = sp {
         let shape = &mut found.shapes[index];
         let frame = &mut shape.frame;
@@ -1702,12 +2015,15 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
             value.parse().ok().map(|n: i32| i64::from(n))
         };
         match name {
-            "spPr" if direct && frame.properties.is_none() => frame.properties = Some(start),
-            "xfrm" if frame.properties == Some(at) && frame.transform.is_none() => {
+            "spPr" | "grpSpPr" if direct && frame.properties.is_none() => {
+                frame.properties = Some(start);
+            }
+            "xfrm" if (direct || frame.properties == Some(at)) && frame.transform.is_none() => {
                 frame.transform = Some(start);
             }
             "off" if frame.transform == Some(at) && frame.corner.is_none() => {
                 frame.corner = Some(number("x").zip(number("y")).map(|(x, y)| [x, y]));
+                shape.corner = Some(start..end);
             }
             "ext" if frame.transform == Some(at) && frame.size.is_none() => {
                 frame.size = Some(number("cx").zip(number("cy")).map(|(x, y)| [x, y]));
@@ -1746,14 +2062,15 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
             found.edits.push((start..end, String::new()));
         }
         Role::Transform => found.positions.push((start..end, String::new())),
-        Role::Title => {
-            if let Some(index) = found.current {
-                found.shapes[index].title = Some(start..end);
-            }
-        }
-        Role::Text(true) => {
-            if let Some(index) = found.current {
-                found.shapes[index].filled = true;
+        // A group or picture suspends the outer shape just as a nested text shape does.
+        Role::Title | Role::Text(true) => {
+            if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at))
+                && shape.kind == Kind::Text
+            {
+                match role {
+                    Role::Title => shape.title = Some(start..end),
+                    _ => shape.filled = true,
+                }
             }
         }
         _ => {}
@@ -1769,6 +2086,41 @@ fn shown(open: &mut [Open], visible: bool) {
     {
         *filled |= visible;
     }
+}
+
+/// Edits that number the shapes from the top of the slide, for the shared reader to sort them by. A
+/// group counts as one shape: the places in it are its own, and say nothing about the slide.
+fn ranks(xml: &str, shapes: &[Shape]) -> Edits {
+    let mut members: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for (at, shape) in shapes.iter().enumerate() {
+        members.entry(shape.owner).or_default().push(at);
+    }
+    for members in members.values_mut() {
+        // Those without a place come last. They are read from the top of the stack.
+        members.sort_by_key(|&at| {
+            let corner = shapes[at].place.map(|[x, y, ..]| (y, x));
+            (corner.is_none(), corner)
+        });
+        members.reverse();
+    }
+    let mut edits = Edits::new();
+    let mut todo = members.remove(&None).unwrap_or_default();
+    while let Some(at) = todo.pop() {
+        let shape = &shapes[at];
+        if shape.kind == Kind::Group {
+            todo.extend(members.remove(&Some(at)).unwrap_or_default());
+        } else if let Some(corner) = &shape.corner {
+            let tag = &xml[corner.clone()];
+            let name = tag.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+            let name = name.into_iter().next().unwrap_or(tag);
+            let end = if tag.ends_with("/>") { "/>" } else { ">" };
+            edits.push((
+                corner.clone(),
+                format!("{name} x=\"0\" y=\"{}\"{end}", edits.len()),
+            ));
+        }
+    }
+    edits
 }
 
 /// Whether the tree mostly climbs from one text to the next within a column.
@@ -1806,16 +2158,17 @@ mod tests {
                 "<p:sp><p:nvSpPr><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"
             )
         };
-        assert!(worded(&shape("", "Confidential")));
-        assert!(!worded(&shape("<p:ph type=\"body\"/>", "Click to edit")));
-        assert!(!worded(&shape("", " ")));
-        assert!(!worded("<p:pic><p:nvPicPr/></p:pic>"));
+        assert!(worded(&shape("", "Confidential"), false));
+        let prompt = shape("<p:ph type=\"body\"/>", "Click to edit");
+        assert!(!worded(&prompt, false) && worded(&prompt, true));
+        assert!(!worded(&shape("", " "), true));
+        assert!(!worded("<p:pic><p:nvPicPr/></p:pic>", true));
         let group = format!(
             "<p:grpSp>{}{}</p:grpSp>",
             shape("<p:ph/>", "Prompt"),
             shape("", "Words")
         );
-        assert!(worded(&group));
+        assert!(worded(&group, false));
     }
 
     #[test]

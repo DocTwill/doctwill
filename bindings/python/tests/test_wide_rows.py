@@ -212,7 +212,7 @@ def test_a_long_text_in_a_row_goes_on_with_the_label_and_the_name(tmp_path):
     assert "P-12" in last and "Visa: vu par Claire" in last
 
 
-def test_long_names_are_units_of_their_own_once(tmp_path):
+def test_long_names_are_units_of_their_own_once_and_short_beside_their_rows(tmp_path):
     names = [
         f"How satisfied were you with service number {i} of the town hall during the last year?"
         for i in range(14)
@@ -227,8 +227,14 @@ def test_long_names_are_units_of_their_own_once(tmp_path):
     found = [units(p) for p in rows(ingested(tmp_path, fill))]
     assert len(found) > 2
     everywhere = [stretch for one in found for _, stretch in one]
-    for name in names:
-        assert sum(name in index for one in found for index, _ in one) == 1
+    indexes = [index for one in found for index, _ in one]
+    for name in names[1:]:
+        assert sum(name in index for index in indexes) == 1
+    # The rows say them again without the words that all of them share
+    rest = [index for index in indexes if "Person 1" in index]
+    assert len(rest) > 5
+    for index in rest:
+        assert names[0] in index and all(f"… {i} " in index for i in range(1, 14)), index
     people = [
         line.split(" | ")[0]
         for stretch in everywhere

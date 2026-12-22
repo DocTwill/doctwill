@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Iterable
+from functools import partial
 from itertools import chain, islice
 
 # Deliberately accept only the flat, escaped HTML emitted by the Rust grid.
@@ -161,9 +162,10 @@ def _pack_cells(cells, heading, limit, measure):
         yield pending
 
 
-def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=False):
+def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=False, width=0):
     """Repeat the right header path and any continuing group label on split rows. Given `labels`, the names of
-    each column from the header of another part of the table, every row is data and no header is shown."""
+    each column from the header of another part of the table, every row is data and no header is shown. A cell over
+    the whole `width` names the rows below it, up to the next such cell."""
     from itertools import groupby
 
     from ._units import NAMES, UNIT
@@ -173,14 +175,20 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
     labels = {} if labels is None else labels
     head = []
     groups = {}
+    # Titles over the whole width: those of the table, in its header, and the last ones among its rows.
+    caption, titles, fresh = [], [], False
     compact = False
     line_room = min(limit, UNIT) if tiered else limit
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
     for number, batch in groupby(cells, key=lambda c: c[0]):
         row = list(batch)
+        title = len(row) == 1 and row[0][1] == 1 and row[0][2] == 1 < width == row[0][3]
         if number <= depth:
             head.extend(row)
-            _name(labels, row)
+            if not title:
+                _name(labels, row)
+            elif len(row[0][4]) <= 100:
+                caption.append(row[0][4])
             continue
         if not body:
             yield from _pack_cells(head, heading, limit, measure)
@@ -191,6 +199,13 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
                 tiered and limit > UNIT and sum(measure(" / ".join(path)) for path in labels.values()) > NAMES
             )
             body = True
+        if title:
+            # Titles that follow each other belong together. A long text is a note, and ends the last title.
+            titles = [*(titles if fresh else []), row[0][4] if len(row[0][4]) <= 100 else ""]
+            fresh = True
+            yield from _pack_cells(row, heading, limit, measure)
+            continue
+        fresh = False
         groups = {k: v for k, v in groups.items() if v[0] >= number}
         for r, c, h, w, value in row:
             if c <= 2 and h > 1 and value and len(value) <= 100:
@@ -203,6 +218,7 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
             line = " · ".join(dict.fromkeys(v for v in parts if v))
             return line + "\n" if line else ""
 
+        keys = [*caption, *titles, *keys]
         group = context(keys)
         identity = context([*keys, key])
         pending = ""
@@ -280,6 +296,14 @@ def _first_row(row):
     return [text.strip() for _, text in cells], sum(span for span, _ in cells)
 
 
+def _titled(rows, texts, width):
+    """Whether the only merged cells of a table below a row that names every column are titles over its whole width."""
+    named = len(texts) == width > 1 and all(any(map(str.isalpha, text)) for text in texts[1:])
+    title = re.compile(rf'<tr><(t[dh]) colspan="{width}">(?:[^<]|<br>)*</\1></tr>')
+    merged = [row for row in rows[1:] if 'span="' in row] if named else []
+    return bool(merged) and all(map(title.fullmatch, merged))
+
+
 def header(lines):
     """The names that the header of an HTML table gives each of its columns, the texts of its first row and its
     width, or None where it has no header or is not a table of the Rust grid."""
@@ -307,14 +331,16 @@ def chunk_html(lines, heading, limit, measure, labels=None):
         return None
     try:
         rows = lines[1:-1]
+        texts, width = _first_row(rows[0])
+        labeled = partial(_labeled_rows, html_cells(rows), width=width)
         if labels is not None:
-            return list(_labeled_rows(html_cells(rows), 0, heading, limit, measure, labels)) or None
+            return list(labeled(0, heading, limit, measure, labels)) or None
         depth = _depth(rows)
-        if depth and (depth > 1 or any('rowspan="' in line for line in rows[1:])):
+        if depth and (
+            depth > 1 or any('rowspan="' in line for line in rows[1:]) or _titled(rows, texts, width)
+        ):
             tiered = depth > 1 and "<th" in rows[1]
-            return (
-                list(_labeled_rows(html_cells(rows), depth, heading, limit, measure, tiered=tiered)) or None
-            )
+            return list(labeled(depth, heading, limit, measure, tiered=tiered)) or None
         return list(pack(html_cells(rows), heading, limit, measure)) or None
     except ValueError:
         # Malformed markup or impossibly small budget. Preserve the source.

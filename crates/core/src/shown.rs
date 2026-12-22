@@ -120,11 +120,26 @@ fn date(text: &str) -> bool {
     clock || matches!(parts[..], [1..=2, 1..=2, 2 | 4, ..] | [4, 1..=2, 1..=2, ..])
 }
 
+/// A year with the mark of a note, as in `2016.1)` or `20161)`.
+fn noted(text: &str) -> bool {
+    let parts = text
+        .strip_suffix(')')
+        .and_then(|text| text.split_at_checked(4));
+    parts.is_some_and(|(year, note)| {
+        let note = note.trim_start_matches(['.', ' ', '(']);
+        Shown::of(year) == Shown::Year && digits(note) && note.len() < 3
+    })
+}
+
 /// `1,234.5`, `(12)`, `NT$ 1 200`, `-3 %`, `1.2E+05`, or `▲ 5.0` as Excel can write a negative number
 /// in Japan. A leading zero shows a code, and so do groups of digits that are none of a number, as
-/// in `1.2.1` or `555 12 34`.
+/// in `1.2.1` or `555 12 34`. A plus behind a number means more than that number, as in `65+`.
 fn number(text: &str) -> bool {
     let around = |c: char| dash(c) || space(c) || currency(c) || "()+▲▼△▽↑↓%‰".contains(c);
+    let more = text.trim_end_matches(|c| c != '+' && around(c));
+    if more.ends_with('+') || noted(text) {
+        return false;
+    }
     let mut text = text.trim_matches(around);
     if let Some((unit, amount)) = text.split_once('$')
         && unit.len() <= 3
@@ -211,6 +226,16 @@ mod tests {
                     "۱۲٪",
                     "१२,३४,५६७",
                     "๑๒๓",
+                    "+5",
+                    "+ 1.5 %",
+                    "$(1,200)",
+                    "(5.0)%",
+                    // A point of a list, and halves of a bracket that a page has in two cells
+                    "1)",
+                    "(1,234",
+                    "2,016.1)",
+                    "(20161)",
+                    "20161",
                 ][..],
             ),
             (Year, &["1900", "2024", " 2100 ", "２０２４", "٢٠٢٤"]),
@@ -262,6 +287,14 @@ mod tests {
                     "½",
                     "▼",
                     "minus 5",
+                    "65+",
+                    "1,000 +",
+                    "６５＋",
+                    "$100+",
+                    "2016.1)",
+                    "2016 2)",
+                    "2016 (3)",
+                    "202012)",
                 ],
             ),
         ] {
