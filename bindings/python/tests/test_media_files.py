@@ -170,8 +170,8 @@ def test_word_sound_at_its_paragraph():
 def test_word_sound_whatever_its_relationship_looks_like(before, after):
     files = parts(word_sound())
     path = "word/_rels/document.xml.rels"
-    links = files[path].replace(OFFICE.encode(), b"rels")
-    assert before in links
+    links = files[path].replace(OFFICE.encode(), b"rels").replace(b'"media/', b'"/word/media/')
+    assert before in links and b"/word/media/data" in links
     files[path] = links.replace(before, after, 1)
     sound, hidden = doctwill.load_bytes("word.docx", archive(files)).metadata["media"]
     assert sound["format"] == "wav" and hidden == {"hidden": True}
