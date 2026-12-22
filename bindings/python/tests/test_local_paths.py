@@ -219,6 +219,11 @@ def test_what_is_written_about_cells_names_files_without_their_folders(tmp_path)
         more.write_formula("A7", "=LEN(B4)", value=30)
         more.write_row("A8", [f"{HOME}\\d.csv", None, 7])
         more.insert_button("E2", {"macro": "Read", "caption": "Read"})
+        both = wb.add_worksheet("Both")
+        both.write_row("A1", ["Month", f"{HOME}\\north.xlsx", f"{HOME}\\south.xlsx", "Sum"])
+        for row, month in enumerate(["May", "June", "July"], 1):
+            both.write_row(row, 0, [month, row, 5])
+            both.write_formula(row, 3, f"=B{row + 1}+C{row + 1}", value=row + 5)
         wb.add_vba_project(str(tmp_path / "vba.bin"))
     (doc,) = doctwill.ingest(path)
     about = [p for p in doc.chunks if p["category"] == "program" or p["kind"] in {"rule", "workbook"}]
@@ -235,6 +240,7 @@ def test_what_is_written_about_cells_names_files_without_their_folders(tmp_path)
         "one of the values in Paths!B3:B4: [folder]\\prices.xlsx, [folder]",
         "Plan › [folder]: 3 rows with File, Rows, Twice",
         "writes 1 to [folder]\\d.csv (Paths!C8)",
+        "= [folder]\\north.xlsx (column B) + [folder]\\south.xlsx (column C)",
     ]:
         assert shown in text, shown + "\n\n" + text
     # A value that is not told as it is stored is not given as the stored one.
