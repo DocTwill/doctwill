@@ -3,8 +3,9 @@
 //!
 //! A question about the whole workbook finds one passage that says this. Everything in it is
 //! counted or copied from what shows, and nothing is guessed. A workbook of a single sheet without
-//! macros says as much in its other passages.
+//! macros says as much in its other passages, but for the names that stand for a value.
 use super::{
+    calculations::shown,
     formula::{Token, pieces},
     labels::{Labels, Visibility},
     layout::{Line, Table},
@@ -430,9 +431,9 @@ fn named_formulas(labels: &Labels<'_>, parts: &Parts, structured: &Tables) -> Op
             continue;
         }
         items.push(format!(
-            "{} (={})",
+            "{} ({})",
             clip(&name.name, NAME),
-            clip(text, WORDS)
+            clip(&shown(parts, text), WORDS)
         ));
     }
     if items.is_empty() {
@@ -491,8 +492,11 @@ pub(super) fn passage(
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let diagrams = tabs.get(sheets.len()..).unwrap_or_default();
+    let count = many(sheets.len() + diagrams.len(), "sheet", "sheets");
+    let head = format!("Overview of the workbook: {count}");
+    let named = named_formulas(labels, parts, structured);
     if sheets.len() + diagrams.len() < 2 && procedures.is_empty() && queries.is_empty() {
-        return;
+        return write(maker, &head, Vec::from_iter(named));
     }
     let mut files = std::collections::BTreeMap::new();
     let sources: Vec<_> = (0..sheets.len())
@@ -583,7 +587,7 @@ pub(super) fn passage(
         entries.push(Entry { line, proof });
     }
     entries.extend(names(labels, parts));
-    entries.extend(named_formulas(labels, parts, structured));
+    entries.extend(named);
     if !queries.is_empty() {
         let items: Vec<String> = queries
             .iter()
@@ -623,11 +627,14 @@ pub(super) fn passage(
     {
         return;
     }
-    let count = many(sheets.len() + diagrams.len(), "sheet", "sheets");
-    let head = format!("Overview of the workbook: {count}");
+    write(maker, &head, entries);
+}
+
+/// Puts the passages with these entries in front of all others.
+fn write(maker: &mut Maker<'_>, head: &str, entries: Vec<Entry>) {
     let rest = maker.packets.len();
     for entry in entries {
-        for (text, _) in maker.pack(&head, &[entry.line]) {
+        for (text, _) in maker.pack(head, &[entry.line]) {
             let evidence = entry.proof.iter().cloned().map(|mut proof| {
                 proof["id"] = json!(maker.id());
                 proof
@@ -646,7 +653,7 @@ pub(super) fn passage(
                 units,
                 text,
                 evidence,
-                lead: head.clone(),
+                lead: head.to_owned(),
                 cost: (used, 2 * used + CELL + proof),
                 ..Default::default()
             });

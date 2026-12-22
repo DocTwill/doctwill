@@ -249,8 +249,8 @@ def test_a_styled_form_title_and_a_single_code_end_the_previous_heading(tmp_path
         s.write_row("G9", ["Site 321", "Monday", "North"])
     found = words(path)
     assert [found[cell].split(" = ")[0] for cell in ("G6", "G7", "H7")] == [
-        "G6",
-        "G7",
+        "G6 (below “Regional selection”)",
+        "G7 (below “Regional selection”)",
         "Choose site (H7)",
     ]
 

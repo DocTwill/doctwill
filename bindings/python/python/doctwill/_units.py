@@ -24,6 +24,7 @@ from collections import defaultdict
 from ._index import passage, project, table
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
+from ._workflows import stretch_view
 
 # Tokens of index text in one unit, the same for every format.
 UNIT = 384
@@ -39,6 +40,10 @@ EXCERPT = UNIT
 _LETTER = re.compile(r"[^\W\d_]")
 # The most characters of a title or label of rows that units repeat, as in passages.
 _LABEL = 120
+# Bytes of a macro's description that a hit gives as a whole, about 512 tokens in any script. The index text of a
+# macro is much shorter than its description, so that a long one would fit in one unit, and a reader of the hit would
+# lose its last steps.
+MACRO = 2048
 # The end of a sentence, where a piece of a line at the end of an excerpt is cut first.
 _SENTENCE = re.compile(r"[.!?](?=\s)|[。！？]")
 # Characters per token that no text exceeds in practice: a stretch longer than this many characters for each
@@ -117,7 +122,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for e in evidence
         if "span" in e and e.get("slide") is not None
     }
-    if len(set(slide.values())) < 2 and (len(primary.encode()) <= size or count_tokens(primary) <= size):
+    long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
+    fits = not long and (len(primary.encode()) <= size or count_tokens(primary) <= size)
+    if len(set(slide.values())) < 2 and fits:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
     tokens = measure or counter()
@@ -202,6 +209,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         return beside[rule, heading]
 
     result = []
+    taken = {" ".join(primary.split())}
     current, above, heading, room = [], "", "", size
     # A line costs its own tokens and one separator. Charge the separator
     # after the last line too, as required by the fit tests below.
@@ -219,6 +227,16 @@ def units(packet, primary=None, size=UNIT, measure=None):
             lead = [title] if title and not shows(f"{heading}\n{stretch}", title) else []
             if lead and len(stretch.encode()) < _SHARE * len(title.encode()):
                 lead = []
+            # A part of a macro is searched by the short words for its steps, as a whole macro is.
+            steps = stretch_view(f"{heading}\n{stretch}") if packet.get("kind") == "procedure" else ""
+            found = "\n".join([*lead, steps]) if steps else ""
+            # The layer builder drops a unit with the words of another one or of the whole macro. Steps that stand
+            # twice in a macro keep the lines of its code, which tell them apart. The names of a macro in words can
+            # also cost more than the line numbers that stay out.
+            key = " ".join(found.split())
+            if found and (key in taken or count_tokens(found) > size):
+                found = ""
+            taken.add(key)
             lead += [heading] if heading else []
             # The names of the table whose rows the unit starts with, not those of a table above it.
             own = table_at(current[0][5])
@@ -231,7 +249,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # title says which document, which the packet says already.
             repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
             kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
-            result.append((_compose(packet, stretch, lead, names, inside, bound), a, b, cited, kept))
+            found = found or _compose(packet, stretch, lead, names, inside, bound)
+            result.append((found, a, b, cited, kept))
         current = []
         used = 0
 
