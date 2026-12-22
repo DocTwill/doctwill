@@ -49,7 +49,7 @@ pub(crate) fn both(a: Option<Crop>, b: Option<Crop>) -> Option<Crop> {
     Some(std::array::from_fn(|i| a[i].max(b[i])))
 }
 
-/// The pictures that some place of the package crops or draws at no size. `None` when a
+/// The metafiles that some place of the package crops or draws at no size. `None` when a
 /// part that shows pictures, or such a picture, cannot be read: then the file cannot say,
 /// and no metafile of it gives its text.
 pub(crate) fn cut(package: &[u8]) -> Option<Cut> {
@@ -92,7 +92,9 @@ pub(crate) fn cut(package: &[u8]) -> Option<Cut> {
     let mut found = Cut::default();
     for (part, crop) in pictures {
         let bytes = crate::tree::bytes(&mut zip, &part).ok()?;
-        found.add(doctwill_core::sha256(&bytes), crop);
+        if crate::pictures::may_say(&bytes) {
+            found.add(doctwill_core::sha256(&bytes), crop);
+        }
     }
     Some(found)
 }

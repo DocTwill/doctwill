@@ -575,3 +575,15 @@ def test_tall_stretched_brace_and_display_numeral_do_not_pull_adjacent_prose_lin
         assert key(line) in flat, f"callout line broken: {line!r}\n{doc.content}"
     assert key(" ".join(callout_lines)) in flat, f"callout split by numeral:\n{doc.content}"
     assert key("Check the 3rd valve now.") in flat, doc.content
+
+
+def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
+    """Quartz writes Hebrew so: the spacing takes back more than a letter is wide.
+
+    The box of such a run has a negative width. The page was refused when the run also ended with a blank.
+    """
+    words = ["drawkcab", "sdrow owt", "enil a", "txet fo", "sdrow", "erom", "dna", "tsal"]
+    runs = [(x, 200 + 14 * row, word + " ") for row, word in enumerate(words) for x in (250, 520)]
+    painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
+    doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
+    assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())

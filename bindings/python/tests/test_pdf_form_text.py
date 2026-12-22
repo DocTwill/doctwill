@@ -100,3 +100,39 @@ def test_a_form_call_glued_to_the_operator_before_it_is_followed_on_a_large_page
     ]
     doc = doctwill.load_bytes("drawing.pdf", pdf(objects))
     assert "NextPage.example" in doc.content, (call, doc.warnings)
+
+
+SPACED = "BT /F 12 Tf 1 0 0 1 72 700 Tm (ga)Tj ET BT /F 12 Tf 1 0 0 1 91.5 700 Tm (te)Tj ET"
+ONE = "BT /F 12 Tf 72 700 Td (one)Tj ET"
+ONE_TWO = "/X0 Do BT /F 12 Tf 72 650 Td (two)Tj ET"
+
+
+def showing(forms, pages):
+    """Pages that show the same forms, /X0, /X1 and so on."""
+    named = "".join(f"/X{n} {4 + n} 0 R" for n in range(len(forms)))
+    have = f"/Resources<</Font<</F 3 0 R>>/XObject<<{named}>>>>"
+    form = f"/Type/XObject/Subtype/Form/BBox[0 0 612 792]{have}"
+    at = 4 + len(forms)
+    kids = " ".join(f"{at + 2 * n} 0 R" for n in range(len(pages)))
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", f"<</Type/Pages/Kids[{kids}]/Count {len(pages)}>>", FONT]
+    objects += [stream(body, form) for body in forms]
+    for n, body in enumerate(pages):
+        page = f"/Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {at + 2 * n + 1} 0 R{have}"
+        objects += [f"<<{page}>>", stream(body)]
+    return pdf(objects)
+
+
+@pytest.mark.parametrize(
+    ("forms", "one", "two"),
+    [
+        ([SPACED], ("/X0 Do", "ga te"), ("3 Tc /X0 Do", "gate")),
+        ([SPACED], ("/X0 Do", "ga te"), ("145 Tz /X0 Do", "gate")),
+        ([ONE, ONE_TWO], ("/X0 Do /X1 Do", "one two"), ("/X1 Do", "one two")),
+    ],
+    ids=["letter spacing", "scale", "a form in a form"],
+)
+def test_a_page_shows_a_form_in_its_own_way(forms, one, two):
+    """A form takes the text state of the page that shows it, not of the page that was read before."""
+    for pages in ([one], [two], [one, two], [two, one]):
+        doc = doctwill.load_bytes("form.pdf", showing(forms, [page for page, _ in pages]))
+        assert doc.content.split() == " ".join(text for _, text in pages).split()

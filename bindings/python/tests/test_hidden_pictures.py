@@ -613,6 +613,20 @@ def test_a_word_file_reads_only_the_pictures_that_show():
     assert "Secret" not in plain.content and counted(plain) == {"pictures": 8}
 
 
+@pytest.mark.parametrize("between", ["", "<!-- <w:pict> -->", "<?note <w:p>?>", "\n&#10;"])
+@pytest.mark.parametrize("prefix", ["w", "word"])
+def test_a_word_file_hides_the_same_pictures_however_it_is_written(prefix, between):
+    with zipfile.ZipFile(io.BytesIO(document())) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    body = files["word/document.xml"].decode().replace("</w:p><w:p>", f"</w:p>{between}<w:p>")
+    assert body.count("</w:p>") > 8 and (between in body)
+    body = body.replace("<w:", f"<{prefix}:").replace("</w:", f"</{prefix}:").replace(" w:", f" {prefix}:")
+    files["word/document.xml"] = body.replace("xmlns:w=", f"xmlns:{prefix}=")
+    doc, reader = read("file.docx", archive(files))
+    assert reader.seen == ["SHOWN"] * 4 and counted(doc) == {"pictures": 8}
+    assert "HIDDEN" not in doc.content and "Secret" not in doc.content
+
+
 def test_a_word_file_reads_a_picture_where_it_shows_and_not_where_it_is_hidden():
     paragraphs = [
         para(run("<w:t>Hidden place</w:t>"), run(drawing(1, "Chart"), "<w:vanish/>")),
@@ -881,8 +895,8 @@ def test_a_picture_of_a_hidden_slide_stays_out_where_the_list_of_the_deck_has_an
     # The library puts the first picture that the file keeps on the first slide.
     crossed = deck([hidden(1), shown(1)], [1, 0])
     images, doc = extracted("deck.ppt", crossed)
-    assert "HIDDEN" not in images and "Slide one" in doc.content
-    assert counted(doc)["pictures"] == 1
+    assert images == ["SHOWN"] and "Slide one" in doc.content
+    assert counted(doc) == {"slides": 1}
     doc, reader = read("deck.ppt", crossed)
     assert "HIDDEN" not in reader.seen and "HIDDEN" not in doc.content
     # A picture that the file keeps twice shows where one of the two shows.

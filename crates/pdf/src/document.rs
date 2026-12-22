@@ -264,6 +264,26 @@ thread_local! {
     static RECURSION_DEPTH: RefCell<u32> = const { RefCell::new(0) };
 }
 
+/// Modified by DocTwill: an object that this thread is resolving, marked as
+/// long as this lives. A panic inside is caught further out, and the thread
+/// goes on with the next file, where the same number is another object.
+struct Resolving(ObjectRef);
+
+impl Resolving {
+    fn enter(id: ObjectRef) -> Self {
+        RESOLVING_STACK.with(|s| s.borrow_mut().insert(id));
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        Self(id)
+    }
+}
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
+        RESOLVING_STACK.with(|s| s.borrow_mut().remove(&self.0));
+    }
+}
+
 /// Modified by DocTwill: the runs in the top and bottom bands of each page,
 /// with their boxes, indexed by page. See [`PdfDocument::band_runs`].
 pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
@@ -2176,20 +2196,8 @@ impl PdfDocument {
                         );
 
                         // Mark as being resolved (per-thread cycle detection)
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().insert(obj_ref);
-                        });
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-
-                        // Load the object
-                        let result = self.load_uncompressed_object(obj_ref, offset);
-
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().remove(&obj_ref);
-                        });
-
-                        return result;
+                        let _resolving = Resolving::enter(obj_ref);
+                        return self.load_uncompressed_object(obj_ref, offset);
                     }
                     Err(_) => {
                         // PDF Spec §7.3.10: missing object reference "shall be treated as null"
@@ -2238,16 +2246,8 @@ impl PdfDocument {
                     obj_ref.id,
                     scanned_offset
                 );
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().insert(obj_ref);
-                });
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-                let result = self.load_uncompressed_object(obj_ref, scanned_offset);
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().remove(&obj_ref);
-                });
-                return result;
+                let _resolving = Resolving::enter(obj_ref);
+                return self.load_uncompressed_object(obj_ref, scanned_offset);
             }
 
             // Recovery path 2 — the object may be compressed inside a
@@ -2275,17 +2275,14 @@ impl PdfDocument {
         }
 
         // Mark as being resolved (per-thread cycle detection)
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().insert(obj_ref);
-        });
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        let _resolving = Resolving::enter(obj_ref);
 
         // Handle different entry types
         use crate::xref::XRefEntryType;
         let entry_type = entry.entry_type;
         let entry_offset = entry.offset;
         let entry_gen = entry.generation;
-        let result = match entry_type {
+        match entry_type {
             XRefEntryType::Compressed => {
                 // Type 2 entry: object is in an object stream
                 // entry.offset = stream object number
@@ -2314,14 +2311,7 @@ impl PdfDocument {
                     .insert(obj_ref, Object::Null);
                 Ok(Object::Null)
             }
-        };
-
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().remove(&obj_ref);
-        });
-
-        result
+        }
     }
 
     /// Follow the chain of indirect references only, without expanding names
@@ -14072,7 +14062,7 @@ impl PdfDocument {
                 return s.bbox.x;
             }
             if s.char_x_offsets.len() == all {
-                s.char_x_offsets[lead].clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                crate::utils::within(s.char_x_offsets[lead], s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (lead as f32 / all as f32)
             }
@@ -14086,8 +14076,8 @@ impl PdfDocument {
             let raw_right = if trimmed == all {
                 s.bbox.x + s.bbox.width
             } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
-                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
-                    .clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                crate::utils::within(end, s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (trimmed as f32 / all as f32)
             };
@@ -17947,6 +17937,16 @@ impl PdfDocument {
         base.hash(&mut hasher);
 
         if let Some(d) = font_obj.as_dict() {
+            // Modified by DocTwill: two fonts may share only if they agree in all
+            // that `FontInfo::from_dict` reads. The glyphs of a Type 3 font are
+            // drawings of its own, under a matrix of its own (§9.6.5).
+            if d.get("Subtype").and_then(Object::as_name) == Some("Type3") {
+                font_ref.hash(&mut hasher);
+            }
+            if let Some(name @ Object::Name(_)) = d.get("ToUnicode") {
+                Self::hash_pdf_object_deterministic(name, &mut hasher);
+            }
+
             // /ToUnicode stream BYTES — the decisive discriminator. The cheap
             // hash folds only this stream's reference; folding its content is
             // what stops same-named, differently-mapped fonts from colliding
@@ -17973,10 +17973,15 @@ impl PdfDocument {
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
                 if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                    // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
+                    if matches!(enc_obj, Object::Stream { .. }) {
+                        Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
+                        self.fold_stream_bytes(enc, &mut hasher);
+                    }
                     if let Some(enc_dict) = enc_obj.as_dict() {
                         20u8.hash(&mut hasher);
-                        if let Some(Object::Name(base)) = enc_dict.get("BaseEncoding") {
-                            base.hash(&mut hasher);
+                        if let Some(base) = enc_dict.get("BaseEncoding") {
+                            Self::hash_pdf_object_deterministic(base, &mut hasher);
                         }
                         if let Some(diffs) = enc_dict.get("Differences") {
                             if let Some(diffs_obj) = self.resolve_indirect_for_hash(diffs) {
@@ -18007,19 +18012,50 @@ impl PdfDocument {
                 }
             }
 
+            // Modified by DocTwill: widths in an object of their own. Word writes
+            // a font once for each section, with the same name and the same first
+            // and last letter, and 0 for each letter that the section does not use.
+            if let Some(widths @ Object::Reference(_)) = d.get("Widths") {
+                22u8.hash(&mut hasher);
+                if let Some(widths) = self.resolve_indirect_for_hash(widths) {
+                    Self::hash_pdf_object_deterministic(&widths, &mut hasher);
+                }
+            }
+
             // Simple fonts (Type1/TrueType) carry their embedded program on the
             // top-level /FontDescriptor. Two subset fonts that share a
             // /BaseFont name but embed different glyph programs must not alias.
             if let Some(fd) = d.get("FontDescriptor") {
                 if let Some(fd_obj) = self.resolve_indirect_for_hash(fd) {
                     self.fold_font_program(&fd_obj, 18, &mut hasher);
+                    // Modified by DocTwill: the other entries that count.
+                    let entries = fd_obj.as_dict();
+                    for key in [
+                        "FontName",
+                        "FontWeight",
+                        "Flags",
+                        "StemV",
+                        "Ascent",
+                        "Descent",
+                    ] {
+                        let entry = entries.and_then(|entries| entries.get(key));
+                        Self::hash_pdf_object_deterministic(
+                            entry.unwrap_or(&Object::Null),
+                            &mut hasher,
+                        );
+                    }
                 }
             }
 
-            if let Some(Object::Array(arr)) = d.get("DescendantFonts") {
+            // Modified by DocTwill: the array can be an object of its own.
+            let descendants = d
+                .get("DescendantFonts")
+                .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
                 for item in arr {
+                    Self::hash_pdf_object_deterministic(item, &mut hasher);
                     let resolved = match item {
                         Object::Reference(r) => self.load_object(*r).ok(),
                         Object::Dictionary(_) => Some(item.clone()),
@@ -18304,9 +18340,9 @@ impl PdfDocument {
             // document gets the first's advances. We hash the simple-font
             // char range + width table and the Type0 default width. Only
             // values present inline on this dict are reachable (this is a pure
-            // function over the font object); a referenced /Widths or the
-            // descendant CIDFont /W array falls back to the coarser key — an
-            // accepted, documented limitation, not a new regression.
+            // function over the font object); a referenced /Widths and the
+            // descendant CIDFont /W array are folded in by
+            // `font_identity_hash_with_descendants`.
             if let Some(Object::Integer(first_char)) = d.get("FirstChar") {
                 7u8.hash(&mut hasher);
                 first_char.hash(&mut hasher);
@@ -19722,6 +19758,16 @@ impl PdfDocument {
         map
     }
 
+    /// The colour-space map of one resource scope, built for its first picture
+    /// and shared by the others: a page can place tens of thousands of them.
+    fn scope_color_spaces<'c>(
+        &self,
+        scope: &'c std::cell::OnceCell<crate::extractors::images::ColorSpaceMap>,
+        resources: Option<&Object>,
+    ) -> &'c crate::extractors::images::ColorSpaceMap {
+        scope.get_or_init(|| std::sync::Arc::new(self.build_color_space_map(resources)))
+    }
+
     /// Enumerate images on a page without decompressing any stream (Phase 1).
     ///
     /// Walks the page content stream once and reads image metadata (dimensions,
@@ -19772,7 +19818,8 @@ impl PdfDocument {
         };
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
-        let cs_map = self.build_color_space_map(resources.as_ref());
+        let scope = std::cell::OnceCell::new();
+        let cs_map = self.scope_color_spaces(&scope, resources.as_ref());
 
         // Pre-resolve the XObject dictionary once
         let xobject_dict = if let Some(ref res) = resources {
@@ -19827,6 +19874,7 @@ impl PdfDocument {
                             &name,
                             xobj_dict_map,
                             resources.as_ref(),
+                            &scope,
                             ctm,
                             &mut paint_order,
                             &mut xobject_stack,
@@ -19841,7 +19889,7 @@ impl PdfDocument {
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
                     if let Some(handle) =
-                        image_handle_from_inline(self, &dict, data, ctm, paint_order, &cs_map)
+                        image_handle_from_inline(self, &dict, data, ctm, paint_order, cs_map)
                     {
                         handles.push(handle);
                         paint_order += 1;
@@ -19865,6 +19913,7 @@ impl PdfDocument {
         name: &str,
         xobject_dict: &std::collections::HashMap<String, Object>,
         resources: Option<&Object>,
+        scope: &std::cell::OnceCell<crate::extractors::images::ColorSpaceMap>,
         ctm: crate::content::Matrix,
         paint_order: &mut usize,
         xobject_stack: &mut Vec<crate::object::ObjectRef>,
@@ -19895,14 +19944,14 @@ impl PdfDocument {
         match subtype {
             "Image" => {
                 if let Some(ref_obj) = xobject_ref_opt {
-                    let cs_map = self.build_color_space_map(resources);
+                    let cs_map = self.scope_color_spaces(scope, resources);
                     if let Some(h) = image_handle_from_xobject(
                         self,
                         ref_obj,
                         xobj_dict,
                         ctm,
                         *paint_order,
-                        &cs_map,
+                        cs_map,
                     ) {
                         *paint_order += 1;
                         Ok(vec![h])
@@ -20051,6 +20100,7 @@ impl PdfDocument {
         let start_ctm = form_matrix.multiply(&parent_ctm);
         let mut ctm_stack = vec![start_ctm];
         let mut handles = Vec::new();
+        let scope = std::cell::OnceCell::new();
 
         for op in operators {
             match op {
@@ -20081,6 +20131,7 @@ impl PdfDocument {
                             &name,
                             xobj_d,
                             Some(&form_resources),
+                            &scope,
                             current_ctm,
                             paint_order,
                             xobject_stack,
@@ -20095,14 +20146,14 @@ impl PdfDocument {
                         .last()
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
-                    let cs_map = self.build_color_space_map(Some(&form_resources));
+                    let cs_map = self.scope_color_spaces(&scope, Some(&form_resources));
                     if let Some(h) = image_handle_from_inline(
                         self,
                         &dict,
                         data,
                         current_ctm,
                         *paint_order,
-                        &cs_map,
+                        cs_map,
                     ) {
                         handles.push(h);
                         *paint_order += 1;
@@ -21717,5 +21768,23 @@ mod header_pass_tests {
             "expected 't' at ~100.0, got {:?}",
             merged.char_x_offsets
         );
+    }
+}
+
+#[cfg(test)]
+mod resolving_tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_leaves_no_object_marked() {
+        let id = ObjectRef::new(7, 0);
+        let broken = std::panic::catch_unwind(|| {
+            let _resolving = Resolving::enter(id);
+            assert!(RESOLVING_STACK.with(|s| s.borrow().contains(&id)));
+            panic!("inside the object");
+        });
+        assert!(broken.is_err());
+        assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
+        assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
     }
 }

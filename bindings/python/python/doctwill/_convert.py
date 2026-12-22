@@ -653,10 +653,16 @@ def _workers(ocr, workers, video=None):
     return 1 if callable(video) or any(callable(getattr(v, "recognize", None)) for v in (ocr, video)) else 4
 
 
+def _direct(text):
+    """A path as it is, unless Path would write it in another way: without empty steps and those to the same folder."""
+    odd = os.sep != "/" or not text or text[0] == "." or text[-1] == "/" or "//" in text or "/." in text
+    return Path(text) if odd else text
+
+
 def _parsed(source, loader, workers, max_batch_bytes, size, convert):
     if isinstance(source, (str, os.PathLike)):
         text = os.fsdecode(os.fspath(source))
-        path = Path(text)
+        path = Path(text) if convert else _direct(text)
         if convert:
             if _URL.match(text):
                 raise ValueError(
