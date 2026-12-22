@@ -238,6 +238,11 @@ def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_pat
         "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
         "≥60%": [(">", line), ("60%", b"")],
         "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        "Below ≤-5": [("Below ", b""), ("<", line), ("-5", b"")],
+        # An arrow, and a word between two signs.
+        "Go on -> page 7": [("Go on -", b""), (">", line), (" page 7", b"")],
+        "Back <- page 6": [("Back ", b""), ("<", line), ("- page 6", b"")],
+        "Type <b> for bold": [("Type ", b""), ("<", line), ("b", b""), (">", line), (" for bold", b"")],
         # The words beside it are underlined too, or there is no line.
         "p < 5": [("p < 5", line)],
         "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],
@@ -250,6 +255,38 @@ def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_pat
     path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
     shown = [text.replace("θ", "o") for text in texts]
     assert doctwill.load(path).content.replace("\\", "").split("\n\n") == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize(
+    "line, shown",
+    [
+        # Word 95 wrote the page numbers of a table of contents this way.
+        ("Purpose\t{ GOTOBUTTON _Toc1  { PAGEREF _Toc1 |7}}", "Purpose\t7"),
+        ("See { GOTOBUTTON ZEqn7 \\* MERGEFORMAT { REF ZEqn7 |(2.1)}} too", "See (2.1) too"),
+        ("Press { GOTOBUTTON page2 Go to { REF a |page 2} now} here", "Press Go to page 2 now here"),
+        ("Press { MACROBUTTON Go Page { REF a |two} now} here", "Press Page two now here"),
+        ("Press { GOTOBUTTON page2 Go to page 2} here", "Press Go to page 2 here"),
+        # The target is no text, wherever it comes from, nor is what stands in the code of another field.
+        ("Press { GOTOBUTTON page2 }here", "Press here"),
+        ("Press { GOTOBUTTON { REF a |LEAK} }here", "Press here"),
+        ("Pay { IF { GOTOBUTTON a { REF b |LEAK}} = 1 |no} tax", "Pay no tax"),
+    ],
+)
+def test_the_text_of_a_button_in_word_97_shows_with_the_fields_in_it(tmp_path, wide, line, shown):
+    marks = str.maketrans("{|}", "\x13\x14\x15")
+    path = tmp_path / "button.doc"
+    path.write_bytes(word_97({BODY: [(line.translate(marks) + "\r", b"")]}, ["Times New Roman"], wide))
+    assert doctwill.load(path).content.replace("\\", "").strip() == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_hidden_words_in_a_button_of_word_97_stay_out(tmp_path, wide):
+    runs = [("Go \x13 GOTOBUTTON a SEEN one, ", b""), ("LEAK a, ", HIDDEN), ("\x13 REF a \x14", b"")]
+    runs += [("LEAK b", HIDDEN), ("\x15\x13 REF b \x14SEEN two\x15\x15 now\r", b"")]
+    path = tmp_path / "button.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    assert doctwill.load(path).content.strip() == "Go SEEN one, SEEN two now"
 
 
 @pytest.mark.parametrize("wide", [False, True])

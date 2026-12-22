@@ -11,8 +11,11 @@ use super::pdf_caption::letters;
 use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
 use doctwill_core::{Document, Kind, Source};
+use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
-use doctwill_pdf::pipeline::converters::{caption, caption_number, depth, numbered_title};
+use doctwill_pdf::pipeline::converters::{
+    caption, caption_number, depth, inner_stars, numbered_title,
+};
 use serde_json::{Map, Value};
 use std::{
     cell::{Cell as Count, OnceCell},
@@ -84,6 +87,8 @@ struct Title {
     sure: bool,
     row: Row,
     side: bool,
+    /// The page prints a star in it.
+    star: bool,
     /// Its letters, and how far below the top of its page it stands, in points.
     key: String,
     top: i32,
@@ -244,6 +249,7 @@ impl Titles {
                 sure,
                 row: Row::default(),
                 side: print.side,
+                star: print.star,
                 key: words.chars().filter(|c| c.is_alphabetic()).collect(),
                 top: place.y0.round() as i32,
             });
@@ -317,7 +323,8 @@ impl Titles {
         let mut levels = heads.levels();
         levels.retain(|i, level| doc.blocks[*i].level != Some(*level));
         if !levels.is_empty() {
-            write(doc, &levels);
+            let stars = self.found.iter().filter(|title| title.star);
+            write(doc, &levels, &stars.map(|title| title.block).collect());
         }
     }
 }
@@ -637,7 +644,8 @@ fn title(text: &str) -> bool {
         && named * 2 >= signs
         && opens
         && balanced
-        && !(stops || lead || barred || notes(words) || sentences(words) || person(words))
+        && !(stops || lead || barred || is_labels(words))
+        && !(notes(words) || sentences(words) || person(words))
         && !words.ends_with(NOTES)
         && !words.contains('@')
         && !["://", "www.", "....", "]("]
@@ -743,6 +751,8 @@ fn sentences(text: &str) -> bool {
 struct Print {
     /// A text in no bold type begins on its first line to the right of it.
     side: bool,
+    /// A star stands between two of its letters or digits.
+    star: bool,
     size: f32,
     lines: Range<usize>,
 }
@@ -760,6 +770,7 @@ fn alone(
     let inside =
         |cell: &&Cell| (place.x0 - 1.5..=place.x1 + 1.5).contains(&((cell.x0 + cell.x1) / 2.));
     let (mut size, mut count, mut print, mut side) = (0f32, 0, None, false);
+    let mut star = false;
     for (at, line) in lines.iter().enumerate().skip(from).take(AROUND) {
         if line.y < bottom - 1. {
             break;
@@ -776,11 +787,13 @@ fn alone(
             return None;
         };
         // "Contents   4" and "Total   2020   2021" are rows. A star of the page would be lost with
-        // the signs of bold type.
+        // the signs of bold type, but not one within a word.
         let value = |c: &Cell| c.x0 >= words.x1 && c.text.contains(char::is_numeric);
-        if mine.iter().any(|c| value(c) || c.text.contains('*')) {
+        let outer = |c: &Cell| c.text.contains('*') && inner_stars(&c.text, "").contains('*');
+        if mine.iter().any(|c| value(c) || outer(c)) {
             return None;
         }
+        star |= words.text.contains('*');
         count += 1;
         // Lines that run over the title as well are no column beside it.
         let beside = Some((place.x0, place.x1));
@@ -810,6 +823,7 @@ fn alone(
     }
     Some(Print {
         side,
+        star,
         size,
         lines: print,
     })
@@ -1160,8 +1174,10 @@ fn ended((words, title, size): (&str, Place, f32), text: &str, column: (f32, f32
     room > (word + 0.5) * size
 }
 
-/// Write some blocks as headings and move all blocks to match.
-fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>) {
+/// Write some blocks as headings and move all blocks to match. The page prints a star in some of them.
+fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>, stars: &HashSet<usize>) {
+    // No text has this character: it is none of Unicode.
+    const STAR: &str = "\u{fdd6}";
     let old = std::mem::take(&mut doc.content);
     // The edges of the titles, with how far the text behind them has moved.
     let mut moved: Vec<(usize, isize)> = vec![(0, 0)];
@@ -1177,7 +1193,11 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>) {
         if block.kind == Kind::Heading {
             doc.content.push_str(words.trim_start_matches('#'));
         } else {
-            for word in words.replace('*', "").split_whitespace() {
+            let words = match stars.contains(&i) {
+                true => inner_stars(words, STAR).replace('*', "").replace(STAR, "*"),
+                false => words.replace('*', ""),
+            };
+            for word in words.split_whitespace() {
                 doc.content.push(' ');
                 doc.content.push_str(word);
             }

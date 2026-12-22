@@ -6,10 +6,8 @@
 use super::types::{StructChild, StructElem, StructTreeRoot, StructType};
 use crate::document::PdfDocument;
 use crate::error::Error;
-use crate::object::Object;
+use crate::object::{Held, Object};
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
-use std::sync::Arc;
 
 use std::time::Duration;
 
@@ -136,40 +134,9 @@ fn decode_pdf_text_string(bytes: &[u8]) -> String {
     }
 }
 
-/// Modified by DocTwill: an object that is looked at where it stands in another
-/// one, or where the document keeps it. A tree has an object for each paragraph
-/// and cell of a document, so none is copied to be read.
-enum Held<'a> {
-    Here(&'a Object),
-    Shared(Arc<Object>),
-}
-
-impl Held<'_> {
-    fn into_owned(self) -> Object {
-        match self {
-            Self::Here(object) => object.clone(),
-            Self::Shared(object) => Arc::unwrap_or_clone(object),
-        }
-    }
-}
-
-impl Deref for Held<'_> {
-    type Target = Object;
-
-    fn deref(&self) -> &Object {
-        match self {
-            Self::Here(object) => object,
-            Self::Shared(object) => object,
-        }
-    }
-}
-
 /// Helper function to resolve an object (handles both direct objects and references).
 fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Held<'a>, Error> {
-    match obj {
-        Object::Reference(obj_ref) => document.shared_object(*obj_ref).map(Held::Shared),
-        _ => Ok(Held::Here(obj)),
-    }
+    document.held(obj)
 }
 
 /// Build a mapping from page object IDs to page indices.
