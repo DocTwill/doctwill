@@ -104,3 +104,25 @@ def test_thick_bars_are_no_columns(tmp_path):
     doc = load(draw(tmp_path / "bars.pdf", lines, level, upright))
     assert {(2 * n + 1, 2, 1, 1, a) for n, (a, _) in enumerate(fields)} <= cells(doc)
     assert {(2 * n + 1, 4, 1, 1, b) for n, (_, b) in enumerate(fields)} <= cells(doc)
+
+
+def test_a_head_without_upright_rules_belongs_to_its_grid(tmp_path):
+    # Its upper rule is as wide as the others and touches no upright one.
+    fields = [
+        ["Part of the plan", "To be at hand"],
+        ["3D", "Within 24 hours"],
+        ["6D", "< 10 days"],
+        ["8D", "< 60 days"],
+    ]
+    lines = [list(zip([90, 220], row, strict=True)) for row in fields]
+    level = [(n, *SIDES) for n in range(5)]
+    doc = load(draw(tmp_path / "head.pdf", lines, level, [(130, 1.05, 4)]))
+    assert rows(doc.content) == fields
+
+
+def test_the_note_below_a_grid_is_no_row(tmp_path):
+    # It stands between two level rules, and its words go on where an upright rule would be.
+    lines = [line(NAMES), *map(line, BODY), [(-62, "Source:"), (-104, "what the makers answered")]]
+    level = [(n, *SIDES) for n in range(7)]
+    doc = load(draw(tmp_path / "note.pdf", lines, level, [(x, 0, 5) for x in WALLS]))
+    assert len(rows(doc.content)) == 5

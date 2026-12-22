@@ -8,6 +8,8 @@ use super::{Edge, Text, axes, join, paint};
 const MAX_CHECKS: usize = 64;
 /// How many runs of text can stand at the height of a title.
 const MAX_RUNS: usize = 200;
+/// The rows without upright rules above a grid, or below it, that have an outer rule.
+const MAX_ROWS: usize = 4;
 
 /// What stands between a grid and the next one below it.
 #[derive(Clone, Copy, PartialEq)]
@@ -130,16 +132,90 @@ impl Frame {
     }
 }
 
+impl Frame {
+    /// The level rules above and below that touch no upright one. Just beyond two upright rules, such
+    /// a rule is the end of the grid. With the ends of its level rules it is the outer rule of a row
+    /// without upright rules, as the head of a table can be. `lone` goes from the lowest one up.
+    fn close(&mut self, lone: &[Edge], texts: &[Text], checks: &mut usize) {
+        // The rules around a single row, or around its shades, are no table yet.
+        if axes(&self.level).len() < 3 {
+            return;
+        }
+        for sign in [1., -1.] {
+            for _ in 0..MAX_ROWS {
+                let end = if sign > 0. { self.top } else { self.low };
+                let (from, to) = if sign > 0. {
+                    (end - 1.5, end + 40.)
+                } else {
+                    (end - 40., end + 1.5)
+                };
+                let near_by =
+                    lone.partition_point(|e| e.axis < from)..lone.partition_point(|e| e.axis <= to);
+                let far = |e: &Edge| (e.axis - end) * sign;
+                let rules = lone[near_by].iter().filter(|e| e.hi - e.lo > 3.);
+                let ends =
+                    |e: &&Edge| near(far(e), 2.) && holds(&self.xs, e.lo) && holds(&self.xs, e.hi);
+                let same =
+                    |e: &&Edge| far(e) > 6. && near(e.lo, self.left) && near(e.hi, self.right);
+                let nearest = |a: &&Edge, b: &&Edge| far(a).total_cmp(&far(b));
+                let rule = if let Some(rule) = rules.clone().find(ends) {
+                    *rule
+                } else if *checks > 0
+                    && let Some(rule) = rules.filter(same).min_by(nearest)
+                {
+                    *checks -= 1;
+                    let (lo, hi) = (rule.axis.min(end), rule.axis.max(end));
+                    if !self.row(lo, hi, texts) {
+                        break;
+                    }
+                    let through = self.xs.iter().map(|&axis| Edge { axis, lo, hi });
+                    self.upright.extend(through);
+                    self.upright = join(std::mem::take(&mut self.upright));
+                    *rule
+                } else {
+                    break;
+                };
+                self.level.push(rule);
+                if sign > 0. {
+                    self.top = rule.axis.max(self.top + 0.1);
+                } else {
+                    self.low = rule.axis.min(self.low - 0.1);
+                }
+            }
+        }
+    }
+
+    /// Whether one line of texts stands between two heights, in several columns and none of them
+    /// across an upright rule.
+    fn row(&self, low: f32, top: f32, texts: &[Text]) -> bool {
+        let runs = texts.iter().filter(|(p, _)| low < p.y && p.y < top);
+        let runs = runs.map(|(_, s)| *s).take(MAX_RUNS);
+        let lines = paint::fields(runs, &[], 1, |_| 0).swap_remove(0);
+        let Some((first, em)) = lines.first().map(|l| (l.y, l.em)) else {
+            return false;
+        };
+        let column = |x: f32| self.xs.partition_point(|rule| *rule <= x);
+        let own = |l: &paint::Piece| {
+            let inside = l.x0 > self.left - 1.5 && l.x1 < self.right + 1.5;
+            (l.y - first).abs() < 0.6 * em && inside && column(l.x0) == column(l.x1)
+        };
+        let several = lines.iter().any(|l| column(l.x0) != column(lines[0].x0));
+        top - low < 2.5 * em && several && lines.iter().all(own)
+    }
+}
+
 /// The grids of a page, the parts of one table as one grid.
 pub(super) fn frames(
     grids: impl Iterator<Item = (Vec<Edge>, Vec<Edge>)>,
     texts: &[Text],
 ) -> Vec<Frame> {
-    // The second line of a double rule is no part.
-    let grids = grids
+    // A rule that touches no upright one is no part, as the second line of a double rule.
+    let (lone, grids): (Vec<_>, Vec<_>) = grids
         .enumerate()
-        .filter(|(_, (_, upright))| !upright.is_empty());
-    let mut parts: Vec<Frame> = grids.map(|(n, g)| Frame::of(n, g)).collect();
+        .partition(|(_, (_, upright))| upright.is_empty());
+    let mut lone: Vec<Edge> = lone.into_iter().flat_map(|(_, (level, _))| level).collect();
+    lone.sort_by(|a, b| a.axis.total_cmp(&b.axis));
+    let mut parts: Vec<Frame> = grids.into_iter().map(|(n, g)| Frame::of(n, g)).collect();
     // Those of the same width from the top down.
     let width = |f: &Frame| ((f.left / 3.).round(), (f.right / 3.).round());
     parts.sort_by(|a, b| {
@@ -172,6 +248,10 @@ pub(super) fn frames(
         }
     }
     out.sort_by_key(|f: &Frame| f.order);
+    let mut checks = MAX_CHECKS;
+    for frame in &mut out {
+        frame.close(&lone, texts, &mut checks);
+    }
     out
 }
 
