@@ -1293,6 +1293,9 @@ fn compose<'a>(
         numbered: Vec::new(),
         evidence: Evidence::default(),
     };
+    let level = pieces.iter().filter(|p| p.level());
+    let mut heights: Vec<f32> = level.map(|p| p.y).collect();
+    heights.sort_by(f32::total_cmp);
     // Text around a ruled table can continue after it in the paint order.
     let mut placed = vec![false; ctx.regions.len()];
     let mut blocks: Vec<(Option<usize>, Vec<Piece>)> = vec![(None, Vec::new())];
@@ -1388,7 +1391,8 @@ fn compose<'a>(
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
         }
-        for g in heads::topped(groups, ctx.boxes) {
+        let groups = heads::topped(groups, ctx.boxes);
+        for g in arrange::filled(groups, &heights) {
             let cells = || g.rows.iter().flat_map(|r| &r.cells);
             if paint::bounds(cells().flat_map(|c| &c.lines).flat_map(|l| l.bits.iter())).is_none() {
                 continue;
@@ -2824,6 +2828,64 @@ pub(super) mod tests {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,
         }
+    }
+
+    #[test]
+    fn a_text_in_the_gap_of_a_block_stands_between_its_rows() {
+        let list = [
+            "Wash the brushes in warm water",
+            "Dry them on a line in the shade",
+            "Keep them in the wooden box",
+        ];
+        let note = "These rules hold for everybody who paints here.";
+        // The title and the list are painted one after the other, the note between them last.
+        let mut spans = vec![run("House rules", 72., 740., 14., 0)];
+        spans[0].font_size = 28.;
+        for (i, item) in list.iter().enumerate() {
+            spans.push(run(item, 72., 640. - 24. * i as f32, 5., 1 + i));
+        }
+        spans.push(run(note, 72., 690., 5., 4));
+        let mut want = vec!["House rules", note];
+        want.extend(list);
+        assert_eq!(bodies(&spans).1, want);
+    }
+
+    #[test]
+    fn a_line_in_the_gap_of_a_table_is_a_row_of_it() {
+        let rows = [
+            ["Boat", "Crew", "Harbour"],
+            ["Anna", "12", "Kiel"],
+            ["Berta", "7", "Bremen"],
+            ["Clara", "9", "Husum"],
+            ["Dora", "11", "Emden"],
+        ];
+        // The gap below the head is painted last.
+        let page = |late: &[(&str, f32, f32)], size: f32| {
+            let mut spans = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                let y = 700. - 14. * i as f32 - if i > 0 { 16. } else { 0. };
+                for (j, cell) in row.iter().enumerate() {
+                    spans.push(run(cell, 72. + 120. * j as f32, y, 5., 3 * i + j));
+                }
+            }
+            for (i, (text, x, y)) in late.iter().enumerate() {
+                spans.push(run(text, *x, *y, 5., 15 + i));
+                spans.last_mut().unwrap().font_size = size;
+            }
+            bodies(&spans)
+        };
+        let whole = rows.map(|row| row.map(str::to_owned).to_vec()).to_vec();
+        let mut titled = whole.clone();
+        titled.insert(1, ["of the town", "", ""].map(str::to_owned).to_vec());
+        let title = ("of the town", 72., 685.);
+        assert_eq!(page(&[title], 10.), (vec![titled], vec![]));
+        // Larger type is the title of another part, and a line without letters is a rule.
+        assert_eq!(page(&[title], 14.).1.last().unwrap(), "of the town");
+        let rule = "_".repeat(60);
+        assert_eq!(page(&[(&rule, 72., 685.)], 10.).1.last(), Some(&rule));
+        // Two texts beside each other are none.
+        let beside = [("in the winter", 312., 683.), ("of the town", 72., 687.)];
+        assert_eq!(page(&beside, 10.).0, [whole]);
     }
 
     #[test]
