@@ -505,13 +505,15 @@ struct Composer<'c> {
 
 /// Places where the text of a sentence, and of a table row, belongs together,
 /// places where an item of a list begins, places where this reading begins a
-/// block in small letters, and the printed lines of the page.
+/// block in small letters, the items whose signs stand in a column of their
+/// own, and the printed lines of the page.
 #[derive(Default)]
 pub(super) struct Evidence {
     text: Joints,
     rows: Joints,
     items: Joints,
     small: Joints,
+    listed: usize,
     lines: Vec<crate::pdf_lines::Line>,
 }
 
@@ -640,6 +642,13 @@ impl Evidence {
         };
         let (items, all) = runs_on(&mut self.items);
         items >= 3 && items * 2 >= all && runs_on(&mut self.small).0 < items
+    }
+
+    /// Whether a list with a column of signs, which the producer paints item by item, speaks against
+    /// a view of the page: it shows fewer than half of the items, or tears lines, `torn` of them.
+    fn unlisted(&self, view: &str, torn: usize) -> bool {
+        let lost = self.listed.saturating_sub(items_of(view));
+        self.listed >= 3 && (torn > 0 || lost * 2 > self.listed)
     }
 }
 
@@ -784,6 +793,7 @@ impl Composer<'_> {
         let edges = edges.or_insert_with(|| Edges::of(self.boxes, axis));
         // Fields are plain text, as in the tables of the first view.
         let Some(grid) = columns::grid(rows, edges, paint::cell_text) else {
+            self.evidence.listed += columns::items(rows);
             return false;
         };
         // A sentence beside a sentence is no evidence: another reading can
@@ -1439,9 +1449,13 @@ pub(super) fn recover(
     }
     let whole = || {
         let tables = parts.iter().filter(|p| matches!(p.body, Body::Table(..)));
-        tables.count() >= tables_of(view) && falls(&parts)
+        tables.count() >= tables_of(view)
+            && items_of(&text_of(&parts)) * 10 >= items_of(view) * 9
+            && in_order(&parts)
     };
-    if !evidence.against(view) && !(evidence.glued(view) && whole()) {
+    let torn = kept.mended + evidence.text.broken(&before, false).0;
+    let lists = evidence.unlisted(view, torn) || evidence.glued(view);
+    if !evidence.against(view) && !(lists && whole()) {
         return titles_first(view, &parts).map(Better::View);
     }
     let text = text_of(&parts);
@@ -1555,27 +1569,60 @@ fn text_of(parts: &[Part]) -> String {
     text
 }
 
-/// Whether the blocks go down the page in each of its columns, but for one or a tenth of them. A
-/// producer can paint an article before the one above it, and only a view that looks at the places
-/// puts them right.
-fn falls(parts: &[Part]) -> bool {
+/// Whether the blocks go down the page in each of its columns, and the columns from the left to the
+/// right, but for one block or a tenth of them. A producer can paint an article before the one above
+/// it, or the right page of two before the left one, and only a view that looks at the places puts
+/// them right.
+fn in_order(parts: &[Part]) -> bool {
     const STRIPS: usize = 64;
-    let ends = |p: &Part| (p.rect.x, p.rect.x + p.rect.width);
-    let (left, right) =
-        (parts.iter().map(ends)).fold((f32::MAX, f32::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-    let strip = |x: f32| ((x - left) / (right - left) * STRIPS as f32) as usize;
-    // The lowest top of the blocks so far.
-    let mut low = [f32::MAX; STRIPS];
-    let back = parts.iter().filter(|p| {
-        let (x0, x1) = ends(p);
-        let first = strip(x0).min(STRIPS - 1);
-        let strips = first..strip(x1).clamp(first, STRIPS - 1) + 1;
-        let above = low[strips.clone()].iter().any(|top| *top <= p.rect.y);
+    // The strips of the page that each block covers from one of its ends to the other.
+    let strips = |ends: fn(&Rect) -> (f32, f32)| {
+        let all = parts.iter().map(move |p| ends(&p.rect));
+        let (from, to) =
+            (all.clone()).fold((f32::MAX, f32::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let strip = move |v: f32| ((v - from) / (to - from) * STRIPS as f32) as usize;
+        all.map(move |(from, to)| {
+            let first = strip(from).min(STRIPS - 1);
+            first..strip(to).clamp(first, STRIPS - 1) + 1
+        })
+    };
+    // The lowest top of the blocks so far in each column, and the left end of the last column.
+    let (mut low, mut last) = ([f32::MAX; STRIPS], [f32::MIN; STRIPS]);
+    let across = strips(|r| (r.x, r.x + r.width));
+    let above = parts.iter().zip(across).filter(|(p, strips)| {
+        let low = &mut low[strips.clone()];
+        let above = low.iter().any(|top| *top <= p.rect.y);
         let top = p.rect.y + p.rect.height;
-        low[strips].iter_mut().for_each(|low| *low = low.min(top));
+        low.iter_mut().for_each(|low| *low = low.min(top));
         above
     });
-    back.count() <= (parts.len() / 10).max(1)
+    let down = strips(|r| (r.y, r.y + r.height));
+    let before = parts.iter().zip(down).filter(|(p, strips)| {
+        let last = &mut last[strips.clone()];
+        let right = p.rect.x + p.rect.width;
+        let beside = last.iter().filter(|left| **left >= right).count();
+        last.iter_mut().for_each(|left| *left = left.max(p.rect.x));
+        beside * 2 >= last.len()
+    });
+    let most = (parts.len() / 10).max(1);
+    above.count() <= most && before.count() <= most
+}
+
+/// The items of lists in a view and the headings with a number: lines that begin with a sign or a
+/// number and go on behind it.
+fn items_of(view: &str) -> usize {
+    let item = |line: &&str| {
+        let line = line.trim_start_matches([' ', '#']);
+        let Some((sign, text)) = line.split_once(' ') else {
+            return false;
+        };
+        let sign = sign.trim_matches('*');
+        !text.trim().is_empty()
+            && !line.starts_with(['|', '<', '`'])
+            && !sign.starts_with(char::is_alphabetic)
+            && (columns::enumerator(sign) || label(sign))
+    };
+    view.lines().filter(item).count()
 }
 
 /// The number of tables in a view: runs of lines that begin with a bar, and tags.
@@ -2278,8 +2325,28 @@ mod tests {
         // Items on lines of their own, or in the field of a table, are not run together.
         let apart = format!("{title}\n\n- {}", items.join("\n- "));
         assert_eq!(reading(&spans, &apart), None);
+        // The view knows the items, but not their signs.
+        let bare = format!("{title}\n\n{}", items.join("\n\n"));
+        assert_eq!(reading(&spans, &bare), Some(5));
+        // It knows the signs, but an item goes on behind the last one.
+        let torn = apart.replacen(" and the two on the stairs.", "", 1);
+        assert_ne!(torn, apart);
+        let torn = format!("{torn}\n\nand the two on the stairs.");
+        assert_eq!(reading(&spans, &torn), Some(5));
         let table = format!("{title}\n\n| {} |\n|---|", items.join(" "));
         assert_eq!(reading(&spans, &table), None);
+        // The view knows more signs than this reading does.
+        let (mut signs, mut known) = (spans, torn);
+        for (i, work) in ["Paint the fence", "Clean the roof", "Mend the shed"]
+            .iter()
+            .enumerate()
+        {
+            let y = 500. - 14. * i as f32;
+            signs.push(run("o", 90., y, 5., signs.len()));
+            signs.push(run(work, 108., y, 5., signs.len()));
+            known += &format!("\n- {work}");
+        }
+        assert_eq!(reading(&signs, &known), None);
     }
 
     #[test]
@@ -2336,7 +2403,7 @@ mod tests {
                 rect: Rect::new(x, y, 200., 20.),
                 body: Body::Text(String::new()),
             };
-            falls(&blocks.iter().map(part).collect::<Vec<_>>())
+            in_order(&blocks.iter().map(part).collect::<Vec<_>>())
         };
         let columns = [
             (72., 700.),
@@ -2349,6 +2416,8 @@ mod tests {
         // A running head can be painted last, but not the first article after the second.
         assert!(page(&[&columns[..], &[(72., 740.)]].concat()));
         assert!(!page(&[(72., 500.), (72., 400.), (72., 700.), (72., 600.)]));
+        // The right one of two columns is not read first.
+        assert!(!page(&[&columns[3..], &columns[..3]].concat()));
         assert!(page(&[]));
     }
 
