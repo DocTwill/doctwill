@@ -4,7 +4,7 @@
 //! Both are settled in the properties of the runs, in the private copy of the stream.
 use super::records::{Props, Text, each, long, part, properties, styles, word};
 use memchr::memmem;
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 /// sprmCIss, sprmCHpsPos, sprmCIstd and sprmCHps ([MS-DOC] §2.6.1).
 const SCRIPT: u16 = 0x2a48;
@@ -107,11 +107,15 @@ pub(super) fn settle(doc: &mut [u8], table: &[u8]) -> Option<bool> {
     if !moved.is_empty() {
         let scripts = scripts(doc, table, &moved);
         // Runs with the same properties can share them.
-        let shown: Vec<usize> = (moved.iter().zip(&scripts))
+        let shown: HashSet<usize> = (moved.iter().zip(&scripts))
             .filter_map(|(run, script)| script.then_some(run.at))
             .collect();
-        let shown = |at: &usize| shown.contains(at);
-        flat.extend(moved.iter().map(|run| run.at).filter(|at| !shown(at)));
+        flat.extend(
+            moved
+                .iter()
+                .map(|run| run.at)
+                .filter(|at| !shown.contains(at)),
+        );
     }
     for &(at, bytes) in &edits {
         doc.get_mut(at..at + 4)?.copy_from_slice(&bytes);
@@ -176,4 +180,46 @@ fn attached(doc: &[u8], piece: &Range<usize>, place: Range<usize>, width: usize)
         && signs.all(|printed| !printed)
         && (place.start >= piece.start + width && printed(place.start - width)
             || place.end < piece.end && printed(place.end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_moved_runs_cost_what_they_hold() {
+        const RUNS: usize = 40;
+        let time = |pages: usize| {
+            let (first, mut index) = (2, Vec::new());
+            let mut doc = vec![0; 512 * first];
+            for i in 0..=pages {
+                index.extend(((i * RUNS) as u32).to_le_bytes());
+            }
+            for i in 0..pages {
+                index.extend(((first + i) as u32).to_le_bytes());
+                // Each run is moved up by six points, in properties of its own.
+                let mut page = [0; 512];
+                for run in 0..RUNS {
+                    let at = 510 - 6 * (run + 1);
+                    page[run * 4..run * 4 + 4]
+                        .copy_from_slice(&((i * RUNS + run) as u32).to_le_bytes());
+                    page[(RUNS + 1) * 4 + run] = (at / 2) as u8;
+                    page[at] = 4;
+                    page[at + 1..at + 3].copy_from_slice(&SHIFT.to_le_bytes());
+                    page[at + 3] = 12;
+                }
+                page[RUNS * 4..RUNS * 4 + 4]
+                    .copy_from_slice(&(((i + 1) * RUNS) as u32).to_le_bytes());
+                page[511] = RUNS as u8;
+                doc.extend(page);
+            }
+            doc[0xfe..0x102].copy_from_slice(&(index.len() as u32).to_le_bytes());
+            let start = std::time::Instant::now();
+            assert_eq!(settle(&mut doc, &index), Some(false));
+            start.elapsed()
+        };
+        let (small, large) = (time(1_500), time(6_000));
+        let bound = small * 8 + std::time::Duration::from_millis(500);
+        assert!(large < bound, "{small:?} for 60,000, {large:?} for 240,000");
+    }
 }

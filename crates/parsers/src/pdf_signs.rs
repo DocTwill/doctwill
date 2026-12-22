@@ -115,8 +115,24 @@ fn readable(c: char) -> bool {
         && !matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{300}'..='\u{36f}' | '*' | '_' | '|' | '#' | '`')
 }
 
-/// Lines from left to right. Raised and lowered runs stay with the line whose
-/// words they follow.
+/// Whether the library has put both runs in order as one stretch of a line of
+/// right-to-left text.
+fn ordered(a: &TextSpan, b: &TextSpan) -> bool {
+    let stretch = |s: &TextSpan| s.rtl_place.map(|place| place.0);
+    stretch(a).is_some() && stretch(a) == stretch(b)
+}
+
+/// How far a run stands from the one before it.
+fn distance(last: &TextSpan, span: &TextSpan) -> f32 {
+    let behind = span.bbox.x - right(last);
+    match ordered(last, span) {
+        true => behind.max(last.bbox.x - right(span)),
+        false => behind,
+    }
+}
+
+/// Lines from left to right, right-to-left text in the order in which it is
+/// read. Raised and lowered runs stay with the line whose words they follow.
 pub(super) fn lines(spans: &[TextSpan]) -> Vec<Vec<&TextSpan>> {
     let mut items: Vec<_> = spans
         .iter()
@@ -133,7 +149,7 @@ pub(super) fn lines(spans: &[TextSpan]) -> Vec<Vec<&TextSpan>> {
     }
     // A row of smaller type just above or below a line is part of it.
     let size = |row: &[&TextSpan]| row.iter().map(|s| s.font_size).fold(0., f32::max);
-    let distance = |row: &[&TextSpan], host: Option<&Vec<&TextSpan>>| {
+    let rise = |row: &[&TextSpan], host: Option<&Vec<&TextSpan>>| {
         let host = host?;
         let (em, rise) = (size(host), row[0].bbox.y - host[0].bbox.y);
         let fits = size(row) < em * 0.85 && rise > em * -0.35 && rise < em * 0.65;
@@ -142,8 +158,8 @@ pub(super) fn lines(spans: &[TextSpan]) -> Vec<Vec<&TextSpan>> {
     let mut lines: Vec<Vec<&TextSpan>> = Vec::new();
     let mut rows = rows.into_iter().peekable();
     while let Some(row) = rows.next() {
-        let above = distance(&row, lines.last());
-        let below = distance(&row, rows.peek());
+        let above = rise(&row, lines.last());
+        let below = rise(&row, rows.peek());
         let host = match (above, below) {
             (Some(above), below) if below.is_none_or(|below| above <= below) => lines.last_mut(),
             (_, Some(_)) => rows.peek_mut(),
@@ -156,6 +172,9 @@ pub(super) fn lines(spans: &[TextSpan]) -> Vec<Vec<&TextSpan>> {
     }
     for line in &mut lines {
         line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        for stretch in line.chunk_by_mut(|a, b| ordered(a, b)) {
+            stretch.sort_by_key(|span| span.rtl_place);
+        }
     }
     lines
 }
@@ -177,8 +196,11 @@ impl Page {
         for (i, span) in line.iter().enumerate() {
             let em = span.font_size;
             let (last, next) = (i.checked_sub(1).map(|i| line[i]), line.get(i + 1));
-            let wide = end.map_or(f32::MAX, |end| span.bbox.x - end);
-            let far = next.map_or(f32::MAX, |next| next.bbox.x - right(span));
+            let wide = match last.filter(|last| ordered(last, span)) {
+                Some(last) => distance(last, span),
+                None => end.map_or(f32::MAX, |end| span.bbox.x - end),
+            };
+            let far = next.map_or(f32::MAX, |next| distance(span, next));
             // An accent or a second copy lies on top of its neighbours.
             let clear = wide > em * -0.15 && far > em * -0.15;
             let alone = alone(span);
