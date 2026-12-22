@@ -447,6 +447,15 @@ def test_other_words_above_a_later_part_are_no_header(tmp_path, kind):
     assert not any("Oil" in cell for row in rows for cell in row)
 
 
+def stock(first, count=3, more=""):
+    """A table of depots whose numbers start with `first`."""
+    names = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
+    rows = [
+        [f"{names[n % 8]} {n}{more}", *(f"{first}{n:02}{c}.5" for c in range(1, 5))] for n in range(count)
+    ]
+    return [["Depot", "Coal", "Gas", "Peat", "Wood"], *rows]
+
+
 @pytest.mark.parametrize("angle", ["0 1 -1 0", "0 -1 1 0"])
 def test_a_stamp_in_the_margin_is_no_table(tmp_path, angle):
     """Turned words stand side by side across the page only if they are taken for upright ones."""
@@ -461,3 +470,30 @@ def test_a_stamp_in_the_margin_is_no_table(tmp_path, angle):
     text = doctwill.load(write(tmp_path / "a.pdf", objects)).content
     assert "|" not in text, text
     assert text.count("Public Notice Released") == 4 and text.count("63946") == 1
+
+
+@pytest.mark.parametrize("matrix,rotate", [("0 1 -1 0 {down} {x}", 90), ("0 -1 1 0 {y} {left}", 270)])
+def test_a_landscape_page_keeps_its_tables(tmp_path, matrix, rotate):
+    """A landscape page that is stored turned gives the same as one that is stored as it is shown."""
+    lines = [(60, 540, "Fuel that the depots of the north keep in stock at the end of the year")]
+    lines += [
+        (60 + 100 * c, 500 - 18 * r, text) for r, row in enumerate(stock(3, 6)) for c, text in enumerate(row)
+    ]
+    lines += [(60, 340, "The board met in May and in June, and prices rose in the north.")]
+    found = []
+    for shape, box, turn in ((matrix, "0 0 612 792", rotate), ("1 0 0 1 {x} {y}", "0 0 792 612", 0)):
+        content = [
+            f"BT /F 10 Tf {shape.format(x=x, y=y, down=612 - y, left=792 - x)} Tm ({text}) Tj ET"
+            for x, y, text in lines
+        ]
+        page = f"<</Type/Page/Parent 2 0 R/MediaBox[{box}]/Rotate {turn}/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>"
+        objects = {
+            1: b"<</Type/Catalog/Pages 2 0 R>>",
+            2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+            3: page.encode(),
+            4: stream("\n".join(content).encode()),
+            5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        }
+        found.append(doctwill.load(write(tmp_path / f"{turn}.pdf", objects)).content)
+    assert "| Barrow 1 | 3011.5 | 3012.5 | 3013.5 | 3014.5 |" in found[0]
+    assert found[0] == found[1]

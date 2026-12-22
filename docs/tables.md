@@ -95,7 +95,7 @@ In a tagged PDF the tags give the rows and cells of a table:
 - Columns without any text are left out when the whole table stands on one page.
 - A table of one column is a frame around text. Its text reads as paragraphs, and a table inside the frame is a table of its own.
 
-Words that run up or down the page do not form rows and columns with the others, unless lines around them draw the cells.
+A page that is stored turned, with `/Rotate` for the viewer, is read like any other. Words that run up or down the page do not form rows and columns with the others, unless lines around them draw the cells.
 
 ## Tables over several PDF pages
 
