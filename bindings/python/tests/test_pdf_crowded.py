@@ -281,6 +281,15 @@ def test_a_box_close_to_the_rules_of_its_cell_adds_no_rows(tmp_path, over):
     assert rows(doc.content) == [[left, "", right] for left, right in fields]
 
 
+def test_a_chart_is_no_table(tmp_path):
+    level = [(2 * n, 60, 540) for n in range(9)]
+    upright = [(60 + 60 * n, 0, 16) for n in range(9)]
+    lines = [[(90, "June 2015"), (150, "145.5")], [], [], [], [(90, "September"), (150, "132.4")]]
+    doc = load(draw(tmp_path / "chart.pdf", lines, level, upright))
+    assert not doc.tables
+    assert "145.5" in doc.content
+
+
 @pytest.mark.parametrize("where", ["above", "below"])
 def test_numbered_lines_beside_a_table_are_no_rows_of_it(tmp_path, where):
     table = [line(NAMES), *map(line, BODY)]

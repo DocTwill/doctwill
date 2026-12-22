@@ -413,7 +413,12 @@ fn build(
         }
     });
     let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
-    let (_, columns) = drawn.filled();
+    // A table has a label in most of its rows or a name for most of its columns. Pictures, charts
+    // and music are drawn with lines as well.
+    let (rows, columns) = drawn.filled();
+    if rows * 2 <= nr && columns * 2 <= nc {
+        return None;
+    }
     let crowded = drawn.crowded();
     let painted = crowded.then(|| drawn.read(rules)).flatten();
     // A grid that is none without the ends or sides that are not drawn is only taken where its rows
