@@ -978,3 +978,20 @@ def test_what_a_workbook_hides_is_counted_without_names_or_values(tmp_path):
     assert doctwill.load_bytes("hidden.xlsm", macros).metadata["hidden_content"] == expected
     # Nothing hidden, no field.
     assert "hidden_content" not in book(tmp_path / "plain.xlsx", rows).metadata
+
+
+@pytest.mark.parametrize("make", [book, ods])
+@pytest.mark.parametrize(
+    "names",
+    [
+        # More than a number, and the mark of a note behind a year
+        ["under 15", "15 - 64", "65+"],
+        ["0-17", "18-64", "65 +"],
+        ["2020", "2021", "2022.1)"],
+    ],
+)
+def test_digits_with_a_sign_of_words_name_columns(tmp_path, make, names):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    doc = make(path, {1: ["Region", *names], 2: ["North", 120, 340, 55], 3: ["South", 98, 310, 47]})
+    (table,) = doc.tables
+    assert (table["headers"], table["header_rows"]) == (["Region", *names], [1])
