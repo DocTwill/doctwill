@@ -503,6 +503,18 @@ fn read(
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
     let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
+    let ppt_had_unreadable = if kind == Office::Ppt {
+        let outcome = crate::ppt_hidden::conceal(&bytes, out);
+        if outcome.withhold_all {
+            return Ok(());
+        }
+        if let Some(clean) = outcome.bytes {
+            bytes = clean.into();
+        }
+        outcome.had_unreadable
+    } else {
+        false
+    };
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -539,7 +551,9 @@ fn read(
         session.cut = Some(labels.cut(document.as_doc()));
         labels.apply(&mut ir, out);
     }
-    if let Some(ppt_raw) = ppt_raw.as_deref() {
+    if let Some(ppt_raw) = ppt_raw.as_deref()
+        && !ppt_had_unreadable
+    {
         crate::ppt_tables::apply(ppt_raw, &mut ir);
     }
     reports::remove(&document, &mut ir);
