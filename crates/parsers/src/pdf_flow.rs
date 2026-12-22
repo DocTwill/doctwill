@@ -1,7 +1,12 @@
 //! Recover reading order when a single CJK text column has been segmented
 //! into side-by-side columns. Use only visible positioned text from the page.
+use super::pdf::paint::wrap;
 use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::pipeline::converters::{Run, Turn, turns};
 use std::collections::{HashMap, HashSet};
+
+/// The most lines of a title.
+const TITLE_LINES: usize = 8;
 
 fn cjk(c: char) -> bool {
     matches!(c,'一'..='鿿' | '豈'..='﫿' | '㐀'..='䶿')
@@ -135,7 +140,7 @@ pub fn recover(
             links.push((label, line));
         }
     }
-    let mut result = String::new();
+    let mut rows = Vec::new();
     let mut broad = 0;
     let mut split = 0;
     let mut line_count = 0;
@@ -147,6 +152,7 @@ pub fn recover(
     for row in baselines(items) {
         let mut text = String::new();
         let mut gutter = false;
+        let mut field = false;
         for (i, s) in row.iter().enumerate() {
             if i > 0 {
                 let previous = row[i - 1];
@@ -154,6 +160,7 @@ pub fn recover(
                 if gap > previous.font_size * 2.0 {
                     gutter = true
                 }
+                field |= gap > previous.font_size;
                 if !join(previous, s) {
                     text.push(' ');
                 }
@@ -168,20 +175,53 @@ pub fn recover(
             broad += 1;
         }
         line_count += 1;
-        if !result.is_empty() {
-            result.push_str("\n\n");
-        }
-        if let Some(title) = headings.get(&compact(&text)) {
-            result.push_str(title);
-            result.push(' ');
-        }
-        result.push_str(&text);
+        rows.push((text, field));
     }
+    let turns = turns(baselines(items).map(|row| row.iter().map(|s| Run::of(s))));
+    // The lines of two columns can stand in one row.
+    let goes_on = |i: usize| {
+        let field = rows[i - 1].1 || rows[i].1;
+        !field && matches!(turns[i], Turn::On | Turn::Sure)
+    };
+    // The rows as they stand, for a comparison with the current text, or with the lines of each
+    // paragraph together.
+    let view = |whole: bool| {
+        let mut out = String::new();
+        let mut at = 0;
+        while at < rows.len() {
+            // A title can have several lines.
+            let mut key = Vec::new();
+            let title = (at..rows.len().min(at + TITLE_LINES)).find_map(|i| {
+                key.extend(compact(&rows[i].0));
+                Some((*headings.get(&key)?, i + 1))
+            });
+            let last = || (at + 1..rows.len()).find(|&i| !whole || !goes_on(i));
+            let (sign, end) = title.unwrap_or_else(|| ("", last().unwrap_or(rows.len())));
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            if title.is_some() {
+                out.push_str(sign);
+                out.push(' ');
+            }
+            for i in at..end {
+                if i > at {
+                    out.push_str(wrap(&rows[i - 1].0, &rows[i].0));
+                }
+                out.push_str(&rows[i].0);
+            }
+            at = end;
+        }
+        out
+    };
+    let mut result = view(false);
+    let mut whole = view(true);
     for (url, link) in links {
         if result.matches(url).count() != 1 {
             return None;
         }
         result = result.replacen(url, link, 1);
+        whole = whole.replacen(url, link, 1);
     }
     // Only relax the single-flow heuristic for positionally
     // corroborated fields. Never replace an inferred table this way.
@@ -256,5 +296,56 @@ pub fn recover(
         || recovered_unit
         || breaks(&result, current) >= 4
         || b.isolated < a.isolated && b.digits == a.digits)
-        .then_some(result)
+        .then_some(whole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doctwill_pdf::geometry::Rect;
+
+    #[test]
+    fn a_title_and_a_paragraph_of_several_lines_stay_whole() {
+        let title = ["河边水车作坊的面粉产量", "与磨坊主人的历史"];
+        let text = [
+            "河边的水车作坊在1890年由三个兄弟建造，他们从上游的村庄运来木",
+            "头，并在冬天开始之前装好了两个轮子。面粉用12条平底船运往港口",
+            "，那里的面包师在每个月的月底付钱。二十年以后磨坊有35个工人，",
+            "可是春天的大水在1910年冲走了一半的轮子和整个底层，所以剩下的",
+            "两个兄弟把它卖给了城里的一位商人，",
+        ];
+        let after = "那位商人在1912年重新开了工。";
+        let mut spans = Vec::new();
+        let mut write = |text: &str, x: f32, y: f32, size: f32| {
+            let wide = |c: char| if c.is_ascii() { 0.5 } else { 1. };
+            let width = size * text.chars().map(wide).sum::<f32>();
+            spans.push(TextSpan {
+                text: text.into(),
+                bbox: Rect::new(x, y, width, size),
+                font_size: size,
+                ..TextSpan::default()
+            });
+        };
+        for (n, line) in title.iter().enumerate() {
+            write(line, 90., 760. - 24. * n as f32, 18.);
+        }
+        for (n, line) in text.iter().enumerate() {
+            write(line, 90., 700. - 18. * n as f32, 12.);
+        }
+        write(after, 114., 700. - 18. * text.len() as f32, 12.);
+        let words = text.concat();
+        // The numbers stand behind the text in the first view.
+        let other = |s: &str| s.replace(|c: char| c.is_ascii_digit(), "");
+        let current = format!(
+            "## {}\n\n{}\n\n{}\n\n1890 12 35 1910 1912",
+            title.concat(),
+            other(&words),
+            other(after),
+        );
+        let items = visual_order(&spans).unwrap();
+        let values = crate::pdf_numbers::Values::positioned(&spans, Some(&items));
+        let view = recover(&items, &current, 595., &values).unwrap();
+        let blocks: Vec<&str> = view.split("\n\n").collect();
+        assert_eq!(blocks, [&*format!("## {}", title.concat()), &*words, after]);
+    }
 }
