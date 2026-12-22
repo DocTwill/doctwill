@@ -342,3 +342,23 @@ def test_names_over_groups_of_columns_stand_in_a_short_table(tmp_path):
     found = rows(doctwill.load(path).content)
     assert [name for name in found[0] if name] == [name for _, name in names]
     assert found[1:] == [["", "", *below], *towns]
+
+
+def test_days_above_the_values_are_the_head(tmp_path):
+    debts = [
+        ("Money in the box", "330,00", "1.989,93"),
+        ("Money in the bank", "233.794,94", "159.889,13"),
+        ("Dues not yet paid", "15.600,69", "55.581,44"),
+        ("Other debts of the harbour", "123.164,02", "72.127,55"),
+    ]
+    days = ("On the day of", "1. January 2020", "31. December 2020")
+    path = tmp_path / "debts.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    page.drawString(130, 700, days[0])
+    right(page, 383, 700, days[1])
+    right(page, 540, 700, days[2])
+    for i, row in enumerate(debts):
+        fields(page, 682 - 15 * i, row, [383, 540])
+    page.save()
+    assert [tuple(row) for row in rows(doctwill.load(path).content)] == [days, *debts]
