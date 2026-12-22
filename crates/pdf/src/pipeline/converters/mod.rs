@@ -17,7 +17,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use contents::{brief, entry, leaders, listed, values};
+pub use contents::{brief, entry, leaders, led, listed, values};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
@@ -801,6 +801,11 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// number while the text of a page is put together. It is a control character,
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
+
+/// Modified by DocTwill: stands for a star that is raised at its word while the
+/// text of a page is put together. A heading loses its emphasis, but not the
+/// mark of its note. No text has this character: it is none of Unicode.
+pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
 
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.

@@ -2,6 +2,7 @@
 
 from collections import Counter
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import doctwill
 import pytest
@@ -46,6 +47,12 @@ def test_pdf_continuation_preserves_physical_coordinates_and_all_rows(tmp_path):
     doc = doctwill.load(path, include_table_cells=True)
     links = doc.metadata["table_continuations"]
     assert [(m["page"], m["header_page"]) for m in links] == [(2, 1), (3, 1)]
+    # Each part shows the names first, and only they are a header.
+    root = ElementTree.fromstring(doctwill.convert(path, to="xml").encode())
+    for table in list(root.iter("table"))[:3]:
+        rows = [([cell.text for cell in row], row.get("header")) for row in table]
+        assert rows[0] == (HEADER, "true") and len(rows) == 7
+        assert not any(header for _, header in rows[1:])
     for i in (1, 2):
         t = doc.tables[i]
         assert t["source"]["page"] == i + 1

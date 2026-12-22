@@ -27,6 +27,7 @@ use super::{
 use doctwill_core::{Builder, Kind, Result, Source};
 use doctwill_pdf::{
     BandRuns,
+    extractors::forms::is_field,
     extractors::text::{ArtifactType, PaginationSubtype},
     geometry::Rect,
     layout::TextSpan,
@@ -656,9 +657,9 @@ fn grouped<'a, T>(
 }
 
 /// The horizontal lines of a page, from the top.
-pub(super) fn rows(spans: &[TextSpan]) -> Vec<Row<'_>> {
+pub(super) fn rows<'a>(spans: impl IntoIterator<Item = &'a TextSpan>) -> Vec<Row<'a>> {
     let runs: Vec<&TextSpan> = spans
-        .iter()
+        .into_iter()
         .filter(|s| {
             let b = &s.bbox;
             !s.text.trim().is_empty()
@@ -1154,6 +1155,29 @@ fn repeated<'a>(
     own.iter().filter_map(find).collect()
 }
 
+/// The runs that can be furniture. What somebody wrote into a field, or signed, is content, unless a
+/// page close by says the same in its place, as the fields for a page number do.
+fn candidates<'a>(
+    spans: &'a [TextSpan],
+    page: usize,
+    margins: Option<&Margins>,
+    middle: f32,
+) -> Vec<&'a TextSpan> {
+    let margins = margins.filter(|_| spans.iter().any(is_field));
+    let again = margins.map_or_else(Vec::new, |m| repeated(m, page, &[], middle, PLACE));
+    let runs = spans.iter().filter(|s| {
+        !is_field(s) || {
+            let (key, x) = (squeeze(&s.text), s.bbox.x);
+            again.iter().any(|Copy { mark: m, .. }| {
+                m.key.contains(&key)
+                    && (m.y - s.bbox.y).abs() <= s.font_size
+                    && (m.x0 - PLACE..=m.x1 + PLACE).contains(&x)
+            })
+        }
+    });
+    runs.collect()
+}
+
 /// A line of furniture found on the page.
 struct Line {
     rect: Rect,
@@ -1353,13 +1377,13 @@ impl Furniture {
         if !(height.is_finite() && height > 0. && visible.y.is_finite()) {
             return found;
         }
-        let rows = rows(spans);
+        let middle = visible.y + height / 2.;
+        let rows = rows(candidates(spans, page, margins, middle));
         if rows.len() > MAX_ROWS {
             return found;
         }
         let none = Margins::new(BandRuns::default());
         let margins = margins.unwrap_or(&none);
-        let middle = visible.y + height / 2.;
         let only = labels.pages() == 1;
         // Lines that the file marks as its headers and footers.
         let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
@@ -1716,9 +1740,10 @@ impl Furniture {
             }
         }
         // The words of one line of furniture, or of two of one edge, where they
-        // stand: a title can say them too.
+        // stand: a title can say them too. A box can have no width.
         if rect.is_none_or(|r| self.in_margin(&r)) {
-            let there = |line: &Line| rect.is_none_or(|r| r.intersects(&line.rect));
+            let at = |r: Rect, line: &Rect| r.intersects(line) || holds(line, &r);
+            let there = |line: &Line| rect.is_none_or(|r| at(r, &line.rect));
             for i in 0..self.lines.len() {
                 let line = &self.lines[i];
                 if line.used || !free(line) {
@@ -1889,6 +1914,12 @@ impl Desk {
 
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
         self.page.take(text, rect)
+    }
+
+    /// Whether a line that leaves the page has these words, given as their key.
+    pub fn says(&self, key: &str) -> bool {
+        let mut lines = self.page.lines.iter();
+        lines.any(|line| line.key.contains(key)) && letters(key) >= MIN_LETTERS
     }
 
     /// Whether a box of the page is the first copy of a running line, which stays in the text.
