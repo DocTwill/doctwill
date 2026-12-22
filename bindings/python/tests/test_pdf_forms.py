@@ -359,3 +359,14 @@ BT /F 11 Tf 72 650 Td (The owner of the house pays for the water.) Tj ET"""
         "The owner of the house has read what the town asks of all who live in it (water, light, etc.) ☐",
         "The owner of the house pays for the water.",
     ]
+
+
+def test_a_stamp_tears_no_line(tmp_path):
+    """What a field paints over the words of a page has no place between them."""
+    words = [HEAD, (72, 500, 11, "The pump runs."), (72, 100, 11, "Check the switch"), (161, 100, 11, "of the pump")]
+    words += [(225, 100, 11, "as the list"), (283, 100, 11, "of parts says")]
+    stamp = look("BT /F 8 Tf 2 5 Td (Nobody may copy this page or a part of it.) Tj ET", 180)
+    fields = [text(150, 95, 180, "", "/Ff 1", look=60)]
+    read = " ".join(lines(form(tmp_path / "stamp.pdf", words, fields, more={60: stamp})))
+    assert "Check the switch of the pump as the list of parts says" in read
+    assert "Nobody may copy this page or a part of it." in read

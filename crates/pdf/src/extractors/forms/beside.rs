@@ -361,6 +361,22 @@ impl Beside {
             .or(below.map(|&(i, _)| (i, true)))
     }
 
+    /// Whether what a field shows is painted over a line of the page, as a stamp is. Where
+    /// something is to be written a page has a word or two at most, such as the order of a date.
+    fn is_stamp(&self, spans: &[TextSpan], words: &Words) -> bool {
+        let Some((left, right)) = words.across else {
+            return false;
+        };
+        let (low, high) = (words.middle - 0.3 * words.size, 0.6 * words.size);
+        let covered = self.covered(spans, &Rect::new(left, low, right - left, high));
+        let count = |part: &Covered| {
+            let text = text(&spans[part.run], part);
+            let words = text.split_whitespace();
+            words.filter(|w| w.contains(char::is_alphanumeric)).count()
+        };
+        covered.iter().map(count).sum::<usize>() > 2
+    }
+
     /// The run for what a field shows, on the line of the words beside it.
     pub fn run(&self, spans: &[TextSpan], mark: Mark) -> Placed {
         let (place, line) = (&mark.place, &mark.words);
@@ -377,8 +393,10 @@ impl Beside {
             };
             return (run, None);
         }
+        let stamp = mark.side == Side::Field && self.is_stamp(spans, line);
         let anchor = match mark.side {
             Side::Alone => None,
+            _ if stamp => None,
             _ => self.anchor(spans, &mark),
         };
         // Without a neighbour it is no larger than the text of the page, for it is no title.
@@ -388,7 +406,7 @@ impl Beside {
         let (mut from, mut to) = (f32::NEG_INFINITY, f32::INFINITY);
         for i in self.near(y - 0.5 * size, y + 0.5 * size) {
             let b = &spans[i].bbox;
-            if (b.y - y).abs() > 0.5 * size {
+            if stamp || (b.y - y).abs() > 0.5 * size {
                 continue;
             }
             if b.x + b.width / 2.0 < middle {
