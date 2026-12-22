@@ -275,7 +275,7 @@ impl Place<'_> {
         let joint = JOINTS.contains(&self.right.to_lowercase().as_str());
         match stays {
             false => self.at.clone(),
-            true if self.below && !joint && !self.soft => self.space..self.at.end,
+            true if self.below && !joint => self.space..self.at.end,
             true => self.at.end..self.at.end,
         }
     }
@@ -745,6 +745,12 @@ impl Wrapped {
         habits.odds * odds.product::<f32>() >= 1.
     }
 
+    /// The file writes each hyphen inside its lines as a plain one, so a soft one
+    /// stands where the end of a line divides a word.
+    pub fn soft_divides(&self) -> bool {
+        self.inside[0] == 0 && self.inside[1] > 0
+    }
+
     /// Take the hyphen out of each divided word that the document does not
     /// show to have one, and the space behind it out of the others.
     pub fn join(self, doc: &mut Document) {
@@ -1017,7 +1023,8 @@ mod tests {
         let lines = lines.map(|line| line.replace('-', "\u{ad}"));
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         let text = text.replace('-', "\u{ad}");
-        assert_eq!(read(&lines, 1, &text), text);
+        let closed = text.replace("\u{ad} all", "\u{ad}all");
+        assert_eq!(read(&lines, 1, &text), closed);
     }
 
     #[test]

@@ -3135,11 +3135,11 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     {
         return false;
     }
-    // A soft hyphen shows at the end of a line, behind the first half of a word.
+    // A soft hyphen shows behind the first half of a word, and between two numbers.
     if text == "\u{ad}" {
         return beside(sorted, sign, idx, -1).is_some_and(|n| {
             let word = &sorted[n].span;
-            word.text.ends_with(char::is_alphabetic)
+            word.text.ends_with(char::is_alphanumeric)
                 && (sign.bbox.x - word.bbox.right()).abs() <= sign.font_size * 0.25
         });
     }
