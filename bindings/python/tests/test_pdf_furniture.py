@@ -1842,3 +1842,50 @@ def test_a_number_that_is_not_the_page_s_stays_at_its_edge(tmp_path, number):
     doc = doctwill.load(path)
     assert [doc.content.count(number.format(n + 12)) for n in range(1, 6)] == [1] * 5
     assert furniture(doc) == []
+
+
+@pytest.mark.parametrize("place", ["end", "middle", "item"])
+def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
+    path = tmp_path / "gazette.pdf"
+    page = canvas(path)
+    said = "of the harbour lay at the quay of the town and"
+    for n in range(1, 7):
+        page.setFont("Times-Roman", 10)
+        if place == "item":
+            for i in range(46):
+                page.drawString(60, 712 - 12 * i, f"boat {n}.{i} {said} {said} {said}")
+            for i, words in enumerate(("ropes", "lamps", "nets")):
+                page.drawString(60, 156 - 16 * i, f"{i + 1}. the {words} of boat {n}, all counted")
+            page.drawString(300, 98, str(395 + n))
+        else:
+            for column, x in enumerate((60, 320)):
+                for i in range(48):
+                    page.drawString(x, 700 - 12 * i, f"boat {n}.{column}.{i} {said}")
+            page.drawString(530 if place == "end" else 296, 118, str(395 + n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert not re.search(r"\b(39[6-9]|40[01])\b", doc.content)
+    assert furniture(doc) == [(n, "footer", str(395 + n)) for n in range(1, 7)]
+    last = "3. the nets of boat {}, all counted" if place == "item" else "boat {}.1.47 " + said
+    assert all(last.format(n) in doc.content for n in range(1, 7))
+
+
+def test_an_item_with_the_number_of_its_page_keeps_it(tmp_path):
+    path = tmp_path / "rules.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        text(page, n, top=720, count=50)
+        for k in (n - 1, n, n + 1):
+            page.drawString(72, 106 - 14 * (k - n), f"{k + 10}.")
+            page.drawString(92, 106 - 14 * (k - n), f"rule {n}.{k} of the harbour for boats of this length")
+        page.drawString(300, 60, str(n + 10))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(
+        f"{k + 10}. rule {n}.{k} of the harbour" in doc.content
+        for n in range(1, 6)
+        for k in (n - 1, n, n + 1)
+    )
+    assert furniture(doc) == [(n, "footer", str(n + 10)) for n in range(1, 6)]

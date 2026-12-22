@@ -43,6 +43,8 @@ use std::sync::LazyLock;
 mod folios;
 #[path = "pdf_page_numbers.rs"]
 mod numbers;
+#[path = "pdf_stuck.rs"]
+mod stuck;
 pub(super) use folios::Labels;
 use numbers::{alone, parted, phrase, single, value};
 
@@ -1129,6 +1131,7 @@ fn candidates<'a>(
 /// A line of furniture found on the page.
 struct Line {
     rect: Rect,
+    text: String,
     key: String,
     header: bool,
     repeated: bool,
@@ -1637,6 +1640,7 @@ impl Furniture {
         if !key.is_empty() {
             self.lines.push(Line {
                 rect: row.rect,
+                text: row.text.clone(),
                 key,
                 header,
                 repeated: again.iter().any(|c| c.before && c.mark.under(row)),
@@ -1908,6 +1912,24 @@ impl Desk {
 
     pub fn take(&mut self, text: &str, rect: Option<Rect>) -> Option<String> {
         self.page.take(text, rect)
+    }
+
+    /// Whether a line that leaves the page stands in this box.
+    pub fn crosses(&self, r: &Rect) -> bool {
+        self.page.lines.iter().any(|line| r.intersects(&line.rect))
+    }
+
+    pub fn stands(&self, run: &Rect) -> bool {
+        self.page.stands(run)
+    }
+
+    pub fn cut_out(
+        &mut self,
+        text: &str,
+        printed: &[(&str, Rect, f32)],
+        key: fn(&str) -> String,
+    ) -> Option<(String, Option<Rect>)> {
+        self.page.cut_out(text, printed, key)
     }
 
     /// Whether a line that leaves the page has these words, given as their key.
@@ -2500,6 +2522,7 @@ mod tests {
             let y = if *header { 760. - 10. * i as f32 } else { 40. };
             page.lines.push(Line {
                 rect: run(72., y, 8., words).bbox,
+                text: (*words).to_owned(),
                 key: squeeze(words),
                 header: *header,
                 repeated: false,
