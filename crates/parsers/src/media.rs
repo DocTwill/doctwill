@@ -379,8 +379,11 @@ pub(crate) fn drawn(
     {
         return Ok(());
     }
-    let key = doctwill_core::sha256(bytes);
-    if let Some(&first) = session.drawn.get(&key) {
+    // A digest takes longer than looking for words in a picture that has none. It is needed for
+    // one with words, and to find such a picture again, which then has as many bytes.
+    let alike = session.drawn.get(&bytes.len());
+    let known = alike.map(|alike| (doctwill_core::sha256(bytes), alike));
+    if let Some(&first) = known.as_ref().and_then(|(key, alike)| alike.get(key)) {
         let mut reading = out.doc.readings[first].clone();
         reading.source = source;
         reading.start_block = out.doc.blocks.len();
@@ -390,6 +393,7 @@ pub(crate) fn drawn(
         out.doc.readings.push(reading);
         return Ok(());
     }
+    let key = known.map(|(key, _)| key);
     let (kind, said) = match pictures::said(bytes, &out.limits) {
         Ok(Some(found)) => found,
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
@@ -410,6 +414,7 @@ pub(crate) fn drawn(
     {
         return Ok(());
     }
+    let key = key.unwrap_or_else(|| doctwill_core::sha256(bytes));
     // Which pictures the file crops or draws at no size is looked up once, at the first
     // picture with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
@@ -469,7 +474,8 @@ pub(crate) fn drawn(
         same_as: None,
         reason: None,
     });
-    session.drawn.insert(key, index);
+    let alike = session.drawn.entry(bytes.len()).or_default();
+    alike.insert(key, index);
     Ok(())
 }
 

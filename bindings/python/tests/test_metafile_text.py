@@ -199,6 +199,25 @@ def test_a_picture_repeated_in_a_file_has_its_text_once():
     assert first["status"] == "read" and again["status"] == "repeat" and again["same_as"] == 0
 
 
+def test_pictures_of_one_length_are_told_apart_by_their_bytes():
+    def label(text):
+        return ("emf", emf(font(1, 20), run(10, 20, text)))
+
+    assert len(label("Pump 1")[1]) == len(label("Tank 2")[1]) == len(label("      ")[1])
+    pictures = (
+        label("      "),
+        label("Pump 1"),
+        label("      "),
+        label("Tank 2"),
+        label("Pump 1"),
+        label("Tank 2"),
+    )
+    doc = doctwill.load_bytes("plan.docx", word(*pictures))
+    assert doc.content.count("Pump 1") == doc.content.count("Tank 2") == 1
+    found = [(r["status"], r.get("same_as")) for r in doc.to_dict()["readings"]]
+    assert found == [("read", None), ("read", None), ("repeat", 0), ("repeat", 1)]
+
+
 def test_records_that_break_off_keep_the_text_before_them():
     broken = emr(84, pack("4iIffiiIII4iI", 0, 0, 319, 159, 1, 1.0, 1.0, 10, 90, 400, 76, 0, 0, 0, 0, 0, 0))
     doc = doctwill.load_bytes("plan.docx", word(("emf", emf(font(1, 20), run(10, 20, "Kept"), broken))))
