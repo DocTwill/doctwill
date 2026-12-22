@@ -81,6 +81,25 @@ def test_a_heading_in_the_middle_of_its_drawn_cell(tmp_path):
     assert (1, 2, 1, 2, "Strong") in cells(load(path))
 
 
+@pytest.mark.parametrize("gap", [1.6, 2.8])
+def test_double_rules_make_no_empty_rows_and_columns(tmp_path, gap):
+    lines = [line(NAMES), *map(line, BODY)]
+    level = [(n + d / STEP, *SIDES) for n in range(1, 5) for d in (0, gap)]
+    level += [(0, *SIDES), (5, *SIDES)]
+    upright = [(x + d, 0, 5) for x in WALLS for d in (0, gap)] + [(x, 0, 5) for x in [*SIDES, 170, 270]]
+    doc = load(draw(tmp_path / "double.pdf", lines, level, upright))
+    assert rows(doc.content) == [NAMES, *BODY]
+
+
+# Labels and values that stand so close to the rule between them that only the rule parts them.
+CLOSE = [
+    ["Place", "Rain", "Wind"],
+    ["Tarn valley", "812 mm", "west"],
+    ["Orb coast", "640 mm", "north"],
+    ["Lys plain", "715 mm", "south"],
+]
+
+
 def test_a_label_covers_the_rows_that_are_drawn_beside_it(tmp_path):
     middles = [170, 250, 290]
     lines = [
@@ -203,6 +222,22 @@ def test_a_rule_between_numbers_and_names_makes_a_table(tmp_path):
     level = [(n, 56, 150) for n in (0, 1, 7)]
     doc = load(draw(tmp_path / "trees.pdf", lines, level, [(80, 0, 7)]))
     assert rows(doc.content) == [[text for _, text in line] for line in lines]
+
+
+@pytest.mark.parametrize("over", [0, 1.2])
+def test_a_box_close_to_the_rules_of_its_cell_adds_no_rows(tmp_path, over):
+    fields = [["Surname", "Name"], ["Born in", "Date"], ["Street", "Number"]]
+    level, upright, lines = [(6, 56, 344)], [(x, 0, 6) for x in (56, 200, 344)], []
+    for n, (left, right) in enumerate(fields):
+        lines += [[(-60, left), (-204, right)], []]
+        a, b = 2 * n + 2.2 / STEP, 2 * n + 2 - 2.2 / STEP
+        level += [(2 * n, 56, 344), (a, 110, 199), (b, 110, 199)]
+        upright += [(110, a, b), (199, a, b)]
+    # A frame around a cell, painted a little above the outer rule.
+    level.append((-over / STEP, 200, 344))
+    upright += [(200, -over / STEP, 2), (344, -over / STEP, 2)]
+    doc = load(draw(tmp_path / "form.pdf", lines, level, upright))
+    assert rows(doc.content) == [[left, "", right] for left, right in fields]
 
 
 @pytest.mark.parametrize("where", ["above", "below"])

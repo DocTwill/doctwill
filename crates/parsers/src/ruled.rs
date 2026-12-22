@@ -112,6 +112,22 @@ fn join(mut edges: Vec<Edge>) -> Vec<Edge> {
     result
 }
 
+/// The rules with those that stand closer to each other than any text could between them as one:
+/// double rules, and the sides of two parts of a table that do not quite meet.
+fn single(edges: &[Edge]) -> Vec<Edge> {
+    let mut edges = edges.to_vec();
+    edges.sort_by(|a, b| a.axis.total_cmp(&b.axis));
+    let (mut first, mut last) = (f32::MIN, f32::MIN);
+    for e in &mut edges {
+        if e.axis - last >= 3. {
+            first = e.axis;
+        }
+        last = e.axis;
+        e.axis = first;
+    }
+    edges
+}
+
 fn axes(edges: &[Edge]) -> Vec<f32> {
     let mut a: Vec<_> = edges.iter().map(|e| e.axis).collect();
     a.sort_by(f32::total_cmp);
@@ -272,7 +288,7 @@ fn build(
     page: &[Edge],
     rules: &dyn Deref<Target = Rules>,
 ) -> Option<Region> {
-    let mut v = v.to_vec();
+    let (h, mut v) = (&single(h)[..], single(v));
     v.extend(open_sides(h, &v, texts));
     let v = &v[..];
     let xs = axes(v);
