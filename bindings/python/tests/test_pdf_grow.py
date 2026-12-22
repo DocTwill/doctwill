@@ -182,3 +182,27 @@ def test_a_table_of_words_above_the_prose_before_the_values_is_one(tmp_path):
     content = doctwill.load(path)
     assert [tuple(row) for row in rows(content.content)] == [*boats, *ACCOUNT]
     assert len(content.tables) == 2
+
+
+def fields(page, y, row, ends):
+    """A row whose first field stands at the margin and whose others end at these places. A percent sign
+    and a bracket hang out to the right."""
+    page.drawString(72, y, row[0])
+    for x, text in zip(ends, row[1:]):
+        hang = width(text[-1]) if text[-1:] in ("%", ")") else 0
+        right(page, x + hang, y, text)
+
+
+def test_a_table_with_its_years_takes_the_place_of_one_without(tmp_path):
+    path = tmp_path / "account.pdf"
+    page = canvas(path)
+    years = ("", "2018", "2017")
+    group = "Income of the harbour and of its boats"
+    page.setFont("Helvetica", 10)
+    fields(page, 700, years, [430, 500])
+    page.drawString(72, 685, group)
+    values(page, 670)
+    page.save()
+    content = doctwill.load(path)
+    assert [tuple(row) for row in rows(content.content)] == [years, (group, "", ""), *ACCOUNT]
+    assert len(content.tables) == 1

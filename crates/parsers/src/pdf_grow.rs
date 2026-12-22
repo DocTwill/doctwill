@@ -7,7 +7,7 @@
 use super::{
     columns::enumerator,
     compose::{Body, Part, displayed},
-    merged::fields,
+    merged::{cells, fields, rule},
     paint::{Cell, Piece, Row, cell_text},
 };
 use doctwill_core::{Merge, Shown, is_currency};
@@ -334,8 +334,16 @@ fn words(text: &str) -> Vec<String> {
 struct Line<'a> {
     text: &'a str,
     words: Vec<String>,
-    /// Whether it belongs to a table already.
-    taken: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    /// A row of a table that a better one can replace.
+    Row,
+    /// Its place is taken: by a table that stays, or by code.
+    Taken,
 }
 
 /// The lines of a page in one of its readings, and which of them begin with a word.
@@ -379,17 +387,71 @@ impl<'a> Reading<'a> {
         })
     }
 
-    /// These lines for one table alone. There are none if the reading has it as a table, or if
-    /// other words stand between them.
-    fn take(&mut self, table: &[Vec<String>]) -> Option<Range<usize>> {
-        let range = self.find(table)?;
-        let own = &mut self.lines[range.clone()];
-        if own.iter().any(|line| line.taken) {
-            return None;
+    /// The lines for each of some tables, from the top of the page. There are none if other words stand
+    /// between its own, or if the reading has these lines as a table that is no worse. Tables that
+    /// follow each other can take the place of one.
+    fn take(&self, tables: &[&[Vec<String>]]) -> Vec<(Range<usize>, usize)> {
+        let places = tables.iter().enumerate();
+        let places = places.filter_map(|(n, table)| Some((self.find(table)?, n)));
+        let mut places: Vec<(Range<usize>, usize)> = places.collect();
+        places.sort_by_key(|(range, n)| (range.start, *n));
+        places.dedup_by(|next, last| next.0.start < last.0.end);
+        let row = |n: usize| self.lines.get(n).is_some_and(|l| l.kind == Kind::Row);
+        let cut = |n: usize| n.checked_sub(1).is_some_and(row) && row(n);
+        let mut out = Vec::new();
+        for run in places.chunk_by(|(a, _), (b, _)| a.end == b.start && cut(a.end)) {
+            let (from, to) = (run[0].0.start, run[run.len() - 1].0.end);
+            let own = &self.lines[from..to];
+            let has = |kind: Kind| own.iter().any(|l| l.kind == kind);
+            let new: Vec<_> = run.iter().map(|(_, n)| tables[*n]).collect();
+            let stays = || cut(from) || cut(to) || !improve(own, &new);
+            if !(has(Kind::Taken) || has(Kind::Row) && stays()) {
+                out.extend_from_slice(run);
+            }
         }
-        own.iter_mut().for_each(|line| line.taken = true);
-        Some(range)
+        out
     }
+}
+
+/// Whether some tables are better than the one that some lines show with the same words. More values
+/// stand in a field of their own there. Or they have as many, and lines of text are rows of several
+/// fields there, or they are several tables with names of their own, and one has no use for all
+/// columns.
+fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
+    let filled = |f: &&String| !f.trim().is_empty();
+    let values = |rows: &[Vec<String>]| {
+        let fields = rows.iter().flatten().filter(filled);
+        fields.filter(|f| value(&plain(f))).count()
+    };
+    let named = |table: &&[Vec<String>]| {
+        let mut names = table
+            .iter()
+            .take(1)
+            .flatten()
+            .skip(1)
+            .filter(filled)
+            .peekable();
+        names.peek().is_some() && names.all(|f| label(f))
+    };
+    let wide = |rows: &[Vec<String>]| rows.first().map_or(0, Vec::len);
+    let rows = lines.iter().filter(|l| l.kind == Kind::Row);
+    let rows = rows.filter(|l| !rule(l.text)).map(|l| cells(l.text));
+    let rows: Vec<Vec<String>> = rows.collect();
+    let new: usize = tables.iter().map(|rows| values(rows)).sum();
+    let old = values(&rows);
+    if new != old {
+        return new > old;
+    }
+    // A row of one field at the end is a line of text as well. One at the top can be a name over
+    // several columns.
+    let line = |row: &&Vec<String>| row.iter().filter(filled).count() < 2;
+    let below = (tables.last()).map_or(0, |t| t.iter().rev().take_while(line).count());
+    let texts = lines
+        .iter()
+        .filter(|l| l.kind == Kind::Text && !l.words.is_empty());
+    let less = |table: &&[Vec<String>]| wide(table) < wide(&rows);
+    let several = || tables.iter().all(named) && tables.iter().any(less);
+    texts.count() > below || tables.len() > 1 && several()
 }
 
 /// A table in the lines of a view.
@@ -428,14 +490,11 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
     let lines = (parts.iter().map(line)).map(|(words, taken)| Line {
         text: "",
         words,
-        taken,
+        kind: if taken { Kind::Taken } else { Kind::Text },
     });
-    let mut reading = Reading::of(lines.collect());
-    let mut found: Vec<_> = (tables.into_iter())
-        .filter_map(|rows| Some((reading.take(&rows)?, rows)))
-        .collect();
-    found.sort_by_key(|(range, _)| range.start);
-    let mut found = found.into_iter().peekable();
+    let reading = Reading::of(lines.collect());
+    let rows: Vec<_> = tables.iter().map(Vec::as_slice).collect();
+    let mut found = reading.take(&rows).into_iter().peekable();
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
     for (n, part) in parts.into_iter().enumerate() {
         let Some((range, _)) = found.peek().filter(|(range, _)| range.contains(&n)) else {
@@ -452,8 +511,8 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
         let table = out.last_mut().unwrap();
         table.rect = around(table.rect, part.rect);
         if last {
-            let (_, rows) = found.next().unwrap();
-            table.body = Body::Table(rows, Vec::new());
+            let (_, n) = found.next().unwrap();
+            table.body = Body::Table(tables[n].clone(), Vec::new());
         }
     }
     out
@@ -466,49 +525,53 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
-/// A view with tables in the place of the lines that hold their words, and the shapes of these
-/// tables.
+/// A view with tables in the place of the lines that hold their words, or of a worse table with these
+/// words, and the shapes of these tables.
 pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
     if tables.is_empty() {
         return None;
     }
-    let mut code = false;
+    let (mut code, mut rows) = (false, false);
+    let mut ahead = view.lines().skip(1);
     let lines = view.lines().map(|text| {
         let line = text.trim_start();
         let fence = line.starts_with("```");
         code ^= fence;
-        Line {
-            text,
-            words: words(text),
-            taken: code || fence || line.starts_with(['|', '<']),
-        }
+        // Rows without a rule below the first one are no table, but the lines of a page that was read
+        // row by row.
+        rows = line.starts_with('|') && (rows || ahead.clone().next().is_some_and(rule));
+        ahead.next();
+        let kind = if code || fence || line.starts_with('<') {
+            Kind::Taken
+        } else if rows {
+            Kind::Row
+        } else {
+            Kind::Text
+        };
+        let words = words(text);
+        Line { text, words, kind }
     });
-    let mut reading = Reading::of(lines.collect());
-    let mut found: Vec<(Range<usize>, String)> = Vec::new();
-    let mut shapes = Vec::new();
-    for table in tables {
-        let Body::Table(rows, merges) = &table.body else {
-            continue;
-        };
-        let Some(range) = reading.take(rows) else {
-            continue;
-        };
-        shapes.push(shape(rows, merges));
-        found.push((range, pipes(rows)));
-    }
+    let reading = Reading::of(lines.collect());
+    let tables = tables.iter().filter_map(|table| match &table.body {
+        Body::Table(rows, merges) => Some((&rows[..], &merges[..])),
+        _ => None,
+    });
+    let (tables, merges): (Vec<_>, Vec<_>) = tables.unzip();
+    let found = reading.take(&tables);
     if found.is_empty() {
         return None;
     }
-    found.sort_by_key(|(range, _)| range.start);
+    let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
+    let shapes = shapes.collect();
     let mut out = String::with_capacity(view.len() + 256);
     let mut at = 0;
-    for (range, table) in found {
+    for (range, n) in found {
         for line in &reading.lines[at..range.start] {
             out.push_str(line.text);
             out.push('\n');
         }
         out.push('\n');
-        out.push_str(&table);
+        out.push_str(&pipes(tables[n]));
         out.push_str("\n\n");
         at = range.end;
     }
@@ -576,6 +639,27 @@ mod tests {
         assert!(place(torn, &[table(&FLEET)]).is_none());
         let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
         assert!(place(has, &[table(&FLEET)]).is_none());
+    }
+
+    #[test]
+    fn a_table_of_the_view_takes_no_line_from_below_but_a_row_of_several_fields() {
+        let view = "| Boats | | Weight |\n|---|---|---|\n| 1 | | 1,536 |\n| | Total | 3,087 |\n\n";
+        let rows: [&[&str]; 3] = [
+            &["Boats", "", "Weight"],
+            &["1", "", "1,536"],
+            &["", "Total", "3,087"],
+        ];
+        let with = |more: &[&[&str]]| [table(&[&rows[..], more].concat())];
+        let text = [view, "Mean = 3,087/2\n\n## Results"].concat();
+        assert!(
+            place(
+                &text,
+                &with(&[&["Mean = 3,087/2", "", ""], &["Results", "", ""]])
+            )
+            .is_none()
+        );
+        let text = [view, "Boats of a day none"].concat();
+        assert!(place(&text, &with(&[&["Boats of a day", "", "none"]])).is_some());
     }
 
     #[test]

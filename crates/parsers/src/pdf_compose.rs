@@ -1597,8 +1597,15 @@ pub(super) fn recover(
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
+    // The tables of a reading that is refused are still tables. Each of them goes only where the view
+    // has its words and no others.
+    let tables = |parts: Vec<Part>, titled: Option<String>| {
+        let tables = grow::tables(parts);
+        let better = titled.is_some() || !tables.is_empty();
+        better.then_some(Better::View(titled, tables))
+    };
     if kept.broken() {
-        return None;
+        return tables(parts, None);
     }
     let parts = grow::add(parts, view);
     let whole = || {
@@ -1612,16 +1619,17 @@ pub(super) fn recover(
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
     if !evidence.against(view) && !(lists && whole()) && !listed(&mut evidence) {
         let titled = titles_first(view, &parts);
-        let tables = grow::tables(parts);
-        let better = titled.is_some() || !tables.is_empty();
-        return better.then_some(Better::View(titled, tables));
+        return tables(parts, titled);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
-    (super::pdf_evidence::keeps_words(&before, &after)
+    let keeps = super::pdf_evidence::keeps_words(&before, &after)
         && keeps_values(values, &before, &text, &after)
-        && keeps_numbers(&before, &after))
-    .then_some(Better::Page(parts))
+        && keeps_numbers(&before, &after);
+    match keeps {
+        true => Some(Better::Page(parts)),
+        false => tables(parts, None),
+    }
 }
 
 /// A reading of a page with ruled tables, checked against the first view of
