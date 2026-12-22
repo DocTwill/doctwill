@@ -5,7 +5,7 @@
 //! slide, and which texts lie wholly under an opaque picture or box: an old version, the prompts of a
 //! template, what somebody parked beside the slide. What an animation names can come to show.
 use super::{
-    letters::{self, Style},
+    letters::{self, Said, Style},
     package::{self, Package},
     slides::{Kind, Shape, scan},
     xml::Tags,
@@ -15,6 +15,7 @@ use crate::{
     pictures,
     sheet_media::links,
     slide_order::{self, Letters, Node, Order, Side, Thing},
+    slide_titles::{self, Text},
     threads::Table,
 };
 use doctwill_core::{Format, Limits};
@@ -116,6 +117,12 @@ impl Spot {
     fn area(&self) -> f64 {
         let [left, top, right, bottom] = self.sides;
         (right - left).max(0.0) * (bottom - top).max(0.0)
+    }
+
+    /// Whether a line in it runs across the slide. Letters are not mirrored with their frame.
+    fn level(&self) -> bool {
+        let [a, b, c, d, ..] = self.space.0;
+        d > 0.0 && b.abs() < a.abs() / 1000.0 && c.abs() < d / 1000.0
     }
 
     /// The share of the slide that it takes.
@@ -331,6 +338,42 @@ pub(super) struct Look {
     pub filled: Vec<usize>,
     /// The order of reading, if it is not that of the file.
     pub order: Option<Order>,
+    /// The title, if no placeholder says so.
+    pub title: Option<Title>,
+}
+
+/// The title of a slide.
+#[derive(Clone, Copy)]
+pub(super) struct Title {
+    pub at: usize,
+    /// Where the first paragraph of its text begins, and the first one that is not the title any more.
+    pub cut: Option<(usize, usize)>,
+}
+
+/// The texts that one sees on a slide.
+#[derive(Default)]
+struct Texts {
+    all: Vec<Text>,
+    /// The shape of each, and where its first paragraph begins in the markup of that.
+    from: Vec<(usize, usize)>,
+}
+
+impl Texts {
+    /// Where one sees the letters of a shape.
+    fn seen(&self, at: usize) -> Option<[f64; 4]> {
+        let own = self.from.binary_search_by_key(&at, |(shape, _)| *shape);
+        Some(self.all[own.ok()?].seen)
+    }
+
+    /// The one that is the title by its looks.
+    fn title(&self, shapes: &[Shape], height: f64) -> Option<Title> {
+        let (found, lines) = slide_titles::title(&self.all, height)?;
+        let (at, from) = self.from[found];
+        let start = shapes[at].span.start;
+        let below = self.all[found].lines.get(lines);
+        let cut = below.map(|line| (start + from, start + line.at));
+        Some(Title { at, cut })
+    }
 }
 
 /// What the slides of a deck share, also those that several threads read.
@@ -522,7 +565,8 @@ impl<'a> Scene<'a> {
         let Some(size) = deck else {
             // Nobody can tell what lies beside a slide of an unknown size, but its shapes have an order.
             let size = reach(&spots);
-            let order = self.order(package, xml, shapes, &spots, &BTreeSet::new(), size);
+            let look = (&*spots, &BTreeSet::new(), &Texts::default(), None);
+            let order = self.order(package, xml, shapes, look, size);
             return Look {
                 order,
                 ..Look::default()
@@ -550,12 +594,75 @@ impl<'a> Scene<'a> {
         if !pictures.is_empty() {
             self.pictures.insert(self.part.clone(), pictures);
         }
-        let order = self.order(package, xml, shapes, &spots, &gone, size);
+        let texts = self.texts(package, xml, shapes, &spots, &gone, size);
+        let title = texts.title(shapes, size[1]);
+        let look = (&*spots, &gone, &texts, title);
+        let mut order = self.order(package, xml, shapes, look, size);
+        // What is cut off from the title follows it.
+        if let (None, Some(Title { at, cut: Some(_) })) = (&order, title) {
+            order = Some(slide_order::leading(&nodes(shapes), at));
+        }
         Look {
             unseen: gone.into_iter().collect(),
             filled,
             order,
+            title,
         }
+    }
+
+    /// The texts that one sees on a slide without words in a placeholder for its title.
+    fn texts(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+        spots: &[Option<Spot>],
+        gone: &BTreeSet<usize>,
+        size: [f64; 2],
+    ) -> Texts {
+        let mut texts = Texts::default();
+        if (0..shapes.len()).any(|at| shapes[at].titled() && !gone.contains(&at)) {
+            return texts;
+        }
+        for (at, (shape, spot)) in shapes.iter().zip(spots).enumerate() {
+            let shows = |spot: &Spot| !gone.contains(&at) && !spot.beside(size);
+            let Some(spot) = spot.filter(shows) else {
+                continue;
+            };
+            let mut said = Said::default();
+            let mut seen = spot.sides;
+            if shape.kind == Kind::Text && shape.filled && !foot(shape) {
+                let usual = self.usual(package, shape);
+                let markup = &xml[shape.span.clone()];
+                seen = letters::read(markup, &usual, spot.sides, Some(&mut said));
+            }
+            if said.lines.is_empty() && !shape.table {
+                continue;
+            }
+            texts.from.push((at, said.from));
+            texts.all.push(Text {
+                lines: said.lines,
+                seen,
+                level: spot.level() && !said.down,
+                listed: shape.holder.is_some(),
+            });
+        }
+        texts
+    }
+
+    /// What holds for the letters of a text that says nothing of them.
+    fn usual(&mut self, package: &mut Package<'_>, shape: &Shape) -> Style {
+        let Some(own) = shape.holder else {
+            return self.shared.deck(package).1;
+        };
+        if let Some(holder) = self.holder(package, own) {
+            return holder.letters;
+        }
+        // The master knows the letters of a placeholder that the layout does not have.
+        let layout = self.layout.as_deref();
+        let master = layout.and_then(|layout| layout.master.as_deref().or(Some(layout)));
+        let of = usize::from(own.0 != Family::Title);
+        master.map_or_else(Style::default, |master| master.letters[of])
     }
 
     /// The order of reading of the shapes, if their places contradict the order of the file.
@@ -564,18 +671,15 @@ impl<'a> Scene<'a> {
         package: &mut Package<'_>,
         xml: &str,
         shapes: &[Shape],
-        spots: &[Option<Spot>],
-        gone: &BTreeSet<usize>,
+        (spots, gone, texts, title): (&[Option<Spot>], &BTreeSet<usize>, &Texts, Option<Title>),
         size: [f64; 2],
     ) -> Option<Order> {
-        let nodes = shapes.iter().map(|shape| Node {
-            owner: shape.owner,
-            group: shape.kind == Kind::Group,
-        });
-        let nodes: Vec<Node> = nodes.collect();
+        let nodes = nodes(shapes);
         let single = |at: usize| {
             let spot = spots[at].filter(|spot| !gone.contains(&at) && !spot.beside(size))?;
-            thing(&shapes[at], &spot, size)
+            let thing = thing(&shapes[at], &spot, size)?;
+            let title = thing.title || title.is_some_and(|title| title.at == at);
+            Some(Thing { title, ..thing })
         };
         let side = self.side;
         // The frame of a text says little about its place, unless one sees the frame.
@@ -584,16 +688,12 @@ impl<'a> Scene<'a> {
             if shape.kind != Kind::Text || !shape.filled || !spot.upright || shape.framed() {
                 return None;
             }
-            let usual = match shape.holder {
-                Some(own) => self.holder(package, own).map(|holder| holder.letters),
-                None => Some(self.shared.deck(package).1),
-            };
+            if let Some(seen) = texts.seen(at) {
+                return Some(seen);
+            }
+            let usual = self.usual(package, shape);
             let markup = &xml[shape.span.clone()];
-            Some(letters::seen(
-                markup,
-                &usual.unwrap_or_default(),
-                spot.sides,
-            ))
+            Some(letters::seen(markup, &usual, spot.sides))
         };
         slide_order::order(&nodes, size, side, single, seen)
     }
@@ -683,14 +783,10 @@ impl<'a> Scene<'a> {
     /// a name that does not show. Such a title stays, unless another one shows or other words stand in
     /// its place: then it is what the slide was called before.
     fn keep_title(&self, gone: &mut [bool], shapes: &[Shape], spots: &[Option<Spot>]) {
-        let title = |at: usize| {
-            let holder = shapes[at].holder.map(|(family, _)| family);
-            shapes[at].filled && holder == Some(Family::Title)
-        };
-        if (0..shapes.len()).any(|at| title(at) && !gone[at]) {
+        if (0..shapes.len()).any(|at| shapes[at].titled() && !gone[at]) {
             return;
         }
-        let Some(at) = (0..shapes.len()).find(|&at| title(at) && gone[at]) else {
+        let Some(at) = (0..shapes.len()).find(|&at| shapes[at].titled() && gone[at]) else {
             return;
         };
         let replaced = spots[at].is_some_and(|spot| {
@@ -781,6 +877,15 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// The tree of the shapes.
+fn nodes(shapes: &[Shape]) -> Vec<Node> {
+    let node = |shape: &Shape| Node {
+        owner: shape.owner,
+        group: shape.kind == Kind::Group,
+    };
+    shapes.iter().map(node).collect()
+}
+
 /// As far as the shapes reach to the right and down.
 fn reach(spots: &[Option<Spot>]) -> [f64; 2] {
     [2, 3].map(|side| (spots.iter().flatten()).fold(1.0, |far, spot| spot.sides[side].max(far)))
@@ -819,12 +924,17 @@ pub(super) fn from_right(attributes: &str) -> bool {
     value.is_some_and(|value| matches!(value.as_bytes().get(1), Some(b'1' | b't')))
 }
 
+/// Whether a shape is a head, a foot, the date or the number of its slide.
+fn foot(shape: &Shape) -> bool {
+    use Family::{Date, Foot, Head, Number};
+    let holder = matches!(shape.holder, Some((Head | Foot | Date | Number, _)));
+    holder || shape.number && !shape.words
+}
+
 /// What a shape is for the order of reading, if it says or shows something at this spot. A foot stands
 /// behind all others anyway.
 fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
-    use Family::{Date, Foot, Head, Number, Title};
-    let family = shape.holder.map(|(family, _)| family);
-    if matches!(family, Some(Head | Foot | Date | Number)) || shape.number && !shape.words {
+    if foot(shape) {
         return None;
     }
     let picture = match shape.kind {
@@ -844,7 +954,7 @@ fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
         seen: spot.sides,
         words: shape.filled || shape.kind == Kind::Other,
         picture,
-        title: shape.filled && family == Some(Title),
+        title: shape.titled(),
     })
 }
 
