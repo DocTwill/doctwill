@@ -22,6 +22,8 @@ struct Fonts<'a> {
     /// Leave out fonts that have other names.
     names: Option<HashSet<String>>,
     seen: HashSet<ObjectRef>,
+    /// How many there are.
+    count: usize,
     /// Resources to look at.
     resources: Vec<Object>,
     maps: Vec<ObjectRef>,
@@ -42,6 +44,7 @@ impl<'a> Fonts<'a> {
             pdf,
             names,
             seen: HashSet::new(),
+            count: 0,
             resources: Vec::new(),
             maps: Vec::new(),
             missing: false,
@@ -108,6 +111,7 @@ impl<'a> Fonts<'a> {
                         self.missing |= font.is_some();
                         continue;
                     };
+                    self.count += 1;
                     self.glyphs |= font.contains_key("Resources");
                     let map = font.get("ToUnicode").and_then(Object::as_reference);
                     self.maps.extend(map.filter(|id| self.seen.insert(*id)));
@@ -150,11 +154,13 @@ pub(super) struct Corrected {
     pub unverified: usize,
     /// Whether the pages can be read in any order.
     pub steady: bool,
+    /// How many fonts the pages can use.
+    pub fonts: usize,
 }
 
 pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
     let fonts = Fonts::of(&pdf, pages, None);
-    let steady = !fonts.missing;
+    let (steady, count) = (!fonts.missing, fonts.count);
     let maps = fonts.maps;
     let mut unverified = maps.len();
     let mut copy = None;
@@ -180,6 +186,7 @@ pub(super) fn corrected(pdf: PdfDocument, pages: usize) -> Corrected {
         pdf: copy.unwrap_or(pdf),
         unverified,
         steady,
+        fonts: count,
     }
 }
 

@@ -51,7 +51,7 @@ use traced::Traced;
 
 mod alphabet;
 mod notes;
-mod scan;
+pub(crate) mod scan;
 mod shape;
 mod traced;
 
