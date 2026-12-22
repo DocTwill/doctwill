@@ -7,7 +7,7 @@ use doctwill_pdf::{
     layout::TextSpan,
     pipeline::{
         HeadingMarks,
-        converters::{Items, Look, depth, numbered_title},
+        converters::{Items, Look, depth, list_sign, may_mark, numbered_title, tick_box, unmarked},
     },
 };
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
@@ -89,6 +89,58 @@ pub(super) struct Context<'a> {
     pub boxes: &'a [crate::pdf_sheet::Area],
 }
 
+/// The items of lists in the first view of a page: the first letters of each, in the order of the
+/// alphabet, and how the view shows it.
+#[derive(Default)]
+struct Listed(Vec<(String, Shown)>);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Shown {
+    /// The blanks before the item.
+    indent: usize,
+    /// Whether its sign says something, as the box before an answer does, and stays.
+    sign: bool,
+}
+
+impl Listed {
+    fn of(view: &str) -> Self {
+        let mut code = false;
+        let mut items = Vec::new();
+        for line in view.lines() {
+            let text = line.trim_start_matches(' ');
+            code ^= text.starts_with("```");
+            let words = text.strip_prefix("- ");
+            let number = || text.split(' ').next().is_some_and(marker);
+            if code || words.is_none() && !number() {
+                continue;
+            }
+            let shown = Shown {
+                indent: line.len() - text.len(),
+                sign: words.is_some_and(|w| w.trim_start_matches('*').starts_with(list_sign)),
+            };
+            items.push((Self::key(words.unwrap_or(text)), shown));
+        }
+        items.sort();
+        Self(items)
+    }
+
+    /// The letters that tell an item from others.
+    fn key(text: &str) -> String {
+        clean_key(&displayed(text)).chars().take(24).collect()
+    }
+
+    /// The item that begins with these words.
+    fn find(&self, words: &str) -> Option<Shown> {
+        if self.0.is_empty() || !words.contains(char::is_alphabetic) {
+            return None;
+        }
+        let key = Self::key(words);
+        let at = self.0.partition_point(|(item, _)| *item < key);
+        let (item, shown) = self.0.get(at)?;
+        item.starts_with(&key).then_some(*shown)
+    }
+}
+
 struct Line<'a, 'b> {
     pieces: Vec<&'b Piece<'a>>,
     x0: f32,
@@ -97,8 +149,10 @@ struct Line<'a, 'b> {
     em: f32,
     bold: bool,
     chars: usize,
-    /// Whether it begins with a dash that is the sign of an item.
-    dash: bool,
+    /// Whether it begins with the sign of an item that can also be a part of a text.
+    sign: bool,
+    /// The item of the first view that begins with it.
+    shown: Option<Shown>,
     /// Whether the number or the sign of an item stands before it in a field of its own.
     item: bool,
 }
@@ -122,16 +176,33 @@ impl<'a, 'b> Line<'a, 'b> {
             y: pieces[0].y,
             bold: count[1] > 0 && count[0] == 0,
             chars: count[0] + count[1],
-            dash: false,
+            sign: false,
+            shown: None,
             item: false,
             pieces,
         }
+    }
+    /// Looks for the line among the items of the first view. Only the lines around it tell whether a
+    /// dash or the letter "o" is the sign of an item, and that view has looked at them.
+    fn look_up(&mut self, listed: &Listed) {
+        let first = self.first();
+        let sign = first == "o" || first.starts_with(may_mark);
+        if !sign && !marker(first) {
+            return;
+        }
+        let text: Vec<String> = self.pieces.iter().map(|p| p.text()).collect();
+        let text = text.join(" ");
+        let mut words = text.trim_start().chars();
+        words.by_ref().take(usize::from(sign)).for_each(drop);
+        self.shown = listed.find(words.as_str());
+        self.sign |= sign && self.shown.is_some();
     }
     fn first(&self) -> &str {
         let text = self.pieces[0].bits[0].text;
         text.split_whitespace().next().unwrap_or("")
     }
-    // A bullet stands apart from the word after it: in ◦C the circle is a degree.
+    // A bullet stands apart from the word after it: in ◦C the circle is a degree. A row of boxes
+    // stands before the answers to one question.
     fn bullet(&self) -> bool {
         let bits = &self.pieces[0].bits;
         let apart = || {
@@ -139,7 +210,12 @@ impl<'a, 'b> Line<'a, 'b> {
             let apart = || next.is_none_or(|next| paint::space(&bits[0], next) == " ");
             bits[0].apart().unwrap_or_else(apart)
         };
-        self.dash || bits[0].text.starts_with(bullet) && apart()
+        let row = || {
+            let text = self.pieces.iter().flat_map(|p| &p.bits).map(|b| b.text);
+            let boxes = text.flat_map(str::chars).filter(|c| tick_box(*c));
+            bits[0].text.starts_with(tick_box) && boxes.take(3).count() == 3
+        };
+        self.sign || bits[0].text.starts_with(bullet) && apart() && !row()
     }
     fn last(&self) -> &str {
         self.pieces
@@ -187,7 +263,7 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
             && let Some(sign) = sign(r)
         {
             line.item = items;
-            line.dash = dashes && sole(&sign);
+            line.sign = dashes && sole(&sign);
         }
     }
     out
@@ -211,15 +287,13 @@ fn numbered_lines(rows: &[Row]) -> bool {
     on >= 2 && on * 4 >= all
 }
 
-pub(super) const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇❏❑❍⚫⚪♦▸";
-
 fn dash(c: char) -> bool {
     matches!(c, '-' | '–' | '—' | '−')
 }
 
 /// The sign before an item of a list. The signs of many symbol fonts have a code for private use.
-fn bullet(c: char) -> bool {
-    BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}')
+pub(super) fn bullet(c: char) -> bool {
+    list_sign(c) || matches!(c, '\u{e000}'..='\u{f8ff}')
 }
 
 // "1.", "(a)", "iv)" at the start of a line.
@@ -490,6 +564,7 @@ struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
+    listed: Listed,
     body: f32,
     height: f32,
     boxes: &'c [crate::pdf_sheet::Area],
@@ -656,7 +731,10 @@ impl Evidence {
 
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
-        let lines = lines(rows);
+        let mut lines = lines(rows);
+        for line in &mut lines {
+            line.look_up(&self.listed);
+        }
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)
@@ -714,15 +792,20 @@ impl Composer<'_> {
             return;
         };
         let known = self.headings.get(&clean_key(&plain)).copied();
-        let item = lines[0].bullet();
+        let (item, shown) = (lines[0].bullet(), lines[0].shown);
         let paragraph = || {
             let text = paragraph(lines, Some(self.links));
             // The sign can be as bold as its text.
             let (marks, rest) = text.split_at(text.len() - text.trim_start_matches('*').len());
-            match rest.strip_prefix(|c| bullet(c) || dash(c)) {
-                Some(rest) if item => format!("- {marks}{}", rest.trim_start()),
-                _ => text,
+            let sign = rest.chars().next().filter(|c| *c == 'o' || may_mark(*c));
+            let Some(sign) = sign.filter(|_| item) else {
+                return text;
+            };
+            if shown.map_or(tick_box(sign), |shown| shown.sign) {
+                return format!("- {marks}{rest}");
             }
+            let words = rest[sign.len_utf8()..].trim_start_matches(|c| c == sign && list_sign(c));
+            format!("- {marks}{}", words.trim_start())
         };
         let place = self.parts.len();
         let tagged = || {
@@ -750,8 +833,10 @@ impl Composer<'_> {
                 Body::Heading(plain, tagged().unwrap_or(n))
             }
             None => {
-                let text = paragraph();
+                let mut text = paragraph();
                 let small = text.starts_with(char::is_lowercase);
+                let indent = shown.map_or(0, |shown| shown.indent).min(self.inside());
+                text.insert_str(0, &" ".repeat(indent));
                 if let Some(last) = self.parts.last().and_then(Part::text)
                     && (item || small)
                 {
@@ -765,6 +850,16 @@ impl Composer<'_> {
             }
         };
         self.parts.push(Part { rect, body });
+    }
+
+    /// How far an item can be indented here: up to the words of the item right before it.
+    fn inside(&self) -> usize {
+        let last = self.parts.last().and_then(Part::text).unwrap_or("");
+        let text = last.trim_start_matches(' ');
+        match text.split(' ').next() {
+            Some(sign) if sign == "-" || marker(sign) => last.len() - text.len() + sign.len() + 1,
+            _ => 0,
+        }
     }
 
     /// The items of a list in large type are no headings.
@@ -785,6 +880,23 @@ impl Composer<'_> {
             .filter(|(at, _)| items.contains(*at))
         {
             self.parts[at].body = Body::Text(text);
+        }
+    }
+
+    /// Writes the number of an item outside its bold words, as the first view does.
+    fn numbers(&mut self) {
+        let line = |part: &Part| match &part.body {
+            Body::Text(text) if !text.contains('\n') => Some(text.clone()),
+            _ => None,
+        };
+        let texts: Vec<String> = self.parts.iter().filter_map(line).collect();
+        if !texts.iter().any(|text| text.trim_start().starts_with('*')) {
+            return;
+        }
+        let texts = unmarked(&texts.join("\n"));
+        let parts = self.parts.iter_mut().filter(|part| line(part).is_some());
+        for (part, text) in parts.zip(texts.split('\n')) {
+            part.body = Body::Text(text.to_owned());
         }
     }
 
@@ -1030,6 +1142,7 @@ fn compose<'a>(
         links: ctx.links,
         marks: ctx.marks,
         headings,
+        listed: ctx.view.map(Listed::of).unwrap_or_default(),
         body: body_size(&pieces),
         height: ctx.height,
         boxes: ctx.boxes,
@@ -1163,6 +1276,7 @@ fn compose<'a>(
         }
     }
     composer.lists();
+    composer.numbers();
     Some((composer.parts, composer.evidence))
 }
 
@@ -1949,6 +2063,90 @@ mod tests {
         TABLE.iter().map(row).collect()
     }
 
+    /// The lines of a page whose first view is known, with their marks.
+    fn beside(spans: &[TextSpan], view: Option<&str>) -> Vec<String> {
+        let links = Links::default();
+        let ctx = Context {
+            regions: &[],
+            links: &links,
+            view,
+            marks: None,
+            height: 792.,
+            blanks: &[],
+            boxes: &[],
+        };
+        let line = |part: Part| match part.body {
+            Body::Heading(text, level) => format!("{} {text}", "#".repeat(level.into())),
+            Body::Text(text) => text,
+            _ => String::new(),
+        };
+        let (parts, _) = read(spans, &ctx).unwrap();
+        parts.into_iter().map(line).collect()
+    }
+
+    #[test]
+    fn items_that_the_first_view_knows_begin_here_too() {
+        let rows = [
+            (72., "", "The board keeps these records of the past year:"),
+            (90., "o", "accounts with all their receipts"),
+            (108., "−", "from the shop and the workshop"),
+            (108., "−", "from the hall"),
+            (90., "o", "minutes of the meetings"),
+            (90., "☑", "letters that need an answer"),
+            (90., "☛", "photographs"),
+        ];
+        let mut spans = Vec::new();
+        for (i, (x, sign, text)) in rows.into_iter().enumerate() {
+            let y = 700. - 14. * i as f32;
+            if !sign.is_empty() {
+                spans.push(run(sign, x, y, 5., spans.len()));
+            }
+            spans.push(run(text, x + 18., y, 5., spans.len()));
+        }
+        let view = "The board keeps these records of the past year:
+
+- accounts with all their receipts
+  - from the shop and the workshop
+  - from the hall
+- minutes of the meetings
+- ☑ letters that need an answer
+
+☛ photographs";
+        let lines: Vec<&str> = view.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(beside(&spans, Some(view)), lines);
+        // Without that view the letter and the dash can be parts of the text.
+        let alone = beside(&spans, None);
+        assert!(alone[1].starts_with("o accounts with all their receipts − from"));
+        // A box begins an item in any case, and no title however large it is.
+        assert!(alone.contains(&"- ☑ letters that need an answer".to_owned()));
+        let mut large = spans.clone();
+        for span in large.iter_mut().skip(9).take(2) {
+            (span.font_size, span.bbox.height) = (18., 18.);
+        }
+        let large = beside(&large, None);
+        assert!(
+            large.contains(&"- ☑ letters that need an answer".to_owned()),
+            "{large:?}"
+        );
+        // A row of boxes is no item.
+        spans.push(run("☐ paid ☐ sent ☐ filed", 90., 588., 5., spans.len()));
+        let row = beside(&spans, None);
+        assert_eq!(
+            row.last().map(String::as_str),
+            Some("☐ paid ☐ sent ☐ filed")
+        );
+        // An item stands no deeper than the words of the item before it.
+        let deep = view.replace("- accounts with all their receipts\n", "");
+        assert_eq!(
+            beside(&spans, Some(&deep))[1],
+            "o accounts with all their receipts"
+        );
+        assert_eq!(
+            beside(&spans, Some(&deep))[2],
+            "- from the shop and the workshop"
+        );
+    }
+
     #[test]
     fn a_word_painted_in_two_runs_stays_whole_whatever_is_painted_between() {
         // The name of the journal is painted in two runs that touch, as a form
@@ -2343,14 +2541,13 @@ mod tests {
         assert_eq!(reading(&spans, &torn), Some(5));
         let table = format!("{title}\n\n| {} |\n|---|", items.join(" "));
         assert_eq!(reading(&spans, &table), None);
-        // The view knows more signs than this reading does.
+        // The view knows items without signs from the tags of the page.
         let (mut signs, mut known) = (spans, torn);
         for (i, work) in ["Paint the fence", "Clean the roof", "Mend the shed"]
             .iter()
             .enumerate()
         {
             let y = 500. - 14. * i as f32;
-            signs.push(run("o", 90., y, 5., signs.len()));
             signs.push(run(work, 108., y, 5., signs.len()));
             known += &format!("\n- {work}");
         }

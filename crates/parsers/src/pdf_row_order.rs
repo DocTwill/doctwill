@@ -2,7 +2,7 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::BULLETS;
+use super::compose::bullet;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
 use doctwill_pdf::layout::TextSpan;
 use std::{borrow::Cow, collections::HashMap, ops::Range};
@@ -368,13 +368,11 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// A text without the marks of a view before it and the sign of an item.
 fn unmarked(text: &str) -> &str {
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
-    // The sign can be a glyph in a font of its own, which has no letter.
-    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
     let dash = || {
         text.strip_prefix(['-', '–', '—'])?
             .strip_prefix(char::is_whitespace)
     };
-    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
+    text.strip_prefix(bullet).or_else(dash).unwrap_or(text)
 }
 
 /// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
