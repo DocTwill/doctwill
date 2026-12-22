@@ -1,6 +1,6 @@
 use super::{
     media,
-    pdf_evidence::{self, Secondary},
+    pdf_evidence::{self, Doubt, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
@@ -628,6 +628,8 @@ struct View<'p> {
     ruled: bool,
     regions: Option<Vec<ruled::Region>>,
     text: String,
+    /// Why the second reader is asked for another text.
+    doubt: Option<Doubt>,
     /// Whether the text is that of the second reader.
     recovered: bool,
     settled: Option<Settled>,
@@ -674,6 +676,12 @@ impl<'p> View<'p> {
             pdf.body_text(i).map_err(invalid)?
         };
         let text = points.text(&spans, text);
+        // A second reading of the whole stream would put the diagonal
+        // text back into the body, then print it again below.
+        let clear = slanted.is_empty() && drawings.is_empty();
+        let doubt = (clear && readable(pdf, &text))
+            .then(|| Doubt::of(&spans, &text, &pdf.cached_page_content(i).ok()?))
+            .flatten();
         let finish = notes
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|notes| {
@@ -691,6 +699,7 @@ impl<'p> View<'p> {
             ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
             text,
+            doubt,
             recovered: false,
             settled: None,
             plain,
@@ -719,19 +728,16 @@ impl<'p> View<'p> {
         secondary: &mut Secondary,
         all: bool,
     ) {
-        let clear = self.slanted.is_empty() && self.drawings.is_empty();
-        // A second reading of the whole stream would put the diagonal
-        // text back into the body, then print it again below.
-        if clear
-            && readable(pdf, &self.text)
+        if let Some(doubt) = self.doubt.take()
             && let Ok(stream) = pdf.cached_page_content(i)
-            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream)
+            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream, &doubt)
         {
             self.text = alt;
             self.recovered = true;
         }
         if all && !self.empty() {
             let (x, y, x2, y2) = self.media;
+            let clear = self.slanted.is_empty() && self.drawings.is_empty();
             let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
@@ -1301,6 +1307,7 @@ fn write<'p>(
             ruled: direct_grid,
             regions,
             text: md,
+            doubt: _,
             recovered: second,
             settled,
             plain,
