@@ -593,6 +593,7 @@ impl Style {
             return [false; 4];
         };
         let mut hides = [false, false, false, matches!(text, Label::Instead(_))];
+        let conditions = numbers.iter().any(|section| section.condition.is_some());
         for (i, section) in numbers.iter().enumerate() {
             let words = !section.marks.is_empty();
             let of_one = matches!(section.condition, Some(Condition::Equal(_)));
@@ -601,6 +602,7 @@ impl Style {
             }
             let kinds = match (&section.condition, i, numbers.len()) {
                 (Some(_), ..) | (None, _, 1) => [true, true, true],
+                (None, i, n) if conditions && i + 1 == n => [true, true, true],
                 (None, 0, 2) => [true, false, true],
                 (None, 0, _) => [true, false, false],
                 (None, 1, _) => [false, true, false],
@@ -1041,13 +1043,21 @@ fn fixed(
     text
 }
 
-/// The section that shows `n`.
+/// The section that shows `n`, or nothing where all sections have a condition and none holds. Beside
+/// one with a condition, a section without one keeps its usual numbers, the first those above zero and
+/// the second those below it, but the last one has all that are left.
 fn choose(n: f64, sections: &[Section]) -> Option<&Section> {
     if sections.iter().any(|s| s.condition.is_some()) {
-        sections
-            .iter()
-            .find(|s| s.condition.is_none_or(|c| c.evaluate(n)))
-            .or(sections.last())
+        let last = sections.len() - 1;
+        let shows = |&(i, section): &(usize, &Section)| match section.condition {
+            Some(condition) => condition.evaluate(n),
+            None if i == last => true,
+            None if i == 1 => n < 0.0,
+            // The first of two is for zero too.
+            None => n > 0.0 || n == 0.0 && last == 1,
+        };
+        let mut sections = sections.iter().enumerate();
+        sections.find(shows).map(|(_, section)| section)
     } else {
         let index = match n {
             n if n < 0.0 => 1,
@@ -1987,6 +1997,33 @@ mod tests {
     }
 
     #[test]
+    fn a_section_without_a_condition_keeps_its_numbers_beside_one_with_it() {
+        let small = r"[>=5]##,###,##0;;\<\5";
+        for (code, n, text) in [
+            (small, 1234.0, "1,234"),
+            (small, 5.0, "5"),
+            // An office hides the numbers that are too small.
+            (small, 1.0, "<5"),
+            (small, 0.0, "<5"),
+            (small, -1.0, ""),
+            ("[>=100]0.00;0.000;0.0000", 100.0, "100.00"),
+            ("[>=100]0.00;0.000;0.0000", 10.0, "10.0000"),
+            ("[>=100]0.00;0.000;0.0000", -10.0, "-10.000"),
+            ("[>=100]0.00;0.0", -10.0, "-10.0"),
+            ("0.0;[=-1]\"minus\";0", -1.0, "minus"),
+            ("0.0;[=-1]\"minus\";0", -2.0, "-2"),
+            ("0.0;[=-1]\"minus\"", 0.0, "0.0"),
+            // No section shows these. The number itself stays.
+            ("[>=100]0.00", 10.0, "10"),
+            ("[=1]\"Yes\";[=0]\"No\"", 5.0, "5"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
+        let masked = |n| masks(&DataRef::Float(n), Some(&Style::new(small, None)));
+        assert!(masked(1.0) && masked(-1.0) && !masked(5.0));
+    }
+
+    #[test]
     fn a_format_says_which_values_it_hides() {
         // Positive and negative numbers, zero and text
         for (code, hidden) in [
@@ -2003,6 +2040,8 @@ mod tests {
             ("0;-0;0;\"text\"", "t"),
             ("[=1]\"Yes\";[=0]\"No\";0", ""),
             ("[>100]\"\";0", "pnz"),
+            ("[>=5]0;;\\<\\5", "pn"),
+            ("[=1]\"Yes\";\"No\"", "pn"),
             ("General;-General;;@", "z"),
             ("General;-General;General;", "t"),
             ("General;-General;General;General", ""),

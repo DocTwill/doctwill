@@ -30,6 +30,9 @@ CELLS = [
     (r"hh\.mm\.ss\ dd\.mm\.yyyy", MOMENT, "14.30.00 15.01.2024"),
     (r"hh:mm\ AM/PM\ yyyy/mm/dd", MOMENT, "02:30 PM 2024/01/15"),
     (r"hh:mm\ AM/PM\ mmm\-dd\-yyyy", MOMENT, "02:30 PM Jan-15-2024"),
+    # An office hides small numbers. The section without a condition is for those below zero.
+    (r"[>=5]##,###,##0;;\<\5", 1, "<5"),
+    (r"[>=5]##,###,##0;;\<\5", 1234, "1,234"),
 ]
 
 
@@ -72,3 +75,18 @@ def test_a_sign_in_two_halves_makes_no_date_of_a_number(tmp_path):
     with doctwill.read_workbook(path) as book:
         rows = [row for table in book.sheets[0].tables for row in table.iter_rows()]
     assert [row["Price"] for row in rows if row["Item"] == "item 1"] == [1651.5]
+
+
+@pytest.mark.parametrize(
+    ("code", "value", "text"),
+    [
+        ("[>=100]0.00;0.000;0.0000", 100, "100.00"),
+        ("[>=100]0.00;0.000;0.0000", 10, "10.0000"),
+        ("[>=100]0.00;0.000;0.0000", -10, "-10.000"),
+        ("[>=100]0.00;0.000", 10, "10.000"),
+        ("[>=100]0.00;0.000;@", 10, "10.000"),
+        ("[>=100]0.00;0.000;0.0000;@", 10, "10.0000"),
+    ],
+)
+def test_a_section_beside_a_condition_keeps_its_numbers(code, value, text):
+    assert doctwill.format_cell_value(value, code) == text

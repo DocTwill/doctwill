@@ -152,7 +152,9 @@ def _pick_section(sections: list[str], value) -> tuple[str, bool]:
             if len(sections) > 2:
                 return sections[2], True
         elif len(sections) > 1:
-            return sections[1], True  # a second section without a condition takes the rest
+            # One without a condition keeps the numbers below zero if another one follows for the rest.
+            rest = len(sections) == 3 and "@" not in _unquoted(sections[2]) or len(sections) == 4
+            return sections[2 if rest and value >= 0 else 1], True
         return ("General", False) if conditions[0] else (sections[0], False)
     if value < 0 and len(sections) >= 2 and sections[1].strip():
         return sections[1], True
