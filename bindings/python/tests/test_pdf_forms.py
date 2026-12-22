@@ -352,7 +352,9 @@ def test_two_signatures_side_by_side_are_read_from_the_left(tmp_path):
     words = [HEAD, (72, 700, 10, "The house is sold to the tenant."), (282, 46, 10, "2 of 2")]
     more = {at: look(draw, 250, 60) for at, draw in signed.items()}
     found = said(form(tmp_path / "signatures.pdf", words, fields, more=more))
-    first, second = (f"Signed by {name} Date: 2021.02.27 Place: Oslo Seal 38" for name in ("Marit Solheim", "Jonas Lie"))
+    first, second = (
+        f"Signed by {name} Date: 2021.02.27 Place: Oslo Seal 38" for name in ("Marit Solheim", "Jonas Lie")
+    )
     assert first in found and second in found
     assert found.index(first) < found.index(second)
 
@@ -581,7 +583,14 @@ def test_a_question_goes_on_with_its_boxes_far_at_the_right(tmp_path, behind):
 
 def test_answers_below_each_other_stay_with_their_question(tmp_path):
     asked = [
-        (["Should the money be held by the notary until", "the entry in the register is made and the keys", "are given to the buyer?"], True),
+        (
+            [
+                "Should the money be held by the notary until",
+                "the entry in the register is made and the keys",
+                "are given to the buyer?",
+            ],
+            True,
+        ),
         (["Is the house empty?"], False),
         (["Is the road to the house finished and paid?", "(Please ask the town hall for the papers)"], True),
         (["Is the house let to somebody who stays in it after", "the sale?"], True),
@@ -610,7 +619,14 @@ def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
         "Children need no form of their own. They are",
         "named on the form of one of their parents.",
     ]
-    papers = ["Passport", "Letter of the landlord", "Proof of income", "Photograph", "Certificate of birth", "Old permit"]
+    papers = [
+        "Passport",
+        "Letter of the landlord",
+        "Proof of income",
+        "Photograph",
+        "Certificate of birth",
+        "Old permit",
+    ]
     words = [HEAD] + [(72, 700 - 13 * n, 10, line) for n, line in enumerate(text)]
     words += [(348, 700 - 19 * n, 10, word) for n, word in enumerate(papers)]
     fields = [box(330, 698 - 19 * n, "/AS/Yes" if n % 2 else "/AS/Off") for n in range(len(papers))]
@@ -621,22 +637,33 @@ def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
 
 def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
     """The blank can be painted by itself, and the words of the line in several pieces."""
-    hours = [("35 hours or more in the week", ""), ("25 to", " 34 hours in the week"), ("5 to", " 24 hours in the week")]
+    hours = [
+        ("35 hours or more in the week", ""),
+        ("25 to", " 34 hours in the week"),
+        ("5 to", " 24 hours in the week"),
+    ]
     draw = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
     for n, (first, rest) in enumerate(hours):
         first = f"A person who works for the office {first}"
-        draw += f"BT /Z 10 Tf 82 {700 - 13 * n} Td ( ) Tj 4 0 Td /F 10 Tf ({first}) Tj /Z 10 Tf ({rest} ) Tj ET\n"
+        draw += (
+            f"BT /Z 10 Tf 82 {700 - 13 * n} Td ( ) Tj 4 0 Td /F 10 Tf ({first}) Tj /Z 10 Tf ({rest} ) Tj ET\n"
+        )
     fields = [box(70, 698 - 13 * n, "/AS/Yes" if n == 1 else "/AS/Off") for n in range(len(hours))]
     other = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Oblique/Encoding/WinAnsiEncoding>>"
     path = form(tmp_path / "hours.pdf", [], fields, more={4: stream(draw.encode()), 6: other})
     signs = "☐☒☐"
-    whole = [f"{sign} A person who works for the office {a}{b}" for sign, (a, b) in zip(signs, hours, strict=True)]
+    whole = [
+        f"{sign} A person who works for the office {a}{b}" for sign, (a, b) in zip(signs, hours, strict=True)
+    ]
     assert [line.replace("*", "") for line in lines(path)[1:]] == whole
 
 
 def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
     words = [HEAD, (72, 700, 8, "Title:")]
-    words += [(at, 700, 7, word) for at, word in ((106, "Mrs."), (124, "Ms."), (138, "Miss"), (156, "Mr."), (172, "Dr."))]
+    words += [
+        (at, 700, 7, word)
+        for at, word in ((106, "Mrs."), (124, "Ms."), (138, "Miss"), (156, "Mr."), (172, "Dr."))
+    ]
     # Boxes laid over the words of one line, to be ringed.
     words.append((72, 660, 10, "Do you smoke? YES / NO"))
     fields = [
@@ -658,7 +685,9 @@ def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
 
 def test_a_box_is_a_word_of_its_own(tmp_path):
     """The signs of the boxes come from a font of their own and touch the words beside them."""
-    letters = "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <6F> <2610> <78> <2612> endbfchar"
+    letters = (
+        "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <6F> <2610> <78> <2612> endbfchar"
+    )
     draw = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
     for y, signs in ((700, "xo"), (680, "ox")):
         draw += f"BT /F 10 Tf 72 {y} Td (Cats:) Tj ET\n"
@@ -674,12 +703,20 @@ def test_a_box_is_a_word_of_its_own(tmp_path):
 
 
 def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):
-    words = [HEAD, (90, 700, 10, "Income tax"), (90, 682, 10, "Sales tax"), (90, 664, 10, "Tax on wages of the staff")]
+    words = [
+        HEAD,
+        (90, 700, 10, "Income tax"),
+        (90, 682, 10, "Sales tax"),
+        (90, 664, 10, "Tax on wages of the staff"),
+    ]
     words += [(342, y, 10, "without the last payment") for y in (700, 682)]
     fields = [box(74, y, "/AS/Off") for y in (699, 681, 663)]
     fields += [box(326, 699, "/AS/Yes"), box(326, 681, "/AS/Off")]
     read = said(form(tmp_path / "tax.pdf", words, fields))
-    assert "☐ Income tax ☒ without the last payment ☐ Sales tax ☐ without the last payment ☐ Tax on wages" in read
+    assert (
+        "☐ Income tax ☒ without the last payment ☐ Sales tax ☐ without the last payment ☐ Tax on wages"
+        in read
+    )
 
 
 def test_a_note_stands_where_it_is_painted(tmp_path):
@@ -704,7 +741,13 @@ def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     assert read == ["# Application", "☒ Adult ☐ Child ☒ Guest"]
 
 
-STAY = [("Friendly staff", 0), ("Short waiting time", 1), ("Clean rooms", 2), ("Clear information", 0), ("Fair price", None)]
+STAY = [
+    ("Friendly staff", 0),
+    ("Short waiting time", 1),
+    ("Clean rooms", 2),
+    ("Clear information", 0),
+    ("Fair price", None),
+]
 
 
 def grid(rows, heads, y=700, step=18):
@@ -740,7 +783,9 @@ def test_a_row_of_such_a_table_can_have_several_lines(tmp_path):
     for question, on in asked:
         words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
         middle = y - 6 * (len(question) - 1)
-        fields += [box(x + 8, middle - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))]
+        fields += [
+            box(x + 8, middle - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))
+        ]
         y -= 40
     read = doctwill.load(form(tmp_path / "house.pdf", words, fields)).content
     assert "|  | Very good | Rather good | Not good |" in read
@@ -762,7 +807,16 @@ def test_two_columns_of_boxes_with_words_are_no_table(tmp_path):
 
 def test_a_sentence_over_columns_of_boxes_does_not_name_them(tmp_path):
     words, fields = grid(STAY, ((300, ""), (350, ""), (398, "")))
-    words = [w for w in words if w[3]] + [(72, 706, 10, "Please tick one of the three boxes in each line and give the form to the person at the desk")]
+    words = [w for w in words if w[3]] + [
+        (
+            72,
+            706,
+            10,
+            "Please tick one of the three boxes in each line and give the form to the person at the desk",
+        )
+    ]
     read = doctwill.load(form(tmp_path / "desk.pdf", [HEAD, *words], fields)).content
-    assert "Please tick one of the three boxes in each line and give the form to the person at the desk" in read
+    assert (
+        "Please tick one of the three boxes in each line and give the form to the person at the desk" in read
+    )
     assert all(question in read for question, _ in STAY)
