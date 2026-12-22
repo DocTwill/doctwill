@@ -11,9 +11,11 @@
 //! - [`PlainTextConverter`]: Convert to plain text
 mod lists;
 mod markdown;
+mod sections;
 mod tagged;
 
 pub use markdown::MarkdownOutputConverter;
+pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;

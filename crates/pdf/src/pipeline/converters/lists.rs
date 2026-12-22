@@ -176,7 +176,7 @@ pub(super) fn wraps(spans: &[&OrderedTextSpan], at: usize) -> bool {
 
 /// Whether the line above a line has ended although the first word of this line fits there. No typist
 /// leaves a quarter of a line free.
-fn early(spans: &[&OrderedTextSpan], at: usize) -> bool {
+pub(super) fn early(spans: &[&OrderedTextSpan], at: usize) -> bool {
     let span = &spans[at].span;
     let em = span.font_size.max(1.);
     let Some(last) = last(spans, at) else {
@@ -215,7 +215,7 @@ fn last<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> {
 }
 
 /// Whether the line that begins with a span is bold from end to end.
-fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
+pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
     let line = &spans[at].span;
     let em = line.font_size.max(1.);
     (spans[at..].iter().map(|s| &s.span))
@@ -224,7 +224,7 @@ fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
 }
 
 /// The distance of a span from the line above it. None if it is the first one.
-fn above(spans: &[&OrderedTextSpan], at: usize) -> Option<f32> {
+pub(super) fn above(spans: &[&OrderedTextSpan], at: usize) -> Option<f32> {
     last(spans, at).map(|last| baseline_distance(last, &spans[at].span))
 }
 
