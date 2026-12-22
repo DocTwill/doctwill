@@ -827,7 +827,7 @@ def test_raised_text_in_the_notes_and_comments_of_a_word_97_file(tmp_path, wide)
         "**Comment (Bob):** H<sub>2</sub>O or CO<sub>2</sub>?",
         "[^*]: \\*\xa0The 7th costs 1,234<sup>2</sup>",
         "[^i]: See map 4<sup>b</sup> and 5<sup>a c</sup>",
-        "    56<sup>a</sup> <sup>b</sup>",
+        "    56<sup>a b</sup>",
     ]
     assert any("10<sup>3</sup> m<sup>2</sup>" in text for text in passages)
     assert any("10^3 m2" in text for text in units)
@@ -843,7 +843,10 @@ def test_raised_text_in_the_boxes_and_margins_of_a_word_97_file(tmp_path, wide):
                 *[("Area", b""), box([*area, (" in all\rat 10", b""), ("-6", SUPERSCRIPT)])],
                 # Two lines with the same words of which only one is raised, and a sign of a symbol font
                 *[box([("x2", b"")]), box([("x", b""), ("2", SUPERSCRIPT)])],
-                box([("5 ", b""), ("(", symbol(0, 0xF06D)), ("m", b""), ("2", SUPERSCRIPT)]),
+                box(
+                    [("5", b""), ("(", symbol(0, 0xF020)), ("(", symbol(0, 0xF06D)), ("m", b"")]
+                    + [("2", SUPERSCRIPT), ("(", symbol(0, 0xF02F)), ("s", b"")]
+                ),
                 (".\r", b""),
             ],
             [("Table 1", b""), ("b", SUPERSCRIPT), ("\r", b""), *area, box([("y", b""), ("i", SUBSCRIPT)])],
@@ -855,7 +858,7 @@ def test_raised_text_in_the_boxes_and_margins_of_a_word_97_file(tmp_path, wide):
     assert sorted(lines) == sorted(
         [
             *["Table 1<sup>b</sup>", "An area of 5 km<sup>2</sup>", "y<sub>i</sub>", "Area."],
-            *["An area of 5 km<sup>2</sup> in all", "at 10<sup>-6</sup>", "x2", "x2", "5 μm<sup>2</sup>"],
+            *["An area of 5 km<sup>2</sup> in all", "at 10<sup>-6</sup>", "x2", "x2", "5 μm<sup>2</sup>/s"],
         ]
     )
 

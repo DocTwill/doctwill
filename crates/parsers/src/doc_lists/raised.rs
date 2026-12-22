@@ -128,6 +128,7 @@ impl Raised {
             let sign = sign.unwrap_or(char::REPLACEMENT_CHARACTER);
             let script = units[at].1;
             at += sign.len_utf16();
+            let sign = drawn(sign);
             if sign.is_whitespace() {
                 // One that is not raised itself parts two marks.
                 last = last.filter(|_| last == script);
@@ -169,7 +170,7 @@ impl Raised {
             let signs = span.text.chars().filter(|c| !c.is_whitespace());
             let signs: Vec<_> = signs.collect();
             let same = |line: &&Line| {
-                // The shared reader draws the characters of symbol fonts.
+                // The shared reader shows what a letter of a symbol font looks like.
                 let mut pairs = line.signs.iter().zip(&signs);
                 pairs.all(|(own, sign)| own == sign || matches!(own, '\u{f000}'..='\u{f0ff}'))
             };
@@ -289,6 +290,15 @@ fn letter(byte: u8) -> u16 {
         .decode_without_bom_handling(&bytes)
         .0;
     sign.encode_utf16().next().unwrap_or_default()
+}
+
+/// A character of the font Symbol, which has the digits, the blank and most signs where ASCII has them.
+fn drawn(sign: char) -> char {
+    match sign {
+        '\u{f022}' | '\u{f024}' | '\u{f027}' | '\u{f02a}' | '\u{f02d}' => sign,
+        '\u{f020}'..='\u{f03f}' => char::from(sign as u8),
+        _ => sign,
+    }
 }
 
 /// The ASCII characters of a line, and the places of its others.
