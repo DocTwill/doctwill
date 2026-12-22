@@ -984,4 +984,6 @@ End Sub"""
     ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
     filters = [line for line in index.split("\n") if line.startswith("filters ")]
     assert "by field 2 for all values (line 4)" in proc["text"]
-    assert len(filters) == 2 and " by " not in filters[0] and filters[1].endswith(" by field 3 for chosen")
+    assert len(filters) == 2 and filters[1].endswith(" by field 3 for chosen")
+    # A person asks how to see all rows again, not for the number of the column.
+    assert filters[0].endswith(" for all values") and " by " not in filters[0]

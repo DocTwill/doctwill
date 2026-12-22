@@ -138,8 +138,9 @@ def _view(proc, procedures):
             area, _, key = text.partition(" by field ")
             # Recorded filter sequences repeat the same region and differ only
             # by column. The evidence retains every numbered field in order.
-            if key.removesuffix(" for all values").isdigit():
-                text = area
+            if (field := key.removesuffix(" for all values")).isdigit():
+                # Without a criterion all rows show again, which a person can ask for.
+                text = area + key[len(field) :]
         if step["condition"] and action != "if":
             # A single-line `If cond Then action` stores its condition only on this step.
             lead = _COND_SPLIT.split(step["condition"], 1)[0]
