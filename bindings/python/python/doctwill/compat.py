@@ -53,9 +53,9 @@ class ProcessedDocument:
         }
 
 
-def as_document(doc, *, values=None, plain=False):
+def as_document(doc, *, values=None, plain=False, blocks=None):
     """The compatibility view of a native document. With `plain`, its items hold text without the escapes of
-    Markdown, as passages do."""
+    Markdown, as passages do. The list `blocks` takes the number of the native block of each item."""
     if values is None:
         values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
@@ -117,6 +117,8 @@ def as_document(doc, *, values=None, plain=False):
         if loc.get("type") in ("header", "footer"):
             item["region"] = loc["type"]
         items.append(item)
+        if blocks is not None:
+            blocks.append(i)
     meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
     for key, value in values.items():
         if key not in DocumentMetadata.__dataclass_fields__:
