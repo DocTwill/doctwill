@@ -4,6 +4,7 @@
 //! letter by letter on the same places. The page shows it once. Runs with the
 //! same text at the same place are found by their text; here, a run is a copy
 //! when each of its letters stands on the same letter of a longer run.
+use super::scripts::height;
 use crate::layout::TextSpan;
 
 /// Two letters are at one place when they begin closer than this share of
@@ -37,8 +38,8 @@ fn letters(span: &TextSpan) -> Option<Vec<(f32, char)>> {
 
 /// Drop the runs that show letters which a longer run of their line shows at
 /// the same places. `spans` are in reading order, the runs of a line side by
-/// side.
-pub(super) fn drop_copies(spans: &mut Vec<TextSpan>) {
+/// side, and `heights` is from [`super::scripts::set`].
+pub(super) fn drop_copies(spans: &mut Vec<TextSpan>, heights: &[(usize, f32)]) {
     let mut gone = Vec::new();
     let mut from = 0;
     while from < spans.len() {
@@ -56,7 +57,7 @@ pub(super) fn drop_copies(spans: &mut Vec<TextSpan>) {
             to += 1;
         }
         if covered {
-            copies(&spans[from..to], from, &mut gone);
+            copies(&spans[from..to], from, heights, &mut gone);
         }
         from = to;
     }
@@ -71,7 +72,7 @@ pub(super) fn drop_copies(spans: &mut Vec<TextSpan>) {
 }
 
 /// The runs of a line that are copies, counted from `first`.
-fn copies(line: &[TextSpan], first: usize, gone: &mut Vec<usize>) {
+fn copies(line: &[TextSpan], first: usize, heights: &[(usize, f32)], gone: &mut Vec<usize>) {
     let mut runs: Vec<_> = line.iter().map(letters).enumerate().collect();
     runs.retain(|(_, letters)| letters.is_some());
     runs.sort_by_key(|(_, letters)| std::cmp::Reverse(letters.as_ref().map(Vec::len)));
@@ -88,6 +89,7 @@ fn copies(line: &[TextSpan], first: usize, gone: &mut Vec<usize>) {
             whole.len() > run.len()
                 && (over.font_size - span.font_size).abs() <= near
                 && over.artifact_type == span.artifact_type
+                && (height(over, heights) - height(span, heights)).abs() <= near
                 && run.iter().all(|&(x, c)| {
                     let from = whole.partition_point(|&(there, _)| there < x - near);
                     let mut there = whole[from..].iter().take_while(|&&(at, _)| at <= x + near);

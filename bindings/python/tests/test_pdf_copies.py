@@ -78,3 +78,19 @@ def test_another_letter_at_the_place_of_the_last_one_stays_in_its_word(tmp_path)
     letters = [(72, "f"), (76.5, "i"), (76.6, "n"), (81, "e")]
     seen, _ = read(tmp_path / "rough.pdf", show(letters) + t(72, 220, "One line below"))
     assert seen.split()[0] == "fine"
+
+
+@pytest.mark.parametrize(
+    ("index", "exponent"), [("i", "int"), ("a", "max"), ("1", "10"), ("2", "2"), ("ij", "ij")]
+)
+def test_an_index_under_an_exponent_that_begins_with_the_same_letter_stays(tmp_path, index, exponent):
+    at = 72 + width("noise Z")
+    text, _ = read(
+        tmp_path / "scripts.pdf",
+        t(72, 200, "noise Z")
+        + t(at, 202.3, index, 6)
+        + t(at, 196.6, exponent, 6)
+        + t(at + width(exponent, 6) + 0.5, 200, " of a gene"),
+    )
+    kept = text.replace("<sub>", "").replace("</sub>", " ").replace("<sup>", "").replace("</sup>", " ")
+    assert sorted("".join(kept.split())) == sorted("noiseZ" + index + exponent + "ofagene")

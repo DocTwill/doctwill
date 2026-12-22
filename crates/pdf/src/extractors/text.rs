@@ -4708,7 +4708,7 @@ impl<'doc> TextExtractor<'doc> {
             std::mem::swap(&mut self.spans, drawing);
             self.detect_rtl_draw_direction();
             self.simple_sort_spans();
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             std::mem::swap(&mut self.spans, drawing);
         }
 
@@ -4762,13 +4762,13 @@ impl<'doc> TextExtractor<'doc> {
         scripts::open_lines(&mut self.spans, &self.spacing_after);
         // The heights are lost with the snap.
         self.raised = super::raised::find(&self.spans, &self.spacing_after);
-        self.snap_superscript_baselines();
+        let heights = self.snap_superscript_baselines();
 
         self.sort_spans_by_reading_order();
 
         // Deduplicate overlapping spans
-        traced::drop_copies(&mut self.spans);
-        self.deduplicate_overlapping_spans();
+        traced::drop_copies(&mut self.spans, &heights);
+        self.deduplicate_overlapping_spans(&heights);
 
         // Merge adjacent spans on the same line to reconstruct complete words
         Self::defer_layout_blanks(&mut self.spans);
@@ -4776,7 +4776,7 @@ impl<'doc> TextExtractor<'doc> {
 
         if !slanted.is_empty() {
             let mut body = std::mem::replace(&mut self.spans, slanted);
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             body.append(&mut self.spans);
             self.spans = body;
         }
@@ -5167,10 +5167,10 @@ impl<'doc> TextExtractor<'doc> {
     /// line of the letter below both.
     ///
     /// The characters stay as drawn: a lowered `2` stays `2`.
-    fn snap_superscript_baselines(&mut self) {
+    fn snap_superscript_baselines(&mut self) -> Vec<(usize, f32)> {
         let n = self.spans.len();
         if n < 2 {
-            return;
+            return Vec::new();
         }
 
         // Snapshot the read-side fields we need; the moves are made after
@@ -5580,12 +5580,12 @@ impl<'doc> TextExtractor<'doc> {
             }
         }
         if base_of.is_empty() {
-            return;
+            return Vec::new();
         }
         if let Some(rc) = raised.get() {
             rc.follow(&snapshot, &mut base_of);
         }
-        scripts::set(&mut self.spans, &base_of);
+        scripts::set(&mut self.spans, &base_of)
     }
 
     /// Sort extracted text spans by reading order (top-to-bottom, left-to-right).
@@ -5805,7 +5805,7 @@ impl<'doc> TextExtractor<'doc> {
     /// collapse legitimate single-glyph spans of adjacent narrow glyphs
     /// (`ll`, `rr`, `II`, `ii` at small font sizes) in PDFs that emit text
     /// glyph-by-glyph with kerning.
-    fn deduplicate_overlapping_spans(&mut self) {
+    fn deduplicate_overlapping_spans(&mut self, heights: &[(usize, f32)]) {
         if self.spans.is_empty() {
             return;
         }
@@ -5818,7 +5818,7 @@ impl<'doc> TextExtractor<'doc> {
         // "CentralCentral". We bucket by lowercased text and compare each
         // new span's bbox against prior entries via IoU; any later span
         // whose bbox overlaps an earlier one by >= 70 % is dropped.
-        self.dedup_stroke_fill_overlap();
+        self.dedup_stroke_fill_overlap(heights);
 
         // Take ownership of spans to avoid cloning during iteration
         let old_len = self.spans.len();
@@ -5844,7 +5844,8 @@ impl<'doc> TextExtractor<'doc> {
         let mut content_skips = 0;
 
         for span in spans {
-            let y_rounded = span.bbox.y.round() as i32;
+            let y = scripts::height(&span, heights);
+            let y_rounded = y.round() as i32;
             let x = span.bbox.x;
 
             // PHASE 1: Geometric deduplication — require BOTH position AND text match
@@ -5890,8 +5891,7 @@ impl<'doc> TextExtractor<'doc> {
                 };
                 seen_content.get(&span.text).is_some_and(|seen| {
                     seen.iter().any(|(prev_x_val, prev_y_val)| {
-                        (span.bbox.y - prev_y_val).abs() < 2.0
-                            && (span.bbox.x - prev_x_val).abs() < x_bar
+                        (y - prev_y_val).abs() < 2.0 && (span.bbox.x - prev_x_val).abs() < x_bar
                     })
                 })
             };
@@ -5911,7 +5911,7 @@ impl<'doc> TextExtractor<'doc> {
                 // the recent ones.
                 let at = seen_content.entry(span.text.clone()).or_default();
                 if at.len() < MAX_TRACKED_POSITIONS {
-                    at.push((span.bbox.x, span.bbox.y));
+                    at.push((span.bbox.x, y));
                 }
                 // Move span instead of cloning
                 deduplicated.push(span);
@@ -5940,7 +5940,7 @@ impl<'doc> TextExtractor<'doc> {
     /// Keyed by lowercased text + rounded (x, y) bucket to make the
     /// lookup O(1) without quadratic bbox comparisons on large pages.
     /// The actual overlap check falls through to a real IoU on collision.
-    fn dedup_stroke_fill_overlap(&mut self) {
+    fn dedup_stroke_fill_overlap(&mut self, heights: &[(usize, f32)]) {
         use std::collections::HashMap;
 
         if self.spans.len() < 2 {
@@ -5966,7 +5966,8 @@ impl<'doc> TextExtractor<'doc> {
                 continue;
             }
             let key = trimmed.to_ascii_lowercase();
-            let b = span.bbox;
+            let mut b = span.bbox;
+            b.y = scripts::height(&span, heights);
             let cx = ((b.x + b.width * 0.5) / CELL).floor() as i32;
             let cy = ((b.y + b.height * 0.5) / CELL).floor() as i32;
             let mut is_dup = false;
