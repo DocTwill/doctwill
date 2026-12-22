@@ -181,6 +181,9 @@ None of them uses a model for these files. Docling's layout and table models are
   Requests with the same words are sent once.
 - **The score** is the makers' formula, `calculate_categorized_accuracy_metrics`: the mean over the questions of the
   share of claims met. There is one table for each format and no mean over the formats.
+- **Excel also in two parts:** workbooks (207 questions on 51 files) and CSV files (70 questions on 62 files). A CSV
+  file has no sheets, formulas or formats, and tests a reader's limits instead. (Added on 23 December 2026, 00:59 Taipei
+  time, while the model was answering and before any score was computed.)
 - **Intervals.** 95% intervals come from drawing the files of a format again 10,000 times with replacement. The same is
   done for the difference between DocTwill and each other reader.
 
