@@ -335,3 +335,20 @@ def test_status_says_what_is_missing(tmp_path):
     # A sheet without a value is still a sheet of this workbook.
     (empty,) = [p for p in doc.chunks if p["kind"] == "sheet"]
     assert empty["text"] == "Later" and empty["evidence"][0]["sheet"] == "Later"
+def test_values_in_the_look_of_the_names_are_no_second_line_of_names(tmp_path):
+    # The substances stand in bold type in every row, and the first one has no value
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Air"), book.add_format({"bold": True})
+        sheet.write_row(0, 0, ["Score", "Key", "Substance", "Number"], bold)
+        for i in range(200):
+            if i:
+                sheet.write_row(1 + i, 0, [i / 8, "I"])
+            sheet.write_row(1 + i, 2, [f"Acid {i}", f"{i}-19-1"], bold)
+    (doc,) = doctwill.ingest(f)
+    units = [unit for packet in rows(doc) for unit in packet.units]
+    assert len(units) > 2
+    for unit in units:
+        assert "Score | Key | Substance | Number" in unit["text"] and "Substance Acid" not in unit["text"]
+
+

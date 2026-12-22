@@ -233,6 +233,12 @@ impl<'a> Reader<'a, '_> {
         look.bold || look.fill.is_some()
     }
 
+    /// Whether two cells have the same weight and fill.
+    fn alike(&self, a: &Cell, b: &Cell) -> bool {
+        let (a, b) = (self.look(a), self.look(b));
+        (a.bold, a.fill) == (b.bold, b.fill)
+    }
+
     /// A short block of single texts that says what follows, as opposed to a list or a note.
     fn is_title(&self, table: &Table<'a>) -> bool {
         let lines = &table.lines;
@@ -525,10 +531,7 @@ impl<'a> Reader<'a, '_> {
     fn names_with(&self, table: &Table<'_>, line: &Line<'_>, next: &Line<'_>) -> bool {
         let goes_on = |cell: &Cell| {
             self.sheet.shown(cell).len() <= 24
-                && cell_at(next, cell.column).is_some_and(|below| {
-                    let (a, b) = (self.look(cell), self.look(below));
-                    (a.bold, a.fill) == (b.bold, b.fill)
-                })
+                && cell_at(next, cell.column).is_some_and(|below| self.alike(cell, below))
         };
         line.cells[0].column != table.columns[0]
             && next.row == line.row + 1
@@ -596,7 +599,19 @@ impl<'a> Reader<'a, '_> {
             .iter()
             .take(NAMES + 1)
             .position(|line| !look(line) || !header_like(line));
-        if look(&lines[at - 1]) && plain.is_some_and(|n| n > 0 && at - first + n <= NAMES) {
+        // Where the values further down have the look of this line as well, it says nothing.
+        let usual = |cell: &&Cell| {
+            let below = lines[at + plain.unwrap_or(0)..].iter().take(SAMPLE);
+            let below = below.filter_map(|line| cell_at(line, cell.column));
+            let (same, all) = below.fold((0, 0), |(same, all), other| {
+                (same + usize::from(self.alike(cell, other)), all + 1)
+            });
+            2 * same > all
+        };
+        if look(&lines[at - 1])
+            && plain.is_some_and(|n| n > 0 && at - first + n <= NAMES)
+            && 2 * line.cells.iter().filter(usual).count() <= line.cells.len()
+        {
             return true;
         }
         // Words that go on in the next line, or columns that had no name yet, above numbers.
@@ -662,13 +677,7 @@ impl<'a> Reader<'a, '_> {
             let values = below.iter().filter(|c| c.kind != Kind::Text).count();
             over_numbers += usize::from(name.kind == Kind::Text && 2 * values > below.len());
             let look = self.look(name);
-            let same = below
-                .iter()
-                .filter(|c| {
-                    let other = self.look(c);
-                    (other.bold, other.fill) == (look.bold, look.fill)
-                })
-                .count();
+            let same = below.iter().filter(|c| self.alike(name, c)).count();
             different += usize::from((look.bold || look.fill.is_some()) && 2 * same < below.len());
         }
         if named < 2 {
