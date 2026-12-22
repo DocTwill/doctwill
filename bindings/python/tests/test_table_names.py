@@ -205,9 +205,9 @@ def test_a_caption_stands_on_its_own_line_and_once_in_full(tmp_path):
     packets = tables(tmp_path / "caption.pdf", 400)
     assert len(packets) > 1
     first, *later = (packet["text"].split("\n") for packet in packets)
-    assert first[:3] == ["## Coal in the depots", caption, NAMES]
+    assert first[:3] == ["# Coal in the depots", caption, NAMES]
     for lines in later:
-        assert lines[0] == "## Coal in the depots" and lines[2] == NAMES
+        assert lines[0] == "# Coal in the depots" and lines[2] == NAMES
         assert lines[1].endswith("…") and caption.startswith(lines[1][:-1]) and len(lines[1]) <= 121
     # Only the passage that shows all of it cites it.
     assert [

@@ -1,6 +1,7 @@
 //! Areas on a page.
 use super::scan::{numbers, Scan};
 use crate::content::graphics_state::Matrix;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -330,6 +331,8 @@ pub(super) struct Clip {
 pub(super) struct Cut {
     shape: Shape,
     outer: Option<Rc<Cut>>,
+    /// Whether it was asked for as something that is painted.
+    filled: Cell<bool>,
 }
 
 impl Clip {
@@ -358,8 +361,29 @@ impl Clip {
         if !shape.plain {
             self.points += shape.points;
             let outer = self.cuts.take();
-            self.cuts = Some(Rc::new(Cut { shape, outer }));
+            let filled = Cell::new(false);
+            self.cuts = Some(Rc::new(Cut {
+                shape,
+                outer,
+                filled,
+            }));
         }
+    }
+
+    /// The lines of its last shape, and the clip around that, if a paint fills
+    /// all of it. Asked once for each.
+    pub fn filled(&self, paint: &Area) -> Option<(Vec<Vec<Point>>, Self)> {
+        let cut = self.cuts.as_ref()?;
+        if !paint.covers(&cut.shape.area.common(&self.area)) || cut.filled.replace(true) {
+            return None;
+        }
+        let lines = cut.shape.lines.iter().map(|(_, line)| line.clone());
+        let around = Self {
+            area: self.area,
+            cuts: cut.outer.clone(),
+            points: self.points - cut.shape.points,
+        };
+        Some((lines.collect(), around))
     }
 
     fn all(&self, holds: impl Fn(&Shape) -> bool) -> bool {

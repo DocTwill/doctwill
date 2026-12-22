@@ -298,12 +298,12 @@ def test_a_bold_title_is_one_step_below_the_title_above_it(tmp_path):
         for title in ("Study population", "Method of work"):
             parts += [[(title, True)], TEXT]
     assert levels(page_of(tmp_path / "levels.pdf", parts)) == [
-        ("The Harbour", 2),
-        ("Study population", 3),
-        ("Method of work", 3),
-        ("The Town", 2),
-        ("Study population", 3),
-        ("Method of work", 3),
+        ("The Harbour", 1),
+        ("Study population", 2),
+        ("Method of work", 2),
+        ("The Town", 1),
+        ("Study population", 2),
+        ("Method of work", 2),
     ]
 
 
@@ -311,14 +311,46 @@ def test_the_number_of_a_bold_title_gives_its_level(tmp_path):
     titles = ["1. Introduction", "1.1 Background", "1.2 Aims", "2. Methods", "2.1 Boats", "3. Results"]
     parts = [part for title in titles for part in ([(title, True)], TEXT)]
     found = levels(page_of(tmp_path / "numbers.pdf", parts))
-    assert found == [(title, 2 if title[1:3] == ". " else 3) for title in titles]
+    assert found == [(title, 1 if title[1:3] == ". " else 2) for title in titles]
 
 
 def test_capitals_stand_above_small_letters(tmp_path):
     titles = ["WHAT WE DID", "Study population", "Method of work", "WHAT WE FOUND", "Boats", "Letters"]
     parts = [part for title in titles for part in ([(title, True)], TEXT)]
     found = levels(page_of(tmp_path / "capitals.pdf", parts))
-    assert found == [(title, 2 if title.isupper() else 3) for title in titles]
+    assert found == [(title, 1 if title.isupper() else 2) for title in titles]
+
+
+def test_the_same_look_has_the_same_level_through_the_file(tmp_path):
+    """Its level says what stands above it, not how large its letters are."""
+    parts = [[("Letters of the Harbour", 24)]]
+    want = [("Letters of the Harbour", 1)]
+    for part in ("The boats", "The people"):
+        parts.append([(part, 14)])
+        want.append((part, 2))
+        for title in ("How they came", "How they left"):
+            parts += [[(title, 12)], TEXT]
+            want.append((title, 3))
+    assert levels(page_of(tmp_path / "sizes.pdf", parts)) == want
+    # The first part has one step less.
+    parts, want = [*parts[:1], parts[2], TEXT, *parts[1:]], [want[0], want[2], *want[1:]]
+    assert levels(page_of(tmp_path / "steps.pdf", parts)) == want
+
+
+def test_a_single_line_in_large_letters_heads_no_others(tmp_path):
+    titles = ["The boats", "The people", "The nets"]
+    parts = [[("Letters of the Harbour", 24)]]
+    parts += [part for title in titles for part in ([(title, 14)], TEXT)]
+    parts[3:3] = [[("Order now", 18)], TEXT]
+    found = dict(levels(page_of(tmp_path / "single.pdf", parts)))
+    assert found == {"Letters of the Harbour": 1, "Order now": 2} | dict.fromkeys(titles, 2)
+
+
+def test_the_number_of_a_part_names_its_sections(tmp_path):
+    titles = ["Section 1: Boats", "1.1 Nets", "1.2 Crews", "Section 2: Harbours", "2.1 Quays", "2.2 Fees"]
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    found = levels(page_of(tmp_path / "sections.pdf", parts))
+    assert found == [(title, 1 if title.startswith("Section") else 2) for title in titles]
 
 
 def test_each_passage_knows_the_bold_title_above_it(tmp_path):
