@@ -84,6 +84,15 @@ def test_code_lines_join_and_a_rule_without_words_does_not_cut_them():
     assert len(graph.chunks(500)) == 6
 
 
+def test_a_heading_of_two_lines_stands_once_above_its_passage():
+    graph = DocumentGraph("relazione.pdf", "d")
+    head = graph.add("heading", "Consumi\ndel 2019", {"page": 1})
+    for page in (1, 2):
+        graph.add("normal", f"Pagina {page}.", {"page": page}, head)
+    (chunk,) = graph.chunks(500, pack_neighbors=True)
+    assert chunk.text == "Consumi\ndel 2019\nPagina 1.\nPagina 2."
+
+
 def test_an_empty_table_with_merged_cells_goes_like_one_without():
     # Without a value, the addresses of its cells say nothing.
     for table in (

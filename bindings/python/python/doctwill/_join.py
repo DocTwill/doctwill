@@ -42,7 +42,7 @@ def join(graph, chunks, max_size, measure):
     for chunk in chunks:
         area = _area(lookup, chunk)
         head = _head(lookup, chunk)
-        body = chunk.text if head is None else chunk.text.partition("\n")[2]
+        body = _headless(chunk.text, head)
         if area is not None and area[0] == "part" and not _WORD.search(body):
             # An empty table with merged cells says no more than one that is only drawn.
             body = _ADDRESS.sub("", body)
@@ -132,7 +132,7 @@ def _area(lookup, chunk):
 
 
 def _head(lookup, chunk):
-    """The heading path on the first line of a chunk, when the chunker put it there."""
+    """The heading path above the text of a chunk, when the chunker put it there. A heading can have several lines."""
     path = []
     parent = lookup[chunk.block_ids[0]].parent
     seen = set()
@@ -144,10 +144,16 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
+    whole = " › ".join(reversed(path))
+    if "\n" in whole:
+        return next((x for x in (whole, *path) if chunk.text.startswith(x + "\n")), None)
     line, newline, _ = chunk.text.partition("\n")
-    if newline and (line == " › ".join(reversed(path)) or line in path):
-        return line
-    return None
+    return line if newline and (line == whole or line in path) else None
+
+
+def _headless(text, head):
+    """The text of a chunk below its heading, which is None where it has none."""
+    return text if head is None else text[len(head) + 1 :]
 
 
 def _rest(text, area, first, previous, head, told):
@@ -166,6 +172,4 @@ def _rest(text, area, first, previous, head, told):
         while same < len(lines) - 1 and lines[same] in told:
             same += 1
         return "\n".join(lines[same:])
-    if head is not None and head == previous:
-        return text.partition("\n")[2]
-    return text
+    return _headless(text, head) if head == previous else text
