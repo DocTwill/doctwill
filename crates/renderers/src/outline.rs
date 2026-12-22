@@ -739,12 +739,6 @@ impl<'a> Walker<'a> {
             .iter()
             .map(|m| ((m.row, m.column), (m.rowspan, m.colspan)))
             .collect();
-        let raw: HashMap<(usize, usize), &str> = table
-            .cells
-            .iter()
-            .flatten()
-            .map(|c| ((c.row, c.column), c.text.as_str()))
-            .collect();
         // Markdown makes the first row of each table its header, also a title or a row of values. The
         // names that a table repeats from the page before stand in a row that `rows` does not count.
         let repeats = table.header_rows.is_empty() && blocks.len() > table.rows;
@@ -770,8 +764,12 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            let text = html_text(body, self.marks);
-                            cells.push((column, rowspan, colspan, text));
+                            let spans = match self.marks {
+                                // What a model has read can hold any Markdown.
+                                Marks::Markdown if block.reading.is_none() => inline::cell(body),
+                                marks => cell_spans(html_text(body, marks), marks),
+                            };
+                            cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
                         }
                     }
@@ -788,22 +786,28 @@ impl<'a> Walker<'a> {
                         {
                             fields.truncate(n as usize);
                         }
-                        for (c, field) in fields.into_iter().enumerate() {
-                            let field = field.trim();
-                            // Positions a span covers, as the Markdown grid style writes them.
-                            if field == "↓" || field == "→" {
+                        // The Markdown grid style has a sign behind the words of a merged cell and in
+                        // each other place of it. Everywhere else these signs are words of the file.
+                        let mut reached = 0;
+                        for (column, field) in (1..).zip(fields) {
+                            let mut field = field.trim();
+                            let merge = merges.get(&(r, column)).copied();
+                            let above = covered.get(column).is_some_and(|last| *last >= r);
+                            if merge.is_some() {
+                                field = field.strip_suffix('⊕').map_or(field, str::trim_end);
+                            } else if (column <= reached || above) && matches!(field, "↓" | "→")
+                            {
                                 continue;
                             }
-                            let field = field.strip_suffix(" ⊕").unwrap_or(field);
-                            let (rowspan, colspan) =
-                                merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
-                            let text = pipe_text(field, self.marks);
-                            cells.push((c + 1, rowspan, colspan, text));
+                            let (rowspan, colspan) = merge.unwrap_or((1, 1));
+                            reached = reached.max(column + colspan.max(1) - 1);
+                            let spans = cell_spans(pipe_text(field, self.marks), self.marks);
+                            cells.push((column, rowspan, colspan, spans));
                         }
                     }
                 }
                 let mut out = Vec::with_capacity(cells.len());
-                for (column, rowspan, colspan, text) in cells {
+                for (column, rowspan, colspan, spans) in cells {
                     let rowspan = rowspan.max(1);
                     let colspan = colspan.max(1);
                     let last = (column + colspan).min(table.columns + 1);
@@ -822,10 +826,6 @@ impl<'a> Walker<'a> {
                             self.formulas.get(&(sheet, address.as_str())).copied()
                         }
                         _ => None,
-                    };
-                    let spans = match raw.get(&(r, column)) {
-                        Some(&text) => cell_spans(text.into(), self.marks),
-                        None => cell_spans(text, self.marks),
                     };
                     out.push(Cell {
                         column,
@@ -1064,9 +1064,11 @@ fn row_texts(text: &str) -> Vec<Written<'_>> {
     if let Some(at) = text.find("<tr>") {
         return vec![Written::Html(html_cells(&text[at + 4..]))];
     }
-    text.split('\n')
+    // The Markdown grid style has a line about the merged cells above them.
+    let lines = text.split('\n').filter(|line| line.contains('|'));
+    lines
         .enumerate()
-        .filter(|(at, line)| line.contains('|') && !(*at == 1 && is_separator(line)))
+        .filter(|(at, line)| *at != 1 || !is_separator(line))
         .map(|(_, line)| Written::Pipes(pipe_fields(line)))
         .collect()
 }

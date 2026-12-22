@@ -61,8 +61,8 @@ NAMES = UNIT // 2
 # Tokens that an excerpt holds with its names: a hit gives as much text as the search reads for one unit.
 EXCERPT = UNIT
 _LETTER = re.compile(r"[^\W\d_]")
-# Raised or lowered text whose tag has no end.
-_TORN = re.compile(r"<su[bp]>(?:(?!</su[bp]>).)*$")
+# Raised or lowered text whose tag has no end, or is cut in two itself.
+_TORN = re.compile(r"<(?:s(?:u(?:[bp](?:>(?:(?!</su[bp]>).)*)?)?)?)?$")
 # The end of a sentence. A number or a small letter behind the sign goes on with it, as in "No. 7" or "e.g. a pump", and
 # a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps".
 _SENTENCE = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
@@ -1102,7 +1102,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         whole = sentence_end(text, rest[0] + (cut - rest[0]) // 2, cut)
         cut = rest[0] + len(text[rest[0] : whole].rstrip()) if whole else cut
         # A line that begins with a long raised text can only be cut inside of it.
-        bottom = bottom if _TORN.search(text, rest[0], cut) else cut
+        torn = text.find("<su", rest[0], cut + 2) >= 0 and _TORN.search(text, rest[0], cut)
+        bottom = bottom if torn else cut
     # A title says nothing without the text below it, and an empty line at the edge nothing at all.
     while top < start and text[top] == "\n":
         top += 1

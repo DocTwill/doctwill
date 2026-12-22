@@ -487,9 +487,44 @@ def test_a_title_as_large_as_the_text_of_its_page_is_a_heading(tmp_path, font, t
 
 
 def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
-    lines = [["What the Flood of Last Spring", "Took from the Nine Villages"], ["The council of the county"]]
-    title = " ".join(lines[0])
-    assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
+    lines = [["What the Flood of Last Spring", "Took from the Nine Villages"]]
+    assert f"## {' '.join(lines[0])}" in slide(tmp_path, lines).split("\n\n")
+
+
+def test_the_lines_below_a_larger_title_are_titles_all_or_none(tmp_path):
+    """The longer one was a title and the other one text, as it had most of these letters itself."""
+    lines = [["Mills and Boats of the Lower Harbour"], ["Council of the County"]]
+    assert slide(tmp_path, lines).split("\n\n") == ["# Uses of the Money", *(line for (line,) in lines)]
+
+
+COVER = [
+    "United Councils of the Coast and the Islands",
+    "Ministry of Bridges",
+    "District of the Lower Harbour",
+    "Office for the Roads of the Northern Villages",
+    "Board of the Owners of Mills and Ferries",
+    "Harbour Authority",
+    "Tender Document",
+    "Repair of the Bridge over the Old River",
+    "Contract No: UCC/MOB/2017/31",
+]
+
+
+@pytest.mark.parametrize(
+    "lines, titles",
+    [(COVER[:5], True), ([line.upper() for line in COVER], True), (COVER, False)],
+    ids=["few letters", "capitals", "many letters"],
+)
+def test_the_lines_of_a_page_with_nothing_larger_are_titles_all_or_none(tmp_path, lines, titles):
+    """The shorter lines of a cover were text and the longer ones titles."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Times-Bold", 15)
+    for i, line in enumerate(lines):
+        canvas.drawCentredString(300, 740 - 60 * i, line)
+    canvas.save()
+    seen = blocks(tmp_path)
+    assert [line.strip("#* ") for line in seen] == lines
+    assert {line.startswith("#") for line in seen} == {titles}
 
 
 @pytest.mark.parametrize(
