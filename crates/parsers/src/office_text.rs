@@ -45,9 +45,11 @@ pub(super) fn drop_controls(element: &mut Element) {
         }
         _ => return,
     };
+    // Nearly every text has none. Looking at each byte lets the compiler take many at a time.
+    let control = |b: u8| b.is_ascii_control() & (b != b'\n') & (b != b'\t');
     for item in content {
         if let InlineContent::Text(span) = item
-            && span.text.bytes().any(|b| is_control(b.into()))
+            && span.text.bytes().fold(false, |found, b| found | control(b))
         {
             let text = span.text.replace("\r\n", "\n");
             let lines = text.split(['\r', '\u{b}', '\u{c}', '\u{e}']);
