@@ -65,6 +65,7 @@ mod pdf_spaces;
 mod pdf_table_tags;
 mod pdf_tags;
 mod pdf_torn;
+mod pdf_unseen;
 mod pdf_update;
 mod pdf_upright;
 mod pdf_wrapped;

@@ -266,7 +266,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 
 `metadata["embedded_packages_omitted"]` is `true` when a DOCX, ODT, ODP or ODS file holds other packages, such as a workbook or an OpenDocument chart. Their content is not read.
 
-`metadata["hidden_content"]` counts what an Office or OpenDocument file or a web page hides and the text therefore leaves out, such as `{"sheets": 1, "rows": 12, "columns": 2, "cells": 3}`. It holds counts only and is absent when nothing is hidden. In Office and OpenDocument files the count itself adds no warning. An HTML or XHTML page, an HTML mail body or an HTML value in XML can report `Left out 3 hidden parts of the page that nothing on it shows.` In `convert()` this is a `DocumentWarning`. For a file with visible text and only that note, `convert_all()` gives `ok` on text outputs and `ingest()` can give `partial`. Hidden content counts include:
+`metadata["hidden_content"]` counts what an Office, OpenDocument or PDF file or a web page hides and the text therefore leaves out, such as `{"sheets": 1, "rows": 12, "columns": 2, "cells": 3}`. It holds counts only and is absent when nothing is hidden. In Office, OpenDocument and PDF files the count itself adds no warning. An HTML or XHTML page, an HTML mail body or an HTML value in XML can report `Left out 3 hidden parts of the page that nothing on it shows.` In `convert()` this is a `DocumentWarning`. For a file with visible text and only that note, `convert_all()` gives `ok` on text outputs and `ingest()` can give `partial`. Hidden content counts include:
 
 - `sheets`: hidden worksheets, also those that only a program can show again (XLSX, XLSM, XLS, ODS).
 - `rows` and `columns`: hidden or filtered rows and hidden columns of a shown worksheet, or of a table in an OpenDocument text, that hold a value. A column without a width counts as hidden in a workbook of Excel, and in XLSX and XLSM also a row without a height. A hidden row or column that is empty hides nothing and is not counted.
@@ -278,7 +278,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 - `shapes` counts hidden slide shapes in PPTX and ODP, and hidden text boxes, shapes with text and controls in XLS, XLSX and XLSM. A hidden group counts once. A hidden picture can contribute to `pictures`.
 - `pictures` counts hidden pictures when their placements are inspected. An object anchored to cells that move and resize with it can disappear if all the rows or all the columns it covers are hidden. A shape in a group uses the outer group’s anchor. Counts depend on format and whether OCR or picture export requested the drawings.
 - `tables`: tables of a text that their style hides (ODT), and tables of a web page that hide themselves.
-- `text` counts withheld text, including hidden or deleted RTF runs, hidden Word text and hidden OpenDocument paragraphs, spans, fields and sections. A hidden paragraph or section counts once.
+- `text` counts withheld text, including hidden or deleted RTF runs, hidden Word text and hidden OpenDocument paragraphs, spans, fields and sections. A hidden paragraph or section counts once. In a PDF it counts the strings of a page that nobody sees on it, in whole or in part, as [below](#text-that-a-pdf-page-does-not-show).
 - On a web page each element that hides itself and that nothing on the page shows counts once, as what it is: `tables`, `rows` (a row or a row group), `cells`, `pictures` (a picture, or an element that holds pictures and no words) or `text` (any other element with words). An element without words or pictures is not counted. The rule and its reason are in [Retrieval from workbooks, drawings and structured documents](industry.md).
 
 For DOC, the reader checks paragraph and character styles and properties stored on pieces of text. It counts withheld runs under `hidden_content["text"]`, including in table cells, headers, notes and text boxes. It warns that hidden text may remain if damaged formatting stops the check, a visible copy uses the same underlying text, or the reader cannot write its filtered copy of the document.
@@ -288,6 +288,17 @@ Excel can hide objects with `showObjects="none"` or the binary `HideObj` record.
 The visible workbook view omits hidden sheets, rows, columns and values hidden by a cell's own format. DocTwill does not evaluate conditional formatting, so a value hidden only by a conditional rule remains visible. A visible formula can still name a hidden cell, and its cached result can depend on one. A visible shape or chart can show a copy of a value. `read_workbook()` deliberately retains hidden data with visibility flags. Review it before disclosure.
 
 A hidden sheet, slide, row, column or section generally contributes a single count covering its children. Notes on hidden slides also count under `notes`. A picture in hidden text can count under both `pictures` and `text`. RTF combines deleted and hidden runs in its text count.
+
+### Text that a PDF page does not show
+
+The reader follows the drawing of each page and leaves out text that is
+
+- in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing.
+- covered by a shape that is painted later, such as a black bar over a name.
+- cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
+- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, over letters that are drawn as lines, or on a page that shows nothing else.
+
+What the drawing alone does not tell counts as shown. Light text over a photo is read even where the photo is as light as the text, and so is text under a picture, as in a scan that lies over its words. If a drawing is too large to follow to its end, text that may be hidden is left out, and the warning `Page 3: the drawing is too large to tell which text shows.` says so. A page that cannot be written again without its hidden text is not read, also with a warning.
 
 ### Worksheets that are damaged in places
 

@@ -2848,7 +2848,7 @@ pub enum PaginationSubtype {
 
 /// Scripts that part their words with spaces: not Thai, Lao, Myanmar, Khmer,
 /// Han, Kana or the full-width forms.
-fn spaced_script(c: char) -> bool {
+pub(crate) fn spaced_script(c: char) -> bool {
     !matches!(
         c,
         '\u{e00}'..='\u{eff}'
