@@ -7,6 +7,7 @@ from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
 from test_pdf_mapping import page as plain
 from test_pdf_order import t
+from test_pdf_paint import TABLE, table
 from test_pdf_tagged_runs import tagged_page
 
 FONT, SIZE = "Times-Roman", 11
@@ -46,10 +47,12 @@ def blocks(path):
     return [b.strip() for b in doctwill.load(path / "a.pdf").content.split("\n\n") if b.strip()]
 
 
-def page(path, paragraphs, *, first=0.0, step=13.2, between=0.0):
+def page(path, paragraphs, *, first=0.0, step=13.2, between=0.0, below=False):
+    """Paragraphs on a page. `below` a table without lines the reader takes its other way through
+    the page: in the order in which it was painted."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
     canvas.setFont(FONT, SIZE)
-    y = 760.0
     for words in paragraphs:
         for i, line in enumerate(wrap(canvas, words, first)):
             canvas.drawString(LEFT + (0 if i else first), y, line)
@@ -77,6 +80,33 @@ def test_wide_lines_are_one_paragraph(tmp_path, step):
 def test_a_small_space_parts_paragraphs(tmp_path, between):
     full = f"{WORDS} They found it in the reeds a mile below the bridge in May of that year."
     assert page(tmp_path, [full, MORE, LAST], between=between) == [full, MORE, LAST]
+
+
+@pytest.mark.parametrize("first, step", [(18.0, 13.2), (0.0, 13.2), (30.0, 18.0), (30.0, 26.0)])
+def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
+    head, *text = page(tmp_path, [WORDS, MORE, LAST], first=first, step=step, below=True)
+    assert head.count("\n") == len(TABLE)
+    assert text == [WORDS, MORE, LAST]
+    routes = doctwill.load(tmp_path / "a.pdf").metadata
+    assert [1] in (routes.get("reflowed_pages"), routes.get("ordered_table_pages"))
+
+
+@pytest.mark.parametrize("sign", ["b)", "(b)"])
+def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
+    lines = [
+        "(5) that the clerk of the harbour shall send the letters of the mills to",
+        "the council of the county before the end of the winter.",
+        f"{sign} The council reads them in the first week of March and answers the",
+        "owners of the mills by the end of that month.",
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    canvas.setFont(FONT, SIZE)
+    for i, words in enumerate(lines):
+        canvas.drawString(LEFT if i % 2 else LEFT + 18, y - 13.2 * i, words)
+    canvas.save()
+    assert doctwill.load(tmp_path / "a.pdf").metadata.get("reflowed_pages") == [1]
+    assert blocks(tmp_path)[1:] == [" ".join(lines[:2]), " ".join(lines[2:])]
 
 
 def typed(path, lines, step=13.2):

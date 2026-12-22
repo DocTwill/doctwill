@@ -7,7 +7,7 @@ use doctwill_pdf::{
     layout::TextSpan,
     pipeline::{
         HeadingMarks,
-        converters::{Items, Look, depth, numbered_title},
+        converters::{Items, Look, Run, Turn, depth, numbered_title, turns},
     },
 };
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
@@ -126,6 +126,9 @@ impl<'a, 'b> Line<'a, 'b> {
             item: false,
             pieces,
         }
+    }
+    fn runs(&self) -> impl Iterator<Item = Run<'a>> {
+        (self.pieces.iter().flat_map(|p| &p.bits)).map(Bit::run)
     }
     fn first(&self) -> &str {
         let text = self.pieces[0].bits[0].text;
@@ -250,8 +253,26 @@ fn follows(a: &str, b: &str) -> bool {
         || (roman(&a).zip(roman(&b))).is_some_and(|(a, b)| b == a + 1)
 }
 
-// A wrapped line ends because the next word does not fit. If it would have
-// fitted, the writer ended the line. `item` is the first line of a list entry.
+fn lower(word: &str) -> bool {
+    let letter = word.chars().find(|c| c.is_alphanumeric());
+    letter.is_some_and(char::is_lowercase)
+}
+
+/// Whether line `b` begins an entry of a list. `item` is the first line of the entry before it.
+fn begins_item(a: &Line, b: &Line, item: Option<&Line>) -> bool {
+    let em = a.em.max(b.em);
+    let first = b.first();
+    let next = item.is_some_and(|item| {
+        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
+    });
+    // "b)" stands in no sentence, "v." can.
+    let named = !lower(first) || first.ends_with(')');
+    let begins = ends_sentence(a.last()) && named || item.is_some() && !lower(first) || next;
+    b.bullet() || b.item || marker(first) && begins
+}
+
+// Where the lines around it say nothing: a wrapped line ends because the next word does not fit. If
+// it would have fitted, the writer ended the line. `item` is the first line of a list entry.
 fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) -> bool {
     let em = a.em.max(b.em);
     let drop = a.y - b.y;
@@ -260,22 +281,12 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
         return false;
     }
     let (last, first) = (a.last(), b.first());
-    if b.bullet() || b.item || a.bold != b.bold {
-        return false;
-    }
-    let lower = first
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .is_some_and(char::is_lowercase);
-    let next = item.is_some_and(|item| {
-        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
-    });
-    if marker(first) && ((ends_sentence(last) || item.is_some()) && !lower || next) {
+    if a.bold != b.bold {
         return false;
     }
     let word = 0.5 * em * first.chars().count() as f32;
     let room = right - a.x1 - 0.3 * em - word;
-    if room > 4. * em || room > em && !lower {
+    if room > 4. * em || room > em && !lower(first) {
         return false;
     }
     // A first-line indent after a full stop starts a paragraph.
@@ -657,6 +668,7 @@ impl Evidence {
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
         let lines = lines(rows);
+        let turns = turns(lines.iter().map(Line::runs));
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)
@@ -666,6 +678,7 @@ impl Composer<'_> {
         drops.sort_by(f32::total_cmp);
         let all = ends(&lines);
         let mut at = 0;
+        let mut close = false;
         while at < lines.len() {
             let em = lines[at].em;
             let pitch = drops
@@ -675,21 +688,30 @@ impl Composer<'_> {
                 .clamp(em, 2. * em);
             let item = lines[at].bullet() || marker(lines[at].first());
             let item = item.then_some(&lines[at]);
+            self.joints(&lines, at, close);
+            close = false;
             let mut end = at + 1;
             while end < lines.len() {
-                let (left, right) = margins(&lines, end, all);
-                // Lists of short entries have no right margin to wrap at.
-                let wide = right - left >= 14. * em;
-                if section(&lines[end], self.body)
-                    || !continues(&lines[end - 1], &lines[end], right, pitch, item)
-                    || !wide
-                        && !lines[end]
-                            .first()
-                            .starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
-                        && !lines[end - 1].last().ends_with('-')
-                {
+                let (a, b) = (&lines[end - 1], &lines[end]);
+                if section(b, self.body) || begins_item(a, b, item) {
                     break;
                 }
+                let (left, right) = margins(&lines, end, all);
+                // Lists of short entries have no right margin to wrap at.
+                let wide = right - left >= 14. * em
+                    || (b.first()).starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
+                    || a.last().ends_with('-');
+                close = wide && continues(a, b, right, pitch, item);
+                let goes_on = match turns[end] {
+                    Turn::Far | Turn::Edge | Turn::Entry => false,
+                    Turn::On | Turn::Sure => true,
+                    Turn::Open => close,
+                };
+                if !goes_on {
+                    break;
+                }
+                self.joints(&lines, end, true);
+                close = false;
                 end += 1;
             }
             self.emit(&lines[at..end]);
@@ -697,13 +719,16 @@ impl Composer<'_> {
         }
     }
 
-    fn emit(&mut self, lines: &[Line]) {
-        for (i, l) in lines.iter().enumerate() {
-            for (j, p) in l.pieces.iter().enumerate() {
-                let wrapped = i > 0 && j == 0 && l.chars.min(lines[i - 1].chars) >= 16;
-                self.evidence.text.piece(p, wrapped);
-            }
+    /// Notes the pieces of a line for the evidence. A line that stands `close` below another one is
+    /// the next one to read, also where a paragraph begins.
+    fn joints(&mut self, lines: &[Line], at: usize, close: bool) {
+        let close = close && at > 0 && lines[at].chars.min(lines[at - 1].chars) >= 16;
+        for (i, piece) in lines[at].pieces.iter().enumerate() {
+            self.evidence.text.piece(piece, close && i == 0);
         }
+    }
+
+    fn emit(&mut self, lines: &[Line]) {
         let plain = paragraph(lines, None);
         let Some(rect) = paint::bounds(
             lines
