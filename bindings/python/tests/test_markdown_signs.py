@@ -105,5 +105,10 @@ def test_emphasis_stands_where_every_reader_takes_it():
 
 
 def test_an_item_of_a_list_does_not_end_bold_text():
-    text = "<w:r><w:rPr><w:b/></w:rPr><w:t>First line</w:t><w:br/><w:t>1. one</w:t><w:br/><w:t>- two</w:t></w:r>"
-    assert doctwill.load_bytes("memo.docx", word(paragraph(text))).content == "**First line  \n1\\. one  \n\\- two**"
+    text = (
+        "<w:r><w:rPr><w:b/></w:rPr><w:t>First line</w:t><w:br/><w:t>1. one</w:t><w:br/><w:t>- two</w:t></w:r>"
+    )
+    assert (
+        doctwill.load_bytes("memo.docx", word(paragraph(text))).content
+        == "**First line  \n1\\. one  \n\\- two**"
+    )

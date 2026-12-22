@@ -328,19 +328,28 @@ def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():
         return f'<text:a {opendocument.XLINK} xlink:href="https://example.org/a">{text}</text:a>'
 
     cited = "<text:note-citation>1</text:note-citation>"
-    note = f"<text:note>{cited}<text:note-body>{opendocument.p(spans('In m^3^'))}</text:note-body></text:note>"
+    note = (
+        f"<text:note>{cited}<text:note-body>{opendocument.p(spans('In m^3^'))}</text:note-body></text:note>"
+    )
     remark = f"<office:annotation>{opendocument.p(spans('Not H~2~O'))}</office:annotation>"
     lines = {
         # A part of a raised text is raised too, unless it says that it stands on the line.
         "10" + span("Up", "1" + span("Bold", "2")) + " t": "10<sup>12</sup> t",
         "m" + span("Up", "2" + span("Flat", " of") + " a") + " hall": "m<sup>2</sup> of <sup>a</sup> hall",
         # No mark is left of raised text that holds nothing.
-        "One" + span("Up", "") + " two" + span("Up", " ") + "three" + span("Up", "<text:s/>"): "One two three",
+        "One"
+        + span("Up", "")
+        + " two"
+        + span("Up", " ")
+        + "three"
+        + span("Up", "<text:s/>"): "One two three",
         "Paid 56" + span("Up", link("2")) + " and " + link(spans("10^3^")): (
             "Paid 56[<sup>2</sup>](https://example.org/a) and [10<sup>3</sup>](https://example.org/a)"
         ),
         # The mark of a note says itself what it is.
-        "Paid 7" + span("Up", note) + remark: "Paid 7[^1]\n\n[^1]: In m<sup>3</sup>\n\n**Comment:** Not H<sub>2</sub>O",
+        "Paid 7"
+        + span("Up", note)
+        + remark: "Paid 7[^1]\n\n[^1]: In m<sup>3</sup>\n\n**Comment:** Not H<sub>2</sub>O",
     }
     more = style("Flat", "0% 100%") + style("Bold", more="")
     body = "".join(map(opendocument.p, lines))
@@ -366,7 +375,9 @@ def test_common_styles_raise_the_text_of_an_opendocument_file(own, common, expec
 
 def test_raised_text_in_headings_lists_and_slides():
     heading = f'<text:h text:outline-level="1">{spans("Halls of 10^3^ m^2^")}</text:h>'
-    items = opendocument.entries(opendocument.entry(spans("CO~2~")), opendocument.entry(spans("On the 7^th^")))
+    items = opendocument.entries(
+        opendocument.entry(spans("CO~2~")), opendocument.entry(spans("On the 7^th^"))
+    )
     content = opendocument.load("odt", heading + items, OPEN_STYLES).content
     assert content.startswith("# Halls of 10<sup>3</sup> m<sup>2</sup>\n")
     assert "- CO<sub>2</sub>\n- On the 7th" in content
