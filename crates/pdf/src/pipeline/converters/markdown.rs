@@ -780,11 +780,13 @@ impl MarkdownOutputConverter {
         }
         // Exclude runs with mid-sentence punctuation ("foo. Bar baz") —
         // real headings don't contain sentence boundaries.
+        // Modified by DocTwill: the day of a date ("Meeting of 4. January") is none.
         let bytes = trimmed.as_bytes();
         for i in 0..bytes.len().saturating_sub(2) {
             if bytes[i] == b'.' && bytes[i + 1] == b' ' {
                 let next = bytes[i + 2];
-                if next.is_ascii_alphabetic() {
+                let digits = bytes[..i].iter().rev().take_while(|b| b.is_ascii_digit());
+                if next.is_ascii_alphabetic() && !(1..=2).contains(&digits.take(3).count()) {
                     return false;
                 }
             }
@@ -1669,8 +1671,10 @@ impl MarkdownOutputConverter {
             // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
             // Tagged <Lbl> spans often contain only the marker (`"1."`) without
             // trailing space, so accept standalone markers inside list roles.
-            let span_is_ordered = Self::is_ordered_list_marker(span.span.text.trim_start())
-                .is_some()
+            // Modified by DocTwill: a number behind other words of its line, as in a date, begins
+            // no item.
+            let span_is_ordered = (is_list_item_role || marks.begins(idx))
+                && Self::is_ordered_list_marker(span.span.text.trim_start()).is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
                         .is_some())

@@ -115,6 +115,22 @@ def test_an_item_in_large_type_is_no_heading(tmp_path: Path, sign):
         assert f"- **{words}**" in text
 
 
+def test_a_number_behind_other_words_begins_no_item(tmp_path: Path):
+    """A link parts the line of a heading before its date."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica-Bold", 18)
+    canvas.drawString(72, 720, "Meeting of ")
+    x = 72 + canvas.stringWidth("Meeting of ")
+    canvas.drawString(x, 720, "4. January 2021")
+    canvas.linkURL("https://lodge.example/4", (x, 716, x + canvas.stringWidth("4. January 2021"), 734))
+    canvas.setFont("Helvetica", 11)
+    for n in range(6):
+        canvas.drawString(72, 690 - 14 * n, BEFORE)
+    canvas.save()
+    text = doctwill.load(tmp_path / "a.pdf").content
+    assert "# Meeting of [4. January 2021](https://lodge.example/4)\n" in text
+
+
 def test_the_numbers_of_items_are_not_bold(tmp_path: Path):
     runs = body(72, BEFORE)
     for n, words in enumerate(GOODS, 1):
