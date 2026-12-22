@@ -58,7 +58,7 @@ fn end_of(content: &str, at: usize) -> usize {
 }
 
 /// What Markdown adds around words, and what has no ink.
-fn filler(c: char) -> bool {
+pub(crate) fn filler(c: char) -> bool {
     matches!(c, '*' | '_' | '\\') || unseen(c)
 }
 
@@ -74,7 +74,7 @@ fn tag(rest: &str) -> bool {
 }
 
 /// Signs that are drawn in several forms, in one of them.
-fn same(c: char) -> char {
+pub(crate) fn same(c: char) -> char {
     match c {
         '\u{2010}'..='\u{2015}' | '\u{2212}' | '⁻' | '₋' | '\u{ad}' => '-',
         '⁺' | '₊' => '+',
@@ -180,10 +180,11 @@ impl Raised {
         self.0.extend(runs.map(|runs| (page, runs)));
     }
 
-    /// Put the marks into the text, up to `limit` bytes in all.
-    pub fn mark(self, doc: &mut Document, limit: usize) {
+    /// Put the marks into the text, up to `limit` bytes in all. Whether it has
+    /// any.
+    pub fn mark(self, doc: &mut Document, limit: usize) -> bool {
         if self.0.is_empty() {
-            return;
+            return false;
         }
         let mut blocks: BTreeMap<usize, Vec<&Block>> = BTreeMap::new();
         for block in &doc.blocks {
@@ -202,7 +203,9 @@ impl Raised {
                 find(&doc.content, &found, runs, &mut marks);
             }
         }
+        let marked = !marks.is_empty();
         write(doc, marks, limit);
+        marked
     }
 }
 
@@ -269,52 +272,54 @@ fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usi
             let shift = run.at.start - window.start;
             let first = run.at.start == run.line.start;
             let shown = (&run.shown, &run.after, run.raised, run.before, first);
-            *known.entry((wanted, shift, *rule, shown)).or_insert_with(|| {
-                work += found.text.len() + page.text.len();
-                let mut here = Vec::new();
-                let mut seen = 0;
-                for at in places(&found.text, wanted) {
-                    work += PLACE;
-                    if work > MAX_WORK {
+            *known
+                .entry((wanted, shift, *rule, shown))
+                .or_insert_with(|| {
+                    work += found.text.len() + page.text.len();
+                    let mut here = Vec::new();
+                    let mut seen = 0;
+                    for at in places(&found.text, wanted) {
+                        work += PLACE;
+                        if work > MAX_WORK {
+                            return None;
+                        }
+                        let own = at + shift..at + shift + run.at.len();
+                        let all = at..at + wanted.len();
+                        seen += 1;
+                        let counts = match rule {
+                            Rule::Each => true,
+                            Rule::Cell => whole(content, found, all),
+                            Rule::Count => {
+                                work += page.text.len() * 2;
+                                words(content, found, page, all)
+                            }
+                        };
+                        if counts {
+                            here.extend(place(content, found, run, own));
+                        }
+                    }
+                    if here.is_empty() {
                         return None;
                     }
-                    let own = at + shift..at + shift + run.at.len();
-                    let all = at..at + wanted.len();
-                    seen += 1;
-                    let counts = match rule {
-                        Rule::Each => true,
-                        Rule::Cell => whole(content, found, all),
-                        Rule::Count => {
-                            work += page.text.len() * 2;
-                            words(content, found, page, all)
+                    // The page shows these letters only with this run at its height.
+                    // A run of signs is seen in the text itself.
+                    let clear = run.at.is_empty()
+                        || places(&page.text, wanted).all(|at| {
+                            work += PLACE;
+                            let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
+                            !counts || twin(page, run, at + shift)
+                        });
+                    // The end of one line and the beginning of the next can look
+                    // alike.
+                    let clear = clear
+                        && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
+                    if clear {
+                        for mark in here {
+                            marks.entry(mark.text.start).or_insert(mark);
                         }
-                    };
-                    if counts {
-                        here.extend(place(content, found, run, own));
                     }
-                }
-                if here.is_empty() {
-                    return None;
-                }
-                // The page shows these letters only with this run at its height.
-                // A run of signs is seen in the text itself.
-                let clear = run.at.is_empty()
-                    || places(&page.text, wanted).all(|at| {
-                        work += PLACE;
-                        let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
-                        !counts || twin(page, run, at + shift)
-                    });
-                // The end of one line and the beginning of the next can look
-                // alike.
-                let clear =
-                    clear && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
-                if clear {
-                    for mark in here {
-                        marks.entry(mark.text.start).or_insert(mark);
-                    }
-                }
-                Some(clear)
-            })
+                    Some(clear)
+                })
         };
         for group in windows(page, run) {
             let seen = group.iter().find_map(&mut look);

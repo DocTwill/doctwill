@@ -9,6 +9,7 @@ that the page also shows on the line stay as they are.
 
 import doctwill
 import pytest
+import test_raised_text as common
 from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
@@ -81,7 +82,19 @@ def read(tmp_path, *content):
         # a word of its own keeps its blank
         ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
     ],
-    ids="power unit negative formula note amount authors before apart index title".split(),
+    ids=[
+        "power",
+        "unit",
+        "negative",
+        "formula",
+        "note",
+        "amount",
+        "authors",
+        "before",
+        "apart",
+        "index",
+        "title",
+    ],
 )
 def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
     text = read(tmp_path, runs(72, 700, *line))
@@ -128,6 +141,38 @@ def test_a_mark_in_a_cell(tmp_path):
     for block in doc.blocks:
         own = text.encode()[block["start"] : block["end"]].decode()
         assert own.count("<su") == own.count("</su") and own == own.strip(), text
+
+
+def ruled(tmp_path, rows, **options):
+    """A table of two columns with lines around its cells: `^3^` stands raised and `~2~` lowered."""
+    left, top, height, edges = 72, 700, 24, (72, 262, 432)
+    ys = [top - height * n for n in range(len(rows) + 1)]
+    lines = [(left, y, edges[-1], y) for y in ys] + [(x, ys[-1], x, top) for x in edges]
+    rules = b"".join(b"%d %d m %d %d l S\n" % line for line in lines)
+    kinds = {"sup": up, "sub": down, None: body}
+    cells = [
+        runs(x + 6, y - 16, *(kinds[kind](part.encode()) for part, kind in common.pieces(text)))
+        for y, row in zip(ys, rows, strict=False)
+        for x, text in zip(edges, row, strict=False)
+    ]
+    return load(tmp_path, rules, *cells, **options)
+
+
+def test_a_table_gives_what_it_gives_in_every_other_format(tmp_path):
+    doc = ruled(tmp_path, common.ROWS, include_table_cells=True)
+    assert common.MARKDOWN in doc.content, doc.content
+    [table] = doc.tables
+    assert table["headers"] == common.VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in common.VALUES for text in row]
+
+
+def test_passages_and_search_text_of_a_table(tmp_path):
+    ruled(tmp_path, common.ROWS)
+    [result] = doctwill.ingest(str(tmp_path / "raised.pdf"))
+    text = "\n".join(packet["text"] for packet in result.chunks)
+    assert common.MARKDOWN in text, text
+    search = "\n".join(unit["text"] for packet in result.chunks for unit in packet.units)
+    assert "<" not in search and "Area, m2" in search and "CO2 in air  10^3" in search, search
 
 
 @pytest.mark.parametrize(
@@ -191,7 +236,9 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
     page.drawText(text)
     page.setFont("Helvetica", 11)
     for n in range(6):
-        page.drawString(72, 660 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour.")
+        page.drawString(
+            72, 660 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
     page.save()
     content = doctwill.load(path).content
     assert content.startswith("# The Summer Book by Ann Lee<sup>*</sup>\n"), content
