@@ -76,15 +76,16 @@ def lettered(packet, text: str) -> str:
 
 
 def shared(packet: dict):
-    """The place [start, end) of the table or chart in a passage that also shows the text beside it (`_beside`), else
-    None."""
+    """The place [start, end) of the table, or of all charts of a slide, in a passage that also shows the text beside it
+    (`_beside`), else None."""
     kind = packet.get("kind")
     if kind not in FIGURES:
         return None
     evidence = packet.get("evidence") or ()
     if "kind" not in next(iter(evidence), {}):
         return None
-    return next((e["span"] for e in evidence if e["kind"] == kind and "span" in e), None)
+    spans = [e["span"] for e in evidence if e["kind"] == kind and "span" in e]
+    return [spans[0][0], spans[-1][1]] if spans else None
 
 
 def projections(packet: dict):

@@ -636,3 +636,8 @@ def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words, top)
     for town in towns:
         (lines,) = [text for text in cited if f"Peat of {town}" in text]
         assert not any(other in lines for other in towns if other != town), lines
+    # The search finds the charts together, and a longer text beside them for itself.
+    texts = [packet["text"][slice(*unit["span"])] for packet in item.chunks for unit in packet.units]
+    (charts,) = [text for text in texts if any(town in text for town in towns)]
+    assert all(f"Peat of {town}" in charts for town in towns)
+    assert len(texts) == 1 + (words == LONG.strip()) and (LONG.strip() not in charts)
