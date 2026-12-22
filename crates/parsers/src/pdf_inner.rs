@@ -1,0 +1,411 @@
+//! Rows and columns inside the drawn cells of a grid.
+//!
+//! The rules of many tables run around the head, the body and some groups of columns only. One
+//! drawn cell then holds the fields of several rows or columns, and the grid alone would write them
+//! into one field. The order of the paint shows these rows, as it does in a table without rules,
+//! and the rules still say what belongs together.
+use super::{
+    columns::{self, Grid},
+    compose::Body,
+    heads::Rules,
+    paint::{self, Cell, Piece, Row, cell_text},
+    weave,
+};
+use crate::ruled::subrows::amount;
+use doctwill_core::{Merge, Shown};
+use std::{collections::BTreeMap, ops::Range};
+
+type Fields = Vec<Vec<String>>;
+
+/// The table that stands inside the drawn cells.
+pub(crate) struct Found {
+    pub fields: Fields,
+    pub merges: Vec<Merge>,
+    /// How many rows the paint shows, with each line of the names at the head.
+    pub rows: usize,
+    /// Whether no drawn row can hold several more.
+    pub sure: bool,
+}
+
+/// The texts of a grid, and its rules from left to right and from the top down.
+pub(crate) struct Drawn<'a, 'b> {
+    /// The lines in each drawn cell. A merged cell has them in its first place.
+    fields: &'b [Vec<Piece<'a>>],
+    xs: &'b [f32],
+    ys: &'b [f32],
+    merges: &'b [Merge],
+    /// For each place of the grid the first place of its cell.
+    homes: Vec<usize>,
+    /// The first column with a text, which has the labels.
+    first: usize,
+}
+
+/// Whether two lines stand on one baseline.
+fn level(a: &Piece, b: &Piece) -> bool {
+    (a.y - b.y).abs() < 0.4 * a.em.max(b.em)
+}
+
+/// Whether some lines stand on one baseline.
+fn beside(lines: &[Piece]) -> bool {
+    lines.windows(2).any(|w| level(&w[0], &w[1]))
+}
+
+impl<'a, 'b> Drawn<'a, 'b> {
+    pub fn new(
+        fields: &'b [Vec<Piece<'a>>],
+        xs: &'b [f32],
+        ys: &'b [f32],
+        merges: &'b [Merge],
+    ) -> Self {
+        let width = xs.len() - 1;
+        let mut homes: Vec<usize> = (0..fields.len()).collect();
+        for m in merges {
+            let first = (m.row - 1) * width + m.column - 1;
+            for row in 0..m.rowspan {
+                homes[first + row * width..][..m.colspan].fill(first);
+            }
+        }
+        let texts = |k: &usize| fields.iter().skip(*k).step_by(width).any(|c| !c.is_empty());
+        Self {
+            fields,
+            xs,
+            ys,
+            merges,
+            homes,
+            first: (0..width).find(texts).unwrap_or(0),
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.xs.len() - 1
+    }
+
+    /// Whether two cells beside each other have several lines, or some cells have texts beside
+    /// each other.
+    pub fn crowded(&self) -> bool {
+        (0..self.ys.len() - 1).any(|row| self.tall(row))
+            || self.fields.iter().filter(|c| beside(c)).nth(1).is_some()
+    }
+
+    /// Whether two cells of a drawn row have several lines.
+    fn tall(&self, row: usize) -> bool {
+        let tall = |c: &&Vec<Piece>| c.windows(2).any(|w| !level(&w[0], &w[1]));
+        let row = &self.fields[row * self.width()..][..self.width()];
+        row.iter().filter(tall).nth(1).is_some()
+    }
+
+    /// How many of the drawn rows and columns have a text.
+    pub fn filled(&self) -> (usize, usize) {
+        let own = |lines: &Vec<Piece>| lines.iter().any(|l| !l.text().trim().is_empty());
+        let rows = self
+            .fields
+            .chunks(self.width())
+            .filter(|row| row.iter().any(own))
+            .count();
+        let texts = |k: &usize| self.fields.iter().skip(*k).step_by(self.width()).any(own);
+        (rows, (0..self.width()).filter(texts).count())
+    }
+
+    /// The drawn row at a height, and the drawn cell of a field.
+    fn row(&self, y: f32) -> usize {
+        let at = self.ys.partition_point(|rule| *rule > y);
+        at.saturating_sub(1).min(self.ys.len() - 2)
+    }
+    fn home(&self, c: &Cell) -> usize {
+        let at = self.xs.partition_point(|rule| *rule <= (c.x0 + c.x1) * 0.5);
+        let column = at.saturating_sub(1).min(self.width() - 1);
+        self.homes[self.row(c.top()) * self.width() + column]
+    }
+    /// The width of the drawn cell at its first place.
+    fn room(&self, home: usize) -> f32 {
+        let column = home % self.width();
+        let end = self.homes[home..].iter().take(self.width() - column);
+        let end = column + end.take_while(|at| **at == home).count();
+        self.xs[end] - self.xs[column]
+    }
+
+    /// The rows of the table from the top down, and whether no drawn row can hold several more. A
+    /// cell that is drawn over several rows and has one text stands in the first of them.
+    fn rows(&self) -> Option<(Vec<Row<'a>>, bool)> {
+        let height = self.ys.len() - 1;
+        let mut open = vec![false; height];
+        let mut solid: Vec<(&Merge, Cell)> = Vec::new();
+        let mut taken = vec![false; self.fields.len()];
+        for m in self.merges.iter().filter(|m| m.rowspan > 1) {
+            open[m.row - 1..m.row + m.rowspan - 2].fill(true);
+            let at = (m.row - 1) * self.width() + m.column - 1;
+            let lines = &self.fields[at];
+            if !lines.is_empty() && !beside(lines) {
+                solid.push((m, Cell::of(lines.clone())));
+                taken[at] = true;
+            }
+        }
+        // The rows between two rules that run over the whole width, and what shows them.
+        let mut bands = Vec::new();
+        let mut from = 0;
+        for row in (0..height).filter(|&row| !open[row]) {
+            let band = from..row + 1;
+            from = row + 1;
+            let cells = band.start * self.width()..band.end * self.width();
+            let cells = cells.filter(|&at| !taken[at]);
+            let mut pieces: Vec<Piece> = cells.flat_map(|at| &self.fields[at]).cloned().collect();
+            pieces.sort_by_key(|p| p.painted().0);
+            let rows = self.painted(pieces);
+            let signs = rows.as_ref().map_or((0, 0), |rows| self.signs(rows));
+            bands.push((band, rows, signs));
+        }
+        let most = |(pairs, ends): (usize, usize)| ends * 3 >= pairs * 2;
+        let sum = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
+        let whole = most(bands.iter().map(|b| b.2).fold((0, 0), sum));
+        let mut out: Vec<Row> = Vec::new();
+        let mut sure = true;
+        for (band, rows, signs) in bands {
+            match rows.filter(|_| whole || most(signs)) {
+                Some(rows) => out.extend(rows),
+                None => {
+                    sure &= !band.clone().any(|row| self.tall(row));
+                    out.extend(self.written(band, &taken)?);
+                }
+            }
+        }
+        for (m, mut cell) in solid {
+            let within = m.row - 1..m.row - 1 + m.rowspan;
+            let rows = out.iter().map(|r| self.row(r.top()));
+            let first = rows.clone().position(|row| within.contains(&row))?;
+            cell.rows = rows.filter(|row| within.contains(row)).count();
+            let cells = &mut out[first].cells;
+            let at = cells.partition_point(|c| c.x0 < cell.x0);
+            cells.insert(at, cell);
+        }
+        Some((out, sure))
+    }
+
+    /// The rows that the paint shows in a part of the grid.
+    fn painted(&self, pieces: Vec<Piece<'a>>) -> Option<Vec<Row<'a>>> {
+        if pieces.iter().any(|p| !p.level()) {
+            return None;
+        }
+        let groups = paint::groups(pieces);
+        if paint::layered(&groups) || columns::stacked(&groups) {
+            return None;
+        }
+        let mut out: Vec<Row> = Vec::new();
+        for r in weave::rows(groups).into_iter().flat_map(|g| g.rows) {
+            // Each row begins below the one before it. A label in the middle of several rows is
+            // painted with the first of them.
+            if out
+                .last()
+                .is_some_and(|last| last.top() - r.top() < 0.45 * r.em())
+            {
+                return None;
+            }
+            match out.last_mut() {
+                Some(last) if self.goes_on(last, &r) => {
+                    // One field from the sign of its first item to its last line.
+                    let home = self.home(&r.cells[0]);
+                    let at = last.cells.iter().position(|c| self.home(c) == home)?;
+                    let own = last.cells[at..].iter().take_while(|c| self.home(c) == home);
+                    let own = at..at + own.count();
+                    let lines = last.cells.drain(own).chain(r.cells);
+                    let field = Cell::of(lines.flat_map(|c| c.lines).collect());
+                    last.cells.insert(at, field);
+                }
+                Some(last) if self.staggered(last, &r) => {
+                    for c in r.cells {
+                        let at = last.cells.partition_point(|l| l.x0 < c.x0);
+                        last.cells.insert(at, c);
+                    }
+                }
+                _ => out.push(r),
+            }
+        }
+        Some(out)
+    }
+
+    /// The pairs of rows in one drawn cell, and how many of these are surely no lines of fields that
+    /// wrap.
+    fn signs(&self, rows: &[Row]) -> (usize, usize) {
+        let pairs = rows.windows(2).filter_map(|w| self.ended(&w[0], &w[1]));
+        pairs.fold((0, 0), |(all, sure), ended| {
+            (all + 1, sure + usize::from(ended))
+        })
+    }
+
+    /// The rows of a part of the grid as they are drawn.
+    fn written(&self, band: Range<usize>, taken: &[bool]) -> Option<Vec<Row<'a>>> {
+        let mut out = Vec::with_capacity(band.len());
+        for row in band {
+            let places = row * self.width()..(row + 1) * self.width();
+            let places = places.filter(|&at| !taken[at] && !self.fields[at].is_empty());
+            let cells: Vec<Cell> = places.map(|at| Cell::of(self.fields[at].clone())).collect();
+            if cells.iter().any(|c| beside(&c.lines)) {
+                return None;
+            }
+            if !cells.is_empty() {
+                out.push(Row { cells });
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether two rows are the fields of one that stand at different heights: they have no drawn
+    /// cell in common, and no rule stands between them.
+    fn staggered(&self, last: &Row, row: &Row) -> bool {
+        let homes = last.cells.iter().chain(&row.cells).map(|c| self.home(c));
+        let homes: Vec<usize> = homes.collect();
+        let (above, below) = homes.split_at(last.cells.len());
+        homes
+            .iter()
+            .all(|at| at / self.width() == homes[0] / self.width())
+            && !below.iter().any(|at| above.contains(at))
+    }
+
+    /// Whether a row is one more line of a field in the row before it: words alone in a drawn cell
+    /// that is as wide as the table or stands behind the labels, or an item of a list there.
+    fn goes_on(&self, last: &Row, row: &Row) -> bool {
+        let (c, words) = match &row.cells[..] {
+            [c] => (c, c),
+            [sign, words] if columns::item(&cell_text(sign)) => (sign, words),
+            _ => return false,
+        };
+        let home = self.home(c);
+        let own = last.cells.iter().filter(|c| self.home(c) == home);
+        let own: Vec<&Cell> = own.collect();
+        let whole = self.room(home) == self.xs[self.width()] - self.xs[0];
+        (home % self.width() > self.first || whole)
+            && self.home(words) == home
+            && match own[..] {
+                [_] => true,
+                [sign, _] => columns::item(&cell_text(sign)),
+                _ => false,
+            }
+            && Shown::of(&cell_text(words)) == Shown::Text
+    }
+
+    /// The texts of a row in each drawn cell, without the sign of an item before its words.
+    fn texts<'r>(&self, row: &'r Row<'a>) -> BTreeMap<usize, Vec<&'r Cell<'a>>> {
+        let mut texts: BTreeMap<usize, Vec<&Cell>> = BTreeMap::new();
+        for c in &row.cells {
+            let own = texts.entry(self.home(c)).or_default();
+            if own.len() == 1 && columns::item(&cell_text(own[0])) {
+                own.clear();
+            }
+            own.push(c);
+        }
+        texts
+    }
+
+    /// Whether the texts that two rows have in the same drawn cells are fields of their own and not
+    /// the lines of one that wraps: numbers below each other, texts beside each other, or a line
+    /// behind which the next word would have fitted. `None` if a rule parts the rows.
+    fn ended(&self, above: &Row, below: &Row) -> Option<bool> {
+        let (first, second) = (self.texts(above), self.texts(below));
+        let mut shared = false;
+        for (home, next) in &second {
+            let Some(own) = first.get(home) else {
+                continue;
+            };
+            shared = true;
+            let number = |c: &Cell| c.lines.len() == 1 && amount(&c.lines[0].text());
+            if own.len() > 1 || next.len() > 1 || number(own[0]) && number(next[0]) {
+                return Some(true);
+            }
+            let (last, line) = (&own[0].lines[own[0].lines.len() - 1], &next[0].lines[0]);
+            let word = line.bits[0].text.split_whitespace().next().unwrap_or("");
+            let width = last.x1 - last.x0 + 0.5 * line.em * word.chars().count() as f32;
+            if self.room(*home) - width > 1.5 * line.em {
+                return Some(true);
+            }
+        }
+        shared.then_some(false)
+    }
+
+    /// The rows and columns that the paint shows.
+    pub fn read(&self, rules: &Rules) -> Option<Found> {
+        let (rows, sure) = self.rows()?;
+        let (fields, merges) = table(&rows, self.xs, rules)?;
+        let drawn: Vec<usize> = rows.iter().map(|r| self.row(r.top())).collect();
+        let rows = fields.len();
+        let (fields, merges) = wrapped(fields, merges, &drawn);
+        Some(Found {
+            fields,
+            merges,
+            rows,
+            sure,
+        })
+    }
+}
+
+/// The table that some rows make between upright rules, with the first ones as its head.
+fn table(rows: &[Row], walls: &[f32], rules: &Rules) -> Option<(Fields, Vec<Merge>)> {
+    let (from, _) = columns::band(rows)?;
+    let known = |more: usize| {
+        let (above, body) = rows.split_at(more);
+        columns::head(above, body, f32::MAX, rules) == more
+    };
+    let more = (from.max(1)..rows.len().min(from + 4)).filter(|&more| known(more));
+    let mut tables = std::iter::once(0).chain(more).filter_map(|head| {
+        let grid = columns::grid(rows, head, &rules.edges, walls, |c: &Cell| cell_text(c));
+        match grid? {
+            Grid::Table(Body::Table(fields, merges)) => Some((fields, merges)),
+            _ => None,
+        }
+    });
+    tables.next()
+}
+
+/// A table whose head has the lines of its names in one row. `drawn` are the drawn rows around the
+/// rows of the table. Names that wrap stand in one drawn row, none of them over several columns,
+/// and the first of them has fewer lines than others: rows would each begin with a label.
+fn wrapped(mut fields: Fields, mut merges: Vec<Merge>, drawn: &[usize]) -> (Fields, Vec<Merge>) {
+    let value = |v: &String| Shown::of(v) == Shown::Number;
+    let body = fields.iter().position(|row| row.iter().any(value));
+    let (mut from, mut headed) = (0, false);
+    let mut runs = Vec::new();
+    for run in drawn.chunk_by(|a, b| a == b) {
+        let rows = from..from + run.len();
+        from = rows.end;
+        let wide = |m: &Merge| m.colspan > 1 && rows.contains(&(m.row - 1));
+        // The first drawn row, or the next one below headings over several columns.
+        let head = rows.start == 0 || headed;
+        headed = head && merges.iter().any(wide);
+        if (2..=4).contains(&run.len())
+            && head
+            && rows.end < fields.len()
+            && body.is_none_or(|body| rows.end <= body)
+            && !merges.iter().any(wide)
+            && rows.clone().any(|row| fields[row][0].is_empty())
+        {
+            runs.push(rows);
+        }
+    }
+    for rows in runs.into_iter().rev() {
+        let less = rows.len() - 1;
+        let mut below = fields.drain(rows.start + 1..rows.end).collect::<Vec<_>>();
+        for (k, name) in fields[rows.start].iter_mut().enumerate() {
+            for line in below.iter_mut().map(|row| std::mem::take(&mut row[k])) {
+                if !name.is_empty() && !line.is_empty() {
+                    name.push_str(paint::wrap(name, &line));
+                }
+                name.push_str(&line);
+            }
+        }
+        for m in &mut merges {
+            let (first, end) = (m.row - 1, m.row - 1 + m.rowspan);
+            let moved = |row: usize| match row {
+                row if row <= rows.start => row,
+                row if row < rows.end => rows.start,
+                row => row - less,
+            };
+            let end = if end > rows.start && end < rows.end {
+                rows.start + 1
+            } else {
+                moved(end)
+            };
+            m.row = moved(first) + 1;
+            m.rowspan = end - moved(first);
+        }
+        merges.retain(|m| m.rowspan > 1 || m.colspan > 1);
+    }
+    (fields, merges)
+}

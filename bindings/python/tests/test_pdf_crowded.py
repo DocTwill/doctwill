@@ -1,0 +1,205 @@
+"""Tables whose rules stand around the head, the body and some groups of columns only."""
+
+import doctwill
+import pytest
+from test_pdf_paint import canvas, rows, width
+
+BODY = [
+    ["Cortex", "0.57", "0.39", "0.49", "0.33"],
+    ["Artex", "0.67", "0.32", "0.21", "0.18"],
+    ["Enertex", "0.62", "0.24", "0.25", "0.16"],
+    ["Fresa", "0.28", "0.39", "0.41", "0.35"],
+]
+NAMES = ["Method", "P", "R", "P", "R"]
+MIDDLES = [150, 190, 250, 290]
+SIDES = [56, 310]
+WALLS = [130, 220]
+STEP = 12
+
+
+def line(fields, middles=MIDDLES):
+    """A label at the left end of its column and values in the middle of theirs."""
+    return [(-62, fields[0]), *zip(middles, fields[1:], strict=True)]
+
+
+def draw(path, lines, level, upright, *, top=700, before=None):
+    """Lines of (x, text), painted from the top down. `x` is the middle of the text, or its left end if
+    it is negative. `level` has (line, x0, x1) for a rule above a line, `upright` (x, first line, last line)."""
+    page = canvas(path)
+    page.setLineWidth(0.4)
+    height = lambda n: top - STEP * n
+    for n, x0, x1 in level:
+        page.line(x0, height(n), x1, height(n))
+    for x, first, last in upright:
+        page.line(x, height(first), x, height(last))
+    page.setFont("Helvetica", 9)
+    if before:
+        before(page)
+    for n, texts in enumerate(lines):
+        for x, text in texts:
+            if x < 0:
+                page.drawString(-x, height(n) - 9, text)
+            else:
+                page.drawCentredString(x, height(n) - 9, text)
+    page.save()
+    return path
+
+
+def cells(doc):
+    (table,) = doc.tables
+    return {
+        (c["row"], c["column"], c.get("rowspan", 1), c.get("colspan", 1), c["text"])
+        for c in table["cells"]
+        if c["text"]
+    }
+
+
+def load(path):
+    return doctwill.load(path, include_table_cells=True)
+
+
+def test_rows_and_columns_inside_the_drawn_cells(tmp_path):
+    lines = [[(170, "Strong"), (270, "Weak")], line(NAMES), *map(line, BODY)]
+    level = [(n, *SIDES) for n in (0, 2, 6)]
+    path = draw(tmp_path / "groups.pdf", lines, level, [(x, 0, 6) for x in SIDES + WALLS])
+    doc = load(path)
+    assert rows(doc.content)[1:] == [NAMES, *BODY]
+    assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
+
+
+def test_a_heading_in_the_middle_of_its_drawn_cell(tmp_path):
+    # Its columns begin at the left end of the cell, so it does not stand in the middle of their
+    # texts.
+    middles = [140, 170, 280]
+    lines = [
+        [(187.5, "Strong"), (280, "Weak")],
+        line(["Method", "P", "R", "P"], middles),
+        *(line(row[:4], middles) for row in BODY),
+    ]
+    level = [(n, *SIDES) for n in (0, 2, 6)]
+    path = draw(tmp_path / "middle.pdf", lines, level, [(x, 0, 6) for x in [56, 125, 250, 310]])
+    assert (1, 2, 1, 2, "Strong") in cells(load(path))
+
+
+def test_a_label_covers_the_rows_that_are_drawn_beside_it(tmp_path):
+    middles = [170, 250, 290]
+    lines = [
+        line(["Corpus", "Method", "P", "R"], middles),
+        *(line(["", *row[:3]], middles)[1:] for row in BODY),
+    ]
+    lines[2] = [(-62, "Pistes"), *lines[2]]
+    level = [(0, *SIDES), (1, *SIDES), (3, 130, 310), (5, *SIDES)]
+    doc = load(draw(tmp_path / "label.pdf", lines, level, [(x, 0, 5) for x in SIDES + WALLS]))
+    assert (2, 1, 4, 1, "Pistes") in cells(doc)
+    assert [row[-3:] for row in rows(doc.content)[1:]] == [row[:3] for row in BODY]
+
+
+def test_the_lines_of_the_names_are_one_row(tmp_path):
+    lines = [
+        [(150, "Mean"), (190, "Mean"), (250, "Best"), (290, "Best")],
+        line(["Method", "loss", "score", "loss", "score"]),
+        *map(line, BODY),
+    ]
+    level = [(n, *SIDES) for n in (0, 2, 6)]
+    doc = load(draw(tmp_path / "names.pdf", lines, level, [(x, 0, 6) for x in SIDES + WALLS]))
+    names = ["Method", "Mean loss", "Mean score", "Best loss", "Best score"]
+    assert rows(doc.content) == [names, *BODY]
+
+
+def test_the_items_in_a_drawn_cell_are_one_field(tmp_path):
+    lines = [
+        [(-62, "Yard"), (-135, "Work"), (-225, "Owner")],
+        [(-62, "North"), (-135, "1."), (-152, "Paint the"), (-225, "Ann Miller")],
+        [(-152, "gate")],
+        [(-135, "2."), (-152, "Mend it")],
+        [(-62, "South"), (-135, "1."), (-152, "Clean the whole"), (-225, "Ben Carter and his")],
+        [(-152, "yard again"), (-225, "two sons")],
+    ]
+    level = [(n, *SIDES) for n in (0, 1, 4, 6)]
+    doc = load(draw(tmp_path / "items.pdf", lines, level, [(x, 0, 6) for x in SIDES + WALLS]))
+    assert rows(doc.content) == [
+        ["Yard", "Work", "Owner"],
+        ["North", "1. Paint the gate 2. Mend it", "Ann Miller"],
+        ["South", "1. Clean the whole yard again", "Ben Carter and his two sons"],
+    ]
+
+
+def test_fields_at_different_heights_are_one_row(tmp_path):
+    lines = [
+        [(-62, "Yard"), (-135, "Work"), (-225, "Owner")],
+        [(-135, "Paint the whole gate")],
+        [(-62, "North"), (-225, "Ann Miller")],
+        [(-135, "of the lower yard")],
+        [(-62, "South"), (-135, "Clean the lower wall"), (-225, "Ben Carter and his")],
+        [(-135, "of the upper yard"), (-225, "two sons")],
+    ]
+    level = [(n, *SIDES) for n in (0, 1, 4, 6)]
+    doc = load(draw(tmp_path / "heights.pdf", lines, level, [(x, 0, 6) for x in [56, 130, 222, 310]]))
+    assert rows(doc.content) == [
+        ["Yard", "Work", "Owner"],
+        ["North", "Paint the whole gate of the lower yard", "Ann Miller"],
+        ["South", "Clean the lower wall of the upper yard", "Ben Carter and his two sons"],
+    ]
+
+
+def test_the_number_of_an_item_is_no_column_in_its_drawn_cell(tmp_path):
+    lines = [
+        [(-62, "Yard"), (-135, "Work"), (-225, "Owner")],
+        [(-62, "North"), (-135, "1."), (-152, "Paint the gate"), (-225, "Ann Miller")],
+        [(-62, "South"), (-135, "2."), (-152, "Mend the wall"), (-225, "Ben Carter")],
+        [(-62, "East"), (-135, "All of the above"), (-225, "Dora Evans")],
+        [(-62, "West"), (-135, "3."), (-152, "Cut the hedge"), (-225, "Cara Dean")],
+    ]
+    level = [(n, *SIDES) for n in (0, 1, 5)]
+    doc = load(draw(tmp_path / "work.pdf", lines, level, [(x, 0, 5) for x in [56, 130, 220, 310]]))
+    assert rows(doc.content) == [
+        ["Yard", "Work", "Owner"],
+        ["North", "1. Paint the gate", "Ann Miller"],
+        ["South", "2. Mend the wall", "Ben Carter"],
+        ["East", "All of the above", "Dora Evans"],
+        ["West", "3. Cut the hedge", "Cara Dean"],
+    ]
+
+
+def test_values_at_the_right_and_a_sign_in_the_middle_are_one_column(tmp_path):
+    # The sign stands clear of the values, but both have the one name of their drawn cell.
+    lines = [
+        [(-62, "Nodes"), (130, "Time"), (220, "Gain")],
+        [(-62, "1"), (130, "989.5"), (220, "-")],
+        [(-62, "2"), (130, "539.4"), (-246, "1.83")],
+        [(-62, "3"), (130, "402.2"), (-246, "2.46")],
+        [(-62, "4"), (130, "345.4"), (-246, "2.86")],
+    ]
+    level = [(n, 56, 270) for n in (0, 1, 5)]
+    doc = load(draw(tmp_path / "gain.pdf", lines, level, [(x, 0, 5) for x in [56, 90, 170, 270]]))
+    assert rows(doc.content) == [
+        ["Nodes", "Time", "Gain"],
+        ["1", "989.5", "-"],
+        ["2", "539.4", "1.83"],
+        ["3", "402.2", "2.46"],
+        ["4", "345.4", "2.86"],
+    ]
+
+
+def test_a_value_over_two_columns_does_not_join_them(tmp_path):
+    lines = [
+        [(-62, "Batch"), (150, "Sum"), (190, "Mean")],
+        [(-62, "First part"), (150, "23.78"), (190, "21.99")],
+        [(-62, "Second part"), (150, "29.40"), (190, "34.43")],
+        [(-62, "Third part"), (150, "20.01"), (190, "24.48")],
+        [(-62, "First part again"), (170, "24.53")],
+        [(-62, "Second part again"), (170, "28.73")],
+    ]
+    level = [(n, 56, 210) for n in (0, 1, 4, 6)]
+    upright = [(56, 0, 6), (130, 0, 6), (170, 0, 4), (210, 0, 6)]
+    found = rows(load(draw(tmp_path / "parts.pdf", lines, level, upright)).content)
+    assert found[:4] == [[text for _, text in line] for line in lines[:4]]
+    assert [row[0] for row in found[4:]] == ["First part again", "Second part again"]
+
+
+def test_a_rule_between_numbers_and_names_makes_a_table(tmp_path):
+    names = ["Alder", "Birch", "Cedar", "Elm", "Hazel", "Larch"]
+    lines = [[(-62, "No."), (-85, "Tree")], *([(-62, str(n)), (-85, t)] for n, t in enumerate(names, 1))]
+    level = [(n, 56, 150) for n in (0, 1, 7)]
+    doc = load(draw(tmp_path / "trees.pdf", lines, level, [(80, 0, 7)]))
+    assert rows(doc.content) == [[text for _, text in line] for line in lines]

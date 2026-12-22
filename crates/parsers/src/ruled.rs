@@ -1,13 +1,18 @@
 //! Recover rectangular cell spans from the actual drawn borders of PDF tables.
 //! Coordinates here are PDF points, increasing upwards.
-use super::pdf::{columns, paint};
+use super::pdf::{columns, heads::Rules, inner, paint};
+use super::pdf_sheet::Area;
 use doctwill_core::Merge;
 use doctwill_pdf::{
     elements::{PathContent, PathOperation},
     geometry::{Point, Rect},
     layout::TextSpan,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, HashMap},
+    ops::Deref,
+};
 
 pub(crate) mod subrows;
 
@@ -126,7 +131,13 @@ fn root(groups: &mut [usize], mut idx: usize) -> usize {
     idx
 }
 
-pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<Region> {
+/// `boxes` are the lines and boxes that the page draws.
+pub fn regions(
+    paths: &[PathContent],
+    spans: &[TextSpan],
+    boxes: &[Area],
+    limit: usize,
+) -> Vec<Region> {
     let (h, v) = segments(paths);
     if h.len() < 2 || v.len() < 2 || h.len().saturating_mul(v.len()) > 4_000_000 {
         return vec![];
@@ -159,10 +170,11 @@ pub fn regions(paths: &[PathContent], spans: &[TextSpan], limit: usize) -> Vec<R
     }
     // Blank runs stay: painted between two words, they part them.
     let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
+    let rules = LazyCell::new(|| Rules::of(boxes, 0));
     let found = components
         .into_values()
-        .filter_map(|(rules, v)| build(&rules, &v, &texts, limit, &h))
-        .collect();
+        .filter_map(|(level, upright)| build(&level, &upright, &texts, limit, &h, &rules));
+    let found = found.collect();
     enclosing(found, spans, &texts)
 }
 
@@ -252,7 +264,14 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
     sides
 }
 
-fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) -> Option<Region> {
+fn build(
+    h: &[Edge],
+    v: &[Edge],
+    texts: &[Text],
+    limit: usize,
+    page: &[Edge],
+    rules: &dyn Deref<Target = Rules>,
+) -> Option<Region> {
     let mut v = v.to_vec();
     v.extend(open_sides(h, &v, texts));
     let v = &v[..];
@@ -333,6 +352,10 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
             false
         }
     });
+    let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
+    let (_, columns) = drawn.filled();
+    let crowded = drawn.crowded();
+    let painted = crowded.then(|| drawn.read(rules)).flatten();
     let mut shared = vec![false; nr];
     let mut held = vec![false; nr * nc];
     let mut wide = vec![false; nr];
@@ -409,6 +432,17 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
         m.row = boundaries[start] + 1;
     }
     merges.extend(groups);
+    let filled = values.iter().filter(|r| r.iter().any(|v| !v.is_empty()));
+    let filled = filled.count();
+    if let Some(found) = painted
+        && let width = found.fields[0].len()
+        && found.rows >= filled
+        && width >= columns
+        && (found.rows > filled || width > columns)
+        && found.rows * width <= limit.min(50_000)
+    {
+        (values, merges) = (found.fields, found.merges);
+    }
     if values.iter().flatten().filter(|s| !s.is_empty()).count() < 3 {
         return None;
     }

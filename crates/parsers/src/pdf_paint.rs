@@ -52,6 +52,8 @@ pub(crate) struct Cell<'a> {
     pub x0: f32,
     pub x1: f32,
     pub lines: Vec<Piece<'a>>,
+    /// How many rows it covers by the lines around it, from its own down.
+    pub rows: usize,
 }
 
 #[derive(Clone)]
@@ -629,6 +631,7 @@ impl<'a> Cell<'a> {
             x0: lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min),
             x1: lines.iter().map(|l| l.x1).fold(f32::MIN, f32::max),
             lines,
+            rows: 1,
         }
     }
     fn push(&mut self, p: Piece<'a>) {

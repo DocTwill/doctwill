@@ -31,8 +31,8 @@ const MAX_CHECKS: usize = 64;
 const MAX_PAINTED: usize = 128;
 
 /// What a page draws, in the frame of a writing direction.
-pub(super) struct Rules {
-    pub edges: Edges,
+pub(crate) struct Rules {
+    pub(super) edges: Edges,
     /// The level rules from the top down, their pieces joined, and the upright ones.
     level: Vec<Area>,
     upright: Vec<Area>,

@@ -3,7 +3,7 @@
 use crate::pdf::paint::{self, Piece, Row};
 use doctwill_core::{Merge, Shown};
 
-pub(super) fn amount(s: &str) -> bool {
+pub(crate) fn amount(s: &str) -> bool {
     // A comparison sign belongs to the measurement. A parenthesized
     // count or uncertainty can belong to the value immediately above.
     let s = s.strip_prefix(['<', '>', '≤', '≥']).unwrap_or(s).trim();
