@@ -1440,12 +1440,77 @@ impl RaisedClusters {
                 }
             }
         }
+        self.go_on(snapshot, base_of);
         for i in 0..base_of.len() {
             let first = self.word_first[i];
             if first != i && first != usize::MAX {
                 base_of[i] = base_of[i].or(base_of[first]);
             }
         }
+    }
+
+    /// A raised line goes on behind the small letter that hangs on its last
+    /// sign: the index in `0 < θᵢ ≤ 75` stands on a line of its own, and the
+    /// signs on both sides of it are one line.
+    fn go_on(&self, snapshot: &[(f32, f32, f32, f32)], base_of: &mut [Option<usize>]) {
+        let hangs = |base_of: &[Option<usize>], i: usize| {
+            let letter = base_of[i]?;
+            Some((letter, base_of[letter]?))
+        };
+        if !(0..base_of.len()).any(|i| hangs(base_of, i).is_some()) {
+            return;
+        }
+        let mut words: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, &first) in self.word_first.iter().enumerate() {
+            if first == i {
+                words.entry(self.span_line[i]).or_default().push(i);
+            }
+        }
+        let mut small: Vec<usize> = (0..base_of.len())
+            .filter(|&i| base_of[i].is_some())
+            .collect();
+        small.sort_by(|&a, &b| snapshot[a].0.total_cmp(&snapshot[b].0));
+        for i in small {
+            let Some((letter, base)) = hangs(base_of, i) else {
+                continue;
+            };
+            // A lowered line can hold accents, which belong to letters above it.
+            if snapshot[letter].1 < snapshot[base].1 {
+                continue;
+            }
+            let next = self.behind(snapshot, i, letter);
+            for &word in next.and_then(|line| words.get(&line)).into_iter().flatten() {
+                if snapshot[base].3 > snapshot[word].3 * 1.15 && !self.in_text(word) {
+                    base_of[word] = base_of[word].or(Some(base));
+                }
+            }
+        }
+    }
+
+    /// The short line that goes on behind the index `i` of a letter, on the
+    /// height of the letter and in its size.
+    fn behind(&self, snapshot: &[(f32, f32, f32, f32)], i: usize, letter: usize) -> Option<usize> {
+        // The lines on one height that are looked at.
+        const NEAR: usize = 256;
+        let own = self.lines.get(self.span_line[letter])?;
+        let em = own.font_size;
+        let (x, _, width, size) = snapshot[i];
+        if size * 1.15 > em {
+            return None;
+        }
+        let from = self.lines.partition_point(|c| c.y < own.y - PLACE_SLACK_PT);
+        let level = self.lines[from..]
+            .iter()
+            .take_while(|c| c.y <= own.y + PLACE_SLACK_PT);
+        let at = level.take(NEAR).position(|c| {
+            let gap = c.left - (x + width.max(0.0));
+            c.left > own.left
+                && (em * 0.85..=em * 1.18).contains(&c.font_size)
+                && (-em * 0.35..=em * 0.65).contains(&gap)
+                && c.nonspace_chars <= SCRIPT_WORD
+                && c.right - c.left <= c.font_size * 10.0
+        })?;
+        Some(from + at)
     }
 
     /// True when another baseline of comparable-sized text also sits beside
@@ -12377,6 +12442,33 @@ mod combined_tests {
 
     fn snapped(spans: Vec<TextSpan>) -> Vec<f32> {
         snapped_runs(spans).iter().map(|run| run.1).collect()
+    }
+
+    #[test]
+    fn a_raised_line_goes_on_behind_its_index() {
+        // The formula of a line of text, set higher than the line.
+        let mut runs = vec![
+            glyph_run(100., 200., 100., 10., "the angle, if "),
+            glyph_run(201., 204., 3.8, 7.6, "0"),
+            glyph_run(207., 204., 4.4, 7.6, "<"),
+            glyph_run(214., 204., 5.3, 7.6, "θ"),
+            glyph_run(219.5, 202., 1.7, 4.5, "i"),
+            glyph_run(225., 204., 4.4, 7.6, "≤"),
+            glyph_run(232.7, 204., 7.6, 7.6, "75"),
+            glyph_run(243., 200., 30., 10., ", then"),
+        ];
+        assert_eq!(snapped(runs.clone()), [200.; 8]);
+        // A lowered line stays as it is: its accents belong to other letters.
+        let lowered = vec![
+            glyph_run(200., 200., 5., 10., "c"),
+            glyph_run(205., 198., 2.5, 7., "i"),
+            glyph_run(207.5, 196.8, 5., 5., "αβ"),
+            glyph_run(212.8, 198., 6., 7., ",σ"),
+        ];
+        assert_eq!(snapped(lowered), [200., 200., 200., 198.]);
+        // Running text on the height of a formula is no part of it.
+        runs[5] = glyph_run(225., 204., 90., 7.6, "words that go on for long");
+        assert_eq!(snapped(runs)[5], 204.);
     }
 
     #[test]
