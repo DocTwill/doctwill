@@ -206,14 +206,31 @@ def headless(text, head):
 
 
 def _places(lookup, keys, body):
-    """Where each block stands in a text: on its own lines, or in all of it where the text words it otherwise."""
+    """Where each block stands in a text: on its own lines, on the line above the rows of a table that joins it with
+    others, such as a caption behind the heading, or in all of it where the text words it otherwise."""
     out, at = [], 0
     for key in keys:
         text = lookup[key].text
         start = find(body, text, at) if text else -1
-        out.append((start, start + len(text)) if start >= 0 else (0, len(body)))
-        at = max(at, start + len(text))
+        end = start + len(text)
+        if start < 0:
+            start, end = _line_with(body, text) if text and "\n" not in text else (0, len(body))
+        else:
+            at = max(at, end)
+        out.append((start, end))
     return out
+
+
+def _line_with(body, text):
+    """The place of the line above the first row of a table that holds a text, or of all lines."""
+    at = 0
+    for line in body.split("\n"):
+        if line.startswith(("|", "<")):
+            break
+        if text in line:
+            return at, at + len(line)
+        at += len(line) + 1
+    return 0, len(body)
 
 
 def _shared(lookup, chunk, _, head, above, below):

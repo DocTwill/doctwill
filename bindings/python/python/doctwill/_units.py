@@ -168,7 +168,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
         start += len(line) + 1
     owner = [None] * len(lines)
     spans = [(e["span"], e["id"]) for e in evidence if "span" in e]
-    for (a, b), key in spans:
+    # Blocks with one place: the first one owns its lines, and a unit that cites it cites the others too. Such are a
+    # table and a title that it words otherwise.
+    alike = {}
+    for span, key in spans:
+        alike.setdefault(tuple(span), []).append(key)
+    others = {keys[0]: keys for keys in alike.values() if len(keys) > 1}
+    for (a, b), (key, *_) in alike.items():
         # A caption stands within the lines of its table, which the packet cites before it.
         k = bisect_left(lines, (a,))
         while k < len(lines) and lines[k][1] <= b:
@@ -360,7 +366,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         # A stretch without text, such as the empty line after a passage's last line break, is no unit.
         if current and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
-            cited = list(dict.fromkeys(s[3] for s in current if s[3])) or ids
+            owners = dict.fromkeys(s[3] for s in current if s[3])
+            cited = list(dict.fromkeys(k for key in owners for k in others.get(key, (key,)))) or ids
             stretch = lettering[a:b]
             # The heading above may be the title itself, or a path that starts with it, or hold the title together
             # with the first line of the stretch.

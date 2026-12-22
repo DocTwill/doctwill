@@ -401,6 +401,43 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
     assert packet.units[2]["text"].startswith("Notes\nDire il prezzo")
 
 
+def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
+    """The heading and the caption can stand on one line."""
+    html = (
+        f"<h1>Stock of the depot</h1><p>{long('Coal', 90)}</p>"
+        "<table><caption>Table 1: Stock at the end of May</caption><tr><th>Item</th><th>Pieces</th></tr>"
+        "<tr><td>Bolt M8</td><td>4120</td></tr><tr><td>Nut M8</td><td>3975</td></tr></table>"
+    )
+    (tmp_path / "stock.html").write_text(html)
+    (item,) = doctwill.ingest(tmp_path / "stock.html")
+    (packet,) = item.chunks
+    spans = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
+    ids = {e["kind"]: e["id"] for e in packet["evidence"]}
+    title = "Stock of the depot › Table 1: Stock at the end of May"
+    assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
+    (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
+    assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
+
+
+def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
+    before, title = long("Coal", 90), "| **Stock** |\n| --- |"
+    graph = DocumentGraph("stock.html", "d")
+    text = graph.add("normal", before, {"page": 1})
+    label = graph.add("table", title, {"page": 1})
+    table = graph.add("table", f"Stock\n{ENERGY}", {"page": 1})
+    chunks = [
+        LayoutChunk(before, [text], [{"page": 1}], None, 0),
+        LayoutChunk(f"Stock\n{ENERGY}", [table, label], [{"page": 1}] * 2, None, 1),
+    ]
+    (chunk,) = join(graph, chunks, 4096, count_tokens)
+    evidence = [
+        {"id": key, "kind": graph.blocks[int(key.split("b")[-1]) - 1].kind, "span": list(span)}
+        for key, span in chunk.places.items()
+    ]
+    packet = ChunkPacket({"text": chunk.text, "kind": "table", "category": "data", "evidence": evidence})
+    assert [u["source_ids"] for u in packet.units] == [[text], [table, label]]
+
+
 def test_a_table_keeps_the_headings_above_it_beside_text_of_another_section(tmp_path):
     path = tmp_path / "rapport.html"
     path.write_text(
