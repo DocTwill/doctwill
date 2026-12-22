@@ -5971,6 +5971,7 @@ impl PdfDocument {
             }
 
             // RTL correction
+            Self::order_placed_lines(&mut spans);
             Self::reverse_rtl_visual_order_runs(&mut spans);
 
             // Filter out invalid spans
@@ -6084,7 +6085,9 @@ impl PdfDocument {
                     }
                 }
 
-                if let Some(prev) = &prev_span {
+                if (prev_span.as_ref()).is_some_and(|prev| Self::follows_in_line(prev, span)) {
+                    // Nothing stands between them.
+                } else if let Some(prev) = &prev_span {
                     let prev_end_x = prev.bbox.x + prev.bbox.width;
                     let span_end_x = span.bbox.x + span.bbox.width;
                     // Containment check: skip a span only if it is geometrically
@@ -6583,6 +6586,29 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Put the runs of each line that the extractor has read as a whole, with
+    /// its numbers, signs and Latin words, one after the other as they are read.
+    fn order_placed_lines(spans: &mut [TextSpan]) {
+        let same_line = |a: &TextSpan, b: &TextSpan| {
+            let em = a.font_size.max(b.font_size).max(1.0);
+            a.rtl_place.is_some() == b.rtl_place.is_some()
+                && (a.bbox.y - b.bbox.y).abs() <= 0.5 * em
+        };
+        for line in spans.chunk_by_mut(same_line) {
+            if line[0].rtl_place.is_some() {
+                line.sort_by_key(|s| s.rtl_place);
+            }
+        }
+    }
+
+    /// Whether `next` goes on in the stretch of a right-to-left line where
+    /// `prev` ends. The two hold the blank between them, if there is one.
+    fn follows_in_line(prev: &TextSpan, next: &TextSpan) -> bool {
+        (prev.rtl_place.zip(next.rtl_place)).is_some_and(|((line, at), (other, start))| {
+            line == other && at as usize + prev.text.chars().count() == start as usize
+        })
+    }
+
     /// Reverse visual-order RTL character runs to logical reading order.
     ///
     /// Some PDFs position Arabic/Hebrew characters individually left-to-right
@@ -6623,6 +6649,7 @@ impl PdfDocument {
             // whitespace so per-word logical spans are left untouched.
             let has_internal_whitespace = span.text.trim().chars().any(|c| c.is_whitespace());
             if !span.rtl_draw_logical
+                && span.rtl_place.is_none()
                 && has_presentation_form
                 && has_internal_whitespace
                 && total >= 4
@@ -6643,7 +6670,7 @@ impl PdfDocument {
         let is_rtl_word = |s: &TextSpan| {
             let mut has_rtl = false;
             for c in s.text.chars() {
-                if c.is_ascii_alphabetic() {
+                if c.is_ascii_alphabetic() || s.rtl_place.is_some() {
                     return false; // Latin letter → not a pure-RTL word
                 }
                 if is_rtl_text(c as u32) {
@@ -6687,6 +6714,7 @@ impl PdfDocument {
         while i < spans.len() {
             // Check if this span starts an RTL single-char run
             let is_short_rtl = !spans[i].rtl_draw_logical
+                && spans[i].rtl_place.is_none()
                 && spans[i].text.chars().count() <= 2
                 && spans[i].text.chars().any(|c| is_rtl_text(c as u32));
 
@@ -8115,7 +8143,7 @@ impl PdfDocument {
         // the same document, so a blanket word reversal would corrupt the
         // logical ones.) A visual string that has already been put into
         // reading order also has its first character at the right.
-        if span.rtl_draw_logical || Self::has_rtl_origins(span) {
+        if span.rtl_draw_logical || span.rtl_place.is_some() || Self::has_rtl_origins(span) {
             Self::push_span_text(out, span);
             return;
         }
@@ -9845,7 +9873,9 @@ impl PdfDocument {
         let has_latin = spans
             .iter()
             .any(|s| s.text.chars().any(|c| c.is_ascii_alphabetic()));
-        if !has_rtl {
+        if spans.iter().all(|s| s.rtl_place.is_some()) {
+            ordered.sort_by_key(|s| s.rtl_place);
+        } else if !has_rtl {
             // LTR multi-span MCID: left-to-right row-aware reading order.
             ordered.sort_by(|a, b| {
                 crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x)

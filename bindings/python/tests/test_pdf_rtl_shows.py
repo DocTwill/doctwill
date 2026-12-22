@@ -120,6 +120,15 @@ def test_letters_on_one_place_follow_the_other_runs_of_the_page(tmp_path):
     assert " ".join(content.split()) == LINE + " رأس المال وحجم"
 
 
+@pytest.mark.parametrize("bar", ["", "|"])
+def test_the_runs_of_a_line_beside_a_bar(tmp_path, bar):
+    """A page with a bar that stands alone is read without its layout."""
+    line = [("B", "חברה "), ("L", "Android 12"), ("R", " שנתי ("), ("L", "Rose"), ("S", ")"), ("B", ".")]
+    lines = [*([("R", text)] for text in HEBREW), line, *([[("L", bar)]] if bar else [])]
+    found = [text.replace("*", "") for text in draw(tmp_path, lines)]
+    assert "חברה Android 12 שנתי (Rose)." in found
+
+
 def test_a_stop_behind_the_latin_word_of_a_heading(tmp_path):
     """The same words stand on the page a second time without a stop, so it cannot be put back from the glyphs."""
     chars = letters([[("R", text)] for text in [*HEBREW, "TOT."]])
