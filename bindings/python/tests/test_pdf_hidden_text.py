@@ -485,6 +485,16 @@ def _behind(drawing, text="LEAK_IN_A_LAYER"):
     return content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"
 
 
+def _row(count, shape, step=7.2, start=72.0):
+    """A row of shapes at even distances. Their heights and widths are not all the same."""
+    places = [start + step * n for n in range(count)]
+    return "".join(
+        shape.format(x=x, end=x + 5, high=3 + n * 7 % 6, wide=1 + n * 5 % 3) + "\n"
+        for n, x in enumerate(places)
+    )
+
+
+LONG = "LEAK_IN_A_LAYER AND NO READER SEES IT AT ALL ON THIS SHEET"
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
 SHEET = "1 g 0 0 612 792 re f 0 g\n"
@@ -1048,6 +1058,45 @@ UNSEEN = {
     "drawn letters without paint": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER", "n")),
     "drawn letters that are cut off": _behind(
         "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"
+    ),
+    # A row of small shapes has one for each letter, but the same letter has not the same shape each time.
+    "a row of squares": _behind(_row(15, "{x:.1f} 600 5 5 re f")),
+    "a row of squares under a text": _behind("0.9 g " + _row(15, "{x:.1f} 600 5 8 re f") + "0 g ", LONG),
+    "a row of squares for a long text": _behind(_row(60, "{x:.1f} 600 5 5 re f"), LONG),
+    "the cells of a form": _behind("0.5 w " + _row(60, "{x:.1f} 599 7.2 10 re S"), LONG),
+    "the bars of a chart": _behind(_row(60, "{x:.1f} 599 5 {high} re f"), LONG),
+    "the bars of a barcode": _behind(_row(60, "{x:.1f} 598 {wide} 12 re f", 3.6), LONG),
+    "a hatch": _behind("0.5 w " + _row(90, "{x:.1f} 598 m {end:.1f} 610 l S", 4.8), LONG),
+    "a row of triangles": _behind(_row(60, "{x:.1f} 600 m {end:.1f} 608 l {end:.1f} 600 l f"), LONG),
+    # Nor are the letters of another sentence its own ones.
+    "another text that is drawn": _behind(_drawn(72, 600, "ROOTS AND STONES ON THE WET ROAD"), "LEAK " * 6),
+    "drawn letters of a text that is wider": _behind(
+        "q 0.8 0 0 1 14.4 0 cm " + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES") + "Q ",
+        "SEEN_DRAWN LINES AND SEEN_NOTES",
+    ),
+    "drawn letters of a text that is narrower": _behind(
+        "q 1.2 0 0 1 -14.4 0 cm " + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES") + "Q ",
+        "SEEN_DRAWN LINES AND SEEN_NOTES",
+    ),
+    "drawn letters of a text that begins before them": _behind(
+        _drawn(90, 600, "SEEN_DRAWN LINES AND SEEN_NOTES"), "SEEN_DRAWN LINES AND SEEN_NOTES"
+    ),
+    "drawn letters of a text whose second word comes first": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN SEEN_NOTES")
+        + f"q 3 Tr BT /F2 12 Tf 151.2 600 Td [{_hex('SEEN_NOTES')} 12600 {_hex('SEEN_DRAWN ')}] TJ ET Q\n",
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "a word more after drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES"), "SEEN_DRAWN LINES AND SEEN_NOTES LEAK"
+    ),
+    "a word more between drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND      SEEN_NOTES"), "SEEN_DRAWN LINES AND LEAK SEEN_NOTES"
+    ),
+    "a word more over squares between drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND      SEEN_NOTES") + _row(4, "{x:.1f} 600 5 8 re f", 7.2, 223.2),
+        "SEEN_DRAWN LINES AND LEAK SEEN_NOTES",
     ),
     "a text that goes on after its drawn letters": _behind(
         _drawn(72, 600, "SEEN_TOTAL LINES"), "SEEN_TOTAL LINES " + "LEAK " * 3
