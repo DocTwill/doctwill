@@ -173,7 +173,7 @@ impl Header {
         };
         let rows = match declared.min(self.rows.len()) {
             count if count > first => first..count,
-            _ => lines.header(first),
+            _ => lines.names_only(lines.header(first)),
         };
         let filled: Vec<_> = (rows.clone().filter(|&row| !lines.cells[row].is_empty()))
             .map(|row| row + 1)
@@ -218,6 +218,19 @@ fn label(text: &str) -> Option<Label> {
         !digit(text[..at].chars().last()) || !digit(text[at + sign.len()..].chars().next())
     };
     (text.match_indices(colon).any(calls)).then_some(Label::WithValue)
+}
+
+/// Whether two texts are the same up to the numbers in them, such as `Page 4` and `Page 12`.
+fn alike(a: &str, b: &str) -> bool {
+    fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+        let mut number = false;
+        text.chars().filter_map(move |c| {
+            let more = number && c.is_numeric();
+            number = c.is_numeric();
+            (!more).then_some(if number { '0' } else { c })
+        })
+    }
+    folded(a).eq(folded(b))
 }
 
 /// Whether a text is longer than a name and a sentence ends in it.
@@ -409,6 +422,48 @@ impl<'a> Lines<'a> {
             end = next + 1;
         }
         top..end
+    }
+
+    /// The rows of a header without those at its end that are data.
+    fn names_only(&self, mut rows: Range<usize>) -> Range<usize> {
+        while !rows.is_empty() && self.holds_values(rows.end - 1, rows.len() > 1) {
+            rows.end -= 1;
+        }
+        rows
+    }
+
+    /// Whether more texts of a row are values than names. A text that also fills a quarter of the cells below it, two at
+    /// least, is a value of its column: a colon between a label and its text, a box to tick, the same unit in each row, or
+    /// the same words with other numbers. A text above numbers is a name. Below other names it takes no more values than
+    /// names.
+    fn holds_values(&self, row: usize, below_names: bool) -> bool {
+        let own = self.own(row);
+        let name = |cell: &Cell| own.binary_search_by_key(&cell.column, |name| name.column).ok();
+        let same = |cell: &Cell| name(cell).is_some_and(|at| self.text(own[at]) == self.text(cell));
+        let mut found = vec![(0, 0); own.len()];
+        for line in (row + 1..self.cells.len()).map(|row| self.own(row)) {
+            // The whole header comes again, as on each page of a report.
+            if line.len() > 1 && line.iter().all(|cell| same(cell)) {
+                continue;
+            }
+            for cell in line {
+                if let Some(at) = name(cell) {
+                    found[at].0 += usize::from(alike(self.text(own[at]), self.text(cell)));
+                    found[at].1 += 1;
+                }
+            }
+        }
+        let value = |(name, (same, all)): (&&Cell, (usize, usize))| {
+            let words = matches!(name.kind, Shown::Text | Shown::Nothing);
+            (words && same > 1 && same * 4 >= all).then(|| self.text(name))
+        };
+        // Columns that hold nothing can all say so with the same word.
+        let mut values: Vec<_> = own.iter().zip(found).filter_map(value).collect();
+        values.sort_unstable();
+        values.dedup();
+        let above = self.above(row, row + 1);
+        let names = above.filter(|(_, what)| *what == Above::Name).count();
+        !values.is_empty() && values.len() + usize::from(below_names) > names
     }
 
     /// Whether a row names columns although values stand above it: its words differ, and three of

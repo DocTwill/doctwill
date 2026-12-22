@@ -155,6 +155,24 @@ def test_names_after_a_long_list_of_properties(tmp_path):
         # The unit and the date of a report stand above the names, and are none.
         (["Unit: t||Date: 2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
         (["|Date:|2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
+        # A text that comes again in its column is a value: a colon or a box to tick, the same unit in each row.
+        (["Alloy|:|steel", "Finish|:|zinc", "Origin|:|Wales"], []),
+        (["☐|Air", "☐|Water", "☐|Soil", "☐|Noise"], []),
+        (["Fish|mg/kg", "Nuts|mg/kg", "Milk|mg/l", "Eggs|mg/kg"], []),
+        (["Alder|open|north", "Birch|open|south", "Cedar|shut|south", "Elder|open|west"], []),
+        # The names stay where the first row below them was taken for one more.
+        (["Group|Name|Maker", "0 to 1|Fox|Acme", "1|Owl|Acme", "2|Elk|Acme", "3|Bee|Dune"], [1]),
+        # Names that come again as a whole, or for a part of the rows, and one that is a value here and there.
+        (["Site|State", "Alder|open", "Site|State", "Birch|shut", "Site|State", "Cedar|open"], [1]),
+        (["|North|South", *(f"{n}|Alder {n}|Birch {n}" for n in range(8)), "|North|West", "|North|East"], [1]),
+        # The rows below have more of the look of values than one name has.
+        (["Part|Price|Size|Needed", "Nut|5|7|Needed", "Pin|6|8|Needed", "Cap|7|9|No"], [1]),
+        # The same text with another number is a value of the same column too.
+        (["Room 1|Ash|Room 2|Elm", "Room 3|Oak|Room 4|Fir", "Room 5|Yew|Room 16|Box"], []),
+        (["Slab|from 3 July", "Pipe|from 27 July", "Rod|", "Bar|from 1 July"], []),
+        (["Valve|State", "Valve 1|open", "Valve 2|shut", "Valve 3|spare"], [1]),
+        # Columns that hold nothing say so in every row. They speak once.
+        (["No.|Case|Town|NA|NA|NA", *(f"{n}|{40 - n}|Alder|NA|NA|NA" for n in range(1, 6))], [1]),
         # Minutes and a glossary: the first row says as much as the others.
         ([f"{n}.|{ITEM}" for n in (1, 2, 3)], []),
         ([f"{name}|{ITEM}" for name in ("Delegation", "Purpose", "Membership")], []),
@@ -234,5 +252,7 @@ def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
 
 def test_a_wide_table_of_words(tmp_path):
     rows = ["|".join(f"r{row}c{column}x" for column in range(3000)) for row in range(80)]
-    names, header = read(tmp_path, rows)
+    # Rows that differ only in their numbers have no names above them.
+    assert read(tmp_path, rows)[1] == []
+    names, header = read(tmp_path, [rows[0].replace("r", "name "), *rows])
     assert (len(names), header) == (3000, [1])

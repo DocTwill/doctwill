@@ -69,7 +69,7 @@ assert index_text(command) == command
 
 ## Search units
 
-A packet can have several search units. Each unit supplies up to `doctwill.layers.UNIT` (384) ordinary o200k tokens of index text, an excerpt for the model and citations into the packet.
+A packet can have several search units. Each unit supplies up to `doctwill.layers.UNIT` (384) ordinary o200k tokens of index text, an excerpt for the model and citations into the packet. The signs of headings (`##`) stand in the excerpt and not in the index text. They are not counted, so that an excerpt made of headings alone can hold more tokens.
 
 ~~~python
 from doctwill import ingest
