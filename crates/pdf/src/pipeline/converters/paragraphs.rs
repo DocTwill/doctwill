@@ -106,7 +106,7 @@ fn unnumbered(text: &str) -> &str {
 }
 
 /// A letter of a script that has no small ones.
-fn caseless(c: char) -> bool {
+pub(super) fn caseless(c: char) -> bool {
     c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase()
 }
 
