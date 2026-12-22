@@ -1,9 +1,11 @@
 """Legacy Word DOCX <w:ffData> form fields: FORMTEXT default vs result and FORMDROPDOWN result precedence."""
 
 import io
+import re
 import zipfile
 
 import doctwill
+import pytest
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -138,3 +140,55 @@ def test_formdropdown_result_takes_precedence_over_default():
     assert "OPT_ZERO" not in doc.content
     assert "DEF_ONE" in doc.content
     assert "DEF_ZERO" not in doc.content
+
+
+PICTURE = '<w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:9pt;height:9pt"/></w:pict>'
+
+
+def fields(line):
+    """A paragraph in which `{`, `|` and `}` begin a field, end its code and end the field.
+
+    From `=` to `;` it is code. A text behind `/` begins a new paragraph, and `#` is a picture."""
+    marks = {"{": "begin", "|": "separate", "}": "end"}
+    out = []
+    for part in re.findall(r"[{|}#]|=[^{|}#;]+;?|[^{|}#]+", line):
+        if part in marks:
+            out.append(f'<w:r><w:fldChar w:fldCharType="{marks[part]}"/></w:r>')
+        elif part == "#":
+            out.append(f"<w:r>{PICTURE}</w:r>")
+        elif part[0] == "=":
+            out.append(f'<w:r><w:instrText xml:space="preserve">{part[1:].rstrip(";")}</w:instrText></w:r>')
+        else:
+            texts = [f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>' for text in part.split("/")]
+            out.append("</w:p><w:p>".join(texts))
+    return f"<w:p>{''.join(out)}</w:p>"
+
+
+@pytest.mark.parametrize(
+    "line, shown",
+    [
+        ("Pay {= IF {= MERGEFIELD State |Texas}== 1 |no} tax", "Pay no tax"),
+        ("Pay {= IF {= IF {= REF a |one}== 1 |two}== 2 |no} tax", "Pay no tax"),
+        ("Pay {= SET a {= REF b |one}= c }no tax", "Pay no tax"),
+        ("Pay {= IF 1 = 1 ;typed|no} tax", "Pay no tax"),
+        ("Pay {= IF 1 = 1 {= REF a |one/two}== 2 |no} tax", "Pay\n\nno tax"),
+        # A result has fields of its own, and theirs have some in the code.
+        ("See {= REF x |page {= PAGEREF y |7} below} too", "See page 7 below too"),
+        ("See {= TOC |page {= IF {= REF a |one}== 1 |7} below} too", "See page 7 below too"),
+        # A field without an end hides nothing.
+        ("Pay {= IF {= REF a |no} tax", "Pay no tax"),
+        ("Pay {= IF {= REF a |no tax", "Pay no tax"),
+        ("Pay } no {= IF {= REF a |one}== 1 |more} tax", "Pay  no more tax"),
+        # Word shows what stands in the code of these.
+        ("Press {= MACROBUTTON Go {= REF a |here}} now", "Press here now"),
+        ("Area {= QUOTE ;x²|#} here", "Area x² here"),
+        ("Area {= QUOTE ;x²|{= REF a |x²}} here", "Area x² here"),
+        ("Area x²{= QUOTE ;x²} here", "Area x² here"),
+        ("See {= GOTOBUTTON ZEqnNum7 \\* MERGEFORMAT {= REF ZEqnNum7 |(2.1)}} too", "See (2.1) too"),
+    ],
+)
+def test_the_code_of_a_field_does_not_show(line, shown):
+    doc = doctwill.load_bytes("body.docx", make_docx(fields(line)))
+    assert doc.content.strip() == shown
+    header = doctwill.load_bytes("header.docx", make_docx("<w:p/>", header=fields(line)))
+    assert header.content.strip() == shown

@@ -76,6 +76,7 @@ pub(super) fn prepare(
             edited = true;
         }
         let mut ff_cuts = super::word::form_fields(&xml);
+        ff_cuts.extend(super::fields::codes(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         if !ff_cuts.is_empty() {
             xml = package::splice(&xml, ff_cuts);

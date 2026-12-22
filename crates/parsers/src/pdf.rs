@@ -1088,7 +1088,12 @@ struct Prepared {
 }
 
 /// Rendering and OCR must see the same fonts, text layer and page turns.
-fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Prepared {
+fn prepare(
+    pdf: PdfDocument,
+    pages: usize,
+    (actual, content): (bool, usize),
+    limits: &Limits,
+) -> Prepared {
     let super::pdf_fonts::Corrected {
         pdf,
         unverified,
@@ -1101,7 +1106,8 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     } else {
         pdf
     };
-    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, steady);
+    let threads = steady && content >= super::pdf_ahead::HIDDEN;
+    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, threads);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
@@ -1151,7 +1157,8 @@ pub(super) fn render_pages(
     if let Some(&(i, reason)) = checked.partial.first() {
         return Err(invalid(format!("Page {}: {reason}.", i + 1)));
     }
-    let prepared = prepare(checked.pdf, pages, checked.actual, limits);
+    let known = (checked.actual, checked.content);
+    let prepared = prepare(checked.pdf, pages, known, limits);
     let pdf = &prepared.document.pdf;
     let mut layers = super::pdf_layers::Layers::new(pdf, rebuilt);
     for i in 0..pages {
@@ -1202,6 +1209,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         actual,
         partial,
         plain,
+        content,
     } = super::pdf_budget::bounded(pdf, pages, out.limits.max_output_bytes)?;
     for (index, reason) in partial {
         session.incomplete = true;
@@ -1213,7 +1221,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         steady,
         unverified,
         unseen,
-    } = prepare(pdf, pages, actual, &out.limits);
+    } = prepare(pdf, pages, (actual, content), &out.limits);
     unseen.tell(out, session, &mut skipped);
     if unverified > 0 {
         out.warn(format!(
@@ -1235,7 +1243,8 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     if steady {
         let read = |i: usize| pdf.header_page(i);
         let find = |read: &mut dyn FnMut(usize) -> _| pdf.find_running_headers(read);
-        super::pdf_ahead::in_order(pages, steady, read, find).map_err(invalid)?;
+        let threads = content >= super::pdf_ahead::HEADS;
+        super::pdf_ahead::in_order(pages, threads, read, find).map_err(invalid)?;
     }
     let estimate = session.options.estimate_ocr && !session.media();
     let ruled = !session.ocr() && !estimate;
