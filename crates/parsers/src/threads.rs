@@ -164,19 +164,28 @@ mod tests {
         }
     }
 
+    /// Does both until a thread is free: other tests can have all of them for a while.
+    fn patiently<A, B: Send>(work: fn() -> A, other: fn() -> B) -> Option<(A, B)> {
+        (0..10_000).find_map(|_| {
+            let (done, other) = beside(work, other);
+            if other.is_none() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Some((done, other?))
+        })
+    }
+
     #[test]
     fn two_things_are_done_beside_each_other() {
-        // Other tests may have all helpers for a while.
-        let mut all =
-            (0..1000).map(|_| beside(|| thread::current().id(), || thread::current().id()));
-        let (own, other) = all.find(|(_, other)| other.is_some()).unwrap();
-        assert!(own == thread::current().id() && other.unwrap() != own);
+        let id = || thread::current().id();
+        let (own, other) = patiently(id, id).unwrap();
+        assert!(own == id() && other != own);
         let (own, other) = beside(|| 7, || -> i32 { panic!("nobody hears of it") });
         assert_eq!((own, other), (7, None));
         let work = || beside(|| -> i32 { panic!("this one counts") }, || 7);
         assert!(doctwill_core::quietly(work).is_err());
-        let free = (0..1000).any(|_| beside(|| 7, || 8).1 == Some(8));
-        assert!(free, "a thread that failed keeps its place");
+        let free = patiently(|| 7, || 8);
+        assert_eq!(free, Some((7, 8)), "a thread that failed keeps its place");
     }
 
     #[test]
