@@ -14,17 +14,18 @@ use std::collections::HashMap;
 /// Markdown as the reader of a chart writes it, without its marks.
 fn plain(markdown: &str) -> String {
     let mut text = String::with_capacity(markdown.len());
-    let mut escaped = false;
-    for c in markdown.replace("<br>", " ").chars() {
-        if c == '\\' && !escaped {
-            escaped = true;
+    let mut rest = markdown;
+    while let Some(sign) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("<br>") {
+            text.push(' ');
+            rest = after;
             continue;
         }
-        if escaped && !c.is_ascii_punctuation() {
-            text.push('\\');
-        }
-        escaped = false;
-        text.push(c);
+        let after = &rest[sign.len_utf8()..];
+        let escaped = (sign == '\\').then(|| after.chars().next()).flatten();
+        let shown = escaped.filter(char::is_ascii_punctuation);
+        text.push(shown.unwrap_or(sign));
+        rest = shown.map_or(after, |_| &after[1..]);
     }
     text
 }
@@ -74,10 +75,13 @@ pub(super) fn texts(maker: &mut Maker<'_>, sheet: &Sheet, id: &str) {
         .filter(|shape| shape.action.is_none() && shape.link.is_none() && shape.range.is_none())
     {
         let lines = shape.lines.iter().flat_map(|line| line.split('\n'));
-        let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+        let mut lines: Vec<_> = lines
+            .map(|line| scripts::tagged(line).into_owned())
+            .collect();
         if lines.is_empty() {
             continue;
         }
+        lines.iter().for_each(|line| maker.saw(line));
         if shape.is_picture() {
             lines[0].insert_str(0, "Picture: ");
         }
@@ -665,6 +669,7 @@ fn chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbook::Measure;
     use doctwill_core::{Builder, Format, Limits};
 
     #[test]
@@ -715,7 +720,8 @@ mod tests {
         out.block("## Pie chart: Wind", Kind::Heading, place, Some(2))
             .unwrap();
         out.field("charts", charts);
-        let mut maker = Maker::new(4096, &|text: &str| text.split_whitespace().count());
+        let words = |text: &str| text.split_whitespace().count();
+        let mut maker = Maker::new(4096, Measure::Own(&words));
         passages(&mut maker, &out.doc, &HashMap::new());
         let said: Vec<_> = maker
             .packets

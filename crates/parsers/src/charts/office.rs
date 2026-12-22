@@ -18,7 +18,7 @@ use crate::{
     sheet_media::{attribute, links},
     visibility::{flagged, hides},
 };
-use doctwill_core::{Builder, Error, Format, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Result, Source, invalid, marks};
 use ooxml_numfmt::DateSystem;
 use quick_xml::events::Event;
 use std::{
@@ -323,14 +323,10 @@ impl StandIns {
                     .ok()
                     .filter(|&n: &usize| n < self.charts.len()),
             );
+            // A link around nothing but the mark goes with it, and so does its line.
+            rest = marks::close_up(&mut kept, rest);
             if rest.is_empty() {
                 continue;
-            }
-            // A link around nothing but the mark goes with it, and so does its line.
-            let link = rest.strip_prefix("](").and_then(|r| r.split_once(')'));
-            if let (Some((_, after)), true) = (link, kept.ends_with('[')) {
-                kept.pop();
-                rest = after;
             }
             if kept.is_empty() || kept.ends_with('\n') {
                 rest = rest.trim_start_matches('\n');
@@ -341,7 +337,7 @@ impl StandIns {
             kept.push_str(rest);
         }
         // Nothing but the Markdown signs of a heading or list around a mark.
-        if !found.is_empty() && kept.trim_matches(['#', '*', '-', ' ', '\n']).is_empty() {
+        if !found.is_empty() && marks::bare(&kept) {
             kept.clear();
         }
         (kept.trim().to_owned().into(), found)

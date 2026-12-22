@@ -9,9 +9,13 @@ use crate::{
     bands::Hiding,
     display,
     xls_records::{Shown, record, style, word},
+    xls_texts::{Fonts, Run, runs},
 };
 use calamine::DataRef;
-use doctwill_core::Result;
+use doctwill_core::{
+    Result,
+    scripts::{self, Script},
+};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -198,6 +202,8 @@ pub(super) struct Chart {
 struct Text {
     flags: u16,
     value: bool,
+    /// The fonts of its letters
+    runs: Vec<Run>,
     string: Option<String>,
     format: Option<u16>,
     link: Option<[u16; 3]>,
@@ -233,7 +239,7 @@ impl Chart {
                     if owners.pop() == Some(TEXT)
                         && let Some(text) = texts.pop()
                     {
-                        chart.text(text, parent);
+                        chart.text(text, parent, &globals.fonts);
                     }
                 }
                 _ => {}
@@ -261,6 +267,12 @@ impl Chart {
                         ..Text::default()
                     };
                     add(&mut texts, TEXTS, text);
+                }
+                // ALRUNS
+                0x1050 if owner == Some(TEXT) => {
+                    if let Some(text) = texts.last_mut() {
+                        text.runs = runs(data);
+                    }
                 }
                 // BRAI
                 0x1051 => {
@@ -447,10 +459,11 @@ impl Chart {
         all.filter(|(_, series)| !series.extra).take(SERIES)
     }
 
-    /// Puts a text in the place that its records name.
-    fn text(&mut self, text: Text, parent: u16) {
+    /// Puts a text in the place that its records name, with marks around raised and lowered letters.
+    fn text(&mut self, text: Text, parent: u16, fonts: &Fonts) {
         let deleted = text.flags & 0x40 != 0;
         let string = text.string.filter(|string| !string.trim().is_empty());
+        let string = string.map(|string| fonts.marked(&string, &text.runs).unwrap_or(string));
         match text.link {
             Some([1, ..]) => (self.title, self.untitled) = (string.filter(|_| !deleted), deleted),
             Some([kind @ (2 | 3 | 7), ..]) if !deleted => {
@@ -718,12 +731,22 @@ fn words(parts: &mut Parts, tag: &str, text: &str) {
     parts.write(format_args!("</c:{tag}>"));
 }
 
+/// A text with marks around its raised and lowered letters as runs.
 fn rich(parts: &mut Parts, text: &str) {
     parts.raw(b"<c:tx><c:rich>");
-    for line in text.split(['\r', '\n']) {
-        parts.raw(b"<a:p><a:r><a:t>");
-        parts.value(line);
-        parts.raw(b"</a:t></a:r></a:p>");
+    let text = text.replace('\r', "\n");
+    for line in scripts::settled(&text).split('\n') {
+        parts.raw(b"<a:p>");
+        for (script, text) in scripts::parts(line) {
+            parts.raw(match script {
+                Some(Script::Raised) => b"<a:r><a:rPr baseline=\"30000\"/><a:t>",
+                Some(Script::Lowered) => b"<a:r><a:rPr baseline=\"-25000\"/><a:t>",
+                None => b"<a:r><a:t>".as_slice(),
+            });
+            parts.value(text);
+            parts.raw(b"</a:t></a:r>");
+        }
+        parts.raw(b"</a:p>");
     }
     parts.raw(b"</c:rich></c:tx>");
 }

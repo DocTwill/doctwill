@@ -5,7 +5,7 @@
 //! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
-use crate::{Builder, Document, Format, Kind, Result, Source};
+use crate::{Builder, Document, Format, Kind, Result, Source, marks::parts};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -26,7 +26,8 @@ impl Builder {
 
     /// Writes the sign of a picture whose content the text does not have: `<!-- picture -->`, with what
     /// somebody wrote about it inside: `<!-- picture: … -->`. No page of the file shows that sentence, so
-    /// it does not stand among its words. `shown` is the Markdown that a passage gets of it, or nothing.
+    /// it does not stand among its words. `shown` is what a passage gets of it, with its
+    /// [marks](crate::marks), or nothing.
     pub fn picture(&mut self, description: &str, shown: &str, source: Source) -> Result<()> {
         let words = description.split_whitespace().collect::<Vec<_>>();
         // What would end the sign.
@@ -39,7 +40,7 @@ impl Builder {
             words => format!("<!-- picture: {words} -->"),
         };
         self.block(&sign, Kind::Image, source, None)?;
-        let plain = unescape(shown).unwrap_or_else(|| shown.to_owned());
+        let plain = parts(shown).0.into_owned();
         self.doc.unescaped.insert(self.doc.blocks.len() - 1, plain);
         Ok(())
     }
@@ -140,7 +141,7 @@ impl Document {
 /// something stay. A bar inside a cell keeps its backslash: without it the row would have one cell
 /// more. `<br>` is a line break of the cell. Rows in HTML, and the lines around them, stay as they are.
 fn rows(text: &str) -> Cow<'_, str> {
-    if !text.contains(['\\', '&', '<']) {
+    if !text.contains('\\') {
         return text.into();
     }
     let mut out = String::with_capacity(text.len());
@@ -161,29 +162,22 @@ fn rows(text: &str) -> Cow<'_, str> {
 
 fn row(line: &str, out: &mut String) {
     let mut rest = line;
-    while let Some(at) = rest.find(['\\', '&', '<']) {
+    while let Some(at) = rest.find('\\') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        // What `cell` of the table writer put in.
-        let found = [
-            ("\\\\", "\\"),
-            ("\\|", "\\|"),
-            ("&lt;", "<"),
-            ("&amp;", "&"),
-        ];
-        if let Some((from, to)) = found.iter().find(|(from, _)| rest.starts_with(from)) {
-            out.push_str(to);
-            rest = &rest[from.len()..];
-        } else {
-            out.push_str(&rest[..1]);
-            rest = &rest[1..];
-        }
+        let (from, to) = match rest.as_bytes().get(1) {
+            Some(b'|') => (0, 2),
+            Some(sign) if sign.is_ascii_punctuation() => (1, 2),
+            _ => (0, 1),
+        };
+        out.push_str(&rest[from..to]);
+        rest = &rest[to..];
     }
     out.push_str(rest);
 }
 
-/// Text without its escapes, or None where it has none.
-fn unescape(text: &str) -> Option<String> {
+/// `text` without the backslashes of Markdown, or None where it has none.
+pub fn unescape(text: &str) -> Option<String> {
     let escapes = escapes(text);
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -197,9 +191,12 @@ fn unescape(text: &str) -> Option<String> {
 
 /// Where the backslashes stand that Markdown needs in front of punctuation. In code and in the
 /// address of a link, a backslash is a sign of its own.
-pub fn escapes(text: &str) -> Vec<usize> {
+fn escapes(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
+    if !text.contains('\\') {
+        return found;
+    }
     let escape = |at: usize| {
         bytes[at] == b'\\'
             && bytes
@@ -307,20 +304,14 @@ mod tests {
     #[test]
     fn rows_give_each_cell_as_the_file_has_it() {
         for (markdown, text) in [
-            (
-                r"| R&amp;D \| x | p &lt; 0.05 |",
-                r"| R&D \| x | p < 0.05 |",
-            ),
+            (r"| R&D \| x | 2\*3\*4 |", r"| R&D \| x | 2*3*4 |"),
             // What the file itself writes as `&amp;` and `\\` stays so.
-            (r"| AT&amp;amp;T | \\\\server |", r"| AT&amp;T | \\server |"),
-            (r"| a\\ | `c` *x* |", r"| a\ | `c` *x* |"),
+            (r"| AT\&amp;T | \\\server |", r"| AT&amp;T | \\server |"),
+            (r"| C:\new\ | `c` *x* |", r"| C:\new\ | `c` *x* |"),
+            (r"| one<br>two < 3 | \<br> |", "| one<br>two < 3 | <br> |"),
             (
-                "| one<br>two &lt; 3 | &lt;br> |",
-                "| one<br>two < 3 | <br> |",
-            ),
-            (
-                "| a | b |\n| --- | --- |\n| &lt;n/a> |  |",
-                "| a | b |\n| --- | --- |\n| <n/a> |  |",
+                "| a | b |\n| --- | --- |\n| \\<b> |  |",
+                "| a | b |\n| --- | --- |\n| <b> |  |",
             ),
             (
                 "<table>\n<tr><td>R&amp;D</td></tr>",

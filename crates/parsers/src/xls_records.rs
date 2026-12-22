@@ -655,11 +655,12 @@ impl Shown {
         (biff, page): (Biff, Page),
         chart: bool,
         mut single: Option<&mut SingleStyles>,
+        fonts: &Fonts,
     ) -> Option<Self> {
         let mut sheet = Self::default();
         // Charts drawn on the sheet are records of their own between a BOF and an EOF.
         let mut depth = 0usize;
-        let mut art = Art::new(chart);
+        let mut art = Art::new(chart, biff);
         let mut embedded = None;
         let mut formats = 0;
         loop {
@@ -687,7 +688,7 @@ impl Shown {
             match tag {
                 BOF => {
                     if depth == 0 && word(data, 2) == Some(0x0020) {
-                        embedded = Some(Art::new(true));
+                        embedded = Some(Art::new(true, biff));
                         art.current.chart = Some(start);
                     }
                     depth += 1;
@@ -705,13 +706,13 @@ impl Shown {
                     if depth == 1
                         && let Some(chart) = &mut embedded
                     {
-                        chart.record(tag, data, stream, start, at, biff);
+                        chart.record(tag, data, stream, start, at, fonts);
                     }
                 }
                 // NOTE. Before Excel 97 it holds the text itself.
                 0x001c if biff != Biff::Unicode => sheet.note(data, page),
                 0x00ec | CONTINUE | 0x005d | 0x007f | TXO | 0x001c => {
-                    art.record(tag, data, stream, start, at, biff)
+                    art.record(tag, data, stream, start, at, fonts)
                 }
                 _ if chart => {}
                 // ROW. Its height is never zero, and a zero means the usual one.
@@ -1037,8 +1038,9 @@ impl Records {
         }
         self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
-        let version = (Biff::Single, self.page);
-        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, Some(&mut styles)) else {
+        let (version, own) = ((Biff::Single, self.page), Some(&mut styles));
+        let fonts = Fonts::default();
+        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, own, &fonts) else {
             return;
         };
         self.date1904 = styles.date1904;
@@ -1175,7 +1177,7 @@ impl Records {
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
             let (version, chart) = ((biff, self.page), kind == Some(0x0020));
-            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None) else {
+            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None, &raised) else {
                 whole_file = false;
                 break;
             };
@@ -1439,7 +1441,8 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, (version, Page::default()), false, None)
+            let version = (version, Page::default());
+            Shown::read(&stream, &mut at, version, false, None, &Fonts::default())
                 .unwrap()
                 .short_cells
         };

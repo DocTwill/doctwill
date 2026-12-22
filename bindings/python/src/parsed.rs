@@ -115,22 +115,17 @@ impl Parsed {
                 .powerbi_passages(Path::new(&name), &bytes, loader.options)?;
             (Read::Document(Box::new(doc)), None)
         } else if is_book {
-            let measure = workbook::measure();
+            let (services, path) = (&loader.services, Path::new(&name));
             // Only a result with readings of recordings shows its metadata.
-            let read = match loader.services.video {
-                Some(_) => doctwill::Services::workbook,
-                None => doctwill::Services::passages,
+            let book = match services.video {
+                Some(_) => {
+                    services.workbook(path, bytes, loader.options, size, &workbook::measure())
+                }
+                None => services.passages(path, bytes, loader.options, size, &|| {
+                    Box::new(workbook::measure())
+                }),
             };
-            let path = Path::new(&name);
-            let book = read(
-                &loader.services,
-                path,
-                bytes,
-                loader.options,
-                size,
-                &measure,
-            )?;
-            (Read::Workbook(Box::new(book)), None)
+            (Read::Workbook(Box::new(book?)), None)
         } else if Beside::format(routed.format) {
             // The passages give the notes of each shown slide, and those of the cells of a sheet.
             let file = Bytes::from(bytes);

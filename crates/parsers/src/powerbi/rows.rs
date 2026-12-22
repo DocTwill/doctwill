@@ -341,7 +341,7 @@ pub(super) fn render(
             }
             let width = stream.columns.len();
             if width > 0 && left >= width && out.doc.blocks.len() + 2 <= out.limits.max_blocks {
-                let heading = format!("# Stored data · {}", table.name);
+                let heading = marks::own("# ") + "Stored data · " + &table.name;
                 if heading.len() + 2
                     > out
                         .limits
@@ -357,7 +357,7 @@ pub(super) fn render(
                     );
                     continue;
                 }
-                out.block(&heading, Kind::Heading, Source::Document, Some(1))?;
+                out.prose(&heading, Kind::Heading, Source::Document, Some(1))?;
                 let source = Source::Sheet {
                     sheet: table.name.clone(),
                     row: None,

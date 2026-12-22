@@ -9,7 +9,8 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
-    layout::{TextChar, TextSpan},
+    layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
+    pipeline::converters::Run,
 };
 use std::{
     borrow::Cow,
@@ -107,7 +108,8 @@ fn ink(c: char) -> bool {
 // Left and right edges of the characters. The PDF library looks them up by
 // character. A blank which it put in itself can take the place of a later one
 // and shift the text up to the next match, and a short run can be found in
-// another column. The character before a merged run can be as wide as the gap.
+// another column. The character before a merged run can be as wide as the gap:
+// it counts as a common letter then, or as the square of a Chinese character.
 fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     let seen: Vec<bool> = span.text.chars().map(ink).collect();
     let n = seen.len();
@@ -123,7 +125,11 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         .char_x_offsets
         .iter()
         .zip(&span.char_widths)
-        .map(|(x, w)| (*x, x + if *w > 1.3 * em { 0.6 * em } else { *w }))
+        .zip(span.text.chars())
+        .map(|((x, w), c)| {
+            let glyph = if cjk(c) { em } else { 0.6 * em };
+            (*x, x + if *w > 1.3 * em { glyph } else { *w })
+        })
         .collect();
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
@@ -344,6 +350,22 @@ impl<'a> Bit<'a> {
         };
         let pair = edges.get(self.at..self.at + 2);
         Some(matches!(pair, Some([a, b]) if b.0 - a.1 > 0.15 * self.em))
+    }
+
+    /// The bit as the lines of its column see it.
+    pub(crate) fn run(&self) -> Run<'a> {
+        let count = self.text.chars().count();
+        let width = |from: usize, n: usize| {
+            let edges = self.edges.as_ref();
+            match edges.and_then(|edges| edges.get(self.at + from..self.at + from + n)) {
+                Some([a, .., b]) => (b.1 - a.0).max(a.1 - b.0),
+                Some([a]) => a.1 - a.0,
+                Some([]) => 0.,
+                None => (self.x1 - self.x0) * n as f32 / count.max(1) as f32,
+            }
+        };
+        let bold = self.span.font_weight.is_bold();
+        Run::new(self.text, (self.x0, self.x1), self.y, self.em, bold, width)
     }
 
     /// Its words, if the places of the letters are known.
@@ -1082,11 +1104,25 @@ pub(crate) fn cjk(c: char) -> bool {
     matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
 }
 
+/// Whether the text of one run goes on in the next one without a blank, as their whole
+/// line tells for Chinese and Japanese. None for other text and for parts of a run.
+fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
+    let parted = a.after || b.before || std::ptr::eq(a.span, b.span);
+    let (end, start) = (a.x1 - a.span.bbox.right(), b.x0 - b.span.bbox.x);
+    if parted || end.abs().max(start.abs()) >= 0.1 * a.em {
+        return None;
+    }
+    runs_on(a.span, b.span)
+}
+
 /// Use the producer's blanks, otherwise the gap on the page.
 pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
+    if let Some(on) = goes_on(a, b) {
+        return if on { "" } else { " " };
+    }
     // The letter or number in front of a note is not part of its first word.
     // The letters behind the number of an isotope, as in ¹³C, are fewer.
     let word = |b: &Bit| {
@@ -1125,7 +1161,7 @@ pub(crate) fn wrap(last: &str, next: &str) -> &'static str {
         || matches!(c, '-' | '\u{2010}')
             && end.next().is_some_and(char::is_alphabetic)
             && !crate::pdf_torn::shared(next)
-        || cjk(c) && next.chars().next().is_some_and(cjk)
+        || cjk(c) && next.chars().next().is_some_and(cjk) && !numbered(last, next)
         || unit()
     {
         ""
@@ -1391,6 +1427,15 @@ pub(crate) fn each<'a>(c: &Cell<'a>, mut put: impl FnMut(&Piece<'a>, &Bit<'a>, &
         let sep = if n == 0 {
             ""
         } else if (l.y - c.lines[n - 1].y).abs() <= 0.3 * l.em {
+            // The letters of a short word can stand far apart in a field.
+            let ends = c.lines[n - 1].bits.last().zip(l.bits.first());
+            match ends.and_then(|(a, b)| goes_on(a, b)) {
+                Some(true) => "",
+                _ => " ",
+            }
+        } else if line_runs_on(&out, &line)
+            && had_room(&line, (c.x1 - c.lines[n - 1].x1) / l.em.max(1.))
+        {
             " "
         } else {
             wrap(&out, &line)
@@ -1825,6 +1870,7 @@ pub(crate) mod tests {
         assert_eq!(wrap("(mg/k", "g)"), "");
         assert_eq!(wrap("(mg/kg", "daily)"), " ");
         assert_eq!(wrap("中文", "字"), "");
+        assert_eq!(wrap("中文", "（二）字"), " ");
         assert_eq!(wrap("the", "next"), " ");
         // Some producers write a soft hyphen for a hard one: it stays.
         let spans = [

@@ -114,14 +114,16 @@ impl<'a> Rows<'a> {
                 right = (column + merge.colspan.max(1) - 1).min(self.columns - 1);
                 bottom = row + merge.rowspan.max(1) - 1;
                 if !html {
-                    text = text.strip_suffix(" ⊕").unwrap_or(text);
+                    text = text.strip_suffix('⊕').map_or(text, str::trim_end);
                     fields.by_ref().take(right - column).for_each(drop);
                 }
             }
-            let mut text = if html { markdown(text) } else { text.into() };
-            if text.contains("<br>") {
-                text = text.replace("<br> ", " ").replace("<br>", " ").into();
-            }
+            let text = joined(text, html);
+            let text = if html {
+                markdown(&text).into_owned().into()
+            } else {
+                text
+            };
             cells.push(Cell {
                 right,
                 bottom,
@@ -137,6 +139,27 @@ impl<'a> Rows<'a> {
         self.tall = tall.map(Cell::down).collect();
         cells
     }
+}
+
+/// The text of a cell on one line. `\<br>` in a row of Markdown are words of the file.
+fn joined(text: &str, html: bool) -> Cow<'_, str> {
+    if !text.contains("<br>") {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split("<br>");
+    out.push_str(lines.next().unwrap_or(""));
+    for line in lines {
+        let escapes = out.bytes().rev().take_while(|b| *b == b'\\').count();
+        if html || escapes % 2 == 0 {
+            out.push(' ');
+            out.push_str(line.strip_prefix(' ').unwrap_or(line));
+        } else {
+            out.push_str("<br>");
+            out.push_str(line);
+        }
+    }
+    out.into()
 }
 
 /// The texts between the marks of a row.
@@ -185,6 +208,8 @@ fn markdown(text: &str) -> Cow<'_, str> {
         .replace('\\', "\\\\")
         .replace('|', "\\|")
         .replace("&gt;", ">")
+        .replace("&lt;", "\\<")
+        .replace("&amp;", "\\&")
         .replace(control, " ");
     text.into()
 }
@@ -228,5 +253,9 @@ mod tests {
         }
         assert_eq!(second[1].text, "2");
         assert_eq!((other[0].text.as_ref(), other[0].row), ("Rod", 3));
+        // A merged cell without words has only its sign.
+        let mut rows = Rows::new(&table);
+        let row = rows.read("|  ⊕ | Up ⊕ |");
+        assert_eq!([&*row[0].text, &*row[1].text], ["", "Up ⊕"]);
     }
 }

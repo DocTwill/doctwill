@@ -2,7 +2,7 @@
 
 import doctwill
 import pytest
-from test_pdf_characters import stream, to_unicode
+from test_pdf_characters import scan, stream, to_unicode
 from test_pdf_mapping import composite, page
 
 
@@ -23,7 +23,7 @@ def mapped(tmp_path, parts, *, reverse=False, invisible=False, gaps=False, mirro
     else:
         shown = b"<" + b"".join(codes) + b"> Tj"
     if invisible:
-        shown = b"3 Tr " + shown
+        shown = b"ET " + scan(400, 500) + b"BT /Ink 14 Tf 40 380 Td 3 Tr " + shown
     if mirror:
         shown = b"-1 0 0 1 220 180 Tm " + shown
     path = page(tmp_path / "line.pdf", font, shown, {7: cmap})

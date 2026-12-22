@@ -8,14 +8,14 @@ use super::{
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
-    extractors::forms::{ends_in_box, has_box},
+    extractors::forms::{ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
-    layout::TextSpan,
+    layout::{TextSpan, had_room, line_runs_on},
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, adorned, depth, list_sign, may_mark, numbered_title, speaks, tick_box,
-            unmarked,
+            Items, Look, Run, Turn, adorned, depth, heads_nothing, list_sign, may_mark, no_title,
+            numbered_title, speaks, tick_box, turns, unmarked,
         },
     },
 };
@@ -157,6 +157,9 @@ impl<'a, 'b> Line<'a, 'b> {
             pieces,
         }
     }
+    fn runs(&self) -> impl Iterator<Item = Run<'a>> {
+        (self.pieces.iter().flat_map(|p| &p.bits)).map(Bit::run)
+    }
     /// Looks for the line among the items of the first view. Only the lines around it tell whether a
     /// dash or the letter "o" is the sign of an item, and that view has looked at them.
     fn look_up(&mut self, listed: &Listed) {
@@ -176,9 +179,14 @@ impl<'a, 'b> Line<'a, 'b> {
         let text = self.pieces[0].bits[0].text;
         text.split_whitespace().next().unwrap_or("")
     }
-    // A bullet stands apart from the word after it: in ◦C the circle is a degree.
+    // A bullet stands apart from the word after it: in ◦C the circle is a degree. The lists of Word
+    // have the "o" of a typewriter for one.
     fn bullet(&self) -> bool {
         let bits = &self.pieces[0].bits;
+        let letter = || {
+            let mut bits = self.pieces.iter().flat_map(|p| &p.bits);
+            (bits.next().zip(bits.next())).is_some_and(|(sign, text)| circle(sign, text))
+        };
         let apart = || {
             let next = bits.get(1);
             let apart = || next.is_none_or(|next| paint::space(&bits[0], next) == " ");
@@ -188,7 +196,7 @@ impl<'a, 'b> Line<'a, 'b> {
             let text: Vec<String> = self.pieces.iter().map(|p| p.text()).collect();
             adorned(&text.join(" "))
         };
-        self.sign || bits[0].text.starts_with(bullet) && apart() && !adorned()
+        self.sign || bits[0].text.starts_with(bullet) && apart() && !adorned() || letter()
     }
     fn last(&self) -> &str {
         self.pieces
@@ -196,6 +204,11 @@ impl<'a, 'b> Line<'a, 'b> {
             .and_then(|p| p.bits.last())
             .map_or("", |b| b.text.trim_end())
     }
+}
+
+/// Whether a letter is the small circle of a list in Word, an "o" in the type of a typewriter.
+fn circle(sign: &Bit, text: &Bit) -> bool {
+    sign.text.trim() == "o" && sign.span.is_monospace && !text.span.is_monospace
 }
 
 // Running text, one line at a time. Fields on one baseline form one line.
@@ -297,8 +310,31 @@ fn follows(a: &str, b: &str) -> bool {
         || (roman(&a).zip(roman(&b))).is_some_and(|(a, b)| b == a + 1)
 }
 
-// A wrapped line ends because the next word does not fit. If it would have
-// fitted, the writer ended the line. `item` is the first line of a list entry.
+fn lower(word: &str) -> bool {
+    let letter = word.chars().find(|c| c.is_alphanumeric());
+    letter.is_some_and(char::is_lowercase)
+}
+
+/// Whether line `b` begins an entry of a list. `top` is the first line of the paragraph before it,
+/// and `item` is the same line if an entry begins with it.
+fn begins_item(a: &Line, b: &Line, top: &Line, item: Option<&Line>) -> bool {
+    let em = a.em.max(b.em);
+    let first = b.first();
+    // "- one" and "- two"
+    let mut signs = first.chars();
+    let sign = signs.next().is_some_and(|c| !c.is_alphanumeric()) && signs.next().is_none();
+    let alike = sign && top.first() == first && (top.x0 - b.x0).abs() < em;
+    let next = item.is_some_and(|item| {
+        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
+    });
+    // "b)" stands in no sentence, "v." can.
+    let named = !lower(first) || first.ends_with(')');
+    let begins = ends_sentence(a.last()) && named || item.is_some() && !lower(first) || next;
+    b.bullet() || b.item || alike || marker(first) && begins
+}
+
+// Where the lines around it say nothing: a wrapped line ends because the next word does not fit. If
+// it would have fitted, the writer ended the line. `item` is the first line of a list entry.
 fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) -> bool {
     let em = a.em.max(b.em);
     let drop = a.y - b.y;
@@ -307,25 +343,12 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
         return false;
     }
     let (last, first) = (a.last(), b.first());
-    if b.bullet() || b.item || a.bold != b.bold || ends_in_box(last) {
-        return false;
-    }
-    let lower = first
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .is_some_and(char::is_lowercase);
-    if a.entry && (b.entry || !lower) {
-        return false;
-    }
-    let next = item.is_some_and(|item| {
-        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
-    });
-    if marker(first) && ((ends_sentence(last) || item.is_some()) && !lower || next) {
+    if a.bold != b.bold || a.entry && (b.entry || !lower(first)) {
         return false;
     }
     let word = 0.5 * em * first.chars().count() as f32;
     let room = right - a.x1 - 0.3 * em - word;
-    if room > 4. * em || room > em && !lower {
+    if room > 4. * em || room > em && !lower(first) {
         return false;
     }
     // A first-line indent after a full stop starts a paragraph.
@@ -444,6 +467,18 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
         emphasis: true,
     };
     let mut text = String::new();
+    let edge = lines.iter().map(|line| line.x1).fold(f32::MIN, f32::max);
+    // In Chinese and Japanese a full line goes on in the next one without a blank.
+    let joint = |above: &Piece, p: &Piece, text: &str, other: &'static str| {
+        let last = above.bits.last().map_or("", |b| b.text);
+        if above.y - p.y <= 0.6 * p.em || !line_runs_on(last, text) {
+            other
+        } else if had_room(text, (edge - above.x1) / p.em.max(1.)) {
+            " "
+        } else {
+            ""
+        }
+    };
     for (n, line) in lines.iter().enumerate() {
         for (i, p) in line.pieces.iter().enumerate() {
             for (j, b) in p.bits.iter().enumerate() {
@@ -454,9 +489,12 @@ fn paragraph(lines: &[Line], links: Option<&Links>) -> String {
                 } else if j > 0 {
                     paint::space(&p.bits[j - 1], b)
                 } else if i > 0 {
-                    " "
+                    // A field beside a label can have several lines.
+                    joint(line.pieces[i - 1], p, &text, " ")
                 } else {
-                    paint::wrap(lines[n - 1].last(), &text)
+                    let above = &lines[n - 1];
+                    let other = paint::wrap(above.last(), &text);
+                    (above.pieces.last()).map_or(other, |a| joint(a, p, &text, other))
                 };
                 w.bit(p, b, &text, sep);
             }
@@ -491,11 +529,12 @@ fn title(text: &str, large: bool) -> bool {
     (long || words <= 20 && (2..=200).contains(&n))
         && letters >= 2
         && letters * 10 >= n * 3
+        && !heads_nothing(text)
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ',', ';'])
         && !goes_on(text)
         && !text.contains("....")
-        && !has_box(text)
+        && !(has_box(text) || is_labels(text))
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()
@@ -520,7 +559,9 @@ fn heads(text: &str) -> bool {
 
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     let ratio = line.em / body;
-    if !title(text, ratio >= 1.4) {
+    let mut bits = line.pieces.iter().flat_map(|p| &p.bits);
+    // What somebody wrote into a form is no title of it.
+    if !title(text, ratio >= 1.4) || bits.all(|b| is_field(b.span)) {
         return None;
     }
     if ratio >= 1.8 {
@@ -751,6 +792,7 @@ impl Composer<'_> {
         for line in &mut lines {
             line.look_up(self.listed);
         }
+        let turns = turns(lines.iter().map(Line::runs));
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)
@@ -760,6 +802,7 @@ impl Composer<'_> {
         drops.sort_by(f32::total_cmp);
         let all = ends(&lines);
         let mut at = 0;
+        let mut close = false;
         while at < lines.len() {
             let em = lines[at].em;
             let pitch = drops
@@ -769,22 +812,37 @@ impl Composer<'_> {
                 .clamp(em, 2. * em);
             let item = lines[at].bullet() || marker(lines[at].first());
             let item = item.then_some(&lines[at]);
+            self.joints(&lines, at, close);
+            close = false;
             let mut end = at + 1;
             while end < lines.len() {
-                let (left, right) = margins(&lines, end, all);
-                // Lists of short entries have no right margin to wrap at.
-                let wide = right - left >= 14. * em;
-                if !contents::goes_on(&lines, end)
-                    && (section(&lines[end], self.body)
-                        || !continues(&lines[end - 1], &lines[end], right, pitch, item)
-                        || !wide
-                            && !lines[end]
-                                .first()
-                                .starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
-                            && !lines[end - 1].last().ends_with('-'))
-                {
+                let (a, b) = (&lines[end - 1], &lines[end]);
+                let entry = contents::goes_on(&lines, end);
+                // No line goes on behind a box to tick, whatever the lines around it say.
+                let begins = section(b, self.body)
+                    || ends_in_box(a.last())
+                    || begins_item(a, b, &lines[at], item);
+                if !entry && begins {
                     break;
                 }
+                let (left, right) = margins(&lines, end, all);
+                // Lists of short entries have no right margin to wrap at.
+                let wide = right - left >= 14. * em
+                    || (b.first()).starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
+                    || a.last().ends_with('-');
+                close = entry || wide && continues(a, b, right, pitch, item);
+                let goes_on = match turns[end] {
+                    _ if entry => true,
+                    Turn::Far | Turn::Edge | Turn::Entry => false,
+                    Turn::On | Turn::Sure => true,
+                    Turn::Open => close,
+                };
+                if !goes_on {
+                    break;
+                }
+                // What stands beside a short line can have been painted elsewhere.
+                self.joints(&lines, end, close || turns[end] == Turn::Sure);
+                close = false;
                 end += 1;
             }
             self.emit(&lines[at..end]);
@@ -792,13 +850,16 @@ impl Composer<'_> {
         }
     }
 
-    fn emit(&mut self, lines: &[Line]) {
-        for (i, l) in lines.iter().enumerate() {
-            for (j, p) in l.pieces.iter().enumerate() {
-                let wrapped = i > 0 && j == 0 && l.chars.min(lines[i - 1].chars) >= 16;
-                self.evidence.text.piece(p, wrapped);
-            }
+    /// Notes the pieces of a line for the evidence. A line that stands `close` below another one is
+    /// the next one to read, also where a paragraph begins.
+    fn joints(&mut self, lines: &[Line], at: usize, close: bool) {
+        let close = close && at > 0 && lines[at].chars.min(lines[at - 1].chars) >= 16;
+        for (i, piece) in lines[at].pieces.iter().enumerate() {
+            self.evidence.text.piece(piece, close && i == 0);
         }
+    }
+
+    fn emit(&mut self, lines: &[Line]) {
         let entries = lines.iter().filter(|l| l.entry);
         for (title, value) in entries.filter_map(|l| contents::parts(&l.pieces)) {
             self.evidence.entries.between(&title, &value);
@@ -845,7 +906,7 @@ impl Composer<'_> {
             (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)))
         };
         // An item of a list is no title, however large its letters are, and no entry of contents.
-        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || c == '*');
+        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || "*·".contains(c));
         let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body))
@@ -880,7 +941,7 @@ impl Composer<'_> {
                     };
                     places.between(last, &text);
                 }
-                Body::Text(text)
+                Body::Text(no_title(&text).into_owned())
             }
         };
         self.parts.push(Part { rect, body });
@@ -1291,7 +1352,19 @@ fn compose<'a>(
                 .take(if r < g.head { usize::MAX } else { 0 })
                 .fold(f32::MAX, f32::min);
             for (c, cell) in row.cells.iter().enumerate() {
-                for p in cell.lines.iter().filter(|p| p.level()) {
+                // The circle before an item is written as a sign, and no letter of the line then.
+                let circled = |p: &Piece| {
+                    let text = || {
+                        let lines = &row.cells.get(c + 1)?.lines;
+                        let above = |line: &Piece| line.y - p.y >= 0.4 * p.em;
+                        let line = lines.get(lines.partition_point(above))?;
+                        (p.y - line.y < 0.4 * p.em).then(|| &line.bits[0])
+                    };
+                    p.bits.len() == 1
+                        && p.bits[0].text.trim() == "o"
+                        && text().is_some_and(|text| circle(&p.bits[0], text))
+                };
+                for p in (cell.lines.iter()).filter(|p| p.level() && !circled(p)) {
                     lines.push(Placed {
                         field: (cell.x0, cell.x1),
                         gap,

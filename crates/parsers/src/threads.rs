@@ -131,7 +131,10 @@ impl<K: Eq + Hash, V: Clone> Table<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{panic::catch_unwind, time::Duration};
+    use std::{
+        panic::catch_unwind,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn the_parts_come_in_order_and_the_first_failure_counts() {
@@ -164,19 +167,30 @@ mod tests {
         }
     }
 
+    /// Does two things beside each other as soon as a helper is free. Other tests, and other work of
+    /// the machine, may keep all of them for a while.
+    fn helped<A, B: Send>(work: impl Fn() -> A, other: impl Fn() -> B + Sync) -> (A, B) {
+        let begin = Instant::now();
+        loop {
+            if let (done, Some(other)) = beside(&work, &other) {
+                return (done, other);
+            }
+            let waited = begin.elapsed();
+            assert!(waited < Duration::from_secs(60), "no helper in {waited:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn two_things_are_done_beside_each_other() {
-        // Other tests may have all helpers for a while.
-        let mut all =
-            (0..1000).map(|_| beside(|| thread::current().id(), || thread::current().id()));
-        let (own, other) = all.find(|(_, other)| other.is_some()).unwrap();
-        assert!(own == thread::current().id() && other.unwrap() != own);
+        let (own, other) = helped(|| thread::current().id(), || thread::current().id());
+        assert!(own == thread::current().id() && other != own);
         let (own, other) = beside(|| 7, || -> i32 { panic!("nobody hears of it") });
         assert_eq!((own, other), (7, None));
         let work = || beside(|| -> i32 { panic!("this one counts") }, || 7);
         assert!(doctwill_core::quietly(work).is_err());
-        let free = (0..1000).any(|_| beside(|| 7, || 8).1 == Some(8));
-        assert!(free, "a thread that failed keeps its place");
+        // A thread that failed does not keep its place.
+        assert_eq!(helped(|| 7, || 8), (7, 8));
     }
 
     #[test]

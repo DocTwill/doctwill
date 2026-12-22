@@ -59,6 +59,12 @@ def lines(path):
     return [line.removeprefix("- ") for line in doctwill.load(path).content.splitlines() if line.strip()]
 
 
+def said(path):
+    """What the page says in its order. A row of a table and a paragraph say the same."""
+    own = [line.lstrip("# ") for line in lines(path) if not set(line) <= set("|- ")]
+    return " ".join(" ".join(own).replace("|", " ").split())
+
+
 @pytest.mark.parametrize(
     "state, sign",
     [
@@ -300,13 +306,26 @@ def test_a_value_is_no_heading(tmp_path):
             for i in range(8)
         ),
     ]
+    # A value has the size of its label, and that can have the letters of a title.
+    words.append((72, 500, 13, "Place of birth"))
     name = text(72, 540, 300, "Marit Solheim", height=30).replace("/Helv 10 Tf", "/Helv 20 Tf")
+    town = text(400, 497, 100, "Oslo")
     button = "<</Type/Annot/Subtype/Widget/FT/Btn/Ff 65536/F 4/Rect[400 540 520 570]/MK<</CA(Print form)>>/DA(/Helv 18 Tf 0 g)>>"
-    found = lines(form(tmp_path / "large.pdf", words, [name, button]))
-    assert not [line for line in found if line.startswith("#") and ("Marit" in line or "Print" in line)], (
-        found
-    )
+    found = lines(form(tmp_path / "large.pdf", words, [name, button, town]))
+    titles = [line for line in found if line.startswith("#")]
+    assert not [line for line in titles if "Marit" in line or "Print" in line or "Oslo" in line], found
     assert "Marit Solheim" in " ".join(found) and "Print form" in " ".join(found)
+
+
+def test_a_row_of_labels_is_no_heading(tmp_path):
+    """Two labels beside each other leave room for two answers, however large they are."""
+    sentence = "The office keeps what you write down here for as long as the law says it has to."
+    words = [HEAD, *((72, 690 - 14 * i, 9, sentence) for i in range(8))]
+    words += [(72, 540, 14, "Signature:          Date:"), (72, 500, 14, "Part 4: The house:")]
+    words += [(72, 480 - 14 * i, 9, sentence) for i in range(4)]
+    found = lines(form(tmp_path / "labels.pdf", words, []))
+    assert "Signature: Date:" in found, found
+    assert [line for line in found if line.startswith("#") and "Part 4" in line], found
 
 
 def test_a_running_field_is_said_once(tmp_path):
@@ -333,6 +352,24 @@ def test_the_two_halves_of_a_signature_are_read_one_after_the_other(tmp_path):
     words = [HEAD, (72, 670, 10, "Signature:"), (72, 610, 10, "Send the form to the office.")]
     found = lines(form(tmp_path / "signature.pdf", words, [field], more={40: look(draw, 200, 60)}))
     assert "Signature: Marit Solheim Signed by Marit Solheim Date: 2021.02.27" in found
+
+
+def test_two_signatures_side_by_side_are_read_from_the_left(tmp_path):
+    """The words behind the last line of a text, here the number of the page, do not give it their line."""
+    signed = {
+        at: f"BT /F 7 Tf 90 44 Td 9 TL (Signed by {name}) Tj T* (Date: 2021.02.27) Tj T* (Place: Oslo) Tj T* (Seal 38) Tj ET"
+        for at, name in ((40, "Marit Solheim"), (41, "Jonas Lie"))
+    }
+    place = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[{} 40 {} 100]/AP<</N {} 0 R>>>>"
+    fields = [place.format(20, 270, 40), place.format(260, 510, 41)]
+    words = [HEAD, (72, 700, 10, "The house is sold to the tenant."), (282, 46, 10, "2 of 2")]
+    more = {at: look(draw, 250, 60) for at, draw in signed.items()}
+    found = said(form(tmp_path / "signatures.pdf", words, fields, more=more))
+    first, second = (
+        f"Signed by {name} Date: 2021.02.27 Place: Oslo Seal 38" for name in ("Marit Solheim", "Jonas Lie")
+    )
+    assert first in found and second in found
+    assert found.index(first) < found.index(second)
 
 
 @pytest.mark.parametrize(
@@ -397,6 +434,17 @@ def test_a_sign_printed_for_the_box_is_the_box(tmp_path, state, sign):
     words = [HEAD, (74, 700, 14, "\\244"), (90, 700, 10, "Married")]
     found = lines(form(tmp_path / "sign.pdf", words, [box(73, 699, f"/AS/{state}")]))
     assert f"{sign} Married" in found
+
+
+@pytest.mark.parametrize("state, sign", [("Yes", "☒"), ("Off", "☐")])
+def test_the_last_letter_of_a_word_is_no_tick(tmp_path, state, sign):
+    """A box can be laid over the end of the word before it, and an x can end that word."""
+    words = [HEAD, (72, 700, 10, "Fax"), (72, 660, 10, "Ta"), (83.7, 660, 10, "x"), (74, 620, 10, "x")]
+    words.append((90, 620, 10, "Married"))
+    boxes = [box(84.7, y, f"/AS/{state}") for y in (699, 659)]
+    boxes.append(box(72, 619, "/AS/Off"))
+    read = said(form(tmp_path / "fax.pdf", words, boxes))
+    assert read == f"Application Fax {sign} Tax {sign} ☒ Married"
 
 
 def test_a_value_stands_for_the_whole_stroke_below_it(tmp_path):
@@ -532,3 +580,335 @@ def test_the_word_behind_a_printed_box_goes_on_in_its_line(tmp_path):
     boxes = [box(207, 498, "/AS/Off"), box(245, 498, "/AS/Yes")]
     path = form(tmp_path / "printed.pdf", [], boxes, more={4: stream(draw.encode())})
     assert "Do you work in this office? ☐ YES ☒ NO" in lines(path)
+
+
+ASKED = [
+    ("Do you smoke?", False),
+    ("Have you ever been refused a visa?", True),
+    ("Do you own a vehicle?", False),
+    ("Are you employed at present?", True),
+    ("Do you receive a pension?", False),
+]
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_a_question_goes_on_with_its_boxes_far_at_the_right(tmp_path, behind):
+    words, fields = [HEAD], []
+    for n, (question, yes) in enumerate(ASKED):
+        y = 700 - 24 * n
+        words.append((72, y, 11, question))
+        for x, word, on in ((330, "Yes", yes), (394, "No", not yes)):
+            words.append((x + 14 if behind else x, y, 11, word))
+            fields.append(box(x if behind else x + 22, y - 2, "/AS/Yes" if on else "/AS/Off"))
+    signs = ("☐ Yes ☒ No", "☒ Yes ☐ No") if behind else ("Yes ☐ No ☒", "Yes ☒ No ☐")
+    read = said(form(tmp_path / "questions.pdf", words, fields))
+    assert read == " ".join(["Application", *(f"{question} {signs[yes]}" for question, yes in ASKED)])
+
+
+def test_answers_below_each_other_stay_with_their_question(tmp_path):
+    asked = [
+        (
+            [
+                "Should the money be held by the notary until",
+                "the entry in the register is made and the keys",
+                "are given to the buyer?",
+            ],
+            True,
+        ),
+        (["Is the house empty?"], False),
+        (["Is the road to the house finished and paid?", "(Please ask the town hall for the papers)"], True),
+        (["Is the house let to somebody who stays in it after", "the sale?"], True),
+        (["Does the buyer know the state of the house?"], True),
+    ]
+    words, fields, y = [HEAD], [], 700
+    for question, yes in asked:
+        words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
+        for n, (word, on) in enumerate((("Yes", yes), ("No", not yes))):
+            words.append((360, y - 25 * n, 10, word))
+            fields.append(box(334, y - 25 * n - 2, "/AS/Yes" if on else "/AS/Off"))
+        y -= 68
+    whole = [" ".join(question) + (" ☒ Yes ☐ No" if yes else " ☐ Yes ☒ No") for question, yes in asked]
+    assert said(form(tmp_path / "sale.pdf", words, fields)) == " ".join(["Application", *whole])
+
+
+def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
+    text = [
+        "The office is open on every day of the week",
+        "but Sunday. Who comes for the first time brings",
+        "a passport and a letter from the landlord. The",
+        "letter must not be older than three months. We",
+        "send the answer by post within two weeks, and",
+        "no fee is due before it has come. Who moves in",
+        "the meantime tells us the new address at once.",
+        "Children need no form of their own. They are",
+        "named on the form of one of their parents.",
+    ]
+    papers = [
+        "Passport",
+        "Letter of the landlord",
+        "Proof of income",
+        "Photograph",
+        "Certificate of birth",
+        "Old permit",
+    ]
+    words = [HEAD] + [(72, 700 - 13 * n, 10, line) for n, line in enumerate(text)]
+    words += [(348, 700 - 19 * n, 10, word) for n, word in enumerate(papers)]
+    fields = [box(330, 698 - 19 * n, "/AS/Yes" if n % 2 else "/AS/Off") for n in range(len(papers))]
+    read = said(form(tmp_path / "beside.pdf", words, fields))
+    assert " ".join(text) in read
+    assert " ".join(f"{'☒' if n % 2 else '☐'} {word}" for n, word in enumerate(papers)) in read
+
+
+def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
+    """The blank can be painted by itself, and the words of the line in several pieces."""
+    hours = [
+        ("35 hours or more in the week", ""),
+        ("25 to", " 34 hours in the week"),
+        ("5 to", " 24 hours in the week"),
+    ]
+    draw = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    for n, (first, rest) in enumerate(hours):
+        first = f"A person who works for the office {first}"
+        draw += (
+            f"BT /Z 10 Tf 82 {700 - 13 * n} Td ( ) Tj 4 0 Td /F 10 Tf ({first}) Tj /Z 10 Tf ({rest} ) Tj ET\n"
+        )
+    fields = [box(70, 698 - 13 * n, "/AS/Yes" if n == 1 else "/AS/Off") for n in range(len(hours))]
+    other = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Oblique/Encoding/WinAnsiEncoding>>"
+    path = form(tmp_path / "hours.pdf", [], fields, more={4: stream(draw.encode()), 6: other})
+    signs = "☐☒☐"
+    whole = [
+        f"{sign} A person who works for the office {a}{b}" for sign, (a, b) in zip(signs, hours, strict=True)
+    ]
+    assert [line.replace("*", "") for line in lines(path)[1:]] == whole
+
+
+def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
+    words = [HEAD, (72, 700, 8, "Title:")]
+    words += [
+        (at, 700, 7, word)
+        for at, word in ((106, "Mrs."), (124, "Ms."), (138, "Miss"), (156, "Mr."), (172, "Dr."))
+    ]
+    # Boxes laid over the words of one line, to be ringed.
+    words.append((72, 660, 10, "Do you smoke? YES / NO"))
+    fields = [
+        f"<</Type/Annot/Subtype/Widget/FT/Btn/F 4/Rect[{a} {y} {b} {y + 13}]/AP<</N<</Yes 7 0 R/Off 8 0 R>>>>/AS/{state}>>"
+        for y, a, b, state in (
+            (696, 104, 121, "Off"),
+            (696, 121, 136, "Off"),
+            (696, 136, 153, "Yes"),
+            (696, 153, 169, "Off"),
+            (696, 169, 184, "Off"),
+            (656, 141, 165, "Yes"),
+            (656, 170, 190, "Off"),
+        )
+    ]
+    read = said(form(tmp_path / "title.pdf", words, fields))
+    assert "Title: ☐ Mrs. ☐ Ms. ☒ Miss ☐ Mr. ☐ Dr." in read
+    assert "Do you smoke? ☒ YES / ☐ NO" in read
+
+
+def test_a_box_is_a_word_of_its_own(tmp_path):
+    """The signs of the boxes come from a font of their own and touch the words beside them."""
+    letters = (
+        "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <6F> <2610> <78> <2612> endbfchar"
+    )
+    draw = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    for y, signs in ((700, "xo"), (680, "ox")):
+        draw += f"BT /F 10 Tf 72 {y} Td (Cats:) Tj ET\n"
+        for x, sign, word in ((95.4, signs[0], "Yes"), (121.4, signs[1], "No")):
+            draw += f"BT /Z 10 Tf {x} {y} Td ({sign}) Tj ET BT /F 10 Tf {x + 7.7} {y} Td ({word}) Tj ET\n"
+    own = {
+        4: stream(draw.encode()),
+        6: "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/ToUnicode 40 0 R>>",
+        40: stream(f"begincmap {letters} endcmap".encode()),
+    }
+    read = said(form(tmp_path / "near.pdf", [], [], more=own))
+    assert read == "Application Cats: ☒ Yes ☐ No Cats: ☐ Yes ☒ No"
+
+
+def test_the_same_box_in_every_row_belongs_to_its_row(tmp_path):
+    words = [
+        HEAD,
+        (90, 700, 10, "Income tax"),
+        (90, 682, 10, "Sales tax"),
+        (90, 664, 10, "Tax on wages of the staff"),
+    ]
+    words += [(342, y, 10, "without the last payment") for y in (700, 682)]
+    fields = [box(74, y, "/AS/Off") for y in (699, 681, 663)]
+    fields += [box(326, 699, "/AS/Yes"), box(326, 681, "/AS/Off")]
+    read = said(form(tmp_path / "tax.pdf", words, fields))
+    assert (
+        "☐ Income tax ☒ without the last payment ☐ Sales tax ☐ without the last payment ☐ Tax on wages"
+        in read
+    )
+
+
+def test_a_note_stands_where_it_is_painted(tmp_path):
+    """The rectangle of the note reaches down to the line of the signature beside it."""
+    signed = ["Signed by Anna Berg", "Date: 2026.12.01", "Place: Oslo"]
+    own = "".join(f"BT /F 8 Tf 2 {28 - 10 * n} Td ({line}) Tj ET\n" for n, line in enumerate(signed))
+    signature = text(72, 676, 120, " ".join(signed), look=60, height=38)
+    note = "<</Type/Annot/Subtype/FreeText/F 4/Rect[190 704 360 724]/DA(/Helv 12 Tf 0 g)/Contents(Number: 7-258)/AP<</N 61 0 R>>>>"
+    looks = {60: look(own, 120, 38), 61: look("BT /F 12 Tf 2 9 Td (Number: 7-258) Tj ET", 170, 20)}
+    words = [HEAD, (72, 640, 10, "Page of the register")]
+    read = said(form(tmp_path / "note.pdf", words, [signature, note], more=looks))
+    assert read == " ".join(["Application Number: 7-258", *signed, "Page of the register"])
+
+
+def test_words_typed_onto_a_form_stand_behind_their_labels(tmp_path):
+    """Nobody types exactly onto the line of dots, and a form can print a cell for each letter."""
+    dots = "." * 50
+    words = [
+        HEAD,
+        (72, 690, 10, f"Address: {dots}{dots}"),
+        (72, 668, 10, f"Postcode: |__|__|__|__| Town: {dots}"),
+        (72, 646, 10, "Remarks of the office"),
+    ]
+    notes, looks = [], {}
+    for number, (x, y, typed) in enumerate(
+        [(120, 689, "12 Mill Lane"), (122, 667, "3 3 7 0"), (232, 669, "Oslo")], 60
+    ):
+        notes.append(
+            f"<</Type/Annot/Subtype/FreeText/F 4/Rect[{x} {y} {x + 90} {y + 14}]/DA(/Helv 10 Tf 0 g)"
+            f"/Contents({typed})/AP<</N {number} 0 R>>>>"
+        )
+        looks[number] = look(f"BT /F 10 Tf 2 4 Td ({typed}) Tj ET", 90, 14)
+    read = said(form(tmp_path / "typed.pdf", words, notes, more=looks))
+    assert read == "Application Address: 12 Mill Lane Postcode: 3 3 7 0 Town: Oslo Remarks of the office"
+
+
+def test_words_typed_between_printed_ones_stand_at_their_places(tmp_path):
+    """One note can fill several cells of a line: its writer typed blanks up to the next one."""
+    words = [HEAD, (72, 690, 10, "Order:"), (150, 690, 10, "A"), (200, 690, 10, "Y")]
+    words += [(72, 660, 10, "Town:"), (72, 630, 10, "Remarks of the office")]
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[108 {y} 288 {top}]/DA(/Helv 10 Tf 0 g)"
+        "/Contents({text})/AP<</N {number} 0 R>>>>"
+    )
+    notes = [
+        note.format(y=686, top=700, text="D            2P1        N", number=60),
+        note.format(y=656, top=670, text="Oslo          0150", number=61),
+    ]
+    looks = {
+        60: look("BT /F 10 Tf 2 4 Td (D            ) Tj 60 0 Td (2P1        ) Tj 50 0 Td (N) Tj ET", 180, 14),
+        61: look("BT /F 10 Tf 2 4 Td (Oslo          0150) Tj ET", 180, 14),
+    }
+    read = said(form(tmp_path / "cells.pdf", words, notes, more=looks))
+    assert read == "Application Order: D A 2P1 Y N Town: Oslo 0150 Remarks of the office"
+
+
+def test_each_line_of_a_typed_note_stands_in_its_own_line(tmp_path):
+    dots = "." * 60
+    words = [HEAD, (72, 690, 10, f"Name: {dots}"), (72, 670, 10, f"Town: {dots}")]
+    words += [(72, 640, 10, "Remarks of the office")]
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[110 664 290 704]/DA(/Helv 10 Tf 0 g)"
+        "/Contents(Marit Solheim\\r0150 Oslo)/AP<</N 60 0 R>>>>"
+    )
+    looks = {60: look("BT /F 10 Tf 2 27 Td (Marit Solheim) Tj 0 -20 Td (0150 Oslo) Tj ET", 180, 40)}
+    read = said(form(tmp_path / "lines.pdf", words, [note], more=looks))
+    assert read == "Application Name: Marit Solheim Town: 0150 Oslo Remarks of the office"
+
+
+def test_an_address_goes_on_in_the_next_line_of_a_note(tmp_path):
+    """The note itself has no blank there."""
+    words = [HEAD, (72, 640, 10, "Remarks of the office")]
+    first, last = "Source: https://example.org/reports/", "2024/water.html; 6 May 2024."
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[72 664 290 704]/DA(/Helv 10 Tf 0 g)"
+        f"/Contents({first}{last})/AP<</N 60 0 R>>>>"
+    )
+    looks = {60: look(f"BT /F 10 Tf 2 27 Td ({first}) Tj 0 -14 Td ({last}) Tj ET", 218, 40)}
+    read = said(form(tmp_path / "address.pdf", words, [note], more=looks))
+    assert "](https://example.org/reports/2024/water.html); 6 May 2024." in read, read
+
+
+def test_two_boxes_laid_over_each_other_are_one(tmp_path):
+    words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
+    fields = []
+    for x, one, other in ((74, "Off", "Yes"), (132, "Off", "Off"), (192, "Yes", "Off")):
+        fields.append(box(x, 698, f"/AS/{one}"))
+        fields.append(box(x + 2, 699, f"/AS/{other}").replace(f"{x + 12} 709", f"{x + 7} 704"))
+    read = lines(form(tmp_path / "twice.pdf", words, fields))
+    assert read == ["# Application", "☒ Adult ☐ Child ☒ Guest"]
+
+
+STAY = [
+    ("Friendly staff", 0),
+    ("Short waiting time", 1),
+    ("Clean rooms", 2),
+    ("Clear information", 0),
+    ("Fair price", None),
+]
+
+
+def grid(rows, heads, y=700, step=18):
+    """The words and fields of a table without lines: a question, and a box in each column."""
+    words = [(x, y, 10, name) for x, name in heads]
+    fields = []
+    for n, (question, on) in enumerate(rows, 1):
+        words.append((72, y - step * n, 10, question))
+        for k, (x, _) in enumerate(heads):
+            fields.append(box(x + 3, y - step * n - 2, "/AS/Yes" if k == on else "/AS/Off"))
+    return words, fields
+
+
+def test_the_columns_of_a_table_without_lines_are_named_above_it(tmp_path):
+    words, fields = grid(STAY, ((300, "Yes"), (350, "No"), (398, "n/a")))
+    read = doctwill.load(form(tmp_path / "stay.pdf", [HEAD, *words], fields)).content
+    rows = ["|  | Yes | No | n/a |", "|---|---|---|---|"]
+    for question, on in STAY:
+        rows.append(f"| {question} | {' | '.join('☒' if k == on else '☐' for k in range(3))} |")
+    assert "\n".join(rows) in read
+
+
+def test_a_row_of_such_a_table_can_have_several_lines(tmp_path):
+    words = [HEAD]
+    for x, lines_of_head in ((330, ("Very", "good")), (400, ("Rather", "good")), (470, ("Not", "good"))):
+        words += [(x, 700 - 11 * n, 10, line) for n, line in enumerate(lines_of_head)]
+    asked = [
+        (["How we answered your", "questions on the telephone"], 0),
+        (["The hours of the office"], 2),
+        (["The room in which you had", "to wait"], 1),
+    ]
+    fields, y = [], 660
+    for question, on in asked:
+        words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
+        middle = y - 6 * (len(question) - 1)
+        fields += [
+            box(x + 8, middle - 2, "/AS/Yes" if k == on else "/AS/Off") for k, x in enumerate((330, 400, 470))
+        ]
+        y -= 40
+    read = doctwill.load(form(tmp_path / "house.pdf", words, fields)).content
+    assert "|  | Very good | Rather good | Not good |" in read
+    for question, on in asked:
+        assert f"| {' '.join(question)} | {' | '.join('☒' if k == on else '☐' for k in range(3))} |" in read
+
+
+def test_two_columns_of_boxes_with_words_are_no_table(tmp_path):
+    left, right = ("Passport", "Photograph", "Visa"), ("Letter", "Old permit", "Ticket")
+    words, fields = [HEAD, (72, 720, 10, "Please bring these papers with you:")], []
+    for x, names in ((90, left), (250, right)):
+        for n, name in enumerate(names):
+            words.append((x, 700 - 18 * n, 10, name))
+            fields.append(box(x - 16, 698 - 18 * n, "/AS/Off"))
+    read = doctwill.load(form(tmp_path / "papers.pdf", words, fields)).content
+    assert "|" not in read
+    assert all(f"☐ {name}" in read for name in left + right)
+
+
+def test_a_sentence_over_columns_of_boxes_does_not_name_them(tmp_path):
+    words, fields = grid(STAY, ((300, ""), (350, ""), (398, "")))
+    words = [w for w in words if w[3]] + [
+        (
+            72,
+            706,
+            10,
+            "Please tick one of the three boxes in each line and give the form to the person at the desk",
+        )
+    ]
+    read = doctwill.load(form(tmp_path / "desk.pdf", [HEAD, *words], fields)).content
+    assert (
+        "Please tick one of the three boxes in each line and give the form to the person at the desk" in read
+    )
+    assert all(question in read for question, _ in STAY)

@@ -13,7 +13,6 @@ use crate::{
     visibility::{Folds, Hidden, away, hides},
 };
 use doctwill_core::{Builder, Result, Source, invalid};
-use office_oxide::core::markdown::escape_text;
 use ooxml_numfmt::DateSystem;
 use roxmltree::Node;
 use std::{
@@ -61,7 +60,7 @@ impl Frame {
             && sheet
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        let mut place = escape_text(&self.name);
+        let mut place = self.name.clone();
         place += &if plain {
             format!(", {sheet}")
         } else {
@@ -76,7 +75,7 @@ impl Frame {
         place.push('.');
         if !self.text.is_empty() {
             place += " Alt text: ";
-            place += &sentence(escape_text(&self.text));
+            place += &sentence(self.text.clone());
         }
         place
     }

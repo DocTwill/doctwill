@@ -299,6 +299,14 @@ impl<'a> Walker<'a> {
         inline::spans(text, self.marks)
     }
 
+    /// How to read words that are no Markdown in any format.
+    fn typed(&self) -> Marks {
+        match self.marks {
+            Marks::Markdown => Marks::None,
+            marks => marks,
+        }
+    }
+
     /// Start a new place when the source moves to another page, sheet or layout.
     fn enter(
         &mut self,
@@ -336,7 +344,7 @@ impl<'a> Walker<'a> {
             let doc = self.doc;
             let text = &doc.content[run.start..run.end];
             let spans = match run.object {
-                Some(_) => inline::spans(text, Marks::None),
+                Some(_) => inline::spans(text, self.typed()),
                 None => self.spans(text),
             };
             self.items.push(Item::Paragraph {
@@ -362,6 +370,15 @@ impl<'a> Walker<'a> {
         };
         self.enter(Place::of(&block.source), emit)?;
         self.read_from(block.reading);
+        let marks = marks(doc.metadata.format);
+        let marks = match doc.unescaped.contains_key(&index) {
+            true => marks.escaped(),
+            false => marks,
+        };
+        if marks != self.marks {
+            self.close();
+            self.marks = marks;
+        }
         if block.kind != Kind::Code {
             self.close_code();
         }
@@ -382,7 +399,7 @@ impl<'a> Walker<'a> {
                 self.close();
                 self.items.push(Item::Paragraph {
                     role: Role::Plain,
-                    spans: inline::spans(text.trim(), Marks::None),
+                    spans: inline::spans(text.trim(), self.typed()),
                     object: Object::of(&block.source),
                 });
             }
@@ -407,7 +424,7 @@ impl<'a> Walker<'a> {
                 let number = row_number(&block.source);
                 let mut at = block.start;
                 for line in text.split('\n') {
-                    if line.trim_start().starts_with('|') {
+                    if line.contains('|') {
                         self.pipes.push((at, at + line.len(), number));
                     }
                     at += line.len() + 1;
@@ -420,6 +437,13 @@ impl<'a> Walker<'a> {
                 self.close_paragraph();
                 self.close_lists();
                 self.close_pipes();
+                // Words above a listing in the same block.
+                if let Some(text) = doc.unescaped.get(&index) {
+                    self.close_code();
+                    fenced(text, None, "", &mut self.items);
+                    self.last = block.end;
+                    return Ok(());
+                }
                 self.code = Some(match self.code {
                     Some((start, _)) => (start, block.end),
                     None => (block.start, block.end),
@@ -432,6 +456,7 @@ impl<'a> Walker<'a> {
                     Source::Element { element } => Some(element),
                     _ => None,
                 };
+                let text = doc.unescaped.get(&index).map_or(text, String::as_str);
                 fenced(text, place, "json", &mut self.items);
             }
             Kind::Image => {
@@ -456,7 +481,7 @@ impl<'a> Walker<'a> {
                     Role::Caption
                 };
                 let marks = if block.kind == Kind::Ocr {
-                    Marks::None
+                    self.typed()
                 } else {
                     self.marks
                 };
@@ -646,11 +671,7 @@ impl<'a> Walker<'a> {
         let mut columns = 0;
         for (i, &(start, end, number)) in lines.iter().enumerate() {
             let line = &content[start..end];
-            if is_separator(line) {
-                if let Some(last) = rows.last_mut() {
-                    let last: &mut Row = last;
-                    last.header = true;
-                }
+            if i == 1 && separator {
                 continue;
             }
             let fields = pipe_fields(line);
@@ -664,7 +685,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(unescape(raw, pipe_unescape, self.marks), self.marks),
+                    spans: cell_spans(pipe_text(raw, self.marks), self.marks),
                 })
                 .collect();
             rows.push(Row {
@@ -718,12 +739,6 @@ impl<'a> Walker<'a> {
             .iter()
             .map(|m| ((m.row, m.column), (m.rowspan, m.colspan)))
             .collect();
-        let raw: HashMap<(usize, usize), &str> = table
-            .cells
-            .iter()
-            .flatten()
-            .map(|c| ((c.row, c.column), c.text.as_str()))
-            .collect();
         // Markdown makes the first row of each table its header, also a title or a row of values. The
         // names that a table repeats from the page before stand in a row that `rows` does not count.
         let repeats = table.header_rows.is_empty() && blocks.len() > table.rows;
@@ -749,8 +764,12 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            let text = unescape(body, html_unescape, self.marks);
-                            cells.push((column, rowspan, colspan, text));
+                            let spans = match self.marks {
+                                // What a model has read can hold any Markdown.
+                                Marks::Markdown if block.reading.is_none() => inline::cell(body),
+                                marks => cell_spans(html_text(body, marks), marks),
+                            };
+                            cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
                         }
                     }
@@ -767,22 +786,28 @@ impl<'a> Walker<'a> {
                         {
                             fields.truncate(n as usize);
                         }
-                        for (c, field) in fields.into_iter().enumerate() {
-                            let field = field.trim();
-                            // Positions a span covers, as the Markdown grid style writes them.
-                            if field == "↓" || field == "→" {
+                        // The Markdown grid style has a sign behind the words of a merged cell and in
+                        // each other place of it. Everywhere else these signs are words of the file.
+                        let mut reached = 0;
+                        for (column, field) in (1..).zip(fields) {
+                            let mut field = field.trim();
+                            let merge = merges.get(&(r, column)).copied();
+                            let above = covered.get(column).is_some_and(|last| *last >= r);
+                            if merge.is_some() {
+                                field = field.strip_suffix('⊕').map_or(field, str::trim_end);
+                            } else if (column <= reached || above) && matches!(field, "↓" | "→")
+                            {
                                 continue;
                             }
-                            let field = field.strip_suffix(" ⊕").unwrap_or(field);
-                            let (rowspan, colspan) =
-                                merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
-                            let text = unescape(field, pipe_unescape, self.marks);
-                            cells.push((c + 1, rowspan, colspan, text));
+                            let (rowspan, colspan) = merge.unwrap_or((1, 1));
+                            reached = reached.max(column + colspan.max(1) - 1);
+                            let spans = cell_spans(pipe_text(field, self.marks), self.marks);
+                            cells.push((column, rowspan, colspan, spans));
                         }
                     }
                 }
                 let mut out = Vec::with_capacity(cells.len());
-                for (column, rowspan, colspan, text) in cells {
+                for (column, rowspan, colspan, spans) in cells {
                     let rowspan = rowspan.max(1);
                     let colspan = colspan.max(1);
                     let last = (column + colspan).min(table.columns + 1);
@@ -801,10 +826,6 @@ impl<'a> Walker<'a> {
                             self.formulas.get(&(sheet, address.as_str())).copied()
                         }
                         _ => None,
-                    };
-                    let spans = match raw.get(&(r, column)) {
-                        Some(&text) => cell_spans(text.into(), self.marks),
-                        None => cell_spans(text, self.marks),
                     };
                     out.push(Cell {
                         column,
@@ -908,7 +929,7 @@ fn is_separator(line: &str) -> bool {
         && fields.iter().all(|f| {
             let f = f.trim();
             let body = f.trim_start_matches(':').trim_end_matches(':');
-            body.len() >= 3 && body.bytes().all(|b| b == b'-')
+            !body.is_empty() && body.bytes().all(|b| b == b'-')
         })
 }
 
@@ -939,30 +960,25 @@ fn pipe_fields(line: &str) -> Vec<&str> {
     fields
 }
 
-/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`. It writes a
-/// reference only where the bare sign could be markup, so every one of them is its own.
-/// Other backslashes are Markdown's own and stay for the inline reader.
-pub(crate) fn pipe_unescape(field: &str) -> Cow<'_, str> {
-    if !field.contains(['\\', '&', '<']) {
+/// Undo what the pipe-row writer escaped: `\|` and `<br>`. The inline reader takes every other
+/// backslash, unless the text has no `marks` for it to read.
+fn pipe_unescape(field: &str, marks: Marks) -> Cow<'_, str> {
+    if !field.contains(['\\', '<']) {
         return Cow::Borrowed(field);
     }
     let mut out = String::with_capacity(field.len());
     let mut rest = field;
-    while let Some(at) = rest.find(['\\', '&', '<']) {
+    while let Some(at) = rest.find(['\\', '<']) {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        let (text, len) = if tail.starts_with("\\\\") {
-            ("\\", 2)
-        } else if tail.starts_with("\\|") {
-            ("|", 2)
-        } else if tail.starts_with("&lt;") {
-            ("<", 4)
-        } else if tail.starts_with("&amp;") {
-            ("&", 5)
-        } else if tail.starts_with("<br>") {
-            ("\n", 4)
-        } else {
-            (&tail[..1], 1)
+        let sign = tail.as_bytes().get(1).filter(|b| b.is_ascii_punctuation());
+        let (text, len) = match sign {
+            _ if tail.starts_with("<br>") => ("\n", 4),
+            Some(sign) if tail.starts_with('\\') => match marks {
+                Marks::Markdown if *sign != b'|' => (&tail[..2], 2),
+                _ => (&tail[1..2], 2),
+            },
+            _ => (&tail[..1], 1),
         };
         out.push_str(text);
         rest = &tail[len..];
@@ -971,24 +987,33 @@ pub(crate) fn pipe_unescape(field: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The text of a cell without what its writer escaped. The tags of raised and lowered text in a
-/// workbook become marks first: then a tag that the cell itself holds is no other sign than any.
-fn unescape(text: &str, unescape: fn(&str) -> Cow<'_, str>, marks: Marks) -> Cow<'_, str> {
-    match marks {
-        Marks::Scripts => match scripts::untagged(text) {
-            Cow::Borrowed(text) => unescape(text),
-            Cow::Owned(text) => unescape(&text).into_owned().into(),
-        },
-        _ => unescape(text),
+/// The text of a cell between two bars without what its writer escaped. The tags of raised and lowered
+/// text in a workbook become marks first: then a tag that the cell itself holds is no other sign than
+/// any. Its writer puts a backslash before that one.
+fn pipe_text(field: &str, marks: Marks) -> Cow<'_, str> {
+    let tagged = matches!(marks, Marks::Scripts | Marks::EscapedScripts);
+    match tagged.then(|| scripts::untagged_markdown(field)) {
+        Some(Cow::Owned(text)) => pipe_unescape(&text, marks).into_owned().into(),
+        _ => pipe_unescape(field, marks),
     }
 }
 
-/// The spans of a cell, borrowing its text where unescaping left it unchanged.
+/// The same of a cell in HTML, where a tag of the cell is written with `&lt;`.
+fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
+    let tagged = matches!(marks, Marks::Scripts | Marks::EscapedScripts);
+    match tagged.then(|| scripts::untagged(body)) {
+        Some(Cow::Owned(text)) => html_unescape(&text).into_owned().into(),
+        _ => html_unescape(body),
+    }
+}
+
+/// The spans of a cell without what its writer escaped, borrowing its text where nothing was.
 fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
     fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
         match marks {
-            Marks::Scripts => inline::scripted(text),
-            _ => inline::spans(text, marks),
+            Marks::Markdown => inline::spans(text, marks),
+            Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
+            Marks::None | Marks::Escapes => inline::spans(text, Marks::None),
         }
     }
     match text {
@@ -1033,15 +1058,18 @@ enum Written<'t> {
     Pipes(Vec<&'t str>),
 }
 
-/// The rows a table block writes: one HTML row, or pipe rows without separators.
+/// The rows a table block writes: one HTML row, or pipe rows without the rule below the names. A
+/// Markdown file can leave out the bars at both ends of a row.
 fn row_texts(text: &str) -> Vec<Written<'_>> {
     if let Some(at) = text.find("<tr>") {
         return vec![Written::Html(html_cells(&text[at + 4..]))];
     }
-    text.split('\n')
-        .map(str::trim)
-        .filter(|line| line.starts_with('|') && !is_separator(line))
-        .map(|line| Written::Pipes(pipe_fields(line)))
+    // The Markdown grid style has a line about the merged cells above them.
+    let lines = text.split('\n').filter(|line| line.contains('|'));
+    lines
+        .enumerate()
+        .filter(|(at, line)| *at != 1 || !is_separator(line))
+        .map(|(_, line)| Written::Pipes(pipe_fields(line)))
         .collect()
 }
 
@@ -1210,11 +1238,36 @@ mod tests {
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
         assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);
+        let field = r"a \| b &lt;c<br>e \* \\ C:\d \<br>";
         assert_eq!(
-            pipe_unescape(r"a \| b &lt;c&gt; &amp; d<br>e \*"),
-            "a | b <c&gt; & d\ne \\*"
+            pipe_unescape(field, Marks::Markdown),
+            "a | b &lt;c\ne \\* \\\\ C:\\d \\<br>"
         );
-        assert!(is_separator("| --- | :---: |"));
+        assert_eq!(
+            pipe_unescape(field, Marks::None),
+            "a | b &lt;c\ne * \\ C:\\d <br>"
+        );
+        // In a workbook a tag stands for raised text, and one behind a backslash for itself.
+        for marks in [Marks::Scripts, Marks::EscapedScripts] {
+            assert_eq!(
+                pipe_text(r"10<sup>3</sup> \<sup>2\</sup> \\<sup>4</sup> \*", marks),
+                "10\u{fdd2}3\u{fdd3} <sup>2</sup> \\\u{fdd2}4\u{fdd3} *"
+            );
+            assert_eq!(
+                html_text("10<sup>3</sup> &lt;sup>2&lt;/sup> \\*", marks),
+                "10\u{fdd2}3\u{fdd3} <sup>2</sup> \\*"
+            );
+        }
+        // The backslashes of a cell are taken off once, whatever the text before the table has.
+        for marks in [Marks::None, Marks::Escapes] {
+            let text = pipe_text(r"C:\\\* <sup>2</sup>", marks);
+            assert_eq!(
+                cell_spans(text, marks),
+                vec![Span::Text(r"C:\* <sup>2</sup>".into())]
+            );
+        }
+        assert!(is_separator("| --- | :---: |") && is_separator(":-|-"));
+        assert!(!is_separator("| --- | |") && !is_separator("| : | - |"));
         assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));
         let mut items = Vec::new();
         fenced("```json\n{\"a\": 1}\n```", Some(3), "", &mut items);
