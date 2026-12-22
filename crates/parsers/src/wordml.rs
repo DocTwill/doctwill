@@ -44,29 +44,10 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
         reader.walk_blocks(out, body, 0)?;
     }
 
-    // Emit collected footnotes, endnotes, and comments.
-    let notes = std::mem::take(&mut reader.notes);
-    for (label, text) in notes {
-        if !text.trim().is_empty() {
-            out.block(
-                &format!("[^{label}]: {}", text.trim()),
-                Kind::Text,
-                Source::Document,
-                None,
-            )?;
-        }
-    }
-    let comments = std::mem::take(&mut reader.comments);
-    for (author, text) in comments {
-        if !text.trim().is_empty() {
-            let marker = crate::office::comment_marker(author.as_deref().unwrap_or(""));
-            out.block(
-                &format!("{marker} {}", text.trim()),
-                Kind::Text,
-                Source::Document,
-                None,
-            )?;
-        }
+    // Word prints endnotes at the end.
+    let endnotes = std::mem::take(&mut reader.endnotes);
+    for text in endnotes {
+        out.block(&text, Kind::Text, Source::Document, None)?;
     }
 
     // Emit active footers once (deduplicated, suppressing page-number-only margins).
@@ -112,8 +93,11 @@ struct WordMl {
     even_headers: bool,
     hidden_stretches: usize,
     in_hidden: bool,
-    notes: Vec<(usize, String)>,
-    comments: Vec<(Option<String>, String)>,
+    /// How many foot and endnotes were read, the footnotes and comments of the block being
+    /// read, and the endnotes, in Markdown.
+    notes: usize,
+    aside: Vec<String>,
+    endnotes: Vec<String>,
     fields: Vec<FieldState>,
 }
 
@@ -158,8 +142,9 @@ impl WordMl {
             even_headers,
             hidden_stretches: 0,
             in_hidden: false,
-            notes: Vec::new(),
-            comments: Vec::new(),
+            notes: 0,
+            aside: Vec::new(),
+            endnotes: Vec::new(),
             fields: Vec::new(),
         }
     }
@@ -373,6 +358,15 @@ impl WordMl {
                 }
                 _ => {}
             }
+            self.write_aside(out)?;
+        }
+        Ok(())
+    }
+
+    /// Word shows footnotes and comments beside the text that refers to them.
+    fn write_aside(&mut self, out: &mut Builder) -> Result<()> {
+        for text in std::mem::take(&mut self.aside) {
+            out.block(&text, Kind::Text, Source::Document, None)?;
         }
         Ok(())
     }
@@ -456,6 +450,7 @@ impl WordMl {
             },
             p.id().get_usize(),
         )?;
+        self.write_aside(out)?;
         for txbx in textboxes {
             self.walk_blocks(out, txbx, depth + 1)?;
         }
@@ -667,11 +662,17 @@ impl WordMl {
                         link: outer_link.map(str::to_owned),
                     });
                 }
-                "footnote" | "endnote" if !vanished => {
+                kind @ ("footnote" | "endnote") if !vanished => {
                     let note_text = self.collect_plain_subtree(ch, 0);
                     if !note_text.trim().is_empty() {
-                        let id = self.notes.len() + 1;
-                        self.notes.push((id, note_text));
+                        self.notes += 1;
+                        let id = self.notes;
+                        let note = format!("[^{id}]: {}", note_text.trim());
+                        if kind == "endnote" {
+                            self.endnotes.push(note);
+                        } else {
+                            self.aside.push(note);
+                        }
                         pieces.push(Piece {
                             text: format!("[^{id}]"),
                             style: RunStyle::default(),
@@ -686,17 +687,14 @@ impl WordMl {
     }
 
     fn record_comment(&mut self, ann: Node<'_, '_>) {
-        let author = attr(ann, "author")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let marker = crate::office::comment_marker(attr(ann, "author").unwrap_or_default());
         let content_node = ann
             .children()
             .find(|n| n.is_element() && local(*n) == "content")
             .unwrap_or(ann);
         let text = self.collect_plain_subtree(content_node, 0);
         if !text.trim().is_empty() {
-            self.comments.push((author, text));
+            self.aside.push(format!("{marker} {}", text.trim()));
         }
     }
 
