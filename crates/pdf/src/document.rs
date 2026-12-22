@@ -11164,8 +11164,8 @@ impl PdfDocument {
     /// after the pages have been read.
     pub fn tags_name_headings(&self) -> bool {
         let pages = self.structure_content_cache.get().into_iter();
-        let mut content = pages.flat_map(|pages| pages.values()).flatten();
-        content.any(|item| item.heading_level.is_some())
+        let mut parts = pages.flat_map(HashMap::values).flatten();
+        parts.any(|part| part.heading_level.is_some())
     }
 
     /// Page's MCID reading order from the all-pages traversal cache
