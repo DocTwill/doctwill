@@ -962,7 +962,20 @@ def test_text_that_two_pages_begin_with_stays(tmp_path):
         8: "ORDINANCE NO. 2256",
         9: "ORDINANCE NO. 2257",
     }
-    own = "budget road school water library tree market noise ferry bridge parking harbour".split()
+    own = [
+        "budget",
+        "road",
+        "school",
+        "water",
+        "library",
+        "tree",
+        "market",
+        "noise",
+        "ferry",
+        "bridge",
+        "parking",
+        "harbour",
+    ]
     lines = []
     for n in range(1, 13):
         page.setFont("Helvetica", 10)
