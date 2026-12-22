@@ -673,6 +673,7 @@ pub(super) fn emit(
         book.shapes(shapes);
         return Ok(());
     }
+    let mut lost = None;
     for shape in shapes.into_iter().filter(|shape| !shape.is_picture()) {
         let source = match shape.at {
             Some((row, column)) => Source::Cell {
@@ -685,10 +686,19 @@ pub(super) fn emit(
                 row: None,
             },
         };
-        for line in &shape.lines {
-            let text = line.replace('\n', &marks::own("  \n"));
-            out.prose(&text, Kind::Text, source.clone(), None)?;
+        let limit = crate::room::whole(out, |out| {
+            for line in &shape.lines {
+                let text = line.replace('\n', &marks::own("  \n"));
+                out.prose(&text, Kind::Text, source.clone(), None)?;
+            }
+            Ok(())
+        })?;
+        if let Some(limit) = limit {
+            lost.get_or_insert((0, limit)).0 += 1;
         }
+    }
+    if let Some((count, limit)) = lost {
+        crate::room::missing(out, "text box", &format!("sheet {sheet}"), count, limit);
     }
     Ok(())
 }

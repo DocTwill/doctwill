@@ -144,3 +144,27 @@ def test_signs_and_a_field_that_a_header_leaves_open():
     sign = '<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>'
     doc = read(paragraph(run("Paid ") + sign) + header)
     assert doc.content == "Report\n\nPaid ✓"
+
+
+def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
+    def drawn(font, text):
+        return f'<w:r><w:rPr><w:rFonts w:ascii="{font}" w:h-ansi="{font}"/></w:rPr><w:t>{text}</w:t></w:r>'
+
+    body = run("5 ") + drawn("Symbol", "m") + run("g, 6 ") + drawn("WP MathA", "\uf046") + drawn("Arial", "g")
+    assert read(paragraph(body)).content == "5 μg, 6 µg"
+
+
+def test_signs_of_an_unknown_symbol_font_are_no_letters():
+    """The font draws an ornament for the code of a letter, and nobody has listed which."""
+    sign = '<w:r><w:sym w:font="{}" w:char="{}"/></w:r>'.format
+    fonts = "".join(
+        f'<w:font w:name="{name}"><w:charset w:val="{kind}"/></w:font>'
+        for name, kind in [("Ornaments", "02"), ("Company Letters", "00")]
+    )
+    body = paragraph(run("Berg") + sign("Ornaments", "F072") + run(" und Tal ") + sign("Symbol", "F061"))
+    body += paragraph(run("Letter ") + sign("Company Letters", "F041") + sign("Ornaments", "F0B7"))
+    data = f"<w:wordDocument {SPACES}><w:fonts>{fonts}</w:fonts><w:body><wx:sect>{body}</wx:sect></w:body></w:wordDocument>"
+    doc = doctwill.load_bytes("a.xml", data.encode())
+    assert doc.content == "Berg und Tal α\n\nLetter A"
+    [notice] = [said for said in doc.warnings if "symbol fonts" in said]
+    assert "Ornaments" in notice and "Letters" not in notice
