@@ -1640,7 +1640,7 @@ mod tests {
         ] {
             assert_eq!(shown(code, n), expected, "{code} {n}");
         }
-        let date = |code| shown(code, 45306.604_166_666_664);
+        let date = |code| shown(code, 45_306.604_166_666_664);
         for (code, expected) in [
             ("yyyy/m/d(aaa)", "2024/1/15(Mon)"),
             ("yyyy/m/d\\ \\(aaa\\)", "2024/1/15 (Mon)"),
@@ -1689,12 +1689,12 @@ mod tests {
             ("h:mm:ss.0 AM/PM", at([13.0, 5.0, 7.25]), "1:05:07.3 PM"),
             (
                 "yyyy-mm-dd hh:mm:ss.000",
-                45306.604_166_666_664,
+                45_306.604_166_666_664,
                 "2024-01-15 14:30:00.000",
             ),
             (
                 "yyyy-mm-dd hh:mm:ss.0",
-                45306.999_999_9,
+                45_306.999_999_9,
                 "2024-01-16 00:00:00.0",
             ),
             (

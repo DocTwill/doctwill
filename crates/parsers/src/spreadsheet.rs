@@ -171,11 +171,14 @@ fn endless(cell: &DataRef<'_>) -> bool {
     }
 }
 
-/// The next cell that counts, with its place and the number of its style.
+/// A cell with its place and the number of its style.
+type Styled<'a> = ((u32, u32), (Cell<DataRef<'a>>, usize));
+
+/// The next cell that counts.
 fn styled<'a>(
     cells: &mut XlsxCellReader<'a, Cursor<&[u8]>>,
     counts: impl Fn(&(u32, u32), &DataRef<'_>) -> bool,
-) -> Result<Option<((u32, u32), (Cell<DataRef<'a>>, usize))>> {
+) -> Result<Option<Styled<'a>>> {
     while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(invalid)? {
         let at = cell.get_position();
         if counts(&at, cell.get_value()) {
