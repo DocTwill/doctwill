@@ -2267,14 +2267,14 @@ impl Line<'_> {
                         let tally = self.state.tally.entry(key.to_owned()).or_default();
                         tally.changes -= 1;
                     }
-                    let what = match rhs.key(0) {
-                        "nothing" => "nothing",
-                        _ => {
+                    let (what, uses) = match rhs.key(0) {
+                        "nothing" => ("nothing".to_owned(), vec![]),
+                        _ => self.say(rhs).unwrap_or_else(|| {
                             self.dynamic();
-                            "something that has no words here"
-                        }
+                            ("something that has no words here".to_owned(), vec![])
+                        }),
                     };
-                    self.sets(key, format!("sets {} to {what}", t.raw(0)), vec![]);
+                    self.sets(key, format!("sets {} to {what}", t.raw(0)), uses);
                 }
             } else {
                 let result =

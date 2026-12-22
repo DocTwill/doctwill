@@ -1,13 +1,14 @@
 //! The expressions of a macro in words: what it tests, how far it counts and what it writes.
 //!
-//! Every part of an expression has to be known. Otherwise none of it is told, and the step says no
-//! more than that there is a condition or a write. Nothing is calculated and no code is quoted:
-//! texts pass the same filter as everywhere else, and names are those that the code declares.
+//! A part without words of its own stands as the code writes it, `rs.Fields(“state”)`, which claims
+//! nothing about it. Nothing is calculated. Texts pass the same filter as everywhere else. One text
+//! or name that has to stay private leaves the whole expression untold, and then the step says no
+//! more than that there is a condition or a write.
 use super::{
     analysis::Symbols,
     lex::{Syntax, Words, identifier},
     places::{Context, Held, Place, Places},
-    values::{private, public},
+    values::{asked, private, public},
 };
 use std::collections::HashSet;
 
@@ -178,6 +179,10 @@ pub(super) struct Teller<'a> {
     pub module: &'a str,
     /// The variables that the words name, in lower case.
     pub used: HashSet<String>,
+    /// All other names that stand there as in the code.
+    names: HashSet<String>,
+    /// Something has to stay untold, so that no other words are tried around it.
+    lost: bool,
     /// All texts in quotes, one behind the other. The code may have cut a word into pieces.
     quotes: String,
     /// How often the words name something that people type.
@@ -199,6 +204,8 @@ impl<'a> Teller<'a> {
             symbols,
             module,
             used: HashSet::new(),
+            names: HashSet::new(),
+            lost: false,
             quotes: String::new(),
             typed: 0,
         }
@@ -209,7 +216,10 @@ impl<'a> Teller<'a> {
         let hidden = |name: &String| {
             name != super::analysis::ACTIVE && (private(name) || self.places.values.secret(name))
         };
-        (self.quotes.is_empty() || public(&self.quotes)) && !self.used.iter().any(hidden)
+        let kept = |name: &String| private(name) || self.places.values.secret(&name.to_lowercase());
+        (self.quotes.is_empty() || public(&self.quotes))
+            && !self.used.iter().any(hidden)
+            && !self.names.iter().any(kept)
     }
 
     /// An expression as a value.
@@ -343,8 +353,112 @@ impl<'a> Teller<'a> {
                 Some((atom(format!("{}.{}", t.raw(0), t.raw(2)))?, 3))
             }
             _ if digits(0) => Some((atom(t.raw(0))?, 1)),
-            _ => self.named(t, depth),
+            // `&HFF` is a number of the base 16.
+            "&" if t.key(1).starts_with(['h', 'o'])
+                && t.key(1)[1..].bytes().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                Some((atom(format!("&{}", t.raw(1)))?, 2))
+            }
+            // The functions of the language, also under the name of their library.
+            "vba" if t.key(1) == "." && identifier(t.raw(2)) => {
+                let (said, n) = self.operand(&t[2..], depth + 1)?;
+                Some((said, n + 2))
+            }
+            "typeof" => {
+                let at = t.position("is")?;
+                let what = self.all(&t[1..at], depth + 1)?.within(Level::Where);
+                let mut end = at + 1;
+                while t.key(end + 1) == "." {
+                    end += 2;
+                }
+                let kind = Some(t.raw(end)).filter(|kind| identifier(kind))?;
+                Some((
+                    test(
+                        format!("{what} is a {kind}"),
+                        format!("{what} is no {kind}"),
+                    )?,
+                    end + 1,
+                ))
+            }
+            _ => match self.named(t, depth) {
+                None if !self.lost => {
+                    let written = self.written(t, depth);
+                    self.lost |= written.is_none();
+                    written
+                }
+                named => named,
+            },
         }
+    }
+
+    /// A part without words of its own, as the code writes it. What it gives is not claimed.
+    fn written(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
+        let new = usize::from(t.key(0) == "new");
+        identifier(t.raw(new)).then_some(())?;
+        self.names.insert(t.raw(new).to_owned());
+        if new == 0 && t.key(1) != "(" {
+            self.used.insert(t.key(0).to_owned());
+        }
+        let (text, end) = self.members(t.raw(new).to_owned(), t, new + 1, depth)?;
+        let mut said = match new {
+            0 => atom(text)?,
+            _ => said(format!("a new {text}"), Level::Where)?,
+        };
+        // Code that compares nothing asks for something that is true or false.
+        said.flag = end > new + 1;
+        Some((said, end))
+    }
+
+    /// Goes on with the members and arguments that stand behind `text`, from `i` on.
+    fn members(
+        &mut self,
+        mut text: String,
+        t: &Words,
+        mut i: usize,
+        depth: usize,
+    ) -> Option<(String, usize)> {
+        loop {
+            match t.key(i) {
+                "(" => {
+                    let given = self.given(t.key(i - 1), t[i..].arguments().0, depth)?;
+                    text = format!("{text}({given})");
+                    i = t.after(i);
+                }
+                "." if identifier(t.raw(i + 1)) => {
+                    let last = !matches!(t.key(i + 2), "." | "(");
+                    self.typed += usize::from(last && matches!(t.key(i + 1), "value" | "text"));
+                    // Its value is what everything else is asked for.
+                    if !(last && t.key(i + 1) == "value" && !text.is_empty()) {
+                        self.names.insert(t.raw(i + 1).to_owned());
+                        text.push_str(if text.is_empty() { "" } else { "." });
+                        text.push_str(t.raw(i + 1));
+                    }
+                    i += 2;
+                }
+                _ => return Some((text, i)),
+            }
+            (text.len() <= LONG).then_some(())?;
+        }
+    }
+
+    /// The arguments of a call that has no words, in their order and with the names that they have.
+    fn given(&mut self, call: &str, t: &Words, depth: usize) -> Option<String> {
+        let from = asked(call, t);
+        let mut all = vec![];
+        for (at, arg) in list(t).into_iter().enumerate() {
+            let (name, value) = match arg.key(1) {
+                ":=" => (format!("{} = ", arg.raw(0)), &arg[2..]),
+                _ => (String::new(), arg),
+            };
+            let hidden = at >= from || !name.is_empty() && private(arg.raw(0));
+            all.push(match value.key(0) {
+                "" => name,
+                "true" | "false" => name + value.raw(0),
+                _ if hidden => format!("{name}a value that is not shown"),
+                _ => name + &self.all(value, depth + 1)?.value().text,
+            });
+        }
+        Some(all.join(", "))
     }
 
     fn named(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
@@ -362,13 +476,13 @@ impl<'a> Teller<'a> {
         }
         if at == 2 && t.key(0) == "application" {
             if let Some((place, n)) = self.places.path(t, self.context) {
-                return self.cell(&place, t, n);
+                return self.cell(&place, t, n, depth);
             }
             let inner = t[3..].arguments().0;
             let end = if t.key(3) == "(" { t.after(3) } else { 3 };
             // What Excel does beside the functions of the worksheet.
             let said = match t.key(2) {
-                "intersect" => self.function("intersect", &list(inner), depth)?,
+                "intersect" => self.function("Intersect", &list(inner), depth)?,
                 "inputbox" => {
                     let question = self.all(inner.arg("prompt", 0), depth + 1)?;
                     let question = question.within(Level::Join);
@@ -421,7 +535,7 @@ impl<'a> Teller<'a> {
             return Some((atom(t.raw(0))?, 1));
         }
         if let Some((place, n)) = self.places.path(t, self.context) {
-            return self.cell(&place, t, n);
+            return self.cell(&place, t, n, depth);
         }
         if !identifier(t.raw(0)) {
             return None;
@@ -448,11 +562,14 @@ impl<'a> Teller<'a> {
         }
         if t.key(1) == "(" {
             let (inner, args) = (t.after(1), list(t[1..].arguments().0));
-            if t.key(inner) == "." {
+            // Such a call stands as the code writes it.
+            let named = |arg: &&Words| arg.is_empty() || arg.key(1) == ":=";
+            let password = asked(key, t[1..].arguments().0) < args.len();
+            if t.key(inner) == "." || args.iter().any(named) || password {
                 return None;
             }
             if declared.is_none() && self.symbols.lookup(self.module, key).is_none() {
-                return Some((self.function(key, &args, depth)?, inner));
+                return Some((self.function(t.raw(0), &args, depth)?, inner));
             }
             let called = declared.map_or_else(|| self.symbols.lookup(self.module, key), |_| None);
             let parts = args.iter().enumerate().map(|(at, arg)| {
@@ -562,8 +679,17 @@ impl<'a> Teller<'a> {
         })
     }
 
+    /// A property of cells or of a sheet that has no words of its own: `MergeCells of Data!A1`.
+    fn part_of(&mut self, what: &str, t: &Words, n: usize, depth: usize) -> Option<(Said, usize)> {
+        let (text, end) = self.members(String::new(), t, n, depth)?;
+        (!text.is_empty()).then_some(())?;
+        let mut said = said(format!("{text} of {what}"), Level::Where)?;
+        said.flag = true;
+        Some((said, end))
+    }
+
     /// What stands in cells, or where they are.
-    fn cell(&mut self, place: &Place, t: &Words, n: usize) -> Option<(Said, usize)> {
+    fn cell(&mut self, place: &Place, t: &Words, n: usize, depth: usize) -> Option<(Said, usize)> {
         if place.workbook || place.vague {
             return None;
         }
@@ -592,9 +718,10 @@ impl<'a> Teller<'a> {
         let where_ = place.words();
         let dot = |at: usize, word: &str| t.key(n + at) == "." && t.key(n + at + 1) == word;
         if place.is_sheet() {
-            let name =
-                dot(0, "name").then(|| said(format!("the name of {where_}"), Level::Where))??;
-            return Some((name, n + 2));
+            if dot(0, "name") {
+                return Some((said(format!("the name of {where_}"), Level::Where)?, n + 2));
+            }
+            return self.part_of(&where_, t, n, depth);
         }
         // `column C, row r` is more than one word, which a name for it makes whole again.
         let level = match place.address.is_none() && where_.contains(", ") {
@@ -649,11 +776,14 @@ impl<'a> Teller<'a> {
                 return Some((said(text, Level::Where)?, n + 4));
             }
         }
-        if dot(0, "count") {
+        if dot(0, "count") || dot(0, "countlarge") {
             let text = format!("the number of cells of {where_}");
             return Some((said(text, Level::Where)?, n + 2));
         }
-        (t.key(n) != "." && t.key(n) != "(").then_some(())?;
+        if t.key(n) == "." {
+            return self.part_of(&where_, t, n, depth);
+        }
+        (t.key(n) != "(").then_some(())?;
         let mut said = said(where_, level)?;
         said.plain = true;
         Some((said, n))
@@ -665,8 +795,9 @@ impl<'a> Teller<'a> {
             .collect()
     }
 
-    /// Functions of the language. One that has no words here leaves the expression untold.
-    fn function(&mut self, name: &str, args: &[&Words], depth: usize) -> Told {
+    /// Functions of the language. One that has no words here stands as the code writes it.
+    fn function(&mut self, own: &str, args: &[&Words], depth: usize) -> Told {
+        let name = &own.to_lowercase()[..];
         if name == "intersect"
             && let [a, b] = args
         {
@@ -684,16 +815,18 @@ impl<'a> Teller<'a> {
                 Level::Choice,
             );
         }
+        // A mask of numbers or dates can have signs that a text of people would not show.
+        let signs = |c: char| "yYmMdDhHnNsS0#.,:/- %".contains(c);
         if name == "format"
             && let [x, mask] = args
             && mask.len() == 1
+            && let Some(mask) = mask.raw(0).strip_prefix('"')
+            && let Some(mask) = mask.strip_suffix('"')
+            && !mask.is_empty()
+            && mask.chars().all(signs)
         {
-            // A mask of numbers or dates can have signs that a text of people would not show.
-            let mask = mask.raw(0).strip_prefix('"')?.strip_suffix('"')?;
-            let signs = |c: char| "yYmMdDhHnNsS0#.,:/- %".contains(c);
             let x = self.all(x, depth + 1)?.within(Level::Join);
-            return (!mask.is_empty() && mask.chars().all(signs))
-                .then(|| said(format!("{x} in the form {mask}"), Level::Where))?;
+            return said(format!("{x} in the form {mask}"), Level::Where);
         }
         if let "dateadd" | "datediff" = name {
             return self.calendar(name, args, depth);
@@ -705,7 +838,9 @@ impl<'a> Teller<'a> {
             "isempty" | "isnumeric" | "isdate" | "iserror" | "isnull" => Level::Where,
             _ => Level::Atom,
         };
-        let p = self.parts(args, depth, most)?;
+        let all: Option<Vec<_>> = args.iter().map(|arg| self.all(arg, depth + 1)).collect();
+        let all = all?;
+        let p: Vec<_> = all.iter().map(|one| one.clone().within(most)).collect();
         let p: Vec<_> = p.iter().map(String::as_str).collect();
         let text = match (name, &p[..]) {
             ("isempty", [x]) => return test(format!("{x} is empty"), format!("{x} is not empty")),
@@ -777,7 +912,15 @@ impl<'a> Teller<'a> {
             ("ubound", [x, n]) => format!("the last index of {x} in dimension {n}"),
             ("lbound", [x]) => format!("the first index of {x}"),
             ("array", [_, ..]) => format!("the list {}", p.join(", ")),
-            _ => return None,
+            _ => {
+                self.names.insert(own.to_owned());
+                // An array without a declaration looks the same.
+                self.used.insert(name.to_owned());
+                let all: Vec<_> = all.into_iter().map(|one| one.value().text).collect();
+                let mut said = atom(format!("{own}({})", all.join(", ")))?;
+                said.flag = true;
+                return Some(said);
+            }
         };
         said(text, Level::Where)
     }
@@ -839,7 +982,7 @@ impl<'a> Teller<'a> {
             ("vlookup", [what, area, n, "false" | "0"]) => {
                 format!("column {n} of {area} in the row whose first cell is {what}")
             }
-            (_, [_, ..]) if name.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            (_, [_, ..]) if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
                 return atom(format!("{}({})", name.to_ascii_uppercase(), p.join(", ")));
             }
             _ => return None,
@@ -897,6 +1040,18 @@ fn pair(op: &str, left: Said, right: Said) -> Told {
             "and" => (Level::And, " and "),
             _ => (Level::Or, " or "),
         };
+        // With a number it picks bits. Two conditions would say something else.
+        let number = |x: &Said| {
+            let digits = x.text.strip_prefix("&").unwrap_or(&x.text);
+            x.level == Level::Atom
+                && digits.chars().all(|c| c.is_ascii_alphanumeric())
+                && (digits.len() < x.text.len() || digits.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if number(&left) || number(&right) {
+            let word = if op == "and" { "And" } else { "Or" };
+            let (left, right) = (left.within(Level::Atom), right.within(Level::Atom));
+            return said(format!("{left} {word} {right}"), Level::Join);
+        }
         let both = [left, right].map(|one| {
             let one = one.condition();
             match one.level > level || (one.level == Level::And && level == Level::Or) {
