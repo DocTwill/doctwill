@@ -179,3 +179,24 @@ def test_a_note_in_italics_keeps_its_own_stars(look, mark):
     assert doc.render("text").strip().split("\n\n") == list(notes)
     page = doc.render("html")
     assert all(f">{note}<" in page for note in notes), page
+
+
+def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
+    """Its rows are HTML, where no reader of Markdown looks for marks."""
+    texts = [
+        r"C:\_new\#1",
+        r"\\server\.git",
+        "(12)*(13)*(14)",
+        "`code` __a__",
+        "&amp; &nbsp; R&D",
+        "<sup>3</sup> <b>",
+    ]
+    rows = "".join(f"<tr><td>{e(text)}</td><td>x</td></tr>" for text in texts)
+    page = f'<table><tr><td colspan="2">*Signs* 10<sup>3</sup></td></tr>{rows}</table>'
+    for more in ({}, {"include_table_cells": True}):
+        doc = doctwill.load_bytes("signs.html", page.encode(), **more)
+        assert doc.content.startswith("<table>")
+        assert doc.render("text").strip().split("\n") == ["*Signs* 10³", *(f"{text}\tx" for text in texts)]
+        cells = re.findall("<td[^>]*>(.*?)</td>", doc.render("html"))
+        assert cells[0] == "*Signs* 10<sup>3</sup>"
+        assert [html.unescape(cell) for cell in cells[1::2]] == texts

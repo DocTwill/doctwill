@@ -739,12 +739,6 @@ impl<'a> Walker<'a> {
             .iter()
             .map(|m| ((m.row, m.column), (m.rowspan, m.colspan)))
             .collect();
-        let raw: HashMap<(usize, usize), &str> = table
-            .cells
-            .iter()
-            .flatten()
-            .map(|c| ((c.row, c.column), c.text.as_str()))
-            .collect();
         // Markdown makes the first row of each table its header, also a title or a row of values. The
         // names that a table repeats from the page before stand in a row that `rows` does not count.
         let repeats = table.header_rows.is_empty() && blocks.len() > table.rows;
@@ -770,8 +764,12 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            let text = html_text(body, self.marks);
-                            cells.push((column, rowspan, colspan, text));
+                            let spans = match self.marks {
+                                // What a model has read can hold any Markdown.
+                                Marks::Markdown if block.reading.is_none() => inline::cell(body),
+                                marks => cell_spans(html_text(body, marks), marks),
+                            };
+                            cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
                         }
                     }
@@ -803,13 +801,13 @@ impl<'a> Walker<'a> {
                             }
                             let (rowspan, colspan) = merge.unwrap_or((1, 1));
                             reached = reached.max(column + colspan.max(1) - 1);
-                            let text = pipe_text(field, self.marks);
-                            cells.push((column, rowspan, colspan, text));
+                            let spans = cell_spans(pipe_text(field, self.marks), self.marks);
+                            cells.push((column, rowspan, colspan, spans));
                         }
                     }
                 }
                 let mut out = Vec::with_capacity(cells.len());
-                for (column, rowspan, colspan, text) in cells {
+                for (column, rowspan, colspan, spans) in cells {
                     let rowspan = rowspan.max(1);
                     let colspan = colspan.max(1);
                     let last = (column + colspan).min(table.columns + 1);
@@ -828,10 +826,6 @@ impl<'a> Walker<'a> {
                             self.formulas.get(&(sheet, address.as_str())).copied()
                         }
                         _ => None,
-                    };
-                    let spans = match raw.get(&(r, column)) {
-                        Some(&text) => cell_spans(text.into(), self.marks),
-                        None => cell_spans(text, self.marks),
                     };
                     out.push(Cell {
                         column,
