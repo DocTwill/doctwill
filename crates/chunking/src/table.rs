@@ -703,10 +703,11 @@ impl<'a> Filler<'a> {
         if !head.is_empty() || named && room.size >= LEAST {
             let names = other.unwrap_or(&table.headers);
             let names = names.iter().enumerate().map(|(c, name)| {
-                let mut name = Cow::Borrowed(name.as_str());
+                // The cell has a blank where its text goes on in the next line.
+                let mut name = name.replace(['\r', '\n'], " ");
                 for (_, plain, text) in tagged.iter().filter(|(own, ..)| own.contains(&c)) {
                     if name.contains(plain) {
-                        name = name.replace(plain, text).into();
+                        name = name.replace(plain, text);
                     }
                 }
                 shorten(&name, LABEL)

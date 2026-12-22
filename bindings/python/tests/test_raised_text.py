@@ -192,8 +192,8 @@ def xlsx(rows, inline=False, **more):
     return pack(files)
 
 
-def xls(rows):
-    """The same as an old workbook."""
+def xls(rows, merges=()):
+    """The same as an old workbook. A merged range has its corners and a text."""
     xlwt = pytest.importorskip("xlwt")
     book = xlwt.Workbook()
     sheet = book.add_sheet("Plan")
@@ -204,8 +204,10 @@ def xls(rows):
         for c, text in enumerate(row):
             if text.isdigit():
                 sheet.write(r, c, int(text))
-            else:
+            elif text:
                 sheet.write_rich_text(r, c, [(part, fonts[kind]) for part, kind in pieces(text)])
+    for merge in merges:
+        sheet.write_merge(*merge)
     data = io.BytesIO()
     book.save(data)
     return data.getvalue()
@@ -390,6 +392,40 @@ def test_the_names_of_columns_in_every_passage_of_a_table(tmp_path):
     assert all(text.count(f"| Vessel {n} | {n}00<sup>{n}</sup> |") == 1 for n in range(500))
     for packet in result.chunks:
         assert "<su" not in json.dumps([unit["text"] for unit in packet.units])
+
+
+def grouped_html(names):
+    """A table with two groups over the names of its columns."""
+    groups = '<tr><th rowspan="2">Region</th><th colspan="2">Forests</th><th colspan="2">Parks</th></tr>'
+    head = "".join(f"<th>{tagged(name)}</th>".replace("\n", "<br>") for name in names)
+    rows = "".join(f"<tr><td>Region {n}</td>{f'<td>{n},100</td>' * 4}</tr>" for n in range(1, 400))
+    return "a.html", f"<html><body><table>{groups}<tr>{head}</tr>{rows}</table></body></html>".encode()
+
+
+def grouped_sheet(names):
+    """The same as an old workbook."""
+    rows = [[], ["", *names], *([f"Region {n}", *[f"{n}100"] * 4] for n in range(1, 400))]
+    merges = [(0, 1, 0, 0, "Region"), (0, 0, 1, 2, "Forests"), (0, 0, 3, 4, "Parks")]
+    return "a.xls", xls(rows, merges)
+
+
+@pytest.mark.parametrize("make", [grouped_html, grouped_sheet])
+def test_a_passage_says_the_names_below_a_group_once(make, tmp_path):
+    """The name of a column that has two lines and raised text is the one of its cell."""
+    name, data = make(["Volume\n(000 m^3^)", "Change^1^\n(%)", "Volume\n(000 m^3^)", "Change^1^\n(%)"])
+    path = tmp_path / name
+    path.write_bytes(data)
+    [result] = doctwill.ingest(path)
+    assert len(result.chunks) > 1
+    names = " | ".join(
+        f"{group} / {name}"
+        for group in ("Forests", "Parks")
+        for name in ("Volume (000 m<sup>3</sup>)", "Change<sup>1</sup> (%)")
+    )
+    for packet in result.chunks:
+        assert f"| Region | {names} |\n| --- |" in packet["text"]
+        assert packet["text"].count("(000 m<sup>3</sup>)") == 2
+        assert "³" not in packet["text"] and "¹" not in packet["text"]
 
 
 @pytest.mark.parametrize(
