@@ -1050,7 +1050,7 @@ const SCRIPT_WORD: usize = 16;
 /// the base's em. Marks set flush with the capitals, or with the top of a
 /// bracket, stand up to 0.65 em high; what stands higher is nearer to the line
 /// above.
-const SCRIPT_RISE: f32 = 0.66;
+pub const SCRIPT_RISE: f32 = 0.66;
 
 /// The runs of a page that can be the base of a raised or lowered run, by
 /// size class: class `k` holds the sizes from 2^k up to 2^(k+1). Within a
