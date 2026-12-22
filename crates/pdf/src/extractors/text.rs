@@ -6306,8 +6306,7 @@ impl<'doc> TextExtractor<'doc> {
         None
     }
 
-    /// Takes out the blanks that are painted over the words before them, and gives the others that a file
-    /// leaves out of its marks to the marked item around them.
+    /// Takes out the blanks that are painted over the words before them.
     ///
     /// Acrobat can write the blanks between the words of a page once more, in a layer of their own
     /// (§14.8.2.2), and other programs paint one over the number of a field. Over the words they say
@@ -6328,17 +6327,12 @@ impl<'doc> TextExtractor<'doc> {
             let Some(from) = last.replace(at).filter(|from| from + 1 < at) else {
                 continue;
             };
-            let (words, rest) = spans[from..=at].split_at_mut(1);
-            let (blanks, next) = rest.split_at_mut(at - from - 1);
-            let (words, next) = (&words[0], &next[0]);
+            let (words, blanks, next) = (&spans[from], &spans[from + 1..at], &spans[at]);
             let end = words.bbox.x + words.bbox.width;
             let near = words.font_size * SCRIPT_TOUCH;
             let known = level(words) && !(beside(words, next) && next.bbox.x + near < end);
             let turns = words.sequence.min(next.sequence)..words.sequence.max(next.sequence);
-            let one = words.mcid.is_some()
-                && (words.mcid, &words.mcid_scope) == (next.mcid, &next.mcid_scope)
-                && words.artifact_type == next.artifact_type;
-            for (n, blank) in blanks.iter_mut().enumerate() {
+            for (n, blank) in blanks.iter().enumerate() {
                 let right = blank.bbox.x + blank.bbox.width;
                 if known
                     && beside(words, blank)
@@ -6347,10 +6341,6 @@ impl<'doc> TextExtractor<'doc> {
                     && !turns.contains(&blank.sequence)
                 {
                     over.push(from + 1 + n);
-                } else if one && blank.mcid.is_none() {
-                    blank.mcid = words.mcid;
-                    blank.mcid_scope.clone_from(&words.mcid_scope);
-                    blank.artifact_type.clone_from(&words.artifact_type);
                 }
             }
         }
@@ -12060,9 +12050,6 @@ mod combined_tests {
         ] {
             assert!(separate.iter().all(|s| s.text != "Rainbow"));
         }
-        // A blank behind the words belongs to their item.
-        let spans = read(&blank(58, " "), "", 2);
-        assert!(spans.iter().all(|s| s.mcid == Some(2)));
     }
 
     #[test]

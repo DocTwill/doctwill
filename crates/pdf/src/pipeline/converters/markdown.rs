@@ -1446,6 +1446,7 @@ impl MarkdownOutputConverter {
                 || footnote_plan.definition_spans.contains(&i)
         };
         let places = paragraphs::places(&sorted, |i| (!left_out(i)).then(|| in_table(i).is_none()));
+        let loose = super::tagged::loose_blanks(&sorted);
         let mut turn = Turn::Open;
         let mut second = false;
         let mut running = false;
@@ -1489,6 +1490,19 @@ impl MarkdownOutputConverter {
             // the end of the document instead of appearing inline as body
             // text. (Empty set when no footnotes were confirmed.)
             if footnote_plan.definition_spans.contains(&idx) {
+                continue;
+            }
+
+            // Modified by DocTwill: a blank without a mark does not end the item around it.
+            if loose[idx] && in_table(idx).is_none() {
+                let beside = |prev: &OrderedTextSpan| {
+                    super::baseline_distance(&prev.span, &span.span) < 0.5 * span.span.font_size
+                };
+                let parts =
+                    !current_line.is_empty() && !current_line.ends_with(char::is_whitespace);
+                if parts && prev_span.is_some_and(beside) {
+                    current_line.push(' ');
+                }
                 continue;
             }
 

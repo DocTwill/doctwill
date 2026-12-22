@@ -91,6 +91,26 @@ fn stack(spans: &[&OrderedTextSpan], group: &[(usize, usize)]) -> bool {
     torn && previous.is_none_or(|(x, end)| right > x && left < end)
 }
 
+/// The blanks without a mark in the middle of a marked item. A file can write the blanks between the
+/// words of a page once more, in a layer that its tags leave out.
+pub(super) fn loose_blanks(spans: &[&OrderedTextSpan]) -> Vec<bool> {
+    let mut out = vec![false; spans.len()];
+    let mut last: Option<usize> = None;
+    for (at, s) in spans.iter().enumerate() {
+        if s.span.text.trim().is_empty() {
+            continue;
+        }
+        if let Some(from) = last.replace(at) {
+            if s.block_id.is_some() && s.block_id == spans[from].block_id {
+                for n in from + 1..at {
+                    out[n] = spans[n].block_id.is_none();
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn keep_line_ends(spans: &mut [&OrderedTextSpan]) {
     // A cut must have displaced something within a single mark.
     if !spans.windows(2).any(|w| {
