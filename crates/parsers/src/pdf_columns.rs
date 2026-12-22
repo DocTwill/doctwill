@@ -225,6 +225,65 @@ fn assign(
     Some((fields, merges))
 }
 
+/// The groups of a page, each header of a table together with its rows.
+///
+/// A header often has no name for the first column. The label below it then
+/// starts left of everything that the header prints, as if the producer had
+/// moved on to another part of the page.
+pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::with_capacity(groups.len());
+    // The checks of a page are limited, so that work stays linear.
+    let mut checks = 64;
+    for g in groups {
+        if let Some(head) = out.last().filter(|head| checks > 0 && heads(head, &g)) {
+            checks -= 1;
+            let rows: Vec<Row> = head.rows.iter().chain(&g.rows).cloned().collect();
+            // The rows are a table without the header, and still one with it.
+            if table(&g.rows).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
+                out.pop();
+                out.push(Group::of(g.axis, rows));
+                continue;
+            }
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// Where the first table of some rows begins.
+fn table(rows: &[Row]) -> Option<usize> {
+    let rows = settle(rows.to_vec());
+    let (from, to) = band(&rows)?;
+    let whole = to >= rows.len().min(from + 4);
+    let grid = grid(&rows[from..to], |_| String::new());
+    (whole && matches!(grid, Some(Grid::Table(_)))).then_some(from)
+}
+
+/// Whether the last row of a group names the columns of the group painted next:
+/// it stands just above, and each of its fields over a column of its own, none
+/// of them over the first one.
+fn heads(head: &Group, body: &Group) -> bool {
+    let (Some(row), Some(next)) = (head.rows.last(), body.rows.first()) else {
+        return false;
+    };
+    let em = row.em().max(next.em());
+    let drop = row.low() - next.top();
+    if head.axis != body.axis || row.cells.len() < 2 || !(0.45 * em..4.5 * em).contains(&drop) {
+        return false;
+    }
+    // The nearest rows show the columns, so that work stays linear.
+    let Some(columns) = columns(&body.rows[..body.rows.len().min(40)]) else {
+        return false;
+    };
+    let mut free = 1;
+    row.cells.iter().all(|c| {
+        let at = (free..columns.len()).find(|&k| overlap(c, &columns[k]) > 0.);
+        let left = overlap(c, &columns[0]) > 0.;
+        free = at.map_or(columns.len(), |at| at + 1);
+        at.is_some() && !left
+    })
+}
+
 // Numbered or bulleted items, and labels beside paragraphs, are prose.
 fn listing(rows: &[Row]) -> bool {
     let multi: Vec<&Row> = rows.iter().filter(|r| r.cells.len() >= 2).collect();

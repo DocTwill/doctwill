@@ -572,7 +572,7 @@ fn shows(node: &Node, tables: bool) -> bool {
         if let Node::Html(n) = &child
             && let Some(text) = n.text()
         {
-            return !text.trim().is_empty();
+            return !super::blank(&text);
         }
         match child.tag() {
             "" => false,

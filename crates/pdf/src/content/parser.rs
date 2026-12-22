@@ -2552,12 +2552,12 @@ fn find_and_extract_image_data(input: &[u8]) -> IResult<&[u8], Vec<u8>> {
 }
 
 /// Check if a byte is whitespace (null, tab, LF, FF, CR, space — PDF spec Table 1).
-fn is_whitespace(byte: u8) -> bool {
+pub(crate) fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b'\x00' | b'\t' | b'\r' | b'\n' | b'\x0C' | b' ')
 }
 
 /// Check if a byte is whitespace or a PDF delimiter.
-fn is_whitespace_or_delimiter(byte: u8) -> bool {
+pub(crate) fn is_whitespace_or_delimiter(byte: u8) -> bool {
     is_whitespace(byte)
         || matches!(
             byte,
@@ -3030,7 +3030,7 @@ impl LiteralRecovery {
 // return None so the caller can skip one byte (matching current error
 // recovery).
 
-fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     i += 1; // past opening '('
     let mut depth: u32 = 1;
     while i < data.len() && depth > 0 {
@@ -3054,7 +3054,7 @@ fn skip_literal_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
     i += 1; // past opening '<'
     while i < data.len() {
         if data[i] == b'>' {
@@ -3066,7 +3066,7 @@ fn skip_hex_string_raw(data: &[u8], mut i: usize) -> Option<usize> {
 }
 
 #[inline]
-fn skip_name_raw(data: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_name_raw(data: &[u8], mut i: usize) -> usize {
     i += 1; // past '/'
     while i < data.len() && !is_whitespace_or_delimiter(data[i]) {
         i += 1;
@@ -3206,7 +3206,7 @@ enum FastOperand {
 
 /// Parse a float directly from bytes. Returns (value, bytes_consumed).
 #[inline]
-fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
+pub(crate) fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
     let mut i = 0;
     let negative = if i < data.len() && (data[i] == b'-' || data[i] == b'+') {
         let neg = data[i] == b'-';
@@ -3245,7 +3245,7 @@ fn parse_float_fast(data: &[u8]) -> Option<(f32, usize)> {
 
 /// Parse a literal string `(...)` from bytes. Returns (decoded_bytes, position_after_close_paren).
 #[inline]
-fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut i = start + 1; // past opening '('
     let mut depth: u32 = 1;
 
@@ -3359,7 +3359,7 @@ fn parse_literal_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usiz
 
 /// Parse a hex string `<...>` from bytes. Returns (decoded_bytes, position_after_close_angle).
 #[inline]
-fn parse_hex_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+pub(crate) fn parse_hex_string_fast(data: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut i = start + 1; // past opening '<'
     let mut result = Vec::new();
     let mut high_nibble: Option<u8> = None;
@@ -3963,16 +3963,16 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
 // 5 = '/' — name start
 // 6 = '%' — comment start
 // 7 = other (unknown byte)
-const SCAN_SKIP: u8 = 0;
-const SCAN_ALPHA: u8 = 1;
-const SCAN_PAREN: u8 = 2;
-const SCAN_ANGLE: u8 = 3;
+pub(crate) const SCAN_SKIP: u8 = 0;
+pub(crate) const SCAN_ALPHA: u8 = 1;
+pub(crate) const SCAN_PAREN: u8 = 2;
+pub(crate) const SCAN_ANGLE: u8 = 3;
 const SCAN_BRACKET: u8 = 4;
-const SCAN_SLASH: u8 = 5;
-const SCAN_PERCENT: u8 = 6;
+pub(crate) const SCAN_SLASH: u8 = 5;
+pub(crate) const SCAN_PERCENT: u8 = 6;
 const SCAN_OTHER: u8 = 7;
 
-static BYTE_CLASS: [u8; 256] = {
+pub(crate) static BYTE_CLASS: [u8; 256] = {
     let mut t = [SCAN_OTHER; 256];
     // Whitespace
     t[b' ' as usize] = SCAN_SKIP;

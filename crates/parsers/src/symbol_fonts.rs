@@ -120,7 +120,21 @@ pub(crate) fn drawn(text: &str, letters: Option<Font>, signs: Option<Font>) -> S
     text.chars().map(|c| draw(c).unwrap_or(c)).collect()
 }
 
-/// Draw the signs of every text that names a symbol font.
+/// The mark of a font name that is none: what follows is shown in place of the text.
+const SHOWS: char = '\u{FDD0}';
+
+/// A font name with which `draw` shows other words in place of the text.
+pub(crate) fn showing(words: &str) -> String {
+    format!("{SHOWS}{words}")
+}
+
+/// What a text in the font of this name shows in place of its characters, if it is one of these.
+pub(crate) fn shown(text: &str, name: &str) -> Option<String> {
+    let words = name.strip_prefix(SHOWS).map(str::to_owned);
+    words.or_else(|| Font::named(name).map(|font| drawn(text, Some(font), None)))
+}
+
+/// Draw the signs of every text that names a symbol font, and what fields show.
 pub(crate) fn draw(elements: &mut [Element]) {
     for element in elements {
         match element {
@@ -148,10 +162,12 @@ fn draw_list(list: &mut List) {
 
 fn draw_text(content: &mut [InlineContent]) {
     for item in content {
-        if let InlineContent::Text(span) = item
-            && let Some(font) = span.font_name.as_deref().and_then(Font::named)
-        {
-            span.text = drawn(&span.text, Some(font), None);
+        let InlineContent::Text(span) = item else {
+            continue;
+        };
+        let name = span.font_name.as_deref();
+        if let Some(text) = name.and_then(|name| shown(&span.text, name)) {
+            span.text = text;
         }
     }
 }

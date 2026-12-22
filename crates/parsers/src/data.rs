@@ -1,7 +1,7 @@
+use crate::data_tables::Tables;
 use crate::salvage;
 use csv::{ReaderBuilder, StringRecord};
 use doctwill_core::{Builder, Error, Format, Kind, Options, Result, Source, invalid};
-use doctwill_renderers::{Header, table_row};
 use std::{
     borrow::Cow,
     io::{BufRead, BufReader, Read},
@@ -235,11 +235,9 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
     let (count, width, ragged, unclosed) =
         dimensions(&mut rest, delimiter, format == Format::Tsv, options.limits)?;
     let mut record = StringRecord::new();
-    let mut row = 0;
-    let mut header = Header::default();
-    let mut cells = options.include_table_cells.then(Vec::new);
+    let mut tables = Tables::new(out, bytes, width);
     let mut tail = None;
-    while row < count {
+    for row in 0..count {
         match rows.read_row(&mut record) {
             Ok(true) => {}
             Ok(false) => break,
@@ -249,44 +247,13 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
             }
             Err(error) => return Err(error),
         }
-        row += 1;
-        // GFM §4.10 discards later cells beyond the header width.
-        // Only its two lines need padding. Preserve the original first
-        // record length for structured output.
-        if row == 1 && record.len() < width {
+        // Its line is padded. Preserve the original length for structured output.
+        if row == 0 && record.len() < width {
             out.field("first_row_fields", record.len());
         }
-        header.row(record.iter());
-        if let Some(cells) = &mut cells {
-            for (c, value) in record.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
-                cells.push(doctwill_core::TableCell::single(row, c + 1, value));
-            }
-        }
-        table_row(
-            out,
-            record.iter(),
-            if row == 1 { width } else { record.len() },
-            row == 1,
-            Source::Row { row },
-        )?;
+        tables.row(out, &record)?;
     }
-    if row > 0 {
-        let (headers, header_rows) = header.read(&[], 0);
-        out.doc.tables.push(doctwill_core::Table {
-            source: Source::Document,
-            parent_cell: None,
-            start_block: 0,
-            end_block: row,
-            rows: row,
-            columns: width,
-            headers,
-            header_rows,
-            header_table: None,
-            merges: vec![],
-            cells,
-            range: None,
-        });
-    }
+    let row = tables.close(out)?;
     if ragged {
         out.field("ragged_rows", true);
     }

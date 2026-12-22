@@ -5,6 +5,7 @@
 //! Fonts in PDF can have various encodings, and the ToUnicode CMap provides the
 //! most accurate character-to-Unicode mapping.
 
+use crate::cache::NumberMap;
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
 use crate::fonts::cmap::LazyCMap;
@@ -540,7 +541,7 @@ pub struct FontInfo {
     /// CID to width mapping for Type0 (CIDFont) fonts
     /// Per PDF Spec ISO 32000-1:2008, Section 9.7.4.3
     /// Widths in 1000ths of em. Uses HashMap for sparse CID distributions.
-    pub cid_widths: Option<HashMap<u16, f32>>,
+    pub cid_widths: Option<NumberMap<u16, f32>>,
     /// Default width for CIDs not in cid_widths (Type0 fonts only)
     /// Per PDF Spec: default is 1000 if /DW not specified
     pub cid_default_width: f32,
@@ -571,7 +572,7 @@ pub struct FontInfo {
     /// `byte_to_char_table`, so without this each glyph re-runs the decode
     /// cascade. `Arc<Mutex<…>>` keeps `FontInfo: Clone` (clones share the memo).
     pub type0_unicode_memo:
-        std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u32, usize), Option<String>>>>,
+        std::sync::Arc<std::sync::Mutex<NumberMap<(u32, usize), Option<String>>>>,
     /// Pre-computed byte→width lookup for simple (non-Type0) fonts.
     /// Index by byte value (0-255). Built lazily on first advance_position call.
     /// Eliminates per-byte bounds check and subtraction in get_glyph_width.
@@ -2188,9 +2189,7 @@ impl FontInfo {
             cff_cid_to_gid,
             multi_char_map: diff_multi_char_map,
             byte_to_char_table: std::sync::OnceLock::new(),
-            type0_unicode_memo: std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
+            type0_unicode_memo: Default::default(),
             byte_to_width_table: std::sync::OnceLock::new(),
             weight_memo: std::sync::OnceLock::new(),
             italic_memo: std::sync::OnceLock::new(),
@@ -2284,7 +2283,7 @@ impl FontInfo {
         Option<CIDToGIDMap>,
         Option<CIDSystemInfo>,
         Option<String>,
-        Option<HashMap<u16, f32>>,
+        Option<NumberMap<u16, f32>>,
         f32,                                   // cid_default_width
         bool,                                  // has_explicit_dw (F14/F15 fix)
         Option<ObjectRef>,                     // TrueType program of the descendant
@@ -3144,7 +3143,7 @@ impl FontInfo {
     fn parse_cid_widths(
         cidfont_dict: &HashMap<String, Object>,
         base_font: &str,
-    ) -> Option<HashMap<u16, f32>> {
+    ) -> Option<NumberMap<u16, f32>> {
         let w_obj = cidfont_dict.get("W")?;
         let w_array = w_obj.as_array()?;
 
@@ -3152,7 +3151,7 @@ impl FontInfo {
             return None;
         }
 
-        let mut widths: HashMap<u16, f32> = HashMap::new();
+        let mut widths: NumberMap<u16, f32> = NumberMap::default();
         let mut i = 0;
 
         while i < w_array.len() {

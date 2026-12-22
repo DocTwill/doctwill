@@ -4,15 +4,24 @@ use super::TextSpan;
 use crate::geometry::Rect;
 
 /// Allow the same small skew as the page orientation check: about one
-/// unit of drift in ten. Quarter turns can be intentional table headings.
+/// unit of drift in ten.
+const SKEW: f32 = 6.0;
+
+/// Quarter turns can be intentional table headings.
 pub fn is_slanted(degrees: f32) -> bool {
-    const SKEW: f32 = 6.0;
     degrees.abs() > SKEW && (degrees - (degrees / 90.).round() * 90.).abs() > SKEW
 }
 
 impl TextSpan {
     pub fn is_slanted(&self) -> bool {
         is_slanted(self.rotation_degrees)
+    }
+
+    /// Whether the run goes up or down the page as a viewer shows it, or stands
+    /// on its head.
+    pub(crate) fn is_turned(&self) -> bool {
+        let shown = self.rotation_degrees - self.page_rotation_applied as f32;
+        (shown - (shown / 360.).round() * 360.).abs() > SKEW
     }
 }
 

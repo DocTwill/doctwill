@@ -288,10 +288,17 @@ impl Style {
             Some((code, _)) if code.is_empty() => Label::Instead(String::new()),
             Some((code, bare)) => {
                 let format = read(&code)?;
-                let (before, after) = around(format.sections()[0].parts(), |p| {
-                    matches!(p, FormatPart::TextPlaceholder)
-                });
-                if !bare.contains('@') {
+                let parts = format.sections()[0].parts();
+                // `General` shows a text as `@` does. Alone it comes without parts.
+                let own = |part: &FormatPart| {
+                    matches!(
+                        part,
+                        FormatPart::TextPlaceholder | FormatPart::GeneralNumber
+                    )
+                };
+                let alone = parts.is_empty() && bare.eq_ignore_ascii_case("general");
+                let (before, after) = around(parts, own);
+                if !alone && !parts.iter().any(own) {
                     Label::Instead(before)
                 } else if before.trim().is_empty() && after.trim().is_empty() {
                     Label::Plain
@@ -1141,12 +1148,16 @@ mod tests {
             "0;-0;0",
             "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
             "m/d/yyyy;@",
+            "0;-0;0;General",
+            "0;-0;0;[Red]General",
         ] {
             assert_eq!(label(code), " Total ", "{code}");
         }
         assert_eq!(label(";;;"), "");
+        assert_eq!(label("General;-General;0;"), "");
         assert_eq!(label("0;-0;0;\"n/a\""), "n/a");
         assert_eq!(label("\"No. \"@"), "No.  Total");
+        assert_eq!(label("0;-0;0;\"No. \"General"), "No.  Total");
     }
 
     #[test]
@@ -1168,6 +1179,7 @@ mod tests {
             ("[>100]\"\";0", "pnz"),
             ("General;-General;;@", "z"),
             ("General;-General;General;", "t"),
+            ("General;-General;General;General", ""),
         ] {
             let kinds = "pnzt".chars().zip(Style::new(code, None).hides());
             let told: String = kinds.filter(|kind| kind.1).map(|kind| kind.0).collect();
@@ -1219,6 +1231,10 @@ mod tests {
         assert!(masked("0;0;0;\"text\"", DataRef::SharedString("secret")));
         assert!(masked("0;0;0;\"text\"", DataRef::Bool(true)));
         assert!(!masked("0;0;0;\"Dear \"@", DataRef::SharedString("reader")));
+        assert!(!masked(
+            "0;0;0;General",
+            DataRef::SharedString("shown as it is")
+        ));
         assert!(!masked("\"***\"", DataRef::SharedString("shown as it is")));
         assert!(!masks(&DataRef::Float(1.0), None));
     }

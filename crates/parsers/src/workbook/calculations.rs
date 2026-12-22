@@ -10,14 +10,15 @@ use super::{
     formula::{Axis, Corner, Group, Token, pieces},
     labels::{Labels, Name, Visibility},
     model::{Cell, Kind, Sheet},
+    overview::concealed_expr,
     packet::{Maker, Packet, letters, node, range},
     parts::{self, Parts, unquoted},
     rows::{clip, heading},
     structured::{self, Tables},
-    words::{self, Namer, aside, brief, is_dynamic, plain, whole},
+    words::{self, Namer, aside, brief, is_dynamic, plain, spoken, whole},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 /// Different formulas of a workbook to tell in words. Nobody writes so many, and what is said about
 /// one takes a hundred times its room in the file.
@@ -38,6 +39,8 @@ const CONTEXT_LIMIT: &str = "The packet limit leaves out some input context.";
 const COVERED: usize = 160;
 const WITHIN: usize = 80;
 const VALUE: usize = 60;
+/// Bytes of the text or the formula that a name stands for.
+const MEANING: usize = 120;
 /// Rows or columns to look at for such names. Of a longer range nobody reads them out.
 const SEEN: usize = 64;
 
@@ -80,8 +83,9 @@ struct Input<'f> {
 /// One entry as it stands in a passage.
 struct Told {
     lines: Vec<String>,
-    /// What to search for.
+    /// What to search for, and the bytes of it that name the rows and columns of the entry.
     words: String,
+    covers: Range<usize>,
     formula: Value,
     evidence: Value,
     nodes: Vec<Value>,
@@ -151,24 +155,31 @@ pub(super) fn apart(name: String) -> String {
     }
 }
 
-/// A name, an address, and what else there is to say about the cells. Where there are words for
-/// them, the address is an aside. For an unnamed cross-sheet range with row/column labels, keep
-/// the sheet name outside the aside so search can still find the referenced sheet.
-fn compose(name: Option<String>, written: &str, extent: Option<String>) -> String {
-    let name = name.map(|s| apart(whole(&s)));
+/// A name, an address, and what else there is to say about the cells: the text next to those
+/// without a name, and what their rows and columns are called. Where there are words for them, the
+/// address is an aside. For an unnamed cross-sheet range with row/column labels, keep the sheet
+/// name outside the aside so search can still find the referenced sheet.
+fn compose(
+    name: Option<String>,
+    written: &str,
+    landmark: Option<(&str, String)>,
+    extent: Option<String>,
+) -> String {
     let extent = extent.map(|s| whole(&s));
-    match (name, extent) {
-        (Some(name), Some(extent)) => {
-            format!("{name} ({}{extent})", aside(&format!("{written}: ")))
-        }
-        (Some(name), None) => name + &aside(&format!(" ({written})")),
-        (None, Some(extent)) => match written.rsplit_once('!') {
-            Some((sheet, cells)) => {
-                format!("{sheet}{} ({extent})", aside(&format!("!{cells}")))
-            }
-            None => aside(&format!("{written} (")) + &extent + &aside(")"),
-        },
-        (None, None) => written.to_owned(),
+    if let Some(name) = name.map(|s| apart(whole(&s))) {
+        return match extent {
+            Some(extent) => format!("{name} ({}{extent})", aside(&format!("{written}: "))),
+            None => name + &aside(&format!(" ({written})")),
+        };
+    }
+    let landmark =
+        landmark.map(|(side, words)| format!("{}“{}”", aside(&format!("{side} ")), whole(&words)));
+    let about: Vec<_> = landmark.into_iter().chain(extent).collect();
+    let about = about.join("; ");
+    match written.rsplit_once('!') {
+        _ if about.is_empty() => written.to_owned(),
+        Some((sheet, cells)) => format!("{sheet}{} ({about})", aside(&format!("!{cells}"))),
+        None => aside(&format!("{written} (")) + &about + &aside(")"),
     }
 }
 
@@ -366,6 +377,9 @@ struct Speaker<'s, 'a> {
     group: Group<'a>,
     /// What all results are called.
     own: Name,
+    /// How many inputs came with what stands next to them, or nothing where that makes a sentence
+    /// too long.
+    near: Option<usize>,
 }
 
 impl<'a> Calculations<'a> {
@@ -483,46 +497,70 @@ impl<'a> Calculations<'a> {
         };
         Some((found, target))
     }
+}
 
-    /// The formula as Excel shows it.
-    fn shown(&self, formula: &str) -> String {
-        let mut text = String::with_capacity(formula.len() + 1);
-        text.push('=');
-        for (token, piece) in pieces(formula) {
-            match token {
-                Token::Function(name) => text.push_str(plain(name)),
-                Token::Name { sheet: None, name } if name.starts_with("_xlpm.") => {
-                    text.push_str(plain(name));
-                }
-                Token::Table(None, _) if piece.contains("[[#This Row],") => {
-                    text.push_str(&piece.replacen("[[#This Row],", "[@", 1));
-                }
-                Token::Place { sheet, .. } | Token::Name { sheet, .. } | Token::Table(sheet, _) => {
-                    let file = sheet.and_then(|sheet| Some((sheet, self.parts.file(sheet)?)));
-                    match file {
-                        Some((written, (file, sheet))) => {
-                            let sheet = format!("[{file}]{sheet}");
-                            text.push_str(&quoted(&sheet));
-                            text.push_str(&piece[written.len()..]);
-                        }
-                        None => text.push_str(piece),
-                    }
-                }
-                Token::Text(_) => text.push_str(
-                    &piece
-                        .replace('\n', "\\n")
-                        .replace('\r', "\\r")
-                        .replace('\t', "\\t"),
-                ),
-                Token::Mark(c) if c.is_whitespace() => text.push(' '),
-                _ => text.push_str(piece),
+/// The formula as Excel shows it.
+pub(super) fn shown(parts: &Parts, formula: &str) -> String {
+    let mut text = String::with_capacity(formula.len() + 1);
+    text.push('=');
+    for (token, piece) in pieces(formula) {
+        match token {
+            Token::Function(name) => text.push_str(plain(name)),
+            Token::Name { sheet: None, name } if name.starts_with("_xlpm.") => {
+                text.push_str(plain(name));
             }
+            Token::Table(None, _) if piece.contains("[[#This Row],") => {
+                text.push_str(&piece.replacen("[[#This Row],", "[@", 1));
+            }
+            Token::Place { sheet, .. } | Token::Name { sheet, .. } | Token::Table(sheet, _) => {
+                let file = sheet.and_then(|sheet| Some((sheet, parts.file(sheet)?)));
+                match file {
+                    Some((written, (file, sheet))) => {
+                        let sheet = format!("[{file}]{sheet}");
+                        text.push_str(&quoted(&sheet));
+                        text.push_str(&piece[written.len()..]);
+                    }
+                    None => text.push_str(piece),
+                }
+            }
+            Token::Text(_) => text.push_str(
+                &piece
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\t', "\\t"),
+            ),
+            Token::Mark(c) if c.is_whitespace() => text.push(' '),
+            _ => text.push_str(piece),
         }
-        text
     }
+    text
 }
 
 impl Speaker<'_, '_> {
+    /// What a name stands for that leads to no cells: a number, a text, or a formula of its own.
+    fn meaning(&self, text: &str) -> Option<String> {
+        let text = text.trim();
+        if text.parse::<f64>().is_ok() {
+            return Some(text.to_owned());
+        }
+        if text.is_empty() || text.starts_with('#') || text.len() > MEANING {
+            return None;
+        }
+        if let Some(quoted) = text
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+        {
+            let inner = quoted.replace("\"\"", "");
+            if !inner.contains('"') {
+                let words: Vec<_> = quoted.split_whitespace().collect();
+                return Some(format!("“{}”", words.join(" ").replace("\"\"", "\"")));
+            }
+        }
+        let all = self.all;
+        let shows = !concealed_expr(all.labels, all.parts, all.tables, text);
+        shows.then(|| shown(all.parts, text))
+    }
+
     fn moves(&self) -> [bool; 2] {
         let Group { first, last, .. } = self.group;
         [last.0 > first.0, last.1 > first.1]
@@ -616,6 +654,27 @@ impl Speaker<'_, '_> {
         some((from..=to).map(name), (to - from) as usize + 1, last, most)
     }
 
+    /// Whether a reference moves over rows and over columns, and the last cell that it moves to.
+    fn moved(&self, first: Corner, last: Corner) -> ([bool; 2], Position) {
+        let [rows, columns] = self.moves();
+        let moves = |a: Option<Axis>, b: Option<Axis>, over: bool| {
+            over && [a, b].iter().flatten().any(|axis| !axis.fixed)
+        };
+        let down = moves(first.row, last.row, rows);
+        let right = moves(first.column, last.column, columns);
+        let (_, to) = span(first, last);
+        let Group {
+            first: own,
+            last: end,
+            ..
+        } = self.group;
+        let end = (
+            (to.0 + if down { end.0 - own.0 } else { 0 }).min(LAST_ROW),
+            (to.1 + if right { end.1 - own.1 } else { 0 }).min(LAST_COLUMN),
+        );
+        ([down, right], end)
+    }
+
     /// The name of a cell or an area, and those of its rows and columns. Of a formula that was
     /// copied over several rows no row is the only one, so that only the column has a name.
     ///
@@ -629,23 +688,8 @@ impl Speaker<'_, '_> {
         through: bool,
     ) -> (Name, Option<String>) {
         let labels = self.all.labels;
-        let [rows, columns] = self.moves();
-        let moves = |a: Option<Axis>, b: Option<Axis>, over: bool| {
-            over && [a, b].iter().flatten().any(|axis| !axis.fixed)
-        };
-        let down = moves(first.row, last.row, rows);
-        let right = moves(first.column, last.column, columns);
         let (from, to) = span(first, last);
-        // The last cells that the reference moves to.
-        let Group {
-            first: own,
-            last: end,
-            ..
-        } = self.group;
-        let (row, column) = (
-            (to.0 + if down { end.0 - own.0 } else { 0 }).min(LAST_ROW),
-            (to.1 + if right { end.1 - own.1 } else { 0 }).min(LAST_COLUMN),
-        );
+        let ([down, right], (row, column)) = self.moved(first, last);
         if from == to {
             let name = labels.name(sheet, from.0, from.1);
             let name = name.common(&labels.name(sheet, row, column));
@@ -683,8 +727,9 @@ impl Speaker<'_, '_> {
         (name, (!about.is_empty()).then(|| about.join("; ")))
     }
 
-    /// What the entry calculates.
-    fn subject(&self) -> String {
+    /// What the entry calculates, and the bytes without asides that name its rows and columns behind
+    /// a name of its own.
+    fn subject(&self) -> (String, Range<usize>) {
         let Group { first, last, .. } = self.group;
         let [rows, columns] = self.moves();
         let mut about = Vec::new();
@@ -694,12 +739,25 @@ impl Speaker<'_, '_> {
         if columns {
             about.extend(self.columns(self.sheet, first.1, last.1, first.0, COVERED));
         }
-        let about = (!about.is_empty()).then(|| about.join("; "));
-        compose(
-            self.own.say(),
-            &self.written(None, &range(first, self.group.end())),
-            about,
-        )
+        let about = (!about.is_empty()).then(|| whole(&about.join("; ")));
+        let name = self.own.say();
+        let landmark = match name {
+            Some(_) => None,
+            None => (self.all.labels).landmark(self.sheet, first, self.group.end()),
+        };
+        let covers = match (&name, &landmark, &about) {
+            (Some(name), _, Some(about)) => {
+                let from = apart(whole(name)).len();
+                from..from + about.len() + " ()".len()
+            }
+            (None, Some((_, words)), Some(about)) => {
+                let from = whole(words).len() + "“”".len();
+                from..from + about.len() + "; ".len()
+            }
+            _ => 0..0,
+        };
+        let written = self.written(None, &range(first, self.group.end()));
+        (compose(name, &written, landmark, about), covers)
     }
 
     fn expression(&self) -> &str {
@@ -787,15 +845,25 @@ impl Speaker<'_, '_> {
         (inputs, dynamic, seen.len())
     }
 
-    /// What is calculated from what, in one sentence.
-    fn say(&self, inputs: &[Input<'_>], count: usize, limits: &mut Vec<&'static str>) -> String {
-        let subject = self.subject();
+    /// What is calculated from what, in one sentence, with the bytes of it that name the rows and
+    /// columns.
+    fn say(
+        &self,
+        inputs: &[Input<'_>],
+        count: usize,
+        limits: &mut Vec<&'static str>,
+    ) -> (String, Range<usize>) {
+        let (subject, covers) = self.subject();
         let mut namer = Self {
             own: self.own.clone(),
             ..*self
         };
-        if let Some(said) = words::say(self.expression(), &mut namer) {
-            return format!("{subject} = {said}");
+        let mut said = words::say(self.expression(), &mut namer);
+        if said.is_none() && namer.near.take().is_some_and(|told| told > 0) {
+            said = words::say(self.expression(), &mut namer);
+        }
+        if let Some(said) = said {
+            return (format!("{subject} = {said}"), covers);
         }
         let names = inputs.iter().filter_map(|input| input.name.clone());
         let mut names: Vec<_> = names.take(VALUES).collect();
@@ -803,10 +871,11 @@ impl Speaker<'_, '_> {
             limits.push(NAMES_LIMIT);
             names.push(format!("{} more inputs", count - names.len()));
         }
-        match names.is_empty() {
+        let said = match names.is_empty() {
             true => subject,
             false => format!("{subject}, calculated with {}", words::list(names, "and")),
-        }
+        };
+        (said, covers)
     }
 
     /// What the sheet shows in a cell.
@@ -869,7 +938,7 @@ impl Speaker<'_, '_> {
     /// A formula as Excel shows it, and its result.
     fn line(&self, at: Position) -> Option<String> {
         let sheet = &self.all.labels.book.sheets[self.sheet];
-        let formula = self.all.shown(sheet.expression(sheet.formula(at.0, at.1)?));
+        let formula = shown(self.all.parts, sheet.expression(sheet.formula(at.0, at.1)?));
         let value = self.value(self.sheet, at);
         let value = value.map_or_else(|| "shows nothing".into(), |value| value.into_owned());
         Some(format!("{}: {formula} → {value}", range(at, at)))
@@ -893,7 +962,17 @@ impl Namer for Speaker<'_, '_> {
                     true => name.behind(&self.own),
                     false => name,
                 };
-                compose(name.say(), &place, about)
+                let name = name.say();
+                let landmark = match (&name, self.near) {
+                    (None, Some(told)) => {
+                        let (_, end) = self.moved(first, last);
+                        let found = self.all.labels.landmark(on, from, end);
+                        self.near = Some(told + usize::from(found.is_some()));
+                        found
+                    }
+                    _ => None,
+                };
+                compose(name, &place, landmark, about)
             }
             Target::Hidden => format!("{place} (hidden)"),
             Target::Else => place,
@@ -962,9 +1041,10 @@ impl Namer for Speaker<'_, '_> {
                 format!("{name}{}", aside(&format!(" ({place})")))
             }
             Target::Hidden => format!("{name} (hidden)"),
-            // A name can stand for a number.
-            Target::Else if found.text.parse::<f64>().is_ok() => format!("{name} ({})", found.text),
-            _ => name.to_owned(),
+            Target::Else => match self.meaning(&found.text) {
+                Some(meaning) => format!("{name} ({meaning})"),
+                None => name.to_owned(),
+            },
         }
     }
 }
@@ -1108,6 +1188,7 @@ impl<'a> Calculations<'a> {
                 row: name.row.filter(|_| first.0 == last.0),
                 column: name.column.filter(|_| first.1 == last.1),
             },
+            near: Some(0),
         }
     }
 
@@ -1143,7 +1224,7 @@ impl<'a> Calculations<'a> {
                 if count > inputs.len() || dynamic {
                     limits.push(STEP_LIMIT);
                 }
-                said.push(whole(&speaker.say(&inputs, count, limits)));
+                said.push(whole(&speaker.say(&inputs, count, limits).0));
                 next.extend(inputs.iter().filter_map(origin));
             }
         }
@@ -1168,7 +1249,7 @@ impl<'a> Calculations<'a> {
         if count > inputs.len() {
             limits.push(INPUT_LIMIT);
         }
-        let words = speaker.say(&inputs, count, &mut limits);
+        let (words, covers) = speaker.say(&inputs, count, &mut limits);
         let mut lines = vec![whole(&words)];
         let values = speaker.values(&inputs, &mut limits);
         let from = match values.is_empty() {
@@ -1189,7 +1270,7 @@ impl<'a> Calculations<'a> {
             &speaker,
             (inputs, dynamic, limits),
             lines,
-            words,
+            (words, covers),
         )
     }
 
@@ -1201,7 +1282,7 @@ impl<'a> Calculations<'a> {
         speaker: &Speaker<'_, '_>,
         (inputs, dynamic, mut limits): (Vec<Input<'_>>, bool, Vec<&'static str>),
         lines: Vec<String>,
-        words: String,
+        (words, covers): (String, Range<usize>),
     ) -> Told {
         let book = self.labels.book;
         let sheet = &book.sheets[speaker.sheet];
@@ -1283,7 +1364,7 @@ impl<'a> Calculations<'a> {
         }
         let own: usize = lines.iter().map(|line| maker.count(line) + 1).sum();
         let words = brief(&words);
-        let shown = maker.count(&words) + 1;
+        let shown = maker.count(&words) + maker.count(&spoken(&words)) + 2;
         let data = maker.proof(&formula) + maker.proof(&evidence);
         let nodes_cost: usize = nodes.iter().map(|node: &Value| maker.proof(node) + 1).sum();
         limits.sort_unstable();
@@ -1291,6 +1372,7 @@ impl<'a> Calculations<'a> {
         Told {
             lines,
             words,
+            covers,
             formula,
             evidence,
             nodes,
@@ -1310,10 +1392,9 @@ fn emit(maker: &mut Maker<'_>, frame: &Frame, told: Vec<Told>) {
         return told.into_iter().for_each(|told| long(maker, frame, told));
     }
     let mut packet = packet(frame, told.iter().any(|told| told.partial));
-    let mut index = frame.head.clone();
     packet.text = frame.head.clone();
     packet.cost = (top, 2 * top);
-    let (mut formulas, mut entries) = (Vec::new(), Vec::new());
+    let (mut formulas, mut entries, mut covers) = (Vec::new(), Vec::new(), Vec::new());
     for told in told {
         for limit in told.limits {
             if !packet.limitations.iter().any(|item| item == limit) {
@@ -1325,17 +1406,30 @@ fn emit(maker: &mut Maker<'_>, frame: &Frame, told: Vec<Told>) {
             packet.text.push('\n');
             packet.text.push_str(line);
         }
-        index.push('\n');
-        index.push_str(&told.words);
         entries.push((told.words, start..packet.text.len()));
+        covers.push(told.covers);
         packet.evidence.push(told.evidence);
         packet.nodes.extend(told.nodes);
         packet.cost.0 += told.cost.0;
         packet.cost.1 += told.cost.1;
         formulas.push(told.formula);
     }
+    // Most formulas of a table are about the same rows. What to search for names those once.
+    let words = |i: usize, above: &str| {
+        let (words, rows): (&str, Range<usize>) = (&entries[i].0, covers[i].clone());
+        match rows.is_empty() || !above.contains(&words[rows.clone()]) {
+            true => Cow::Borrowed(words),
+            false => Cow::Owned(words[..rows.start].to_owned() + &words[rows.end..]),
+        }
+    };
+    let mut index = frame.head.clone();
+    for i in 0..entries.len() {
+        let words = words(i, &index);
+        index.push('\n');
+        index.push_str(&words);
+    }
     packet.index = Some(index);
-    packet.units = maker.units(&packet.text, &frame.head, &entries);
+    packet.units = maker.units_with(&packet.text, &frame.head, &entries, words);
     for unit in &mut packet.units {
         let before = |at: usize| entries.partition_point(|(_, place)| place.start < at);
         let first = before(unit.span.start + 1).max(1) - 1;
@@ -1563,10 +1657,28 @@ mod tests {
     #[test]
     fn an_address_is_an_aside_where_the_sheet_has_words() {
         let told = |name: Option<&str>, extent: Option<&str>| {
-            let said = compose(name.map(String::from), "B2:B9", extent.map(String::from));
+            let said = compose(
+                name.map(String::from),
+                "B2:B9",
+                None,
+                extent.map(String::from),
+            );
             (whole(&said), brief(&said))
         };
         let both = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let beside = |extent: Option<&str>| {
+            let landmark = Some(("below", "Speed".to_owned()));
+            let said = compose(None, "B2:B9", landmark, extent.map(String::from));
+            (whole(&said), brief(&said))
+        };
+        assert_eq!(beside(None), both("B2:B9 (below “Speed”)", "“Speed”"));
+        assert_eq!(
+            beside(Some("North, South")),
+            both(
+                "B2:B9 (below “Speed”; North, South)",
+                "“Speed”; North, South"
+            )
+        );
         assert_eq!(told(Some("Cost"), None), both("Cost (B2:B9)", "Cost"));
         assert_eq!(told(None, Some("a, b")), both("B2:B9 (a, b)", "a, b"));
         assert_eq!(told(None, None), both("B2:B9", "B2:B9"));

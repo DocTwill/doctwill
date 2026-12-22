@@ -7,6 +7,7 @@ mod lists;
 mod mail;
 mod rtf;
 mod shallow;
+mod sheets;
 mod spreadsheetml;
 mod unseen;
 mod xhtml;
@@ -305,12 +306,13 @@ impl<'a> Node<'a> {
         if skipped(self.tag()) {
             return true;
         }
-        let style = self.attr("style");
-        unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
-            && match self {
-                Self::Html(n) => unseen::left_out(n),
-                Self::Xml(_) => true,
+        match self {
+            Self::Html(n) => unseen::left_out(n),
+            Self::Xml(_) => {
+                let style = self.attr("style");
+                unseen::hiding(self.attr("hidden").as_deref(), style.as_deref()).is_some()
             }
+        }
     }
 
     /// The copy of a formula for the eye. `aria-hidden` keeps an element from
@@ -530,8 +532,8 @@ impl<'a> Node<'a> {
 
     fn blank(&self) -> bool {
         match self {
-            Self::Html(n) => n.text().is_some_and(|s| s.trim().is_empty()),
-            Self::Xml(n) => n.is_text() && n.text().is_some_and(|s| s.trim().is_empty()),
+            Self::Html(n) => n.text().is_some_and(|s| blank(&s)),
+            Self::Xml(n) => n.is_text() && n.text().is_some_and(blank),
         }
     }
 
@@ -549,6 +551,12 @@ impl<'a> Node<'a> {
         self.text(&mut words, 0)?;
         Ok(words.finish())
     }
+}
+
+/// Whether a text is only white space. Most of that is the margin of a line in the source.
+fn blank(text: &str) -> bool {
+    let sign = text.bytes().find(|b| !matches!(b, b' ' | b'\t'..=b'\r'));
+    sign.is_none_or(|sign| !sign.is_ascii() && text.trim().is_empty())
 }
 
 #[derive(Default)]

@@ -11,10 +11,11 @@ use super::{
     numbering::{CLOSE, OPEN, number},
     origins,
     package::{self, Edits},
+    text::is_marker,
 };
 use memchr::memmem;
 use office_oxide::{
-    ir::{Element, InlineContent, List, ListItem, Section, TextSpan},
+    ir::{Element, InlineContent, List, ListItem, Paragraph, Section, TextSpan},
     pptx::{
         AutoShape, BulletStyle, PptxDocument, Shape, Slide, TextBody, TextContent, TextParagraph,
     },
@@ -92,6 +93,94 @@ pub(crate) fn put(content: &mut Vec<InlineContent>, label: &str) {
     content.insert(0, InlineContent::Text(mark));
 }
 
+/// What stands in front of a line of a diagram: its level, or nothing if it goes on with the point above.
+/// The first line of a diagram has a `^` too.
+pub(super) fn level(first: bool, level: Option<usize>) -> String {
+    let first = if first { "^" } else { "" };
+    let level = level.map_or_else(String::new, |level| level.to_string());
+    format!("{OPEN}{first}{level}{CLOSE}")
+}
+
+/// A line that `level` marked: whether it is the first of its diagram, its level, and its words.
+fn leveled(element: &Element) -> Option<(bool, Option<usize>, &str)> {
+    let Element::Paragraph(Paragraph { content, .. }) = element else {
+        return None;
+    };
+    let [InlineContent::Text(span)] = content.as_slice() else {
+        return None;
+    };
+    let (name, words) = span.text.strip_prefix(OPEN)?.split_once(CLOSE)?;
+    let level = name.trim_start_matches('^');
+    let first = level.len() < name.len();
+    match level {
+        "" => Some((first, None, words)),
+        _ => Some((first, Some(level.parse().ok()?), words)),
+    }
+}
+
+/// Make a list of the lines of each diagram that has points below others. `ids` holds the shape of each
+/// element of the section, or nothing.
+pub(super) fn diagrams(section: &mut Section, ids: &mut Vec<Option<u32>>) {
+    let places = outline(&mut section.elements);
+    if let Some(places) = places {
+        *ids = places
+            .iter()
+            .filter_map(|at| ids.get(*at).copied())
+            .collect();
+    }
+    for element in &mut section.elements {
+        if let Element::TextBox(frame) = element {
+            outline(&mut frame.content);
+        }
+    }
+}
+
+/// Put the marked lines among these elements into lists. Gives the old place of each element.
+fn outline(elements: &mut Vec<Element>) -> Option<Vec<usize>> {
+    elements.iter().find_map(leveled)?;
+    let mut places = Vec::new();
+    let mut lists: Vec<Vec<(usize, ListItem)>> = Vec::new();
+    let mut made: Vec<Option<Element>> = Vec::new();
+    for (at, element) in std::mem::take(elements).into_iter().enumerate() {
+        let Some((first, level, words)) = leveled(&element) else {
+            places.push(at);
+            made.push(Some(element));
+            continue;
+        };
+        // A list goes on as long as nothing else stands between its lines.
+        if first || !matches!(made.last(), Some(None)) {
+            places.push(at);
+            made.push(None);
+            lists.push(Vec::new());
+        }
+        let words = InlineContent::Text(TextSpan::plain(words.trim_start()));
+        let Some(items) = lists.last_mut() else {
+            continue;
+        };
+        if level.is_none()
+            && let Some((_, item)) = items.last_mut()
+            && let Some(Element::Paragraph(point)) = item.content.first_mut()
+        {
+            point.content.extend([InlineContent::LineBreak, words]);
+            continue;
+        }
+        let point = Paragraph {
+            content: vec![words],
+            ..Paragraph::default()
+        };
+        let item = ListItem {
+            content: vec![Element::Paragraph(point)],
+            nested: None,
+        };
+        items.push((level.unwrap_or(0), item));
+    }
+    let mut lists = lists.into_iter();
+    let made = made.into_iter();
+    let made = made.filter_map(|element| element.or_else(|| lists.next().and_then(list)));
+    elements.extend(made);
+    Some(places)
+}
+
 /// Whether a piece of text is a label that `put` set.
 pub(crate) fn is_label(span: &TextSpan) -> bool {
     span.text.starts_with(OPEN)
@@ -108,8 +197,93 @@ pub(crate) fn list(items: Vec<(usize, ListItem)>) -> Option<Element> {
     })
 }
 
-fn mark(paragraph: &TextParagraph) -> Mark<'_> {
-    match &paragraph.bullet {
+/// The notes of a slide as lines of plain text, from the level, the mark and the words of each paragraph.
+/// Each item stands below the one that it belongs to, as in the lists of a slide.
+pub(crate) fn written<'a>(paragraphs: impl Iterator<Item = (usize, Mark<'a>, String)>) -> String {
+    let mut counter = Counter::default();
+    // The level of each item above, and where its words begin.
+    let mut above: Vec<(usize, usize)> = Vec::new();
+    let lines = paragraphs.map(|(level, mark, words)| {
+        if words.trim().is_empty() {
+            return words;
+        }
+        let label = counter.next(level, mark).unwrap_or_default();
+        if mark == Mark::Plain {
+            above.clear();
+            return words;
+        }
+        while above.pop_if(|(other, _)| *other >= level).is_some() {}
+        let indent = above.last().map_or(0, |(_, words)| *words);
+        // A number such as `3.` is a marker of its own. Any other label stands behind a bullet.
+        let width = if is_marker(&label) { label.len() } else { 2 };
+        let bullet = if is_marker(&label) { "" } else { "- " };
+        above.push((level, indent + width));
+        let below = format!("\n{:1$}", "", indent + width);
+        let words = words.trim().replace('\n', &below);
+        format!("{:indent$}{bullet}{label}{words}", "")
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The notes of a slide. `master` has the bullets that their master gives to each level.
+pub(super) fn spoken(notes: &TextBody, master: &[Option<BulletStyle>]) -> String {
+    written(notes.paragraphs.iter().map(|p| {
+        let parts = p.content.iter().map(|part| match part {
+            TextContent::Run(run) => run.text.as_str(),
+            TextContent::Field(field) => field.text.as_str(),
+            TextContent::LineBreak => "\n",
+        });
+        let level = (p.level as usize).min(LEVELS - 1);
+        let above = || master.get(level).and_then(Option::as_ref);
+        (
+            level,
+            mark(p.bullet.as_ref().or_else(above)),
+            parts.collect(),
+        )
+    }))
+}
+
+/// The bullets that the master of the notes gives to each level of their text. The shared reader does
+/// not look there. PowerPoint sets none; Google sets some, which its own notes then turn off.
+pub(super) fn notes_master(package: &mut package::Package<'_>) -> Vec<Option<BulletStyle>> {
+    let links = crate::sheet_media::links(package, "ppt/presentation.xml", "notesMaster");
+    let part = links.ok().and_then(|links| links.into_values().next());
+    let xml = part.and_then(|part| crate::tree::text(package, &part).ok());
+    let xml = xml.filter(|xml| memmem::find(xml.as_bytes(), b":bu").is_some());
+    let Some(doc) = xml.as_deref().and_then(|xml| crate::tree::parse(xml).ok()) else {
+        return Vec::new();
+    };
+    let named = |node: &Node<'_, '_>, name: &str| node.tag_name().name() == name;
+    let body = doc.descendants().find(|node| {
+        let holds =
+            |place: Node<'_, '_>| named(&place, "ph") && place.attribute("type") == Some("body");
+        named(node, "sp") && node.descendants().any(holds)
+    });
+    let own = body.and_then(|body| body.descendants().find(|node| named(node, "lstStyle")));
+    let common = doc.descendants().find(|node| named(node, "notesStyle"));
+    let bullet = |level: Node<'_, '_>| {
+        level
+            .children()
+            .find_map(|node| match node.tag_name().name() {
+                "buNone" => Some(BulletStyle::None),
+                "buChar" | "buBlip" => Some(BulletStyle::Char("•".into())),
+                "buAutoNum" => Some(BulletStyle::AutoNum {
+                    scheme: node.attribute("type")?.into(),
+                    start_at: node.attribute("startAt").and_then(|at| at.parse().ok()),
+                }),
+                _ => None,
+            })
+    };
+    let level = |place: usize| {
+        let name = format!("lvl{}pPr", place + 1);
+        let style = |style: Node<'_, '_>| bullet(style.children().find(|node| named(node, &name))?);
+        [own, common].into_iter().flatten().find_map(style)
+    };
+    (0..LEVELS).map(level).collect()
+}
+
+fn mark(bullet: Option<&BulletStyle>) -> Mark<'_> {
+    match bullet {
         Some(BulletStyle::AutoNum { scheme, start_at }) => {
             Mark::Number(scheme, start_at.unwrap_or(1))
         }
@@ -154,7 +328,7 @@ fn differs(_: &AutoShape, body: &TextBody) -> bool {
     body.paragraphs.iter().any(|p| {
         let deeper = after && p.level > 0;
         after = blank(p).1;
-        matches!(mark(p), Mark::Number(..)) || deeper && !after && listed(p)
+        matches!(mark(p.bullet.as_ref()), Mark::Number(..)) || deeper && !after && listed(p)
     })
 }
 
@@ -179,7 +353,8 @@ fn lines(slide: &Slide) -> Vec<Line> {
         for p in shape.text_body.iter().flat_map(|body| &body.paragraphs) {
             let (empty, blank) = blank(p);
             let level = (p.level as usize).min(LEVELS - 1);
-            let label = (!empty).then(|| counter.next(level, mark(p))).flatten();
+            let label = (!empty).then(|| counter.next(level, mark(p.bullet.as_ref())));
+            let label = label.flatten();
             if listed(p) {
                 found.push(Line {
                     level,

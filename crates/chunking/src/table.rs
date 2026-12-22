@@ -4,7 +4,7 @@ use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
 };
-use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number, plain};
+use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number};
 use std::{collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
@@ -48,11 +48,6 @@ impl Room<'_> {
             false => self.of(&text),
         };
         Line { text, index, size }
-    }
-
-    /// A line that is a row of Markdown. A passage gives its cells as the file has them.
-    fn row(&self, text: &str, index: String) -> Line {
-        self.line(plain::rows(text).into_owned(), index)
     }
 
     /// Where to cut a text to fit: between two cells or words if that leaves most of the room full.
@@ -279,6 +274,7 @@ impl Sample<'_> {
 }
 
 struct Filler<'a> {
+    doc: &'a Document,
     room: &'a Room<'a>,
     /// Whether rows are written anew: those with merged cells, and those in groups of columns.
     anew: bool,
@@ -308,7 +304,7 @@ struct Filler<'a> {
 
 impl<'a> Filler<'a> {
     fn new(
-        doc: &Document,
+        doc: &'a Document,
         at: usize,
         texts: &[&str],
         head: Range<usize>,
@@ -344,6 +340,7 @@ impl<'a> Filler<'a> {
             sample.keys.push(cells);
         }
         let mut filler = Self {
+            doc,
             room,
             anew: !table.merges.is_empty(),
             same: false,
@@ -411,6 +408,12 @@ impl<'a> Filler<'a> {
         filler
     }
 
+    /// A line that is a row of Markdown. A passage gives its cells as the file has them.
+    fn line(&self, text: &str, index: String) -> Line {
+        let text = self.doc.plain_rows(text).into_owned();
+        self.room.line(text, index)
+    }
+
     /// As many titles as fit into a quarter of a passage, the outermost first.
     fn path(&self, titles: &[String]) -> (usize, Line) {
         let mut best = (0, Line::default());
@@ -438,7 +441,7 @@ impl<'a> Filler<'a> {
                 let rule = " --- |".repeat(names.len());
                 let names: Vec<_> = names.iter().map(|name| index::escape(name)).collect();
                 let text = format!("| {} |\n|{rule}", names.join(" | "));
-                plain::rows(&text).into_owned()
+                self.doc.plain_rows(&text).into_owned()
             }
             false => names.join(" | "),
         };
@@ -513,7 +516,7 @@ impl<'a> Filler<'a> {
                 true if row.number == self.head.start => self.groups[0].names.index.clone(),
                 true => String::new(),
             };
-            let line = self.room.row(row.text, index);
+            let line = self.line(row.text, index);
             return self.put(row.block, &line, names, names);
         }
         let inside = |cell: &Cell| {
@@ -530,7 +533,10 @@ impl<'a> Filler<'a> {
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
                 [cell] if !names => index::plain(&cell.text),
-                _ => plain::rows(&self.markdown(&cells, &(0..self.width))).into_owned(),
+                _ => {
+                    let row = self.markdown(&cells, &(0..self.width));
+                    self.doc.plain_rows(&row).into_owned()
+                }
             };
             let mut index = self.index(row.filled());
             // Where a name is too long to be repeated, its row stands for itself above the first
@@ -630,10 +636,11 @@ impl<'a> Filler<'a> {
             }
             cells.splice(..0, if g == 0 { &labels } else { &brief });
             let text = match self.anew {
-                true => plain::rows(&self.markdown(&cells, &columns))
-                    .into_owned()
-                    .into(),
-                false => plain::rows(row.text),
+                true => {
+                    let row = self.markdown(&cells, &columns);
+                    self.doc.plain_rows(&row).into_owned().into()
+                }
+                false => self.doc.plain_rows(row.text),
             };
             if cells.is_empty() {
                 continue;
@@ -724,7 +731,7 @@ impl<'a> Filler<'a> {
         let labels = self.section.iter().chain(label).map(|label| {
             let mut index = String::new();
             index::field(&mut index, label, true);
-            self.room.row(&format!("| {label} |"), index)
+            self.line(&format!("| {label} |"), index)
         });
         let mut labels: Vec<_> = labels.collect();
         // The nearest one counts most.
