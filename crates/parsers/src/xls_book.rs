@@ -37,8 +37,6 @@ const SILENT: &str = ";;;";
 const OWN: u16 = 164;
 const SHEETS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const LINKS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-/// What a blank cell under a centred text takes from the room for what a file repeats.
-const BLANK_ROOM: usize = 128;
 /// More folders than the path of a file can have
 const FOLDERS: u16 = 255;
 
@@ -66,9 +64,6 @@ fn spend(room: &mut usize, size: usize) -> bool {
 /// A workbook as a package.
 pub struct Book {
     pub package: Vec<u8>,
-    /// For each sheet the cells that are centred across those after them, as row and column from 1.
-    /// The reader of tables takes the text of the first one for a heading over all of them.
-    pub centered: Vec<Vec<(u32, u32)>>,
     /// What damaged records cost.
     pub warnings: Vec<String>,
 }
@@ -468,12 +463,18 @@ impl Globals {
             parts.write(format_args!(
                 "<xf numFmtId=\"{id}\" applyNumberFormat=\"1\""
             ));
-            match look.is_some_and(|look| look.secret) {
-                true => {
-                    parts.raw(b" applyProtection=\"1\"><protection hidden=\"1\"/></xf>");
-                }
-                false => parts.raw(b"/>"),
+            let Some(look) = look.filter(|look| look.centered || look.secret) else {
+                parts.raw(b"/>");
+                continue;
+            };
+            parts.raw(b" applyAlignment=\"1\" applyProtection=\"1\">");
+            if look.centered {
+                parts.raw(b"<alignment horizontal=\"centerContinuous\"/>");
             }
+            if look.secret {
+                parts.raw(b"<protection hidden=\"1\"/>");
+            }
+            parts.raw(b"</xf>");
         }
         let plain =
             self.looks.is_empty() && (self.version < Version::Five || self.codes.is_empty());
@@ -535,7 +536,7 @@ struct Sheet<'a> {
     /// The tokens of each formula and what follows them.
     formulas: Vec<(&'a [u8], &'a [u8])>,
     common: HashMap<(u16, u16), Common<'a>>,
-    /// The blank cells that a text before them can be centred over
+    /// The blank cells that a text before them can be centred over, in their order
     blank: Vec<(u16, u16)>,
     merges: Vec<[u16; 4]>,
     links: Vec<Link>,
@@ -762,6 +763,8 @@ impl<'a> Sheet<'a> {
         sheet
             .merges
             .sort_unstable_by_key(|&[top, _, left, _]| (top, left));
+        sheet.blank.sort_unstable();
+        sheet.blank.dedup();
         Ok(sheet)
     }
 
@@ -817,33 +820,13 @@ impl<'a> Sheet<'a> {
         look: u16,
         caps: &Caps,
     ) -> Result<()> {
-        if globals.look(look).is_some_and(|look| look.centered) {
+        if column < 256 && globals.look(look).is_some_and(|look| look.centered) {
             if self.blank.len() >= caps.cells {
                 return Err(Error::Limit("max_cells", caps.cells));
             }
             self.blank.push((row, column));
         }
         Ok(())
-    }
-
-    /// The cells that are centred across those after them, and those blank ones, from 1.
-    fn centered(&mut self, globals: &Globals, room: &mut usize) -> Vec<(u32, u32)> {
-        self.blank.sort_unstable();
-        let mut blank = self.blank.iter().peekable();
-        let mut list = Vec::new();
-        let look = |cell: &&Cell| globals.look(cell.look).is_some_and(|look| look.centered);
-        for cell in self.cells.iter().filter(look) {
-            let mut place = (cell.row, cell.column);
-            while blank.next_if(|&&at| at <= place).is_some() {}
-            list.push(place);
-            while blank.peek() == Some(&&(place.0, place.1 + 1)) && spend(room, BLANK_ROOM) {
-                place.1 += 1;
-                list.push(place);
-                blank.next();
-            }
-        }
-        let from_one = |(row, column)| (u32::from(row) + 1, u32::from(column) + 1);
-        list.into_iter().map(from_one).collect()
     }
 
     /// A note before Excel 97 (its text is in the record). A long one goes on in further records.
@@ -1216,6 +1199,7 @@ impl Writer<'_> {
         }
         self.parts.raw(b"<sheetData>");
         let mut cells = sheet.cells.iter().peekable();
+        let mut blank = sheet.blank.iter().peekable();
         let last = sheet.cells.last().map_or(0, |cell| u32::from(cell.row) + 1);
         for row in 0..last {
             let filled = cells.peek().is_some_and(|cell| u32::from(cell.row) == row);
@@ -1228,6 +1212,19 @@ impl Writer<'_> {
             self.parts.write(format_args!("<row r=\"{number}{flag}\">"));
             while let Some(cell) = cells.next_if(|cell| u32::from(cell.row) == row) {
                 self.cell(sheet, cell);
+                // The blank cells after a text that goes on over them
+                let look = self.globals.look(cell.look);
+                if look.is_some_and(|look| look.centered) {
+                    let mut place = (cell.row, cell.column);
+                    let style = self.globals.style(cell.look);
+                    while blank.next_if(|&&at| at <= place).is_some() {}
+                    while blank.next_if(|&&at| at == (place.0, place.1 + 1)).is_some() {
+                        place.1 += 1;
+                        let column = &self.columns[usize::from(place.1)];
+                        self.parts
+                            .write(format_args!("<c r=\"{column}{number}\" s=\"{style}\"/>"));
+                    }
+                }
             }
             self.parts.raw(b"</row>");
             self.parts.check()?;
@@ -1331,18 +1328,16 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     }
     let columns: Vec<_> = (0..256).map(letters).collect();
     let (mut cells, mut merges) = (caps.cells, 0);
-    let mut centered = Vec::new();
     let mut kinds = Vec::new();
     for (entry, number) in list.iter().zip(1..) {
         let shown = &records.sheets[entry.index];
         let name = &entry.name;
         globals.links.here = entry.entry;
         let chart = entry.kind == Some(0x0020);
-        let mut sheet = match chart {
+        let sheet = match chart {
             true => Sheet::default(),
             false => Sheet::read(&stream, shown.start, &globals, caps, &mut cells)?,
         };
-        centered.push(sheet.centered(&globals, &mut room));
         merges += sheet.merges.len();
         if merges > caps.merges {
             return Err(Error::Limit("max_merges", caps.merges));
@@ -1461,7 +1456,6 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     frame.write(&mut parts)?;
     Ok(Book {
         package: parts.finish()?,
-        centered,
         warnings,
     })
 }

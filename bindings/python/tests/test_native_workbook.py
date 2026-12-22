@@ -170,56 +170,99 @@ def test_directory_batch_skips_invalid_members_and_filters(tmp_path):
     ]
 
 
-def test_centered_labels_head_their_columns_on_each_level():
-    xlwt = pytest.importorskip("xlwt")
-    book = xlwt.Workbook()
-    sheet = book.add_sheet("Stores")
-    centered = xlwt.XFStyle()
-    centered.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
-    sheet.write(0, 0, "Stock of the year")
-    for first, name in ((1, "Bolts"), (3, "Nuts"), (5, "Rods")):
-        sheet.write(1, first, name, centered)
-        sheet.write(1, first + 1, "", centered)
-        for c, half in enumerate(("in spring", "in fall"), first):
-            sheet.write(2, c, half)
-    sheet.write(2, 0, "Town")
-    for r, town in enumerate(("Tainan", "Hualien"), 3):
-        sheet.write(r, 0, town)
-        for c in range(1, 7):
-            sheet.write(r, c, r * c)
-    result = io.BytesIO()
-    book.save(result)
-    with doctwill.read_workbook(result.getvalue()) as opened:
+KINDS = ["xls", "xls with a formula", "xlsx", "xml"]
+
+
+def centered_book(kind, rows, merges=()):
+    """A workbook of one sheet. A cell in a tuple is centered across the blank cells after it. The number of the
+    last cell can come from a formula, for such old workbooks take another way through the reader."""
+    out = io.BytesIO()
+    cells = [
+        (r, c, *(cell if isinstance(cell, tuple) else (cell, None)))
+        for r, row in enumerate(rows)
+        for c, cell in enumerate(row)
+        if cell is not None
+    ]
+    if kind == "xlsx":
+        with pytest.importorskip("xlsxwriter").Workbook(out) as book:
+            sheet, style = book.add_worksheet("Stores"), book.add_format({"center_across": True})
+            for r, c, value, centered in cells:
+                sheet.write(r, c, value, style if centered else None)
+            for area in merges:
+                sheet.merge_range(*area, rows[area[0]][area[1]])
+    elif kind == "xml":
+        lines = [""] * len(rows)
+        for r, c, value, centered in cells:
+            merge = "".join(f' ss:MergeDown="{a[2] - a[0]}"' for a in merges if a[:2] == (r, c))
+            data = f'<Data ss:Type="{"String" if isinstance(value, str) else "Number"}">{value}</Data>'
+            style = ' ss:StyleID="across"' * bool(centered)
+            lines[r] += f'<Cell ss:Index="{c + 1}"{style}{merge}>{data if value != "" else ""}</Cell>'
+        out.write(
+            (
+                '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+                'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles><Style ss:ID="across">'
+                '<Alignment ss:Horizontal="CenterAcrossSelection"/></Style></Styles><Worksheet ss:Name="Stores"><Table>'
+                + "".join(f"<Row>{line}</Row>" for line in lines)
+                + "</Table></Worksheet></Workbook>"
+            ).encode()
+        )
+    else:
+        xlwt = pytest.importorskip("xlwt")
+        book, plain, style = xlwt.Workbook(), xlwt.XFStyle(), xlwt.XFStyle()
+        sheet = book.add_sheet("Stores")
+        style.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
+        for r, c, value, centered in cells:
+            if kind != "xls" and (r, c) == cells[-1][:2]:
+                value = xlwt.Formula(f"{value}*1")
+            if not any(area[:2] == (r, c) for area in merges):
+                sheet.write(r, c, value, style if centered else plain)
+        for top, left, bottom, right in merges:
+            sheet.write_merge(top, bottom, left, right, rows[top][left])
+        book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_centered_labels_head_their_columns_on_each_level(kind):
+    names, halves = ("Bolts", "Nuts", "Rods"), ("in spring", "in fall")
+    rows = [["Stock of the year"], [None], ["Town", *halves * 3]]
+    for name in names:
+        rows[1] += [(name, True), ("", True)]
+    rows += [[town, *(r * c for c in range(1, 7))] for r, town in enumerate(("Tainan", "Hualien"), 3)]
+    with doctwill.read_workbook(centered_book(kind, rows)) as opened:
         (table,) = opened.sheets[0].tables
-        halves = [f"{name}/{half}" for name in ("Bolts", "Nuts", "Rods") for half in ("in spring", "in fall")]
-        assert [column.name for column in table.columns] == ["Town", *halves]
+        named = [f"{name}/{half}" for name in names for half in halves]
+        assert [column.name for column in table.columns] == ["Town", *named]
         assert [title.text for title in table.title_rows] == ["Stock of the year"]
         assert opened.sheets[0].merges == ()
 
 
-def test_center_across_selection_labels_do_not_fill_body_cells():
-    xlwt = pytest.importorskip("xlwt")
-    book = xlwt.Workbook()
-    sheet = book.add_sheet("Areas")
-    centered = xlwt.XFStyle()
-    centered.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
-    sheet.write_merge(0, 1, 0, 0, "ID")
-    sheet.write(0, 1, "Population", centered)
-    sheet.write(0, 2, "", centered)
-    sheet.write(1, 1, "Adults")
-    sheet.write(1, 2, "Children")
-    for r in (2, 3, 4):
-        sheet.write(r, 0, f"A-{r}")
-        sheet.write(r, 1, 140, centered)
-        sheet.write(r, 2, 25 if r != 3 else "", centered)
-    buf = io.BytesIO()
-    book.save(buf)
-    with doctwill.read_workbook(buf, xls_engine="native") as wb:
+@pytest.mark.parametrize("kind", KINDS)
+def test_center_across_selection_labels_do_not_fill_body_cells(kind):
+    rows = [["ID", ("Population", True), ("", True)], [None, "Adults", "Children"]]
+    rows += [[f"A-{r}", (140, True), ("" if r == 3 else 25, True)] for r in (2, 3, 4)]
+    with doctwill.read_workbook(centered_book(kind, rows, [(0, 0, 1, 0)])) as wb:
         sheet = wb.sheets[0]
         assert sheet.merges == ("A1:A2",)
         (table,) = sheet.tables
         assert [c.name for c in table.columns] == ["ID", "Population/Adults", "Population/Children"]
         assert list(table.iter_rows())[1].values == ("A-3", 140, None)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_centered_text_heads_only_the_blank_cells_right_after_it(kind):
+    """A cell without its alignment ends it, also a blank one, and none behind that belongs to it."""
+    rows = [
+        [None, ("Bolts", True), ("", True), "", ("", True), None, ("Rods", True), ("", True)],
+        ["Town", "in spring", "in fall", "sold", "left", "in all", "in spring", "in fall"],
+        ["Tainan", 1, 2, 3, 4, 5, 6, 7],
+        ["Hualien", 2, 3, 4, 5, 6, 7, 8],
+    ]
+    with doctwill.read_workbook(centered_book(kind, rows)) as opened:
+        (table,) = opened.sheets[0].tables
+        names = [column.name for column in table.columns]
+    assert names[:6] == ["Town", "Bolts/in spring", "Bolts/in fall", "sold", "left", "in all"]
+    assert names[6:] == ["Rods/in spring", "Rods/in fall"]
 
 
 def test_csv_scan_kinds_and_multiline_stream():

@@ -181,4 +181,4 @@ pub use doctwill_parsers::typed;
 pub use doctwill_parsers::unread_pictures;
 pub use doctwill_parsers::unseen;
 pub use doctwill_parsers::workbook;
-pub use doctwill_parsers::worksheet::{Note, RawRow, Worksheet};
+pub use doctwill_parsers::worksheet::{Across, Note, RawRow, Worksheet};
