@@ -66,6 +66,14 @@ def tagged(path, pages, attributes="/A<</O/Table{}>>", extra=None, head=0, after
     return write(path, dict(sorted(objects.items())))
 
 
+def values(rows, first=2):
+    """Rows of a label and one value for each of the other columns."""
+    return [
+        [("TH", 0, f"Depot {name}", ""), *(("TD", c, f"{n}{c}.5", "") for c in range(1, 5))]
+        for n, name in enumerate(rows, first)
+    ]
+
+
 def rows_of(doc):
     lines = [line for line in doc.content.split("\n") if line.startswith("|") and "---" not in line]
     return [[cell.strip(" *") for cell in line.strip("|").split("|")] for line in lines]
@@ -86,6 +94,26 @@ def test_a_cell_keeps_every_line_of_its_text(tmp_path):
         ["Barrow", "31.5", "32.5"],
     ]
     assert doc.content.count("tonnes") == 1 and doc.content.count("river") == 1
+
+
+def test_a_later_part_without_names_is_still_a_table(tmp_path):
+    """Markdown has a rule below the first row. Without it the rows are text."""
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    pages = [[header, *values(["Aldby", "Barrow"])], values(["Corley", "Denham"], 6)]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", pages, head=1))
+    assert "\\|" not in doc.content
+    lines = [line for line in doc.content.split("\n") if line.startswith("|")]
+    assert [n for n, line in enumerate(lines) if "---" in line] == [1, 5]
+    assert ["Depot Corley", "61.5", "62.5", "63.5", "64.5"] in rows_of(doc)
+
+
+def test_a_second_row_of_names_stays_in_the_table(tmp_path):
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    units = [("TH", c, name, "") for c, name in enumerate(["", "tonnes", "litres", "bales", "cords"])]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[header, units, *values(["Aldby"])]], head=2))
+    lines = [line for line in doc.content.split("\n") if "|" in line]
+    assert lines[0].startswith("| Depot | Coal |") and not lines[1].strip(" |:-"), lines
+    assert rows_of(doc)[1] == ["", "tonnes", "litres", "bales", "cords"]
 
 
 def test_a_chinese_mark_in_a_run_of_its_own_stays(tmp_path):

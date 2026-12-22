@@ -1035,13 +1035,10 @@ impl MarkdownOutputConverter {
 
         let mut output = String::new();
 
-        // Determine header row index - use first row if has_header, or first is_header row
-        let header_end = if table.has_header {
-            table.rows.iter().position(|r| !r.is_header).unwrap_or(1)
-        } else {
-            // Treat first row as header for markdown (markdown requires a header row)
-            1
-        };
+        // The rows that the file calls a header, or the first one: Markdown
+        // needs a header row.
+        let header_end = table.rows.iter().take_while(|r| r.is_header).count();
+        let header_end = header_end.max(1);
 
         // Find the maximum effective column count across all rows.
         // Each cell contributes `colspan` columns (default 1).
@@ -1186,8 +1183,10 @@ impl MarkdownOutputConverter {
             }
             output.push('\n');
 
-            // Add header separator after header rows
-            if row_idx + 1 == header_end {
+            // Markdown has one header row. A rule below the second one would
+            // leave the first outside the table, and a part of a table without
+            // its header would get no rule at all.
+            if row_idx == 0 {
                 output.push('|');
                 // Separator must also match max_cols
                 let header_cols: usize = row.cells.iter().map(|c| c.colspan.max(1) as usize).sum();
