@@ -3,6 +3,8 @@
 import doctwill
 import pytest
 
+ITEM = "The chair opened the meeting. The notes of the last one were agreed, with two changes."
+
 
 def read(tmp_path, rows):
     """The names and their rows in a CSV file. Each row is a string with `|` between its cells."""
@@ -145,12 +147,36 @@ def test_names_after_a_long_list_of_properties(tmp_path):
         (["Oslo|5|6|7", "Rome|n/a|n/a|closed", "Bonn|7|8|9", "Bern|8|9|9"], []),
         (["Oslo|5|6|7", "Rome|c|x|z", "Bonn|7|8|9", "Bern|8|9|9"], []),
         (["Oslo|5|6", "Rome|closed|sold", "Bonn|7|8", "Bern|8|9"], []),
+        # Cells that list several amounts.
+        (["Care|100|60|40", "Parts|79.00 21.00|50.00 10.00|30.00 9.00", "Food|20|12|8", "Rent|9|5|4"], []),
         # What a form explains below its values.
         (["3.|1060|6030|0620", "|(code)|(type)|(kind)", "4.|5|6|7", "5.|8|9|3"], []),
         (["Table|Description", "Notes|About the tables", "1|Births", "2|Deaths"], [1]),
         # The unit and the date of a report stand above the names, and are none.
         (["Unit: t||Date: 2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
         (["|Date:|2024-05-01", "Crop|North|South", "Rye|5|6", "Oat|7|8"], [2]),
+        # Minutes and a glossary: the first row says as much as the others.
+        ([f"{n}.|{ITEM}" for n in (1, 2, 3)], []),
+        ([f"{name}|{ITEM}" for name in ("Delegation", "Purpose", "Membership")], []),
+        (
+            [
+                "報告事項|主席宣布開會並確認上次會議紀錄,全體委員均無異議通過。",
+                "討論事項|本案經討論後照案通過,並請秘書處於下次會議提出報告。",
+            ],
+            [],
+        ),
+        # Names above such rows, also a long one, and one that only this row has
+        (["Topic|Remark", f"1.|{ITEM}", f"2.|{ITEM}"], [1]),
+        ([f"No.|Topic|What was said. {ITEM}", f"1.|Opening|{ITEM}", f"2.|Closing|{ITEM}"], [1]),
+        ([f"Part|Cost of the year. {ITEM}", "Pump|5", "Valve|6"], [1]),
+        (
+            [
+                "Aim|3. What we do to reach it and how the progress is measured over the next period",
+                f"Speed|{ITEM}",
+                f"Reach|{ITEM}",
+            ],
+            [1],
+        ),
     ],
 )
 def test_rows_that_are_no_header(tmp_path, rows, header):

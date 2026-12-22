@@ -1,6 +1,7 @@
 //! What of a page nobody can bring to the screen. An element that hides itself, by the `hidden`
 //! attribute, by a style `display:none`, `visibility:hidden`, or `visibility:collapse` written
-//! on it, or by a rule `display:none` of a style sheet in the page (`sheets`), is left out with
+//! on it, by the style that mails give a preview line (`mso-hide:all` and no height), or by a
+//! rule `display:none` of a style sheet in the page (`sheets`), is left out with
 //! all it holds, unless the page says how a person shows it: a control that shows names it from
 //! outside of it (`aria-controls`, `href="#…"`, `data-target`, `data-bs-target`, `popovertarget`
 //! or `commandfor`), or the page's own program names its id as a quoted word (`'more'`,
@@ -215,12 +216,17 @@ pub(super) fn displays(style: &str) -> bool {
 }
 
 /// What a style written on an element says: whether it is not displayed, and its visibility if
-/// it gives one. The last rule of each counts, as in a browser.
+/// it gives one. The last rule of each counts, as in a browser. The preview line of a mail can be
+/// hidden without `display`: from Outlook by `mso-hide:all`, which no other program knows, and
+/// from the others by a box without height that shows nothing beyond it. A page that folds a menu
+/// by its height alone can open it again.
 fn rules(style: Option<&str>) -> (bool, Option<bool>) {
     let (mut none, mut visible) = (false, None);
-    let Some(style) = style.filter(|style| displays(style)) else {
+    let outlook = |style: &str| memchr::memmem::find(style.as_bytes(), b"mso-hide").is_some();
+    let Some(style) = style.filter(|style| displays(style) || outlook(style)) else {
         return (none, visible);
     };
+    let (mut hide, mut flat, mut cut) = (false, false, false);
     let clean = uncomment(style);
     for rule in clean.split(';') {
         let Some((key, value)) = rule.split_once(':') else {
@@ -239,9 +245,16 @@ fn rules(style: Option<&str>) -> (bool, Option<bool>) {
                 _ if value.eq_ignore_ascii_case("visible") => Some(true),
                 _ => None,
             };
+        } else if key.eq_ignore_ascii_case("mso-hide") {
+            hide = value.eq_ignore_ascii_case("all");
+        } else if key.eq_ignore_ascii_case("max-height") {
+            let number = value.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+            flat = number.parse::<f64>() == Ok(0.0);
+        } else if key.eq_ignore_ascii_case("overflow") {
+            cut = value.eq_ignore_ascii_case("hidden");
         }
     }
-    (none, visible)
+    (none || hide && flat && cut, visible)
 }
 
 /// How the element hides itself, if it does: the `hidden` attribute, unless the browser shows it

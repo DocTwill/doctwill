@@ -529,6 +529,7 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    let doc_bytes = (kind == Office::Doc).then(|| bytes.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -567,8 +568,8 @@ fn read(
     }
     if let Some(labels) = labels {
         even = labels.even();
-        session.cut = Some(labels.cut(document.as_doc()));
-        marks = labels.apply(&mut ir, out);
+        session.cut = Some(labels.cut(document.as_doc()).map(Into::into));
+        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
     }
     // The notes of each slide, for an index that reads them beside the text.
     let mut spoken = match &session.notes {
@@ -926,6 +927,23 @@ fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> 
     spoken.collect()
 }
 
+/// No page or column ends inside a cell, and a drawn line has no text. The shared reader still
+/// splits a paragraph there and would write a form feed.
+fn drop_breaks(content: &mut Vec<Element>) {
+    let drawn = |item: &Element| {
+        matches!(
+            item,
+            Element::PageBreak | Element::ColumnBreak | Element::ThematicBreak
+        )
+    };
+    content.retain(|item| !drawn(item));
+    for item in content {
+        if let Element::TextBox(frame) = item {
+            drop_breaks(&mut frame.content);
+        }
+    }
+}
+
 /// Paragraphs of one cell are lines of one value, without a blank line between.
 fn cell_text(ir: &DocumentIR) -> String {
     ir.plain_text().replace("\n\n", "\n")
@@ -984,6 +1002,7 @@ fn render_table(
                     crate::media::drawn(out, session, source.clone(), data)?;
                 }
             }
+            drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
             let section = Section {

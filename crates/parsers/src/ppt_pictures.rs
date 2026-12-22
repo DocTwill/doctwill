@@ -4,6 +4,7 @@
 //! Office reader leaves out hidden slides whole. Here a picture that does not show is taken off its
 //! slide, so it is never read, extracted or sent, and it counts as `pictures`, a hidden group once.
 //! One picture can stand in many places: it is read where it shows.
+use crate::office_cut::{Crop, Cut, both};
 use crate::ppt_hidden::{
     COLOR_SCHEME, Covered, Place, TEXT_BYTES, TEXT_CHARS, UNREAD, speaks, whole,
 };
@@ -54,6 +55,8 @@ pub(crate) const HIDDEN: u32 = 0x0002_0002;
 const USES_HIDDEN: u32 = 0x0002_0000;
 /// `OfficeArtFSP.grfPersistent` bits 2 and 3 (`fPatriarch`, `fDeleted`, [MS-ODRAW] §2.2.40).
 const PATRIARCH: u8 = 0x04;
+/// The type of a shape that shows a picture in a rectangle ([MS-ODRAW] `msosptPictureFrame`).
+const PICTURE_FRAME: u16 = 75;
 const DELETED: u8 = 0x08;
 /// What hides the shapes of a hidden slide, which the Office reader leaves out whole.
 const SLIDE_HIDES: usize = usize::MAX;
@@ -79,7 +82,7 @@ pub(crate) struct Shapes {
     slides: Vec<Vec<(usize, Option<usize>)>>,
     named: HashSet<usize>,
     shown: HashSet<usize>,
-    cropped: HashSet<usize>,
+    cropped: HashMap<usize, Option<Crop>>,
     bstore_live: HashMap<usize, usize>,
     bstore_all: HashMap<usize, Vec<usize>>,
     has_bstore: bool,
@@ -98,15 +101,15 @@ impl Shapes {
         walk_with_pictures(&deck.main, &slots, deck.current_user.as_deref())
     }
 
-    /// Digests of pictures that some shape crops or draws at zero/sub-point size, or that no
+    /// The pictures that some shape crops or draws at zero/sub-point size, or that no
     /// live visible slide/active master shape shows. `None` when drawing or persist structures
     /// were truncated so visibility/cropping cannot be ruled out.
-    pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<HashSet<String>> {
+    pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<Cut> {
         if !self.drawing_complete {
             return None;
         }
         let deck = deck?;
-        let mut digests = HashSet::new();
+        let mut found = Cut::default();
         let (shown_slots, cropped_slots) = if self.has_bstore {
             let mut shown = HashSet::new();
             for &fbse_idx in &self.shown {
@@ -114,10 +117,10 @@ impl Shapes {
                     shown.insert(slot);
                 }
             }
-            let mut cropped = HashSet::new();
-            for &fbse_idx in &self.cropped {
-                if let Some(slots) = self.bstore_all.get(&fbse_idx) {
-                    cropped.extend(slots.iter().copied());
+            let mut cropped = HashMap::new();
+            for (fbse_idx, &crop) in &self.cropped {
+                for &slot in self.bstore_all.get(fbse_idx).into_iter().flatten() {
+                    cut_off(&mut cropped, slot, crop);
                 }
             }
             (shown, cropped)
@@ -125,11 +128,16 @@ impl Shapes {
             (self.shown.clone(), self.cropped.clone())
         };
         for image in deck.images() {
-            if cropped_slots.contains(&image.index) || !shown_slots.contains(&image.index) {
-                digests.insert(doctwill_core::sha256(&image.data));
+            let crop = if shown_slots.contains(&image.index) {
+                cropped_slots.get(&image.index).copied()
+            } else {
+                Some(None)
+            };
+            if let Some(crop) = crop {
+                found.add(doctwill_core::sha256(&image.data), crop);
             }
         }
-        Some(digests)
+        Some(found)
     }
 
     /// What hides each picture that office_oxide put on each slide.
@@ -452,12 +460,33 @@ fn group_hidden(body: &[u8]) -> bool {
         .is_some_and(|record| matches!(shape(record.3), (_, true, true)))
 }
 
-/// Whether a shape has positive crop on any edge ([MS-ODRAW] §2.3.23.1–4).
-pub(crate) fn shape_cropped(body: &[u8]) -> bool {
+/// What a shape cuts off its picture on any edge ([MS-ODRAW] §2.3.23.1–4). `None` inside when
+/// the shape is no plain frame of a picture, which may hide more.
+fn shape_crop(body: &[u8]) -> Option<Option<Crop>> {
     let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
-    properties(tables).any(|(property, complex, value)| {
-        (CROP_TOP..=CROP_RIGHT).contains(&property) && !complex && (value as i32) > 0
-    })
+    let mut crop = Crop::default();
+    for (property, complex, value) in properties(tables) {
+        if (CROP_TOP..=CROP_RIGHT).contains(&property) && !complex && (value as i32) > 0 {
+            // Top, bottom, left, right, in parts of 65536.
+            let side = &mut crop[[1, 3, 0, 2][usize::from(property - CROP_TOP)]];
+            *side = side.max(value as i32 as f32 / 65536.);
+        }
+    }
+    if crop == Crop::default() {
+        return None;
+    }
+    let frame = records(body).any(|record| record.2 == FSP && record.1 == PICTURE_FRAME);
+    Some(frame.then_some(crop))
+}
+
+/// Whether a shape cuts anything off its picture.
+pub(crate) fn shape_cropped(body: &[u8]) -> bool {
+    shape_crop(body).is_some()
+}
+
+/// One more shape cuts a picture.
+fn cut_off(pictures: &mut HashMap<usize, Option<Crop>>, picture: usize, crop: Option<Crop>) {
+    (pictures.entry(picture).and_modify(|c| *c = both(*c, crop))).or_insert(crop);
 }
 
 /// Whether a non-patriarch shape's anchor has zero, negative, or sub-point (< 1 pt = 8 master units) width or height.
@@ -794,17 +823,15 @@ fn walk_container(
                     };
                     (shapes.covered).hide(body, base, unit, covers.is_some(), place);
                 }
-                let clipped = zero_size
-                    || !shape_has_anchor(body)
-                    || shape_zero_size(body)
-                    || shape_cropped(body);
+                let none = zero_size || !shape_has_anchor(body) || shape_zero_size(body);
+                let crop = if none { Some(None) } else { shape_crop(body) };
                 for picture in pictures {
                     shapes.named.insert(picture);
                     if allow_shown && hides.is_none() {
                         shapes.shown.insert(picture);
                     }
-                    if clipped {
-                        shapes.cropped.insert(picture);
+                    if let Some(crop) = crop {
+                        cut_off(&mut shapes.cropped, picture, crop);
                     }
                 }
                 if let (Some(slide), Some(picture)) = (slide, pib(body)) {

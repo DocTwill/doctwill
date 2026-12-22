@@ -39,6 +39,8 @@ struct Run {
 struct Cutter<'a, 'b> {
     book: &'a Book,
     sheet: &'a Sheet,
+    /// The rows of the block, blank ones too, and its merged ranges.
+    rows: &'b [u32],
     merges: &'b [Dimensions],
     /// The rows that a name reaches down to which is merged over some rows, and its column.
     tall: Vec<(u32, u32)>,
@@ -190,6 +192,7 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
     let mut cutter = Cutter {
         book,
         sheet,
+        rows: &block.rows,
         merges: &block.merges,
         tall,
         parts: Vec::new(),
@@ -312,18 +315,42 @@ impl<'a> Cutter<'a, '_> {
     /// Cuts lines beside another table where `bands` would cut a sheet that holds nothing else.
     fn stacked(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
         let sheet = self.sheet;
-        let cells = lines.iter().flat_map(|line| line.cells).map(|cell| {
-            let value = match cell.kind {
-                Kind::Text => Value::Text(sheet.shown(cell)),
-                Kind::Number => Value::Number(cell.number),
-                Kind::Date => Value::Date(cell.number.to_bits()),
-                _ => Value::Other,
-            };
-            (cell.row, cell.column, value)
+        // Rows count from the first line. Hidden ones do not count, and a wide gap is as good as a
+        // wider one.
+        let place = |line: &Line<'_>| self.rows.partition_point(|&row| row < line.row) as u32;
+        let mut rows = vec![0; lines.len()];
+        for i in 1..lines.len() {
+            let step = place(&lines[i]) - place(&lines[i - 1]);
+            rows[i] = rows[i - 1] + step.min(bands::FAR + 2);
+        }
+        let cells = lines.iter().zip(&rows).flat_map(|(line, &row)| {
+            line.cells.iter().map(move |cell| {
+                let value = match cell.kind {
+                    Kind::Text => Value::Text(sheet.shown(cell)),
+                    Kind::Number => Value::Number(cell.number),
+                    Kind::Date => Value::Date(cell.number.to_bits()),
+                    _ => Value::Other,
+                };
+                (row, cell.column, value)
+            })
         });
-        let cuts: Vec<usize> = (bands::touching(cells).into_iter())
-            .map(|row| lines.partition_point(|line| line.row < row))
+        let mut cuts: Vec<usize> = (bands::below(cells).into_iter())
+            .map(|row| rows.partition_point(|&r| r < row))
             .collect();
+        if !cuts.is_empty() {
+            // What is merged over a blank row holds the rows around it together.
+            let ends =
+                |line: &Line<'_>| Some((line.cells.first()?.column, line.cells.last()?.column));
+            let ends = lines.iter().filter_map(ends);
+            let (left, right) = ends.fold((u32::MAX, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            for merge in self.merges {
+                if merge.start.1 <= right && merge.end.1 >= left && merge.start.0 < merge.end.0 {
+                    let until = |row| cuts.partition_point(|&at| lines[at].row <= row);
+                    let inside = until(merge.start.0)..until(merge.end.0);
+                    cuts.drain(inside);
+                }
+            }
+        }
         if cuts.is_empty() {
             self.cut(lines, titles, depth);
         } else {

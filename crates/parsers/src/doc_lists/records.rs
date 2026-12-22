@@ -45,6 +45,8 @@ pub(super) struct Props {
     pub symbol: Option<(u16, u16)>,
     pub table: bool,
     pub outline: Option<u8>,
+    /// The style is Word's own for the title of a document.
+    pub title: bool,
     pub removed: bool,
     pub title_page: bool,
 }
@@ -105,6 +107,7 @@ impl Props {
         self.ilfo = self.ilfo.or(base.ilfo);
         self.depth = self.depth.or(base.depth);
         self.outline = self.outline.or(base.outline);
+        self.title |= base.title;
         self.vanish = match self.vanish {
             None | Some(0x80) => base.vanish,
             Some(0x81) if base.vanish.is_none() => Some(0x81),
@@ -338,6 +341,27 @@ pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
         .map(|(lid, _)| lid)
 }
 
+/// The level in the name of a style, as in "heading 2,h2", which the shared reader goes by.
+fn named_level(name: &[u8]) -> Option<u8> {
+    let mut units = name
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes);
+    if !b"heading "
+        .iter()
+        .all(|&c| units.next().is_some_and(|unit| unit | 32 == u16::from(c)))
+    {
+        return None;
+    }
+    let level = units
+        .next()?
+        .checked_sub(b'1'.into())
+        .filter(|&level| level < 9)?;
+    matches!(units.next(), None | Some(0 | 44)).then_some(level as u8)
+}
+
 /// [MS-DOC] §2.4.6.5: in a paragraph style, the first LPUpx after
 /// xstzName is a PAPX. Resolve base styles once, in inheritance order.
 /// Before Word 97, a name took one byte per character (not `wide`).
@@ -374,9 +398,13 @@ pub(super) fn styles(
                     props = properties(style.get(start + 4..start + 2 + n)?)?;
                 }
                 let sti = word(style, 0)? & 0xfff;
-                if (1..=9).contains(&sti) {
-                    props.outline.get_or_insert(sti as u8 - 1);
-                }
+                let level = if (1..=9).contains(&sti) {
+                    Some(sti as u8 - 1)
+                } else {
+                    style.get(fixed + 2..start).and_then(named_level)
+                };
+                props.outline = props.outline.or(level);
+                props.title = sti == 62;
                 start += 2 + n.next_multiple_of(2);
             }
             if (kind & 15 == 2 || word(style, 4)? & 15 > 1)
