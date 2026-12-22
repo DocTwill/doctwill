@@ -611,7 +611,7 @@ impl<'a> Lines<'a> {
             if line.len() > 1 {
                 let more = self.cells[row].len().checked_sub(names.len());
                 let fits = more.is_some_and(|more| more <= corner);
-                crossing += usize::from(!fits && line.iter().any(|cell| crosses(&cell)));
+                crossing += usize::from(!fits && line.iter().any(crosses));
                 all += 1;
             }
         }
