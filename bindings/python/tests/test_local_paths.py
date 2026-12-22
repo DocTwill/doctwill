@@ -563,6 +563,84 @@ def test_a_path_goes_through_procedures_and_modules(tmp_path):
     assert "opens the file Base & “\\[folder]\\d.xlsx”" in text
 
 
+RECORD = "Private Type Settings\n  Root As String\n  Who As String\n  Files(1 To 3) As String\nEnd Type\n"
+LIST = 'Set d = CreateObject("Scripting.Dictionary")\n'
+
+
+@pytest.mark.parametrize(
+    ("before", "code", "shown"),
+    [
+        (
+            RECORD,
+            (
+                'Dim s As Settings\ns.Root = "C:\\Users\\"\ns.Who = "maria.zebra"\n'
+                'Workbooks.Open s.Root & s.Who & "\\Maria Zebra\\a.xlsx"'
+            ),
+            ["sets s.Who to “[folder]”", "opens the file s.Root & s.Who & “\\[folder]\\a.xlsx”"],
+        ),
+        (
+            RECORD,
+            (
+                f'Dim s As Settings\nWith s\n.Files(2) = "{HOME}"\nEnd With\n'
+                'Workbooks.Open s.Files(2) & "\\Maria Zebra\\a.xlsx"'
+            ),
+            ["opens the file s.Files(2) & “\\[folder]\\a.xlsx”"],
+        ),
+        (
+            "",
+            'Dim f(2) As String\nf(1) = "C:\\Users\\"\nWorkbooks.Open f(1) & "maria.zebra\\a.xlsx"',
+            ["opens the file f(1) & “[folder]\\a.xlsx”"],
+        ),
+        # What one entry of a list is says nothing about the others.
+        (
+            "",
+            (
+                f'{LIST}d("root") = "{HOME}"\nd("title") = "Plans for 2026"\n'
+                'Workbooks.Open d("root") & "\\Maria Zebra\\a.xlsx"'
+            ),
+            ["for “title” to “Plans for 2026”", "for “root”) & “\\[folder]\\a.xlsx”"],
+        ),
+        (
+            "",
+            f'{LIST}d.Add "root", "{HOME}"\nWorkbooks.Open d.Item("root") & "\\Maria Zebra\\a.xlsx"',
+            ["& “\\[folder]\\a.xlsx”"],
+        ),
+        (
+            "",
+            f'For Each f In Array("{HOME}", "D:\\Zebra")\n  Workbooks.Open f & "\\Maria Zebra\\a.xlsx"\nNext',
+            ["opens the file f & “\\[folder]\\a.xlsx”"],
+        ),
+        (
+            "",
+            f'p = Split("{HOME};D:\\Zebra", ";")\nWorkbooks.Open p(0) & "\\Maria Zebra\\a.xlsx"',
+            ["opens the file p(0) & “\\[folder]\\a.xlsx”"],
+        ),
+    ],
+)
+def test_a_path_goes_through_records_and_lists(tmp_path, before, code, shown):
+    text = told(with_macros(tmp_path, f"{before}Sub Run()\n{code}\nEnd Sub"))
+    for words in shown:
+        assert words in text, text
+
+
+def test_a_path_goes_through_the_names_of_other_modules(tmp_path):
+    settings = (
+        'Public Const Root = "C:\\Users\\"\nPublic Const Who = "maria.zebra"\n'
+        "Private base As String\n"
+        "Public Property Let Folder(value As String)\n  base = value\nEnd Property\n"
+        'Public Sub Take()\n  Workbooks.Open base & "\\Maria Zebra\\b.xlsx"\nEnd Sub'
+    )
+    code = (
+        "Sub Run()\n"
+        '  Workbooks.Open Settings.Root & Settings.Who & "\\a.xlsx"\n'
+        f'  Settings.Folder = "{HOME}"\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, code, ("Settings", settings)))
+    assert "opens the file Settings.Root & Settings.Who & “\\a.xlsx”" in text
+    assert "opens the file base & “\\[folder]\\b.xlsx”" in text
+
+
 def test_words_behind_a_path_stay(tmp_path):
     code = (
         "Sub Run()\n"
@@ -583,6 +661,104 @@ def test_words_behind_a_path_stay(tmp_path):
         "sets other to folder & “[folder]”",
     ):
         assert words in text, text
+
+
+def test_a_name_of_a_file_stays_whatever_else_happens_to_its_variable(tmp_path):
+    below = (
+        "Function Below(ByVal name As String) As String\n"
+        '  Below = Environ("APPDATA") & "\\" & name & "\\"\nEnd Function'
+    )
+    code = (
+        'Sub Run()\n  Workbooks.Open Below("Maria Zebra") & "a.xlsm"\n  Kill Below("Plan 2026.xlsm")\n'
+        '  n = "Plan " & Range("B1") & ".xlsm"\n  Kill Below(n)\nEnd Sub'
+    )
+    text = told(with_macros(tmp_path, ("Places", below), code))
+    assert "opens the file Below(“[folder]”) & “a.xlsm”" in text, text
+    assert "deletes the file Below(“Plan 2026.xlsm”)" in text, text
+    assert "sets n to “Plan ” & B1 in the active workbook & “.xlsm”" in text, text
+
+
+def test_each_text_says_itself_whether_it_names_a_folder(tmp_path):
+    full = (
+        "Function Full(ByVal rest As String) As String\n"
+        '  Full = fso.BuildPath(Environ("OneDrive"), rest)\nEnd Function'
+    )
+    code = (
+        'Sub Run()\n  Workbooks.Open Full("Maria Zebra\\") & "a.xlsx"\n  ChDir Full("Zebra")\n'
+        '  title = "Plan " & Format(Date, "yyyy")\n  Workbooks.Open Full(title) & ".xlsx"\nEnd Sub'
+    )
+    text = told(with_macros(tmp_path, ("Full", full), code))
+    assert "opens the file Full(“[folder]”) & “a.xlsx”" in text
+    assert "sets title to “Plan ” & (today's date in the form yyyy)" in text
+
+
+def test_the_names_in_a_path_say_nothing_about_all_of_it(tmp_path):
+    ensure = (
+        "Sub Ensure(ByVal p As String)\n"
+        '  parts = Split(Mid$(p, 3), "\\")\n  now = "\\\\" & parts(0) & "\\" & parts(1)\n  MkDir now\nEnd Sub'
+    )
+    code = 'Sub Run()\n  where = ThisWorkbook.Path & "\\Slips 2026"\n  Ensure where\nEnd Sub'
+    text = told(with_macros(tmp_path, code, ("Folders", ensure)))
+    assert "sets where to ThisWorkbook.Path & “\\Slips 2026”" in text, text
+
+
+def test_a_call_without_a_path_keeps_its_words(tmp_path):
+    joins = (
+        "Function Joined(ByVal a As String, ByVal b As String) As String\n"
+        '  Joined = a & "\\" & b\nEnd Function'
+    )
+    code = (
+        'Sub Run()\n  Const STAR = "*"\n'
+        '  Workbooks.Open Joined("C:\\Users\\Maria Zebra", "Zebra") & "\\a.xlsx"\n'
+        '  Range("B1") = Joined("12345", "Part 7")\n  Range("B2") = Joined("<b>", "</b>")\n'
+        '  Kill Joined(ThisWorkbook.Path & "\\Slips", STAR)\n'
+        '  slips = ThisWorkbook.Path & "\\Slips"\n  Kill Joined(slips & "\\2026", STAR)\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, code, ("Formats", joins)))
+    assert "writes Joined(“12345”, “Part 7”) to B1" in text
+    assert "“[folder]”) & “\\a.xlsx”" in text and "Joined(“<b>”, “</b>”) to B2" in text
+    assert "deletes the file Joined(ThisWorkbook.Path & “\\Slips”, STAR)" in text
+    assert "deletes the file Joined(slips & “\\2026”, STAR)" in text
+
+
+def test_a_path_goes_through_the_methods_of_a_class(tmp_path):
+    store = (
+        "Public Sub Load(ByVal root As String)\n"
+        '  Workbooks.Open root & "Maria Zebra\\a.xlsx"\nEnd Sub\n'
+        "Public Sub Fetch(ByVal who As String)\n"
+        '  Workbooks.Open "C:\\Users\\" & who & "\\b.xlsx"\nEnd Sub\n'
+        "Public Function Full(ByVal name As String) As String\n"
+        '  Full = "C:\\Data\\" & name & "\\"\nEnd Function'
+    )
+    code = (
+        "Sub Run()\n  Dim s As New Store\n"
+        '  s.Load "C:\\Users\\"\n  s.Fetch "maria.zebra"\n  s.Fetch who:="maria.zebra"\n'
+        '  Workbooks.Open s.Full("Maria Zebra") & "c.xlsx"\n'
+        '  Workbooks.Open Store.Full("Maria Zebra") & "d.xlsx"\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, ("Store", store), code))
+    assert "opens the file root & “[folder]\\a.xlsx”" in text
+    assert "opens the file s.Full(“[folder]”) & “c.xlsx”" in text
+    assert "opens the file Store.Full(“[folder]”) & “d.xlsx”" in text
+
+
+def test_a_name_of_excel_says_nothing_about_a_variable(tmp_path):
+    code = (
+        "Sub Run()\n"
+        f'  path = "{HOME}"\n  Range("A1") = path\n  ActiveSheet.Name = "Overview"\n'
+        '  Workbooks.Open wb.Path & "\\Slips\\a.xlsx"\n'
+        '  Workbooks.Open Range("B1") & "\\Slips\\b.xlsx"\n'
+        '  Workbooks.Open "D:\\Zebra\\" & ActiveSheet.Name & "\\c.xlsx"\n'
+        '  Dim part As Item\n  part.Name = "Part 7"\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, "Private Type Item\n  Name As String\nEnd Type\n" + code))
+    assert "sets part.Name to “Part 7”" in text
+    assert "opens the file wb.Path & “\\Slips\\a.xlsx”" in text
+    assert "opens the file B1 in the active workbook & “\\Slips\\b.xlsx”" in text
+    assert "renames the active sheet to Overview" in text
 
 
 def test_a_macro_keeps_folders_that_are_not_local(tmp_path):

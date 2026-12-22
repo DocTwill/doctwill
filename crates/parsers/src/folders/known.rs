@@ -86,6 +86,9 @@ pub(crate) struct Routes {
     chains: Vec<Chain>,
     texts: HashSet<Rc<str>>,
     pub learns: bool,
+    /// Whether something is known about a member of something, `settings.Folder`. Its name has a dot
+    /// before it, `.folder`, and one that all files have is known by its owner, `settings.path`.
+    pub members: bool,
     /// The name of a function that gets something. What one caller does with its text says nothing
     /// about the one that others get.
     pub result: String,
@@ -103,6 +106,7 @@ impl Routes {
             return false;
         }
         let Some(known) = self.facts.get_mut(name) else {
+            self.members |= name.contains('.');
             self.facts.insert(name.to_owned(), facts);
             return true;
         };
@@ -121,7 +125,7 @@ impl Routes {
     pub fn keep(&mut self, chain: Chain) {
         match &chain.to {
             // A text without a name says all at once.
-            To::Who(Who::Name(name)) if !chain.names() => {
+            To::Who(Who::Name(name)) | To::Entry(name) if !chain.names() => {
                 let facts = chain.text(&|_| Facts::default());
                 self.add(facts, name);
             }
@@ -149,6 +153,8 @@ pub(crate) enum To {
     /// Nowhere that is known.
     Line,
     Who(Who),
+    /// Into a list.
+    Entry(String),
     /// To a command, which says what it names.
     Command(Facts),
 }
@@ -159,6 +165,8 @@ pub(crate) enum Bit {
     Known(String, Rc<str>),
     /// One of these variables and functions gives it, whole or in part.
     Names(Vec<String>),
+    /// One of the names in the path that one of them gives.
+    Cut(Vec<String>),
     Home,
     Above,
     /// The folder of the workbook.
@@ -355,18 +363,21 @@ pub(crate) fn place(facts: Facts, parts: &[Part]) -> Option<(Stands, Last)> {
 impl Chain {
     /// Whether something in it has a name.
     fn names(&self) -> bool {
-        let named = |bit| matches!(bit, &Bit::Names(_) | &Bit::Known(..));
+        let named = |bit| matches!(bit, &Bit::Names(_) | &Bit::Cut(_) | &Bit::Known(..));
         self.bits.iter().any(named)
     }
     fn parts(&self, of: &dyn Fn(&str) -> Facts) -> Vec<Part<'_>> {
+        let any = |names: &[String]| {
+            let all = names.iter().map(|name| of(name));
+            all.fold(Facts::default(), Facts::and)
+        };
         let part = |bit| match bit {
             &Bit::Slash => None,
             Bit::Text(text) => Some(Part::Text(text.into())),
             Bit::Known(_, text) => Some(Part::Text((&**text).into())),
-            Bit::Names(names) => {
-                let all = names.iter().fold(Facts::default(), |all, n| all.and(of(n)));
-                Some(all.into())
-            }
+            Bit::Names(names) => Some(any(names).into()),
+            // The first of them can be the drive.
+            Bit::Cut(names) => Some(any(names).of(Home.into()).into()),
             Bit::Home => Some(Part::HOME),
             Bit::Above => Some(Part::ABOVE),
             Bit::Own => Some(Part::OWN),
@@ -483,6 +494,20 @@ pub(crate) trait Scopes {
     /// function gets something, others can get other texts.
     fn whole(&self, name: &str) -> bool;
     fn parameter(&self, called: usize, at: usize) -> Option<String>;
+    /// Whether the records of the code have a member with this name.
+    fn member(&self, _name: &str) -> bool {
+        false
+    }
+}
+
+/// What is known about a name in a procedure. `Files.Folder` can be the variable `Folder` of a
+/// module.
+pub(crate) fn facts(own: &Routes, all: &Routes, name: &str) -> Facts {
+    let facts = own.of(name).and(all.of(name));
+    match name.strip_prefix('.') {
+        Some(member) => facts.and(all.of(member)),
+        None => facts,
+    }
 }
 
 /// Draw all conclusions from what the first pass has collected in each procedure. What all of them
@@ -491,9 +516,7 @@ pub(crate) fn solve(routes: &mut [Routes], scopes: &impl Scopes) -> Routes {
     let mut all = Routes::default();
     for (at, routes) in routes.iter().enumerate() {
         for (name, &facts) in &routes.facts {
-            if scopes.shared(at, name) {
-                share(&mut all, name, facts, scopes);
-            }
+            share(&mut all, at, name, facts, scopes);
         }
     }
     let chains: Vec<_> = routes
@@ -501,7 +524,7 @@ pub(crate) fn solve(routes: &mut [Routes], scopes: &impl Scopes) -> Routes {
         .map(|routes| std::mem::take(&mut routes.chains))
         .collect();
     let of = |routes: &[Routes], all: &Routes, at: usize, who: &Who| match who {
-        Who::Name(name) => routes[at].of(name).and(all.of(name)),
+        Who::Name(name) => facts(&routes[at], all, name),
         Who::Param(called, place) => {
             let name = scopes.parameter(*called, *place);
             let of = |routes: &Routes| name.map(|name| routes.of(&name));
@@ -513,11 +536,16 @@ pub(crate) fn solve(routes: &mut [Routes], scopes: &impl Scopes) -> Routes {
         let mut more = false;
         for (at, chains) in chains.iter().enumerate() {
             for chain in chains {
-                let To::Who(who) = &chain.to else {
-                    continue;
+                let entry;
+                let who = match &chain.to {
+                    To::Who(who) => who,
+                    To::Entry(name) => {
+                        entry = Who::Name(name.clone());
+                        &entry
+                    }
+                    To::Line | To::Command(_) => continue,
                 };
-                let known = |name: &str| routes[at].of(name).and(all.of(name));
-                let facts = chain.text(&known);
+                let facts = chain.text(&|name| facts(&routes[at], &all, name));
                 more |= tell(routes, &mut all, at, who, facts, scopes);
             }
         }
@@ -534,19 +562,20 @@ pub(crate) fn solve(routes: &mut [Routes], scopes: &impl Scopes) -> Routes {
         let mut more = false;
         for (at, chains) in chains.iter().enumerate() {
             for (i, chain) in chains.iter().enumerate() {
-                let facts = match &chain.to {
+                let use_ = match &chain.to {
                     To::Who(Who::Name(name)) if *name == routes[at].result => continue,
+                    To::Entry(_) => continue,
                     To::Who(who) => of(routes, &all, at, who).of(Facts::USE),
                     To::Command(facts) => *facts,
                     To::Line => Facts::default(),
                 };
                 let once = round == 0 && !matches!(chain.to, To::Who(_));
-                if !once && facts.without(done[at][i]).is_empty() {
+                if !once && use_.without(done[at][i]).is_empty() {
                     continue;
                 }
-                done[at][i] = facts;
-                let known = |name: &str| routes[at].of(name).and(all.of(name));
-                for (fact, name) in chain.uses(facts, &known) {
+                done[at][i] = use_;
+                let known = |name: &str| facts(&routes[at], &all, name);
+                for (fact, name) in chain.uses(use_, &known) {
                     let who = Who::Name(name.to_owned());
                     more |= tell(routes, &mut all, at, &who, fact.into(), scopes);
                 }
@@ -560,8 +589,17 @@ pub(crate) fn solve(routes: &mut [Routes], scopes: &impl Scopes) -> Routes {
 }
 const ROUNDS: usize = 32;
 
-fn share(all: &mut Routes, name: &str, facts: Facts, scopes: &impl Scopes) -> bool {
-    let facts = match facts.of(Facts::USE).is_empty() || scopes.whole(name) {
+/// Add what all procedures see, and whether it is new.
+fn share(all: &mut Routes, at: usize, name: &str, facts: Facts, scopes: &impl Scopes) -> bool {
+    let (name, whole) = match name.strip_prefix('.') {
+        Some(member) if scopes.shared(usize::MAX, member) => (member, scopes.whole(member)),
+        // Sheets, files and the fields of a form have members too, and those of Excel have other
+        // texts than the one that is told here.
+        Some(member) => (name, scopes.member(member)),
+        None if scopes.shared(at, name) => (name, scopes.whole(name)),
+        None => return false,
+    };
+    let facts = match whole {
         true => facts,
         false => facts.without(Facts::USE),
     };
@@ -581,8 +619,8 @@ fn tell(
     }
     match who {
         Who::Name(name) => {
-            let shared = scopes.shared(at, name) && share(all, name, facts, scopes);
-            routes[at].add(facts, name) || shared
+            let shared = share(all, at, name, facts, scopes);
+            !name.starts_with('.') && routes[at].add(facts, name) || shared
         }
         Who::Param(called, place) => {
             let name = scopes.parameter(*called, *place);

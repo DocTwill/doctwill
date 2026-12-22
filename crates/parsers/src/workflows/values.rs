@@ -6,7 +6,7 @@ use super::{
 };
 use crate::folders::{
     self, Last,
-    known::{Facts, Routes, Who},
+    known::{self, Facts, Routes, Who},
 };
 use regex::Regex;
 use std::{
@@ -404,7 +404,11 @@ impl Values {
     }
     /// What a variable, or the text that a function gives, has to do with local paths.
     pub fn facts(&self, name: &str) -> Facts {
-        self.routes.of(name).and(self.kept.routes.of(name))
+        known::facts(&self.routes, &self.kept.routes, name)
+    }
+    /// Whether something is known about a member of something.
+    pub fn members(&self) -> bool {
+        self.routes.members || self.kept.routes.members
     }
     /// The first pass collects what a statement says about local paths.
     pub fn learn(&mut self, learn: impl FnOnce(&Self, &mut Routes)) {

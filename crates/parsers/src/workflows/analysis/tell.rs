@@ -152,21 +152,18 @@ impl Line<'_> {
             return Some(Default::default());
         }
         let (mut all, mut uses) = (vec![], vec![]);
+        let local = self.symbols.local(&self.state.places.values, called, args);
         let mut rest = args;
-        while !rest.is_empty() {
+        for (value, at) in self.symbols.given(called, args) {
             let first = rest.first_arg();
-            let (name, value) = match first.key(1) {
-                ":=" => (format!("{} = ", first.raw(0)), &first[2..]),
-                _ => (String::new(), first),
+            let name = match first.key(1) {
+                ":=" => format!("{} = ", first.raw(0)),
+                _ => String::new(),
             };
-            let mut at = Some(all.len());
-            if first.key(1) == ":=" {
-                let mut names = self.symbols.params.get(called).into_iter().flatten();
-                at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
-            }
             let hidden = at.is_some_and(|at| self.symbols.asks(called, at))
-                || first.key(1) == ":=" && values::private(first.raw(0));
-            let facts = at.map(|at| self.symbols.handed(called, at));
+                || !name.is_empty() && values::private(first.raw(0));
+            let facts = at.filter(|_| local);
+            let facts = facts.map(|at| self.symbols.handed(called, at));
             let sheet = || {
                 let (place, n) = self.state.places.path(value, self.context)?;
                 let whole = n == value.len() && place.is_sheet() && !place.vague;
@@ -366,11 +363,12 @@ impl Line<'_> {
         }
         let (text, uses) = match own.last().map(|word| &*word.key) {
             Some("pattern") => self.built(Built::Pattern, rhs)?,
-            Some(key) if own.len() == 1 => self.words(|teller| {
-                teller.goes_to(places.values.facts(key), rhs);
+            _ => self.words(|teller| {
+                if let Some(name) = paths::filled(own) {
+                    teller.goes_to(places.values.facts(&name), rhs);
+                }
                 teller.say(rhs)
             })?,
-            _ => self.say(rhs)?,
         };
         Some((format!("sets {name} to {text}"), uses))
     }

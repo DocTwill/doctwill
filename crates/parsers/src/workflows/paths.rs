@@ -43,12 +43,13 @@ fn personal(key: &str) -> bool {
 fn closed(key: &str) -> bool {
     matches!(key, "userlibrarypath" | "templatespath")
 }
-/// Functions that give the text that they get, or a part of it.
+/// Functions that give the texts that they get, or a part of them.
 fn passes(key: &str) -> bool {
     matches!(
         key,
         "trim" | "ltrim" | "rtrim" | "ucase" | "lcase" | "strconv" | "cstr" | "cvar" | "replace"
     ) || matches!(key, "left" | "right" | "mid" | "iif" | "choose" | "switch")
+        || matches!(key, "array" | "split")
 }
 /// Those of its arguments that it can give.
 fn passed<'t, 'a>(t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
@@ -57,6 +58,7 @@ fn passed<'t, 'a>(t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
     all.retain(|_| {
         at += 1;
         match t.key(0) {
+            "array" => true,
             "iif" | "choose" => at > 1,
             "switch" => at % 2 == 0,
             _ => at == 1,
@@ -70,6 +72,81 @@ fn word(key: &str) -> bool {
         key,
         "true" | "false" | "nothing" | "empty" | "null" | "vbnullstring" | "new" | "not"
     )
+}
+
+/// Something besides a variable that the code can fill.
+struct Slot<'t> {
+    owner: &'t str,
+    name: &'t str,
+    /// It belongs to something: `settings.Folder`, `Module1.Folder`, `.Folder`. To what does not
+    /// matter, but for the members that all files and sheets have.
+    member: bool,
+    /// It is an entry of that: `folders(1)`, `names.Item("a")`, `list!a`.
+    entry: bool,
+}
+impl<'t> Slot<'t> {
+    fn of(t: &'t Words) -> Option<Self> {
+        let mut slot = Self {
+            owner: "",
+            name: "",
+            member: false,
+            entry: false,
+        };
+        let mut i = 0;
+        if identifier(t.raw(0)) {
+            slot.name = t.key(0);
+            i = 1;
+        }
+        while i < t.len() {
+            let next = t.key(i + 1);
+            match t.key(i) {
+                "(" => {
+                    slot.entry = true;
+                    i = t.after(i);
+                    continue;
+                }
+                "!" if !next.is_empty() => slot.entry = true,
+                "." if matches!(next, "item" | "items" | "keys") => slot.entry = true,
+                // What stands in the field of a form.
+                "." if matches!(next, "value" | "text") => (),
+                "." if identifier(t.raw(i + 1)) => {
+                    slot = Self {
+                        owner: slot.name,
+                        name: next,
+                        member: true,
+                        entry: false,
+                    };
+                }
+                _ => return None,
+            }
+            i += 2;
+        }
+        let cells = matches!(slot.name, "range" | "cells" | "offset" | "rows" | "columns");
+        let whose = slot.member && usual(slot.name) && slot.owner.is_empty();
+        (!slot.name.is_empty() && !cells && !whose).then_some(slot)
+    }
+    /// Its name among those of the variables. The one of a member has a dot before it.
+    fn known(&self) -> Cow<'t, str> {
+        match self.member {
+            true => member(self.owner, self.name).into(),
+            false => self.name.into(),
+        }
+    }
+}
+/// Members of files, folders and sheets.
+fn usual(name: &str) -> bool {
+    matches!(
+        name,
+        "name" | "path" | "fullname" | "title" | "caption" | "description" | "subject" | "address"
+    )
+}
+fn member(owner: &str, name: &str) -> String {
+    format!("{}.{name}", if usual(name) { owner } else { "" })
+}
+/// The name of a variable or of a member that gets a text as a whole.
+pub(super) fn filled<'t>(t: &'t Words) -> Option<Cow<'t, str>> {
+    let slot = Slot::of(t).filter(|slot| !slot.entry)?;
+    Some(slot.known())
 }
 
 /// The arguments of a call, without their names.
@@ -101,7 +178,7 @@ fn value(t: &Words, from: usize) -> usize {
 }
 
 /// Whether brackets stand in so many others that nothing is told about them.
-fn deep(t: &Words) -> bool {
+pub(super) fn deep(t: &Words) -> bool {
     let mut open = 0;
     t.iter().any(|word| {
         match &*word.key {
@@ -198,9 +275,11 @@ fn pieces<'t, 'a>(t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
 enum Seen<'t> {
     Text(Cow<'t, str>),
     Known(&'t str, &'t str),
-    Name(&'t str),
+    Name(Cow<'t, str>),
     /// A function that passes on what it gets: the variables, and whether a local path begins there.
-    Passed(Vec<&'t str>, bool),
+    Passed(Vec<Cow<'t, str>>, bool),
+    /// One that cuts the path in a variable at its separators.
+    Cut(Vec<Cow<'t, str>>),
     Home,
     Above,
     /// The folder of the workbook.
@@ -214,7 +293,12 @@ fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
     };
     let args = || list(t[1..].arguments().0);
     let number = || t.raw(2).parse::<u32>().ok().filter(|_| t.len() == 4);
-    let call = || t.len() > 2 && t.after(1) == t.len();
+    let call = || {
+        let end = t.after(1);
+        // `Split(all, ";")(0)`
+        let entry = matches!(t.key(0), "split" | "array") && t.key(end) == "(";
+        t.len() > 2 && (end == t.len() || entry && t.after(end) == t.len())
+    };
     match t.key(0) {
         "string literal" if t.len() == 1 => Seen::Text(unquoted(t.raw(0))),
         "vbcrlf" | "vbnewline" | "vbcr" | "vblf" | "vbtab" => Seen::Text("\n".into()),
@@ -245,22 +329,33 @@ fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
                 let seen = all(values, &pieces(arg));
                 for seen in seen.iter().flatten() {
                     match seen {
-                        Seen::Name(name) | Seen::Known(name, _) => names.push(*name),
-                        Seen::Passed(more, _) => names.extend(more),
+                        Seen::Name(name) => names.push(name.clone()),
+                        Seen::Known(name, _) => names.push((*name).into()),
+                        Seen::Passed(more, _) => names.extend(more.iter().cloned()),
                         _ => (),
                     }
                 }
                 home |= begins(&parts(values, seen));
             }
-            Seen::Passed(names, home)
+            let slash = |sign| match look(values, sign) {
+                Seen::Text(sign) => sign.contains(SEPARATORS),
+                Seen::Known(_, sign) => sign.contains(SEPARATORS),
+                _ => false,
+            };
+            match key == "split" && !home && args().get(1).is_some_and(|sign| slash(sign)) {
+                true => Seen::Cut(names),
+                false => Seen::Passed(names, home),
+            }
         }
-        key if !identifier(t.raw(0)) || word(key) => Seen::Gap,
-        key if t.len() == 1 => match values.get(key) {
+        key if word(key) => Seen::Gap,
+        key if t.len() == 1 && identifier(t.raw(0)) => match values.get(key) {
             Some(text) => Seen::Known(key, text),
-            None => Seen::Name(key),
+            None => Seen::Name(key.into()),
         },
-        key if call() => Seen::Name(key),
-        _ => Seen::Gap,
+        _ => match Slot::of(t) {
+            Some(slot) => Seen::Name(slot.known()),
+            None => Seen::Gap,
+        },
     }
 }
 
@@ -270,13 +365,27 @@ fn all<'t>(values: &'t Values, pieces: &[&'t Words<'_>]) -> Vec<Option<Seen<'t>>
     pieces.iter().map(look).collect()
 }
 
+/// Whether all of a text is known, and that it is no local path.
+pub(super) fn other(values: &Values, t: &Words) -> bool {
+    let mut whole = String::new();
+    let parts = parts(values, all(values, &pieces(t)));
+    let known = parts.iter().all(|part| match part {
+        Part::Text(text) => {
+            whole.push_str(text);
+            true
+        }
+        Part::Value(_) => false,
+    });
+    known && !folders::opens(&whole)
+}
+
 fn parts<'t>(values: &Values, all: Vec<Option<Seen<'t>>>) -> Vec<Part<'t>> {
     let part = |seen| match seen {
         Seen::Text(text) => Part::Text(text),
         Seen::Known(_, text) => Part::Text(text.into()),
-        Seen::Name(name) => values.facts(name).into(),
+        Seen::Name(name) => values.facts(&name).into(),
         Seen::Passed(_, true) | Seen::Home => Part::HOME,
-        Seen::Passed(..) | Seen::Gap => Part::GAP,
+        Seen::Passed(..) | Seen::Cut(_) | Seen::Gap => Part::GAP,
         Seen::Above => Part::ABOVE,
         Seen::Own => Part::OWN,
     };
@@ -317,9 +426,14 @@ fn mask(
 
 /// Whether a local path can begin in a statement: in a text, in a variable or in a folder of Excel.
 fn may(values: &Values, t: &Words) -> bool {
-    t.iter().any(|word| match &*word.key {
+    let members = values.members();
+    t.iter().enumerate().any(|(i, word)| match &*word.key {
         "string literal" => word.raw.contains(['\\', '/', ':', '~', '%']),
         _ if !word.raw.starts_with(char::is_alphabetic) => false,
+        key if members && i > 0 && t.key(i - 1) == "." => {
+            let owner = i.checked_sub(2).map_or("", |at| t.key(at));
+            personal(key) || !values.facts(&member(owner, key)).is_empty()
+        }
         key => key == "environ" || personal(key) || !values.facts(key).is_empty(),
     })
 }
@@ -391,13 +505,14 @@ pub(super) fn given(values: &Values, t: &Words, facts: Facts) -> Masks {
 
 /// Keep the texts that a statement joins.
 fn keep(values: &Values, pieces: &[&Words], to: To, routes: &mut Routes) {
-    let owned = |names: Vec<&str>| names.into_iter().map(str::to_owned).collect();
+    let owned = |names: Vec<Cow<str>>| names.into_iter().map(Cow::into_owned).collect();
     let bit = |seen| match seen {
         None => Bit::Slash,
         Some(Seen::Text(text)) => Bit::Text(text.into_owned()),
         Some(Seen::Known(name, text)) => Bit::Known(name.to_owned(), routes.text(text)),
-        Some(Seen::Name(name)) => Bit::Names(vec![name.to_owned()]),
+        Some(Seen::Name(name)) => Bit::Names(vec![name.into_owned()]),
         Some(Seen::Passed(names, false)) if !names.is_empty() => Bit::Names(owned(names)),
+        Some(Seen::Cut(names)) => Bit::Cut(owned(names)),
         Some(Seen::Passed(_, true) | Seen::Home) => Bit::Home,
         Some(Seen::Above) => Bit::Above,
         Some(Seen::Own) => Bit::Own,
@@ -432,18 +547,56 @@ pub(super) fn collect(values: &Values, t: &Words, routes: &mut Routes) {
             && let Seen::Text(text) = look(values, text)
             && text.starts_with(SEPARATORS)
         {
-            routes.add(Folder.into(), name);
+            routes.add(Folder.into(), &name);
         }
     };
     if joins {
         chains(t, &mut each);
     }
-    commands(t, &mut |fact, t| match look(values, t) {
-        Seen::Name(name) | Seen::Known(name, _) => {
-            routes.add(fact.into(), name);
-        }
-        _ => keep(values, &pieces(t), To::Command(fact.into()), routes),
+    commands(t, &mut |fact, t| {
+        let name = match look(values, t) {
+            Seen::Name(name) => name,
+            Seen::Known(name, _) => name.into(),
+            _ => return keep(values, &pieces(t), To::Command(fact.into()), routes),
+        };
+        routes.add(fact.into(), &name);
     });
+    if t.key(0) == "for" && t.key(1) == "each" && t.key(3) == "in" {
+        learn(values, &t[4..], Who::Name(t.key(2).to_owned()), routes);
+    }
+}
+
+/// Collect what goes to a member of something and into a list. Of a list nothing says which entry
+/// the code takes, so what it does with one is not said about the others.
+pub(super) fn fills(values: &Values, t: &Words, routes: &mut Routes) {
+    let adds = |at: &usize| *at > 1 && t.key(at - 1) == ".";
+    let (slot, entry, texts) = if let Some(at) = t.position("=").filter(|&at| at > 1) {
+        (Slot::of(&t[..at]), false, vec![&t[at + 1..]])
+    } else if let Some(at) = t.position("add").filter(adds) {
+        let (args, rest) = t[at + 1..].arguments();
+        let args = if args.is_empty() { rest } else { args };
+        (Slot::of(&t[..at - 1]), true, list(args))
+    } else {
+        return;
+    };
+    let Some(slot) = slot else {
+        return;
+    };
+    for text in texts {
+        let name = slot.known().into_owned();
+        match entry || slot.entry {
+            true if !deep(text) => keep(values, &pieces(text), To::Entry(name), routes),
+            true => (),
+            false => {
+                // The property of a class can have such a name, too.
+                if slot.member && usual(slot.name) {
+                    let name = format!(".{}", slot.name);
+                    learn(values, text, Who::Name(name), routes);
+                }
+                learn(values, text, Who::Name(name), routes);
+            }
+        }
+    }
 }
 
 /// Collect what is said by the text of an expression that goes to a variable or to a parameter.
@@ -453,6 +606,15 @@ pub(super) fn learn(values: &Values, t: &Words, to: Who, routes: &mut Routes) {
         return;
     }
     keep(values, &pieces(t), To::Who(to), routes);
+}
+
+/// `files.Folder = "C:\Plans"` gives this text to the property.
+pub(super) fn property(name: &str, value: &str, routes: &mut Routes) {
+    if routes.learns {
+        let bits = vec![Bit::Names(vec![format!(".{name}")])];
+        let to = To::Who(Who::Name(value.to_owned()));
+        routes.keep(Chain { bits, to });
+    }
 }
 
 /// Which arguments of a command are the paths of files and of folders.
@@ -471,6 +633,15 @@ fn takes(key: &str) -> &'static [(usize, Fact)] {
         "createfolder" | "deletefolder" | "copyfolder" | "movefolder" => &[(0, Folder)],
         _ => &[],
     }
+}
+/// Whether a method with this name can be one of the project, whatever it belongs to. Lists, files
+/// and books have the others.
+pub(super) fn own(key: &str) -> bool {
+    !matches!(
+        key,
+        "add" | "item" | "exists" | "remove" | "find" | "replace" | "copy" | "delete" | "save"
+    ) && !matches!(key, "run" | "execute" | "write" | "writeline" | "writetext")
+        && takes(key).is_empty()
 }
 /// The paths that the commands of a statement get.
 fn commands<'t, 'a>(t: &'t Words<'a>, found: &mut dyn FnMut(Fact, &'t Words<'a>)) {

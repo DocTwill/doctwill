@@ -9,12 +9,12 @@ use super::{
     paths,
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
-    values::{self, Kept, public},
+    values::{self, Kept, Values, public},
     words::{self, Built, Teller},
 };
 use crate::folders::{
     self, Last,
-    known::{self, Facts, Routes, Who},
+    known::{self, Fact, Facts, Routes, Who},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -198,6 +198,8 @@ pub(super) struct Symbols {
     qualified: Rc<HashSet<String>>,
     /// The constants that modules declare outside of their procedures.
     fixed: HashSet<String>,
+    /// The members of their records.
+    members: HashSet<String>,
     /// Procedures and those of their parameters that they use as a password.
     asked: HashSet<(usize, usize)>,
     /// What the constants of the modules have to do with local paths.
@@ -211,6 +213,35 @@ impl Symbols {
     /// What a procedure does with the text that it gets there, as far as that is a path.
     pub fn handed(&self, called: usize, at: usize) -> Facts {
         self.handed.get(&(called, at)).copied().unwrap_or_default()
+    }
+    /// What a procedure gets in a call, and for which of its parameters.
+    pub fn given<'t, 'a>(
+        &self,
+        called: usize,
+        mut args: &'t Words<'a>,
+    ) -> Vec<(&'t Words<'a>, Option<usize>)> {
+        let (names, mut all) = (self.params.get(called), vec![]);
+        while !args.is_empty() {
+            let first = args.first_arg();
+            let own = |name: &String| name.eq_ignore_ascii_case(first.raw(0));
+            all.push(match first.key(1) {
+                ":=" => (&first[2..], names.and_then(|all| all.iter().position(own))),
+                _ => (first, Some(all.len())),
+            });
+            args = args.get(first.len() + 1..).unwrap_or_default();
+        }
+        all
+    }
+    /// Whether a call can hand over a path. In another one of the same procedure the beginning of a
+    /// path can stand where this one has a word.
+    pub fn local(&self, values: &Values, called: usize, args: &Words) -> bool {
+        let home = |at| self.handed(called, at).has(Fact::Home);
+        let given = self.given(called, args);
+        let mut begins = given
+            .iter()
+            .filter(|(_, at)| at.is_some_and(home))
+            .peekable();
+        begins.peek().is_none() || begins.any(|(value, _)| !paths::other(values, value))
     }
     /// Whether a procedure gets a password there, by its name or by what it is used for.
     pub fn asks(&self, called: usize, at: usize) -> bool {
@@ -473,6 +504,9 @@ impl known::Scopes for Shared<'_> {
     }
     fn parameter(&self, called: usize, at: usize) -> Option<String> {
         Some(self.symbols.params.get(called)?.get(at)?.to_lowercase())
+    }
+    fn member(&self, name: &str) -> bool {
+        self.symbols.members.contains(name)
     }
 }
 
@@ -760,6 +794,13 @@ fn trace(
                     if !state.params.is_empty() {
                         state.places.values.routes.result = words.key(i).to_owned();
                     }
+                    if words.key(0) == "property"
+                        && words.key(1) != "get"
+                        && let Some((value, _)) = proc.gets.last()
+                    {
+                        let routes = &mut state.places.values.routes;
+                        paths::property(words.key(i), &value.to_lowercase(), routes);
+                    }
                     state.places.login = proc.login;
                     state.places.typed = std::mem::take(&mut proc.typed);
                     current = Some(proc);
@@ -791,6 +832,11 @@ fn trace(
                     match (words.key(0), words.key(1)) {
                         ("type", _) => fields = true,
                         ("end", "type") => fields = false,
+                        (name, "as" | "(") if fields => {
+                            if collect && symbols.members.len() < PROCEDURES {
+                                symbols.members.insert(name.to_owned());
+                            }
+                        }
                         ("const" | "enum" | "declare" | "event", _) => (),
                         (first, _) if !fields && (first == "dim" || words.len() < t.len()) => {
                             let names = if first == "dim" { &words[1..] } else { words };
@@ -1471,18 +1517,7 @@ impl State {
         self.change(Update::Globals);
         // Only a variable on its own, or an entry of one, can be changed there. An expression
         // such as `sheet.Cells(1, 2).Value` hands over a copy.
-        let mut rest = arguments(args);
-        let mut place = 0;
-        while !rest.is_empty() {
-            let first = rest.first_arg();
-            let (value, at) = if first.key(1) == ":=" {
-                let name = |name: &String| name.eq_ignore_ascii_case(first.raw(0));
-                let names = symbols.params.get(index);
-                (&first[2..], names.and_then(|all| all.iter().position(name)))
-            } else {
-                (first, Some(place))
-            };
-            place += 1;
+        for (value, at) in symbols.given(index, arguments(args)) {
             // What the first pass has shown to stay the same there.
             if self.collect
                 && let Some(at) = at
@@ -1502,7 +1537,6 @@ impl State {
                     tally.passed.push((index, at));
                 }
             }
-            rest = rest.get(first.len() + 1..).unwrap_or_default();
         }
     }
     fn forget(&mut self) {
@@ -1759,6 +1793,60 @@ impl Line<'_> {
         self.state.called(index, args, self.symbols);
         true
     }
+    /// The texts that go to procedures of the project within a statement, by what these do with them.
+    fn hands(&mut self, t: &Words) {
+        let collect = self.state.collect;
+        if !collect && self.symbols.handed.is_empty() || paths::deep(t) {
+            return;
+        }
+        let mut names = true;
+        for i in 0..t.len() {
+            let (member, name) = (i > 0 && t.key(i - 1) == ".", t.raw(i));
+            names &= t.key(i) == "." || identifier(name);
+            let open = t.key(i + 1) == "(";
+            // `store.Save "Slips", 7`
+            let alone = names && member && !matches!(t.key(i + 1), "" | "." | "=");
+            if !identifier(name) || collect && !member || !open && !alone {
+                continue;
+            }
+            let symbols = self.symbols;
+            let called = match member {
+                false => symbols.lookup(&self.proc.module, name),
+                true => (i > 1)
+                    .then(|| symbols.lookup("", &format!("{}.{name}", t.raw(i - 2))))
+                    .flatten()
+                    .or_else(|| paths::own(t.key(i)).then(|| symbols.lookup("", name))?),
+            };
+            let Some(called) = called else {
+                continue;
+            };
+            let args = match open {
+                true => t[i + 1..].arguments().0,
+                false => &t[i + 1..],
+            };
+            let places = &mut self.state.places;
+            if !collect && !symbols.local(&places.values, called, args) {
+                continue;
+            }
+            for (value, at) in symbols.given(called, args) {
+                let Some(at) = at.filter(|_| !value.is_empty()) else {
+                    continue;
+                };
+                if collect {
+                    let learn = |values: &Values, routes: &mut Routes| {
+                        paths::learn(values, value, Who::Param(called, at), routes);
+                    };
+                    places.values.learn(learn);
+                } else if let facts = symbols.handed(called, at)
+                    && !facts.is_empty()
+                {
+                    places
+                        .masks
+                        .extend(paths::given(&places.values, value, facts));
+                }
+            }
+        }
+    }
     fn reads(&mut self, t: &Words) {
         let mut i = 0;
         while i < t.len() {
@@ -1949,6 +2037,7 @@ impl Line<'_> {
         } else {
             places.masks.extend(paths::masks(&places.values, t));
         }
+        self.hands(t);
         match (t.key(0), t.key(1)) {
             ("attribute", _) => {
                 if t.key(1) == self.proc.name.to_lowercase()
@@ -2369,6 +2458,10 @@ impl Line<'_> {
                 self.state.change(Update::Variable(t.key(at - 1)));
                 self.state.change(Update::Variable(t.key(at - 1)));
             }
+        }
+        if self.state.collect {
+            let values = &mut self.state.places.values;
+            values.learn(|values, routes| paths::fills(values, t, routes));
         }
         if t.key(0) == "exit" {
             if matches!(t.key(1), "sub" | "function" | "property") {
