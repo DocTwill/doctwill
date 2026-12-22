@@ -75,6 +75,18 @@ def test_a_dash_without_words_below_an_item_is_no_item(tmp_path: Path):
     assert [line for line in lines if line.startswith(("-", " "))] == ["- Repairs of the year"]
 
 
+def test_a_circle_in_the_place_of_a_word_is_no_sign_of_a_list(tmp_path: Path):
+    lines = [
+        [0, 0, "ville, the ", 0, "th of May"],
+        [0, "h", 0, " in the evening"],
+        [0, "Flour for ", 0, "ville"],
+    ]
+    text = document(tmp_path, [[BEFORE], [], *lines, [], [BEFORE]], "ABCDEF+Garamond", "○")
+    assert "○○ville, the ○th of May" in text
+    assert "○h○ in the evening" in text
+    assert "- Flour for ○ville" in text
+
+
 def test_a_row_of_boxes_is_no_item(tmp_path: Path):
     lines = [[BEFORE], [0, " every day  ", 0, " on Mondays  ", 0, " never"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐")
@@ -130,6 +142,21 @@ def test_the_same_sign_at_both_ends_of_a_line_adorns_it(tmp_path: Path):
     # The hyphen of a word that goes on in the next line is no such sign.
     lines = [[BEFORE], [0, " the keys of the ware-"], ["house and of the mill"], [BEFORE]]
     assert "- the keys of the warehouse and of the mill" in document(tmp_path, lines, "ABCDEF+Garamond", "-")
+
+
+def test_an_item_goes_on_behind_the_dash_at_the_end_of_its_line(tmp_path: Path):
+    lines = [
+        "- flour - one sack from the mill by the river, and one from the town;",
+        "- butter, which is kept in the cold cellar of the lodge by the gate -",
+        "two boxes from the farm on the hill;",
+        "- honey - ten jars from the garden.",
+    ]
+    text = page(tmp_path, [*body(72, "The cart brings on Monday:"), *body(86, *lines)])
+    items = [line for line in text.split("\n") if line.startswith("- ")]
+    assert len(items) == 3
+    assert items[1].startswith("- butter, which") and items[1].endswith(
+        "two boxes from the farm on the hill;"
+    )
 
 
 def test_the_words_between_dots_are_no_items(tmp_path: Path):

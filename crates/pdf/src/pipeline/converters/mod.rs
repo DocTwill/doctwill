@@ -19,7 +19,7 @@ mod tagged;
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use marks::{list_sign, may_mark, speaks, tick_box};
+pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
 pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;

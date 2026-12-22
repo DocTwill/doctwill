@@ -12,7 +12,8 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, depth, list_sign, may_mark, numbered_title, speaks, tick_box, unmarked,
+            Items, Look, adorned, depth, list_sign, may_mark, numbered_title, speaks, tick_box,
+            unmarked,
         },
     },
 };
@@ -207,8 +208,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let text = self.pieces[0].bits[0].text;
         text.split_whitespace().next().unwrap_or("")
     }
-    // A bullet stands apart from the word after it: in ◦C the circle is a degree. A row of boxes
-    // stands before the answers to one question.
+    // A bullet stands apart from the word after it: in ◦C the circle is a degree.
     fn bullet(&self) -> bool {
         let bits = &self.pieces[0].bits;
         let apart = || {
@@ -216,12 +216,11 @@ impl<'a, 'b> Line<'a, 'b> {
             let apart = || next.is_none_or(|next| paint::space(&bits[0], next) == " ");
             bits[0].apart().unwrap_or_else(apart)
         };
-        let row = || {
-            let text = self.pieces.iter().flat_map(|p| &p.bits).map(|b| b.text);
-            let boxes = text.flat_map(str::chars).filter(|c| tick_box(*c));
-            bits[0].text.starts_with(tick_box) && boxes.take(3).count() == 3
+        let adorned = || {
+            let text: Vec<String> = self.pieces.iter().map(|p| p.text()).collect();
+            adorned(&text.join(" "))
         };
-        self.sign || bits[0].text.starts_with(bullet) && apart() && !row()
+        self.sign || bits[0].text.starts_with(bullet) && apart() && !adorned()
     }
     fn last(&self) -> &str {
         self.pieces
