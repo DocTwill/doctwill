@@ -39,11 +39,22 @@ pub(super) struct Run {
 /// The runs that a deck is read in, or none if it is read in one go. Their lists and directories
 /// stand behind the package, which ends where it did.
 pub(super) fn runs(package: &mut Joined<Bytes>) -> Vec<Run> {
-    /// The markup that pays for one run more: each has layouts, masters and a directory to read.
+    let markup = |folders: &[&[u8]]| held::markup(package.view(), folders).unwrap_or(0);
+    let others = markup(&[b"ppt/slideLayouts/", b"ppt/slideMasters/"]);
+    let more = more(markup(&[b"ppt/slides/"]), others);
+    split(package, 1 + threads::free(more))
+}
+
+/// How many runs more than one pay for a deck, by the markup of its slides and of its layouts and
+/// masters, which each run reads again.
+fn more(slides: u64, others: u64) -> usize {
+    /// The markup of slides that pays for a run.
     const EACH: u64 = 32 << 10;
-    let markup = held::markup(package.view(), b"ppt/slides/").unwrap_or(0);
-    let wanted = usize::try_from(markup / EACH).unwrap_or(usize::MAX);
-    split(package, 1 + threads::free(wanted.saturating_sub(1)))
+    /// So much may be read again in all, or as much as the slides have.
+    const AGAIN: u64 = 4 << 20;
+    let more = (slides / EACH).saturating_sub(1);
+    let more = more.min(slides.max(AGAIN) / others.max(1));
+    usize::try_from(more).unwrap_or(usize::MAX)
 }
 
 fn split(package: &mut Joined<Bytes>, count: usize) -> Vec<Run> {
@@ -608,6 +619,23 @@ mod tests {
             }
         }
         assert!(enough > 9 && short > 9, "{enough} {short}");
+    }
+
+    #[test]
+    fn more_runs_have_to_pay() {
+        const K: u64 = 1 << 10;
+        for (slides, others, runs) in [
+            (0, 0, 0),
+            (63 * K, 90 * K, 0),
+            (64 * K, 90 * K, 1),
+            (640 * K, 90 * K, 19),
+            // A thousand layouts and a master with 30,000 shapes.
+            (900 * K, 12_000 * K, 0),
+            (900 * K, 2_000 * K, 2),
+            (24_000 * K, 12_000 * K, 2),
+        ] {
+            assert_eq!(more(slides, others), runs, "{slides} {others}");
+        }
     }
 
     #[test]

@@ -31,7 +31,8 @@ with warnings.catch_warnings(record=True) as heard:
         said["document"] = doctwill.load(sys.argv[1]).to_dict()
         for to in ("text", "markdown", "chunks"):
             said[to] = doctwill.convert(sys.argv[1], to=to)
-        said["passages"] = [passage.to_dict() for passage in doctwill.ingest(sys.argv[1])]
+        for read in doctwill.ingest(sys.argv[1]):
+            said["passages"] = [read.status, read.warnings, read.hidden_content, read.chunks, list(read.records())]
     except Exception as error:
         said["error"] = repr(error)
 said["heard"] = [str(warning.message) for warning in heard]

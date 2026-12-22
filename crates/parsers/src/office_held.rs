@@ -322,13 +322,13 @@ fn entry(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<En
     })
 }
 
-/// How long the XML parts in a folder are together, if the package is an ordinary one.
-pub(super) fn markup(bytes: View<'_>, folder: &[u8]) -> Option<u64> {
+/// How long the XML parts in these folders are together, if the package is an ordinary one.
+pub(super) fn markup(bytes: View<'_>, folders: &[&[u8]]) -> Option<u64> {
     let (_, records) = directory(bytes)?;
     let mut total = 0;
     for at in records {
-        let file = name(bytes, at)?.strip_prefix(folder);
-        if file.is_some_and(|file| file.ends_with(b".xml")) {
+        let name = name(bytes, at)?;
+        if name.ends_with(b".xml") && folders.iter().any(|folder| name.starts_with(folder)) {
             total += u64::from(u32_at(bytes.rest(at)?, 24)?);
         }
     }
