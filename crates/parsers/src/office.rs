@@ -725,7 +725,7 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -845,7 +845,10 @@ fn read(
     let mut signs = Signs::new((ir.sections.iter().zip(pages).map(shown)).filter(|_| known));
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
-        deck_pictures.put(index, &mut section.elements);
+        if kind == Office::Ppt {
+            // Each picture is named by its place among those of its slide.
+            origins.push(deck_pictures.put(index, &mut section.elements, session.media()));
+        }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
             text::entitle(&mut section.elements);
@@ -980,7 +983,7 @@ fn read(
                 }
             }
             feet.element(index + 1, at, start..out.doc.blocks.len());
-            if let Some(id) = id
+            if let Some(id) = id.filter(|_| kind == Office::Pptx)
                 && out.doc.blocks.len() > start
             {
                 // Element ranges include every paragraph in a text box and every row of a chart.
