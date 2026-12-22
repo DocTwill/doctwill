@@ -874,11 +874,13 @@ fn render(
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
     };
+    let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let kind = if kind == Kind::Text && text::is_caption(text.trim_matches('*')) {
+        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind

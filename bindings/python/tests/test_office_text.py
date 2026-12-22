@@ -942,6 +942,35 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_the_caption_style_names_a_caption_in_any_language(tmp_path):
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/></w:style>'
+        for i, name in (("Beschriftung", "caption"), ("Abbildungsverzeichnis", "table of figures"))
+    )
+    caption, entry = (f'<w:pStyle w:val="{i}"/>' for i in ("Beschriftung", "Abbildungsverzeichnis"))
+    rows = [[paragraph("Stadt"), paragraph("Regen in Millimetern")]]
+    rows += [[paragraph(f"Ort {i}"), paragraph(f"{i} {'mm am Tag ' * 9}")] for i in range(80)]
+    marked = paragraph(run("Tabelle 7: Niederschlag im Mai") + reference("footnote", 2), caption)
+    note = f'<w:footnote w:id="2">{paragraph("Gemessen um sieben Uhr.")}</w:footnote>'
+    body = paragraph("Figure 1 The harbour", entry) + paragraph("Es regnete viel.")
+    body += marked + table(*rows) + paragraph("Im Juni blieb es trocken.")
+    path = tmp_path / "regen.docx"
+    path.write_bytes(word(body, styles=styles, footnotes=note))
+    doc = doctwill.load(path)
+    kinds = [(b["kind"], block_text(doc, b)[:30]) for b in doc.blocks if not b["kind"].startswith("table")]
+    assert kinds == [
+        ("text", "Figure 1 The harbour"),
+        ("text", "Es regnete viel."),
+        ("caption", "Tabelle 7: Niederschlag im Mai"),
+        ("text", "[^1]: Gemessen um sieben Uhr."),
+        ("text", "Im Juni blieb es trocken."),
+    ]
+    # Every part of the long table names it.
+    [result] = doctwill.ingest(path, chunk_size=2048)
+    parts = [chunk["text"] for chunk in result.chunks if "| Ort " in chunk["text"]]
+    assert len(parts) > 1 and all("Tabelle 7: Niederschlag im Mai" in part for part in parts)
+
+
 def test_a_drop_cap_stands_in_its_word():
     def cap(letters, kind, wrapper="{}"):
         frame = (

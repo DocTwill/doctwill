@@ -388,6 +388,19 @@ pub(super) fn entitle(elements: &mut [Element]) {
     }
 }
 
+/// Whether a paragraph names a table or a picture, where its style says so. Word has a style for
+/// captions, in any language, and one for the entries of a list of figures, which repeat them.
+pub(super) fn captions(element: &Element) -> Option<bool> {
+    let Element::Paragraph(p) = element else {
+        return None;
+    };
+    let style = p.style.as_deref()?;
+    if style.eq_ignore_ascii_case("caption") {
+        return Some(true);
+    }
+    (style.eq_ignore_ascii_case("table of figures")).then_some(false)
+}
+
 /// Whether a paragraph with this text names a table or a figure.
 pub(super) fn is_caption(text: &str) -> bool {
     ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
@@ -418,7 +431,7 @@ pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
                         holds[at] = matches!(elements.get(at + 1), Some(Element::Image(_)));
                         return None;
                     }
-                    if is_caption(text) {
+                    if captions(element).unwrap_or_else(|| is_caption(text)) {
                         Part::Caption
                     } else {
                         Part::Other
