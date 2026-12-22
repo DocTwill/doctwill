@@ -917,6 +917,7 @@ dependencies = [
  "mimalloc",
  "pyo3",
  "pythonize",
+ "regex-syntax",
  "serde",
  "tiktoken-rs",
  "zip",
