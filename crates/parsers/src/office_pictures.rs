@@ -38,6 +38,18 @@ Deskripsi dibuat secara otomatis|Konten yang dihasilkan AI mungkin salah
 تم إنشاء الوصف تلقائياً|قد يكون المحتوى الذي تم إنشاؤه بواسطة الذكاء الاصطناعي غير صحيح
 התיאור נוצר באופן אוטומטי|תוכן בינה מלאכותית גנרטיבית עשוי להיות שגוי";
 
+/// Take a picture out of a frame that holds nothing else.
+pub(super) fn unframe(elements: &mut [Element]) {
+    for element in elements {
+        if let Element::TextBox(frame) = element
+            && let [Element::Image(_)] = frame.content.as_slice()
+            && let Some(picture) = frame.content.pop()
+        {
+            *element = picture;
+        }
+    }
+}
+
 /// Remove the descriptions that nobody wrote. With `once`, copies of a picture
 /// on one slide are described one time.
 pub(super) fn describe(elements: &mut [Element], once: bool) {

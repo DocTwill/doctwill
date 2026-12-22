@@ -13,7 +13,7 @@ use quick_xml::{
 use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -637,7 +637,7 @@ impl RichSpaces {
     }
 }
 
-fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -> bool {
+fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
     let Ok(file) = archive.by_name(part) else {
         return false;
     };
@@ -987,7 +987,7 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
     index(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?)
 }
 
-pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetIndex> {
+pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<WorksheetIndex> {
     let workbook = crate::tree::text(&mut archive, "xl/workbook.xml")?;
     let rels = crate::tree::text(&mut archive, "xl/_rels/workbook.xml.rels")?;
     if [&workbook, &rels]
@@ -1216,8 +1216,8 @@ pub(super) fn without_unlinked(bytes: &[u8], missing: &mut Vec<String>) -> Resul
 /// A copy of a package for the reader of the cells only, kept in memory. `main` is the new text of
 /// the workbook part, and `edit` gives that of each of the `parts`. All source identities and links
 /// come from the original.
-pub(super) fn rewrite(
-    zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn rewrite<R: Read + Seek>(
+    zip: ZipArchive<R>,
     main: Option<&str>,
     parts: &HashSet<String>,
     edit: impl FnMut(&str, String) -> Result<String>,
@@ -1228,8 +1228,8 @@ pub(super) fn rewrite(
 /// A replacement has already been checked by its own parser. Its
 /// original may end halfway through a UTF-8 character. Never decode
 /// that discarded suffix a second time.
-pub(super) fn replace(
-    mut zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn replace<R: Read + Seek>(
+    mut zip: ZipArchive<R>,
     replacement: Option<(&str, &str)>,
     parts: &HashSet<String>,
     mut edit: impl FnMut(&str, String) -> Result<String>,

@@ -449,6 +449,42 @@ def _pieces(x, y, text, count=8):
     return f"% {text}\n" + "".join(f"q {clip}W n\n{_part(x, y, text, *part)}Q\n" for clip, part in paint)
 
 
+# Letters of a plotter, on a grid of four by six. Each line of one is a path of its own.
+STROKES = {
+    "A": ["0 0 2 6 4 0", "1 2 3 2"],
+    "D": ["0 0 0 6 2 6 4 4 4 2 2 0 0 0"],
+    "E": ["4 0 0 0 0 6 4 6", "0 3 3 3"],
+    "I": ["2 0 2 6"],
+    "K": ["0 0 0 6", "4 6 0 3 4 0"],
+    "L": ["0 6 0 0 4 0"],
+    "N": ["0 0 0 6 4 0 4 6"],
+    "O": ["1 0 0 2 0 4 1 6 3 6 4 4 4 2 3 0 1 0"],
+    "R": ["0 0 0 6 3 6 4 5 4 4 3 3 0 3", "2 3 4 0"],
+    "S": ["4 5 3 6 1 6 0 5 1 3 3 3 4 1 3 0 1 0 0 1"],
+    "T": ["0 6 4 6", "2 6 2 0"],
+    "W": ["0 6 1 0 2 4 3 0 4 6"],
+    "_": ["0 0 4 0"],
+}
+
+
+def _drawn(x, y, text, paint="S"):
+    """A text in capital letters that is drawn as lines. Each letter is 7.2 wide."""
+    out = "0.6 w\n"
+    for letter in text:
+        for stroke in STROKES.get(letter, []):
+            way = [float(v) * 1.35 for v in stroke.split()]
+            points = [f"{x + a:.2f} {y + b:.2f}" for a, b in zip(way[::2], way[1::2])]
+            out += f"{points[0]} m {' '.join(f'{point} l' for point in points[1:])} {paint}\n"
+        x += 7.2
+    return out
+
+
+def _behind(drawing, text="LEAK_IN_A_LAYER"):
+    """A page with a drawing, and a text at its place that is not painted, in a font whose letters are 7.2 wide."""
+    content = f"{BODY}{drawing}q 3 Tr\n{_wide(72, 600, text)}Q\n"
+    return content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"
+
+
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
 SHEET = "1 g 0 0 612 792 re f 0 g\n"
@@ -987,6 +1023,43 @@ UNSEEN = {
     ),
     # Not painted at all, and no picture that shows it.
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
+    # Letters drawn as lines, with their text behind them.
+    "drawn letters": _behind(_drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"),
+    "drawn letters in single strings": (
+        "% SEEN_DRAWN\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN LINES")
+        + "3 Tr "
+        + "".join(_t(72 + 7.2 * n, 600, letter) for n, letter in enumerate("SEEN_DRAWN LINES")),
+    ),
+    "drawn letters in white on black": _behind(
+        "60 590 300 30 re f 1 G " + _drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"
+    ),
+    # A curve has as many corners as a sentence has letters, but it is no letter.
+    "a curve": _behind(
+        "0.6 w 60 604 m " + " ".join(f"{60 + n} {604 + n % 7} l" for n in range(300)) + " S\n"
+    ),
+    "a curve in pieces": _behind(
+        "0.6 w " + "".join(f"{60 + n} {604 + n % 7} m {61 + n} {604 + (n + 1) % 7} l S\n" for n in range(300))
+    ),
+    "a row of dashes": _behind("".join(f"{70 + 7.2 * n:.1f} 603 5 1 re f\n" for n in range(20))),
+    "drawn letters in the colour of the page": _behind("1 G " + _drawn(72, 600, "LEAK_IN_A_LAYER")),
+    "drawn letters under a sheet": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER") + "1 g 60 590 300 30 re f\n"),
+    "drawn letters without paint": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER", "n")),
+    "drawn letters that are cut off": _behind(
+        "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"
+    ),
+    "a text that goes on after its drawn letters": _behind(
+        _drawn(72, 600, "SEEN_TOTAL LINES"), "SEEN_TOTAL LINES " + "LEAK " * 3
+    ),
+    # Some words of a long line lie at the figures of a chart.
+    "a text with two words at drawn letters": _behind(_drawn(72, 600, "LINE NOTE"), "LEAK " * 9),
+    # The line under a link is no letter, and a space without width has none.
+    "a space without width over a line": (
+        BODY + "% LEAK\n72 598 3 5 re f q 3 Tr\n" + _wide(72, 600, "\u200b") + "Q\n",
+        *("", "", WIDE_FONT | {9: WIDE_FONT[9].replace(b"<0020> <007E> <0020>", b"<0020> <200B> <0020>")}),
+        *("", "0 0 612 792", "/F2 6 0 R"),
+    ),
     # All that is left of a scan without its pictures.
     "not painted on an empty page": (
         "1 g 0 0 612 792 re f BT 3 Tr /F1 12 Tf 72 600 Td (SEEN_layer) Tj ET\n",

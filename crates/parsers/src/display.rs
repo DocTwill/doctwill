@@ -10,7 +10,7 @@ use ooxml_numfmt::{
     ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, FormatPart},
     date_serial::{serial_to_date, serial_to_time, serial_to_weekday},
 };
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 /// Excel's last day, 9999-12-31, is 2,958,465.
 const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
@@ -242,10 +242,39 @@ fn marks(parts: &[FormatPart]) -> String {
     marks
 }
 
+/// The same format code with an empty text in front of each slash that is text, in quotes or behind a
+/// backslash, and follows a digit. In `0000\/00\/00` it writes 2026/03/14, but the library takes every
+/// slash between digits for the bar of a fraction.
+fn slashes(code: &str) -> Cow<'_, str> {
+    if !code.contains("\\/") && !code.contains("\"/\"") {
+        return Cow::Borrowed(code);
+    }
+    let (mut text, mut rest, mut digits) = (String::new(), code, false);
+    while let Some(c) = rest.chars().next() {
+        let inner = &rest[c.len_utf8()..];
+        let end = match c {
+            '"' | '[' => inner
+                .find(if c == '"' { '"' } else { ']' })
+                .map(|end| end + 1),
+            '\\' | '_' | '*' => inner.chars().next().map(char::len_utf8),
+            _ => Some(0),
+        };
+        let (part, after) = rest.split_at(end.map_or(rest.len(), |end| c.len_utf8() + end));
+        if digits && matches!(part, "\\/" | "\"/\"") {
+            text.push_str("\"\"");
+        }
+        digits |= matches!(c, '0' | '#' | '?');
+        text.push_str(part);
+        rest = after;
+    }
+    Cow::Owned(text)
+}
+
 /// A number format, or nothing when it cannot be read. The library cuts some codes after their first
 /// byte and panics where a longer letter stands there. Such a code is one more that it cannot read.
 pub(crate) fn read(code: &str) -> Option<NumberFormat> {
-    quietly(|| NumberFormat::parse(code)).ok()?.ok()
+    let code = slashes(code);
+    quietly(|| NumberFormat::parse(&code)).ok()?.ok()
 }
 
 impl Section {
@@ -1049,6 +1078,15 @@ mod tests {
             ("#,##0,", 1234500.0, "1,235"),
             ("0.0,,\"M\"", 1250000.0, "1.3M"),
             ("# ?/?", 1.25, "1 1/4"),
+            // a slash that is text between digits
+            ("0000\\/00\\/00", 20260314.0, "2026/03/14"),
+            ("0000\"/\"00\"/\"00", 20260314.0, "2026/03/14"),
+            ("\\(000\\)\\/000\\-0000", 2125550123.0, "(212)/555-0123"),
+            ("000\\/00;-000\\/00", -12345.0, "-123/45"),
+            ("0.00\\/0", 1.234, "1.23/4"),
+            ("0\\/\"%\"", 7.0, "7/%"),
+            ("0\" km/h\"", 120.0, "120 km/h"),
+            ("yyyy\\/mm\\/dd", 46095.0, "2026/03/14"),
             ("0.0E+00", 0.00012345, "1.2E-04"),
             ("00000", 501.0, "00501"),
             ("General\" kg\"", 1.4300000000000002, "1.43 kg"),
