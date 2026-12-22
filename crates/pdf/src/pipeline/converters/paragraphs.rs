@@ -22,6 +22,8 @@ pub(super) const TITLE: usize = 200;
 const ENTRY: usize = 4;
 /// How far the lines of an item can hang behind its sign, in sizes of their letters.
 const HANG: f32 = 6.;
+/// How far the first line of a paragraph can be set in, in sizes of its letters.
+const INDENT: f32 = 3.;
 /// The letters that a label before an item can have.
 const LABEL: usize = 8;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
@@ -458,11 +460,13 @@ impl<'a> Column<'a> {
         last.is_some_and(|last| (i..=last).all(goes_on))
     }
 
-    /// Whether the line above had no room for the first letter of this one.
+    /// Whether the line above had no room for the first letter of this one. A line at the right edge
+    /// or in the middle has its room before its beginning.
     fn full(&self, i: usize) -> bool {
         i == 0 || {
             let (a, b) = (&self.lines[i - 1], &self.lines[i]);
-            self.edges(i).0.min(self.edge(i)) - a.x1 < b.needs * b.em
+            let behind = self.edges(i).0.min(self.edge(i)) - a.x1;
+            behind < b.needs * b.em && a.x0 - b.x0 < INDENT * b.em
         }
     }
 

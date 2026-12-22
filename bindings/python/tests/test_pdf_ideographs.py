@@ -154,6 +154,16 @@ def test_a_sign_that_begins_no_line_takes_its_letter_along(canvas):
         assert TEXT[0][:-2] + "倍」、" + TEXT[1][4:] in text
 
 
+@pytest.mark.parametrize("letters, blank", [(1, ""), (2, ""), (5, " ")])
+def test_a_line_that_begins_far_to_the_right_had_room(canvas, letters, blank):
+    """The date at the right edge above a name. The first line of a paragraph is set in as well, by a letter or two."""
+    lines = ["令和三年五月七日金曜日午前"[: 14 - letters], "青空町立図書館本館受付係御中"]
+    for i, line in enumerate(lines):
+        show(canvas, 432 - SIZE * len(line), 640 - 18 * i, line)
+    for text in read(canvas):
+        assert blank.join(lines) in text
+
+
 def test_the_number_of_an_item_begins_a_text_of_its_own(canvas):
     lines = [
         "この規約は会員の権利と義務を定め、会の運営に役立てるものと",
