@@ -1787,7 +1787,7 @@ enum Role {
     Shape {
         hidden: Option<bool>,
         parent_shape: Option<usize>,
-        undo: [usize; 6],
+        undo: [usize; 7],
         /// How many pictures the slide had before it.
         blips: usize,
     },
@@ -1798,6 +1798,18 @@ enum Role {
     /// A field for the number of the slide.
     Number,
     Text(bool),
+    /// The words of a shape or a cell, a paragraph of them, and a run of that.
+    Body,
+    Paragraph,
+    Run,
+    /// The look of a run, or of a line break: where its content begins, whether it says more, and
+    /// how many pictures the slide had before it.
+    Look(usize, bool, usize),
+    /// The look of a box or a line: where its content begins, the first frame in it, and how many
+    /// frames and pictures the slide had before it.
+    Outline(usize, Option<Range<usize>>, [usize; 2]),
+    /// What nobody asks for unless it holds a picture. A crop of that one counts everywhere.
+    Idle(usize),
 }
 
 struct Open {
@@ -1818,12 +1830,16 @@ pub(super) struct Slide {
     hidden: usize,
     /// Hidden shapes that hold a picture, counted as above.
     pictures: usize,
-    /// The pictures met so far.
+    /// The pictures met so far, and the frames.
     blips: usize,
+    frames: usize,
+    /// What neither the shared reader nor a later pass looks at: colours, outlines, fonts, and what
+    /// follows the shapes. It makes up a third of the slides of most decks.
+    idle: Edits,
 }
 
 impl Slide {
-    fn lengths(&self) -> [usize; 6] {
+    fn lengths(&self) -> [usize; 7] {
         let Self {
             current: _,
             edits,
@@ -1833,6 +1849,8 @@ impl Slide {
             hidden,
             pictures,
             blips: _,
+            frames: _,
+            idle,
         } = self;
         [
             edits.len(),
@@ -1841,16 +1859,24 @@ impl Slide {
             *count,
             *hidden,
             *pictures,
+            idle.len(),
         ]
     }
 
-    fn undo(&mut self, [edits, positions, shapes, count, hidden, pictures]: [usize; 6]) {
+    fn undo(&mut self, [edits, positions, shapes, count, hidden, pictures, idle]: [usize; 7]) {
         self.edits.truncate(edits);
         self.positions.truncate(positions);
         self.shapes.truncate(shapes);
         self.count = count;
         self.hidden = hidden;
         self.pictures = pictures;
+        self.idle.truncate(idle);
+    }
+
+    fn drop(&mut self, range: Range<usize>) {
+        if !range.is_empty() {
+            self.idle.push((range, String::new()));
+        }
     }
 }
 
@@ -1937,6 +1963,7 @@ fn slide(
         count,
         hidden: mut concealed,
         mut pictures,
+        mut idle,
         ..
     } = found;
     // What nobody sees was drawn with the rest and says how the slide was made.
@@ -1994,6 +2021,7 @@ fn slide(
     } else if count > 1 {
         edits.append(&mut positions);
     }
+    edits.append(&mut idle);
     Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
 }
 
@@ -2007,6 +2035,7 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
     let mut open: Vec<Open> = Vec::new();
     let mut tree = None;
     let mut shows = true;
+    let mut behind = None;
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event()?;
@@ -2034,16 +2063,26 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
                     }
                 }
             }
+            // Transitions, animations and what programs add for themselves.
+            Event::End(ref tag) if tree == Some(false) => match tag.local_name().as_ref() {
+                "cSld" => behind = Some(end),
+                "sld" => {
+                    let behind = behind.take().map(|at| at..start);
+                    let plain = |range: &Range<usize>| !xml[range.clone()].contains("blip");
+                    (behind.filter(plain).into_iter()).for_each(|range| found.drop(range));
+                }
+                _ => {}
+            },
             _ if tree != Some(true) || open.is_empty() => {}
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let role = begin(&mut found, &mut open, tag, start..end);
                 open.push(Open { start, role });
                 if matches!(event, Event::Empty(_)) {
-                    close(&mut found, &mut open, end);
+                    close(&mut found, &mut open, end..end);
                 }
             }
             Event::End(_) => {
-                close(&mut found, &mut open, end);
+                close(&mut found, &mut open, start..end);
                 if open.is_empty() {
                     tree = Some(false);
                 }
@@ -2138,7 +2177,45 @@ fn begin(
             found.blips += 1;
             Role::Other
         }
-        "xfrm" => Role::Transform,
+        "xfrm" => {
+            found.frames += 1;
+            if let Role::Outline(_, frame @ None, _) = &mut open[parent].role {
+                *frame = Some(start..start);
+            }
+            Role::Transform
+        }
+        "spPr" | "style" if matches!(open[parent].role, Role::Shape { .. }) => {
+            let shape = sp.and_then(|at| found.shapes.get(at));
+            match shape.map(|shape| shape.kind) {
+                Some(Kind::Text | Kind::Line) if name == "style" => Role::Idle(found.blips),
+                Some(Kind::Text | Kind::Line) => {
+                    Role::Outline(end, None, [found.frames, found.blips])
+                }
+                _ => Role::Other,
+            }
+        }
+        "txBody" => Role::Body,
+        "p" if matches!(open[parent].role, Role::Body) => Role::Paragraph,
+        "r" if matches!(open[parent].role, Role::Paragraph) => Role::Run,
+        "br" if matches!(open[parent].role, Role::Paragraph) => Role::Look(end, false, found.blips),
+        "rPr" if matches!(open[parent].role, Role::Run) => Role::Look(end, false, found.blips),
+        "endParaRPr" if matches!(open[parent].role, Role::Paragraph) => Role::Idle(found.blips),
+        "tcPr" => Role::Idle(found.blips),
+        "hlinkClick" => {
+            if let Role::Look(_, more, _) = &mut open[parent].role {
+                *more = true;
+            }
+            Role::Other
+        }
+        "latin" => {
+            // The shared reader refuses a slide with a font that it cannot read.
+            if let Role::Look(_, more, _) = &mut open[parent].role {
+                let font = tag.try_get_attribute("typeface");
+                let reads = font.is_ok_and(|font| font.is_none_or(|f| !f.value.contains('&')));
+                *more |= !reads;
+            }
+            Role::Other
+        }
         "nvPr" if matches!(open[parent].role, Role::Names) => {
             if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
                 shape.plain = Some(start..end);
@@ -2232,11 +2309,12 @@ fn begin(
     role
 }
 
-/// The end of the innermost open element, which ends before `end`.
-fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
+/// The end of the innermost open element, with the place of its closing tag.
+fn close(found: &mut Slide, open: &mut Vec<Open>, tag: Range<usize>) {
     let Some(Open { start, role }) = open.pop() else {
         return;
     };
+    let end = tag.end;
     // Restore the surrounding shape on pop. Searching all open XML
     // elements twice per tag is quadratic for deep non-shape markup.
     if let Role::Shape { parent_shape, .. } = role {
@@ -2259,7 +2337,25 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
             }
             found.edits.push((start..end, String::new()));
         }
-        Role::Transform => found.positions.push((start..end, String::new())),
+        Role::Transform => {
+            found.positions.push((start..end, String::new()));
+            if let Some(Role::Outline(_, Some(frame), _)) = open.last_mut().map(|o| &mut o.role)
+                && frame.start == start
+            {
+                frame.end = end;
+            }
+        }
+        Role::Idle(blips) if found.blips == blips => found.drop(start..end),
+        Role::Look(from, false, blips) if found.blips == blips => found.drop(from..tag.start),
+        // A picture that fills a box can be all that a slide shows.
+        Role::Outline(from, frame, [frames, blips]) if found.blips == blips => {
+            let frame = frame.unwrap_or(tag.start..tag.start);
+            // The shared reader takes the last frame, also one further inside.
+            if found.frames - frames == usize::from(!frame.is_empty()) {
+                found.drop(from..frame.start);
+                found.drop(frame.end..tag.start);
+            }
+        }
         // A group or picture suspends the outer shape just as a nested text shape does.
         Role::Title | Role::Text(true) => {
             let number = matches!(
@@ -2394,6 +2490,50 @@ mod tests {
                 "<spTree><sp><pic><t>caption</t></pic></sp>{next}<sp><t>Details</t></sp></spTree>"
             )
         );
+    }
+
+    #[test]
+    fn what_nobody_reads_is_cut_and_the_rest_stays() {
+        let cut = |xml: &str| {
+            let changed = slide(xml, &mut Concealed::default(), &mut None).unwrap();
+            changed.unwrap_or_else(|| xml.to_owned())
+        };
+        let fill = r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#;
+        let place = r#"<a:xfrm rot="9"><a:off x="1" y="2"/><a:ext cx="3" cy="4"/></a:xfrm>"#;
+        let picture = r#"<a:blipFill><a:blip r:embed="i"/></a:blipFill>"#;
+        let deck = |sp: &str, body: &str, after: &str| {
+            format!(
+                "<p:sld><p:cSld><p:spTree>{sp}<p:txBody><a:bodyPr/>{body}</p:txBody></p:sp></p:spTree></p:cSld>{after}</p:sld>"
+            )
+        };
+        let shape = |more: &str| format!("<p:sp><p:spPr>{more}</p:spPr>");
+        let run =
+            |more: &str| format!(r#"<a:p><a:r><a:rPr b="1">{more}</a:rPr><a:t>W</a:t></a:r>"#);
+        // The last frame of a shape counts, and it stays.
+        let sp = shape(&format!("{fill}{place}{fill}")).replace("</p:spPr>", "</p:spPr><p:style/>");
+        let body = format!("{}<a:endParaRPr>{fill}</a:endParaRPr></a:p>", run(fill));
+        assert_eq!(
+            cut(&deck(&sp, &body, "<p:timing><p:tnLst/></p:timing>")),
+            deck(&shape(place), &format!("{}</a:p>", run("")), "")
+        );
+        // Links, a font that the shared reader cannot read, pictures and a second frame stay.
+        let link = format!(r#"{fill}<a:hlinkClick r:id="i"/>"#);
+        let font = format!(r#"{fill}<a:latin typeface="&none;"/>"#);
+        for look in [&link, &font, picture] {
+            let xml = deck(&shape(place), &format!("{}</a:p>", run(look)), "");
+            assert_eq!(cut(&xml), xml);
+        }
+        for more in [
+            picture.to_owned(),
+            format!("{place}<a:sp3d>{place}</a:sp3d>"),
+        ] {
+            let xml = deck(
+                &shape(&more),
+                "",
+                &format!("<p:extLst>{picture}</p:extLst>"),
+            );
+            assert_eq!(cut(&xml), xml);
+        }
     }
 
     #[test]
