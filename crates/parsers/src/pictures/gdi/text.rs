@@ -1,6 +1,6 @@
 //! [MS-EMF] LogFont and EmrText, [MS-WMF] Font and TextOut. A font
 //! name is a query against the system catalogue, never a path.
-use super::*;
+use super::{widths::Widths, *};
 use fontdb::{Family, Query, Style, Weight};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, PlatformId};
 
@@ -107,6 +107,17 @@ impl Font {
     }
     /// How wide these letters may be at most, in heights of the font.
     pub(super) fn widest(&self, letters: &str) -> f32 {
+        let height = if self.height == 0. {
+            12.
+        } else {
+            self.height.abs()
+        };
+        // From 550 on, Windows takes the bold letters. Each letter is set to whole pixels, which
+        // makes a line a little longer or shorter.
+        let table = Widths::of(&self.name, self.weight >= 550, self.italic);
+        if let Some(length) = table.and_then(|t| t.length(letters, height, self.width)) {
+            return 1.05 * length / height;
+        }
         let natural: f32 = letters
             .chars()
             .map(|c| match c {
@@ -121,11 +132,6 @@ impl Font {
             })
             .sum();
         // A font that is asked for a width is stretched to it.
-        let height = if self.height == 0. {
-            12.
-        } else {
-            self.height.abs()
-        };
         natural * (self.width / (0.4 * height)).max(1.)
     }
     fn id(&self) -> (Option<fontdb::ID>, bool) {
