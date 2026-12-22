@@ -133,6 +133,28 @@ def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
     assert blocks(tmp_path)[1:] == [" ".join(lines[:2]), " ".join(lines[2:])]
 
 
+@pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
+@pytest.mark.parametrize("step", [18.0, 26.0])
+@pytest.mark.parametrize("signs", [("I.", "II.", "III."), ("(a)", "(b)", "(c)"), ("M1:", "M2:", "M3:")])
+def test_the_lines_of_an_item_hang_behind_its_sign(tmp_path, signs, step, below):
+    """None of them goes on at the left edge of the line above, so no other line shows the usual step."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 740.0
+    items = []
+    for sign, words in zip(signs, (WORDS, MORE, LAST), strict=True):
+        first, second, *_ = wrap(canvas, words)
+        items.append((sign, first, " ".join(second.split()[:5])))
+        canvas.setFont(FONT, SIZE)
+        canvas.drawString(LEFT, y, sign)
+        for line in items[-1][1:]:
+            canvas.drawString(LEFT + 24, y, line)
+            y -= step
+        y -= 3
+    canvas.save()
+    lines = [line for block in blocks(tmp_path)[below:] for line in block.split("\n")]
+    assert lines == [" ".join(item) for item in items]
+
+
 def test_the_words_behind_a_wide_blank_stay_in_their_line(tmp_path):
     """TeX stretches the blank behind a sentence more than the others. A view of the page that takes
     what follows for a column of its own is no sign that the page is read in a wrong order."""

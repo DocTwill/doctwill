@@ -20,6 +20,10 @@ pub(super) const TITLE: usize = 200;
 const ROW: usize = 5;
 /// The lines that an entry of a table of contents can have above the one with its number.
 const ENTRY: usize = 4;
+/// How far the lines of an item can hang behind its sign, in sizes of their letters.
+const HANG: f32 = 6.;
+/// The letters that a label before an item can have.
+const LABEL: usize = 8;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
 /// a line, so there it is the sign of an item.
 pub(super) const DOTS: [char; 3] = ['・', '･', 'ㆍ'];
@@ -73,6 +77,7 @@ struct Line {
     word: f32,
     open: bool,
     rtl: bool,
+    /// Whether it begins in small letters, and not with the letter of an item.
     small: bool,
     ended: bool,
     /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
@@ -95,6 +100,8 @@ struct Line {
     /// a ring or brackets of its own.
     dot: bool,
     ring: bool,
+    /// Whether it begins with the sign, the number or a label of an item.
+    signed: bool,
 }
 
 /// A sign of Chinese or Japanese. Between the words of Korean stand blanks.
@@ -228,6 +235,36 @@ fn ring(c: char) -> bool {
     matches!(c, '①'..='⒛' | '⓪'..='⓿' | '❶'..='➓' | '㈠'..='㈩' | '㊀'..='㊉')
 }
 
+/// Whether a text begins with the letter or the small Roman number of an item, as "b)" and "(iv)"
+/// are. The lists of Word have an "o" for a circle, which is a run of its own.
+fn counted(text: &str) -> bool {
+    let word = text.split(char::is_whitespace).next().unwrap_or(text);
+    let Some(name) = word.strip_suffix(['.', ')']) else {
+        return text == "o";
+    };
+    match name.strip_prefix('(').unwrap_or(name).as_bytes() {
+        [letter] => letter.is_ascii_lowercase(),
+        name => (2..=5).contains(&name.len()) && name.iter().all(|b| b"ivxlc".contains(b)),
+    }
+}
+
+/// Whether a text begins with the sign, the number or a short label of an item, such as "M1:".
+fn signed(text: &str) -> bool {
+    let word = text.split(char::is_whitespace).next().unwrap_or(text);
+    let label = word.strip_suffix(['.', ':', ')']).is_some_and(|name| {
+        let name = name.strip_prefix('(').unwrap_or(name);
+        (1..=LABEL).contains(&name.chars().count()) && name.chars().all(char::is_alphanumeric)
+    });
+    let digit = |c: char| c.is_ascii_digit();
+    let section = word.contains('.') && word.starts_with(digit);
+    label
+        || section && word.chars().all(|c| c == '.' || digit(c))
+        || text == "o"
+        || super::marks::sign(text).is_some()
+        || text.starts_with(ring)
+        || unnumbered(text).len() < text.len()
+}
+
 /// Whether a text has a comma or a stop behind a word. Those within a number are none.
 fn marks(text: &str) -> bool {
     let mark = |c: char| ".,:;!?،؛؟۔".contains(c);
@@ -266,7 +303,7 @@ impl Line {
             word: run.word,
             open: run.open,
             rtl: crate::text::bidi::looks_rtl(text),
-            small: letter.is_some_and(char::is_lowercase) && !address,
+            small: letter.is_some_and(char::is_lowercase) && !address && !counted(text),
             ended: ends(text),
             letter: text.starts_with(char::is_alphabetic),
             hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
@@ -285,6 +322,7 @@ impl Line {
             leaders: leaders(text, false),
             dot: text.starts_with(DOTS),
             ring: text.starts_with(ring),
+            signed: signed(text),
         }
     }
 
@@ -449,22 +487,29 @@ impl<'a> Column<'a> {
         let on = b.small
             || a.cjk.1 && b.cjk.0 && self.stops(i)
             || a.bare.1 && b.bare.0 && self.filled(i) && (!a.rtl || self.stops(i));
+        // The lines of an item hang behind its sign.
+        let hang = if a.signed { HANG } else { 1. };
         on && !a.ended
             && a.alike(b.em)
-            && b.x0 - a.x0 < a.em
+            && b.x0 - a.x0 < hang * a.em
             && (a.hyphen && width >= 0.5 * SHORT * a.em || full())
     }
 
-    /// The usual step around a line, of letters in its size.
+    /// The usual step around a line, of letters in its size. The lines that hang behind the signs of
+    /// the items have a step of their own.
     fn pitch(&self, i: usize, em: f32) -> Option<f32> {
-        let near = i.saturating_sub(NEAR)..self.lines.len().min(i + NEAR + 1);
-        let mut steps: Vec<f32> = near
+        let hangs = |i: usize| self.lines[i].x0 - self.lines[i - 1].x0 >= self.lines[i - 1].em;
+        let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
+        let mut steps: Vec<(bool, f32)> = near
             .filter(|&k| self.lines[k].alike(em))
-            .filter_map(|k| self.steps[k])
+            .filter_map(|k| Some((hangs(k) == hangs(i), self.steps[k]?)))
             .collect();
+        if steps.iter().any(|step| step.0) {
+            steps.retain(|step| step.0);
+        }
         // An item can begin in small letters as well, and stands further below.
-        steps.sort_unstable_by(f32::total_cmp);
-        steps.get(steps.len() / 4).copied()
+        steps.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        steps.get(steps.len() / 4).map(|step| step.1)
     }
 
     fn turn(&self, i: usize) -> Turn {
