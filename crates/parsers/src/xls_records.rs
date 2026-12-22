@@ -26,16 +26,16 @@ const CONTINUE: u16 = 0x003c;
 /// BIFF8 has 256 columns.
 const COLUMNS: usize = 256;
 
-fn word(data: &[u8], at: usize) -> Option<u16> {
+pub(super) fn word(data: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn long(data: &[u8], at: usize) -> Option<u32> {
+pub(super) fn long(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// The next record. Of one that the end of the stream cuts short, what is left of it.
-fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
+pub(super) fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
     let &[lo, hi, first, second] = stream.get(*at..)?.first_chunk()?;
     let tag = u16::from_le_bytes([lo, hi]);
     let size = u16::from_le_bytes([first, second]);
@@ -45,7 +45,7 @@ fn record<'a>(stream: &'a [u8], at: &mut usize) -> Option<(u16, &'a [u8])> {
 }
 
 /// A record with the ones that continue it.
-fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow<'a, [u8]> {
+pub(super) fn whole<'a>(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Cow<'a, [u8]> {
     let mut data = Cow::Borrowed(data);
     while word(stream, *at) == Some(CONTINUE)
         && let Some((_, more)) = record(stream, at)
@@ -97,7 +97,7 @@ fn complete_string<'a>(mut text: &'a [u8], rest: &'a [u8], mut count: usize) -> 
 }
 
 /// Characters stored as Latin-1 bytes or as UTF-16.
-fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
+pub(super) fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
     if !wide {
         return Some(data.get(..count)?.iter().copied().map(char::from).collect());
     }
@@ -107,7 +107,7 @@ fn characters(data: &[u8], count: usize, wide: bool) -> Option<String> {
 }
 
 /// The built-in number formats a workbook does not spell out.
-fn builtin(id: u16) -> Option<&'static str> {
+pub(super) fn builtin(id: u16) -> Option<&'static str> {
     Some(match id {
         0 => "General",
         1 => "0",
@@ -225,6 +225,8 @@ struct Object {
     place: Option<[u16; 4]>,
     /// The actual top left cell, also for a shape that keeps its size.
     corner: Option<(u32, u32)>,
+    /// The cell of the lower right corner.
+    last: Option<(u32, u32)>,
     caption: Caption,
     /// The drawing on the sheet that it is part of, by the number of its shape: its outermost
     /// group, or itself. Nothing for an object without a drawing.
@@ -233,6 +235,8 @@ struct Object {
     hider: Option<usize>,
     /// The numbers of its pictures in the workbook, from 1.
     pictures: Vec<u32>,
+    /// Where the records of its chart begin.
+    chart: Option<usize>,
     /// The title, the names of the axes and series of a chart.
     texts: Vec<String>,
 }
@@ -262,6 +266,7 @@ struct Group {
     /// The outermost group that it is part of, with where that lies.
     whole: Option<(usize, Option<[u16; 4]>)>,
     corner: Option<(u32, u32)>,
+    last: Option<(u32, u32)>,
     broken: bool,
     /// The outermost hidden group that it is part of.
     hider: Option<usize>,
@@ -315,6 +320,7 @@ impl Drawing {
                         whole,
                         hider,
                         corner: outer.and_then(|group| group.corner),
+                        last: outer.and_then(|group| group.last),
                         broken,
                     });
                 } else if kind == 0xf004 {
@@ -340,6 +346,7 @@ impl Drawing {
                     let group = self.groups.last_mut();
                     own = group.as_ref().is_some_and(|group| group.number.is_none());
                     let corner = group.as_ref().and_then(|group| group.corner);
+                    let last = group.as_ref().and_then(|group| group.last);
                     let broken = group.as_ref().is_some_and(|group| {
                         group.broken || shape_end.is_some_and(|end| end > group.end)
                     });
@@ -358,6 +365,7 @@ impl Drawing {
                     object = Object {
                         place: whole.and_then(|(_, place)| place),
                         corner,
+                        last,
                         whole: whole.map_or(number, |(whole, _)| whole),
                         hider,
                         ..Object::default()
@@ -394,6 +402,8 @@ impl Drawing {
                     let left = word(data, 2);
                     let top = word(data, 6);
                     object.corner = top.zip(left).map(|(r, c)| (r.into(), c.into()));
+                    let last = word(data, 14).zip(word(data, 10));
+                    object.last = last.map(|(r, c)| (r.into(), c.into()));
                     object.caption.broken |= anchor
                         || head != 0
                         || word(data, 0).is_some_and(|flags| flags & 3 == 1)
@@ -410,6 +420,7 @@ impl Drawing {
                     {
                         *place = object.place;
                         group.corner = object.corner;
+                        group.last = object.last;
                     }
                 }
                 0xf011 => {
@@ -475,6 +486,23 @@ fn picture(entry: &[u8]) -> Option<&[u8]> {
     blip.get(8 + checksums + rest..)
 }
 
+/// The same with the parts that come before the file.
+fn blip(entry: &[u8]) -> Option<Blip<'_>> {
+    let file = picture(entry)?;
+    let name = usize::from(*entry.get(33)?);
+    let kind = word(entry, 36 + name + 2)?;
+    let front = &entry[36 + name + 8..entry.len() - file.len()];
+    let head = match kind {
+        0xf01a..=0xf01c => front.len().checked_sub(34)?,
+        _ => front.len(),
+    };
+    Some(Blip {
+        kind,
+        head: &front[head..],
+        file,
+    })
+}
+
 /// What a sheet shows, as far as its records say it.
 #[derive(Default)]
 pub(super) struct Shown {
@@ -495,6 +523,11 @@ pub(super) struct Shown {
     columns: Vec<bool>,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
+    /// The notes with their cells.
+    pub notes: Vec<((u16, u16), String)>,
+    /// Where the records of the sheet begin, and what kind of sheet they say it is.
+    pub start: usize,
+    pub kind: Option<u16>,
     /// A drawing and a note claim the same id. The note reader would otherwise print a
     /// shape (possibly a hidden one) as the text of the cell.
     pub disputed: HashSet<(u16, u16)>,
@@ -568,6 +601,7 @@ impl Shown {
                 BOF => {
                     if depth == 0 && word(data, 2) == Some(0x0020) {
                         embedded = Some(Art::new(true));
+                        art.current.chart = Some(start);
                     }
                     depth += 1;
                 }
@@ -703,6 +737,17 @@ impl Shown {
         Some(sheet)
     }
 
+    /// The hidden columns, each run with its first and last one, counted from 1.
+    pub fn hidden_columns(&self) -> impl Iterator<Item = (usize, usize)> {
+        let mut at = 0;
+        let runs = self.columns.chunk_by(|a, b| a == b);
+        runs.filter_map(move |run| {
+            let first = at + 1;
+            at += run.len();
+            run[0].then_some((first, at))
+        })
+    }
+
     fn hide_row(&mut self, data: &[u8], hidden: Option<bool>) {
         match (word(data, 0), hidden) {
             (None, _) => self.unclear = Some("rows or columns"),
@@ -765,6 +810,24 @@ impl Shown {
             false => Some(object.whole),
         }
     }
+}
+
+/// A picture or a chart as its sheet describes it.
+pub(super) struct Drawn<'a> {
+    /// The cells of its upper left and its lower right corner.
+    pub corners: [Option<(u32, u32)>; 2],
+    pub hidden: bool,
+    pub description: Option<&'a str>,
+    pub pictures: &'a [u32],
+    pub chart: Option<usize>,
+}
+
+/// The file of a picture, with the number of its kind (MS-ODRAW 2.2.23) and what the workbook says
+/// about its size.
+pub(super) struct Blip<'a> {
+    pub kind: u16,
+    pub head: &'a [u8],
+    pub file: &'a [u8],
 }
 
 /// What the records of a workbook say.
@@ -990,7 +1053,7 @@ impl Records {
             starts += 1;
             // Worksheets, charts and macro sheets. A module of macros is no sheet.
             if matches!(kind, None | Some(0x0010 | 0x0020 | 0x0040)) {
-                sheets.push((start, sheet));
+                sheets.push((start, Shown { kind, ..sheet }));
             }
         }
         let order = sheets.iter().enumerate();
@@ -1005,6 +1068,7 @@ impl Records {
                 Some(&known) => known,
                 None => all_show.then_some(true),
             },
+            start,
             ..sheet
         });
         self.sheets = sheets.collect();
@@ -1022,6 +1086,40 @@ impl Records {
                 false => (at, object, Some(object.whole)),
             })
         })
+    }
+
+    /// Whether the workbook shows its pictures and charts.
+    pub fn undrawn(&self) -> bool {
+        self.undrawn
+    }
+
+    /// The pictures and charts of a sheet, with what they and the groups around them say.
+    pub fn drawn(&self, index: usize) -> impl Iterator<Item = Drawn<'_>> {
+        let objects = self.sheets.get(index).map(|sheet| &sheet.objects);
+        let objects = objects.into_iter().flatten();
+        let objects = objects.filter(|o| !o.pictures.is_empty() || o.chart.is_some());
+        objects.map(|object| Drawn {
+            corners: [object.corner, object.last],
+            hidden: object.hider.is_some(),
+            description: object.caption.description.as_deref(),
+            pictures: &object.pictures,
+            chart: object.chart,
+        })
+    }
+
+    /// Where the records of the charts of a sheet begin, for a sheet that is one its own first.
+    pub fn charts_on(&self, index: usize) -> impl Iterator<Item = usize> {
+        let sheet = self.sheets.get(index);
+        let own = sheet.filter(|sheet| sheet.kind == Some(0x0020));
+        let own = own.map(|sheet| sheet.start);
+        own.into_iter()
+            .chain(self.drawn(index).filter_map(|drawn| drawn.chart))
+    }
+
+    /// The pictures of the workbook. They are numbered from 1.
+    pub fn blips(&self) -> Vec<Option<Blip<'_>>> {
+        let entries = Atoms::new(&self.store).filter(|&(_, kind, _)| kind == 0xf007);
+        entries.map(|(.., entry)| blip(entry)).collect()
     }
 
     /// The texts of the charts that somebody can see.

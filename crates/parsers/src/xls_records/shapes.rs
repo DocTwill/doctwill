@@ -83,6 +83,8 @@ pub(super) struct Art {
     ids: HashMap<u16, bool>,
     duplicates: HashSet<u16>,
     notes: Vec<(u16, (u16, u16))>,
+    /// The texts of the notes, by the numbers of their drawings.
+    said: HashMap<u16, String>,
 }
 
 impl Art {
@@ -95,7 +97,15 @@ impl Art {
 
     fn keep(&mut self) {
         let object = std::mem::take(&mut self.current);
-        if !object.pictures.is_empty() || !object.texts.is_empty() || object.caption.present() {
+        if let (true, Some(id)) = (object.caption.note, object.caption.id)
+            && let Some(text) = object.caption.text
+        {
+            self.said.insert(id, text);
+        } else if !object.pictures.is_empty()
+            || !object.texts.is_empty()
+            || object.chart.is_some()
+            || object.caption.present()
+        {
             self.objects.push(object);
         }
     }
@@ -196,6 +206,8 @@ impl Art {
             if self.ids.get(&id) == Some(&false) || self.duplicates.contains(&id) {
                 sheet.disputed.insert(cell);
                 self.duplicates.insert(id);
+            } else if let Some(text) = self.said.remove(&id) {
+                sheet.notes.push((cell, text));
             }
         }
         for object in &mut self.objects {
@@ -218,7 +230,7 @@ pub(super) struct Caption {
     note: bool,
     chart: bool,
     secret: bool,
-    description: Option<String>,
+    pub description: Option<String>,
     word_art: Option<String>,
     geometry: bool,
     description_expected: bool,

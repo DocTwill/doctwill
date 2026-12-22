@@ -1,0 +1,630 @@
+"""read_workbook() reads the workbooks of Excel 2 to 2003 as it reads the new ones, and starts no other program for them.
+
+The records are made here from their published description (MS-XLS), since no program at hand writes them all."""
+
+import datetime as dt
+import struct
+import subprocess
+
+import doctwill
+import pytest
+from test_damaged_xls import atom, before_excel_5, compound, packed, png, shape, wages, workbook
+
+BOF, EOF, DIRECTORY, FORMAT, XF = 0x0809, 0x000A, 0x0085, 0x041E, 0x00E0
+# The looks of cells, by their number
+PLAIN, DAY, SILENT, PRICE, OVER = range(5)
+CODES = ["General", "yyyy\\-mm\\-dd", ";;;", "#,##0.00", "General"]
+ERRORS = {"#DIV/0!": 0x07, "#N/A": 0x2A}
+
+
+@pytest.fixture(autouse=True)
+def alone(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", lambda *_, **__: pytest.fail("another program was started"))
+
+
+def text(value, size="<H"):
+    return struct.pack(size, len(value)) + b"\1" + value.encode("utf-16-le")
+
+
+def cell(row, column, value, look=PLAIN, page=None):
+    """A constant. Before Excel 97 a text has the letters of a code page."""
+    place = struct.pack("<HHH", row, column, look)
+    if isinstance(value, bool):
+        return (0x0205, place + bytes([value, 0]))
+    if isinstance(value, str):
+        raw = value.encode(page) if page else b""
+        return (0x0204, place + (struct.pack("<H", len(raw)) + raw if page else text(value)))
+    return (0x0203, place + struct.pack("<d", value))
+
+
+def rows(values, first=0, page=None):
+    return [
+        cell(r, c, value, page=page)
+        for r, line in enumerate(values, first)
+        for c, value in enumerate(line)
+        if value is not None
+    ]
+
+
+def formula(row, column, result, *tokens, look=PLAIN, extra=b""):
+    """A formula with the result that the file stores for it."""
+    said = isinstance(result, str) and result not in ERRORS and result
+    if isinstance(result, bool):
+        value = bytes([1, 0, result, 0, 0, 0, 0xFF, 0xFF])
+    elif result in ERRORS:
+        value = bytes([2, 0, ERRORS[result], 0, 0, 0, 0xFF, 0xFF])
+    elif isinstance(result, str):
+        value = bytes([0 if result else 3, 0, 0, 0, 0, 0, 0xFF, 0xFF])
+    else:
+        value = struct.pack("<d", result)
+    body = b"".join(tokens)
+    head = struct.pack("<HHH", row, column, look) + value + bytes(6)
+    return [(0x0006, head + struct.pack("<H", len(body)) + body + extra)] + (
+        [(0x0207, text(result))] if said else []
+    )
+
+
+def ref(row, column):
+    return b"\x44" + struct.pack("<HH", row, column | 0xC000)
+
+
+def area(top, bottom, left, right):
+    return b"\x25" + struct.pack("<4H", top, bottom, left | 0xC000, right | 0xC000)
+
+
+def near(rows, columns):
+    """A cell as far away as this, as formulas that cells share have it."""
+    return b"\x4c" + struct.pack("<HH", rows & 0xFFFF, columns & 0xFF | 0xC000)
+
+
+def quoted(word):
+    return b"\x17" + bytes([len(word), 0]) + word.encode()
+
+
+def whole(number):
+    return b"\x1e" + struct.pack("<H", number)
+
+
+ADD, TIMES, OVER_, JOIN, MORE, SUM = b"\3", b"\5", b"\6", b"\x08", b"\x0d", b"\x19\x10\0\0"
+
+
+def elsewhere(place, row, column):
+    """A cell of the sheet that stands at this place of the list of sheets that formulas name."""
+    return b"\x5a" + struct.pack("<HHH", place, row, column | 0xC000)
+
+
+def across(place, top, bottom, left, right):
+    return b"\x3b" + struct.pack("<5H", place, top, bottom, left | 0xC000, right | 0xC000)
+
+
+def places(*sheets):
+    """The list of the sheets of this workbook that formulas name."""
+    entries = b"".join(struct.pack("<3H", 0, sheet, sheet) for sheet in sheets)
+    return [
+        (0x01AE, struct.pack("<HH", 2, 0x0401)),
+        (0x0017, struct.pack("<H", len(sheets)) + entries),
+    ]
+
+
+def book(*sheets, codes=CODES, more=(), early=False, page=1200, tail=()):
+    """A workbook of these sheets: the name, how it hides (1 hidden, 2 very hidden) and the records of each. A chart
+    brings its own first and last record. `early` makes it one of Excel 95, with names in a code page."""
+    version = 0x0500 if early else 0x0600
+    records = [
+        (BOF, struct.pack("<HHHHII", version, 5, 0, 0, 0, 0)),
+        (0x0042, struct.pack("<H", page)),
+        *more,
+    ]
+    for n, code in enumerate(codes):
+        body = bytes([len(code)]) + code.encode() if early else text(code)
+        records.append((FORMAT, struct.pack("<H", 164 + n) + body))
+    for n in range(len(codes)):
+        across = 6 if n == OVER else 0
+        records.append((XF, struct.pack("<HHHB", 0, 164 + n, 0, across) + bytes(13)))
+    for name, state, body in sheets:
+        own = name.encode(f"cp{page}") if early else name.encode("utf-16-le")
+        size = bytes([len(own)]) if early else bytes([len(name), 1])
+        kind = 2 if body and body[0][0] == BOF else 0
+        records.append((DIRECTORY, struct.pack("<IBB", 0, state, kind) + size + own))
+    records += [*tail, (EOF, b"")]
+    for _, _, body in sheets:
+        if not body or body[0][0] != BOF:
+            body = [(BOF, struct.pack("<HHHHII", version, 0x10, 0, 0, 0, 0)), *body, (EOF, b"")]
+        records += body
+    return workbook(records, "Book" if early else "Workbook")
+
+
+def read(data, **options):
+    return doctwill.read_workbook(data, filename="old.xls", include_formulas=True, **options)
+
+
+def values(sheet):
+    return [tuple(row.values) for table in sheet.tables for row in table.iter_rows()]
+
+
+STOCK = [["Part", "Price", "Count"], ["Bolt", 2.5, 4], ["Nut", 0.5, 30]]
+
+
+def test_a_formula_has_the_value_that_the_file_stores():
+    lines = [*rows(STOCK), *rows([[None] * 3 + ["Sum", "Label", "Enough", "Share", "Due", "Empty"]])]
+    for r, (total, share) in enumerate(((10, "#DIV/0!"), (15, 0.25)), 1):
+        lines += formula(r, 3, total, ref(r, 1), ref(r, 2), TIMES, look=PRICE)
+        lines += formula(r, 4, f"Part {STOCK[r][0]}", quoted("Part "), ref(r, 0), JOIN)
+        lines += formula(r, 5, r == 2, ref(r, 2), whole(10), MORE)
+        lines += formula(r, 6, share, ref(r, 1), whole(0), OVER_)
+        lines += formula(r, 7, 45000 + r, whole(45000), whole(r), ADD, look=DAY)
+        lines += formula(r, 8, "", quoted(""))
+    data = book(("Lager", 0, lines))
+    for engine in ("auto", "native"):
+        with read(data, xls_engine=engine) as found:
+            (sheet,) = found.sheets
+            (table,) = sheet.tables
+            first, second = table.iter_rows()
+            assert first.values[3:6] == (10, "Part Bolt", False) and str(first.values[6]) == "#DIV/0!"
+            assert first.values[7:] == (dt.date(2023, 3, 16), None)
+            assert second.values[3:7] == (15, "Part Nut", True, 0.25)
+            assert not first.uncached_formulas and not second.uncached_formulas
+            assert table.columns[3].number_format == "#,##0.00"
+            formulas = {place: sheet.formulas[place] for place in ("D2", "E2", "F2", "G2", "H2")}
+            assert formulas == {
+                "D2": "=B2*C2",
+                "E2": '="Part "&A2',
+                "F2": "=C2>10",
+                "G2": "=B2/0",
+                "H2": "=45000+1",
+            }
+    with doctwill.read_workbook(data) as found:
+        assert found.sheets[0].formulas == {}
+
+
+def test_cells_share_formulas():
+    """One formula for several cells, one for a range, and a table of what a formula gives for other inputs."""
+    lines = rows([[*STOCK[0], "Sum", "Twice"], *STOCK[1:], ["Pin", 1, 7]])
+    shared = near(0, -2) + near(0, -1) + TIMES
+    own = b"\x01" + struct.pack("<HH", 1, 3)
+    lines += formula(1, 3, 10, own)
+    lines.append((0x04BC, struct.pack("<HHBBBBH", 1, 3, 3, 3, 0, 3, len(shared)) + shared))
+    lines += formula(2, 3, 15, own) + formula(3, 3, 7, own)
+    twice = area(1, 3, 3, 3) + whole(2) + TIMES
+    for r, value in ((1, 20), (2, 30), (3, 14)):
+        lines += formula(r, 4, value, b"\x01" + struct.pack("<HH", 1, 4))
+        if r == 1:
+            lines.append((0x0221, struct.pack("<HHBBHIH", 1, 3, 4, 4, 0, 0, len(twice)) + twice))
+    with read(book(("Lager", 0, lines))) as found:
+        (sheet,) = found.sheets
+        assert [row[3:] for row in values(sheet)] == [(10, 20), (15, 30), (7, 14)]
+        assert [sheet.formulas[f"D{r}"] for r in (2, 3, 4)] == ["=B2*C2", "=B3*C3", "=B4*C4"]
+        assert sheet.formulas["E2"] == "=D2:D4*2"
+
+
+def test_formulas_name_other_sheets_names_and_files():
+    def named(name, *tokens, sheet=0):
+        body = b"".join(tokens)
+        head = struct.pack("<HBBHHHBBBB", 0, 0, len(name), len(body), 0, sheet, 0, 0, 0, 0)
+        return (0x0018, head + b"\0" + name.encode() + body)
+
+    links = [
+        (0x01AE, struct.pack("<HH", 2, 0x0401)),
+        (0x01AE, struct.pack("<H", 1) + text("\1\1C\3prices.xls") + text("List")),
+        (0x01AE, struct.pack("<H", 0) + text("FEED\3rates")),
+        (0x0023, struct.pack("<HI", 0, 0) + b"\6\0EURUSD"),
+        (0x0017, struct.pack("<H", 3) + struct.pack("<HhhHhhHhh", 0, 1, 1, 1, 0, 0, 2, -2, -2)),
+        named("Rate", b"\x1e\x02\0"),
+        named("Local", b"\x1e\x03\0", sheet=2),
+    ]
+    lines = [
+        *rows(STOCK),
+        *formula(1, 3, 8, elsewhere(0, 1, 0)),
+        *formula(2, 3, 9, elsewhere(1, 4, 2)),
+        *formula(1, 4, 2, b"\x43" + struct.pack("<HH", 1, 0)),
+        *formula(2, 4, 3, b"\x43" + struct.pack("<HH", 2, 0)),
+        *formula(1, 5, 31, b"\x59" + struct.pack("<HHH", 2, 1, 0)),
+    ]
+    data = book(("Lager", 0, lines), ("My Data", 0, rows([["A"], [8]])), tail=links)
+    with read(data) as found:
+        assert found.sheets[0].formulas == {
+            "D2": "='My Data'!A2",
+            "D3": "=[prices.xls]List!C5",
+            "E2": "=Rate",
+            "E3": "='My Data'!Local",
+            "F2": "=FEED|rates!EURUSD",
+        }
+
+
+def test_what_is_hidden_says_so():
+    lines = [
+        *rows([["Part", "Price", "Count", "Inner"], *[[f"Bolt {r}", r, r * 2, r * 3] for r in range(1, 5)]]),
+        *formula(5, 1, 10, area(1, 4, 1, 1), SUM),
+        cell(5, 0, "secret", SILENT),
+        (0x0208, struct.pack("<HHHHHHHH", 2, 0, 4, 255, 0, 0, 0x20, 15)),
+        (0x007D, struct.pack("<HHHHHH", 3, 3, 0, 0, 1, 0)),
+    ]
+    sheets = [("Shown", 0, lines), ("Closed", 1, rows(STOCK)), ("Deep", 2, rows(STOCK))]
+    with read(book(*sheets)) as found:
+        assert [(s.name, s.state) for s in found.sheets] == [
+            ("Shown", "visible"),
+            ("Closed", "hidden"),
+            ("Deep", "veryHidden"),
+        ]
+        shown = found.sheets[0]
+        assert shown.hidden_rows == (3,) and shown.hidden_columns == ("D",)
+        (table,) = shown.tables
+        assert [row.hidden for row in table.iter_rows()] == [False, True, False, False, False]
+
+
+def note(row, column, number, words):
+    """The object of a note, its text, and the cell that it belongs to."""
+    return [
+        (0x005D, struct.pack("<HHHHH16x", 0x15, 0x12, 0x19, number, 0)),
+        (0x01B6, struct.pack("<HHHHHHHI", 0, 0, 0, 0, 0, len(words), 16, 0)),
+        (0x003C, b"\1" + words.encode("utf-16-le")),
+        (0x003C, bytes(16)),
+        (0x001C, struct.pack("<HHHH", row, column, 0, number) + text("Ann") + b"\0"),
+    ]
+
+
+def test_cells_show_where_the_file_has_no_looks(tmp_path):
+    """Some programs write no table of looks. Then every cell is usual. In a table with a gap nobody knows."""
+
+    def said(data):
+        path = tmp_path / "stock.xls"
+        path.write_bytes(data)
+        return "".join(chunk.text for chunk in doctwill.iter_spreadsheet_chunks(path))
+
+    lines = [*rows(STOCK), *formula(1, 3, 10, whole(10))]
+    assert "Bolt" in said(book(("Lager", 0, lines), codes=()))
+    stream = [(0x0409, struct.pack("<3H", 0, 0x10, 0))]
+    stream += [(0x0443, bytes([0, look, 0xF5, 0xFF]) + bytes(8)) for look in (0, 7)]
+    place = struct.Struct("<HHH")
+    stream += [
+        (0x0204, place.pack(r, 0, r // 2) + b"\4\0" + word)
+        for r, word in enumerate((b"Part", b"Bolt", b"Rust"))
+    ]
+    stream += [(0x0406, place.pack(1, 1, 0) + struct.pack("<dHH", 8, 0, 3) + whole(8)), (EOF, b"")]
+    with read(packed(stream)) as found:
+        assert values(found.sheets[0]) == [("Bolt", 8), ("Rust", None)]
+    assert "Bolt" in said(packed(stream)) and "Rust" not in said(packed(stream))
+
+
+def test_notes_and_links_stand_with_their_cells():
+    def link(row, column, *parts):
+        head = struct.pack("<4H", row, row, column, column)
+        return (0x01B8, head + bytes.fromhex("d0c9ea79f9bace118c8200aa004ba90b") + b"".join(parts))
+
+    def ended(word):
+        return struct.pack("<I", len(word) + 1) + (word + "\0").encode("utf-16-le")
+
+    address = bytes.fromhex("e0c9ea79f9bace118c8200aa004ba90b")
+    target = "https://example.org/parts?a=1&b=2"
+    raw = (target + "\0").encode("utf-16-le")
+    lines = [
+        *rows(STOCK),
+        *formula(1, 3, 10, ref(1, 1), ref(1, 2), TIMES),
+        link(1, 0, struct.pack("<II", 2, 3), address, struct.pack("<I", len(raw)), raw),
+        link(2, 0, struct.pack("<II", 2, 8), ended("'My Data'!A2")),
+        *note(2, 1, 1, "Cheaper in spring"),
+        *note(1, 2, 2, "Сосчитано"),
+    ]
+    with read(book(("Lager", 0, lines), ("My Data", 0, rows([["A"], [8]])))) as found:
+        sheet = found.sheets[0]
+        assert sheet.links == {"A2": target, "A3": "#'My Data'!A2"}
+        assert sheet.comments == {"B3": "Cheaper in spring", "C2": "Сосчитано"}
+
+
+def test_dates_are_counted_from_1904():
+    lines = [
+        *rows([["Day", "Next"]]),
+        cell(1, 0, 43538, DAY),
+        *formula(1, 1, 43539, ref(1, 0), whole(1), ADD, look=DAY),
+    ]
+    with read(book(("Tage", 0, lines), more=[(0x0022, b"\1\0")])) as found:
+        assert values(found.sheets[0]) == [(dt.date(2023, 3, 15), dt.date(2023, 3, 16))]
+
+
+@pytest.mark.parametrize(
+    ("page", "words"),
+    [
+        (1251, ["Деталь", "Болт", "Склад"]),
+        (1255, ["חלק", "בורג", "מחסן"]),
+        (932, ["部品", "ボルト", "倉庫"]),
+        (936, ["零件", "螺丝", "仓库"]),
+        (1250, ["Część", "Śruba", "Skład"]),
+    ],
+)
+def test_texts_before_excel_97_have_the_letters_of_their_page(page, words):
+    head, part, name = words
+    lines = rows([[head, "N"], [part, 4]], page=f"cp{page}")
+    lines += formula(1, 2, 8, b"\x44" + struct.pack("<HB", 0xC001, 1), whole(2), TIMES)
+    with read(book((name, 0, lines), early=True, page=page)) as found:
+        (sheet,) = found.sheets
+        assert sheet.name == name and sheet.formulas == {"C2": "=B2*2"}
+        assert [column.name for column in sheet.tables[0].columns][:2] == [head, "N"]
+        assert values(sheet) == [(part, 4, 8)]
+
+
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_the_first_versions_of_excel_are_read(version):
+    with read(before_excel_5(version, flat=[2], narrow=[1])) as found:
+        (sheet,) = found.sheets
+        assert sheet.hidden_rows == (3,) and sheet.hidden_columns == ("B",)
+        assert values(sheet) == [("Pump", 12.5, 4), ("Valve", 777.25, 5), ("Pipe", 3, 6)]
+
+
+def test_excel_2_has_looks_by_number_and_later_records():
+    """Version 2.1 has a table of looks. Cells name one of them, and a number above 62 stands in a record of its own."""
+    records = [(0x0009, struct.pack("<HH", 2, 0x10))]
+    records += [(0x001E, bytes([len(code)]) + code) for code in (b"General", b"0.00", b"m/d/yy")]
+    # 64 looks: the first ones are General, 0.00 and a date, the last one is a date.
+    kinds = [0, 1, 2, *[0] * 60, 2]
+    records += [(0x0043, bytes([0, 0, kind, 0])) for kind in kinds]
+    for r, (label, number, attributes) in enumerate([(b"a", 1.5, 1), (b"b", 45000, 2), (b"c", 45001, 63)], 1):
+        records.append((0x0004, struct.pack("<HH", r, 0) + bytes([0, 0, 0, len(label)]) + label))
+        if attributes == 63:
+            records.append((0x0044, struct.pack("<H", 63)))
+        records.append(
+            (0x0003, struct.pack("<HH", r, 1) + bytes([attributes, 0, 0]) + struct.pack("<d", number))
+        )
+    records.append((0x0004, struct.pack("<HH", 0, 0) + bytes([0, 0, 0, 1]) + b"K"))
+    records.append((0x0004, struct.pack("<HH", 0, 1) + bytes([0, 0, 0, 1]) + b"V"))
+    # Some programs write the records of later versions among them.
+    records += [
+        (0x0204, struct.pack("<HHHH", 4, 0, 0, 1) + b"d"),
+        (0x0203, struct.pack("<HHHd", 4, 1, 1, 7.25)),
+    ]
+    with read(packed([*records, (EOF, b"")])) as found:
+        assert values(found.sheets[0]) == [
+            ("a", 1.5),
+            ("b", dt.date(2023, 3, 15)),
+            ("c", dt.date(2023, 3, 16)),
+            ("d", 7.25),
+        ]
+
+
+def test_the_table_of_texts_may_say_less_or_come_in_pieces():
+    """Some programs count no texts. Some leave a piece empty, or a byte behind the letters."""
+    words = ["Part", "Bolt", "Screw driver"]
+    table = b"".join(text(word) for word in words)
+    lines = [(0x00FD, struct.pack("<HHHI", r, 0, 0, r)) for r in range(3)]
+    lines += formula(1, 1, 2, whole(2))
+    for count in (0, 1, 3):
+        whole_table = [(0x00FC, struct.pack("<II", count, count) + table)]
+        with read(book(("Lager", 0, lines), tail=whole_table)) as found:
+            assert [row[0] for row in values(found.sheets[0])] == ["Bolt", "Screw driver"]
+            assert found.warnings == ()
+    cut = len(table) - 2 * 6
+    pieces = [table[:cut] + b"\0", b"", b"\1" + table[cut : cut + 4] + b"\0", b"\1" + table[cut + 4 :]]
+    tail = [(0x00FC, struct.pack("<II", 3, 3) + pieces[0]), *[(0x003C, piece) for piece in pieces[1:]]]
+    with read(book(("Lager", 0, lines), tail=tail)) as found:
+        assert [row[0] for row in values(found.sheets[0])] == ["Bolt", "Screw driver"]
+    # Fewer texts than the file says are a loss, and it is told.
+    short = [(0x00FC, struct.pack("<II", 3, 3) + table[:-10])]
+    with read(book(("Lager", 0, lines), tail=short)) as found:
+        assert [row[0] for row in values(found.sheets[0])] == ["Bolt"]
+        assert "The table of texts ends early. Some values may be missing." in found.warnings
+
+
+def test_a_sheet_that_the_file_only_names_is_missed():
+    data = book(("Lager", 0, [*rows(STOCK), *formula(1, 3, 2, whole(2))]), ("Preise", 0, rows(STOCK)))
+    place = data.index("Preise".encode("utf-16-le")) - 8
+    assert data[place + 4 : place + 8] == b"\0\0\6\1"
+    with read(data[:place] + b"\x77\x77\0\0" + data[place + 4 :]) as found:
+        # Its records are there, and nothing says that they are those of this name.
+        assert [sheet.name for sheet in found.sheets] == ["Lager", "Preise"]
+    records = wages(closed=False)
+    last = max(at for at, (kind, _) in enumerate(records) if kind == BOF)
+    stream = packed(records[:last])
+    with read(compound(stream)) as found:
+        assert [sheet.name for sheet in found.sheets] == ["Löhne"]
+        assert found.warnings == ("Sheets that the file names and does not hold: Orte.",)
+
+
+def test_pictures_of_the_sheet_come_out():
+    files = [png(40, 40), png(50, 30)]
+    entries = b"".join(
+        atom(0x62, 0xF007, bytes(36) + atom(0x6E00, 0xF01E, bytes(17) + file)) for file in files
+    )
+    lines = [*rows(STOCK), *formula(1, 3, 2, whole(2)), *shape(1), *shape(2, 3, 5)]
+    hidden = (0x0208, struct.pack("<HHHHHHHH", 1, 0, 4, 255, 0, 0, 0x20, 15))
+    for version in (0xF, 0):
+        # Some programs forget to say in its head that a container is one.
+        art = [(0x00EB, atom(version, 0xF000, atom(version, 0xF001, entries)))]
+        with read(book(("Lager", 0, [*lines, hidden]), tail=art)) as found:
+            pictures = found.sheets[0].images
+            assert [(p.mime_type, p.read()) for p in pictures] == [("image/png", file) for file in files]
+            assert [(p.from_cell, p.to_cell) for p in pictures] == [("G2", "J10"), ("G4", "J7")]
+
+
+def series(name, *sources, order=0, number=0, count=2):
+    """A series of a chart: its name and the areas that its name (0), values (1) and categories (2) come from."""
+    areas = []
+    for kind, tokens in ((0, b""), *sources):
+        head = struct.pack("<BBHHH", kind, 2 if tokens else 1, 0, 0, len(tokens))
+        areas.append((0x1051, head + tokens))
+        if not kind:
+            areas.append((0x100D, b"\0\0" + text(name, "<B")))
+    return [
+        (0x1003, struct.pack("<6H", 3, 1, count, count, 1, 0)),
+        (0x1033, b""),
+        *areas,
+        (0x1006, struct.pack("<4H", 0xFFFF, number, order, 0)),
+        (0x1045, bytes(2)),
+        (0x1034, b""),
+    ]
+
+
+def drawn(*lines, title=None, kept=(), visible=True):
+    """A column chart with these series, and the values and categories that it keeps itself."""
+    heading = [(0x1025, bytes(32)), (0x1033, b""), (0x100D, b"\0\0" + text(title or "", "<B"))]
+    heading += [(0x1027, struct.pack("<3H", 1, 0, 0)), (0x1034, b"")]
+    axes = [
+        record
+        for kind in (0, 1)
+        for record in ((0x101D, struct.pack("<H16x", kind)), (0x1033, b""), (0x1034, b""))
+    ]
+    return [
+        (BOF, struct.pack("<HHHHII", 0x0600, 0x0020, 0, 0, 0, 0)),
+        (0x1002, bytes(16)),
+        (0x1033, b""),
+        *[record for one in lines for record in one],
+        (0x1044, struct.pack("<HH", 2 if visible else 0, 0)),
+        *(heading if title else []),
+        (0x1041, bytes(18)),
+        (0x1033, b""),
+        *axes,
+        (0x1014, bytes(20)),
+        (0x1033, b""),
+        (0x1017, struct.pack("<3H", 0, 150, 0)),
+        (0x1034, b""),
+        (0x1034, b""),
+        (0x1034, b""),
+        *kept,
+        (EOF, b""),
+    ]
+
+
+def placed(records, top=1, bottom=8):
+    """A chart over some rows of a sheet."""
+    (art, body), (_, box) = shape(7, top, bottom)
+    return [(art, body), (0x005D, box[:4] + b"\5\0" + box[6:]), *records]
+
+
+def charts(sheet):
+    return [
+        (chart.type, chart.title, [(s.name, s.categories, s.values) for s in chart.series])
+        for chart in sheet.charts
+    ]
+
+
+def test_a_chart_has_the_values_that_the_file_keeps():
+    """Of a chart without cells the file has only what the chart keeps. Its series have an order of their own."""
+    kept = []
+    for kind, columns in ((2, [["North", "South"]] * 2), (1, [[7, 8.5], [5, 6]])):
+        kept.append((0x1065, struct.pack("<H", kind)))
+        kept += [cell(r, c, value) for c, column in enumerate(columns) for r, value in enumerate(column)]
+    lines = [series("2025", (1, b""), (2, b""), order=1), series("2024", (1, b""), (2, b""), number=1)]
+    chart = drawn(*lines, title="People by town", kept=kept)
+    towns = ("North", "South")
+    found = [("bar", "People by town", [("2024", towns, (5, 6)), ("2025", towns, (7, 8.5))])]
+    with read(book(("Lager", 0, [*rows(STOCK), *placed(chart)]))) as opened:
+        (sheet,) = opened.sheets
+        assert charts(sheet) == found
+        assert (sheet.charts[0].from_cell, sheet.charts[0].to_cell) == ("G2", "J10")
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_a_chart_has_the_values_of_its_cells(visible):
+    """Excel redraws a chart from its cells, without the rows that are hidden when it is told so. A category that
+    is a date reads as the sheet shows it."""
+    lines = [
+        *rows([["Day", "Bolt", "Nut"]]),
+        *[
+            record
+            for r in range(1, 5)
+            for record in (cell(r, 0, 45000 + r, DAY), cell(r, 1, r), cell(r, 2, r * 10))
+        ],
+        cell(3, 0, "later"),
+        (0x0208, struct.pack("<HHHHHHHH", 2, 0, 3, 255, 0, 0, 0x20, 15)),
+        *formula(5, 1, 10, area(1, 4, 1, 1), SUM),
+    ]
+    days = (2, across(0, 1, 4, 0, 0))
+    chart = drawn(
+        series("Bolt", (1, across(0, 1, 4, 1, 1)), days, count=4),
+        series("Nut", (1, across(0, 1, 4, 2, 2)), days, count=4, order=1, number=1),
+        visible=visible,
+    )
+    labels = ("2023-03-16", "2023-03-17", "later", "2023-03-19")
+    with read(book(("Lager", 0, [*lines, *placed(chart)]), tail=places(0))) as found:
+        ((kind, title, lists),) = charts(found.sheets[0])
+        assert (kind, title) == ("bar", None)
+        for name, categories, amounts in lists:
+            wanted = [r * (10 if name == "Nut" else 1) for r in range(1, 5)]
+            seen = [
+                (label, amount)
+                for label, amount in zip(categories, amounts, strict=True)
+                if amount is not None
+            ]
+            every = list(zip(labels, wanted, strict=True))
+            assert seen == ([every[0], *every[2:]] if visible else every)
+
+
+def test_categories_of_a_chart_stand_in_groups():
+    lines = rows([["Year", "Half", "Sold"], ["2024", "first", 3], [None, "second", 4], ["2025", "first", 5]])
+    lines += formula(4, 2, 12, area(1, 3, 2, 2), SUM)
+    chart = drawn(series("Sold", (1, across(0, 1, 3, 2, 2)), (2, across(0, 1, 3, 0, 1)), count=3))
+    with read(book(("Lager", 0, lines), ("Bild", 0, chart), tail=places(0))) as found:
+        sheet = found.sheets[1]
+        assert sheet.kind == "chartsheet"
+        ((one,),) = [chart.series for chart in sheet.charts]
+        assert one.values == (3, 4, 5)
+        assert one.category_levels == (
+            ((0, "first"), (1, "second"), (2, "first")),
+            ((0, "2024"), (2, "2025")),
+        )
+
+
+def test_a_heading_centred_over_columns_names_them_all():
+    """A text that is centred across the empty cells behind it stands over their columns, as a merged cell does."""
+    lines = [
+        cell(0, 1, "Store", OVER),
+        *[(0x0201, struct.pack("<HHH", 0, c, OVER)) for c in (2, 3, 4)],
+        cell(1, 1, "Bolts", OVER),
+        (0x0201, struct.pack("<HHH", 1, 2, OVER)),
+        cell(1, 3, "Nuts", OVER),
+        (0x0201, struct.pack("<HHH", 1, 4, OVER)),
+        *rows([["Month", "In", "Out", "In", "Out"], ["May", 4, 3, 2, 1], ["June", 5, 6, 7, 8]], first=2),
+        *formula(5, 1, 9, area(3, 4, 1, 1), SUM),
+    ]
+    with read(book(("Lager", 0, lines))) as found:
+        (sheet,) = found.sheets
+        (table,) = sheet.tables
+        assert [title.text for title in table.title_rows] == ["Store"]
+        names = [column.name for column in table.columns]
+        assert names == ["Month", "Bolts/In", "Bolts/Out", "Nuts/In", "Nuts/Out"]
+        assert values(sheet)[0] == ("May", 4, 3, 2, 1) and sheet.merges == ()
+
+
+def test_a_sheet_of_full_height():
+    lines = rows([["Item", "Count", "Sum"]])
+    lines += [record for r in range(1, 65536) for record in (cell(r, 0, "x"), cell(r, 1, r))]
+    lines += formula(65535, 2, 2147450880, area(1, 65535, 1, 1), SUM)
+    with read(book(("Lang", 0, lines))) as found:
+        (table,) = found.sheets[0].tables
+        assert table.range == "A1:C65536"
+        *_, last = table.iter_rows()
+        assert last.number == 65536 and last.values == ("x", 65535, 2147450880)
+        assert found.sheets[0].formulas == {"C65536": "=SUM(B2:B65536)"}
+
+
+@pytest.mark.parametrize(
+    ("limit", "size"),
+    [
+        ("max_sheets", 1),
+        ("max_cells", 5),
+        ("max_rows", 1),
+        ("max_columns", 2),
+        ("max_value_bytes", 3),
+        ("max_total_bytes", 3000),
+        ("max_annotations", 1),
+    ],
+)
+def test_limits_hold_and_have_their_names(limit, size):
+    lines = [*rows(STOCK), *formula(1, 3, 2, whole(2)), *formula(2, 3, 2, whole(2))]
+    data = book(("Lager", 0, lines), ("Preise", 0, rows(STOCK)))
+    limits = doctwill.WorkbookLimits(**{limit: size})
+    with pytest.raises(doctwill.WorkbookLimitError) as stop, read(data, limits=limits) as found:
+        [values(sheet) for sheet in found.sheets]
+    assert stop.value.limit == limit
+
+
+def test_a_damaged_workbook_gives_what_is_left():
+    records = wages()
+    at = next(n for n, (kind, data) in enumerate(records) if kind == 0x00FD and data[:4] == b"\3\0\0\0")
+    records[at] = (records[at][0], records[at][1][:7])
+    with read(workbook(records)) as found:
+        assert found.warnings == ("A cell record on sheet Löhne is cut short. Some values may be missing.",)
+        people = [row[0] for row in values(found.sheets[0])]
+        assert "Person 5" in people and "Person 3" not in people
+    with pytest.raises(doctwill.InvalidWorkbookError):
+        read(workbook(wages())[:700])
+    with pytest.raises(doctwill.InvalidWorkbookError):
+        read(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(3000))

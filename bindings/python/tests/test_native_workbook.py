@@ -50,7 +50,7 @@ def test_direct_biff_replay_and_visibility(monkeypatch):
         list(table.iter_rows())
 
 
-def test_biff_engine_selection_and_fallback(monkeypatch):
+def test_only_a_named_engine_converts(monkeypatch):
     from doctwill.workbook import reader
 
     called = []
@@ -61,12 +61,19 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
 
     monkeypatch.setattr(reader, "_from_xls", convert)
     blob = small_xls(formula=True)
-    with pytest.raises(doctwill.UnsupportedFormatError):
-        doctwill.read_workbook(blob, xls_engine="native")
+    for options in ({}, {"xls_engine": "auto"}, {"xls_engine": "native"}):
+        with doctwill.read_workbook(blob, include_formulas=True, **options) as book:
+            (sheet,) = book.sheets
+            assert sheet.formulas == {"C4": "=C3+1"} and sheet.merges == ("A1:C1",)
+            first, second = sheet.tables[0].iter_rows()
+            assert first.values == ("007", dt.date(2020, 1, 2), 99.75)
+            # The writer of this file leaves out what the formula gives.
+            assert second.values == ("002", None, None) and second.hidden
+            assert second.uncached_formulas == {"Price": "=C3+1"}
     assert not called
-    for data, engine in [(blob, "auto"), (small_xls(), "libreoffice")]:
+    for data in (blob, small_xls()):
         with pytest.raises(RuntimeError, match="compatibility"):
-            doctwill.read_workbook(data, xls_engine=engine)
+            doctwill.read_workbook(data, xls_engine="libreoffice")
     assert len(called) == 2
     with pytest.raises(ValueError, match="xls_engine"):
         doctwill.read_workbook(blob, xls_engine="unknown")
@@ -77,11 +84,12 @@ def test_biff_engine_selection_and_fallback(monkeypatch):
     [("max_rows", 1), ("max_cells", 3), ("max_columns", 2), ("max_value_bytes", 2), ("max_total_bytes", 30)],
 )
 def test_direct_biff_budgets(key, limit):
-    with pytest.raises(doctwill.WorkbookLimitError) as exc:
-        doctwill.read_workbook(
-            small_xls(), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
-        )
-    assert exc.value.limit == key
+    for formula in (False, True):
+        with pytest.raises(doctwill.WorkbookLimitError) as exc:
+            doctwill.read_workbook(
+                small_xls(formula), limits=doctwill.WorkbookLimits(**{key: limit}), xls_engine="native"
+            )
+        assert exc.value.limit == key
 
 
 @pytest.mark.parametrize("sep,quote", [(",", True), ("|", True), ("\t", False), ("；", True)])

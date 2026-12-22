@@ -1,0 +1,813 @@
+//! The charts of an old workbook (MS-XLS 2.2.3) as the chart parts of a new one.
+//!
+//! A chart holds copies of its numbers only when they stand on another sheet. Those of its own sheet
+//! are taken from the cells, without the ones in hidden rows and columns when the chart plots
+//! visible cells only, as Excel leaves them out of the copies in a new workbook.
+use super::{Caps, Cell, Globals, Pieces, Value, Version, formulas::error, parts::Parts, truth};
+use crate::{
+    bands::Hiding,
+    display,
+    xls_records::{Shown, record, style, word},
+};
+use calamine::DataRef;
+use doctwill_core::{Error, Result};
+use ooxml_numfmt::{DateSystem, FormatOptions};
+use std::borrow::Cow;
+
+/// Excel draws at most so many series in one chart, and so many points in one series.
+const SERIES: usize = 255;
+const POINTS: usize = 32_000;
+/// The readers of charts take so many levels of categories.
+const LEVELS: usize = 8;
+
+const SERIES_RECORD: u16 = 0x1003;
+const DATA_FORMAT: u16 = 0x1006;
+const CHART_FORMAT: u16 = 0x1014;
+const AXIS: u16 = 0x101d;
+const TEXT: u16 = 0x1025;
+const AXIS_PARENT: u16 = 0x1041;
+
+/// Cells on a sheet, by its place in the directory: the first and last row and column.
+pub(super) type Area = (usize, [u16; 4]);
+
+struct Point {
+    index: usize,
+    /// The number format, where it is not the one of the whole list.
+    format: Option<u16>,
+    value: Value,
+}
+
+/// The cells of a sheet in the order of their rows and columns.
+pub(super) struct Cells<'a> {
+    pub cells: &'a [Cell],
+    pub shown: &'a Shown,
+    pub globals: &'a Globals,
+    pub caps: &'a Caps,
+}
+
+impl Cells<'_> {
+    /// Puts the values of some areas into a list. `visible` leaves out those that do not show.
+    fn list(
+        &self,
+        list: &mut Source,
+        areas: &[[u16; 4]],
+        visible: bool,
+        room: &mut usize,
+    ) -> Result<()> {
+        let (shown, unclear) = (self.shown, self.shown.unclear.is_some());
+        let places = areas.iter().flat_map(|&[top, bottom, left, right]| {
+            (top..=bottom).flat_map(move |row| (left..=right).map(move |column| (row, column)))
+        });
+        list.count = 0;
+        for (row, column) in places {
+            *room = room
+                .checked_sub(1)
+                .ok_or(Error::Limit("max_cells", self.caps.cells))?;
+            if visible && (unclear || shown.row(row.into()) || shown.column(column.into())) {
+                continue;
+            }
+            let index = list.count;
+            list.count += 1;
+            if index >= POINTS {
+                break;
+            }
+            let own = |cell: &Cell| (cell.row, cell.column);
+            let at = self.cells.binary_search_by_key(&(row, column), own);
+            let Some(cell) = at.ok().map(|at| &self.cells[at]) else {
+                continue;
+            };
+            let format = self.globals.look(cell.look).map(|look| look.format);
+            list.points.push(Point {
+                index,
+                format: format.filter(|&format| format != list.format),
+                value: cell.value.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Where a name or a list of values comes from, and what it holds.
+#[derive(Default)]
+struct Source {
+    range: Option<String>,
+    areas: Vec<Area>,
+    format: u16,
+    text: Option<String>,
+    points: Vec<Point>,
+    /// The names of categories in groups, the innermost level first. Then `points` is empty.
+    levels: Vec<Vec<Point>>,
+    count: usize,
+}
+
+#[derive(Default)]
+struct Series {
+    /// Its name, values, categories and sizes, in the order of their numbers.
+    sources: [Source; 4],
+    group: usize,
+    order: u16,
+    /// It is a trend line or belongs to error bars.
+    extra: bool,
+}
+
+/// What stands at one point of a series, or at all of them.
+struct Label {
+    series: usize,
+    point: Option<u16>,
+    text: Option<String>,
+    value: bool,
+    deleted: bool,
+    format: Option<u16>,
+}
+
+struct Axis {
+    parent: u16,
+    kind: u16,
+    title: Option<String>,
+    format: Option<u16>,
+    removed: bool,
+    scaled: bool,
+}
+
+struct Group {
+    parent: u16,
+    kind: &'static str,
+    solid: bool,
+    horizontal: bool,
+    stacked: bool,
+    percent: bool,
+    /// Lines from the highest to the lowest value of a category, as charts of stocks have them.
+    spans: bool,
+    values: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Chart {
+    title: Option<String>,
+    untitled: bool,
+    /// It plots only the cells that show.
+    visible: bool,
+    table: bool,
+    axes: Vec<Axis>,
+    groups: Vec<Group>,
+    series: Vec<Series>,
+    labels: Vec<Label>,
+}
+
+/// A text while its records are read.
+#[derive(Default)]
+struct Text {
+    flags: u16,
+    value: bool,
+    string: Option<String>,
+    format: Option<u16>,
+    link: Option<[u16; 3]>,
+}
+
+impl Chart {
+    /// The records from the first one of a chart to its last one. `room` is how many points may
+    /// follow in all charts.
+    pub fn read(
+        stream: &[u8],
+        mut at: usize,
+        globals: &Globals,
+        caps: &Caps,
+        room: &mut usize,
+    ) -> Result<Self> {
+        let mut chart = Self::default();
+        if globals.version < Version::Five {
+            return Ok(chart);
+        }
+        _ = record(stream, &mut at);
+        // The records between a first and a last one belong to the one before them.
+        let (mut owners, mut last) = (Vec::new(), 0);
+        let (mut parent, mut source, mut cache) = (0, 0, 0);
+        // The point that the format of a data point is about.
+        let mut about = (0, 0);
+        let mut texts: Vec<Text> = Vec::new();
+        let mut depth = 0usize;
+        while let Some((tag, data)) = record(stream, &mut at) {
+            match tag {
+                super::BOF => depth += 1,
+                super::EOF if depth > 0 => depth -= 1,
+                super::EOF => break,
+                _ if depth > 0 => continue,
+                0x1033 => owners.push(last),
+                0x1034 => {
+                    if owners.pop() == Some(TEXT)
+                        && let Some(text) = texts.pop()
+                    {
+                        chart.text(text, parent);
+                    }
+                }
+                _ => {}
+            }
+            let owner = owners.last().copied();
+            let flags = |at| word(data, at).unwrap_or_default();
+            if !matches!(tag, 0x1033 | 0x1034) {
+                last = tag;
+            }
+            match tag {
+                SERIES_RECORD => {
+                    let mut series = Series::default();
+                    for (source, at) in [(1, 6), (2, 4), (3, 10)] {
+                        series.sources[source].count = flags(at).into();
+                    }
+                    chart.series.push(series);
+                }
+                TEXT => texts.push(Text {
+                    flags: flags(24),
+                    value: flags(24) & 4 != 0,
+                    ..Text::default()
+                }),
+                // BRAI
+                0x1051 => {
+                    let tokens = super::tokens(data, 6).unwrap_or_default().0;
+                    let own = (flags(2) & 1 != 0).then(|| flags(4));
+                    source = data.first().map_or(0, |&source| usize::from(source & 3));
+                    match (owner, chart.series.last_mut(), texts.last_mut()) {
+                        (Some(SERIES_RECORD), Some(series), _) => {
+                            let source = &mut series.sources[source];
+                            source.format = flags(4);
+                            source.areas = globals.links.areas(tokens);
+                            source.range = globals.links.text(tokens, &[], None);
+                        }
+                        (Some(TEXT), _, Some(text)) => text.format = own,
+                        _ => {}
+                    }
+                }
+                // SERIESTEXT
+                0x100d => {
+                    let string = globals.brief(data.get(2..));
+                    match (owner, chart.series.last_mut(), texts.last_mut()) {
+                        (Some(SERIES_RECORD), Some(series), _) => {
+                            series.sources[source].text = string;
+                        }
+                        (Some(TEXT), _, Some(text)) => text.string = string,
+                        _ => {}
+                    }
+                }
+                // OBJECTLINK
+                0x1027 if owner == Some(TEXT) => {
+                    if let Some(text) = texts.last_mut() {
+                        text.link = Some([flags(0), flags(2), flags(4)]);
+                    }
+                }
+                // DATALABEXTCONTENTS
+                0x086b if owner == Some(TEXT) => {
+                    if let Some(text) = texts.last_mut() {
+                        text.value |= flags(12) & 4 != 0;
+                    }
+                }
+                DATA_FORMAT => {
+                    about = (flags(0), flags(2));
+                    if let (Some(SERIES_RECORD), Some(series), u16::MAX) =
+                        (owner, chart.series.last_mut(), about.0)
+                    {
+                        series.order = flags(4);
+                    }
+                }
+                // ATTACHEDLABEL
+                0x100c if owner == Some(DATA_FORMAT) => {
+                    let value = flags(0) & 1 != 0;
+                    match (owners.iter().rev().nth(1), chart.groups.last_mut()) {
+                        (Some(&CHART_FORMAT), Some(group)) => group.values = value,
+                        _ => chart.labels.push(Label {
+                            series: about.1.into(),
+                            point: Some(about.0).filter(|&point| point != u16::MAX),
+                            text: None,
+                            value,
+                            deleted: false,
+                            format: None,
+                        }),
+                    }
+                }
+                // SERTOCRT
+                0x1045 => {
+                    if let Some(series) = chart.series.last_mut() {
+                        series.group = flags(0).into();
+                    }
+                }
+                // SERPARENT
+                0x104a => {
+                    if let Some(series) = chart.series.last_mut() {
+                        series.extra = true;
+                    }
+                }
+                AXIS_PARENT => parent = flags(0) & 1,
+                AXIS => chart.axes.push(Axis {
+                    parent,
+                    kind: flags(0),
+                    title: None,
+                    format: None,
+                    removed: false,
+                    scaled: false,
+                }),
+                // The number format of an axis, its line and its unit
+                0x104e | 0x1021 | 0x1007 | 0x0857 if owner == Some(AXIS) => {
+                    if let Some(axis) = chart.axes.last_mut() {
+                        match tag {
+                            0x104e => axis.format = word(data, 0),
+                            0x1021 => about.0 = flags(0),
+                            0x1007 => axis.removed |= about.0 == 0 && flags(8) & 4 == 0,
+                            _ => axis.scaled = flags(4) != 0,
+                        }
+                    }
+                }
+                CHART_FORMAT => chart.groups.push(Group {
+                    parent,
+                    kind: "",
+                    solid: false,
+                    horizontal: false,
+                    stacked: false,
+                    percent: false,
+                    spans: false,
+                    values: false,
+                }),
+                0x1017..=0x101c | 0x103a | 0x103e..=0x1040 | 0x1061
+                    if owner == Some(CHART_FORMAT) =>
+                {
+                    if let Some(group) = chart.groups.last_mut() {
+                        group.record(tag, data);
+                    }
+                }
+                // SHTPROPS
+                0x1044 => chart.visible = flags(0) & 2 != 0,
+                // DAT
+                0x1063 => chart.table = true,
+                // SIINDEX
+                0x1065 => cache = usize::from(flags(0)),
+                0x0203..=0x0205 if (1..4).contains(&cache) => {
+                    let value = data.get(6..).and_then(|rest| match tag {
+                        0x0203 => super::float(rest),
+                        0x0205 => truth(rest),
+                        _ => {
+                            let text = match globals.version {
+                                Version::Eight => Pieces::new(stream, &mut at, rest).string(),
+                                _ => globals.long(rest),
+                            };
+                            text.map(|text| Value::Text(text.into()))
+                        }
+                    });
+                    let index = usize::from(flags(0));
+                    if let (Some(value), Some(series), 0..POINTS) =
+                        (value, chart.series.get_mut(usize::from(flags(2))), index)
+                    {
+                        *room = room
+                            .checked_sub(1)
+                            .ok_or(Error::Limit("max_cells", caps.cells))?;
+                        let source = &mut series.sources[cache];
+                        source.count = source.count.max(index + 1);
+                        source.points.push(Point {
+                            index,
+                            format: None,
+                            value,
+                        });
+                    }
+                }
+                _ => {}
+            }
+            // Damaged records may begin more than they end.
+            if owners.len() > 64 {
+                break;
+            }
+        }
+        for source in chart.series.iter_mut().flat_map(|s| &mut s.sources) {
+            source.points.sort_by_key(|point| point.index);
+            source.points.dedup_by_key(|point| point.index);
+        }
+        Ok(chart)
+    }
+
+    /// Puts a text in the place that its records name.
+    fn text(&mut self, text: Text, parent: u16) {
+        let deleted = text.flags & 0x40 != 0;
+        let string = text.string.filter(|string| !string.trim().is_empty());
+        match text.link {
+            Some([1, ..]) => (self.title, self.untitled) = (string.filter(|_| !deleted), deleted),
+            Some([kind @ (2 | 3 | 7), ..]) if !deleted => {
+                let kind = [1, 0, 2][usize::from(kind.min(4)) - 2];
+                let own = |axis: &&mut Axis| (axis.parent, axis.kind) == (parent, kind);
+                if let Some(axis) = self.axes.iter_mut().find(own) {
+                    axis.title = string;
+                }
+            }
+            Some([4, series, point]) => self.labels.push(Label {
+                series: series.into(),
+                point: Some(point).filter(|&point| point != u16::MAX),
+                // The program writes the others itself.
+                text: string.filter(|_| text.flags & 0x10 == 0),
+                value: text.value,
+                deleted,
+                format: text.format,
+            }),
+            _ => {}
+        }
+    }
+
+    /// Takes the values that the chart does not hold from the cells of a sheet, which is the one at
+    /// this place in the directory.
+    pub fn fill(&mut self, entry: usize, cells: &Cells<'_>, room: &mut usize) -> Result<()> {
+        let visible = self.visible;
+        for series in self.series.iter_mut().take(SERIES).filter(|s| !s.extra) {
+            // Whether the values of the series stand in a row
+            let along = match series.sources[1].areas[..] {
+                [(_, [top, bottom, left, right])] if (top, left) != (bottom, right) => {
+                    Some(top == bottom)
+                }
+                _ => None,
+            };
+            for (kind, source) in series.sources.iter_mut().enumerate() {
+                // Several areas are rarely on different sheets. Then the list stays empty.
+                let away = source.areas.iter().any(|&(sheet, _)| sheet != entry);
+                if !source.open(kind) || away {
+                    continue;
+                }
+                let areas: Vec<_> = source.areas.iter().map(|&(_, area)| area).collect();
+                // Categories over several rows and columns are names in groups.
+                if let (2, &[[top, bottom, left, right]]) = (kind, &areas[..])
+                    && top < bottom
+                    && left < right
+                {
+                    let along = along.unwrap_or(right - left > bottom - top);
+                    let levels = if along { top..=bottom } else { left..=right };
+                    for level in levels.rev().take(LEVELS) {
+                        let area = match along {
+                            true => [level, level, left, right],
+                            false => [top, bottom, level, level],
+                        };
+                        let mut list = Source {
+                            format: source.format,
+                            ..Source::default()
+                        };
+                        cells.list(&mut list, &[area], visible, room)?;
+                        source.count = source.count.max(list.count);
+                        source.levels.push(list.points);
+                    }
+                    continue;
+                }
+                cells.list(source, &areas, visible && kind > 0, room)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether cells of this sheet are looked up.
+    pub fn asks(&self, entry: usize) -> bool {
+        let all = self.series.iter().take(SERIES).filter(|s| !s.extra);
+        all.flat_map(|series| series.sources.iter().enumerate())
+            .filter(|(kind, source)| source.open(*kind))
+            .any(|(_, source)| source.areas.iter().any(|&(sheet, _)| sheet == entry))
+    }
+
+    pub fn write(&self, parts: &mut Parts, globals: &Globals) -> Result<()> {
+        parts.raw(
+            b"<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
+              xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart>",
+        );
+        if let Some(title) = &self.title {
+            words(parts, "title", title);
+        }
+        if self.untitled {
+            parts.raw(b"<c:autoTitleDeleted val=\"1\"/>");
+        }
+        parts.raw(b"<c:plotArea>");
+        for (group, number) in self.groups.iter().zip(0..) {
+            self.group(parts, globals, group, number)?;
+        }
+        for axis in self.axes.iter().filter(|axis| axis.kind < 3) {
+            let xy = |group: &Group| matches!(group.kind, "scatter" | "bubble");
+            let mut groups = self.groups.iter().filter(|g| g.parent == axis.parent);
+            let kind = match axis.kind {
+                0 if !groups.any(xy) => "catAx",
+                0 | 1 => "valAx",
+                _ => "serAx",
+            };
+            let id = 10 * (axis.parent + 1) + axis.kind;
+            let place = if axis.kind == 1 { "l" } else { "b" };
+            let removed = u8::from(axis.removed);
+            parts.write(format_args!(
+                "<c:{kind}><c:axId val=\"{id}\"/><c:delete val=\"{removed}\"/><c:axPos val=\"{place}\"/>"
+            ));
+            if let Some(title) = &axis.title {
+                words(parts, "title", title);
+            }
+            if let Some(format) = axis.format {
+                self::format(parts, globals, format);
+            }
+            if axis.scaled {
+                parts.raw(b"<c:dispUnits/>");
+            }
+            parts.write(format_args!("</c:{kind}>"));
+        }
+        if self.table {
+            parts.raw(b"<c:dTable/>");
+        }
+        let visible = u8::from(self.visible);
+        parts.write(format_args!(
+            "</c:plotArea><c:plotVisOnly val=\"{visible}\"/></c:chart></c:chartSpace>"
+        ));
+        Ok(())
+    }
+
+    fn group(
+        &self,
+        parts: &mut Parts,
+        globals: &Globals,
+        group: &Group,
+        number: usize,
+    ) -> Result<()> {
+        let all = self.series.iter().zip(0..).take(SERIES);
+        let mut series: Vec<(&Series, usize)> = all
+            .filter(|(series, _)| series.group == number && !series.extra)
+            .collect();
+        series.sort_by_key(|(series, _)| series.order);
+        let stock = group.kind == "line" && group.spans && matches!(series.len(), 3 | 4);
+        let kind = if stock { "stock" } else { group.kind };
+        if kind.is_empty() {
+            return Ok(());
+        }
+        let solid = group.solid && matches!(kind, "bar" | "line" | "pie" | "area" | "surface");
+        let kind = format!("{kind}{}Chart", if solid { "3D" } else { "" });
+        parts.write(format_args!("<c:{kind}>"));
+        if group.kind == "bar" {
+            let side = if group.horizontal { "bar" } else { "col" };
+            parts.write(format_args!("<c:barDir val=\"{side}\"/>"));
+        }
+        if let (true, percent) = (group.stacked, group.percent) {
+            let how = if percent { "percentStacked" } else { "stacked" };
+            parts.write(format_args!("<c:grouping val=\"{how}\"/>"));
+        }
+        let xy = matches!(group.kind, "scatter" | "bubble");
+        for (series, index) in series {
+            let order = series.order;
+            parts.write(format_args!(
+                "<c:ser><c:idx val=\"{index}\"/><c:order val=\"{order}\"/>"
+            ));
+            let [name, values, categories, sizes] = &series.sources;
+            name.name(parts);
+            self.labels(parts, globals, group, index);
+            let (across, up) = if xy { ("xVal", "yVal") } else { ("cat", "val") };
+            for (tag, source) in [(across, categories), (up, values), ("bubbleSize", sizes)] {
+                source.list(parts, globals, tag)?;
+            }
+            parts.raw(b"</c:ser>");
+        }
+        for axis in self
+            .axes
+            .iter()
+            .filter(|a| a.parent == group.parent && a.kind < 3)
+        {
+            let id = 10 * (axis.parent + 1) + axis.kind;
+            parts.write(format_args!("<c:axId val=\"{id}\"/>"));
+        }
+        parts.write(format_args!("</c:{kind}>"));
+        Ok(())
+    }
+
+    /// What is printed at the points of a series.
+    fn labels(&self, parts: &mut Parts, globals: &Globals, group: &Group, series: usize) {
+        let mut labels: Vec<_> = self.labels.iter().filter(|l| l.series == series).collect();
+        if labels.is_empty() && !group.values {
+            return;
+        }
+        // The setting of the series comes last. Of two for one point the later one counts.
+        labels.reverse();
+        labels.sort_by_key(|label| label.point.map_or(u32::MAX, u32::from));
+        labels.dedup_by_key(|label| label.point);
+        parts.raw(b"<c:dLbls>");
+        let all = labels.pop_if(|label| label.point.is_none());
+        for label in labels {
+            let point = label.point.unwrap_or_default();
+            parts.write(format_args!("<c:dLbl><c:idx val=\"{point}\"/>"));
+            label.write(parts, globals);
+            parts.raw(b"</c:dLbl>");
+        }
+        match all {
+            Some(label) => label.write(parts, globals),
+            None => show(parts, group.values),
+        }
+        parts.raw(b"</c:dLbls>");
+    }
+}
+
+impl Label {
+    fn write(&self, parts: &mut Parts, globals: &Globals) {
+        if self.deleted {
+            parts.raw(b"<c:delete val=\"1\"/>");
+            return;
+        }
+        if let Some(text) = &self.text {
+            rich(parts, text);
+        }
+        if let Some(format) = self.format {
+            self::format(parts, globals, format);
+        }
+        show(parts, self.value);
+    }
+}
+
+fn show(parts: &mut Parts, value: bool) {
+    let value = u8::from(value);
+    parts.write(format_args!("<c:showVal val=\"{value}\"/>"));
+}
+
+fn format(parts: &mut Parts, globals: &Globals, format: u16) {
+    parts.raw(b"<c:numFmt formatCode=\"");
+    parts.value(globals.code(format));
+    parts.raw(b"\" sourceLinked=\"0\"/>");
+}
+
+fn words(parts: &mut Parts, tag: &str, text: &str) {
+    parts.write(format_args!("<c:{tag}>"));
+    rich(parts, text);
+    parts.write(format_args!("</c:{tag}>"));
+}
+
+fn rich(parts: &mut Parts, text: &str) {
+    parts.raw(b"<c:tx><c:rich>");
+    for line in text.split(['\r', '\n']) {
+        parts.raw(b"<a:p><a:r><a:t>");
+        parts.value(line);
+        parts.raw(b"</a:t></a:r></a:p>");
+    }
+    parts.raw(b"</c:rich></c:tx>");
+}
+
+impl Group {
+    /// The kind of a group of series and how they are drawn.
+    fn record(&mut self, tag: u16, data: &[u8]) {
+        let flags = |at| word(data, at).unwrap_or_default();
+        let (kind, place) = match tag {
+            0x1017 => ("bar", 4),
+            0x1018 => ("line", 0),
+            0x1019 if flags(2) > 0 => ("doughnut", 0),
+            0x1019 => ("pie", 0),
+            0x101a => ("area", 0),
+            0x101b if flags(4) & 1 != 0 => ("bubble", 0),
+            0x101b => ("scatter", 0),
+            0x103e | 0x1040 => ("radar", 0),
+            0x103f => ("surface", 0),
+            0x1061 => ("ofPie", 0),
+            0x103a => {
+                self.solid = true;
+                return;
+            }
+            // CRTLINE
+            _ => {
+                self.spans |= flags(0) == 1;
+                return;
+            }
+        };
+        self.kind = kind;
+        let flags = flags(place);
+        // A bar has one more flag, in front of the others.
+        let how = if kind == "bar" { flags >> 1 } else { flags };
+        if matches!(kind, "bar" | "line" | "area") {
+            self.horizontal = kind == "bar" && flags & 1 != 0;
+            self.stacked = how & 1 != 0;
+            self.percent = how & 2 != 0;
+        }
+    }
+}
+
+impl Source {
+    /// Whether the chart does not hold the values: all their cells have to be looked up. `kind` is
+    /// the number of the source in its series.
+    fn open(&self, kind: usize) -> bool {
+        self.points.is_empty()
+            && self.levels.is_empty()
+            && !self.areas.is_empty()
+            && (kind > 0 || self.text.is_none())
+    }
+
+    /// The name of a series.
+    fn name(&self, parts: &mut Parts) {
+        let point = || self.points.first();
+        if self.text.is_none() && point().is_none() {
+            return;
+        }
+        parts.raw(b"<c:tx>");
+        if let Some(range) = &self.range {
+            parts.raw(b"<c:strRef><c:f>");
+            parts.value(range);
+            parts.raw(b"</c:f><c:strCache><c:pt idx=\"0\">");
+        }
+        parts.raw(b"<c:v>");
+        match &self.text {
+            Some(text) => parts.value(text),
+            None => point()
+                .into_iter()
+                .for_each(|point| value(parts, &point.value)),
+        }
+        parts.raw(b"</c:v>");
+        if self.range.is_some() {
+            parts.raw(b"</c:pt></c:strCache></c:strRef>");
+        }
+        parts.raw(b"</c:tx>");
+    }
+
+    fn list(&self, parts: &mut Parts, globals: &Globals, tag: &str) -> Result<()> {
+        if let (Some(range), false) = (&self.range, self.levels.is_empty()) {
+            return self.groups(parts, globals, range);
+        }
+        if self.range.is_none() && self.points.is_empty() {
+            return Ok(());
+        }
+        let text = |point: &Point| matches!(point.value, Value::Shared(_) | Value::Text(_));
+        let numbers = !(matches!(tag, "cat" | "xVal") && self.points.iter().any(text));
+        let kind = if numbers { "num" } else { "str" };
+        let inner = if self.range.is_some() { "Cache" } else { "Lit" };
+        parts.write(format_args!("<c:{tag}>"));
+        if let Some(range) = &self.range {
+            parts.write(format_args!("<c:{kind}Ref><c:f>"));
+            parts.value(range);
+            parts.raw(b"</c:f>");
+        }
+        parts.write(format_args!("<c:{kind}{inner}>"));
+        if numbers {
+            parts.raw(b"<c:formatCode>");
+            parts.value(globals.code(self.format));
+            parts.raw(b"</c:formatCode>");
+        }
+        let count = self.count;
+        parts.write(format_args!("<c:ptCount val=\"{count}\"/>"));
+        for point in &self.points {
+            let index = point.index;
+            parts.write(format_args!("<c:pt idx=\"{index}\""));
+            if let Some(format) = point.format.filter(|_| numbers) {
+                parts.raw(b" formatCode=\"");
+                parts.value(globals.code(format));
+                parts.raw(b"\"");
+            }
+            parts.raw(b"><c:v>");
+            match numbers {
+                true => value(parts, &point.value),
+                false => self.label(parts, globals, point),
+            }
+            parts.raw(b"</c:v></c:pt>");
+        }
+        parts.check()?;
+        parts.write(format_args!("</c:{kind}{inner}>"));
+        if self.range.is_some() {
+            parts.write(format_args!("</c:{kind}Ref>"));
+        }
+        parts.write(format_args!("</c:{tag}>"));
+        Ok(())
+    }
+}
+
+impl Source {
+    /// The names of categories in groups.
+    fn groups(&self, parts: &mut Parts, globals: &Globals, range: &str) -> Result<()> {
+        parts.raw(b"<c:cat><c:multiLvlStrRef><c:f>");
+        parts.value(range);
+        let count = self.count;
+        parts.write(format_args!(
+            "</c:f><c:multiLvlStrCache><c:ptCount val=\"{count}\"/>"
+        ));
+        for level in &self.levels {
+            parts.raw(b"<c:lvl>");
+            for point in level {
+                parts.write(format_args!("<c:pt idx=\"{}\"><c:v>", point.index));
+                self.label(parts, globals, point);
+                parts.raw(b"</c:v></c:pt>");
+            }
+            parts.raw(b"</c:lvl>");
+            parts.check()?;
+        }
+        parts.raw(b"</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>");
+        Ok(())
+    }
+
+    /// The name of a category. A number among texts is written as its cell shows it.
+    fn label(&self, parts: &mut Parts, globals: &Globals, point: &Point) {
+        let Value::Number(number) = point.value else {
+            return value(parts, &point.value);
+        };
+        let look = style(point.format.unwrap_or(self.format), &globals.codes);
+        let options = FormatOptions {
+            date_system: match globals.date1904 {
+                true => DateSystem::Date1904,
+                false => DateSystem::Date1900,
+            },
+            ..FormatOptions::default()
+        };
+        let text = look.map(|look| display::text(&DataRef::Float(number), Some(&look), &options));
+        parts.value(&text.map_or(Cow::Borrowed(""), Cow::Owned));
+    }
+}
+
+fn value(parts: &mut Parts, value: &Value) {
+    match value {
+        Value::Number(number) => parts.write(format_args!("{}", number + 0.)),
+        Value::Shared(index) => {
+            let text = parts.shared(*index);
+            parts.value(&text);
+        }
+        Value::Text(text) => parts.value(text),
+        Value::Bool(value) => parts.raw(if *value { b"TRUE" } else { b"FALSE" }),
+        Value::Error(code) => parts.raw(error(*code).as_bytes()),
+        Value::Empty | Value::Unknown => {}
+    }
+}

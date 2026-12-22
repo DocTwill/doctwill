@@ -225,6 +225,9 @@ class BiffSheet:
 def read_biff(
     data: bytes, sheets: int, cells: int, value: int, merges: int
 ) -> tuple[bool, dict[int, str], list[BiffSheet]] | None: ...
+def xls_package(
+    data: bytes, caps: list[int], formulas: bool
+) -> tuple[bytes, list[list[tuple[int, int]]], list[str]]: ...
 def unseen(data: bytes) -> dict[str, list[list[str]]]: ...
 
 class DelimitedReader:
