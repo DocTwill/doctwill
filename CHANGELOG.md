@@ -72,7 +72,8 @@ PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side 
 ### Search and speed
 
 - Search units name what a link says and no longer its address, and a long text is cut before a link, not inside it.
-- **`ingest()` takes 9 to 31 % less time** on public Word, PowerPoint and Excel files of typical size, depending on the format, and a process needs 26 to 47 % less memory for them. `load()` takes 4 to 18 % less time, but 4 % more on DOC files. On 4,990 public PDFs `load()` takes 7 % less processor time.
+- **`ingest()` takes 9 to 31 % less time** on public Word, PowerPoint and Excel files of typical size, depending on the format, and a process that reads one of these formats needs 26 to 47 % less memory. `load()` takes 4 to 18 % less time, but 4 % more on DOC files. On 4,990 public PDFs `load()` takes 7 % less processor time.
+- **A process that reads many files of mixed formats holds more memory than with 0.3.1:** at the median 489 MiB against 294 for `load()` and 575 against 423 for `ingest()`, over 2,000 public files. The allocator now keeps free memory for a tenth of a second, which saves about 3 % of the processor time. `MIMALLOC_PURGE_DELAY=10` in the environment sets the old hundredth of a second: `load()` then holds as much as 0.3.1 did, and `ingest()` less.
 - Small ODT files take 16 % longer in `load()`, because their headers, footers and list labels are read now, and a process that reads the largest DOCX or XLSX files one after the other needs up to 20 % more memory.
 - PDF pages with tens of thousands of small pictures, as design programs export them, take a fraction of the time and memory in `ingest()`.
 
