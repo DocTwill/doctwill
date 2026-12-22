@@ -524,7 +524,7 @@ def test_the_run_stops_where_the_locale_of_libreoffice_is_not_installed(tmp_path
     )
     command = [sys.executable, "-c", code, str(HERE / "seen.py"), str(path), str(tmp_path / "scratch")]
     env = {**os.environ, "LOCPATH": str(tmp_path / "none")}  # no locale is found there
-    run = subprocess.run(command, capture_output=True, text=True, env=env)
+    run = subprocess.run(command, check=False, capture_output=True, text=True, env=env)
     assert (run.returncode, run.stdout) == (1, "")
     assert "The locale en_US.UTF-8 is not installed." in run.stderr
 
