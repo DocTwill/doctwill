@@ -6,6 +6,7 @@
 //! while every step is also the natural next position on the page, and leave
 //! the first view alone unless it separates text which both witnesses join.
 use crate::pdf_sheet::Blank;
+use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
     layout::{TextChar, TextSpan},
@@ -739,7 +740,35 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
     }
     let mut pieces = join(nest(painted(&items)));
     fill(&mut pieces, blanks);
-    Some(mend(pieces))
+    let mut pieces = mend(pieces);
+    signs_first(&mut pieces);
+    Some(pieces)
+}
+
+/// Puts the sign of a currency before its amount. Some producers paint the amount first and then
+/// the sign to the left of it, and the next amount seems to follow the sign.
+fn signs_first(pieces: &mut [Piece]) {
+    let sign =
+        |p: &Piece| matches!(&p.bits[..], [bit] if bit.text.len() < 8 && is_currency(bit.text));
+    for i in 1..pieces.len() {
+        let [amount, piece] = &pieces[i - 1..=i] else {
+            continue;
+        };
+        if !sign(piece) || sign(amount) {
+            continue;
+        }
+        let em = amount.em.max(piece.em);
+        let level = |p: &Piece| p.axis == piece.axis && (p.y - piece.y).abs() < 0.25 * em;
+        let before = level(amount) && piece.x1 <= amount.x0 + 0.1 * em;
+        // Nothing that is painted next stands between the two.
+        let between = |next: &Piece| level(next) && (piece.x0..amount.x0).contains(&next.x0);
+        if before
+            && !pieces.get(i + 1).is_some_and(between)
+            && Shown::of(&pieces[i - 1].text()) != Shown::Text
+        {
+            pieces.swap(i - 1, i);
+        }
+    }
 }
 
 /// Glyphs without text looked at for the end of one bit.
