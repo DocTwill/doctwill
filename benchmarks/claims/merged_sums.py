@@ -6,6 +6,7 @@
     RUN/tables/FORMAT.*              rows of merged_run.py tables
     RUN/scores/FORMAT.READER.*       rows of merged_run.py score
     RUN/structured/FORMAT.READER.*   the same for the tables that a reader offers as data
+    RUN/titles/FORMAT.READER.*       rows of merged_run.py score --titles, for the readers that were counted so
     RUN/made/READER.FORM.jsonl       rows of merged_made.py count
     RUN/makers.tsv                   sha256 TAB maker (pdf: the paper)
     RUN/opened.txt                   the files that count as open whatever their hash says (harvest/halves.py)
@@ -122,7 +123,7 @@ def table(values, makers, names):
 
 def format_sums(run, fmt, folder, names, maker, opened):
     """The numbers of one format; None without rows."""
-    found = rows(run / "pairs", fmt)
+    found = rows(run / "pairs", fmt) if names else None
     if not found:
         return None
     scores = {reader: rows(run / folder, f"{fmt}.{reader}") for reader in names}
@@ -188,11 +189,12 @@ def made_sums(run):
 def sums(run):
     maker = dict(line.split("\t") for line in (run / "makers.tsv").read_text(encoding="utf-8").splitlines())
     opened = set((run / "opened.txt").read_text(encoding="utf-8").split())
-    out = {"draws": DRAWS, "seed": SEED, "main": {}, "structured": {}, "made": made_sums(run)}
+    out = {"draws": DRAWS, "seed": SEED, "main": {}, "structured": {}, "titles": {}, "made": made_sums(run)}
     for fmt in FORMATS:
         for part, folder, names in (
             ("main", "scores", readers(fmt)),
             ("structured", "structured", readers(fmt, OFFERS_TABLES)),
+            ("titles", "titles", [r for r in readers(fmt) if any((run / "titles").glob(f"{fmt}.{r}.*"))]),
         ):
             if (made := format_sums(run, fmt, folder, names, maker, opened)) is not None:
                 out[part][fmt] = made
