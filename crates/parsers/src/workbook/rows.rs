@@ -113,6 +113,12 @@ impl<'a> Tall<'a> {
         }
     }
 
+    /// Whether a merged cell at the left reaches down to a line. The line belongs to its rows.
+    fn labels(&self, line: &Line<'_>) -> bool {
+        let left = self.open.range(..line.cells[0].column);
+        left.rev().any(|(_, &(last, _))| last >= line.row)
+    }
+
     /// The merged cell from above that covers this column.
     fn over(&self, row: u32, column: u32) -> Option<&'a Cell> {
         let (last, cell) = self.open.get(&column)?;
@@ -574,7 +580,7 @@ impl<'a> Frame<'a> {
         for &at in lines {
             let line = &table.lines[at];
             tall.reach(table, line.row);
-            let loose = self.is_loose(at);
+            let loose = self.is_loose(at) && !tall.labels(line);
             let cells: Vec<_> = group
                 .iter()
                 .filter_map(|&i| Some((i, cell_at(line, table.columns[i])?)))
