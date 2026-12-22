@@ -10,7 +10,7 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
-use crate::content::graphics_state::{GraphicsStateStack, Matrix};
+use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
 use crate::error::Result;
@@ -3204,8 +3204,35 @@ struct DrawingState {
     excluded_ink: bool,
 }
 
+/// Modified by DocTwill: what else a form takes from the page that shows it
+/// (ISO 32000-1 §8.10.1) and its text depends on.
+fn text_state(state: &GraphicsState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let (ctm, fill, stroke) = (&state.ctm, state.fill_color_rgb, state.stroke_color_rgb);
+    let numbers = [
+        [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f],
+        [fill.0, fill.1, fill.2, stroke.0, stroke.1, stroke.2],
+        [
+            state.char_space,
+            state.word_space,
+            state.horizontal_scaling,
+            state.leading,
+            state.text_rise,
+            state.fill_alpha,
+        ],
+    ];
+    let clip = state.text_clip.map(|r| [r.x, r.y, r.width, r.height]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    numbers.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    clip.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    state.stroke_alpha.to_bits().hash(&mut hasher);
+    (state.render_mode, &state.font_name).hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) struct FormSpans {
     inherited: InheritedFont,
+    taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
     spans: Vec<(TextSpan, Option<Arc<FontInfo>>)>,
@@ -8994,16 +9021,22 @@ impl<'doc> TextExtractor<'doc> {
             && !self.inside_placed_pdf
             && !has_filters
             && !self.is_content_suppressed()
+            && self.pending_clip.is_none()
+            && !self.complex_path
             && self
                 .marked_content_stack
                 .iter()
                 .all(|ctx| ctx.actual_text.is_none());
         let mcid = self.current_mcid;
         let artifact = self.current_artifact_type();
+        let taken = text_state(self.state_stack.current());
         if cacheable {
             let mut cache = doc.xobject_spans_cache.lock().unwrap();
             if let Some(hit) = cache.get(&spans_cache_key).filter(|hit| {
-                hit.inherited == inherited && hit.mcid == mcid && hit.artifact == artifact
+                hit.inherited == inherited
+                    && hit.taken == taken
+                    && hit.mcid == mcid
+                    && hit.artifact == artifact
             }) {
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
@@ -9199,16 +9232,14 @@ impl<'doc> TextExtractor<'doc> {
                 // when decoding this form has no other effect on the
                 // enclosing stream. Marked content and nested forms can
                 // update page-wide bookkeeping even with a local q/Q stack.
-                let isolated = cacheable
+                let alone = cacheable
                     && loaded
                     && has_own_resources
-                    && self.xobject_depth == 0
-                    && self.pending_clip.is_none()
-                    && !self.complex_path
                     && memchr::memmem::find(&stream_data, b"Do").is_none()
                     && memchr::memmem::find(&stream_data, b"BMC").is_none()
                     && memchr::memmem::find(&stream_data, b"BDC").is_none()
                     && memchr::memmem::find(&stream_data, b"EMC").is_none();
+                let isolated = alone && self.xobject_depth == 0;
                 if !isolated {
                     self.discard_glyphs();
                 }
@@ -9376,8 +9407,14 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
 
-                if has_own_resources
-                    && cacheable
+                // Modified by DocTwill: store only what a hit gives back in
+                // full. TJ statistics also survive a form and can change the
+                // caller's next word boundary.
+                if alone
+                    && complete
+                    && self.pending_clip.is_none()
+                    && !self.complex_path
+                    && self.tj_offset_history.len() == offsets_before
                     && self.placements.len() == placements_before
                     && self.arabic_runs.len() == arabic_before
                     && self.reversed_chars_runs.len() == reversed_before
@@ -9388,14 +9425,8 @@ impl<'doc> TextExtractor<'doc> {
                 {
                     // At a hit the placement gets one sequence number per
                     // surviving span. A clipped span leaves a hole in the
-                    // original sequence. TJ statistics also survive a form
-                    // and can change the caller's next word boundary.
-                    if isolated
-                        && complete
-                        && self.pending_clip.is_none()
-                        && !self.complex_path
-                        && self.tj_offset_history.len() == offsets_before
-                    {
+                    // original sequence.
+                    if isolated {
                         self.replayable_forms += 1;
                     }
                     let spans = self.spans[spans_before..]
@@ -9406,6 +9437,7 @@ impl<'doc> TextExtractor<'doc> {
                         spans_cache_key,
                         FormSpans {
                             inherited,
+                            taken,
                             mcid,
                             artifact,
                             spans,
