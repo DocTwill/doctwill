@@ -84,8 +84,15 @@ pub(crate) fn mark(c: char) -> bool {
 }
 
 /// If a mark was drawn just before its base, its origin can lie in
-/// the next glyph's advance. Put it after that base for rule L3.
-pub(crate) fn attach_marks(glyphs: &mut [(char, f32)]) {
+/// the next glyph's advance. Put it after that base for rule L3. `glyphs` holds
+/// the first letter and the origin of each glyph, `clusters` the glyphs of
+/// several letters; both the new text and its clusters come back.
+pub(crate) fn attach_marks(
+    text: &str,
+    glyphs: &[(char, f32)],
+    clusters: &[std::ops::Range<usize>],
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut order: Vec<usize> = (0..glyphs.len()).collect();
     let mut i = 0;
     while i < glyphs.len() {
         if !mark(glyphs[i].0) {
@@ -98,11 +105,29 @@ pub(crate) fn attach_marks(glyphs: &mut [(char, f32)]) {
         }
         if let Some(&(base, x)) = glyphs.get(i) {
             if rtl_letter(base) && glyphs[start..i].iter().all(|&(_, at)| at >= x) {
-                glyphs[start..=i].rotate_right(1);
+                order[start..=i].rotate_right(1);
             }
         }
         i += 1;
     }
+    let mut inside = clusters.iter().peekable();
+    let mut starts = Vec::with_capacity(glyphs.len() + 1);
+    for (at, _) in text.char_indices() {
+        while inside.next_if(|r| r.end <= at).is_some() {}
+        if !inside.peek().is_some_and(|r| r.start < at) {
+            starts.push(at);
+        }
+    }
+    starts.push(text.len());
+    let (mut out, mut moved) = (String::with_capacity(text.len()), Vec::new());
+    for n in order {
+        let from = out.len();
+        out.push_str(&text[starts[n]..starts[n + 1]]);
+        if out[from..].chars().nth(1).is_some() {
+            moved.push(from..out.len());
+        }
+    }
+    (out, moved)
 }
 
 /// Moves the blanks at the ends of a right-to-left text to the other end: from

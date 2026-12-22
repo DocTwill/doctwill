@@ -878,12 +878,17 @@ fn painted(runs: &[Run], part: &Part) -> Text {
     let mut line: Vec<Cell> = Vec::new();
     let mut words = 0;
     let mut end = f32::NEG_INFINITY;
+    // How far the line goes with its vowel signs, and the widest part of the
+    // gap up to there that none of them fills.
+    let (mut filled, mut open) = (end, 0f32);
     let (mut inside, mut marks) = (Vec::new(), Vec::new());
     for &i in &part.runs {
         let span = &runs[i].span;
         let width = span.bbox.width.max(0.);
         if only_marks(&span.text) {
             marks.push(i);
+            open = open.max(span.bbox.x - filled);
+            filled = filled.max(span.bbox.x + width);
             continue;
         }
         let small = width <= span.font_size || !span.text.chars().any(char::is_alphabetic);
@@ -891,7 +896,7 @@ fn painted(runs: &[Run], part: &Part) -> Text {
             inside.push(i);
             continue;
         }
-        let gap = span.bbox.x - end;
+        let gap = open.max(span.bbox.x - filled);
         let parted = line.last().is_none_or(|cell| cell.c.is_whitespace())
             || span.text.starts_with(char::is_whitespace);
         if gap > span.font_size * 0.15 && !parted {
@@ -906,6 +911,7 @@ fn painted(runs: &[Run], part: &Part) -> Text {
         }
         cells(runs, i, &mut words, &mut line);
         end = end.max(span.bbox.x + width);
+        (filled, open) = (filled.max(end), 0.);
     }
     let mut out = Text::default();
     let mut from = 0;

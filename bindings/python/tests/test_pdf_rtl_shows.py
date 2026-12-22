@@ -71,3 +71,25 @@ def test_a_right_to_left_name_in_the_address_of_a_page(tmp_path):
         show(chars, "-" + "ילדים-בבית"[::-1], 274, 180),
     ]
     assert "Source: [https://a.net/ילדים-בבית-001-חברה-חדש-שלום](" in read(tmp_path, chars, draws)[-1]
+
+
+def test_a_vowel_sign_drawn_by_itself_leaves_no_blank(tmp_path):
+    chars = sorted({c for text in [*HEBREW, "\u05b9"] for c in text})
+    glyphs = "חדש ם\u05b9ולש"
+    # The sign takes a third of the font size for itself.
+    places = [200, 206, 212, 218, 224, 230, 233.5, 239.5, 245.5]
+    draws = [show(chars, c, x, 180) for c, x in zip(glyphs, places, strict=True)]
+    assert read(tmp_path, chars, [*page(chars), *draws])[-1] == normal("שלו\u05b9ם שדח")
+
+
+def test_the_pen_goes_out_of_its_way_for_a_vowel_sign(tmp_path):
+    """The glyph of a letter with its dot stands for two characters, and its vowel is drawn before it, in its middle."""
+    letter = "כ\u05bc"
+    chars = [*sorted({c for text in HEBREW for c in text}), "\u05b8", letter]
+    word = b"[<%s> -300 <%s> 900 <%s>] TJ" % (
+        coded(chars, "דוב"),
+        coded(chars, "\u05b8"),
+        coded(chars, [letter]),
+    )
+    draws = [*page(chars), right(chars, "חברה ", 380, 180), b"BT /R 10 Tf 326 180 Td %s ET" % word]
+    assert read(tmp_path, chars, draws)[-1] == normal("חברה כ\u05bc\u05b8בוד")

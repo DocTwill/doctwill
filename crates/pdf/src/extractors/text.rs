@@ -2584,13 +2584,11 @@ impl TjBuffer {
             {
                 proofs.insert(sequence);
             }
-            if self.clusters.is_empty()
-                && positions.iter().any(|&(c, _)| crate::text::bidi::mark(c))
-            {
-                crate::text::bidi::attach_marks(&mut positions);
-                let grouped: String = positions.iter().map(|&(c, _)| c).collect();
-                self.unturned = Painted::of(&grouped, &[]);
-                return (logical_run(&grouped, &[]), true, false);
+            if positions.iter().any(|&(c, _)| crate::text::bidi::mark(c)) {
+                let (grouped, clusters) =
+                    crate::text::bidi::attach_marks(&text, &positions, &self.clusters);
+                self.unturned = Painted::of(&grouped, &clusters);
+                return (logical_run(&grouped, &clusters), true, false);
             }
             self.unturned = Painted::of(&text, &self.clusters);
             return (logical_run(&text, &self.clusters), true, false);
@@ -2877,6 +2875,21 @@ pub(crate) fn spaced_script(c: char) -> bool {
             | '\u{ff00}'..='\u{ffef}'
             | '\u{20000}'..='\u{3ffff}'
     )
+}
+
+/// Whether the pen goes out of its way for a vowel sign at the start of `rest`:
+/// the moves before and behind the sign count together, and are no word space.
+fn moves_for_mark(rest: &[TextElement], font: Option<&FontInfo>, space: f32) -> bool {
+    let [TextElement::Offset(there), TextElement::String(sign), TextElement::Offset(back), ..] =
+        rest
+    else {
+        return false;
+    };
+    // A sign is one glyph, of at most two letters and four bytes.
+    there + back >= space
+        && sign.len() <= 4
+        && font.is_some()
+        && rtl_line::only_marks(&decode_text_to_unicode(sign, font))
 }
 
 /// The bound beyond which a move of a TJ array parts words, when the array
@@ -6307,6 +6320,9 @@ impl<'doc> TextExtractor<'doc> {
         // words that a run has in reading order already stay whole.
         let mut shows = rtl_line::Shows::default();
         let mut current_span: Option<TextSpan> = None;
+        // How far vowel signs that were drawn by themselves fill the place
+        // behind the current run.
+        let mut filled = f32::MIN;
 
         for (span_idx, mut span) in spans.into_iter().enumerate() {
             let own = if has_rtl {
@@ -6317,9 +6333,14 @@ impl<'doc> TextExtractor<'doc> {
             };
             if has_rtl && rtl_line::only_marks(&span.text) {
                 // It finds its letter when the whole line is there.
+                let end = current_span.as_ref().map_or(0., |s| s.bbox.right());
+                if span.bbox.x <= filled.max(end) + 0.1 * span.font_size {
+                    filled = filled.max(span.bbox.right());
+                }
                 merged.push(rtl_line::Run { span, shows: own });
                 continue;
             }
+            let filled = std::mem::replace(&mut filled, f32::MIN);
             if current_span.is_none() {
                 // First span — move, no clone needed
                 shows = own;
@@ -6383,7 +6404,11 @@ impl<'doc> TextExtractor<'doc> {
             let reliable_widths =
                 font.is_none_or(|f| f.has_explicit_widths() || f.has_builtin_widths());
             let space_gap = corrected_space_gap(
-                gap,
+                if filled > current_end_x {
+                    span.bbox.x - filled
+                } else {
+                    gap
+                },
                 reliable_widths,
                 current.bbox.width,
                 current.text.is_empty(),
@@ -9838,6 +9863,8 @@ impl<'doc> TextExtractor<'doc> {
                                 .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
                                 .is_none_or(|bound| *offset < bound)
                     };
+                    let mut wide =
+                        || wide() && !moves_for_mark(&array[idx..], font.as_deref(), threshold);
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
