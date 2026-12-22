@@ -210,7 +210,7 @@ D4: =B4*C4 → 8.00
 - In `program.formulas`, `sheet` and `cell` identify the first formula. Here `range` is `D2:D4`, `expression` is `=B2*C2`, `cached` is `"4"` and `shown` is `"4.00"`. The `words` field uses labels from the worksheet.
 - A cell without a certain name comes with the text that a reader sees next to it: `C2:C11 (below “Speed”)`, `E2 (right of “All steps”)`. That only says where the cell is.
 - A defined name that stands for no cells comes with what it stands for: `Fixed_Cap (5000)`, `Supplier (“Nordwind Traders”)`, `Total_Claims (=SUM(Claims!$B$2:$B$6))`. The overview of the workbook lists such names, also where the workbook has a single sheet.
-- The `inputs` describe the first cell's dependencies. A visible defined name can resolve to a sheet and range. A long value can have a `preview`. A hidden name or sheet can leave a `reference` marked `hidden` without the source value.
+- The `inputs` describe the first cell's dependencies. A visible defined name can resolve to a sheet and range. A long value, or one that names a local file, can have a `preview`. A hidden name or sheet can leave a `reference` marked `hidden` without the source value.
 - Check `program.partial` and `limitations` for missing inputs or shortened explanations. If a formula spans several packets, look in the first part for structured details. Match the parts by `evidence`. Above 100,000 formula groups or the `max_output_bytes` budget for descriptions, ingestion reports how many groups it omitted.
 
 ### What a workbook is made of, its notes and its rules for input

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Paths of local files
+
+- **What is written about macros, queries, connections and formulas names a local file without its folders,** because they often hold the name of a person: `opens file [folder]\prices.xlsx`, and `[folder]` alone where no file is named. In 0.3.2 only `File.Contents` and `Folder.Files` of Power Query leave them out, and every other path stands whole in the passages. The repair covers macros, Power Query, SQL text, connections, formulas, defined names, input rules, conditional formats, controls, the overview of a workbook, Power BI models and the packets of `read_agent()`, also where constants, variables or parameters hold the pieces of a path, and where the words about a formula or a macro take a path from a cell. [What counts as local, and what can remain](docs/industry.md#paths-of-local-files)
+- An index that 0.3.2 or an older version made of such files still holds the paths. Rebuild it.
+- What the cells, notes and text boxes of a sheet show stays as written. `include_macro_source=True` gives the source of macros as it is, and `load(include_formulas=True)` the formulas as they are stored.
+- A file on a server has its name in the steps of a macro: `opens file [folder]\stock.xlsx`, where 0.3.2 says `opens a file`. `File.Contents` says `[folder]\prices.xlsx`, where 0.3.2 says `prices.xlsx`.
+- In SQL text and in Power Query, the value of a field with a name such as `pw`, `pin` or `password` stays out: `WHERE pw='[withheld]'`. A warning says so.
+
 ## 0.3.2 (22 December 2026)
 
 PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side with other readers on public files, and again with files made for the purpose. What DocTwill got wrong was traced to its cause and repaired by general rules, with tests. Passages change in three of four PDFs and in about three of ten other files, so rebuild an existing index.
