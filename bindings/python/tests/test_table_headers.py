@@ -259,3 +259,137 @@ def test_a_wide_table_of_words(tmp_path):
     assert read(tmp_path, rows)[1] == []
     names, header = read(tmp_path, [rows[0].replace("r", "name "), *rows])
     assert (len(names), header) == (3000, [1])
+
+
+def of_merged(tmp_path, rows, marked=0):
+    """The names and their rows in a page with one table. A cell is a text, or a text with the number of
+    its columns and rows. The first `marked` rows are marked as a header."""
+    lines = []
+    for r, row in enumerate(rows):
+        tag = "th" if r < marked else "td"
+        cells = [cell if isinstance(cell, tuple) else (cell, 1, 1) for cell in row]
+        spans = [f"<{tag} colspan={wide} rowspan={high}>{text}</{tag}>" for text, wide, high in cells]
+        lines.append(f"<tr>{''.join(spans)}</tr>")
+    path = tmp_path / "t.html"
+    path.write_text(f"<!doctype html><table>{''.join(lines)}</table>", encoding="utf-8")
+    (table,) = doctwill.load(path).tables
+    return table["headers"], table["header_rows"]
+
+
+LOSS = ("Loss of power in percent, by the distance from the coast in kilometres", 4, 1)
+
+
+@pytest.mark.parametrize(
+    ("rows", "names", "header"),
+    [
+        # Distances, shares and years name columns where the cell at the left reaches down to them.
+        (
+            [[("Set-up", 1, 2), LOSS], ["2", "4", "8", "16"]]
+            + [[f"Mast {n}", f"{n}.2", f"{n}.4", f"{n}.7", f"{n}.9"] for n in range(5)],
+            ["Set-up", *(f"{LOSS[0]} / {n}" for n in (2, 4, 8, 16))],
+            [1, 2],
+        ),
+        (
+            [[("", 1, 2), ("Discount", 2, 1), ("Total", 1, 2)], ["5 %", "10 %"]]
+            + [[f"Fund {n}", f"{n}1", f"{n}2", f"{n}3"] for n in range(1, 6)],
+            ["", "Discount / 5 %", "Discount / 10 %", "Total"],
+            [1, 2],
+        ),
+        # A name of its own with a unit below it, and groups that divide two rows further down.
+        (
+            [
+                [("Page", 1, 3), ("Speed", 1, 2), ("Damping", 2, 1)],
+                [("by length", 2, 1)],
+                ["m/s", "900", "1500"],
+            ]
+            + [[f"{n}6", f"{n}.0", f"{n}2", f"{n}7"] for n in range(1, 6)],
+            ["Page", "Speed / m/s", "Damping / by length / 900", "Damping / by length / 1500"],
+            [1, 2, 3],
+        ),
+        # Each record says in its first row how it is divided.
+        (
+            [["Site", "Shops", "Doors"]]
+            + [
+                line
+                for n in range(3)
+                for line in ([(f"Town {n}", 1, 2), (f"Mall {n}", 2, 1)], [f"{n}4", f"{n}5"])
+            ],
+            ["Site", "Shops", "Doors"],
+            [1],
+        ),
+    ],
+)
+@pytest.mark.parametrize("marked", [0, 1])
+def test_names_end_where_their_merged_cells_end(tmp_path, rows, names, header, marked):
+    assert of_merged(tmp_path, rows, marked) == (names, header)
+
+
+JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        # A label over the rows of a group, and a job with what was done in it.
+        ([[("Coast", 1, 3), "West", "Approved"], ["Centre", "Pending"], ["East", "Open"]], []),
+        ([[("April to June", 1, 4), ("Harbour office", 2, 1)], *JOB], []),
+        # Several amounts in one cell are no name.
+        ([[("Coast", 1, 3), "1,514 -- 109", "Open"], ["270", "Open"], ["630", "Shut"]], []),
+        (
+            [
+                [("Coast", 1, 2), "West", "Open"],
+                ["East", "Shut"],
+                [("Hills", 1, 2), "Top", "Shut"],
+                ["Foot", "Open"],
+            ],
+            [],
+        ),
+        # Names stand above the first label, or beside it above numbers.
+        (
+            [["Part", "Side", "State"], [("Coast", 1, 3), "West", "Approved"], ["Centre", "Pending"]]
+            + [["East", "Open"]],
+            [1],
+        ),
+        ([[("Start", 1, 4), "Minutes", "Power"], ["6", "270"], ["4", "630"], ["3", "925"]], [1]),
+        ([[("Sales", 1, 4), "2022", "2023"], ["6", "270"], ["4", "630"], ["3", "925"]], [1]),
+        # Most names reach down, also the one without a text.
+        (
+            [
+                [("Rule", 1, 2), ("", 1, 2), "Limit"],
+                ["in force"],
+                [("Water", 1, 2), "Lead", "open"],
+                ["Zinc", "shut"],
+                [("Air", 1, 2), "Dust", "open"],
+                ["Smoke", "shut"],
+            ],
+            [1],
+        ),
+    ],
+)
+def test_a_row_in_which_a_label_begins_names_no_columns(tmp_path, rows, header):
+    assert of_merged(tmp_path, rows)[1] == header
+
+
+FORM = [
+    [("Family name", 3, 1), ("Lindqvist", 9, 1)],
+    [("First name", 3, 1), ("Philippa", 3, 1), ("Date of birth", 3, 1), ("4 May 2003", 3, 1)],
+    [("Course", 2, 1), ("Drawing for beginners", 5, 1), ("Painting for advanced students", 5, 1)],
+    [("Reason", 2, 1), ("The course before had no free place", 10, 1)],
+    [("Teacher", 4, 1), ("Doctor Harrington, room 217", 8, 1)],
+    [("Place and day", 3, 1), ("Aldermouth, 2 April 2026", 4, 1), ("Signature", 2, 1), ("P. L.", 3, 1)],
+]
+
+
+def test_the_answers_in_a_form_name_no_columns(tmp_path):
+    assert of_merged(tmp_path, FORM)[1] == []
+    (item,) = doctwill.ingest(tmp_path / "t.html")
+    lines = [line for packet in item.chunks for unit in packet.units for line in unit["text"].split("\n")]
+    assert any("Lindqvist" in line for line in lines)
+    assert not any("Lindqvist" in line and "Date of birth" in line for line in lines)
+    # Where each row has as many cells as there are names, only the borders stand elsewhere.
+    rows = [[("Region", 2, 1), ("Sales", 2, 1), ("Staff", 2, 1)]]
+    rows += [[f"Place {n}", (f"{n}1", 2, 1), (f"{n}2", 3, 1)] for n in range(5)]
+    assert of_merged(tmp_path, rows)[1] == [1]
+    # One row alone proves nothing.
+    rows = [[("Place", 2, 1), ("Time", 2, 1)], ["Hall", ("open from 8 to 9", 2, 1), "noon"]]
+    assert of_merged(tmp_path, rows)[1] == [1]

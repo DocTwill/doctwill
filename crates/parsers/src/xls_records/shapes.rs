@@ -1,9 +1,14 @@
 //! Worksheet drawing text. BIFF interleaves Obj and TxO with the OfficeArt stream. The two
 //! empty client records identify where to attach them (MS-XLS 2.4.170, 2.5.194–195).
 use super::{
-    Biff, CONTINUE, Drawing, Object, Records, Shown, entry, long, place, record, whole, word,
+    Biff, CONTINUE, Drawing, Note, Object, Records, Shown, characters, entry, long, place, record,
+    whole, word,
 };
-use crate::sheet_shapes::{Shape, alternative, paragraph};
+use crate::{
+    sheet_shapes::{Shape, alternative, paragraph},
+    xls_texts::{Fonts, Run},
+};
+use doctwill_core::scripts;
 use std::collections::{HashMap, HashSet};
 
 pub(super) const TXO: u16 = 0x01b6;
@@ -28,8 +33,10 @@ fn more<'a>(stream: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
 
 /// TxO (MS-XLS 2.4.329). The first set of continuations supplies exactly cchText UTF-16 units,
 /// with a fresh compression flag in each. The second set holds only formatting, even if it
-/// looks like text. Never reserve or iterate over bytes that the file only claims to have.
-fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
+/// looks like text: eight bytes for each run, which begin with the place of its first letter and
+/// the number of its font. Never reserve or iterate over bytes that the file only claims to have.
+/// The text has marks around raised and lowered letters.
+fn textbox(data: &[u8], stream: &[u8], at: &mut usize, fonts: &Fonts) -> Option<String> {
     let count = usize::from(word(data, 10)?);
     let runs = usize::from(word(data, 12)?);
     let formula = usize::from(word(data, 16)?);
@@ -63,11 +70,45 @@ fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
     if units.len() != count {
         return None;
     }
-    let mut left = runs;
-    while left > 0 {
-        left = left.checked_sub(more(stream, at)?.len())?;
+    let mut looks = Vec::new();
+    while looks.len() < runs {
+        looks.extend_from_slice(more(stream, at)?);
     }
-    String::from_utf16(&units).ok()
+    if looks.len() != runs {
+        return None;
+    }
+    let text = String::from_utf16(&units).ok()?;
+    // The last one only says where the text ends.
+    let looks = looks.as_chunks::<8>().0.split_last()?.1.iter();
+    let looks: Vec<Run> = looks
+        .map(|run| [0, 2].map(|at| u16::from_le_bytes([run[at], run[at + 1]])))
+        .collect();
+    Some(fonts.marked(&text, &looks).unwrap_or(text))
+}
+
+/// The letters of a note, as far as they are there. What its records say of the looks of the text
+/// does not matter for them.
+fn letters(data: &[u8], stream: &[u8], at: &mut usize) -> String {
+    let size = |at| usize::from(word(data, at).unwrap_or(0));
+    let (count, mut runs) = (size(10), size(12));
+    let mut units = Vec::new();
+    while units.len() < count
+        && let Some((&flag, bytes)) = more(stream, at).and_then(<[u8]>::split_first)
+    {
+        if flag & 1 == 0 {
+            units.extend(bytes.iter().copied().map(u16::from));
+        } else {
+            let pairs = bytes.as_chunks::<2>().0.iter().copied();
+            units.extend(pairs.map(u16::from_le_bytes));
+        }
+    }
+    units.truncate(count);
+    while runs > 0
+        && let Some(looks) = more(stream, at)
+    {
+        runs = runs.saturating_sub(looks.len().max(1));
+    }
+    String::from_utf16_lossy(&units)
 }
 
 /// One OfficeArt stream and its client records. Each worksheet and each chart has its own
@@ -76,6 +117,7 @@ fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
 pub(super) struct Art {
     drawing: Drawing,
     chart: bool,
+    wide: bool,
     pub current: Object,
     drawn: Object,
     /// Where the last drawing record ended. Only an adjacent record can continue it.
@@ -86,15 +128,17 @@ pub(super) struct Art {
     /// FtCmo ids must be unique within this substream. True for a note.
     ids: HashMap<u16, bool>,
     duplicates: HashSet<u16>,
-    notes: Vec<(u16, (u16, u16))>,
+    notes: Vec<(u16, Note)>,
     /// The texts of the notes, by the numbers of their drawings.
     said: HashMap<u16, String>,
 }
 
 impl Art {
-    pub fn new(chart: bool) -> Self {
+    pub fn new(chart: bool, biff: Biff) -> Self {
         Self {
             chart,
+            // Only the workbooks since Excel 97 have the records that are read here.
+            wide: biff == Biff::Unicode,
             ..Self::default()
         }
     }
@@ -130,7 +174,7 @@ impl Art {
         stream: &[u8],
         start: usize,
         at: &mut usize,
-        biff: Biff,
+        fonts: &Fonts,
     ) {
         let previous = if start == self.next { self.previous } else { 0 };
         match tag {
@@ -138,7 +182,7 @@ impl Art {
             // objects. The marker before TxO continues the shape before Obj. Before Excel 97
             // there is no such drawing, and what continues an Obj is the text of a text box.
             0x00ec | CONTINUE
-                if biff == Biff::Unicode && (tag == 0x00ec || matches!(previous, 0x005d | TXO)) =>
+                if self.wide && (tag == 0x00ec || matches!(previous, 0x005d | TXO)) =>
             {
                 self.unclaimed();
                 let data = whole(stream, at, data);
@@ -149,7 +193,7 @@ impl Art {
                 self.keep();
                 self.current = std::mem::take(&mut self.drawn);
                 let caption = &mut self.current.caption;
-                if biff == Biff::Unicode {
+                if self.wide {
                     caption.identify(data);
                     caption.broken |= !matches!(previous, 0x00ec | CONTINUE);
                     if let Some(id) = caption.id
@@ -162,16 +206,20 @@ impl Art {
                 }
             }
             // IMDATA, the picture of the object before it
-            0x007f if biff != Biff::Unicode && previous == 0x005d => {
+            0x007f if !self.wide && previous == 0x005d => {
                 self.current.own = entry(&whole(stream, at, data));
             }
-            TXO if biff == Biff::Unicode => {
+            TXO if self.wide => {
                 let linked = self.linked && matches!(previous, 0x00ec | CONTINUE);
-                self.current.caption.read(data, stream, at, linked);
+                (self.current.caption).read(data, stream, at, linked, fonts);
             }
-            0x001c if biff == Biff::Unicode => {
+            0x001c if self.wide => {
                 if let (Some(id), Some(cell)) = (word(data, 6), word(data, 0).zip(word(data, 2))) {
-                    self.notes.push((id, cell));
+                    let author = word(data, 8).zip(data.get(10)).and_then(|(count, &flags)| {
+                        characters(&data[11..], count.into(), flags & 1 != 0)
+                    });
+                    let text = String::new();
+                    self.notes.push((id, Note { cell, author, text }));
                 }
             }
             _ => {}
@@ -215,12 +263,13 @@ impl Art {
     pub fn finish(mut self, sheet: &mut Shown) {
         self.keep();
         self.unclaimed();
-        for (id, cell) in self.notes {
+        for (id, mut note) in self.notes {
             if self.ids.get(&id) == Some(&false) || self.duplicates.contains(&id) {
-                sheet.disputed.insert(cell);
+                sheet.disputed.insert(note.cell);
                 self.duplicates.insert(id);
             } else if let Some(text) = self.said.remove(&id) {
-                sheet.notes.push((cell, text));
+                note.text = text;
+                sheet.notes.push(note);
             }
         }
         for object in &mut self.objects {
@@ -262,12 +311,18 @@ impl Caption {
         self.broken |= data.len() < 22 || word(data, 0) != Some(0x15) || word(data, 2) != Some(18);
     }
 
-    fn read(&mut self, data: &[u8], stream: &[u8], at: &mut usize, linked: bool) {
+    fn read(&mut self, data: &[u8], stream: &[u8], at: &mut usize, linked: bool, fonts: &Fonts) {
         self.secret = word(data, 0).is_some_and(|flags| flags & 0x8000 != 0);
         self.broken |= !linked || !self.expects_text || self.text.is_some();
         self.expects_text = false;
-        let text = textbox(data, stream, at);
+        let mut from = *at;
+        let text = textbox(data, stream, at, fonts);
         self.broken |= text.is_none();
+        let text = text.or_else(|| {
+            let text = self.note.then(|| letters(data, stream, &mut from))?;
+            *at = from.max(*at);
+            Some(text)
+        });
         self.text = Some(text.unwrap_or_default());
     }
 
@@ -288,7 +343,7 @@ impl Caption {
             lines.extend(paragraph(self.word_art.as_deref()?));
         }
         if let Some(text) = self.text.as_deref().and_then(paragraph)
-            && !lines.contains(&text)
+            && lines.iter().all(|line| *line != scripts::bare(&text))
         {
             lines.push(text);
         }
