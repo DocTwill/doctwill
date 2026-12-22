@@ -18,7 +18,7 @@ use super::{
     xls_texts::{Fonts, Pieces},
 };
 use charts::Chart;
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{Error, Result, invalid, scripts};
 use formulas::{Links, Version, letters};
 use office_oxide::cfb::CfbReader;
 use parts::Parts;
@@ -944,7 +944,7 @@ fn comments<'t>(
             "<comment ref=\"{cell}\" authorId=\"0\"><text><t xml:space=\"preserve\">"
         ));
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        parts.text(&text);
+        parts.text(&scripts::plain(&text));
         parts.raw(b"</t></text></comment>");
     }
     parts.raw(b"</commentList></comments>");
