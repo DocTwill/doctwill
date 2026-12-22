@@ -209,6 +209,19 @@ def test_a_title_keeps_the_level_of_its_tag_beside_a_ruled_table(tmp_path):
     assert len(around) == 2 and "heading" not in around
 
 
+@pytest.mark.parametrize("apart", [False, True], ids=["one tag", "a tag for each line"])
+def test_a_title_of_two_lines_keeps_the_level_of_its_tag(tmp_path, apart):
+    # Its letters alone would make it a title of the first level.
+    lines = [(45, 747, 18, True, "Metals that the Ports"), (45, 725, 18, True, "of the North Sold")]
+    title = [("H3", lines[:1]), ("H2", lines[1:])] if apart else [("H3", lines)]
+    pages = [[("H1", [(45, 747, 18, True, "COPPER")]), paragraph(720, 6)], [*title, paragraph(700, 6)]]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page) for page in pages])).content
+    assert [line for line in content.split("\n") if line.startswith("#")] == [
+        "# COPPER",
+        "### Metals that the Ports of the North Sold",
+    ]
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]

@@ -303,6 +303,23 @@ def test_a_title_is_a_heading_with_all_of_its_lines_or_with_none(tmp_path, cut):
     assert not any(line.startswith("#") for line in title)
 
 
+def test_a_tab_before_a_text_does_not_draw_it_into_the_title(tmp_path):
+    font = composite(extra=b"/ToUnicode 7 0 R")
+    tab = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <0009>\nendbfchar", width=2))}
+    text = [
+        "The miller sold the wheel of the old house to the smith and",
+        "bought a horse for the long way to the town at the harbour,",
+        "where the clerk of the council waited with the money of the",
+        "county.",
+    ]
+    shown = (
+        b"/Plain 20 Tf (Notes of the) Tj 0 -24 Td (Harbour Mills) Tj 0 -30 Td /Ink 9 Tf <0041> Tj /Plain 9 Tf"
+    )
+    shown += b"".join(b" (%s) Tj 0 -11 Td" % line.encode() for line in text)
+    plain(tmp_path / "a.pdf", font, shown, tab)
+    assert blocks(tmp_path) == ["# Notes of the Harbour Mills", " ".join(text)]
+
+
 def test_a_blank_before_a_title_does_not_tear_it(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     for y, parts in ((760, [" ", "NOTES OF THE HARBOUR COUNCIL "]), (745, ["      ", "AND ITS MILLS"])):

@@ -1510,9 +1510,14 @@ impl MarkdownOutputConverter {
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
+                    // Tags can give each line of a title a level of its own. The first one counts.
+                    let tagged = (idx..lines_end).find_map(|i| match sorted[i].struct_role {
+                        Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
+                        _ => None,
+                    });
                     title = found.and_then(|(text, level)| {
                         titles.extend(level.map(|_| letters(&text)));
-                        level
+                        level.map(|level| tagged.unwrap_or(level))
                     });
                     // Blanks behind its last word belong to the next line.
                     let shown =
@@ -1808,7 +1813,7 @@ impl MarkdownOutputConverter {
             // that set body and heading text in the same point size
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
-                Some(StructRole::Heading(level)) if !item => Some(level.clamp(1, 6)),
+                Some(StructRole::Heading(level)) if !item && !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
@@ -2210,8 +2215,8 @@ impl MarkdownOutputConverter {
             }
 
             // Blanks before a title do not tell what its line is.
-            if title.is_some() && current_line.trim().is_empty() {
-                current_heading_level = title;
+            if within && current_line.trim().is_empty() {
+                current_heading_level = span_heading_level;
             }
 
             // The indentation of an ordered item goes before its number.
