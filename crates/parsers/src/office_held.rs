@@ -164,10 +164,9 @@ pub(super) struct Parts {
 
 /// The XML parts, without those that no pass reads or reads only the start of. They can be long.
 fn wanted(name: &[u8]) -> bool {
-    const FOLDERS: [&[u8]; 5] = [
+    const FOLDERS: [&[u8]; 4] = [
         b"customXml/",
         b"xl/pivotCache/",
-        b"xl/theme/",
         b"ppt/notesMasters/",
         b"ppt/handoutMasters/",
     ];
@@ -595,6 +594,8 @@ mod tests {
                 "<Relationships/>".repeat(9),
                 packed,
             ),
+            // The fills of a workbook take their colours from it.
+            ("xl/theme/theme1.xml", "<a:srgbClr/>".repeat(90), packed),
         ] {
             zip.start_file(name, options).unwrap();
             zip.write_all(body.as_bytes()).unwrap();
@@ -642,7 +643,7 @@ mod tests {
         let (old, mut new) = (open(&file), open(&held));
         for i in 0..old.len() {
             let (old, new) = (old.by_index_data(i).unwrap(), new.by_index_data(i).unwrap());
-            let moved = matches!(i, 0 | 1 | 3 | 6);
+            let moved = matches!(i, 0 | 1 | 3 | 6 | 7);
             assert_eq!(
                 new.compression() == CompressionMethod::Stored,
                 moved || i == 4
