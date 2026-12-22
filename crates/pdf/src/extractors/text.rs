@@ -2385,15 +2385,19 @@ fn same_letter_again(before: &[TextElement], behind: &[TextElement], buffer: &Tj
     }
 }
 
-/// Use the painted axis to identify diagonals. For axis-aligned runs keep
-/// the existing quadrant convention, including the sign of mirrored text.
+/// The direction in which a run is painted. Mirrored text along the axes of
+/// the page keeps the sign of the two matrices in the other order.
 fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     let layout = snap_run_rotation(&ctm.multiply(text));
     if ctm.b == 0. && ctm.c == 0. && ctm.a == ctm.d {
         return layout;
     }
-    let painted = snap_run_rotation(&text.multiply(ctm));
-    if crate::layout::is_slanted(painted) || crate::layout::is_slanted(layout) {
+    let combined = text.multiply(ctm);
+    let painted = snap_run_rotation(&combined);
+    if !run_is_mirrored(&combined)
+        || crate::layout::is_slanted(painted)
+        || crate::layout::is_slanted(layout)
+    {
         painted
     } else {
         layout
