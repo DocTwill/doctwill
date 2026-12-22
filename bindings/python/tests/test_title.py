@@ -163,6 +163,11 @@ TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
         ),
         (["幫浦維護會議", "日期： 2023 年 5 月 3 日", "地點"], "幫浦維護會議 日期： 2023 年 5 月 3 日"),
         (["Date: 3 May 2023", "Pump Care Forum"], ""),
+        # A title in two parts has a colon too, but particulars at the top name nothing.
+        (
+            ["Pump Care: a guide for the mill", "3 May 2023", "Oil it."],
+            "Pump Care: a guide for the mill 3 May 2023",
+        ),
         (["File reference: V1.0\t29 March 2022", "Pump Care"], ""),
         (["To: all staff of the mill", "Pump Care"], ""),
         # The remark of a reader is none of the title.

@@ -32,6 +32,8 @@ _LINES = 3
 _LETTERS = 150
 _ENDS = (".", ",", ";", ":", "!", "?", "。", "，", "；", "：", "！", "？")
 _LABEL = re.compile(r"(?:\S+\s+){0,2}\S*[:：](?:\s|$)")
+# A title and its second part: `Taking Part: England's survey of sport`, but not `File reference: V1.0 of 29 March`
+_PARTS = re.compile(r"\S+\s+[^:：]*[:：]\s*(?:[^\s\d]+\s+){2}[^\s\d]")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 _COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 # A title takes at most this share of the text that an encoder averages, so that it cannot outweigh a
@@ -77,7 +79,7 @@ def _typed(opening):
             or part
         ):
             break
-        label = _LABEL.match(text)
+        label = _LABEL.match(text) and not (not lines and _PARTS.match(text))
         # The date tells the minutes of one meeting from those of the next.
         if not label or lines and _YEAR.search(text):
             lines.append(text)
