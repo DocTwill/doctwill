@@ -590,6 +590,21 @@ impl PendingSpans {
     }
 }
 
+/// Sort the letters of a page by their height, the lowest first, letters of one
+/// height in the order that they have. They come line by line from the top, so
+/// mostly the lines only have to change places.
+fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
+    let compare = |a: u32, b: u32| crate::utils::safe_float_cmp(y(a), y(b));
+    if letters.is_sorted_by(|&a, &b| compare(a, b).is_ge()) {
+        letters.reverse();
+        letters
+            .chunk_by_mut(|&a, &b| compare(a, b).is_eq())
+            .for_each(<[u32]>::reverse);
+    } else {
+        letters.sort_by(|&a, &b| compare(a, b));
+    }
+}
+
 /// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
 /// up to twelve ahead of the one that is needed, and ask for each again.
 const KEPT_PAGES: usize = 16;
@@ -12431,12 +12446,7 @@ impl PdfDocument {
         if slanted {
             by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
         }
-        by_y.sort_by(|&a, &b| {
-            crate::utils::safe_float_cmp(
-                accurate[a as usize].origin_y,
-                accurate[b as usize].origin_y,
-            )
-        });
+        from_the_lowest(&mut by_y, |i| accurate[i as usize].origin_y);
         let ys: Vec<f32> = by_y
             .iter()
             .map(|&i| accurate[i as usize].origin_y)
@@ -22488,6 +22498,36 @@ mod header_pass_tests {
         let plain = PendingGlyphs::new(chars.clone());
         assert!(matches!(plain, PendingGlyphs::Plain(_)));
         assert_eq!(plain.into_chars(), chars);
+    }
+
+    #[test]
+    fn letters_from_the_top_down_only_swap_their_lines() {
+        use std::cell::Cell;
+        let sorted = |ys: &[f32]| {
+            let looks = Cell::new(0);
+            let mut found: Vec<u32> = (0..ys.len() as u32).collect();
+            from_the_lowest(&mut found, |i| {
+                looks.set(looks.get() + 1);
+                ys[i as usize]
+            });
+            let mut expected: Vec<u32> = (0..ys.len() as u32).collect();
+            expected.sort_by(|&a, &b| crate::utils::safe_float_cmp(ys[a as usize], ys[b as usize]));
+            assert_eq!(found, expected, "{ys:?}");
+            looks.get()
+        };
+        // Sixty lines of eighty letters: two looks at each pair of neighbours.
+        let lines: Vec<f32> = (0..4800).map(|i| 700.0 - (i / 80) as f32 * 11.5).collect();
+        assert!(sorted(&lines) <= 4 * lines.len());
+        for ys in [
+            &[][..],
+            &[1.0],
+            &[2.0, 2.0, 2.0],
+            &[f32::NAN, f32::INFINITY, 3.0, 0.0, -0.0, 0.0, -1.0, -1.0],
+            &[3.0, 1.0, 2.0, 2.0, f32::NAN, 1.0],
+            &[1.0, 2.0, 3.0],
+        ] {
+            sorted(ys);
+        }
     }
 
     #[test]
