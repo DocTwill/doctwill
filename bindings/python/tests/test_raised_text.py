@@ -428,6 +428,29 @@ def test_a_passage_says_the_names_below_a_group_once(make, tmp_path):
         assert "³" not in packet["text"] and "¹" not in packet["text"]
 
 
+def test_a_table_in_a_cell_says_the_raised_names_around_it(tmp_path):
+    def table(*rows):
+        cells = ("".join(f"<td>{text}</td>" for text in row) for row in rows)
+        return "<table>" + "".join(f"<tr>{row}</tr>" for row in cells) + "</table>"
+
+    def held(town):
+        return table(["Good", "Load"], *([f"{town} {good}", 7] for good in ("fish", "ore")))
+
+    names = [tagged(name) for name in ("Port", "Site", "Load, 10^3^ t")]
+    rows = [[tagged("Hof^a^"), tagged("CO~2~"), held("Hof")], [tagged("Pier 10^2^"), "Quay", held("Ulm")]]
+    path = tmp_path / "a.html"
+    path.write_text(f"<html><body>{table(names, *rows)}</body></html>")
+    [result] = doctwill.ingest(path)
+    for good, place, typed in (
+        ("Hof ore", "Hof<sup>a</sup> › CO<sub>2</sub>", "Hof^a › CO2"),
+        ("Ulm ore", "Pier 10<sup>2</sup> › Quay", "Pier 10^2 › Quay"),
+    ):
+        [packet] = [packet for packet in result.chunks if good in packet["text"]]
+        assert f"{place} › Load, 10<sup>3</sup> t\n" in packet["text"]
+        for text in (packet["index_text"], *(unit["text"] for unit in packet.units)):
+            assert f"{typed} › Load, 10^3 t\n" in text
+
+
 @pytest.mark.parametrize(
     ("position", "tag"),
     [

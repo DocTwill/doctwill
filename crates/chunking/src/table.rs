@@ -9,7 +9,12 @@ use doctwill_core::{
     ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
     is_number, scripts,
 };
-use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    mem,
+    ops::Range,
+};
 
 /// The most characters of a title, a label or a name that passages repeat.
 pub(super) const LABEL: usize = 120;
@@ -641,8 +646,7 @@ impl<'a> Filler<'a> {
             rows: texts.len().saturating_sub(head.end),
         };
         let (mut own, mut whole) = (Vec::new(), true);
-        // The cells with raised or lowered text that name columns, and their plain form
-        let mut tagged = Vec::new();
+        let mut tagged = Tagged::default();
         let mut rows = Rows::new(table);
         for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
             let mut cells = rows.read(text);
@@ -652,12 +656,7 @@ impl<'a> Filler<'a> {
                 whole &= all;
             }
             if i < head.end {
-                let scripts = cells.iter().filter(|cell| cell.text.contains("<su"));
-                tagged.extend(scripts.map(|cell| {
-                    let text = index::plain(&cell.text);
-                    let name = scripts::plain_of(&text).into_owned();
-                    (cell.column..=cell.right, name, text)
-                }));
+                tagged.read(&cells);
                 continue;
             }
             for cell in cells.iter().filter(|cell| cell.filled()) {
@@ -709,16 +708,8 @@ impl<'a> Filler<'a> {
         let named = other.is_some() || table.header_table.is_some();
         if !head.is_empty() || named && room.size >= LEAST {
             let names = other.unwrap_or(&table.headers);
-            let names = names.iter().enumerate().map(|(c, name)| {
-                // The cell has a blank where its text goes on in the next line.
-                let mut name = name.replace(['\r', '\n'], " ");
-                for (_, plain, text) in tagged.iter().filter(|(own, ..)| own.contains(&c)) {
-                    if name.contains(plain) {
-                        name = name.replace(plain, text);
-                    }
-                }
-                shorten(&name, LABEL)
-            });
+            let names = names.iter().enumerate();
+            let names = names.map(|(c, name)| shorten(&tagged.name(c, name), LABEL));
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
             groups = filler.arrange(&sample, rule, style.unit);
@@ -1501,6 +1492,42 @@ fn together(mut columns: Vec<Range<usize>>) -> Option<Vec<Range<usize>>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The cells with raised or lowered text that name columns. `Table::headers` has their plain form.
+#[derive(Default)]
+pub(super) struct Tagged {
+    /// Plain and with tags
+    names: Vec<[String; 2]>,
+    /// Which of them stand over a column
+    over: HashMap<usize, Vec<usize>>,
+}
+
+impl Tagged {
+    /// Adds a row of names.
+    pub fn read(&mut self, cells: &[Cell]) {
+        for cell in cells.iter().filter(|cell| cell.text.contains("<su")) {
+            let text = index::plain(&cell.text);
+            for column in cell.column..=cell.right {
+                self.over.entry(column).or_default().push(self.names.len());
+            }
+            self.names
+                .push([scripts::plain_of(&text).into_owned(), text]);
+        }
+    }
+
+    /// The name of a column on one line, with the tags of its cells.
+    pub fn name(&self, column: usize, name: &str) -> String {
+        // The cell has a blank where its text goes on in the next line.
+        let mut name = name.replace(['\r', '\n'], " ");
+        for &at in self.over.get(&column).into_iter().flatten() {
+            let [plain, text] = &self.names[at];
+            if name.contains(plain) {
+                name = name.replace(plain, text);
+            }
+        }
+        name
+    }
 }
 
 /// The start of a text, on one line.
