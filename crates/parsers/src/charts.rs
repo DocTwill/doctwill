@@ -245,7 +245,7 @@ impl<'a> Formats<'a> {
         if plain || code.len() > MAX_FORMAT {
             return None;
         }
-        let parse = || crate::display::read(code);
+        let parse = || crate::display::read(&crate::display::decoded(code));
         self.parsed.entry(code).or_insert_with(parse).as_ref()
     }
 

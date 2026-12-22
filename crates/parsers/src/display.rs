@@ -423,6 +423,40 @@ fn minutes(code: &str, format: NumberFormat) -> NumberFormat {
     NumberFormat::from_sections(sections.collect()).unwrap_or(format)
 }
 
+/// A format code with the signs that the markup of a workbook writes as `_xD83D_`. A sign from outside
+/// the first plane comes in two halves, each with a backslash of its own: `\_xD83D_\_xDD12_`.
+pub(crate) fn decoded(code: &str) -> Cow<'_, str> {
+    let unit = |text: &str| {
+        let digits = text.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+        let digits = Some(digits).filter(|text| text.bytes().all(|c| c.is_ascii_hexdigit()));
+        u16::from_str_radix(digits?, 16).ok()
+    };
+    if !code
+        .match_indices("_x")
+        .any(|(at, _)| unit(&code[at..]).is_some())
+    {
+        return Cow::Borrowed(code);
+    }
+    const BACKSLASH: u16 = b'\\' as u16;
+    let (mut units, mut rest) = (Vec::with_capacity(code.len()), code);
+    while let Some(c) = rest.chars().next() {
+        let coded = unit(rest);
+        match coded {
+            Some(unit) => {
+                if matches!(unit, 0xDC00..=0xDFFF)
+                    && let [.., 0xD800..=0xDBFF, BACKSLASH] = units[..]
+                {
+                    units.pop();
+                }
+                units.push(unit);
+            }
+            None => units.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+        }
+        rest = &rest[if coded.is_some() { 7 } else { c.len_utf8() }..];
+    }
+    Cow::Owned(String::from_utf16_lossy(&units))
+}
+
 /// A number format, or nothing when it cannot be read. The library cuts some codes after their first
 /// byte and panics where a longer letter stands there. Such a code is one more that it cannot read.
 pub(crate) fn read(code: &str) -> Option<NumberFormat> {
@@ -1929,6 +1963,26 @@ mod tests {
             (r#"yyyy"年"m"月"d"日""#, moment, "2024年1月15日"),
         ] {
             assert_eq!(shown(code, n), text, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_format_has_signs_of_all_planes() {
+        let code = r"\_xd83d_\_xdd12_#,##0";
+        assert_eq!(decoded(code), r"\🔒#,##0");
+        assert_eq!(shown(&decoded(code), 1651.5), "🔒1,652");
+        for (code, text) in [
+            ("_xD83D__xDD12_0", "🔒0"),
+            ("0_x005F_0", "0_0"),
+            // A half alone is no sign, and these are no codes.
+            (r"\_xD83D_0", "\\\u{fffd}0"),
+            ("_x0_", "_x0_"),
+            ("_x00g0_0", "_x00g0_0"),
+            ("0_x+0ff_", "0_x+0ff_"),
+            ("0_x", "0_x"),
+            ("_x12€_", "_x12€_"),
+        ] {
+            assert_eq!(decoded(code), text, "{code}");
         }
     }
 

@@ -2,6 +2,8 @@
 scripts write the year of a date as `AAAA` or `JJJJ`, and a unit without quotes makes a format that no sheet can show."""
 
 import datetime
+import html
+import zipfile
 
 import doctwill
 import pytest
@@ -44,9 +46,29 @@ def test_a_cell_shows_its_date_or_number_whatever_letters_its_format_has(tmp_pat
                 sheet.write_datetime(row, 1, value, shown)
             else:
                 sheet.write_number(row, 1, value, shown)
-    text = doctwill.load(path).content.splitlines()
+    text = html.unescape(doctwill.load(path).content).splitlines()
     [packets] = doctwill.ingest(path)
     passages = "\n".join(chunk["text"] for chunk in packets.chunks).splitlines()
     for row, (_, _, wanted) in enumerate(CELLS, 1):
         assert f"| visit {row} | {wanted} |" in text
         assert f"visit {row}: {wanted}" in passages
+
+
+def test_a_sign_in_two_halves_makes_no_date_of_a_number(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    raw, path = tmp_path / "raw.xlsx", tmp_path / "prices.xlsx"
+    with writer.Workbook(raw) as book:
+        sheet = book.add_worksheet("Prices")
+        sheet.write_row(0, 0, ["Item", "Price"])
+        for row, price in enumerate([1651.5, 12, 7.25], 1):
+            sheet.write(row, 0, f"item {row}")
+            sheet.write_number(row, 1, price, book.add_format({"num_format": r"\LOCK#,##0"}))
+    with zipfile.ZipFile(raw) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name).replace(rb"\LOCK", rb"\_xd83d_\_xdd12_"))
+    assert "| item 1 | \U0001f5121,652 |" in doctwill.load(path).content
+    passages = "\n".join(c["text"] for part in doctwill.ingest(path) for c in part.chunks)
+    assert "\U0001f5121,652" in passages and "19" not in passages
+    with doctwill.read_workbook(path) as book:
+        rows = [row for table in book.sheets[0].tables for row in table.iter_rows()]
+    assert [row["Price"] for row in rows if row["Item"] == "item 1"] == [1651.5]
