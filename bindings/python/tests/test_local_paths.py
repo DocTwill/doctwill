@@ -563,6 +563,28 @@ def test_a_path_goes_through_procedures_and_modules(tmp_path):
     assert "opens the file Base & “\\[folder]\\d.xlsx”" in text
 
 
+def test_words_behind_a_path_stay(tmp_path):
+    code = (
+        "Sub Run()\n"
+        f'  folder = "{HOME}"\n'
+        '  MsgBox "The folder " & folder & " does not exist."\n'
+        '  MsgBox folder & " Fehlt noch"\n'
+        '  Err.Raise 1, , "Could not write to " & folder & ", please try again"\n'
+        '  MsgBox "Saved as " & folder & " (2).xlsx"\n'
+        '  other = folder & " Zebra"\n  Range("B1") = other\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, code))
+    for words in (
+        "“The folder ” & folder & “ does not exist.”",
+        "shows a message folder & “ Fehlt noch”",
+        "“Could not write to ” & folder & “, please try again”",
+        "“Saved as ” & folder & “ (2).xlsx”",
+        "sets other to folder & “[folder]”",
+    ):
+        assert words in text, text
+
+
 def test_a_macro_keeps_folders_that_are_not_local(tmp_path):
     code = (
         "Sub Run()\n"

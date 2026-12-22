@@ -203,6 +203,8 @@ enum Seen<'t> {
     Passed(Vec<&'t str>, bool),
     Home,
     Above,
+    /// The folder of the workbook.
+    Own,
     Gap,
 }
 fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
@@ -230,6 +232,11 @@ fn look<'t>(values: &'t Values, t: &'t Words<'_>) -> Seen<'t> {
             }
             _ => Seen::Home,
         },
+        "thisworkbook" | "activeworkbook" | "activedocument" | "currentproject"
+            if t.len() == 3 && t.key(2) == "path" =>
+        {
+            Seen::Own
+        }
         _ if t.iter().any(|word| closed(&word.key)) => Seen::Above,
         _ if t.iter().any(|word| personal(&word.key)) => Seen::Home,
         key if passes(key) && call() => {
@@ -271,6 +278,7 @@ fn parts<'t>(values: &Values, all: Vec<Option<Seen<'t>>>) -> Vec<Part<'t>> {
         Seen::Passed(_, true) | Seen::Home => Part::HOME,
         Seen::Passed(..) | Seen::Gap => Part::GAP,
         Seen::Above => Part::ABOVE,
+        Seen::Own => Part::OWN,
     };
     between(all.into_iter().map(|seen| seen.map(part)))
 }
@@ -322,6 +330,16 @@ pub(super) fn masks(values: &Values, t: &Words) -> Masks {
     if !may(values, t) || deep(t) {
         return masks;
     }
+    let tells = |word: &Token| {
+        matches!(
+            &*word.key,
+            "msgbox" | "inputbox" | "raise" | "statusbar" | "popup"
+        )
+    };
+    let stands = match t.iter().any(tells) {
+        true => Stands::Told,
+        false => Stands::Alone,
+    };
     chains(t, &mut |pieces| {
         let literal = |piece: &&Words| piece.key(0) == "string literal";
         let known = |piece: &&Words| piece.len() == 1 && values.get(piece.key(0)).is_some();
@@ -333,7 +351,6 @@ pub(super) fn masks(values: &Values, t: &Words) -> Masks {
             return;
         }
         let parts = parts(values, all(values, pieces));
-        let stands = Stands::Alone;
         mask(values, pieces, &parts, stands, Last::Unknown, &mut masks);
     });
     commands(t, &mut |fact, t| {
@@ -383,6 +400,7 @@ fn keep(values: &Values, pieces: &[&Words], to: To, routes: &mut Routes) {
         Some(Seen::Passed(names, false)) if !names.is_empty() => Bit::Names(owned(names)),
         Some(Seen::Passed(_, true) | Seen::Home) => Bit::Home,
         Some(Seen::Above) => Bit::Above,
+        Some(Seen::Own) => Bit::Own,
         Some(Seen::Passed(..) | Seen::Gap) => Bit::Gap,
     };
     let bits = all(values, pieces).into_iter().map(bit).collect();

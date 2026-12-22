@@ -10,6 +10,7 @@ mod code;
 pub(crate) mod known;
 
 pub(crate) use code::{Queries, dax, formula, queries, query, statement};
+use known::Stands;
 use std::{borrow::Cow, ops::Range};
 
 /// Stands for all folders of a path.
@@ -49,6 +50,8 @@ pub(crate) struct Value {
     pub closed: bool,
     /// It ends like the name of a file.
     pub named: bool,
+    /// It begins with the folder of the workbook. What follows is named by the workbook itself.
+    pub own: bool,
 }
 impl Value {
     pub const GAP: Self = Self {
@@ -56,22 +59,27 @@ impl Value {
         parted: false,
         closed: false,
         named: false,
+        own: false,
     };
     pub const HOME: Self = Self {
         home: true,
         ..Self::GAP
     };
+    pub const OWN: Self = Self {
+        own: true,
+        ..Self::GAP
+    };
     /// Whether the last of several names is its own.
-    fn own(self) -> bool {
+    fn ends(self) -> bool {
         self.parted && !self.closed && !self.home
     }
     /// Put a text of the same kind in its place.
     fn put(self, whole: &mut String) {
         whole.push(if self.home { HOME } else { GAP });
-        if self.closed || self.own() {
+        if self.closed || self.ends() {
             whole.push('\\');
         }
-        if self.own() {
+        if self.ends() {
             whole.push(GAP);
         }
         if self.named && !self.closed && !self.home {
@@ -471,6 +479,16 @@ struct Cut {
     end: usize,
     person: bool,
 }
+impl Cut {
+    /// The same in a text with `n` more bytes before it.
+    fn behind(self, n: usize) -> Self {
+        Self {
+            place: self.place.start + n..self.place.end + n,
+            end: self.end + n,
+            ..self
+        }
+    }
+}
 
 /// What becomes of a piece of a text that code joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -522,6 +540,9 @@ fn goes_on(s: &str) -> bool {
 }
 fn kept(name: &str) -> bool {
     KEPT.iter().any(|known| name.starts_with(known))
+}
+fn people(name: &str) -> bool {
+    HOMES.iter().any(|home| home.eq_ignore_ascii_case(name))
 }
 
 /// Whether a text can hold a local path at all.
@@ -761,7 +782,7 @@ fn reach(s: &str, start: &Start, last: Last) -> usize {
     let parts = |c: char| start.kind.parts(c);
     let mut depth = 0;
     let mut at = start.body;
-    let mut before = None;
+    let mut before = s[..at].chars().next_back();
     while let Some(c) = s[at..].chars().next() {
         let next = at + c.len_utf8();
         let more = &s[next..];
@@ -905,7 +926,7 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, b
     let above = s[start.body..at].trim_end_matches(parts);
     let depth = above.split(parts).filter(|name| !name.is_empty()).count();
     let above = above.rsplit(parts).next().unwrap_or_default();
-    let person = HOMES.iter().any(|home| home.eq_ignore_ascii_case(above));
+    let person = people(above);
     // Below `personal/` stand the names of people, and in other stores their numbers.
     let store = web && (depth < 2 || above.eq_ignore_ascii_case("personal"));
     // `[prices.xlsx]Plan` is a sheet, also where only running the code tells the workbook.
@@ -1067,9 +1088,36 @@ pub(crate) fn of_person(name: &str) -> bool {
     VARIABLES.iter().any(known)
 }
 
+/// Whether a piece holds words that follow a path, and nothing of its name:
+/// `folder & " was not found"`. Before it stands `head`, and `rest` begins with it. `told` says that
+/// words stand before the path, too, or that people read all of it, and `whole` that the path is
+/// complete.
+fn words(text: &str, head: &str, rest: &str, told: bool, whole: bool) -> bool {
+    let done = |&(at, c): &(usize, char)| at > PATH || ends(c) || c == HOME;
+    let line = &rest[..rest
+        .char_indices()
+        .find(done)
+        .map_or(rest.len(), |(at, _)| at)];
+    let parts = |c: char| c == '\\' || c == '/' && !head.contains('\\');
+    let Some(first) = text.chars().next().filter(|_| !line.contains(parts)) else {
+        return false;
+    };
+    let free = match first {
+        '.' => !text[1..].starts_with(letter),
+        _ => first.is_whitespace() || ",;:!?=<>'’)]}".contains(first),
+    };
+    let words = match text.chars().find(|c| c.is_alphabetic()) {
+        Some(c) if free => told || c.is_lowercase(),
+        // Some scripts have neither capitals nor blanks between the words.
+        Some(c) => told && whole && c == first && !c.is_lowercase() && !c.is_uppercase(),
+        None => told && whole && free && !text.trim().is_empty(),
+    };
+    words && file(line).is_none()
+}
+
 /// The same for the pieces of a text that code joins: what becomes of each one that changes, and
 /// where the gaps stand. Without a local path there is nothing.
-pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, Change)> {
+pub(crate) fn joined(pieces: &[Piece<'_>], stands: Stands, last: Last) -> Vec<(usize, Change)> {
     let mut whole = String::new();
     let mut places = Vec::with_capacity(pieces.len());
     for piece in pieces {
@@ -1083,7 +1131,28 @@ pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, Change)> {
     if !may(&whole) && !whole.contains(HOME) {
         return vec![];
     }
-    let found = cuts(&whole, last);
+    let told = match stands {
+        Stands::Alone => begins(&whole, 0, 0, false, last).is_none_or(|start| start.from > 0),
+        _ => stands == Stands::Told,
+    };
+    let free = last == Last::Unknown && matches!(stands, Stands::Alone | Stands::Told);
+    let ends = (1..pieces.len()).filter_map(|i| {
+        let Piece::Text(text) = pieces[i] else {
+            return None;
+        };
+        let (head, rest) = whole.split_at(places[i].start);
+        // In a message a variable gives all of its path.
+        let given = matches!(pieces[i - 1], Piece::Value(value) if value.home);
+        let given = given && stands == Stands::Told;
+        let words = free && words(text, head, rest, told, given || head.ends_with(letter));
+        words.then_some(places[i].start)
+    });
+    let (mut found, mut from) = (vec![], 0);
+    for end in ends.chain([whole.len()]) {
+        let cuts = cuts(&whole[from..end], last).into_iter();
+        found.extend(cuts.map(|cut| cut.behind(from)));
+        from = end;
+    }
     let parts = |c: char| matches!(c, '\\' | '/');
     let (mut changed, mut first) = (vec![], 0);
     for (i, (piece, place)) in pieces.iter().zip(places).enumerate() {
@@ -1105,7 +1174,14 @@ pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, Change)> {
                     let name = whole[cut.place.end..cut.end].trim_start_matches(parts);
                     let folder = cut.person || place.start < cut.place.end;
                     let alone = place.start + name.len() <= cut.end && place.end >= cut.end;
-                    let change = if place.end <= cut.place.end || folder && !value.own() {
+                    // A text that ends the path with a separator of its own. The others that the
+                    // same variable holds may have none.
+                    let above = whole[..place.start].trim_end_matches(parts);
+                    let person = people(above.rsplit(parts).next().unwrap_or_default());
+                    let last = value.closed && place.end == cut.end && last != Last::Folder;
+                    let change = if last && !person {
+                        Change::Rest
+                    } else if place.end <= cut.place.end || folder && !value.ends() {
                         Change::Among
                     } else if alone || name.chars().all(mark) {
                         Change::Rest
@@ -1493,13 +1569,17 @@ mod tests {
             closed: true,
             ..Value::GAP
         });
+        const FOLDERS: Piece = Known(Value {
+            closed: true,
+            ..Value::HOME
+        });
         let show = |pieces: &[Piece], last| {
             let show = |piece: &Piece| match piece {
                 Text(text) => text.to_string(),
                 Known(value) => (if value.home { "Home" } else { "Gap" }).into(),
             };
             let mut all: Vec<_> = pieces.iter().map(show).collect();
-            for (i, change) in joined(pieces, last) {
+            for (i, change) in joined(pieces, Stands::Alone, last) {
                 all[i] = match change {
                     Change::Text(text) => text,
                     other => format!("{other:?}"),
@@ -1526,6 +1606,22 @@ mod tests {
             (
                 &[Text(r"C:\zebra\"), GAP],
                 Last::Folder,
+                r"[folder]\ & Among",
+            ),
+            // Of the texts that a variable holds some end with a separator, and others do not.
+            (
+                &[Text(r"C:\zebra\"), CLOSED],
+                Last::Unknown,
+                r"[folder]\ & Rest",
+            ),
+            (
+                &[Text(r"C:\zebra\"), CLOSED],
+                Last::Folder,
+                r"[folder]\ & Among",
+            ),
+            (
+                &[Text(r"C:\Users\"), CLOSED],
+                Last::Unknown,
                 r"[folder]\ & Among",
             ),
             // The folder of a person, and all that follows it.
@@ -1574,6 +1670,84 @@ mod tests {
                 &[Text("("), HOME, Text(")/"), GAP],
                 Last::Unknown,
                 "( & Home & )/ & Gap",
+            ),
+            // Words behind a path.
+            (
+                &[Text("File "), Text(r"C:\zebra"), Text(" was not found")],
+                Last::Unknown,
+                "File  & [folder] &  was not found",
+            ),
+            (
+                &[Text(r"C:\zebra"), Text(" was not found: "), GAP],
+                Last::Unknown,
+                "[folder] &  was not found:  & Gap",
+            ),
+            (
+                &[Text("資料夾 "), Text(r"C:\zebra"), Text("不存在")],
+                Last::Unknown,
+                "資料夾  & [folder] & 不存在",
+            ),
+            (
+                &[Text("See "), Text(r"C:\zebra"), Text(" ("), GAP, Text(")")],
+                Last::Unknown,
+                "See  & [folder] &  ( & Gap & )",
+            ),
+            (
+                &[Text("In "), FOLDERS, Text(" - please check")],
+                Last::Unknown,
+                "In  & Home &  - please check",
+            ),
+            (
+                &[Text("In "), HOME, Text(r"\Zebra"), Text(", please check")],
+                Last::Unknown,
+                r"In  & Home & \[folder] & , please check",
+            ),
+            (
+                &[Text("在 "), HOME, Text("找不到檔案")],
+                Last::Unknown,
+                "在  & Home & 找不到檔案",
+            ),
+            (
+                &[
+                    Text("From "),
+                    HOME,
+                    Text(" to "),
+                    FOLDERS,
+                    Text(r"Zebra\a.txt"),
+                ],
+                Last::Unknown,
+                r"From  & Home &  to  & Home & [folder]\a.txt",
+            ),
+            // Names that go on behind a blank.
+            (
+                &[Text("In "), Text(r"C:\Users\maria"), Text(r" zebra\a.xlsx")],
+                Last::Unknown,
+                r"In  & [folder] & [folder]\a.xlsx",
+            ),
+            (
+                &[Text(r"C:\Users\"), GAP, Text(" "), GAP],
+                Last::Unknown,
+                r"[folder]\ & Among &   & Among",
+            ),
+            (
+                &[Text(r"C:\Users\Maria"), Text(" Zebra")],
+                Last::Unknown,
+                "[folder] & [folder]",
+            ),
+            (
+                &[Text(r"C:\Users\maria"), Text(" zebra")],
+                Last::Folder,
+                "[folder] & [folder]",
+            ),
+            (
+                &[Text("In "), Text(r"C:\zebra\Plan"), Text(" (2).xlsx")],
+                Last::Unknown,
+                r"In  & [folder]\Plan &  (2).xlsx",
+            ),
+            (
+                &[Text("在 "), Text(r"C:\Users\"), Text("瑪麗亞")],
+                Last::Unknown,
+                r"在  & [folder]\ & [folder]",
             ),
             (
                 &[HOME, Text(r" (old)\sales.csv")],

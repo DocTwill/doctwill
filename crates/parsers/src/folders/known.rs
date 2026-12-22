@@ -33,14 +33,16 @@ pub(crate) enum Fact {
     /// It names a folder as a whole, or a file.
     Folder = 128,
     File = 256,
+    /// It begins with the folder of the workbook.
+    Own = 512,
 }
-use Fact::{Among, Closed, Ends, File, Folder, Home, Named, Parted, Rest};
+use Fact::{Among, Closed, Ends, File, Folder, Home, Named, Own, Parted, Rest};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Facts(u16);
 impl Facts {
     /// What the code does with a text, and not what it is.
-    const USE: Self = Self(!(Home as u16 | Closed as u16 | Parted as u16 | Named as u16));
+    const USE: Self = Self(Among as u16 | Rest as u16 | Ends as u16 | Folder as u16 | File as u16);
     const WHOLE: Self = Self(Folder as u16 | File as u16);
 
     pub fn has(self, fact: Fact) -> bool {
@@ -159,6 +161,8 @@ pub(crate) enum Bit {
     Names(Vec<String>),
     Home,
     Above,
+    /// The folder of the workbook.
+    Own,
     Gap,
     /// The separator that a function puts between two names.
     Slash,
@@ -176,6 +180,7 @@ impl From<Facts> for Part<'_> {
             parted: facts.has(Parted),
             closed: facts.has(Closed),
             named: facts.has(Named),
+            own: facts.has(Own) && !facts.has(Home),
         })
     }
 }
@@ -183,6 +188,7 @@ impl Part<'_> {
     pub const GAP: Self = Self::Value(Value::GAP);
     /// A folder of the person, and the same with the separator behind it.
     pub const HOME: Self = Self::Value(Value::HOME);
+    pub const OWN: Self = Self::Value(Value::OWN);
     pub const ABOVE: Self = Self::Value(Value {
         closed: true,
         ..Value::HOME
@@ -251,9 +257,9 @@ fn ends(parts: &[Part]) -> bool {
     ended(&end)
 }
 
-/// Whether a text still names something besides folders.
+/// Whether a text says something besides folders.
 pub(crate) fn names(mask: &str) -> bool {
-    mask.replace(FOLDER, "").contains(char::is_alphanumeric)
+    !mask.contains(FOLDER) || mask.replace(FOLDER, "").contains(char::is_alphanumeric)
 }
 
 /// Where a text stands in a path.
@@ -261,6 +267,8 @@ pub(crate) fn names(mask: &str) -> bool {
 pub(crate) enum Stands {
     /// The path is all of it, or somewhere in it.
     Alone,
+    /// The same in a text that people read.
+    Told,
     /// Between folders.
     Among,
     /// Behind them.
@@ -270,7 +278,7 @@ pub(crate) enum Stands {
 /// What becomes of joined texts that stand there.
 pub(crate) fn changes(parts: &[Part], stands: Stands, last: Last) -> Vec<(usize, Change)> {
     let mut all = Vec::with_capacity(parts.len() + 4);
-    if stands != Stands::Alone {
+    if matches!(stands, Stands::Among | Stands::Ends) {
         all.push(Piece::Value(Value::HOME));
         // The separator before it, if it does not begin with one.
         let has = |sign: char| {
@@ -287,7 +295,7 @@ pub(crate) fn changes(parts: &[Part], stands: Stands, last: Last) -> Vec<(usize,
     if stands == Stands::Among {
         all.extend([Piece::Text("\\"), Piece::Value(Value::GAP)]);
     }
-    let mut changes = joined(&all, last);
+    let mut changes = joined(&all, stands, last);
     changes.retain_mut(|(i, _)| {
         let own = *i >= ahead && *i < ahead + parts.len();
         *i = i.wrapping_sub(ahead);
@@ -302,13 +310,22 @@ pub(crate) fn place(facts: Facts, parts: &[Part]) -> Option<(Stands, Last)> {
     if matches!(parts, [Part::Text(text)] if root(text)) {
         return None;
     }
+    // What begins with the folder of the workbook stands behind no other, and some signs are in no
+    // name at all.
+    let own = matches!(parts, [Part::Value(value), ..] if value.own);
+    let no_name =
+        |part: &Part| matches!(part, Part::Text(text) if text.contains(['<', '>', '|', '"']));
+    if own || !begins(parts) && parts.iter().any(no_name) {
+        return Some((Stands::Alone, Last::Unknown));
+    }
+    // The name of a file is one, whatever else happens to its variable.
+    let named = ends(parts);
     let last = match (facts.has(Folder), facts.has(File)) {
-        // The name of a file is one, whatever else happens to its variable.
-        (true, false) if !ends(parts) => Last::Folder,
+        (true, false) if !named => Last::Folder,
         (false, true) => Last::File,
         _ => Last::Unknown,
     };
-    let file = facts.has(Ends) || facts.has(Rest) || facts.has(File);
+    let file = named || facts.has(Ends) || facts.has(Rest) || facts.has(File);
     // What has folders of its own only stands among others where nothing speaks of a file.
     let among = facts.has(Among) && !(file && parts.iter().any(Part::parted));
     // `OneDrive - Firm\` can begin a path, and can stand in one.
@@ -322,12 +339,9 @@ pub(crate) fn place(facts: Facts, parts: &[Part]) -> Option<(Stands, Last)> {
         return None;
     } else if among {
         // Where all of a text is known, its end says what it is.
-        return Some(
-            match parts.iter().all(|part| matches!(part, Part::Text(_))) {
-                true => (Stands::Ends, Last::Unknown),
-                false => (Stands::Among, Last::Unknown),
-            },
-        );
+        let known = named || parts.iter().all(|part| matches!(part, Part::Text(_)));
+        let stands = if known { Stands::Ends } else { Stands::Among };
+        return Some((stands, Last::Unknown));
     } else if facts.has(Ends) {
         return Some((Stands::Ends, Last::File));
     } else if facts.has(Rest) {
@@ -355,6 +369,7 @@ impl Chain {
             }
             Bit::Home => Some(Part::HOME),
             Bit::Above => Some(Part::ABOVE),
+            Bit::Own => Some(Part::OWN),
             Bit::Gap => Some(Part::GAP),
         };
         between(self.bits.iter().map(part))
@@ -365,6 +380,9 @@ impl Chain {
         let (parts, mut facts) = (self.parts(of), Facts::default());
         if begins(&parts) {
             facts.add(Home);
+        }
+        if matches!(parts[..], [Part::Value(value), ..] if value.own) {
+            facts.add(Own);
         }
         if parts.iter().any(Part::parted) {
             facts.add(Parted);
