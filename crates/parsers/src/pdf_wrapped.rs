@@ -118,16 +118,16 @@ fn pieces(row: &Row) -> Vec<Piece> {
     out
 }
 
-/// The non-blank run of the text around these bytes. A space can take more
-/// than one byte, as a space that does not break does.
+/// The non-blank run of the text around these bytes, without the tags of a
+/// table next to it. A space can take more than one byte, as a space that does
+/// not break does.
 fn token(text: &str, at: Range<usize>) -> &str {
+    let edge = |c: char| c.is_whitespace() || matches!(c, '<' | '>');
     let start = text[..at.start]
         .char_indices()
-        .rfind(|(_, c)| c.is_whitespace())
+        .rfind(|(_, c)| edge(*c))
         .map_or(0, |(i, c)| i + c.len_utf8());
-    let end = text[at.end..]
-        .find(char::is_whitespace)
-        .map_or(text.len(), |i| at.end + i);
+    let end = text[at.end..].find(edge).map_or(text.len(), |i| at.end + i);
     &text[start..end]
 }
 
@@ -496,6 +496,13 @@ mod tests {
         )
         .unwrap();
         out.block(
+            "<tr><td>decompo-sition</td><td>x</td></tr>",
+            Kind::Table,
+            Source::Page { page: 1 },
+            None,
+        )
+        .unwrap();
+        out.block(
             "A decompo-sition of",
             Kind::Text,
             Source::Page { page: 1 },
@@ -521,6 +528,7 @@ mod tests {
         });
         wrapped.join(&mut doc);
         assert!(doc.content.contains("| decomposition |"));
+        assert!(doc.content.contains("<td>decomposition</td>"));
         assert!(doc.content.contains("A decomposition of"));
         assert_eq!(doc.tables[0].headers, ["decomposition"]);
         let cells: Vec<_> = doc.tables[0].cells.iter().flatten().collect();
