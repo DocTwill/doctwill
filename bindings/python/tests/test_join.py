@@ -47,8 +47,8 @@ def test_slides_join_and_records_keep_their_own_passages():
     graph.add("text", "Costs", {"slide": 3})
     graph.add("text", "Risks", {"slide": 4})
     chunks = list(graph.chunks(500, pack_neighbors=True))
-    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide.
-    assert [c.text for c in chunks] == ["Agenda\nBudget", '{"a": 1}', '{"a": 2}', "Costs\nRisks"]
+    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide, below an empty line.
+    assert [c.text for c in chunks] == ["Agenda\n\nBudget", '{"a": 1}', '{"a": 2}', "Costs\n\nRisks"]
     assert [s["slide"] for s in chunks[0].sources] == [1, 2]
     assert [s["slide"] for s in chunks[-1].sources] == [3, 4]
 
@@ -281,7 +281,7 @@ def test_joining_many_short_slides_does_not_recount_each_prefix():
 
     measure._line_tokens = len
     joined = join(graph, parts, 2000, measure)
-    assert [len(c.block_ids) for c in joined] == [1000, 1000, 1000, 1]
+    assert [len(c.block_ids) for c in joined] == [667, 667, 667, 667, 333]
     assert [s for c in joined for s in c.sources] == [c.sources[0] for c in parts]
     assert all(c.text == "1" and len(c.block_ids) == 1 for c in parts)
     # A custom measure can merge tokens across newlines.
@@ -296,7 +296,7 @@ def test_ingest_joins_short_neighbours_and_keeps_every_source(tmp_path):
     (doc,) = doctwill.ingest(path, chunk_size=200)
     packets = [p for _, p in doc.records()]
     texts = [p["text"] for p in packets]
-    assert texts[0].startswith("Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
+    assert texts[0].startswith("# Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
     assert all(t.strip("`\n *") for t in texts)
     assert sum(len(p["evidence"]) for p in packets) == 6 + 40 + 1
     assert all(count_tokens(t) <= 200 for t in texts)

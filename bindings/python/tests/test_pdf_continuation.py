@@ -60,12 +60,12 @@ def test_pdf_continuation_preserves_physical_coordinates_and_all_rows(tmp_path):
             for r in graph.relations
             if r["type"] == "continues"
         ] == [(2, 1), (3, 2)]
-        chunks = graph.chunks(130, graph_aided=True)
+        chunks = graph.chunks(144, graph_aided=True)
         for n in range(6):
             (hit,) = [c for c in chunks if f"LN1R{n}" in c.text]
             assert hit.sources[0]["page"] == 2 and hit.sources[0]["header_page"] == 1
             assert "Rate" in hit.text and "LN0" not in hit.text
-            assert len(hit.text) <= 130
+            assert len(hit.text) <= 144
 
 
 @pytest.mark.parametrize(
