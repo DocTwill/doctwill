@@ -33,6 +33,8 @@ pub(super) const EMPTY: &str = concat!(
 const NEAR: usize = 64;
 /// What a field for the number of its slide says of itself.
 const NUMBERED: &str = r#"type="slidenum""#;
+/// The deepest level of a line of a diagram. Deeper ones stand beside it.
+const LEVELS: usize = 32;
 
 /// What the slides of a presentation hide.
 #[derive(Default)]
@@ -411,7 +413,7 @@ pub(super) fn prepare_diagram(
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
-    if let Some(updated) = diagram_order(current) {
+    if let Some(updated) = diagram_order(current, !word) {
         text = Some(updated);
     }
     let current = text.as_deref().unwrap_or(xml);
@@ -499,9 +501,10 @@ fn flatten_word_diagram_text(xml: &str) -> Option<String> {
 
 /// Reorder `<dgm:pt>` elements inside `<dgm:ptLst>` into depth-first pre-order
 /// following `<dgm:cxnLst>` `parOf` parent-child connections sorted by `srcOrd`
-/// (ECMA-376 Part 1 §21.4.3). Pure permutation of existing point slices: never
-/// grows the XML and never drops any point.
-fn diagram_order(xml: &str) -> Option<String> {
+/// (ECMA-376 Part 1 §21.4.3). Never drops any point. With `levels`, each line of a
+/// diagram with points below others gets a run in front that names its level, for
+/// the lists of [`super::bullets::diagrams`].
+fn diagram_order(xml: &str, levels: bool) -> Option<String> {
     if memmem::find(xml.as_bytes(), b"cxnLst").is_none()
         || memmem::find(xml.as_bytes(), b"ptLst").is_none()
     {
@@ -563,20 +566,32 @@ fn diagram_order(xml: &str) -> Option<String> {
     for kids in children.values_mut() {
         kids.sort_unstable_by_key(|&(ord, cxn_idx, _)| (ord, cxn_idx));
     }
+    // The lines of the points that belong to another one. The others are the diagram itself and what
+    // stands between two points.
+    let lines = pts.iter().zip(&has_parent);
+    let lines = lines.map(|(pt, below)| match below {
+        true if levels => point_lines(*pt),
+        _ => Vec::new(),
+    });
+    let lines: Vec<_> = lines.collect();
     let mut visited = vec![false; pts.len()];
     let mut order = Vec::with_capacity(pts.len());
-    let dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
-        let mut stack = vec![start];
-        while let Some(u) = stack.pop() {
+    let mut depths = vec![0usize; pts.len()];
+    let mut dfs = |start: usize, visited: &mut [bool], order: &mut Vec<usize>| {
+        let mut stack = vec![(start, 0)];
+        while let Some((u, depth)) = stack.pop() {
             if visited[u] {
                 continue;
             }
             visited[u] = true;
+            depths[u] = depth;
             order.push(u);
+            // Nothing shows that something hangs below a point without words.
+            let below = depth + usize::from(!lines[u].is_empty());
             if let Some(kids) = children.get(&u) {
                 for &(_, _, v) in kids.iter().rev() {
                     if !visited[v] {
-                        stack.push(v);
+                        stack.push((v, below));
                     }
                 }
             }
@@ -597,18 +612,47 @@ fn diagram_order(xml: &str) -> Option<String> {
             dfs(i, &mut visited, &mut order);
         }
     }
-    if order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
+    let nested = (depths.iter().zip(&lines)).any(|(&depth, lines)| depth > 0 && !lines.is_empty());
+    if !nested && order.iter().enumerate().all(|(pos, &idx)| pos == idx) {
         return None;
     }
     let span_start = pts[0].range().start;
     let span_end = pts[pts.len() - 1].range().end;
     let mut out = String::with_capacity(xml.len());
     out.push_str(&xml[..span_start]);
+    let mut first = true;
     for idx in order {
-        out.push_str(&xml[pts[idx].range()]);
+        let mut from = pts[idx].range().start;
+        for (n, words) in lines[idx].iter().enumerate().filter(|_| nested) {
+            let level = (n == 0).then(|| depths[idx].min(LEVELS));
+            let mark = super::bullets::level(std::mem::take(&mut first), level);
+            let a = words.parent().map(package::prefix).unwrap_or_default();
+            let at = words.range().start;
+            out += &xml[from..at];
+            out += &format!("<{a}r><{a}t>{mark}</{a}t></{a}r>");
+            from = at;
+        }
+        out.push_str(&xml[from..pts[idx].range().end]);
     }
     out.push_str(&xml[span_end..]);
     Some(out)
+}
+
+/// The first piece with words of each line of a point.
+fn point_lines<'a, 'i>(point: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    fn named(node: &Node<'_, '_>, name: &str) -> bool {
+        node.tag_name().name() == name
+    }
+    let words = |piece: &Node<'_, '_>| {
+        let mut texts = piece.descendants().filter(|node| named(node, "t"));
+        texts.any(|text| text.text().is_some_and(|text| !text.trim().is_empty()))
+    };
+    let body = point.children().find(|node| named(node, "t"));
+    let lines = body.into_iter().flat_map(|body| body.children());
+    let lines = lines.filter(|node| named(node, "p"));
+    lines
+        .filter_map(|line| line.children().find(words))
+        .collect()
 }
 
 /// A SmartArt point is a DrawingML text body. The shared reader joins all

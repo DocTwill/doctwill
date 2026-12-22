@@ -15,7 +15,7 @@ use super::{
 };
 use memchr::memmem;
 use office_oxide::{
-    ir::{Element, InlineContent, List, ListItem, Section, TextSpan},
+    ir::{Element, InlineContent, List, ListItem, Paragraph, Section, TextSpan},
     pptx::{
         AutoShape, BulletStyle, PptxDocument, Shape, Slide, TextBody, TextContent, TextParagraph,
     },
@@ -91,6 +91,94 @@ fn label(n: u32, scheme: &str) -> String {
 pub(crate) fn put(content: &mut Vec<InlineContent>, label: &str) {
     let mark = TextSpan::plain(format!("{OPEN}{label}{CLOSE}"));
     content.insert(0, InlineContent::Text(mark));
+}
+
+/// What stands in front of a line of a diagram: its level, or nothing if it goes on with the point above.
+/// The first line of a diagram has a `^` too.
+pub(super) fn level(first: bool, level: Option<usize>) -> String {
+    let first = if first { "^" } else { "" };
+    let level = level.map_or_else(String::new, |level| level.to_string());
+    format!("{OPEN}{first}{level}{CLOSE}")
+}
+
+/// A line that `level` marked: whether it is the first of its diagram, its level, and its words.
+fn leveled(element: &Element) -> Option<(bool, Option<usize>, &str)> {
+    let Element::Paragraph(Paragraph { content, .. }) = element else {
+        return None;
+    };
+    let [InlineContent::Text(span)] = content.as_slice() else {
+        return None;
+    };
+    let (name, words) = span.text.strip_prefix(OPEN)?.split_once(CLOSE)?;
+    let level = name.trim_start_matches('^');
+    let first = level.len() < name.len();
+    match level {
+        "" => Some((first, None, words)),
+        _ => Some((first, Some(level.parse().ok()?), words)),
+    }
+}
+
+/// Make a list of the lines of each diagram that has points below others. `ids` holds the shape of each
+/// element of the section, or nothing.
+pub(super) fn diagrams(section: &mut Section, ids: &mut Vec<Option<u32>>) {
+    let places = outline(&mut section.elements);
+    if let Some(places) = places {
+        *ids = places
+            .iter()
+            .filter_map(|at| ids.get(*at).copied())
+            .collect();
+    }
+    for element in &mut section.elements {
+        if let Element::TextBox(frame) = element {
+            outline(&mut frame.content);
+        }
+    }
+}
+
+/// Put the marked lines among these elements into lists. Gives the old place of each element.
+fn outline(elements: &mut Vec<Element>) -> Option<Vec<usize>> {
+    elements.iter().find_map(leveled)?;
+    let mut places = Vec::new();
+    let mut lists: Vec<Vec<(usize, ListItem)>> = Vec::new();
+    let mut made: Vec<Option<Element>> = Vec::new();
+    for (at, element) in std::mem::take(elements).into_iter().enumerate() {
+        let Some((first, level, words)) = leveled(&element) else {
+            places.push(at);
+            made.push(Some(element));
+            continue;
+        };
+        // A list goes on as long as nothing else stands between its lines.
+        if first || !matches!(made.last(), Some(None)) {
+            places.push(at);
+            made.push(None);
+            lists.push(Vec::new());
+        }
+        let words = InlineContent::Text(TextSpan::plain(words.trim_start()));
+        let Some(items) = lists.last_mut() else {
+            continue;
+        };
+        if level.is_none()
+            && let Some((_, item)) = items.last_mut()
+            && let Some(Element::Paragraph(point)) = item.content.first_mut()
+        {
+            point.content.extend([InlineContent::LineBreak, words]);
+            continue;
+        }
+        let point = Paragraph {
+            content: vec![words],
+            ..Paragraph::default()
+        };
+        let item = ListItem {
+            content: vec![Element::Paragraph(point)],
+            nested: None,
+        };
+        items.push((level.unwrap_or(0), item));
+    }
+    let mut lists = lists.into_iter();
+    let made = made.into_iter();
+    let made = made.filter_map(|element| element.or_else(|| lists.next().and_then(list)));
+    elements.extend(made);
+    Some(places)
 }
 
 /// Whether a piece of text is a label that `put` set.

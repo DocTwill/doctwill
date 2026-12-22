@@ -578,7 +578,7 @@ fn read(
         }
     }
     reports::remove(&document, &mut ir);
-    let origins: Vec<_> = document
+    let mut origins: Vec<_> = document
         .as_pptx()
         .into_iter()
         .flat_map(|deck| {
@@ -589,8 +589,10 @@ fn read(
         })
         .collect();
     if let Some(deck) = document.as_pptx() {
-        for (slide, section) in deck.slides.iter().zip(&mut ir.sections) {
+        let slides = deck.slides.iter().zip(&mut ir.sections);
+        for ((slide, section), ids) in slides.zip(&mut origins) {
             bullets::apply(slide, section);
+            bullets::diagrams(section, ids);
         }
     }
     let mut shape_ids = Vec::new();
