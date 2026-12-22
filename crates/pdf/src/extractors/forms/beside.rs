@@ -39,6 +39,8 @@ pub(super) struct Mark {
     pub words: Words,
     pub content: Option<(McidScope, u32)>,
     pub side: Side,
+    /// Typed onto the page, where any word far away can stand on its line by chance.
+    pub typed: bool,
     /// Where the strokes or blanks begin and end that the page prints for it.
     pub room: Option<(f32, f32)>,
 }
@@ -158,6 +160,24 @@ impl Beside {
         on_page_words.contains(&own)
     }
 
+    /// Whether the page prints a word at a place.
+    pub fn has_word(&self, spans: &[TextSpan], place: &Rect) -> bool {
+        let covered = self.covered(spans, place);
+        let word = |part: &Covered| text(&spans[part.run], part).contains(char::is_alphanumeric);
+        covered.iter().any(word)
+    }
+
+    /// Whether a run goes on with the word of another one that ends where it begins.
+    fn goes_on(&self, spans: &[TextSpan], run: usize, from: f32) -> bool {
+        let (y, size) = (spans[run].bbox.y, spans[run].font_size);
+        self.near(y - 0.3 * size, y + 0.3 * size).any(|i| {
+            let other = &spans[i];
+            let ends = other.text.ends_with(|c: char| c.is_alphanumeric());
+            let level = (other.bbox.y - y).abs() <= 0.3 * size;
+            i != run && ends && level && (other.bbox.right() - from).abs() < 0.15 * size
+        })
+    }
+
     /// The page can print the box of a button itself, or the tick in it. It becomes the sign of
     /// the button then, for there is one box to be seen.
     pub fn fill_box(&self, spans: &mut [TextSpan], place: &Rect, sign: char) -> bool {
@@ -169,16 +189,20 @@ impl Beside {
             let (at, None) = (inside.next()?, inside.next()) else {
                 return None;
             };
+            let c = signs[at];
+            let blank = |at: usize| signs.get(at).is_none_or(|c| c.is_whitespace());
+            let apart = blank(at + 1) && (at == 0 || blank(at - 1));
             // A font can give its box or its tick any sign, and no other sign is as wide.
             let own = || {
                 let edges = letters(run);
                 let wide = edges[at + 1] - edges[at] >= 0.4 * place.width.min(place.height);
-                let blank = |at: usize| signs.get(at).is_none_or(|c| c.is_whitespace());
-                let apart = blank(at + 1) && (at == 0 || blank(at - 1));
-                wide && apart && (!signs[at].is_alphanumeric() || is_symbol_font(&run.font_name))
+                wide && apart && (!c.is_alphanumeric() || is_symbol_font(&run.font_name))
             };
-            let c = signs[at];
-            (is_box(c) || is_tick(c) || own()).then_some((part.run, at, c))
+            // The letter that crosses a box ends "Fax" too, and a box can be laid over it.
+            let tick = is_tick(c)
+                && (!c.is_alphabetic()
+                    || apart && (at > 0 || !self.goes_on(spans, part.run, run.bbox.x)));
+            (is_box(c) || tick || own()).then_some((part.run, at, c))
         });
         let Some((run, at, c)) = mark else {
             return false;
@@ -191,6 +215,68 @@ impl Beside {
             .enumerate()
             .map(|(i, c)| if i == at { sign } else { c })
             .collect();
+        true
+    }
+
+    /// What the page prints inside a box names it: "Mr." and "Mrs." with a box around each, or a
+    /// box to be ticked with its label. The sign stands before it then.
+    pub fn name_box(&self, spans: &mut [TextSpan], place: &Rect, sign: char) -> bool {
+        let mut covered = self.covered(spans, place);
+        covered.retain(|part| text(&spans[part.run], part).contains(char::is_alphanumeric));
+        let [part] = &covered[..] else {
+            return false;
+        };
+        let signs: Vec<char> = spans[part.run].text.chars().collect();
+        let from = (part.from..part.to).find(|&at| !signs[at].is_whitespace());
+        let from = from.unwrap_or(part.from);
+        // The page can print a box of its own before the word.
+        if is_box(signs[from]) {
+            let own = |(i, c)| if i == from { sign } else { c };
+            spans[part.run].text = signs.into_iter().enumerate().map(own).collect();
+            return true;
+        }
+        let apart = |at: Option<&char>| at.is_none_or(|c| !c.is_alphanumeric());
+        let before = from.checked_sub(1).and_then(|at| signs.get(at));
+        if !apart(before) || !apart(signs.get(part.to)) {
+            return false;
+        }
+        if signs.iter().any(|&c| crate::text::bidi::rtl_letter(c)) {
+            return false;
+        }
+        let edges = letters(&spans[part.run]);
+        let mut widths: Vec<f32> = edges.windows(2).map(|e| e[1] - e[0]).collect();
+        let first = signs[..from].iter().all(|c| c.is_whitespace());
+        if first {
+            // The sign and a blank stand between the word before the box and the one in it.
+            let (word, line) = (edges[from], &spans[part.run]);
+            let (y, size) = (line.bbox.y, line.font_size);
+            let ends = self.near(y - 0.5 * size, y + 0.5 * size).filter_map(|i| {
+                let b = &spans[i].bbox;
+                let own = i != part.run && (b.y - y).abs() <= 0.5 * size && b.x < word;
+                own.then(|| b.right())
+            });
+            let end = ends.fold(f32::NEG_INFINITY, f32::max).min(word);
+            let mut left = place.x.min(word - 0.5 * size);
+            let mut blank = 0.25 * size;
+            if left < end + blank {
+                blank = 0.35 * (word - end);
+                left = end + blank;
+            }
+            let run = &mut spans[part.run];
+            run.bbox.width = run.bbox.right() - left;
+            run.bbox.x = left;
+            widths.splice(..from, [word - blank - left, blank]);
+        } else {
+            // The others have the blank before them.
+            let room = widths[from - 1] / 3.0;
+            widths.splice(from - 1..from, [room; 3]);
+        }
+        let run = &mut spans[part.run];
+        let ahead = if first { &[] } else { &signs[..from] };
+        let words = ahead.iter().copied().chain([sign, ' ']);
+        run.text = words.chain(signs[from..].iter().copied()).collect();
+        run.char_widths = widths;
+        run.char_x_offsets.clear();
         true
     }
 
@@ -219,11 +305,15 @@ impl Beside {
             }
             let edges = letters(&run);
             let (mut from, mut last) = (0, None::<usize>);
-            // One stroke to write on can be longer than its field.
+            // One stroke to write on can be longer than its field, and dots or cells go on behind the
+            // letters that somebody typed onto them.
             let signs: Vec<char> = run.text.chars().collect();
-            let stroke = |at: &usize| matches!(signs[*at], '_' | '.' | '…');
             while let Some((part, n)) = cuts.next_if(|(part, _)| part.run == i) {
-                let over = signs[part.from..part.to].contains(&'_');
+                let typed = marks[n].typed;
+                let stroke = |at: &usize| {
+                    matches!(signs[*at], '_' | '.' | '…') || typed && signs[*at] == '|'
+                };
+                let over = typed || signs[part.from..part.to].contains(&'_');
                 let before = (from..part.from)
                     .rev()
                     .take_while(|at| over && stroke(at))
@@ -259,7 +349,10 @@ impl Beside {
     /// under a field stand on lines of their own.
     fn anchor(&self, spans: &[TextSpan], mark: &Mark) -> Option<usize> {
         let (place, line) = (&mark.place, &mark.words);
-        let (left, right) = (place.x, place.right());
+        let (mut left, mut right) = (place.x, place.right());
+        if let Some((from, to)) = mark.room.filter(|_| mark.typed) {
+            (left, right) = (left.min(from), right.max(to));
+        }
         // The middle of the letters beside a field lies between its lower and its upper edge.
         let (low, high) = (place.y, place.y + place.height);
         let beside = |i: usize| {
@@ -271,7 +364,14 @@ impl Beside {
             let middle = run.bbox.y + 0.3 * run.font_size;
             let more = (0.6 * run.font_size - 0.5 * place.height).max(0.1 * run.font_size);
             let (before, after) = (left - run.bbox.right(), run.bbox.x - right);
+            // The words behind the last line of a text follow all of its lines.
+            if after > before && (middle - line.last).abs() < (middle - line.middle).abs() {
+                return None;
+            }
             let gap = before.max(after);
+            if mark.typed && gap > LABEL * run.font_size {
+                return None;
+            }
             let aside = gap > -0.25 * run.bbox.width.min(right - left).max(run.font_size);
             (aside && (low - more..=high + more).contains(&middle)).then_some((
                 i,
@@ -626,6 +726,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
                     }
                 }
                 put(&mut spans[run], &sign, side == 1);
+                drop_blanks(spans, run);
             }
             _ => left.push((sign, anchor)),
         }
@@ -657,6 +758,26 @@ fn put(run: &mut TextSpan, sign: &TextSpan, before: bool) {
     }
 }
 
+/// Leave out the blanks painted beside a run that lie within it since a sign was put to it. Read
+/// from the left to the right they would stand behind it, far before the next words of the line.
+fn drop_blanks(spans: &mut [TextSpan], run: usize) {
+    let (before, rest) = spans.split_at_mut(run);
+    let Some((own, after)) = rest.split_first_mut() else {
+        return;
+    };
+    let blank = |s: &TextSpan| {
+        let level = (s.bbox.y - own.bbox.y).abs() <= 0.5 * own.font_size;
+        let within = s.bbox.x >= own.bbox.x && s.bbox.right() <= own.bbox.right();
+        s.text.trim().is_empty() && level && within
+    };
+    for run in before.iter_mut().rev().take_while(|s| blank(s)) {
+        run.text.clear();
+    }
+    for run in after.iter_mut().take_while(|s| blank(s)) {
+        run.text.clear();
+    }
+}
+
 /// Whether the letters of a font are signs.
 fn is_symbol_font(name: &str) -> bool {
     ["dingbat", "wingding", "webding", "symbol"]
@@ -675,7 +796,7 @@ fn is_room(text: &str) -> bool {
     let sign = |c| {
         matches!(
             c,
-            '_' | '.' | '…' | '‥' | '·' | '-' | '/' | '‐'..='―' | '─' | '━'
+            '_' | '|' | '.' | '…' | '‥' | '·' | '-' | '/' | '‐'..='―' | '─' | '━'
         )
     };
     let signs = text.chars().filter(|c| !c.is_whitespace());
@@ -689,7 +810,7 @@ fn text(run: &TextSpan, part: &Covered) -> String {
 }
 
 /// The left edges of the letters of a run and the right edge of the last one.
-fn letters(run: &TextSpan) -> Vec<f32> {
+pub(super) fn letters(run: &TextSpan) -> Vec<f32> {
     let n = run.text.chars().count();
     let sum: f32 = run.char_widths.iter().sum();
     let even = run.char_widths.len() != n || sum.is_nan() || sum <= 0.0;

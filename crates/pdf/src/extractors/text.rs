@@ -10,6 +10,7 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
+use super::scopes::{Key, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
@@ -230,7 +231,7 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
 }
 
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
-use crate::object::{Object, ObjectRef};
+use crate::object::{Held, Object, ObjectRef};
 use crate::pipeline::config::WordBoundaryMode;
 use crate::text::rtl_line::{self, Painted};
 use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDetector};
@@ -2388,15 +2389,19 @@ fn same_letter_again(before: &[TextElement], behind: &[TextElement], buffer: &Tj
     }
 }
 
-/// Use the painted axis to identify diagonals. For axis-aligned runs keep
-/// the existing quadrant convention, including the sign of mirrored text.
+/// The direction in which a run is painted. Mirrored text along the axes of
+/// the page keeps the sign of the two matrices in the other order.
 fn run_rotation(text: &Matrix, ctm: &Matrix) -> f32 {
     let layout = snap_run_rotation(&ctm.multiply(text));
     if ctm.b == 0. && ctm.c == 0. && ctm.a == ctm.d {
         return layout;
     }
-    let painted = snap_run_rotation(&text.multiply(ctm));
-    if crate::layout::is_slanted(painted) || crate::layout::is_slanted(layout) {
+    let combined = text.multiply(ctm);
+    let painted = snap_run_rotation(&combined);
+    if !run_is_mirrored(&combined)
+        || crate::layout::is_slanted(painted)
+        || crate::layout::is_slanted(layout)
+    {
         painted
     } else {
         layout
@@ -3519,6 +3524,24 @@ struct InheritedFont {
     size: u32,
 }
 
+/// Modified by DocTwill: the work of drawing a form with text or other forms in
+/// it is the size of its content, and this for each place, in bytes. A small
+/// form takes up to 30 µs until its text stands on the page.
+pub const FORM_WORK: usize = 1 << 10;
+/// Every page reads this many forms, and more while their work is not larger
+/// than this. A caller that has weighed the whole document can allow a page
+/// more: see [`crate::document::PdfDocument::allow_forms`].
+pub const FORMS: usize = 500;
+pub const ANY_PAGE: usize = 1 << 20;
+
+/// What the names of a form stand for.
+#[derive(Debug, Default)]
+struct FormScope {
+    resources: Option<Object>,
+    fonts: HashMap<String, PageFont>,
+    names: HashMap<String, Option<ObjectRef>>,
+}
+
 /// Two views through different clips can expose different parts of the
 /// same drawing at exactly the same coordinates (ISO 32000-1 §8.10.1).
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -3561,6 +3584,8 @@ pub(crate) struct FormSpans {
     taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
+    /// The size of the form's content.
+    bytes: usize,
     /// Each run with its font and the spacing behind its last glyph.
     spans: Vec<(TextSpan, Option<PageFont>, Option<f32>)>,
 }
@@ -3599,10 +3624,18 @@ pub struct TextExtractor<'doc> {
     /// Cached XObject name → ObjectRef mapping for current resources context.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
     cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
+    /// Modified by DocTwill: the same for the forms that were drawn before,
+    /// with their fonts.
+    form_scopes: Scopes<FormScope>,
     /// Current XObject recursion depth (0 = page level)
     xobject_depth: u32,
-    /// Number of XObjects decoded on this page (for budget limiting)
-    xobject_decode_count: u32,
+    /// Modified by DocTwill: the forms with text or other forms in them that
+    /// this page has drawn, and their work (see [`FORM_WORK`]).
+    forms_drawn: usize,
+    form_work: usize,
+    /// Whether the page has no work left for a form that it draws. The forms
+    /// behind that one are left out too.
+    forms_left_out: bool,
     /// Whether a form could not be read in full. A page with such a form is
     /// read again: the next reading may find what this one missed.
     form_failed: bool,
@@ -3686,6 +3719,9 @@ pub struct TextExtractor<'doc> {
     /// `span_fonts`: the character spacing (`Tc`), where it is wide enough to
     /// part a sign from its letter.
     spacing_after: HashMap<usize, f32>,
+    /// Modified by DocTwill: the runs that begin with a letter which the page
+    /// paints again at its own place, by number.
+    painted_again: Vec<usize>,
     /// The raised and lowered runs of the body, found before the snap.
     raised: Option<super::raised::Scripts>,
     /// Simple Arabic runs with increasing origins, by original span number.
@@ -3785,8 +3821,11 @@ impl<'doc> TextExtractor<'doc> {
             document: None,
             processed_xobjects: HashSet::new(),
             cached_xobject_refs: HashMap::new(),
+            form_scopes: Scopes::default(),
             xobject_depth: 0,
-            xobject_decode_count: 0,
+            forms_drawn: 0,
+            form_work: 0,
+            forms_left_out: false,
             form_failed: false,
             config,
             merging_config: SpanMergingConfig::default(),
@@ -3797,6 +3836,7 @@ impl<'doc> TextExtractor<'doc> {
             tj_span_buffer: None, // No buffer initially
             span_fonts: Vec::new(),
             spacing_after: HashMap::new(),
+            painted_again: Vec::new(),
             raised: None,
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
@@ -4260,26 +4300,9 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Returns the resolved color space array if the name refers to a resource entry.
     fn resolve_color_space(&self, name: &str) -> Option<Vec<Object>> {
-        let resources = self.resources.as_ref()?;
-        let res_dict = if let Some(res_ref) = resources.as_reference() {
-            self.document?.load_object(res_ref).ok()?
-        } else {
-            resources.clone()
-        };
-        let res_dict = res_dict.as_dict()?;
-        let cs_dict_obj = res_dict.get("ColorSpace")?;
-        let cs_dict = if let Some(r) = cs_dict_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_dict_obj.clone()
-        };
-        let cs_dict = cs_dict.as_dict()?;
-        let cs_obj = cs_dict.get(name)?;
-        let resolved = if let Some(r) = cs_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_obj.clone()
-        };
+        let res_dict = self.resource(self.resources.as_ref()?)?;
+        let cs_dict = self.resource(res_dict.as_dict()?.get("ColorSpace")?)?;
+        let resolved = self.resource(cs_dict.as_dict()?.get(name)?)?;
         resolved.as_array().cloned()
     }
 
@@ -4663,6 +4686,7 @@ impl<'doc> TextExtractor<'doc> {
         self.spans.clear();
         self.span_fonts.clear();
         self.spacing_after.clear();
+        self.painted_again.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
         self.reversed_chars_runs.clear();
@@ -4688,7 +4712,7 @@ impl<'doc> TextExtractor<'doc> {
             if self.spans.len() != before && self.placements.is_empty() {
                 // A form can bind the same resource name as its caller.
                 // Keep each surviving span paired with the actual font.
-                let mut after = HashMap::new();
+                let (mut after, mut again) = (HashMap::new(), Vec::new());
                 self.span_fonts = self
                     .spans
                     .iter_mut()
@@ -4696,10 +4720,11 @@ impl<'doc> TextExtractor<'doc> {
                     .map(|(n, span)| {
                         let old = std::mem::replace(&mut span.sequence, n);
                         after.extend(self.spacing_after.get(&old).map(|&after| (n, after)));
+                        again.extend(self.painted_again.binary_search(&old).ok().map(|_| n));
                         self.span_fonts[old].clone()
                     })
                     .collect();
-                self.spacing_after = after;
+                (self.spacing_after, self.painted_again) = (after, again);
             }
         }
 
@@ -4712,7 +4737,7 @@ impl<'doc> TextExtractor<'doc> {
             std::mem::swap(&mut self.spans, drawing);
             self.detect_rtl_draw_direction();
             self.simple_sort_spans();
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             std::mem::swap(&mut self.spans, drawing);
         }
 
@@ -4766,7 +4791,7 @@ impl<'doc> TextExtractor<'doc> {
         scripts::open_lines(&mut self.spans, &self.spacing_after);
         // The heights are lost with the snap.
         self.raised = super::raised::find(&self.spans, &self.spacing_after);
-        self.snap_superscript_baselines();
+        let heights = self.snap_superscript_baselines();
         if let Some(raised) = &mut self.raised {
             raised.settle(&mut self.spans);
         }
@@ -4774,8 +4799,8 @@ impl<'doc> TextExtractor<'doc> {
         self.sort_spans_by_reading_order();
 
         // Deduplicate overlapping spans
-        traced::drop_copies(&mut self.spans);
-        self.deduplicate_overlapping_spans();
+        traced::drop_copies(&mut self.spans, &heights, &self.painted_again);
+        self.deduplicate_overlapping_spans(&heights);
 
         // Merge adjacent spans on the same line to reconstruct complete words
         Self::settle_blanks(&mut self.spans);
@@ -4783,7 +4808,7 @@ impl<'doc> TextExtractor<'doc> {
 
         if !slanted.is_empty() {
             let mut body = std::mem::replace(&mut self.spans, slanted);
-            self.deduplicate_overlapping_spans();
+            self.deduplicate_overlapping_spans(&[]);
             body.append(&mut self.spans);
             self.spans = body;
         }
@@ -5174,10 +5199,10 @@ impl<'doc> TextExtractor<'doc> {
     /// line of the letter below both.
     ///
     /// The characters stay as drawn: a lowered `2` stays `2`.
-    fn snap_superscript_baselines(&mut self) {
+    fn snap_superscript_baselines(&mut self) -> Vec<(usize, f32)> {
         let n = self.spans.len();
         if n < 2 {
-            return;
+            return Vec::new();
         }
 
         // Snapshot the read-side fields we need; the moves are made after
@@ -5587,12 +5612,12 @@ impl<'doc> TextExtractor<'doc> {
             }
         }
         if base_of.is_empty() {
-            return;
+            return Vec::new();
         }
         if let Some(rc) = raised.get() {
             rc.follow(&snapshot, &mut base_of);
         }
-        scripts::set(&mut self.spans, &base_of);
+        scripts::set(&mut self.spans, &base_of)
     }
 
     /// Sort extracted text spans by reading order (top-to-bottom, left-to-right).
@@ -5812,7 +5837,7 @@ impl<'doc> TextExtractor<'doc> {
     /// collapse legitimate single-glyph spans of adjacent narrow glyphs
     /// (`ll`, `rr`, `II`, `ii` at small font sizes) in PDFs that emit text
     /// glyph-by-glyph with kerning.
-    fn deduplicate_overlapping_spans(&mut self) {
+    fn deduplicate_overlapping_spans(&mut self, heights: &[(usize, f32)]) {
         if self.spans.is_empty() {
             return;
         }
@@ -5825,7 +5850,7 @@ impl<'doc> TextExtractor<'doc> {
         // "CentralCentral". We bucket by lowercased text and compare each
         // new span's bbox against prior entries via IoU; any later span
         // whose bbox overlaps an earlier one by >= 70 % is dropped.
-        self.dedup_stroke_fill_overlap();
+        self.dedup_stroke_fill_overlap(heights);
 
         // Take ownership of spans to avoid cloning during iteration
         let old_len = self.spans.len();
@@ -5851,7 +5876,8 @@ impl<'doc> TextExtractor<'doc> {
         let mut content_skips = 0;
 
         for span in spans {
-            let y_rounded = span.bbox.y.round() as i32;
+            let y = scripts::height(&span, heights);
+            let y_rounded = y.round() as i32;
             let x = span.bbox.x;
 
             // PHASE 1: Geometric deduplication — require BOTH position AND text match
@@ -5897,8 +5923,7 @@ impl<'doc> TextExtractor<'doc> {
                 };
                 seen_content.get(&span.text).is_some_and(|seen| {
                     seen.iter().any(|(prev_x_val, prev_y_val)| {
-                        (span.bbox.y - prev_y_val).abs() < 2.0
-                            && (span.bbox.x - prev_x_val).abs() < x_bar
+                        (y - prev_y_val).abs() < 2.0 && (span.bbox.x - prev_x_val).abs() < x_bar
                     })
                 })
             };
@@ -5918,7 +5943,7 @@ impl<'doc> TextExtractor<'doc> {
                 // the recent ones.
                 let at = seen_content.entry(span.text.clone()).or_default();
                 if at.len() < MAX_TRACKED_POSITIONS {
-                    at.push((span.bbox.x, span.bbox.y));
+                    at.push((span.bbox.x, y));
                 }
                 // Move span instead of cloning
                 deduplicated.push(span);
@@ -5947,7 +5972,7 @@ impl<'doc> TextExtractor<'doc> {
     /// Keyed by lowercased text + rounded (x, y) bucket to make the
     /// lookup O(1) without quadratic bbox comparisons on large pages.
     /// The actual overlap check falls through to a real IoU on collision.
-    fn dedup_stroke_fill_overlap(&mut self) {
+    fn dedup_stroke_fill_overlap(&mut self, heights: &[(usize, f32)]) {
         use std::collections::HashMap;
 
         if self.spans.len() < 2 {
@@ -5973,7 +5998,8 @@ impl<'doc> TextExtractor<'doc> {
                 continue;
             }
             let key = trimmed.to_ascii_lowercase();
-            let b = span.bbox;
+            let mut b = span.bbox;
+            b.y = scripts::height(&span, heights);
             let cx = ((b.x + b.width * 0.5) / CELL).floor() as i32;
             let cy = ((b.y + b.height * 0.5) / CELL).floor() as i32;
             let mut is_dup = false;
@@ -9380,8 +9406,6 @@ impl<'doc> TextExtractor<'doc> {
     /// graphics (charts, plots) with no text content.
     const MAX_XOBJECT_DEPTH: u32 = 10;
 
-    const MAX_XOBJECT_DECODES: u32 = 500;
-
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
         // Check cache first (O(1) lookup)
@@ -9390,37 +9414,21 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Cache miss — resolve the full chain once and populate cache
-        let resources = match &self.resources {
-            Some(res) => res.clone(),
-            None => return Ok(None),
-        };
-
-        let doc = match self.document {
-            Some(d) => d,
-            None => return Ok(None),
+        let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
+            return Ok(None);
         };
 
         // Resolve resources → XObject dict
-        let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            doc.load_object(res_ref)?
-        } else {
-            resources
-        };
+        let resources_obj = doc.held(resources)?;
 
         let resources_dict = match resources_obj.as_dict() {
             Some(d) => d,
             None => return Ok(None),
         };
 
-        let xobject_entry = match resources_dict.get("XObject") {
-            Some(xobj) => xobj.clone(),
+        let xobject_obj = match resources_dict.get("XObject") {
+            Some(xobj) => doc.held(xobj)?,
             None => return Ok(None),
-        };
-
-        let xobject_obj = if let Some(xobj_ref) = xobject_entry.as_reference() {
-            doc.load_object(xobj_ref)?
-        } else {
-            xobject_entry
         };
 
         let xobject_dict = match xobject_obj.as_dict() {
@@ -9438,25 +9446,54 @@ impl<'doc> TextExtractor<'doc> {
         Ok(self.cached_xobject_refs.get(name).copied().flatten())
     }
 
+    /// Take the resources of a form or of what draws it, and give the others.
+    fn set_scope(&mut self, scope: FormScope) -> FormScope {
+        FormScope {
+            resources: std::mem::replace(&mut self.resources, scope.resources),
+            fonts: std::mem::replace(&mut self.fonts, scope.fonts),
+            names: std::mem::replace(&mut self.cached_xobject_refs, scope.names),
+        }
+    }
+
     /// Whether a second reading of the page would find the same. It decodes a
     /// form again or takes its runs from the store, which holds only forms
-    /// that give back in full what they gave when they were decoded. Forms
-    /// from the store do not count, so a page at the limit of decoded forms
-    /// may show more of them the second time.
+    /// that give back in full what they gave when they were decoded.
     pub(crate) fn can_reuse_spans(&self) -> bool {
-        !self.form_failed && self.xobject_decode_count < Self::MAX_XOBJECT_DECODES
+        !self.form_failed
+    }
+
+    /// Modified by DocTwill: whether the page may draw one more form, with
+    /// content of this size. A form costs the same whether it is decoded or
+    /// taken from the store, so a page ends at the same form in whichever
+    /// order the pages are read.
+    fn may_draw(&mut self, bytes: usize) -> bool {
+        let work = self.form_work.saturating_add(FORM_WORK + bytes);
+        if self.forms_drawn >= FORMS && work > ANY_PAGE {
+            let page = match self.mcid_scope_stack.first() {
+                Some(crate::structure::McidScope::Page(page)) => Some(*page as usize),
+                _ => None,
+            };
+            let allowed = |doc: &crate::document::PdfDocument| doc.form_work(page?);
+            if work > self.document.and_then(allowed).unwrap_or(0) {
+                self.forms_left_out = true;
+                if let (Some(doc), Some(page)) = (self.document, page) {
+                    doc.leave_out_forms(page);
+                }
+                return false;
+            }
+        }
+        self.forms_drawn += 1;
+        self.form_work = work;
+        true
     }
 
     fn process_xobject(&mut self, name: &str) -> Result<()> {
         // A form saves and restores the caller's graphics state. An
         // invocation in a hidden layer cannot consume a later visible one.
-        if self.inside_excluded_layer {
+        if self.inside_excluded_layer || self.forms_left_out {
             return Ok(());
         }
         if self.xobject_depth >= Self::MAX_XOBJECT_DEPTH {
-            return Ok(());
-        }
-        if self.xobject_decode_count >= Self::MAX_XOBJECT_DECODES {
             return Ok(());
         }
 
@@ -9466,6 +9503,28 @@ impl<'doc> TextExtractor<'doc> {
             Some(r) => r,
             None => return Ok(()),
         };
+
+        // Get document reference for loading objects.
+        let doc = match self.document {
+            Some(d) => d,
+            None => return Ok(()),
+        };
+
+        if doc
+            .xobject_text_free_cache
+            .lock()
+            .unwrap()
+            .contains(&xobject_ref)
+        {
+            return Ok(());
+        }
+
+        // Quick Subtype check: skip Image XObjects without loading the full object.
+        // Image XObjects can be megabytes of compressed pixel data — loading them
+        // just to discover Subtype=Image is a major bottleneck (10-15ms per image).
+        if !doc.is_form_xobject(xobject_ref) {
+            return Ok(());
+        }
 
         // Build a CTM-aware deduplication key.
         //
@@ -9518,28 +9577,6 @@ impl<'doc> TextExtractor<'doc> {
             return Ok(());
         }
 
-        // Get document reference for loading objects.
-        let doc = match self.document {
-            Some(d) => d,
-            None => return Ok(()),
-        };
-
-        if doc
-            .xobject_text_free_cache
-            .lock()
-            .unwrap()
-            .contains(&xobject_ref)
-        {
-            return Ok(());
-        }
-
-        // Quick Subtype check: skip Image XObjects without loading the full object.
-        // Image XObjects can be megabytes of compressed pixel data — loading them
-        // just to discover Subtype=Image is a major bottleneck (10-15ms per image).
-        if !doc.is_form_xobject(xobject_ref) {
-            return Ok(());
-        }
-
         // Even with its own /Resources a form can show text before Tf.
         // Reuse a placement only for the same inherited font and size.
         let spans_cache_key = (xobject_ref, ctm_key);
@@ -9569,6 +9606,9 @@ impl<'doc> TextExtractor<'doc> {
                     && hit.mcid == mcid
                     && hit.artifact == artifact
             }) {
+                if !self.may_draw(hit.bytes) {
+                    return Ok(());
+                }
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
                 for (mut span, font, after) in hit.spans.iter().cloned() {
@@ -9583,7 +9623,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Load the XObject (now known to be Form or unknown — worth the full load)
-        let xobject = doc.load_object(xobject_ref)?;
+        let xobject = doc.shared_object(xobject_ref)?;
 
         // Check if it's a Form XObject (has Subtype /Form)
         let xobject_dict = match xobject.as_dict() {
@@ -9610,7 +9650,6 @@ impl<'doc> TextExtractor<'doc> {
                 // An empty /Resources does not imply a text-free form:
                 // Tj can use the inherited font. Check the stream itself.
                 // Decode the stream — check cache first to avoid repeated FlateDecode.
-                self.xobject_decode_count += 1;
                 let cached_stream = {
                     doc.xobject_stream_cache
                         .lock()
@@ -9642,6 +9681,12 @@ impl<'doc> TextExtractor<'doc> {
                         }
                         Err(e) => {
                             self.form_failed = true;
+                            // It is tried again at each of its places.
+                            let tried = match &*xobject {
+                                Object::Stream { data, .. } => data.len(),
+                                _ => 0,
+                            };
+                            self.may_draw(tried);
                             log::warn!(
                                 "Failed to decode Form XObject '{}' stream: {}, skipping",
                                 name,
@@ -9662,6 +9707,9 @@ impl<'doc> TextExtractor<'doc> {
                         .lock()
                         .unwrap()
                         .insert(xobject_ref);
+                    return Ok(());
+                }
+                if !self.may_draw(stream_data.len()) {
                     return Ok(());
                 }
 
@@ -9724,41 +9772,31 @@ impl<'doc> TextExtractor<'doc> {
 
                 // Only save/restore fonts+resources when XObject has its own Resources.
                 // Avoids expensive HashMap clone for XObjects that inherit page fonts.
-                let has_own_resources = xobject_dict.contains_key("Resources");
+                let own_resources = xobject_dict.get("Resources");
+                let has_own_resources = own_resources.is_some();
 
                 let fallbacks_before = self.font_fallbacks;
                 let mut loaded = true;
-                let saved_resources;
-                let saved_xobj_cache;
+                let mut outer = None;
 
-                if has_own_resources {
-                    self.parent_fonts.push(std::mem::take(&mut self.fonts));
-                    saved_resources = self.resources.take();
-                    saved_xobj_cache = Some(std::mem::take(&mut self.cached_xobject_refs));
-
-                    // Safety: has_own_resources was set by contains_key("Resources")
-                    // so get("Resources") will always return Some here
-                    let xobj_resources = xobject_dict
-                        .get("Resources")
-                        .expect("contains_key confirmed Resources exists");
-                    let xobj_res = if let Some(res_ref) = xobj_resources.as_reference() {
-                        match doc.load_object(res_ref) {
-                            Ok(obj) => obj,
-                            Err(_) => xobj_resources.clone(),
+                if let Some(own) = own_resources {
+                    let key = Key::of(xobject_ref, own);
+                    let known = self.form_scopes.take(key);
+                    let new = known.is_none();
+                    let inner = known.unwrap_or_else(|| FormScope {
+                        resources: doc.resolve_object(own).ok().or_else(|| Some(own.clone())),
+                        ..FormScope::default()
+                    });
+                    let mut caller = self.set_scope(inner);
+                    self.parent_fonts.push(std::mem::take(&mut caller.fonts));
+                    outer = Some((key, caller));
+                    if let (true, Some(resources)) = (new, self.resources.take()) {
+                        if let Err(e) = doc.load_fonts(&resources, self) {
+                            loaded = false;
+                            log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
                         }
-                    } else {
-                        xobj_resources.clone()
-                    };
-
-                    if let Err(e) = doc.load_fonts(&xobj_res, self) {
-                        loaded = false;
-                        log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
+                        self.resources = Some(resources);
                     }
-
-                    self.resources = Some(xobj_res);
-                } else {
-                    saved_resources = None;
-                    saved_xobj_cache = None;
                 }
 
                 // A hit replays only the emitted spans. Store a form only
@@ -9970,18 +10008,19 @@ impl<'doc> TextExtractor<'doc> {
                             taken,
                             mcid,
                             artifact,
+                            bytes: stream_data.len(),
                             spans,
                         },
                     );
                 }
 
                 self.state_stack = caller;
-                if has_own_resources {
-                    self.fonts = self.parent_fonts.pop().expect("saved on form entry");
-                    self.resources = saved_resources;
-                }
-                if let Some(cache) = saved_xobj_cache {
-                    self.cached_xobject_refs = cache;
+                if let Some((key, mut outer)) = outer {
+                    outer.fonts = self.parent_fonts.pop().expect("saved on form entry");
+                    let inner = self.set_scope(outer);
+                    if loaded {
+                        self.form_scopes.keep(key, inner);
+                    }
                 }
                 // Re-evaluate ink exclusion against the restored color space
                 // and resources. The XObject may have set an excluded ink that
@@ -10350,6 +10389,7 @@ impl<'doc> TextExtractor<'doc> {
                         || wide() && !moves_for_mark(&array[idx..], font.as_deref(), threshold);
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
+                    let again;
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
                         // Note: #365 split-word symptoms ("diffe rent", "cha nge",
                         // "equivalen t") are handled at the higher level by the
@@ -10432,15 +10472,18 @@ impl<'doc> TextExtractor<'doc> {
                         };
                         let adv = -*offset / 1000.0 * em;
                         let last_w = buffer.char_widths.last().copied().unwrap_or(0.0);
-                        last_w + adv < -em
-                            // Modified by DocTwill: the letter is painted again.
-                            || (last_w + adv).abs() <= 0.05 * em
-                                && last_w > 0.1 * em
-                                && buffer.wmode == 0
-                                && same_letter_again(&array[..idx], &array[idx + 1..], &buffer)
+                        // Modified by DocTwill: the letter is painted again.
+                        again = (last_w + adv).abs() <= 0.05 * em
+                            && last_w > 0.1 * em
+                            && buffer.wmode == 0
+                            && same_letter_again(&array[..idx], &array[idx + 1..], &buffer);
+                        again || last_w + adv < -em
                     } {
                         gaps.push(idx);
                         self.flush_tj_buffer(buffer)?;
+                        if again {
+                            self.painted_again.push(self.span_fonts.len());
+                        }
                         self.advance_position_for_offset(*offset)?;
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else if buffer.is_empty() {
@@ -11068,14 +11111,11 @@ impl<'doc> TextExtractor<'doc> {
 
     // Borrow direct dictionaries. In particular the ExtGState dictionary
     // can hold hundreds of entries and be addressed once per mark.
-    fn resource<'a>(&self, obj: &'a Object) -> Option<std::borrow::Cow<'a, Object>> {
-        match obj.as_reference() {
-            Some(id) => self
-                .document?
-                .load_object(id)
-                .ok()
-                .map(std::borrow::Cow::Owned),
-            None => Some(std::borrow::Cow::Borrowed(obj)),
+    fn resource<'a>(&self, obj: &'a Object) -> Option<Held<'a>> {
+        match (obj, self.document) {
+            (Object::Reference(_), None) => None,
+            (Object::Reference(_), Some(doc)) => doc.held(obj).ok(),
+            _ => Some(Held::Here(obj)),
         }
     }
 
@@ -11867,6 +11907,7 @@ impl<'doc> TextExtractor<'doc> {
             buffer.accumulated_width = width;
             (buffer.pen_offset, buffer.pending_space) = (0.0, None);
             self.flush_tj_span_buffer()?;
+            self.painted_again.push(self.span_fonts.len());
         }
         Ok(())
     }

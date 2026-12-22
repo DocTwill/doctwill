@@ -2224,7 +2224,7 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
 fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
     let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
-    let table = &mut out.doc.tables[at];
+    let table = &out.doc.tables[at];
     let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
     let columns: Vec<_> = region.columns().map(|c| (c, kinds(c))).collect();
     let own = columns.iter().zip(&table.headers);
@@ -2234,10 +2234,14 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         return;
     }
     let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
-    if let Some((from, found)) = names.over(&columns, text) {
+    if let Some((from, found)) = names.over(&columns, text)
+        && let Some(mut table) = out.doc.tables.pop()
+    {
+        let last = std::mem::take(&mut table.header_rows).last().copied();
+        doctwill_renderers::mark_headings(&mut out.doc, &table, 1..=last.unwrap_or(0));
         table.headers = found;
-        table.header_rows.clear();
         table.header_table = Some(from);
+        out.doc.tables.push(table);
     }
 }
 

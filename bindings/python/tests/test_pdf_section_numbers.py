@@ -178,6 +178,18 @@ def test_a_note_in_odd_type_is_an_item_like_its_neighbours(tmp_path):
     assert headings(path) == []
 
 
+def test_the_number_of_the_page_is_no_item_below_a_title(tmp_path):
+    page = canvas(tmp_path / "foot.pdf")
+    page.setFont("Helvetica", 16)
+    page.drawString(72, 740, "2. Repair of the Boats")
+    page.setFont("Helvetica", 11)
+    for n, line in enumerate(BODY):
+        page.drawString(72, 715 - 14 * n, line)
+    page.drawString(72, 40, "3")
+    page.save()
+    assert headings(tmp_path / "foot.pdf") == ["2. Repair of the Boats"]
+
+
 def test_a_numbered_clause_in_bold_type_is_text(tmp_path):
     path = tmp_path / "clause.pdf"
     page = canvas(path)

@@ -102,3 +102,148 @@ def test_a_link_over_part_of_one_run_wraps_only_its_words(tmp_path):
     text = doctwill.load(path).content
     assert "Read the full report at [ExamplePortal](https://example.org/portal) before Friday." in text, text
     assert "[Read the full report" not in text, text
+
+
+@pytest.mark.parametrize("font", ["Helvetica", "Courier"])
+def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
+    """A blank has no words that lead to an address. In a font of equal widths it even was a block of code."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "blank.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+
+    def line(y, *runs):
+        x = 72
+        for words, face, address in runs:
+            canvas.setFont(face, 10)
+            canvas.drawString(x, y, words)
+            end = x + stringWidth(words, face, 10)
+            if address:
+                canvas.linkURL(address, (x, y - 2, end, y + 9), relative=0, thickness=0)
+            x = end
+
+    line(
+        700,
+        ("The harbour office is open on Monday.", "Helvetica", None),
+        ("   ", font, "https://example.org/a"),
+    )
+    line(640, ("     ", font, "https://example.org/b"))
+    report = "https://example.org/c"
+    line(
+        580,
+        ("Read the report", "Helvetica", report),
+        (" ", font, report),
+        ("of the year", "Times-Roman", report),
+    )
+    line(520, ("Boats need a permit from April to June.", "Helvetica", None))
+    canvas.save()
+    text = doctwill.load(path).content
+    assert [p.strip() for p in text.split("\n\n") if p.strip()] == [
+        "The harbour office is open on Monday.",
+        f"[Read the report of the year]({report})",
+        "Boats need a permit from April to June.",
+    ]
+
+
+def test_an_address_with_brackets_is_a_link(tmp_path):
+    """An open bracket without its partner ends the address for a reader of Markdown. The lines of the link stay one link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+
+    path = tmp_path / "doi.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    address = "https://example.org/JHEP11(2017)188"
+    for y, words in (
+        (700, "Light in the harbour, part one of the"),
+        (686, "study of all lamps and their colours."),
+    ):
+        canvas.drawString(72, y, words)
+        canvas.linkURL(address, (72, y - 2, 260, y + 9), relative=0, thickness=0)
+    canvas.save()
+    text = doctwill.load(path).content.strip()
+    words = "Light in the harbour, part one of the study of all lamps and their colours."
+    assert text == f"[{words}](https://example.org/JHEP11%282017%29188)"
+
+
+def test_a_paragraph_with_a_link_has_its_whole_place(tmp_path):
+    """The page does not show the address, so the lines behind the link belong to the paragraph too."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "place.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    start = "We thank the "
+    lines = (
+        start + "harbour office for the lists of all boats that came in",
+        "between April and June, and the pilots for their notes on the",
+        "tides, which are printed at the end of this report.",
+    )
+    for n, words in enumerate(lines):
+        canvas.drawString(72, 700 - 12 * n, words)
+    left = 72 + stringWidth(start, "Helvetica", 10)
+    right = left + stringWidth("harbour office", "Helvetica", 10)
+    canvas.linkURL("https://example.org/office", (left, 698, right, 709), relative=0, thickness=0)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("](https://example.org/office)") == 1
+    (box,) = doc.metadata["block_boxes"].values()
+    assert box[1] <= 792 - 700 and box[3] >= 792 - 676
+
+
+def test_links_are_found_in_every_form(tmp_path):
+    """A file can write an annotation into the list of its page, and each value of it behind a reference."""
+    from test_pdf_words import FONT, stream, write
+
+    names = ("direct", "reference", "rectangle", "scheme", "blanks")
+    lines = b"".join(
+        b"1 0 0 1 72 %d Tm (Read the %s) Tj\n" % (700 - 40 * n, name.encode()) for n, name in enumerate(names)
+    )
+    rect = [b"[72 %d 200 %d]" % (698 - 40 * n, 709 - 40 * n) for n in range(5)]
+    note = b"<</Type/Annot/Subtype/Link/Rect %s/A %s>>"
+    action = b"<</S/URI/URI %s>>"
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>/Annots[%s 6 0 R 9 0 R 12 0 R 13 0 R]>>"
+        % (note % (rect[0], action % b"(https://example.org/direct)")),
+        4: stream(b"BT /F1 10 Tf\n%sET\n" % lines),
+        5: FONT,
+        6: note % (rect[1], b"7 0 R"),
+        7: action % b"8 0 R",
+        8: b"(https://example.org/reference)",
+        9: note % (b"10 0 R", action % b"(https://example.org/rectangle)"),
+        10: b"[72 618 11 0 R 629]",
+        11: b"200",
+        12: note % (rect[3], action % b"(www.example.org/scheme)"),
+        13: note % (rect[4], action % b"( https://example.org/blanks\\r)"),
+    }
+    text = doctwill.load(write(tmp_path / "forms.pdf", objects)).content
+    found = re.findall(r"\[([^\]]*)\]\(([^)]*)\)", text)
+    starts = {"scheme": "http://www.example.org/"}
+    assert found == [(f"Read the {name}", starts.get(name, "https://example.org/") + name) for name in names]
+
+
+def test_links_beside_a_ruled_table_stay(tmp_path):
+    """A page with a drawn table is read in another way than a page of text. Its links are the same."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "table.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    start, words = "The tides of all harbours stand in ", "the yearly list"
+    canvas.drawString(72, 700, start + words + " of the pilots.")
+    left = 72 + stringWidth(start, "Helvetica", 10)
+    right = left + stringWidth(words, "Helvetica", 10)
+    canvas.linkURL("https://example.org/tides", (left, 698, right, 709), relative=0, thickness=0)
+    rows = [("Harbour", "Boats", "Pilots"), ("North", "41", "7"), ("South", "38", "5"), ("West", "12", "2")]
+    canvas.grid([72, 172, 272, 372], [660 - 20 * n for n in range(5)])
+    for n, row in enumerate(rows):
+        for k, cell in enumerate(row):
+            canvas.drawString(76 + 100 * k, 646 - 20 * n, cell)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert len(doc.tables) == 1
+    assert f"{start}[{words}](https://example.org/tides) of the pilots." in doc.content

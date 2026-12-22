@@ -1,7 +1,7 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
-    display::{self, Style},
+    display::{self, Style, decoded},
     merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
@@ -10,7 +10,8 @@ use super::{
     visibility::{Hidden, WorksheetIndex, worksheets},
 };
 use calamine::{
-    Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxFormulaMetadata,
+    Cell, Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxCellReader,
+    XlsxFormulaMetadata,
 };
 use doctwill_core::{Builder, Error, Limits, Result, invalid, scripts};
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -170,6 +171,23 @@ fn endless(cell: &DataRef<'_>) -> bool {
     }
 }
 
+/// A cell with its place and the number of its style.
+type Styled<'a> = ((u32, u32), (Cell<DataRef<'a>>, usize));
+
+/// The next cell that counts.
+fn styled<'a>(
+    cells: &mut XlsxCellReader<'a, Cursor<&[u8]>>,
+    counts: impl Fn(&(u32, u32), &DataRef<'_>) -> bool,
+) -> Result<Option<Styled<'a>>> {
+    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(invalid)? {
+        let at = cell.get_position();
+        if counts(&at, cell.get_value()) {
+            return Ok(Some((at, (cell, style))));
+        }
+    }
+    Ok(None)
+}
+
 /// Reads which of these rows show bold text. The formula reader has no styles, so this reads the
 /// sheet again, and only when a decision needs it.
 fn bold_rows(
@@ -188,11 +206,8 @@ fn bold_rows(
         .iter()
         .map(|style| style.font.as_ref().is_some_and(|font| font.is_bold()))
         .collect();
-    let mut read = || {
-        let cell = cells.next_cell_with_style_id().map_err(invalid)?;
-        Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
-    };
-    let mut order = Order::new(moved);
+    let mut read = || styled(&mut cells, |_, value| !hidden.disordered || !blank(value));
+    let mut order = Order::new(moved, hidden.disordered);
     while let Some(((r, c), (cell, style))) = order.next(&mut read)? {
         doctwill_core::cancel::check()?;
         if r > last {
@@ -238,7 +253,7 @@ pub(super) fn styles(styles: &[calamine::Style]) -> Vec<Style> {
     styles
         .iter()
         .map(|s| match &s.number_format {
-            Some(f) => Style::new(&f.format_code, f.format_id),
+            Some(f) => Style::new(&decoded(&f.format_code), f.format_id),
             None => Style::General,
         })
         .collect()
@@ -469,12 +484,16 @@ fn read(
                 if formula.is_none() && matches!(cell.value, DataRef::Empty) {
                     continue;
                 }
+                let above = last.replace(cell.pos);
+                if !hidden.disordered && above.is_some_and(|above| above >= cell.pos) {
+                    return Err(invalid("duplicate or disordered worksheet cells"));
+                }
                 let array = formula.as_ref().and_then(|_| hidden.arrays.get(&cell.pos));
                 return Ok(Some((cell.pos, (cell.value, formula, array.copied()))));
             }
             Ok(None)
         };
-        let mut order = Order::new(&moved);
+        let mut order = Order::new(&moved, hidden.disordered);
         while let Some(((r, c), (content, formula, array))) = order.next(&mut read)? {
             let empty = matches!(content, DataRef::Empty);
             let shows = !blank(&content) || empty && formula.is_some();
@@ -517,10 +536,6 @@ fn read(
                     }
                 }
             }
-            if last.is_some_and(|pos| pos >= (r, c)) {
-                return Err(invalid("duplicate or disordered worksheet cells"));
-            }
-            last = Some((r, c));
             if !shows {
                 continue;
             }
@@ -534,6 +549,16 @@ fn read(
             }
         }
         put_back(&mut spans, &order.bare);
+        if order.again > 0 {
+            out.warn(match order.again {
+                1 => {
+                    format!("Ignored a cell of sheet {name} that the file states again further on.")
+                }
+                n => format!(
+                    "Ignored {n} cells of sheet {name} that the file states again further on."
+                ),
+            });
+        }
         let below = order.below.into_iter();
         let below = below.filter(|(_, (content, ..))| !blank(content));
         let below: Vec<_> = below.map(|(first, _)| first).collect();
@@ -830,11 +855,15 @@ impl Found<'_> {
         let styles = styles(cells.styles());
         let mut unseen = Unseen::new(self.spans.clone(), secret(hidden, cells.styles()));
         self.below.iter().for_each(|&first| unseen.under(first));
-        let mut read = || {
-            let cell = cells.next_cell_with_style_id().map_err(invalid)?;
-            Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
+        // Where the file states a cell again, the same one counts as in the first reading.
+        let counts = |at: &(u32, u32), value: &DataRef<'_>| {
+            !hidden.disordered
+                || !matches!(value, DataRef::Empty)
+                || self.open.contains_key(at)
+                || self.empty_text.contains(at)
         };
-        let mut order = Order::new(&self.moved);
+        let mut read = || styled(&mut cells, counts);
+        let mut order = Order::new(&self.moved, hidden.disordered);
         let mut next = order.next(&mut read)?;
         let mut names = Names::default();
         let (mut held, mut empty) = (0, self.empty_text.len());

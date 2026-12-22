@@ -1,17 +1,21 @@
 //! One passage with its evidence, and the bookkeeping that all passages of a workbook share.
 use super::{
+    Count, Measure,
     model::{Book, Cell, Kind},
     tally::Tally,
     words::spoken,
 };
-use crate::spreadsheet::address;
+use crate::{spreadsheet::address, threads};
 use doctwill_core::{scripts, shorter_names};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
     collections::{HashSet, hash_map::DefaultHasher},
+    convert::Infallible,
     hash::{Hash, Hasher},
     ops::Range,
+    rc::Rc,
+    sync::{Mutex, PoisonError},
 };
 
 /// The most that one search unit holds, in the units of the caller's limit. An encoder averages
@@ -324,13 +328,15 @@ pub(super) struct Maker<'m> {
     pub stretch: usize,
     /// Whether there are tags around raised and lowered text.
     pub tagged: bool,
-    measure: &'m dyn Fn(&str) -> usize,
+    counts: Measure<'m>,
+    measure: Rc<Count<'m>>,
     tally: Tally<'m>,
     ids: usize,
 }
 
 impl<'m> Maker<'m> {
-    pub fn new(size: usize, measure: &'m dyn Fn(&str) -> usize) -> Self {
+    pub fn new(size: usize, counts: Measure<'m>) -> Self {
+        let measure = counts.count();
         Self {
             packets: Vec::new(),
             size,
@@ -338,8 +344,9 @@ impl<'m> Maker<'m> {
             unit: UNIT.min(size),
             stretch: 2 * UNIT,
             tagged: false,
+            counts,
+            tally: Tally::new(measure.clone()),
             measure,
-            tally: Tally::new(measure),
             ids: 0,
         }
     }
@@ -347,6 +354,11 @@ impl<'m> Maker<'m> {
     pub fn id(&mut self) -> String {
         self.ids += 1;
         format!("g{}", self.ids)
+    }
+
+    /// Note whether a text that is not that of a cell has tags around raised and lowered text.
+    pub fn saw(&mut self, text: &str) {
+        self.tagged |= matches!(scripts::untagged(text), Cow::Owned(_));
     }
 
     pub fn count(&self, text: &str) -> usize {
@@ -737,10 +749,34 @@ impl<'m> Maker<'m> {
         self.packets.extend(joined);
     }
 
-    /// Gives every passage its units, and joins those that are short enough together.
+    /// Completes the passages, on several threads where there is much of them.
     pub fn finish(&mut self) {
+        /// So many bytes of text take a few milliseconds.
+        const MUCH: usize = 1 << 17;
         let mut packets = std::mem::take(&mut self.packets);
-        for packet in &mut packets {
+        let bytes: usize = packets.iter().map(|packet| packet.text.len()).sum();
+        match self.counts {
+            Measure::Each(make) if bytes >= MUCH && threads::free(1) > 0 => {
+                let (size, tagged) = (self.size, self.tagged);
+                let parts: Vec<_> = packets.chunks_mut(16).map(Mutex::new).collect();
+                let maker = || Maker {
+                    tagged,
+                    ..Maker::new(size, Measure::Each(make))
+                };
+                let Ok(_) = threads::each(parts.len(), 3, maker, |maker, at| {
+                    let mut part = parts[at].lock().unwrap_or_else(PoisonError::into_inner);
+                    maker.complete(&mut part);
+                    Ok::<_, Infallible>(())
+                });
+            }
+            _ => self.complete(&mut packets),
+        }
+        self.packets = packets;
+    }
+
+    /// Gives every passage its units, and joins those that are short enough together.
+    fn complete(&self, packets: &mut [Packet]) {
+        for packet in &mut *packets {
             let formulas = packet.kind == "formula";
             if formulas && let Some(index) = &mut packet.index {
                 self.speak(index, self.size);
@@ -831,7 +867,6 @@ impl<'m> Maker<'m> {
         if self.tagged {
             packets.iter_mut().for_each(searched);
         }
-        self.packets = packets;
     }
 
     /// Holds the text of a packet and what to search for to the limit. The lines were counted one
@@ -874,4 +909,45 @@ impl<'m> Maker<'m> {
 
 pub(super) fn node(id: &str, kind: &str, title: &str, signal: &str, source: Value) -> Value {
     json!({"id": id, "kind": kind, "title": title, "source": source, "signal": signal})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passages_are_the_same_from_several_threads() {
+        let packets = || {
+            (0..400).map(|n| {
+                let line = |at: usize| match (n + at) % 7 {
+                    0 => format!("Sheet{n}!A{at}: total<sup>{at}</sup> of SalesByRegion"),
+                    _ => format!("{at} | pump {} | {}.50", (n * at) % 13, at * 37),
+                };
+                let text: Vec<_> = (0..n % 150).map(line).collect();
+                Packet {
+                    kind: ["row", "formula"][n % 2],
+                    index: (n % 3 == 0).then(|| text.join(" ")),
+                    text: text.join("\n"),
+                    ..Default::default()
+                }
+            })
+        };
+        let finished = |counts: Measure<'_>| {
+            let mut maker = Maker::new(600, counts);
+            maker.tagged = true;
+            maker.packets = packets().collect();
+            maker.finish();
+            format!("{:?}", maker.packets)
+        };
+        let count = |text: &str| text.len().div_ceil(4);
+        let one = finished(Measure::Own(&count));
+        for part in [
+            "units: [Unit",
+            "The end of the text is left out",
+            "The index text",
+        ] {
+            assert!(one.contains(part), "{part}");
+        }
+        assert!(one == finished(Measure::Each(&|| Box::new(count))));
+    }
 }

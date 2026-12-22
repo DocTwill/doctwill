@@ -14,6 +14,7 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_characters import scan
 
 
 def stream(data):
@@ -452,6 +453,27 @@ def test_a_number_on_a_line_that_climbs_is_no_exponent(tmp_path, climb):
     text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
     content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text)
     assert "Act of the council 2005 by vote |" in content and "vote<sup>3</sup>" in content, content
+
+
+@pytest.mark.parametrize("scale", [0.5, 1, 2])
+@pytest.mark.parametrize(
+    "size, rise, word, shown",
+    [(8, 1.2, b"2015", "2015"), (8, 3.5, b"2015", "2015"), (7, 2.5, b"-", "-"), (6, 3.5, b"41", "⁴¹")],
+    ids=["year", "high-year", "hyphen", "note"],
+)
+def test_only_a_short_number_is_raised_in_the_text_under_a_scan(tmp_path, size, rise, word, shown, scale):
+    """Text recognition guesses a size and a height for each word: a year and a hyphen are no exponents."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 670, 640))
+    rules += b" " + b" ".join(b"%d 640 m %d 700 l S" % (x, x) for x in (72, 142, 432))
+    runs = [(10, 78, 682, b"Act"), (10, 148, 682, b"Rule"), (10, 78, 652, b"2"), (10, 148, 652, b"None")]
+    x = 72.0
+    before = [(10, 0, b"Of", 2.5), (10, 0, b"July", 2.5), (10, 0, b"7", 0), (11, 0, b",", 2.5)]
+    for points, height, text, gap in [*before, (size, rise, word, 0)]:
+        runs += [(points * scale, x, 600 + height * scale, text)]
+        x += (w(text, points) + gap) * scale
+    text = b"\n".join(b"BT 3 Tr /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = marked(tmp_path, scan(612, 792) + b"0.5 w " + rules + b"\n" + text)
+    assert content.endswith(f"Of July 7, {shown}"), content
 
 
 def test_the_digits_of_a_note_drawn_in_two_sizes_stay_one_number(tmp_path):

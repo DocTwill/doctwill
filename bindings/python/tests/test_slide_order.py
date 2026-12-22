@@ -103,6 +103,56 @@ def test_places_that_contradict_the_drawn_order(case):
     assert lines(shapes) == shown
 
 
+def upright(words, place):
+    return shape(words, place).replace("<a:bodyPr/>", '<a:bodyPr vert="eaVert"/>')
+
+
+def leaning(words, place, **more):
+    """A paragraph as PowerPoint writes one of Arabic or Hebrew."""
+    return shape(words, place, **more).replace("<a:p>", '<a:p><a:pPr algn="r" rtl="1"/>')
+
+
+FROM_THE_RIGHT = {
+    "Arabic": (leaning, "ميزانية السنة", "عدد الموظفين"),
+    "Hebrew": (leaning, "תקציב השנה", "מספר העובדים"),
+    "upright Japanese": (upright, "一番目の説明", "二番目の説明"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FROM_THE_RIGHT))
+def test_a_slide_that_is_read_from_the_right_to_the_left(case):
+    text, first, second = FROM_THE_RIGHT[case]
+    right, left, head = text(first, RIGHT), text(second, LEFT), leaning("2026", HEAD, kind="title")
+    for columns in (right + left, left + right, group(right, left), group(left, right)):
+        assert lines(columns + head) == ["## 2026", first, second]
+    # Four boxes in two rows, each row from its right end.
+    grid = [text(first, (x, y, 3800, 1200)) for y in (2000, 5000) for x in (4900, 500)]
+    grid = [box.replace(first, f"{first} {at}") for at, box in enumerate(grid)]
+    assert lines(head, *grid) == ["## 2026", *(f"{first} {at}" for at in range(4))]
+
+
+def test_where_only_the_paragraphs_say_from_the_right_the_file_decides():
+    # English words, but the paragraphs say that they run from the right.
+    left, right = leaning("Budget of the year", LEFT), leaning("Number of the staff", RIGHT)
+    assert lines(left, right) == ["Budget of the year", "Number of the staff"]
+    assert lines(right, left) == ["Number of the staff", "Budget of the year"]
+    # One such paragraph among many others is a leftover.
+    below = shape(BELOW, (500, 5600, 8200, 500))
+    assert lines(right, left.replace(' algn="r" rtl="1"', ""), below)[:2] == [
+        "Budget of the year",
+        "Number of the staff",
+    ]
+
+
+def test_some_words_from_the_right_do_not_turn_a_slide():
+    left = "The left column of a slide in English"
+    # The points of the second one are no letters.
+    for right in ("The word שלום means peace", "The first verse: בְּרֵאשִׁית בָּרָא אֱלֹהִים"):
+        assert lines(shape(right, RIGHT), shape(left, LEFT)) == [left, right]
+    # One upright label at the side of texts in rows.
+    assert lines(shape(LONG, RIGHT), upright("第一章", LEFT)) == ["第一章", LONG]
+
+
 def test_the_drawn_order_stands_where_no_place_contradicts_it():
     # From the top and from the left the two heads would follow each other.
     columns = [

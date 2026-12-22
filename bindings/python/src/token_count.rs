@@ -20,10 +20,49 @@ const ROOM: usize = 1 << 20;
 /// Made for short texts, and seeded anew in each process.
 type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
 
+/// The pieces that were measured last. A passage is measured several times while it is made, so its
+/// words come back soon if they do at all.
+#[derive(Default)]
+struct Recent {
+    now: HashMap<Box<str>, u32>,
+    bytes: usize,
+    /// Those before the last time that there was no more room. One that is asked for stays.
+    before: HashMap<Box<str>, u32>,
+}
+
+impl Recent {
+    const ENTRIES: usize = 1 << 13;
+    const BYTES: usize = 1 << 20;
+
+    fn get(&mut self, piece: &str) -> Option<u32> {
+        if let Some(&count) = self.now.get(piece) {
+            return Some(count);
+        }
+        let (piece, count) = self.before.remove_entry(piece)?;
+        self.put(piece, count);
+        Some(count)
+    }
+
+    fn put(&mut self, piece: Box<str>, count: u32) {
+        if piece.len() > Self::BYTES / 8 {
+            return;
+        }
+        if self.now.len() == Self::ENTRIES || self.bytes + piece.len() > Self::BYTES {
+            std::mem::swap(&mut self.now, &mut self.before);
+            self.now.clear();
+            self.bytes = 0;
+        }
+        self.bytes += piece.len();
+        self.now.insert(piece, count);
+    }
+}
+
 #[derive(Default)]
 #[pyclass(module = "doctwill._native", name = "_TokenCounter")]
 pub(super) struct Counter {
     counts: HashMap<Box<str>, u32>,
+    /// Those that find no room there.
+    recent: Recent,
     rows: HashMap<Box<str>, usize>,
     retained: usize,
     /// The JSON of a packet that was measured. The next one is often the same with a few more words.
@@ -262,12 +301,15 @@ impl Counter {
             return (end, 1);
         }
         let piece = &text[at..end];
-        if let Some(&count) = self.counts.get(piece) {
+        let known = self.counts.get(piece).copied();
+        if let Some(count) = known.or_else(|| self.recent.get(piece)) {
             return (end, count as usize);
         }
         let count = o200k::count(piece.as_bytes());
         if self.counts.len() < ENTRIES && (piece.len() <= KEY || self.charge(piece)) {
             self.counts.insert(piece.into(), count as u32);
+        } else {
+            self.recent.put(piece.into(), count as u32);
         }
         (end, count)
     }
@@ -545,6 +587,50 @@ mod tests {
                 let found = counter.json_within(text.clone(), limit);
                 assert_eq!(found, Some(tokens <= limit), "{text:?} {limit}");
             }
+        }
+    }
+
+    #[test]
+    fn words_without_a_place_for_good_are_remembered_for_a_while() {
+        let mut counter = Counter::default();
+        // Letters alone are one piece.
+        let word = |mut at: usize| {
+            let mut word = String::from("q");
+            for _ in 0..5 {
+                word.push((b'a' + (at % 26) as u8) as char);
+                at /= 26;
+            }
+            word
+        };
+        let known = |counter: &Counter, word: String| {
+            let recent = &counter.recent;
+            [&counter.counts, &recent.now, &recent.before]
+                .map(|words| words.contains_key(word.as_str()))
+        };
+        let last = ENTRIES + 3 * Recent::ENTRIES;
+        for at in 0..=last {
+            // The first one that found no place is asked for again and again.
+            for word in [word(at), word(at), word(at.min(ENTRIES))] {
+                assert_eq!(counter.tokens(&word), ordinary(&word));
+            }
+        }
+        assert_eq!(counter.counts.len(), ENTRIES);
+        assert_eq!(known(&counter, word(0)), [true, false, false]);
+        assert_eq!(known(&counter, word(ENTRIES)), [false, true, false]);
+        assert_eq!(known(&counter, word(ENTRIES + 1)), [false; 3]);
+        assert_eq!(known(&counter, word(last)), [false, true, false]);
+        let recent = &mut counter.recent;
+        assert!(recent.now.len().max(recent.before.len()) <= Recent::ENTRIES);
+        // Long ones do not fill it either, and one that is too long finds no place.
+        for (at, times, found) in (0..200)
+            .map(|at| (at, 3000, Some(7)))
+            .chain([(0, 30_000, None)])
+        {
+            let long = word(at).repeat(times);
+            assert_eq!(recent.get(&long), None);
+            recent.put(long.as_str().into(), 7);
+            assert_eq!(recent.get(&long), found);
+            assert!(recent.bytes <= Recent::BYTES);
         }
     }
 

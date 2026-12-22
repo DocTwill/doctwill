@@ -40,6 +40,7 @@ from doctwill.workbook.model import (
 from doctwill.workbook.package import (
     Clock,
     Package,
+    Runs,
     SharedStrings,
     cell_position,
     range_position,
@@ -1161,14 +1162,15 @@ class _XlsxBook:
 
     def _comment_part(self, part, notes, limit):
         path: list[str] = []
-        texts: list[str] = []
+        runs = Runs()
         current = ["", 0]  # the comment's cell, and the characters of its text so far
 
         def start(tag, attributes):
             path.append(tag)
+            runs.start(tag, attributes)
             if tag == "comment":
                 current[:] = [attributes.get("ref", ""), 0]
-                texts.clear()
+                runs.clear()
 
         def end(tag, text):
             path.pop()
@@ -1176,9 +1178,9 @@ class _XlsxBook:
                 current[1] += len(text)
                 if current[1] > limit:
                     raise WorkbookLimitError("max_value_bytes", limit, f"comment on {current[0]}")
-                texts.append(text)
+                runs.add(text)
             elif tag == "comment":
-                self._note(notes, current[0], "".join(texts), limit)
+                self._note(notes, current[0], runs.text(), limit)
 
         self.package.walk(part, start, end)
 

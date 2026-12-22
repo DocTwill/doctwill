@@ -7,11 +7,13 @@
 //!
 //! A text can also stand in such a font as it is, with letters for its signs: `=` is an apostrophe in
 //! the typographic font of WordPerfect, and `F` is the µ of `5 µg` in its font for mathematics.
+//!
+//! Who has no `≤` to type underlines a `<`, and so for `≥`.
 use super::{
-    records::{Runs, Text, pages, part, take, word},
+    records::{Piece, Props, Runs, Text, pages, part, take, word},
     texts,
 };
-use crate::symbol_fonts::{Font, unlisted};
+use crate::symbol_fonts::{Font, exists, is_limit, unlisted};
 use office_oxide::DocumentIR;
 use std::collections::BTreeSet;
 
@@ -40,6 +42,8 @@ pub(super) struct Face {
     symbols: bool,
     /// The signs that stand in it, if they are listed.
     listed: Option<Font>,
+    /// Word draws these signs for letters too.
+    draws: bool,
 }
 
 /// The controls among `FREE` that the text does not hold.
@@ -72,15 +76,23 @@ impl Symbols {
             let signs = |at| word(page, at + 2).and_then(listed).is_some();
             inserted.find(page).is_some() || chosen.find_iter(page).any(signs)
         };
-        if !pages(doc, index).take(doc.len() / 512).any(named) {
+        let underlined = memchr::memmem::Finder::new(&[0x3e, 0x2a]);
+        let under = |page: Option<&[u8]>| underlined.find(page.unwrap_or_default()).is_some();
+        let all = || pages(doc, index).take(doc.len() / 512);
+        let named = all().any(named);
+        let text = match named || all().any(under) {
+            true => Text::read(doc, table)?,
+            false => return None,
+        };
+        if !named && angles(doc, &text).next().is_none() {
             return None;
         }
         let mut runs = Runs::read(doc, index, &[], false)?.0;
+        let mut letters = limits(doc, &text, &runs);
         runs.retain(|(_, _, run)| run.symbol.is_some() || run.font.and_then(listed).is_some());
-        let text = Text::read(doc, table)?;
         let mut free = free(doc, &text)?;
         let mut symbols = Self::default();
-        let (mut places, mut letters) = (Vec::new(), Vec::new());
+        let mut places = Vec::new();
         for piece in &text.pieces {
             let (base, width) = (piece.at, piece.width);
             let end = base + piece.len * width;
@@ -93,11 +105,7 @@ impl Symbols {
                 let units = (base + from..end.min(to as usize)).step_by(width);
                 let Some((font, code)) = run.symbol else {
                     let font = run.font?;
-                    let unit = |at| match width {
-                        1 => doc.get(at).copied().map(u16::from),
-                        _ => word(doc, at),
-                    };
-                    let shown = |at| Some((at, width, drawn(&fonts, font, unit(at)?)?));
+                    let shown = |at| Some((at, width, drawn(&fonts, font, unit(doc, at, width)?)?));
                     letters.extend(units.filter_map(shown));
                     continue;
                 };
@@ -176,6 +184,67 @@ impl Symbols {
     }
 }
 
+/// A character of the text, which takes one byte or two.
+fn unit(doc: &[u8], at: usize, width: usize) -> Option<u16> {
+    match width {
+        1 => doc.get(at).copied().map(u16::from),
+        _ => word(doc, at),
+    }
+}
+
+/// Where `<` and `>` stand in the stream, each with the piece of text that holds it.
+fn angles<'a>(doc: &'a [u8], text: &'a Text) -> impl Iterator<Item = (usize, &'a Piece)> {
+    text.pieces.iter().flat_map(move |piece| {
+        let bytes = piece.at..piece.at + piece.len * piece.width;
+        let bytes = doc.get(bytes).unwrap_or_default();
+        memchr::memchr2_iter(b'<', b'>', bytes)
+            .filter(move |at| {
+                piece.width == 1 || at.is_multiple_of(2) && bytes.get(at + 1) == Some(&0)
+            })
+            .map(move |at| (piece.at + at, piece))
+    })
+}
+
+/// The signs for each `<` and `>` that is underlined by itself, with their places and widths. Where the
+/// words beside it are underlined too, or where it is a link, it means what it says.
+fn limits(doc: &[u8], text: &Text, runs: &[(u32, u32, Props)]) -> Vec<(usize, usize, char)> {
+    let underlined = |at: usize| {
+        let run = runs.partition_point(|run| run.1 as usize <= at);
+        let run = runs.get(run).filter(|run| run.0 as usize <= at);
+        run.is_some_and(|run| run.2.underlined)
+    };
+    // Whether the line has ended here. It can go on below the blanks beside the sign.
+    let ended = |at: usize, width: usize| match unit(doc, at, width) {
+        // The marks of a field, such as a link.
+        Some(0x13..=0x15) => Some(false),
+        _ if !underlined(at) => Some(true),
+        Some(0x20 | 0xa0) => None,
+        _ => Some(false),
+    };
+    let alone = |(at, piece): &(usize, &Piece)| {
+        let (width, end) = (piece.width, piece.at + piece.len * piece.width);
+        let before = || (piece.at..*at).step_by(width).rev();
+        let behind = || (at + width..end).step_by(width);
+        let text = |at| char::from_u32(unit(doc, at, width)?.into());
+        underlined(*at)
+            && before().find_map(|at| ended(at, width)).unwrap_or(true)
+            && behind().find_map(|at| ended(at, width)).unwrap_or(true)
+            && is_limit(
+                doc[*at].into(),
+                before().map_while(text),
+                behind().map_while(text),
+            )
+    };
+    let sign = |at| match doc[at] {
+        b'<' => '≤',
+        _ => '≥',
+    };
+    let limits = angles(doc, text).filter(alone);
+    limits
+        .map(|(at, piece)| (at, piece.width, sign(at)))
+        .collect()
+}
+
 /// The font table ([MS-DOC] §2.9.286). In each entry the fourth byte tells the character set, and
 /// 39 bytes come before the name.
 pub(super) fn fonts(mut table: &[u8]) -> Vec<Face> {
@@ -191,9 +260,11 @@ pub(super) fn fonts(mut table: &[u8]) -> Vec<Face> {
             .take_while(|&unit| unit != 0)
             .collect();
         let name = String::from_utf16_lossy(&name);
+        let symbols = font.get(3) == Some(&2);
         faces.push(Face {
-            symbols: font.get(3) == Some(&2),
+            symbols,
             listed: Font::named(&name),
+            draws: symbols || exists(&name),
             name,
         });
     }
@@ -203,9 +274,13 @@ pub(super) fn fonts(mut table: &[u8]) -> Vec<Face> {
 /// What a character of a text in a listed symbol font shows, if the shared reader takes it for a
 /// letter or for a code that nobody can read.
 fn drawn(fonts: &[Face], font: u16, unit: u16) -> Option<char> {
-    fonts.get(usize::from(font))?.listed?;
-    // A space without a break is one in every font.
-    let code = matches!(unit, 0x21..=0x7e | 0xa1..=0xff | 0xf021..=0xf0ff);
+    let face = fonts.get(usize::from(font))?;
+    face.listed?;
+    let code = match unit {
+        // A space without a break is one in every font.
+        0x21..=0x7e | 0xa1..=0xff => face.draws,
+        _ => matches!(unit, 0xf021..=0xf0ff),
+    };
     let sign = code.then(|| sign(fonts, font, 0xf000 | unit))??;
     (sign != UNKNOWN && u32::from(sign) != u32::from(unit)).then_some(sign)
 }

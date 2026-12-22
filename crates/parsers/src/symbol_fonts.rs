@@ -20,6 +20,26 @@ pub(crate) fn known_to_word(name: &str) -> bool {
     NAMES.into_iter().any(same)
 }
 
+/// Whether there is a symbol font of exactly this name, which draws its signs for letters too. For any
+/// other name, such as `Wingdings2`, Word takes another font. That one has letters, unless the file says
+/// that it holds symbols.
+pub(crate) fn exists(name: &str) -> bool {
+    const NAMES: [&str; 11] = [
+        "Symbol",
+        "Wingdings",
+        "Wingdings 2",
+        "Wingdings 3",
+        "Webdings",
+        "WP TypographicSymbols",
+        "WP MathA",
+        "ZapfDingbats",
+        "Zapf Dingbats",
+        "ITC Zapf Dingbats",
+        "Monotype Sorts",
+    ];
+    NAMES.iter().any(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// What a code shows in a font that is not listed here. A font of letters has a letter there, but the
 /// bullets and the arrowhead of lists keep the look of Symbol and Wingdings when somebody changes the font.
 /// Of the signs of another symbol font only the blank is known.
@@ -30,6 +50,27 @@ pub(crate) fn unlisted(code: u8, letters: bool) -> Option<char> {
         0xa7 | 0xb7 => Some('•'),
         0xd8 => Some('►'),
         _ => Some(char::from(code)).filter(|c| !c.is_control()),
+    }
+}
+
+/// Whether a `<` or `>` that is underlined by itself is a limit, by the text on both sides of it, read
+/// away from the sign. It is none in an arrow such as `->` or in a pair around a word such as `<b>`.
+pub(crate) fn is_limit(
+    sign: char,
+    mut before: impl Iterator<Item = char>,
+    mut behind: impl Iterator<Item = char>,
+) -> bool {
+    let line = |c| matches!(c, '-' | '=' | '<' | '>' | '\u{2010}'..='\u{2015}' | '−');
+    let ends = |c: &char| matches!(c, '<' | '>') || c.is_whitespace() || c.is_control();
+    let (last, first) = (before.next(), behind.next());
+    if last.is_some_and(line) || matches!(first, Some('=' | '<' | '>')) {
+        return false;
+    }
+    let mut word = first.into_iter().chain(behind);
+    match sign {
+        '<' if first.is_some_and(line) => word.nth(1).is_some_and(|c| c.is_numeric()),
+        '<' => word.find(ends) != Some('>'),
+        _ => last.into_iter().chain(before).find(ends) != Some('<'),
     }
 }
 

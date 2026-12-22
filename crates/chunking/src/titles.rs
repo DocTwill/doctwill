@@ -3,17 +3,25 @@
 //! Between two tables only the habit of the author says which of them a title names. So all titles
 //! of tables in a document go the same way: to the table below or to the one above, whichever fits
 //! more of those that have a table on one side only. Titles of pictures go their own way.
-use crate::same_area;
+use crate::{
+    grid::{Cell, Rows},
+    index, same_area,
+    table::{LABEL, Tagged, short},
+};
 use doctwill_core::{
-    Document, Kind, Source, Table,
+    Document, Kind, Source, Table, is_amount,
     titles::{Named, caption, is_line, title},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    ops::Range,
+};
 
 /// The titles of a document. Each belongs to one table or picture, and none of these has two.
 #[derive(Debug, Default)]
 pub struct Titles {
     tables: Vec<Vec<usize>>,
+    inside: HashMap<usize, String>,
     /// In the order of the document.
     pub pairs: Vec<Pair>,
 }
@@ -76,6 +84,7 @@ impl Titles {
     pub fn read(doc: &Document) -> Self {
         let mut titles = Self {
             tables: vec![Vec::new(); doc.tables.len()],
+            inside: inside(doc),
             pairs: Vec::new(),
         };
         if !doc.blocks.iter().any(|block| block.kind == Kind::Caption) {
@@ -150,6 +159,124 @@ impl Titles {
     /// The blocks of the title of `doc.tables[at]`. None for a table without a title.
     pub fn of(&self, at: usize) -> &[usize] {
         self.tables.get(at).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where `doc.tables[at]` stands in the table around it: `North › Bergen › Trade` for the labels
+    /// of the row and the name of the column. None for a table that is not part of a cell.
+    pub fn inside(&self, at: usize) -> Option<&str> {
+        self.inside.get(&at).map(String::as_str)
+    }
+}
+
+/// Names the tables that stand in a cell by the labels at the left of it and by its column. Each
+/// table around others is read once. One with a single row only lays out a page and names nothing.
+fn inside(doc: &Document) -> HashMap<usize, String> {
+    let mut outer: BTreeMap<usize, Vec<(usize, usize, usize)>> = BTreeMap::new();
+    for (at, table) in doc.tables.iter().enumerate() {
+        if let Some(cell) = &table.parent_cell {
+            let place = (cell.row, cell.column, at);
+            outer.entry(cell.table_index).or_default().push(place);
+        }
+    }
+    let mut inside: HashMap<usize, String> = HashMap::new();
+    for (index, mut inner) in outer {
+        let Some(table) = doc.tables.get(index) else {
+            continue;
+        };
+        let Some(blocks) = doc.blocks.get(table.start_block..table.end_block) else {
+            continue;
+        };
+        inner.sort_unstable();
+        let mut inner = inner.into_iter().peekable();
+        // A pair in the first row is often a label and its value. In two columns the label says enough.
+        let names: HashSet<_> = (table.headers.iter())
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let named = names.len() > 2;
+        let last = table.header_rows.last().copied().unwrap_or_default();
+        let mut tagged = Tagged::default();
+        let mut rows = Rows::new(table);
+        let mut found = Vec::new();
+        let mut told = 0;
+        for (row, block) in (1..).zip(blocks) {
+            let cells = rows.read(doc.block_text(block).unwrap_or_default());
+            if row <= last {
+                tagged.read(&cells);
+            }
+            let mut cells = cells.iter().peekable();
+            let mut labels = Labels::default();
+            let before = found.len();
+            while let Some((_, column, at)) = inner.next_if(|place| place.0 <= row) {
+                while let Some(cell) = cells.next_if(|cell| cell.right + 1 < column) {
+                    labels.add(cell);
+                }
+                let end = cells.peek().map_or(column, |cell| cell.right + 1);
+                let columns = column.saturating_sub(1)..end;
+                let names = named.then_some(&tagged);
+                found.push((at, labels.title(table, row, columns, names)));
+            }
+            told += usize::from(found.len() > before || cells.any(Cell::filled));
+        }
+        if told < 2 {
+            continue;
+        }
+        for (at, mut title) in found.into_iter().filter(|(_, title)| !title.is_empty()) {
+            if let Some(place) = inside.get(&index).filter(|place| short(place)) {
+                title = format!("{place} › {title}");
+            }
+            inside.insert(at, title);
+        }
+    }
+    inside
+}
+
+/// The last short texts of a row so far, together no longer than a title. An amount is no label.
+#[derive(Default)]
+struct Labels {
+    texts: VecDeque<String>,
+    size: usize,
+}
+
+impl Labels {
+    fn add(&mut self, cell: &Cell) {
+        if !cell.filled() || !short(&cell.text) || is_amount(&cell.text, false) {
+            return;
+        }
+        // With the sign between two labels
+        let size = |text: &str| text.chars().count() + 3;
+        let text = index::plain(&cell.text).trim().to_owned();
+        self.size += size(&text);
+        self.texts.push_back(text);
+        while self.size > LABEL + 3 {
+            let first = self.texts.pop_front().unwrap_or_default();
+            self.size -= size(&first);
+        }
+    }
+
+    /// The labels before a cell of a row and, where columns have `names`, that of its columns if
+    /// these have one in common.
+    fn title(
+        &self,
+        table: &Table,
+        row: usize,
+        columns: Range<usize>,
+        names: Option<&Tagged>,
+    ) -> String {
+        // What stands beside a name is another name.
+        if (table.header_rows.last()).is_some_and(|last| row <= *last) {
+            return String::new();
+        }
+        let name = names.and_then(|names| {
+            let own = table.headers.get(columns.clone())?;
+            let first = own.first().filter(|first| !first.trim().is_empty())?;
+            let same = own.iter().all(|name| name == first);
+            same.then(|| names.name(columns.start, first.trim()))
+        });
+        let mut texts: Vec<&str> = self.texts.iter().map(String::as_str).collect();
+        texts.extend(name.as_deref().filter(|name| short(name)));
+        texts.dedup();
+        texts.join(" › ")
     }
 }
 
@@ -485,11 +612,13 @@ fn titled(doc: &Document, table: &Table) -> bool {
 
 /// The lines in the cells of a table that is written in Markdown or HTML.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
+    // Any other `<` is text, as in `p < 0.05`.
+    let begins = |c: char| c.is_ascii_alphabetic() || c == '/';
     let texts = text
         .split('<')
         .enumerate()
-        .map(|(at, part)| match part.split_once('>') {
-            Some((_, text)) if at > 0 => text,
+        .map(move |(at, part)| match part.split_once('>') {
+            Some((tag, text)) if at > 0 && tag.starts_with(begins) => text,
             _ => part,
         });
     texts.flat_map(|text| text.split(['|', '\n']))

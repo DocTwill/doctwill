@@ -17,6 +17,11 @@ use std::{
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
 
+/// How many of these threads would find room now beside the one of the caller.
+pub(crate) fn free(wanted: usize) -> usize {
+    Helpers::claim(wanted).0
+}
+
 /// Call `work` for each number below `count`, on the thread of the caller and on up to `wanted`
 /// others. Each thread has a state of its own. As on one thread, the first error in the order of the
 /// numbers is the answer.
@@ -82,6 +87,28 @@ pub(crate) fn each<S, T: Send, E: Send>(
         .collect()
 }
 
+/// Both at the same time. Nothing comes of the second if no thread is free for it, or if it fails:
+/// whoever needs it does it then, and finds out what is wrong.
+#[doc(hidden)]
+pub fn beside<A, B: Send>(
+    work: impl FnOnce() -> A,
+    other: impl FnOnce() -> B + Send,
+) -> (A, Option<B>) {
+    let helper = Helpers::claim(1);
+    if helper.0 == 0 {
+        return (work(), None);
+    }
+    thread::scope(|scope| {
+        let help = move || {
+            let _helper = helper;
+            doctwill_core::quietly(other).ok()
+        };
+        let other = Builder::new().stack_size(STACK).spawn_scoped(scope, help);
+        let done = work();
+        (done, other.ok().and_then(|other| other.join().ok()?))
+    })
+}
+
 /// What is worked out once for each key, whichever thread asks for it first. The others wait.
 pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
 
@@ -135,6 +162,30 @@ mod tests {
             let said = panic.downcast_ref::<String>().unwrap();
             assert!(said.contains("part three"), "{said}");
         }
+    }
+
+    /// Does both until a thread is free: other tests can have all of them for a while.
+    fn patiently<A, B: Send>(work: fn() -> A, other: fn() -> B) -> Option<(A, B)> {
+        (0..10_000).find_map(|_| {
+            let (done, other) = beside(work, other);
+            if other.is_none() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Some((done, other?))
+        })
+    }
+
+    #[test]
+    fn two_things_are_done_beside_each_other() {
+        let id = || thread::current().id();
+        let (own, other) = patiently(id, id).unwrap();
+        assert!(own == id() && other != own);
+        let (own, other) = beside(|| 7, || -> i32 { panic!("nobody hears of it") });
+        assert_eq!((own, other), (7, None));
+        let work = || beside(|| -> i32 { panic!("this one counts") }, || 7);
+        assert!(doctwill_core::quietly(work).is_err());
+        let free = patiently(|| 7, || 8);
+        assert_eq!(free, Some((7, 8)), "a thread that failed keeps its place");
     }
 
     #[test]

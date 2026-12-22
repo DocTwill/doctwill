@@ -18,10 +18,17 @@
 //! - `f`, `F`, `f*` (Fill): Fill the path
 //! - `B`, `B*`, `b`, `b*`: Fill and stroke
 //! - `n` (EndPath): End path without painting (used with clipping)
+use super::scopes::{Key, Scopes};
 use crate::content::graphics_state::Matrix;
 use crate::elements::{LineCap, LineJoin, PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::layout::Color;
+
+/// The resources of a page or form, and what they name as `XObject`.
+type Scope = (
+    Option<crate::object::Object>,
+    Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
+);
 
 /// Copy-only graphics state for path extraction (no String/Vec fields).
 /// Enables allocation-free q/Q save/restore unlike the full [`GraphicsState`].
@@ -137,6 +144,8 @@ pub struct PathExtractor {
     max_xobject_depth: usize,
     /// Cached XObject name → ObjectRef mapping, built on first lookup.
     cached_xobject_dict: Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
+    /// Modified by DocTwill: both for the forms that were drawn before.
+    scopes: Scopes<Scope>,
     /// Stack of active Optional Content Group (PDF "layer") names. Each
     /// `BDC`/`BMC` operator (any tag) pushes one entry and each `EMC` pops
     /// one, so the depth tracks the marked-content nesting precisely
@@ -168,6 +177,7 @@ impl PathExtractor {
             processed_xobjects: std::collections::HashSet::new(),
             max_xobject_depth: 100,
             cached_xobject_dict: None,
+            scopes: Scopes::default(),
             oc_layer_stack: Vec::new(),
         }
     }
@@ -233,9 +243,9 @@ impl PathExtractor {
 
     /// Swap in a new resource scope for `Do` name lookups and return the
     /// previous (resources, cached_dict) pair so the caller can restore it
-    /// after descending into a nested Form XObject. Clears the name→ref
-    /// cache so the next `resolve_xobject_ref` call rebuilds it against the
-    /// new scope.
+    /// after descending into a nested Form XObject. The name→ref cache is the
+    /// one of the form's last place, or the next `resolve_xobject_ref` call
+    /// builds it against the new scope.
     ///
     /// Needed because Form XObjects that carry their own /Resources define a
     /// fresh XObject name scope — without swapping, nested `/Name Do`
@@ -244,55 +254,42 @@ impl PathExtractor {
     /// to collide with parent form names.
     pub(crate) fn swap_resources(
         &mut self,
-        new_resources: Option<crate::object::Object>,
-    ) -> (
-        Option<crate::object::Object>,
-        Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
-    ) {
-        let prev_resources = std::mem::replace(&mut self.resources, new_resources);
-        let prev_cache = self.cached_xobject_dict.take();
-        (prev_resources, prev_cache)
+        key: Key,
+        new_resources: impl FnOnce() -> crate::object::Object,
+    ) -> (Key, Scope) {
+        let known = self.scopes.take(key);
+        let scope = known.unwrap_or_else(|| (Some(new_resources()), None));
+        (key, self.set_scope(scope))
+    }
+
+    fn set_scope(&mut self, (resources, names): Scope) -> Scope {
+        (
+            std::mem::replace(&mut self.resources, resources),
+            std::mem::replace(&mut self.cached_xobject_dict, names),
+        )
     }
 
     /// Restore a (resources, cached_dict) pair previously returned by
     /// [`swap_resources`].
-    pub(crate) fn restore_resources(
-        &mut self,
-        saved: (
-            Option<crate::object::Object>,
-            Option<std::collections::HashMap<String, crate::object::ObjectRef>>,
-        ),
-    ) {
-        self.resources = saved.0;
-        self.cached_xobject_dict = saved.1;
+    pub(crate) fn restore_resources(&mut self, (key, outer): (Key, Scope)) {
+        let scope = self.set_scope(outer);
+        self.scopes.keep(key, scope);
     }
 
     /// Resolve an XObject name to its ObjectRef, caching the XObject dict on first call.
-    pub(crate) fn resolve_xobject_ref<F>(
+    pub(crate) fn resolve_xobject_ref(
         &mut self,
         name: &str,
-        mut load_object: F,
-    ) -> Option<crate::object::ObjectRef>
-    where
-        F: FnMut(crate::object::ObjectRef) -> crate::error::Result<crate::object::Object>,
-    {
+        document: &crate::document::PdfDocument,
+    ) -> Option<crate::object::ObjectRef> {
         // Build cache on first call
         if self.cached_xobject_dict.is_none() {
             let mut map = std::collections::HashMap::new();
 
-            let resources = self.resources.as_ref()?;
-            let resolved_resources = if let Some(ref_obj) = resources.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                resources.clone()
-            };
+            let resolved_resources = document.held(self.resources.as_ref()?).ok()?;
             let resources_dict = resolved_resources.as_dict()?;
             let xobject_obj = resources_dict.get("XObject")?;
-            let resolved_xobject_obj = if let Some(ref_obj) = xobject_obj.as_reference() {
-                load_object(ref_obj).ok()?
-            } else {
-                xobject_obj.clone()
-            };
+            let resolved_xobject_obj = document.held(xobject_obj).ok()?;
             if let Some(xobject_dict) = resolved_xobject_obj.as_dict() {
                 for (key, val) in xobject_dict.iter() {
                     if let Some(obj_ref) = val.as_reference() {
