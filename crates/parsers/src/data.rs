@@ -291,12 +291,8 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
     }
     out.field("row_count", row);
     out.field("column_count", if row == 0 { 0 } else { width });
-    if let Some((name, most)) = full {
-        if row == 0 {
-            return Err(Error::Limit(name, most));
-        }
-        room::rows_after(out, row, (name, most));
-        return Ok(());
+    if let Some(limit) = full {
+        return room::ends_after(out, "row", row, limit);
     }
     let unclosed = || rows.input.position().byte() as usize;
     if let Some(start) = tail.or_else(|| fit.unclosed.then(unclosed)) {
@@ -408,11 +404,7 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                     return salvage::json(out, text, raw, error);
                 }
                 out.warn("Deeply nested JSON was read as one record without reformatting.".into());
-                let start = out.start_block()?;
-                out.append("```json\n")?;
-                out.append(text.trim())?;
-                out.append("\n```")?;
-                return out.finish_block(start, Kind::Record, Source::Document, None);
+                return verbatim(out, text);
             }
             Err(error) => return salvage::json(out, text, raw, error),
         };
@@ -430,68 +422,85 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
             && !items.is_empty()
             && items.iter().all(serde_json::Value::is_object)
         {
+            const END: &str = "\n]\n```";
             out.append("```json\n[\n")?;
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.append(",\n")?;
-                }
-                out.append("  ")?;
-                let start = out.start_block()?;
-                let object = serde_json::to_string_pretty(item).map_err(invalid)?;
-                for (line, body) in object.lines().enumerate() {
-                    if line > 0 {
-                        out.append("\n  ")?;
+            let mut write = |index: usize, item: &serde_json::Value| {
+                room::whole(out, |out| {
+                    if index > 0 {
+                        out.append(",\n")?;
                     }
-                    out.append(body)?;
+                    out.append("  ")?;
+                    let start = out.start_block()?;
+                    let object = over_lines(item, out)?;
+                    for (line, body) in object.lines().enumerate() {
+                        if line > 0 {
+                            out.append("\n  ")?;
+                        }
+                        out.append(body)?;
+                    }
+                    room::has(out, END.len())?;
+                    out.finish_block(
+                        start,
+                        Kind::Record,
+                        Source::Element { element: index + 1 },
+                        None,
+                    )
+                })
+            };
+            let mut full = None;
+            for (index, item) in items.iter().enumerate() {
+                if let Some(limit) = write(index, item)? {
+                    full = Some((index, limit));
+                    break;
                 }
-                out.finish_block(
-                    start,
-                    Kind::Record,
-                    Source::Element { element: index + 1 },
-                    None,
-                )?;
             }
-            out.append("\n]\n```")?;
-            out.field("record_count", items.len());
-            return Ok(());
+            out.append(END)?;
+            out.field("record_count", full.map_or(items.len(), |(read, _)| read));
+            return match full {
+                Some((read, limit)) => room::ends_after(out, "record", read, limit),
+                None => Ok(()),
+            };
         }
-        out.block(
-            &format!(
-                "```json\n{}\n```",
-                serde_json::to_string_pretty(&value).map_err(invalid)?
-            ),
-            Kind::Record,
-            Source::Document,
-            None,
-        )?;
+        let lines = over_lines(&value, out);
+        let whole = match &lines {
+            Ok(lines) => room::whole(out, |out| verbatim(out, lines))?.is_none(),
+            Err(error) if room::reached(error).is_some() => false,
+            Err(_) => return lines.map(drop),
+        };
+        if !whole {
+            verbatim(out, text)?;
+            out.warn("JSON that is too long with a line for each value was read as one record without reformatting.".into());
+        }
     } else {
-        let mut count = 0;
-        let mut fault = None;
+        let (mut count, mut fault, mut end) = (0, None, None);
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             // Validate without constructing a tree or changing numeric precision.
-            if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(line) {
-                if strict {
-                    return Err(invalid(format!("JSONL line {}: {error}", i + 1)));
+            let error = serde_json::from_str::<serde::de::IgnoredAny>(line).err();
+            if strict && let Some(error) = &error {
+                return Err(invalid(format!("JSONL line {}: {error}", i + 1)));
+            }
+            let full = room::whole(out, |out| {
+                if error.is_none() {
+                    let first = i + 1;
+                    let source = Source::Lines { first, last: first };
+                    return out.block(&decode_json_unicode(line), Kind::Record, source, None);
                 }
-                fault.get_or_insert((i + 1, error.column().max(1)));
                 if !out.doc.content.is_empty() {
                     out.append("\n\n")?;
                 }
-                salvage::line(out, line, i + 1)?;
-                continue;
+                salvage::line(out, line, i + 1)
+            })?;
+            if let Some(limit) = full {
+                end = Some((i, limit));
+                break;
             }
-            let first = i + 1;
-            let decoded = decode_json_unicode(line);
-            out.block(
-                &decoded,
-                Kind::Record,
-                Source::Lines { first, last: first },
-                None,
-            )?;
-            count += 1;
+            match error {
+                None => count += 1,
+                Some(error) => _ = fault.get_or_insert((i + 1, error.column().max(1))),
+            }
         }
         out.field("record_count", count as u64);
         if let Some((line, column)) = fault {
@@ -500,8 +509,45 @@ pub fn json(out: &mut Builder, text: &str, strict: bool, raw: Option<&[u8]>) -> 
                 "Invalid JSONL at line {line} column {column}. Read damaged lines as text. Records may be incomplete."
             ));
         }
+        if let Some((read, limit)) = end {
+            return room::ends_after(out, "line", read, limit);
+        }
     }
     Ok(())
+}
+
+/// JSON as the file has it, as one record.
+fn verbatim(out: &mut Builder, text: &str) -> Result<()> {
+    let start = out.start_block()?;
+    out.append("```json\n")?;
+    out.append(text.trim())?;
+    out.append("\n```")?;
+    out.finish_block(start, Kind::Record, Source::Document, None)
+}
+
+/// A value with a line for each of its members. Indented, a few bytes of a file can become hundreds,
+/// so this stops where the document has no room for more.
+fn over_lines(value: &serde_json::Value, out: &Builder) -> Result<String> {
+    struct Text(Vec<u8>, usize);
+    impl std::io::Write for Text {
+        fn write(&mut self, more: &[u8]) -> std::io::Result<usize> {
+            if more.len() > self.1.saturating_sub(self.0.len()) {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            self.0.extend_from_slice(more);
+            Ok(more.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let most = out.limits.max_output_bytes;
+    let mut text = Text(Vec::new(), most.saturating_sub(out.doc.content.len()));
+    match serde_json::to_writer_pretty(&mut text, value) {
+        Ok(()) => String::from_utf8(text.0).map_err(invalid),
+        Err(error) if error.is_io() => Err(Error::Limit("max_output_bytes", most)),
+        Err(error) => Err(invalid(error)),
+    }
 }
 
 /// Forward-only JSON Lines reader. A bad record carries its physical line number.

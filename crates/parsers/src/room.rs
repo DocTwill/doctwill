@@ -270,14 +270,28 @@ fn said((name, most): Limit) -> String {
     format!("{name} ({most}) is reached")
 }
 
-/// Says that a file without sheets ends after so many rows.
-pub(super) fn rows_after(out: &mut Builder, rows: usize, limit: Limit) {
+/// Fails where so many bytes more would be too many.
+pub(super) fn has(out: &Builder, bytes: usize) -> Result<()> {
+    let most = out.limits.max_output_bytes;
+    match out.doc.content.len().saturating_add(bytes) <= most {
+        true => Ok(()),
+        false => Err(Error::Limit("max_output_bytes", most)),
+    }
+}
+
+/// Says that a file ends after so many of its rows, lines or records. Without one of them it is
+/// refused.
+pub(super) fn ends_after(out: &mut Builder, kind: &str, read: usize, limit: Limit) -> Result<()> {
+    if out.doc.blocks.is_empty() {
+        return Err(Error::Limit(limit.0, limit.1));
+    }
     out.warn(format!(
-        "Left out the rows from row {} on: {}.",
-        rows + 1,
+        "Left out the {kind}s from {kind} {} on: {}.",
+        read + 1,
         said(limit)
     ));
     out.field("incomplete", true);
+    Ok(())
 }
 
 /// Says that sheets are left out with their names.

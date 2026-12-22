@@ -1,5 +1,6 @@
 //! A second, bounded pass over malformed XML. Keep all element and
 //! attribute names literal. Never complete text, a reference or a start tag.
+use crate::room;
 use doctwill_core::{Builder, Error, Format, Result, cancel, invalid};
 use quick_xml::events::BytesStart;
 use roxmltree::{Error as Fault, TextPos};
@@ -556,7 +557,10 @@ fn plain(out: &mut Builder, xml: &str, fault: Fault, svg: bool) -> Result<()> {
                 .strip_prefix("<![CDATA[")
                 .and_then(|s| s.strip_suffix("]]>"))
                 .unwrap_or(raw);
-            if !value.trim().is_empty() {
+            if value.trim().is_empty() {
+                continue;
+            }
+            let full = room::whole(out, |out| {
                 if !out.doc.content.is_empty() {
                     out.append("\n")?
                 }
@@ -566,6 +570,10 @@ fn plain(out: &mut Builder, xml: &str, fault: Fault, svg: bool) -> Result<()> {
                     }
                     crate::salvage::line(out, body, first + i)?;
                 }
+                Ok(())
+            })?;
+            if let Some(limit) = full {
+                return room::ends_after(out, "line", first - 1, limit);
             }
         }
     }
