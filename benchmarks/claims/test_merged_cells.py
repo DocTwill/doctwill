@@ -439,6 +439,24 @@ def test_name_and_value():
     assert kept == {"Spring>Costs"}
 
 
+def test_a_label_before_each_of_its_values():
+    # A label with one column beside it: ingest() writes it before every value.
+    rows = ["North: Oslo", "North: Bergen", "South: Rome", "South: Bari"]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(rows)), "passages") == (
+        {"North>Bergen", "South>Bari"},
+        set(),
+    )
+    # Only once, it says nothing about the second row; before a value of the next label, it is wrong.
+    once = [rows[0], "Bergen", *rows[2:]]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(once)), "passages") == ({"South>Bari"}, set())
+    far = [*rows[:2], "North: Rome", rows[3]]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(far)), "passages")[1] == {"North>Rome"}
+    # The same words in the cells of any other output count in the same way.
+    table = markdown([["Place"], *([row] for row in rows)])
+    assert judge(table) == ({"North>Bergen", "South>Bari"}, set())
+    assert judge(table.replace("South: Rome", "North: Rome"))[1] == {"North>Rome"}
+
+
 def test_structured_cells():
     grid = [6, 6, [[r, c, h, w, t] for r, c, h, w, t in HEAD + BODY]]
     assert judge(json.dumps([grid]), "structured") == (EVERY, set())
@@ -455,6 +473,112 @@ def test_words_about_a_workbook_are_no_table():
     assert judge(json.dumps([["formula", told]]), "passages") == (set(), set())
     assert judge(json.dumps([["row", SHEET]]), "passages") == (EVERY, set())
     assert judge(json.dumps([["table", ADDRESSED], ["text", "Spring | Costs"]]), "passages") == (EVERY, set())
+
+
+def test_rows_with_bars_at_both_ends_are_a_table_without_a_rule():
+    rows = "\n".join(line for line in REPEATED.split("\n") if "---" not in line)
+    assert rows.count("\n") == REPEATED.count("\n") - 1
+    assert judge(json.dumps([["table", rows]]), "passages") == (EVERY, set()) == judge(rows)
+    # Below a line without a bar, as ingest() writes the title of a slide.
+    assert judge(json.dumps([["table", "A title\n" + rows]]), "passages") == (EVERY, set())
+    # Other lines with bars are no table, and neither are the words about a workbook.
+    assert judge(rows.replace("\n| ", "\n")) == (set(), set())
+    assert judge("\n".join(line.strip("| ") for line in rows.split("\n"))) == (set(), set())
+    # In a worksheet the bars at the ends stand for an empty first and an empty last column.
+    lines = [" | " + " | ".join(line.split(" | ")) + " | " for line in SHEET.split("\n")[1:]]
+    assert all(line.strip()[0] == line.strip()[-1] == "|" for line in lines)
+    aside = "Report!A1:H6\n" + "\n".join(lines) + "\n\nReport!A9:B10\nTotal | 1\nRest | 2"
+    assert judge(json.dumps([["row", aside]]), "passages") == (EVERY, set())
+
+
+# ------------------------------------------------------------------------- a heading in a line of its own above a table
+
+merged_titles = importlib.import_module("merged_titles")
+CITIES = [["North", "Oslo"], ["North", "Bergen"], ["South", "Rome"], ["South", "Bari"]]
+# The table without its first row: what stands above it says nothing about its columns.
+LOW = [["Branch", "Branch", "Sales", "Costs", "Orders", "Refunds"]]
+LOW += [[*city, *values(n)] for n, city in enumerate(CITIES, 1)]
+STRICT = {"Branch>Oslo", "North>Bergen", "South>Bari"}
+WIDE = (
+    STRICT | {"Spring>Costs"},
+    {"Spring>Oslo", "Spring>Orders"},
+)  # a title over every column shows false pairs too
+
+
+def generously(body, form="markdown"):
+    return judge(merged_titles.generous(body, form), form)
+
+
+def as_html(rows):
+    return (
+        "<table>" + "".join("<tr>" + "".join(f"<td>{x}</td>" for x in r) + "</tr>" for r in rows) + "</table>"
+    )
+
+
+@pytest.mark.parametrize("table", [markdown(LOW), as_html(LOW)], ids=["pipes", "html"])
+def test_a_line_above_a_table_covers_its_columns_only_in_the_generous_reading(table):
+    for above in (
+        "Spring",
+        "## Spring\n",
+        "**Spring**\n\n<!-- image -->\n\n![](a.png)\n",
+        "Spring\n\nSecond\n\nThird\n",
+        "| x |\n|---|\n| y |\n\nSpring",
+        "<table><tr><td>x</td><td>y</td></tr></table>\n\nSpring",
+        "<table><tr><td>Spring</td></tr></table>\n",
+    ):
+        assert judge(f"{above}\n{table}") == (STRICT, set()), above
+        assert generously(f"{above}\n{table}") == WIDE, above
+    for above in (
+        "Spring\n\nSecond\n\nThird\n\nFourth\n",
+        "Spring\n\na | b\n",
+        "Spring\n\n| x |\n|---|\n| y |\n",
+        "Spring\n\n<table><tr><td>x</td><td>y</td></tr></table>\n",
+        "Spring " + "and more words " * 40 + "\n",
+    ):
+        assert generously(f"{above}\n{table}") == (STRICT, set()), above
+    assert generously(f"{table}\n\nSpring") == (STRICT, set())
+
+
+def test_the_title_of_a_passage_in_the_generous_reading():
+    rows = "\n".join(" | ".join(r) for r in LOW)
+    for text in (
+        f"Report!A2:F6 \u203a Spring\n{rows}",
+        f"Report!A2:F6 \u203a The year \u203a Spring\n{rows}",
+        f"Report!A2:F6\nSpring\n{rows}",
+        f"Report!A1:B1 \u203a No\nTotal | 5\n\nReport!A2:F6 \u203a Spring\n{rows}",
+    ):
+        for body in (passages(text), json.dumps([["row", text]])):
+            assert judge(body, "passages") == (STRICT, set()), text
+            assert generously(body, "passages") == WIDE, text
+    # The title of another block of the same passage is not its title.
+    apart = f"Report!A1:B1 \u203a Spring\nTotal | 5\n\nReport!A2:F6\n{rows}"
+    assert generously(passages(apart), "passages") == (STRICT, set())
+    slide = json.dumps([["table", "Spring\n" + markdown(LOW)]])
+    assert judge(slide, "passages") == (STRICT, set()) and generously(slide, "passages") == WIDE
+    words = json.dumps([["workbook", f"Report!A2:F6 \u203a Spring\n{rows}"]])
+    assert json.loads(merged_titles.generous(words, "passages")) == json.loads(words)
+    assert merged_titles.generous("[[1, 1, []]]", "structured") == "[[1, 1, []]]"
+
+
+def test_what_the_strict_reading_keeps_is_kept_in_the_generous_one():
+    for body, form in (
+        (SPANS, "markdown"),
+        (REPEATED, "markdown"),
+        ("Words\n\n" + REPEATED, "markdown"),
+        (passages(ADDRESSED), "passages"),
+        (passages(SHEET), "passages"),
+        (passages(SHEET.replace("F6", "F6 \u203a Words")), "passages"),
+        (json.dumps([["table", "Words\n" + ADDRESSED]]), "passages"),
+    ):
+        assert judge(body, form) == (EVERY, set()) == generously(body, form), body
+
+
+def test_only_the_outer_one_of_nested_tables_takes_a_title():
+    text = "a <table>b<table>c</table>d<table/></table> e </table> <TABLE x='1'>f</TABLE> <table>g"
+    found = [text[i:j] for i, j in merged_titles.outermost(text)]
+    assert found == ["<table>b<table>c</table>d<table/></table>", "<TABLE x='1'>f</TABLE>"]
+    inner = "<table><tr><td>x<table><tr><td>y</td><td>z</td></tr></table></td></tr></table>"
+    assert merged_titles.generous("Spring\n" + inner).count("<td>Spring</td>") == 1
 
 
 def test_cells_filled_up_with_spaces():
@@ -1164,6 +1288,19 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
         ("error", "0", "0"),
     ]
 
+    # The heading in a line above the table counts only in the generous reading, and there for the third column too.
+    above = "Head\n\n<table><tr><td>a</td><td>b</td><td>c</td></tr></table>"
+    (tmp_path / "texts/ab/ab2.gz").write_bytes(gzip.compress(above.encode()))
+    (tmp_path / "ledger").write_text(
+        json.dumps({"sha256": names[0], "status": "ok", "text_sha": "ab2"}) + "\n"
+    )
+    for out, more, marks in (("strict", [], ("0", "0")), ("titles", ["--titles"], ("1", "1"))):
+        order[1] = tmp_path / out
+        monkeypatch.setattr(sys, "argv", ["merged_run.py", "score", *map(str, order), *more])
+        run.main()
+        made = json.loads((tmp_path / f"{out}.0-1").read_text().splitlines()[0])
+        assert (made["kept"], made["false"]) == marks
+
 
 def test_a_number_with_more_digits_than_decimal_keeps():
     keys, shown, why = truth.number_keys("1234567890123456", "0." + "0" * 14)
@@ -1282,6 +1419,20 @@ def test_a_file_that_a_reader_never_got_stops_the_sums(tmp_path):
         path.write_text("\n".join(hole) + "\n")
         with pytest.raises(ValueError, match="'xberg': 1"):
             module.sums(tmp_path)
+
+
+def test_the_generous_reading_is_summed_for_the_readers_that_were_counted_so(tmp_path):
+    files = [("a" * 63 + d, "one", ["across"], {"doctwill": "1"}) for d in "90"]
+    module, _ = summed(tmp_path, files)
+    assert module.sums(tmp_path)["titles"] == {}
+    (tmp_path / "titles").mkdir()
+    for name in ("doctwill-ingest", "docling"):
+        rows = (tmp_path / f"scores/docx.{name}.jsonl.0-1").read_text().replace('"kept": "0"', '"kept": "1"')
+        (tmp_path / f"titles/docx.{name}.jsonl.0-1").write_text(rows)
+    made = module.sums(tmp_path)["titles"]["docx"]
+    assert {r: x["value"] for r, x in made["all"]["both"].items()} == {"doctwill-ingest": 1, "docling": 1}
+    assert made["all"]["gap"]["doctwill-ingest"]["other"] == "docling"
+    assert made["closed"]["both"]["docling"]["value"] == 1 == made["files open"]
 
 
 def test_the_interval_is_that_of_makers_drawn_one_by_one():

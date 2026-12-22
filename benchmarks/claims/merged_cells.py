@@ -259,18 +259,27 @@ def rows_grid(rows):
     return Grid(cells, False, max(map(len, rows), default=0), len(rows))
 
 
-def pipe_tables(text):
+def framed(line):
+    line = line.strip()
+    return len(line) > 1 and line[0] == "|" and line[-1] == "|" and line[-2] != "\\"
+
+
+def pipe_tables(text, bare=True):
+    """The tables written with bars. With `bare`, rows that all begin and end with a bar are a table without a rule too:
+    ingest() writes a table without a header so, and a cell with an empty line cuts a table in two."""
     lines, i = text.split("\n"), 0
     while i < len(lines):
         if "|" not in lines[i]:
             i += 1
             continue
-        block = []
+        block, first = [], i
         while i < len(lines) and "|" in lines[i]:
             block.append(bars(lines[i]))
             i += 1
         rules = [k for k, row in enumerate(block) if row and all(RULE.fullmatch(c) for c in row)]
         if not rules:
+            if bare and all(map(framed, lines[first:i])):
+                yield rows_grid(block)
             continue
         # The line above a rule opens a table: two tables can follow each other without an empty line. Lines before the
         # first one belong to it: ingest() can set the rule below the second row.
@@ -312,7 +321,8 @@ def passage_grids(text, kind=None):
                 cells.append((r, c, r1, c1, raw, m.group("names"), above))
             above = None
         return [*found, Grid(cells, True, 0, 0)]
-    pipes = list(pipe_tables(rest))
+    # A row of a worksheet has no bars at its ends: one that begins and ends with a bar has empty cells there.
+    pipes = list(pipe_tables(rest, bare=kind not in (None, "row")))
     if pipes:
         return found + pipes
     if kind not in (None, "row"):
@@ -491,8 +501,8 @@ class Hits:
         named, placed = set(), set()
         roof = self.roof(t, way, lenient)
         inside_t, before, lines = self.heading(t)
-        above = before if way == "across" else lines
-        if not roof and not inside_t and not before and not above:
+        above = before if way == "across" else before.keys() | lines
+        if not roof and not inside_t and not above:
             return 0, 0
         test = all if whole else any
         for i, a, b in self.of(v, self.at):

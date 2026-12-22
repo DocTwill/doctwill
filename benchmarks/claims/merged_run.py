@@ -11,9 +11,10 @@
         the lists of SciTSR's test part (FOLDER/pdf, FOLDER/structure): OUT/labels.tsv for `pairs`, OUT/pdf.tsv for
         merged_read.py, OUT/papers.tsv with sha256 TAB paper; each file under the hash of its PDF
 
-    python -I benchmarks/claims/merged_run.py score PAIRS OUT READER FORM LEDGER TEXTS [--shard 0/8]
+    python -I benchmarks/claims/merged_run.py score PAIRS OUT READER FORM LEDGER TEXTS [--shard 0/8] [--titles]
         LEDGER: JSON rows with sha256, status and text_sha; TEXTS/XX/TEXT_SHA.gz the outputs; FORM: markdown, passages or
-        structured. OUT gets one JSON row a file: which pairs are kept, which false pairs appear, strict and lenient
+        structured. OUT gets one JSON row a file: which pairs are kept, which false pairs appear, strict and lenient.
+        --titles: in the generous reading of titles (merged_titles.py)
 
 A row that is there already is not made again. A file on which the program itself fails, or needs longer than --seconds,
 gets a row with "error": it is no zero for a reader.
@@ -37,6 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from merged_cells import file_pairs, grids, places, ties
+from merged_titles import generous
 from merged_truth import Pair, holding, tables
 
 READ = ("ok", "partial")  # states of a reading that gave a text
@@ -166,7 +168,10 @@ def score(options):
             hits = []
             if status in READ and text:
                 body = gzip.decompress((Path(options.texts) / text[:2] / f"{text}.gz").read_bytes())
-                hits = places(grids(body.decode("utf-8", "replace"), options.form), good, bad)
+                body = body.decode("utf-8", "replace")
+                if options.titles:
+                    body = generous(body, options.form)
+                hits = places(grids(body, options.form), good, bad)
             for name, lenient in (("", False), ("lenient ", True)):
                 kept, false = ties(hits, good, bad, lenient=lenient)
                 row[name + "kept"] = "".join("01"[x] for x in kept)
@@ -200,6 +205,7 @@ def main():
     s = parts.add_parser("score")
     for name in ("pairs", "out", "reader", "form", "ledger", "texts"):
         s.add_argument(name)
+    s.add_argument("--titles", action="store_true")
     s.set_defaults(run=score)
     for x in (p, n, s):
         x.add_argument("--shard", default="0/1")
