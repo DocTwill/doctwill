@@ -39,7 +39,7 @@ use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
 use shape::{bands, cells, corners, count_cells, on, outline, Area, Clip, Grid, Point, Shape};
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -866,6 +866,11 @@ struct Run {
     mark: Option<Mark>,
     /// Of each glyph, which of its nine points show. None for all.
     points: Option<Vec<u16>>,
+    /// The same as the clip leaves it, before words are made whole. None for
+    /// text that no clip cuts.
+    cut: Option<Vec<u16>>,
+    /// Another run at the same place gives the letters of this one.
+    copy: bool,
     /// Not painted: the text layer of a scan, or hidden text.
     layer: bool,
     /// Part of the clipping path for what is painted next.
@@ -875,6 +880,36 @@ struct Run {
 }
 
 impl Run {
+    /// Whether another run with the same operands paints the same letters at
+    /// the same place. Two fonts of one name may give them other letters.
+    fn repeats(&self, other: &Run, operands: &[u8]) -> bool {
+        let (a, b) = (&self.matrix, &other.matrix);
+        let close = |a: f32, b: f32, by: f32| (a - b).abs() <= by;
+        let letters = |kind: &Type| {
+            let mut letters = Vec::new();
+            kind.write(operands, |glyph| letters.push(kind.text(&glyph)));
+            letters.into_iter().collect::<Option<Vec<_>>>()
+        };
+        let font = match (&self.kind.font, &other.kind.font) {
+            (Some(font), Some(other)) if Arc::ptr_eq(font, other) => true,
+            _ => letters(&self.kind).is_some_and(|text| Some(text) == letters(&other.kind)),
+        };
+        let line = (a.c * a.c + a.d * a.d).sqrt();
+        let same = [(a.a, b.a), (a.b, b.b), (a.c, b.c), (a.d, b.d)];
+        font && self.count == other.count
+            && self.layer == other.layer
+            && close(self.em, other.em, 0.01 * self.em.abs())
+            && same.iter().all(|(a, b)| close(*a, *b, 0.01 * line))
+            && close(a.e, b.e, 0.05 * self.size())
+            && close(a.f, b.f, 0.05 * self.size())
+    }
+
+    /// The height of the font on the page.
+    fn size(&self) -> f32 {
+        let at = &self.matrix;
+        self.em.abs() * (at.c * at.c + at.d * at.d).sqrt()
+    }
+
     fn spots(&self, glyph: &Glyph) -> [Point; 9] {
         std::array::from_fn(|i| {
             let (x, y) = ((i % 3) as f32, (i / 3) as f32);
@@ -890,9 +925,10 @@ impl Run {
     }
 
     /// The edge of a cell or of the page cuts words anywhere. One that shows
-    /// for the most part is read as a whole. A smaller rest says something
-    /// else, as a 3 does for 38, so it is left out.
-    fn complete(&self, operands: &[u8], points: &mut [u16]) {
+    /// for the most part is read as a whole, with `fill`, or as far as it
+    /// shows. A smaller rest says something else, as a 3 does for 38, so it is
+    /// left out.
+    fn complete(&self, operands: &[u8], points: &mut [u16], fill: bool) {
         let shows = |points: &u16| points.count_ones() >= ENOUGH;
         if points.iter().all(shows) || !points.iter().any(shows) {
             return;
@@ -917,7 +953,9 @@ impl Run {
             let word = word[0]..word[0] + word.len();
             let shown = points[word.clone()].iter().filter(|p| shows(p)).count();
             let most = shown * 2 > word.len();
-            points[word].fill(if most { ALL } else { 0 });
+            if fill || !most {
+                points[word].fill(if most { ALL } else { 0 });
+            }
         }
     }
 
@@ -1428,7 +1466,7 @@ impl<'d> Walk<'d> {
         for index in under {
             let run = &self.runs[index];
             let core = run.core;
-            let points = if paint.covers(&core) {
+            let free = if paint.covers(&core) {
                 vec![0; run.count]
             } else {
                 if !self.may(paint.points() + run.count * GLYPH) {
@@ -1438,20 +1476,20 @@ impl<'d> Walk<'d> {
                 let near = near.as_ref().unwrap_or(paint);
                 self.may(run.count * 9 * near.points());
                 let spots = self.spots(index);
-                let free = spots
-                    .iter()
-                    .map(|spots| bits(spots, |spot| !near.holds(spot)));
-                match &run.points {
-                    Some(points) => free.zip(points).map(|(free, shown)| free & shown).collect(),
-                    None => free.collect(),
-                }
+                let free = |spots| bits(spots, |spot| !near.holds(spot));
+                spots.iter().map(free).collect()
             };
             let run = &mut self.runs[index];
-            if points.iter().all(|points| *points == 0) {
+            let points = run.points.get_or_insert_with(|| vec![ALL; free.len()]);
+            for points in run.cut.iter_mut().chain([&mut *points]) {
+                let pairs = points.iter_mut().zip(&free);
+                pairs.for_each(|(points, free)| *points &= free);
+            }
+            let mut left = run.cut.iter().chain([&*points]).flatten();
+            if left.all(|points| *points == 0) {
                 // Nothing more can happen to it.
                 run.core = Area::NONE;
             }
-            run.points = Some(points);
         }
     }
 
@@ -1543,21 +1581,24 @@ impl<'d> Walk<'d> {
             count,
             mark: marks.first().copied(),
             points: None,
+            cut: None,
+            copy: false,
             layer: marks.is_empty() && !clips,
             clips,
             continued: false,
         };
-        let points = if self.too_small(&run) || clips && marks.is_empty() {
-            Some(vec![0; count])
+        let (points, cut) = if self.too_small(&run) || clips && marks.is_empty() {
+            (Some(vec![0; count]), None)
         } else {
             let inside = self.may(state.clip.points) && state.clip.covers(&core);
             let clip = (!inside).then_some(&state.clip);
             let faint =
                 !marks.is_empty() && self.faint(&marks, &core) && !run.kind.coloured(self.doc);
             let compare = clip.is_some() || faint;
-            compare.then(|| self.compare(&run, operands, clip, &marks, faint))
+            let found = compare.then(|| self.compare(&run, operands, clip, &marks, faint));
+            found.map_or((None, None), |(points, cut)| (Some(points), cut))
         };
-        self.runs.push(Run { points, ..run });
+        self.runs.push(Run { points, cut, ..run });
         self.last = Some(index);
         if clips {
             let first = match state.letters.is_empty() {
@@ -1622,7 +1663,7 @@ impl<'d> Walk<'d> {
     }
 
     /// The points of each glyph that the clip lets through and that stand out
-    /// from what lies under them.
+    /// from what lies under them, and what the clip leaves if it cuts any.
     fn compare(
         &mut self,
         run: &Run,
@@ -1630,11 +1671,12 @@ impl<'d> Walk<'d> {
         clip: Option<&Clip>,
         marks: &[Mark],
         faint: bool,
-    ) -> Vec<u16> {
+    ) -> (Vec<u16>, Option<Vec<u16>>) {
         let work = clip.map_or(0, |clip| clip.points) + run.count * GLYPH;
         if !self.may(work) {
-            return vec![0; run.count];
+            return (vec![0; run.count], None);
         }
+        let mut cut = None;
         let mut found = vec![ALL; run.count];
         let mut spots = Vec::with_capacity(run.count);
         run.kind
@@ -1644,7 +1686,9 @@ impl<'d> Walk<'d> {
             if self.may(run.count * 9 * near.points) {
                 let holds = |spots| bits(spots, |spot| near.holds(spot));
                 found = spots.iter().map(holds).collect();
-                run.complete(operands, &mut found);
+                let whole = run.clips || found.iter().all(|points| *points == ALL);
+                cut = (!whole).then(|| found.clone());
+                run.complete(operands, &mut found, true);
             }
         }
         if faint {
@@ -1667,15 +1711,17 @@ impl<'d> Walk<'d> {
             };
             let all = stand_out.iter().all(|points| *points == ALL);
             if !(all || self.striped(&run.core, marks) || self.on_sign(&run.core, marks)) {
-                for (points, stand_out) in found.iter_mut().zip(stand_out) {
-                    *points &= stand_out;
+                for points in cut.iter_mut().chain([&mut found]) {
+                    let pairs = points.iter_mut().zip(&stand_out);
+                    pairs.for_each(|(points, stand_out)| *points &= stand_out);
                 }
             }
         }
         if !self.may(0) {
             found.fill(0);
+            cut = None;
         }
-        found
+        (found, cut)
     }
 
     /// Whether text stands out from a larger sign, such as the triangle of a
@@ -1854,12 +1900,69 @@ impl<'d> Walk<'d> {
         gone.contains(&true).then_some(gone)
     }
 
+    /// A page that is painted in parts, each through a clip of its own, holds
+    /// the text on the border once for each part. What one of the copies shows
+    /// is seen, so they are judged together, and one keeps the letters. Here
+    /// words are not made whole: a later paint may hide the rest of them.
+    fn join_copies(&mut self) {
+        let mut copies: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (index, run) in self.runs.iter().enumerate() {
+            if run.cut.iter().flatten().any(|points| *points > 0) {
+                let (step, at) = (0.1 * run.size(), &run.matrix);
+                let place = [at.e, at.f].map(|at| (at / step).round() as i32);
+                let copies = copies.entry((place, self.operands(run)));
+                copies.or_default().push(index);
+            }
+        }
+        let shows = |points: &u16| points.count_ones() >= ENOUGH;
+        let shown = |run: &Run| run.points.iter().flatten().filter(|p| shows(p)).count();
+        let mut joined = Vec::new();
+        for mut rest in copies.into_values() {
+            while let [first, _, ..] = rest[..] {
+                if !self.may(4 * rest.len()) {
+                    return;
+                }
+                let first = &self.runs[first];
+                let (same, others): (Vec<_>, _) = rest
+                    .into_iter()
+                    .partition(|copy| self.runs[*copy].repeats(first, self.operands(first)));
+                rest = others;
+                let mut points = vec![0; first.count];
+                let add = |points: &mut [u16], more: &Option<Vec<u16>>| {
+                    let pairs = points.iter_mut().zip(more.iter().flatten());
+                    pairs.for_each(|(points, more)| *points |= more);
+                };
+                let copies = || same.iter().map(|copy| &self.runs[*copy]);
+                copies().for_each(|copy| add(&mut points, &copy.cut));
+                first.complete(self.operands(first), &mut points, false);
+                copies().for_each(|copy| add(&mut points, &copy.points));
+                joined.push((same, points));
+            }
+        }
+        for (same, points) in joined {
+            let most = same.iter().map(|copy| shown(&self.runs[*copy])).max();
+            let more = Some(points.iter().filter(|p| shows(p)).count()) > most;
+            let mut points = Some(points);
+            for copy in same {
+                let run = &mut self.runs[copy];
+                let keeps = points.is_some() && Some(shown(run)) == most;
+                run.copy = !keeps;
+                let found = if keeps { points.take() } else { None };
+                if more {
+                    run.points = Some(found.unwrap_or_else(|| vec![0; run.count]));
+                }
+            }
+        }
+    }
+
     fn finish(mut self, corners: &[Point]) -> Option<ShownPage> {
         for run in &mut self.runs {
             if !run.layer && run.core.meets(&self.unclear) {
                 run.points = Some(vec![0; run.count]);
+                run.cut = None;
             }
         }
+        self.join_copies();
         let mut traced = Grid::default();
         for (i, corner) in corners.iter().enumerate() {
             if let Some((cell, _)) = cells(self.page, Area::around([*corner])).next() {
@@ -1878,10 +1981,12 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        let withheld = missing.iter().flatten().count();
-        if withheld == 0 {
+        if missing.iter().flatten().count() == 0 {
             return None;
         }
+        let pairs = self.runs.iter().zip(&missing);
+        let withheld = pairs.filter(|(run, gone)| gone.is_some() && !run.copy);
+        let withheld = withheld.count();
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
         for (run, gone) in self.runs.iter().zip(&missing) {

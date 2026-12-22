@@ -391,6 +391,14 @@ TREE = {
     9: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 1/ActualText(LEAK_tree)>>",
     10: "<</Type/StructElem/S/Span/P 7 0 R/Pg 3 0 R/K 2/ActualText(SEEN_tree)>>",
 }
+
+
+def _halves(border, *parts):
+    """The same content painted through the left and through the right part of the page."""
+    left, right = parts if len(parts) == 2 else parts * 2
+    return f"q 0 0 {border} 792 re W n\n{left}Q\nq {border} 0 {612 - border} 792 re W n\n{right}Q\n"
+
+
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
 STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
@@ -571,6 +579,52 @@ UNSEEN = {
         None,
         "",
         "0 0 61 79",
+    ),
+    # A page painted in two halves. The border cuts the third letter after the line.
+    "two halves": (BODY + _halves(121, _t(72, 600, "SEEN_halves")),),
+    "two halves with most in the first": (BODY + _halves(133, _t(72, 600, "SEEN_halves")),),
+    "two halves with most in the second": (BODY + _halves(92, _t(72, 600, "SEEN_halves")),),
+    "two halves of a dark page": (
+        BODY + _halves(121, "0.1 g 0 580 612 40 re f 1 g\n" + _t(72, 600, "SEEN_halves")),
+    ),
+    "two halves in white": (BODY + "1 g\n" + _halves(121, _t(72, 600, "LEAK_halves")),),
+    "two halves under a bar": (BODY + _halves(121, _t(72, 600, "LEAK_halves")) + "60 590 300 24 re f\n",),
+    "two halves under a bar for the second word": (
+        BODY + _halves(150, _t(72, 600, "SEEN_a LEAK_b")) + "115 590 300 24 re f\n",
+    ),
+    "two halves under a bar for the end of a word": (
+        BODY + _halves(121, _t(72, 600, "SEEN_abcdef.LEAK")) + "151 590 80 24 re f\n",
+    ),
+    "a bar before the second half": (
+        BODY
+        + "q 0 0 121 792 re W n\n"
+        + _t(72, 600, "LEAK_halves")
+        + "Q 60 590 300 24 re f q 121 0 491 792 re W n\n"
+        + _t(72, 600, "LEAK_halves")
+        + "Q\n",
+    ),
+    "the same half twice": (
+        BODY + ("q 60 590 55 30 re W n\n" + _t(72, 600, "SEEN_a LEAK_cut off") + "Q\n") * 2,
+    ),
+    # The second font shows other letters for the same bytes. The border lies
+    # in the middle of the first word, so neither copy shows most of it.
+    "two halves in two fonts of one name": (
+        BODY
+        + _halves(98, _t(72, 600, "abc_LEAK"), _t(72, 600, "abc_LEAK").replace("/F1", "/F2"))
+        + _halves(121, _t(72, 580, "SEEN_halves"), _t(72, 580, "SEEN_halves").replace("/F1", "/F3")),
+        "",
+        "",
+        {
+            6: "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Type/Encoding"
+            "/BaseEncoding/WinAnsiEncoding/Differences[65/E 75/N 76/S]>>>>",
+            7: FONT,
+        },
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R/F3 7 0 R",
+    ),
+    "other words in the second half": (
+        BODY + _halves(121, _t(72, 600, "SEEN_a LEAK_a"), _t(72, 600, "LEAK_b SEEN_b")),
     ),
     # Not painted at all, and no picture that shows it.
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
