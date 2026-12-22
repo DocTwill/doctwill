@@ -8,6 +8,7 @@ mod data_tables;
 mod digest;
 mod display;
 mod dxf;
+mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;

@@ -4,7 +4,7 @@
 //! With OCR, pictures among the parts are read where they stand.
 use super::{Node, html, html_reading, shallow, unseen};
 use crate::services::Session;
-use doctwill_core::{Builder, Kind, Result, Source};
+use doctwill_core::{Builder, Kind, Limits, Result, Source};
 use mail_parser::{
     Addr, Address, DateTime, HeaderName, Message, MessagePart, MimeHeaders, PartType,
 };
@@ -959,7 +959,9 @@ fn selected(message: &Message, out: &mut Builder) -> Result<(Vec<usize>, usize)>
         };
         if let PartType::Multipart(children) = &part.body {
             let alternative = is(part, "multipart", "alternative");
-            let chosen = alternative.then(|| choose(message, children)).flatten();
+            let chosen = alternative
+                .then(|| choose(message, children, out.limits))
+                .flatten();
             for &child in children.iter().rev() {
                 let child = child as usize;
                 if child > id && Some(child) != chosen {
@@ -1292,9 +1294,10 @@ fn unescape(address: &[u8]) -> String {
 }
 
 /// The alternative to read: the first plain text that says something, as
-/// the plain text is what the sender wrote for every reader; otherwise the
-/// last part with something to show, as RFC 2046 puts the richest last.
-fn choose(message: &Message, children: &[u32]) -> Option<usize> {
+/// the plain text is what the sender wrote for every reader, unless a table
+/// makes sense only in the HTML version; otherwise the last part with
+/// something to show, as RFC 2046 puts the richest last.
+fn choose(message: &Message, children: &[u32], limits: Limits) -> Option<usize> {
     let parts: Vec<(usize, &MessagePart)> = children
         .iter()
         .filter_map(|&id| Some((id as usize, message.parts.get(id as usize)?)))
@@ -1311,11 +1314,46 @@ fn choose(message: &Message, children: &[u32]) -> Option<usize> {
         );
         text && !blank(part)
     };
-    parts
+    let plain = parts
         .iter()
-        .find(|(_, part)| is(part, "text", "plain") && shown(part) && !blank(part))
+        .find(|(_, part)| is(part, "text", "plain") && shown(part) && !blank(part));
+    if let Some((_, part)) = plain
+        && let PartType::Text(said) = &part.body
+    {
+        let rich = parts
+            .iter()
+            .rev()
+            .map(|&(id, _)| (id, pages(message, id)))
+            .find(|(_, pages)| !pages.is_empty());
+        if let Some((id, pages)) = rich
+            && html::tells_more(&pages, said, limits)
+        {
+            return Some(id);
+        }
+    }
+    plain
         .or_else(|| parts.iter().rev().find(|(_, part)| readable(part)))
         .map(|(id, _)| *id)
+}
+
+/// The HTML texts that a part shows, in order. It can hold them with their pictures.
+fn pages<'a>(message: &'a Message, id: usize) -> Vec<&'a str> {
+    let (mut pages, mut pending) = (vec![], vec![id]);
+    while let Some(id) = pending.pop() {
+        let Some(part) = message.parts.get(id) else {
+            continue;
+        };
+        match &part.body {
+            PartType::Html(text) if shown(part) => pages.push(&**text),
+            // A part stands behind the one that holds it.
+            PartType::Multipart(children) => {
+                let children = children.iter().rev().map(|&child| child as usize);
+                pending.extend(children.filter(|&child| child > id));
+            }
+            _ => (),
+        }
+    }
+    pages
 }
 
 fn flowed(format: &str) -> bool {
