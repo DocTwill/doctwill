@@ -162,6 +162,33 @@ def test_directory_batch_skips_invalid_members_and_filters(tmp_path):
     ]
 
 
+def test_centered_labels_head_their_columns_on_each_level():
+    xlwt = pytest.importorskip("xlwt")
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Stores")
+    centered = xlwt.XFStyle()
+    centered.alignment.horz = xlwt.Alignment.HORZ_CENTER_ACROSS_SEL
+    sheet.write(0, 0, "Stock of the year")
+    for first, name in ((1, "Bolts"), (3, "Nuts"), (5, "Rods")):
+        sheet.write(1, first, name, centered)
+        sheet.write(1, first + 1, "", centered)
+        for c, half in enumerate(("in spring", "in fall"), first):
+            sheet.write(2, c, half)
+    sheet.write(2, 0, "Town")
+    for r, town in enumerate(("Tainan", "Hualien"), 3):
+        sheet.write(r, 0, town)
+        for c in range(1, 7):
+            sheet.write(r, c, r * c)
+    result = io.BytesIO()
+    book.save(result)
+    with doctwill.read_workbook(result.getvalue()) as opened:
+        (table,) = opened.sheets[0].tables
+        halves = [f"{name}/{half}" for name in ("Bolts", "Nuts", "Rods") for half in ("in spring", "in fall")]
+        assert [column.name for column in table.columns] == ["Town", *halves]
+        assert [title.text for title in table.title_rows] == ["Stock of the year"]
+        assert opened.sheets[0].merges == ()
+
+
 def test_center_across_selection_labels_do_not_fill_body_cells():
     xlwt = pytest.importorskip("xlwt")
     book = xlwt.Workbook()

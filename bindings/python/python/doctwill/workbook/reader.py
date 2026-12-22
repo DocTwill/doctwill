@@ -708,7 +708,7 @@ class _BiffSheet(_SheetSource):
             raise WorkbookLimitError("max_columns", self.limits.max_columns)
         merges = self.sheet.merges
         budget.add("merges", len(merges), "max_merges")
-        grid.set_merges(filter(None, map(range_position, merges)), clock.check)
+        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.centered)
         tables, _ = _make_tables(
             self.sheet.name,
             grid,
