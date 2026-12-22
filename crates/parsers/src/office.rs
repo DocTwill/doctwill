@@ -840,6 +840,9 @@ fn render(
     mut item: Element,
     source: Source,
 ) -> Result<()> {
+    if matches!(out.doc.metadata.format, Format::Docx | Format::Doc) {
+        text::drop_controls(&mut item);
+    }
     let mut drawing = None;
     let (kind, level) = match &mut item {
         Element::TextBox(frame) => {
