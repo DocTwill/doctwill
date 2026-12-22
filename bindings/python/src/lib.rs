@@ -1182,6 +1182,12 @@ fn _plain_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStr
     project(text, doctwill::plain_scripts)
 }
 
+/// The same for a text whose raised and lowered figures stand between marks.
+#[pyfunction]
+fn _plain_marks<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_marks)
+}
+
 /// The same as people type them, `10^3` and `m2`: the form of the text for a search.
 #[pyfunction]
 fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
@@ -1353,6 +1359,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
     m.add_function(wrap_pyfunction!(_value_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_marks, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;

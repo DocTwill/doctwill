@@ -630,7 +630,7 @@ def test_a_cell_with_a_raised_blank_is_empty():
         assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name
 
 
-@pytest.mark.parametrize("make", [xls])
+@pytest.mark.parametrize("make", [xlsx, lambda rows: xlsx(rows, inline=True), xls])
 def test_raised_text_in_the_typed_cells_of_a_workbook(make):
     names = ["Station", "Area, m^2^", "Output^1^"]
     rows = [["A^1^", "17", "1,234^2^"], ["B", "19", "10^-6^"], ["CO~2~", "23", "7^th^ day"]]
