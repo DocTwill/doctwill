@@ -3520,6 +3520,16 @@ struct InheritedFont {
     size: u32,
 }
 
+/// Modified by DocTwill: the work of drawing a form with text or other forms in
+/// it is the size of its content, and this for each place, in bytes. A small
+/// form takes up to 30 µs until its text stands on the page.
+pub const FORM_WORK: usize = 1 << 10;
+/// Every page reads this many forms, and more while their work is not larger
+/// than this. A caller that has weighed the whole document can allow a page
+/// more: see [`crate::document::PdfDocument::allow_forms`].
+pub const FORMS: usize = 500;
+pub const ANY_PAGE: usize = 1 << 20;
+
 /// What the names of a form stand for.
 #[derive(Debug, Default)]
 struct FormScope {
@@ -3570,6 +3580,8 @@ pub(crate) struct FormSpans {
     taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
+    /// The size of the form's content.
+    bytes: usize,
     /// Each run with its font and the spacing behind its last glyph.
     spans: Vec<(TextSpan, Option<PageFont>, Option<f32>)>,
 }
@@ -3613,8 +3625,13 @@ pub struct TextExtractor<'doc> {
     form_scopes: Scopes<FormScope>,
     /// Current XObject recursion depth (0 = page level)
     xobject_depth: u32,
-    /// Number of XObjects decoded on this page (for budget limiting)
-    xobject_decode_count: u32,
+    /// Modified by DocTwill: the forms with text or other forms in them that
+    /// this page has drawn, and their work (see [`FORM_WORK`]).
+    forms_drawn: usize,
+    form_work: usize,
+    /// Whether the page has no work left for a form that it draws. The forms
+    /// behind that one are left out too.
+    forms_left_out: bool,
     /// Whether a form could not be read in full. A page with such a form is
     /// read again: the next reading may find what this one missed.
     form_failed: bool,
@@ -3799,7 +3816,9 @@ impl<'doc> TextExtractor<'doc> {
             cached_xobject_refs: HashMap::new(),
             form_scopes: Scopes::default(),
             xobject_depth: 0,
-            xobject_decode_count: 0,
+            forms_drawn: 0,
+            form_work: 0,
+            forms_left_out: false,
             form_failed: false,
             config,
             merging_config: SpanMergingConfig::default(),
@@ -9376,8 +9395,6 @@ impl<'doc> TextExtractor<'doc> {
     /// graphics (charts, plots) with no text content.
     const MAX_XOBJECT_DEPTH: u32 = 10;
 
-    const MAX_XOBJECT_DECODES: u32 = 500;
-
     /// Resolve XObject name to ObjectRef using cached mapping.
     fn resolve_xobject_ref(&mut self, name: &str) -> Result<Option<ObjectRef>> {
         // Check cache first (O(1) lookup)
@@ -9429,23 +9446,43 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Whether a second reading of the page would find the same. It decodes a
     /// form again or takes its runs from the store, which holds only forms
-    /// that give back in full what they gave when they were decoded. Forms
-    /// from the store do not count, so a page at the limit of decoded forms
-    /// may show more of them the second time.
+    /// that give back in full what they gave when they were decoded.
     pub(crate) fn can_reuse_spans(&self) -> bool {
-        !self.form_failed && self.xobject_decode_count < Self::MAX_XOBJECT_DECODES
+        !self.form_failed
+    }
+
+    /// Modified by DocTwill: whether the page may draw one more form, with
+    /// content of this size. A form costs the same whether it is decoded or
+    /// taken from the store, so a page ends at the same form in whichever
+    /// order the pages are read.
+    fn may_draw(&mut self, bytes: usize) -> bool {
+        let work = self.form_work.saturating_add(FORM_WORK + bytes);
+        if self.forms_drawn >= FORMS && work > ANY_PAGE {
+            let page = match self.mcid_scope_stack.first() {
+                Some(crate::structure::McidScope::Page(page)) => Some(*page as usize),
+                _ => None,
+            };
+            let allowed = |doc: &crate::document::PdfDocument| doc.form_work(page?);
+            if work > self.document.and_then(allowed).unwrap_or(0) {
+                self.forms_left_out = true;
+                if let (Some(doc), Some(page)) = (self.document, page) {
+                    doc.leave_out_forms(page);
+                }
+                return false;
+            }
+        }
+        self.forms_drawn += 1;
+        self.form_work = work;
+        true
     }
 
     fn process_xobject(&mut self, name: &str) -> Result<()> {
         // A form saves and restores the caller's graphics state. An
         // invocation in a hidden layer cannot consume a later visible one.
-        if self.inside_excluded_layer {
+        if self.inside_excluded_layer || self.forms_left_out {
             return Ok(());
         }
         if self.xobject_depth >= Self::MAX_XOBJECT_DEPTH {
-            return Ok(());
-        }
-        if self.xobject_decode_count >= Self::MAX_XOBJECT_DECODES {
             return Ok(());
         }
 
@@ -9455,6 +9492,28 @@ impl<'doc> TextExtractor<'doc> {
             Some(r) => r,
             None => return Ok(()),
         };
+
+        // Get document reference for loading objects.
+        let doc = match self.document {
+            Some(d) => d,
+            None => return Ok(()),
+        };
+
+        if doc
+            .xobject_text_free_cache
+            .lock()
+            .unwrap()
+            .contains(&xobject_ref)
+        {
+            return Ok(());
+        }
+
+        // Quick Subtype check: skip Image XObjects without loading the full object.
+        // Image XObjects can be megabytes of compressed pixel data — loading them
+        // just to discover Subtype=Image is a major bottleneck (10-15ms per image).
+        if !doc.is_form_xobject(xobject_ref) {
+            return Ok(());
+        }
 
         // Build a CTM-aware deduplication key.
         //
@@ -9507,28 +9566,6 @@ impl<'doc> TextExtractor<'doc> {
             return Ok(());
         }
 
-        // Get document reference for loading objects.
-        let doc = match self.document {
-            Some(d) => d,
-            None => return Ok(()),
-        };
-
-        if doc
-            .xobject_text_free_cache
-            .lock()
-            .unwrap()
-            .contains(&xobject_ref)
-        {
-            return Ok(());
-        }
-
-        // Quick Subtype check: skip Image XObjects without loading the full object.
-        // Image XObjects can be megabytes of compressed pixel data — loading them
-        // just to discover Subtype=Image is a major bottleneck (10-15ms per image).
-        if !doc.is_form_xobject(xobject_ref) {
-            return Ok(());
-        }
-
         // Even with its own /Resources a form can show text before Tf.
         // Reuse a placement only for the same inherited font and size.
         let spans_cache_key = (xobject_ref, ctm_key);
@@ -9558,6 +9595,9 @@ impl<'doc> TextExtractor<'doc> {
                     && hit.mcid == mcid
                     && hit.artifact == artifact
             }) {
+                if !self.may_draw(hit.bytes) {
+                    return Ok(());
+                }
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
                 for (mut span, font, after) in hit.spans.iter().cloned() {
@@ -9599,7 +9639,6 @@ impl<'doc> TextExtractor<'doc> {
                 // An empty /Resources does not imply a text-free form:
                 // Tj can use the inherited font. Check the stream itself.
                 // Decode the stream — check cache first to avoid repeated FlateDecode.
-                self.xobject_decode_count += 1;
                 let cached_stream = {
                     doc.xobject_stream_cache
                         .lock()
@@ -9631,6 +9670,12 @@ impl<'doc> TextExtractor<'doc> {
                         }
                         Err(e) => {
                             self.form_failed = true;
+                            // It is tried again at each of its places.
+                            let tried = match &*xobject {
+                                Object::Stream { data, .. } => data.len(),
+                                _ => 0,
+                            };
+                            self.may_draw(tried);
                             log::warn!(
                                 "Failed to decode Form XObject '{}' stream: {}, skipping",
                                 name,
@@ -9651,6 +9696,9 @@ impl<'doc> TextExtractor<'doc> {
                         .lock()
                         .unwrap()
                         .insert(xobject_ref);
+                    return Ok(());
+                }
+                if !self.may_draw(stream_data.len()) {
                     return Ok(());
                 }
 
@@ -9949,6 +9997,7 @@ impl<'doc> TextExtractor<'doc> {
                             taken,
                             mcid,
                             artifact,
+                            bytes: stream_data.len(),
                             spans,
                         },
                     );

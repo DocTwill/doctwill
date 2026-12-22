@@ -12,6 +12,7 @@ use doctwill_pdf::{
     PdfDocument,
     content::{Operator, parse_content_stream_images_only},
     decoders::{FlateDecoder, StreamDecoder},
+    extractors::text::{ANY_PAGE, FORM_WORK, FORMS},
     object::{Object, ObjectRef},
 };
 use std::collections::HashMap;
@@ -37,6 +38,14 @@ fn budget(bytes: usize) -> usize {
         .saturating_add(bytes.saturating_mul(4096))
         .min(CEILING)
 }
+
+// The text of forms takes more than drawing them: up to 30 µs for a small
+// one, in units of `FORM_WORK`. Every page may read a few hundred. One page
+// may read 65,000 small ones and all pages together 260,000 more than that.
+// The largest map among 10,000 public files needs an eightieth of either.
+const PAGE_FORMS: usize = 64 << 20;
+const FILE_FORMS: usize = 256 << 20;
+pub(super) const OMITTED: &str = "over-budget forms omitted";
 
 // The decoder returns a copy of the bytes in its page cache. Reserve up
 // to 128 MiB for the two copies before checking the exact size.
@@ -338,6 +347,8 @@ struct Page<'a> {
     left: usize,
     actual: bool,
     exact: bool,
+    /// Leave out the forms that the reader of the text passes over.
+    text: bool,
 }
 
 // ISO 32000-1, 8.8: Do takes one name immediately before it. A plain
@@ -464,6 +475,10 @@ impl Page<'_> {
         self.costs.insert((id, scope), None);
         let data = self.unpacked(&object, id)?;
         self.left -= data.len();
+        if self.text && !PdfDocument::may_contain_text_public(&data) {
+            self.costs.insert((id, scope), Some(Cost::default()));
+            return Ok(Cost::default());
+        }
         let own = Cost::stream(&data);
         let mut cost = self.cost((&data, own), &object, scope, inherited, depth + 1)?;
         cost.forms += 1;
@@ -509,18 +524,49 @@ fn measure(
     (data, own): (&[u8], Cost),
     exact: bool,
 ) -> Checked<(Cost, bool)> {
+    walk(update, page, (data, own), exact, false)
+}
+
+fn walk(
+    update: &Update,
+    page: &Object,
+    (data, own): (&[u8], Cost),
+    exact: bool,
+    text: bool,
+) -> Checked<(Cost, bool)> {
     let mut walk = Page {
         update,
         costs: HashMap::new(),
         left: CONTENT.saturating_sub(data.len()),
         actual: false,
         exact,
+        text,
     };
     let cost = walk.cost((data, own), page, None, &Names::new(), 0)?;
     Ok((cost, walk.actual))
 }
 
-fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
+/// The work of reading the text of the forms that a page draws, if that is
+/// more than every page may do. `drawn` is the cost of the whole page.
+fn reading(update: &Update, page: &Object, data: &[u8], drawn: Cost, exact: bool) -> usize {
+    let work = |cost: Cost| {
+        let work = cost.forms.saturating_mul(FORM_WORK) + cost.bytes;
+        if cost.forms > FORMS && work > ANY_PAGE {
+            work
+        } else {
+            0
+        }
+    };
+    if work(drawn) == 0 {
+        return 0;
+    }
+    let forms = walk(update, page, (data, Cost::default()), exact, true);
+    forms.map_or(0, |(cost, _)| work(cost))
+}
+
+/// What to do with a page, and how much work the text of its forms takes, if
+/// that is more than every page may do.
+fn check(update: &Update, index: usize, room: usize) -> Checked<(Action, usize)> {
     let pdf = update.pdf;
     let page = pdf.page(index).map_err(|_| BROKEN)?;
     let data = content(update, &page, index)?;
@@ -533,28 +579,33 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
             && let Ok((cost, _)) = measure(update, &page, (&small, Cost::stream(&small)), false)
             && cost.work() <= allowed
         {
-            return Ok(Action::Paths(small));
+            let forms = reading(update, &page, &small, cost, false);
+            return Ok((Action::Paths(small), forms));
         }
         if base.text > 0
             && memchr::memmem::find(&data, b"Do").is_none()
             && let Some(text) = reduce::dense(pdf, index, &data, room)
         {
-            return Ok(Action::Text(text));
+            return Ok((Action::Text(text), 0));
         }
-        return Ok(Action::Skip(LARGE));
+        return Ok((Action::Skip(LARGE), 0));
     }
     if let Ok((cost, actual)) = measure(update, &page, (&data, base), false)
         && cost.work() <= allowed
     {
+        let forms = reading(update, &page, &data, cost, false);
         if cost.depth > 10
             && let Some(resources) = reduce::chain(update, &page, &data)
         {
-            return Ok(Action::Unwrapped(resources));
+            return Ok((Action::Unwrapped(resources), forms));
         }
-        return Ok(Action::Read(actual));
+        return Ok((Action::Read(actual), forms));
     }
     let reason = match measure(update, &page, (&data, base), true) {
-        Ok((cost, actual)) if cost.work() <= allowed => return Ok(Action::Read(actual)),
+        Ok((cost, actual)) if cost.work() <= allowed => {
+            let forms = reading(update, &page, &data, cost, true);
+            return Ok((Action::Read(actual), forms));
+        }
         Ok(_) => "too much work drawing PDF forms",
         Err(BROKEN) => return Err(BROKEN),
         Err(reason) => reason,
@@ -562,10 +613,10 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
     // Forms do not change their caller's graphics state. Give the
     // page private resources so neighbouring pages keep all their forms.
     let Some(source) = page.as_dict().and_then(|d| d.get("Resources")) else {
-        return Ok(Action::Skip(reason));
+        return Ok((Action::Skip(reason), 0));
     };
     let Object::Dictionary(mut resources) = pdf.resolve_object(source).map_err(|_| BROKEN)? else {
-        return Ok(Action::Skip(reason));
+        return Ok((Action::Skip(reason), 0));
     };
     let mut items = names(pdf, &page).unwrap_or_default();
     let mut labels = false;
@@ -611,13 +662,15 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
         let replacement = Object::Dictionary(resources.clone());
         let mut owner = Names::new();
         owner.insert("Resources".into(), replacement.clone());
-        if measure(update, &Object::Dictionary(owner), (&data, base), false)
-            .is_ok_and(|(cost, _)| cost.work() <= allowed)
+        let owner = Object::Dictionary(owner);
+        if let Ok((cost, _)) = measure(update, &owner, (&data, base), false)
+            && cost.work() <= allowed
         {
-            return Ok(Action::Forms(replacement));
+            let forms = reading(update, &owner, &data, cost, false);
+            return Ok((Action::Forms(replacement), forms));
         }
     }
-    Ok(Action::Skip(reason))
+    Ok((Action::Skip(reason), 0))
 }
 
 pub(super) struct CheckedPages {
@@ -632,6 +685,7 @@ pub(super) type Reduced<'a> = (
     &'a [(usize, &'static str)],
     &'a HashMap<usize, String>,
     bool,
+    &'a [(usize, &'static str)],
 );
 
 /// Rebuild the page tree only for a file whose page references cannot be
@@ -684,9 +738,19 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
     };
     let mut edits = Vec::new();
     let mut room = max_output;
+    let mut left = FILE_FORMS;
     for i in 0..pages {
         doctwill_core::cancel::check()?;
-        let action = quietly(|| check(&update, i, room)).unwrap_or(Err(BROKEN));
+        let checked = quietly(|| check(&update, i, room)).unwrap_or(Err(BROKEN));
+        let action = checked.map(|(action, work)| {
+            if work > 0 {
+                let given = work.min(PAGE_FORMS).min(left);
+                left -= given;
+                // Fonts and hidden text can still change what is in a form.
+                pdf.allow_forms(i, if given < work { given } else { 2 * work });
+            }
+            action
+        });
         let edit = match action {
             Ok(Action::Read(found)) => {
                 actual |= found;
@@ -750,7 +814,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             }
             Action::Forms(resources) => {
                 page.insert("Resources".into(), resources);
-                partial.push((index, "over-budget forms omitted"));
+                partial.push((index, OMITTED));
             }
             Action::Unwrapped(resources) => {
                 page.insert("Resources".into(), resources);
@@ -781,7 +845,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
     if !partial.is_empty() {
         let checked = Update::new(&copy).ok_or_else(failed)?;
         for &(index, _) in &partial {
-            if !matches!(check(&checked, index, 0), Ok(Action::Read(_))) {
+            if !matches!(check(&checked, index, 0), Ok((Action::Read(_), _))) {
                 return Err(failed());
             }
         }

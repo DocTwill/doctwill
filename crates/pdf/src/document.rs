@@ -827,6 +827,9 @@ pub struct PdfDocument {
     /// (reference and rounded CTM) also checks the inherited font on reuse.
     pub(crate) xobject_spans_cache:
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
+    /// Modified by DocTwill: the work on forms that single pages may do, and the
+    /// pages on which a form was left out since they had none left.
+    form_work: Mutex<(HashMap<usize, usize>, HashSet<usize>)>,
     /// LRU cache of decompressed page content streams, keyed by page index.
     page_content_cache: Mutex<crate::cache::PageContents>,
     /// Contents of pages from before an update (see [`Self::take_over`]).
@@ -1584,6 +1587,7 @@ impl PdfDocument {
             xobject_text_free_cache: Mutex::new(HashSet::new()),
             xobject_stream_cache: Mutex::new(HashMap::new()),
             xobject_stream_cache_bytes: AtomicUsize::new(0),
+            form_work: Mutex::default(),
             xobject_spans_cache: Mutex::new(BoundedEntryCache::new(
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
@@ -2177,6 +2181,33 @@ impl PdfDocument {
                 Ok(_) => false,
                 Err(_) => true,
             }
+    }
+
+    /// Let a page do this much work on the forms that it draws (see
+    /// [`FORM_WORK`](crate::extractors::text::FORM_WORK)), if that is more than
+    /// every page may do.
+    pub fn allow_forms(&self, page: usize, work: usize) {
+        self.form_work.lock_or_recover().0.insert(page, work);
+    }
+
+    /// The same for all pages of a document that has them too.
+    pub fn allow_same_forms(&self, other: &Self) {
+        let work = other.form_work.lock_or_recover().0.clone();
+        self.form_work.lock_or_recover().0 = work;
+    }
+
+    pub(crate) fn form_work(&self, page: usize) -> Option<usize> {
+        self.form_work.lock_or_recover().0.get(&page).copied()
+    }
+
+    pub(crate) fn leave_out_forms(&self, page: usize) {
+        self.form_work.lock_or_recover().1.insert(page);
+    }
+
+    /// Whether the text of a page that was read is not whole, since its forms
+    /// were more work than the page may do.
+    pub fn left_out_forms(&self, page: usize) -> bool {
+        self.form_work.lock_or_recover().1.contains(&page)
     }
 
     /// The content of a form, if a reader has unpacked it already.
