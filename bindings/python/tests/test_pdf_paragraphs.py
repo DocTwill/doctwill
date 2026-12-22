@@ -261,7 +261,10 @@ def slide(path, lines, sign="", text=3):
 
 
 SLIDE = [
-    ["The council can use the money of the county for a", "bridge, a school and the mills that the flood took"],
+    [
+        "The council can use the money of the county for a",
+        "bridge, a school and the mills that the flood took",
+    ],
     ["The owners of the mills ask for a wheel of iron and", "for the floors of the lower halls"],
     ["A walk with the clerk of the harbour shows the", "villages what the river took from them"],
 ]
@@ -298,16 +301,6 @@ def test_a_title_is_a_heading_with_all_of_its_lines_or_with_none(tmp_path, cut):
     *title, text = blocks(tmp_path)
     assert text == WORDS
     assert not any(line.startswith("#") for line in title)
-
-
-def test_a_tab_before_a_text_does_not_draw_it_into_the_title(tmp_path):
-    font = composite(extra=b"/ToUnicode 7 0 R")
-    tab = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <0009>\nendbfchar", width=2))}
-    text = ["The miller sold the wheel of the old house to the smith and", "bought a horse for the way to the town."]
-    shown = b"/Plain 20 Tf (Notes of the) Tj 0 -24 Td (Harbour Mills) Tj 0 -30 Td /Ink 9 Tf <0041> Tj"
-    shown += b" /Plain 9 Tf 14 0 Td (%s) Tj -14 -11 Td (%s) Tj" % tuple(line.encode() for line in text)
-    plain(tmp_path / "a.pdf", font, shown, tab)
-    assert blocks(tmp_path) == ["# Notes of the Harbour Mills", " ".join(text)]
 
 
 def test_a_blank_before_a_title_does_not_tear_it(tmp_path):

@@ -252,20 +252,27 @@ def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_p
 def test_a_title_does_not_pass_the_line_at_the_foot_of_two_facing_pages(tmp_path):
     page = canvas(tmp_path / "facing.pdf")
     page.setPageSize((1224, 792))
-    title(page, 60, 700, "A walk along the river", 24)
+    title(page, 60, 700, "A WALK ALONG", 30)
+    title(page, 60, 664, "THE LOWER RIVER", 30)
+    title(page, 60, 30, "18", 9)
     page.setFont("Helvetica", 9)
-    page.drawString(60, 30, "18 | Letters of the valley")
-    page.drawString(1100, 30, "Summer | 19")
-    page.setFont("Helvetica-Oblique", 9)
+    page.drawString(74, 30, "| Summer | the letters of the valley")
+    page.drawString(1100, 30, "The valley |")
+    title(page, 1150, 30, "19", 9)
+    page.setFont("Times-Italic", 9)
     page.drawString(60, 640, "told by the clerk of the harbour")
-    first = next(lines(1, 160, 17))
-    y = title(page, 660, text(page, 660, 700, 14, 160, 17), "The mills of the river")
-    text(page, 660, y, 30, 160, 25)
-    y = title(page, 840, text(page, 840, 700, 22, 160, 31), "Bread of the villages")
-    text(page, 840, y, 24, 160, 5)
+    y = text(page, 660, 700, 14, 160, 17)
+    title(page, 660, y - 8, "The mills of the lower", 12)
+    title(page, 660, y - 22, "river and their wheels", 12)
+    text(page, 660, y - 40, 32, 160, 25)
+    y = text(page, 840, 700, 22, 160, 31)
+    title(page, 840, y - 8, "Bread of the nine villages", 12)
+    text(page, 840, y - 26, 26, 160, 5)
     page.save()
     content = doctwill.load(tmp_path / "facing.pdf").content
-    places = [content.index(words) for words in ("A walk", first, "The mills", "Bread of")]
+    places = [
+        content.index(words) for words in ("A WALK", next(lines(1, 160, 17)), "The mills of", "Bread of")
+    ]
     assert places == sorted(places)
 
 

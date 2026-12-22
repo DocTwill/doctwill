@@ -207,7 +207,12 @@ def test_a_numbered_title_of_several_lines_leaves_the_rows_whole(tmp_path, lines
 @pytest.mark.parametrize("lines", [2, 3, 4])
 def test_a_line_painted_within_a_title_leaves_the_rows_whole(tmp_path, lines):
     path = tmp_path / "titled.pdf"
-    titles = ["Debts of the Towns", "Northern and Southern Districts", "Reported by the Clerks", "of the Bank"][:lines]
+    titles = [
+        "Debts of the Towns",
+        "Northern and Southern Districts",
+        "Reported by the Clerks",
+        "of the Bank",
+    ][:lines]
     below = "All sums in thousands of crowns"
     rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, titles=titles, below=below)
     doc = doctwill.load(path)
