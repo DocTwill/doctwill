@@ -1,9 +1,10 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
-    bands::{self, Bands, Bold, Hiding, Names, Writer},
+    bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
+    room::{self, End, Gauge, Lost, Merged},
     services::Session,
     unseen::{Unseen, secret},
     visibility::{Hidden, WorksheetIndex, worksheets},
@@ -11,10 +12,11 @@ use super::{
 use calamine::{
     Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxFormulaMetadata,
 };
-use doctwill_core::{Builder, Error, Result, invalid};
+use doctwill_core::{Builder, Error, Limits, Result, invalid, scripts};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use serde_json::{Value, json};
 use std::{
+    cell::OnceCell,
     collections::{HashMap, HashSet},
     io::Cursor,
 };
@@ -342,7 +344,7 @@ fn read(
         ));
         out.field("incomplete", true);
     }
-    let names: Vec<_> = book
+    let mut names: Vec<_> = book
         .sheets_metadata()
         .iter()
         .filter(|s| s.visible == SheetVisible::Visible && s.typ == SheetType::WorkSheet)
@@ -364,11 +366,15 @@ fn read(
         );
     }
     let mut worksheet_merges = serde_json::Map::new();
+    // The places that tables may still cover when they take in empty columns and rows.
     let mut remaining = out.limits.max_cells;
     let mut spare = out.limits.max_cells / 8;
+    let mut merged = Merged::new(&out.limits);
+    let mut lost = Lost::default();
     let mut row_links = Vec::new();
     let mut total = 0usize;
     let mut formulas = Vec::new();
+    let mut listed = true;
     let mut missing = Vec::new();
     let mut uncached = crate::uncached::Uncached::new(&out.limits);
     let budget = out.limits.max_archive_bytes as u64;
@@ -376,11 +382,27 @@ fn read(
     // The passages of a workbook hold its notes. Its text counts those of the cells that show.
     let mut notes = None;
     let mut noted = 0;
+    let sizes = OnceCell::new();
+    let parts = || {
+        let part = |name| visibility.get(name).map_or("", |hidden| &hidden.part);
+        room::behind(bytes, &names.iter().map(part).collect::<Vec<_>>())
+    };
+    let mut full = None;
     for (index, name) in names.iter().enumerate() {
+        let begin = out.place();
         if session.options.location_markers {
             out.mark("sheet", index + 1);
         }
-        sheet_title(out, name, session.options.location_markers)?;
+        let titled = |out: &mut _| sheet_title(out, name, session.options.location_markers);
+        if let Some(limit) = room::whole(out, titled)? {
+            if out.doc.blocks.is_empty() {
+                return Err(Error::Limit(limit.0, limit.1));
+            }
+            out.back(begin);
+            full = Some((index, limit));
+            break;
+        }
+        let behind = || sizes.get_or_init(parts)[index];
         let hidden = visibility
             .get(name)
             .ok_or_else(|| invalid("missing worksheet relationship"))?;
@@ -410,9 +432,9 @@ fn read(
             ));
             out.field("incomplete", true);
         }
-        let (spans, lost) = merges(&mut book, name, hidden)?;
-        if lost > 0 {
-            out.warn(match lost {
+        let (spans, unread) = merges(&mut book, name, hidden)?;
+        if unread > 0 {
+            out.warn(match unread {
                 1 => format!("Ignored a merged area of sheet {name} whose place cannot be read."),
                 n => {
                     format!("Ignored {n} merged areas of sheet {name} whose places cannot be read.")
@@ -427,10 +449,15 @@ fn read(
         let mut empty_text = HashSet::new();
         // The formulas of this sheet, and its cells without a stored result.
         let (mut told, mut lacking) = (Vec::new(), Vec::new());
+        // The first row with a formula that the list has no room for.
+        let mut untold = None;
         let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
+        let before = total;
+        let mut gauge = Gauge::cells(&out.limits, total);
+        let mut end = None;
         let mut read = || {
             while let Some(cell) = cells.next_cell_with_formula_metadata().map_err(invalid)? {
                 doctwill_core::cancel::check()?;
@@ -479,19 +506,15 @@ fn read(
                         lacking.push((r, c));
                     }
                 }
-                if session.options.include_formulas {
-                    if formulas.len() + told.len() >= out.limits.max_blocks {
-                        return Err(Error::Limit("max_blocks", out.limits.max_blocks));
-                    }
-                    // Without a list, the formulas of hidden cells count all the same.
-                    let entry = if session.unlisted {
-                        Value::Null
-                    } else {
-                        let cached = (!empty).then(|| Data::from(content.clone()).to_string());
+                if session.options.include_formulas && !session.unlisted {
+                    if formulas.len() + told.len() < out.limits.max_blocks {
+                        let cached = || Data::from(content.clone()).to_string();
+                        let cached = (!empty).then(|| scripts::plain(&cached()).into_owned());
                         let formula = format!("={}", f.trim_start_matches('='));
-                        json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})
-                    };
-                    told.push(((r, c), entry));
+                        told.push(((r, c), json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})));
+                    } else {
+                        untold.get_or_insert(r);
+                    }
                 }
             }
             if last.is_some_and(|pos| pos >= (r, c)) {
@@ -505,8 +528,9 @@ fn read(
             let band = bands.cell(r, c, value(&content));
             inputs.observe(&mut band.links, r, c, &content, formula.as_deref());
             total += 1;
-            if total > out.limits.max_cells {
-                return Err(Error::Limit("max_cells", out.limits.max_cells));
+            end = gauge.end(total, r, &behind);
+            if end.is_some() {
+                break;
             }
         }
         put_back(&mut spans, &order.bare);
@@ -514,6 +538,10 @@ fn read(
         let below = below.filter(|(_, (content, ..))| !blank(content));
         let below: Vec<_> = below.map(|(first, _)| first).collect();
         drop(cells);
+        let end = end.or(hidden.end.map(|row| End {
+            row,
+            limit: ("max_archive_bytes", out.limits.max_archive_bytes),
+        }));
         if session.book.is_some() || session.options.include_formulas {
             if shared.missing > 0 {
                 out.warn(format!(
@@ -528,29 +556,18 @@ fn read(
                 ));
             }
         }
-        if session.options.include_table_cells && !spans.is_empty() {
-            // Retain even empty template ranges outside an occupied band.
-            // These do not represent new text and should not be indexed.
-            let ranges: Vec<_> = spans
-                .iter()
-                .filter(|s| !hidden.contains(s.start.0, s.start.1))
-                .map(|s| {
-                    Value::String(format!(
-                        "{}:{}",
-                        address(s.start.0, s.start.1),
-                        address(s.end.0, s.end.1)
-                    ))
-                })
-                .collect();
-            worksheet_merges.insert(name.clone(), Value::Array(ranges));
-        }
         let (rows, columns) = bands.concealed();
         crate::visibility::left_out(out, "rows", rows);
         crate::visibility::left_out(out, "columns", columns);
-        let bands = bands::merge(bands.finish(), spans.clone(), hidden, &out.limits)?;
+        let mut bands = bands.finish();
+        if let Some(end) = end {
+            bands::cut(&mut bands, end.row);
+        }
+        let bands = bands::merge(bands, spans.clone(), hidden, &mut merged)?;
         let bold = bands::undecided(&bands, hidden);
         let bold = bold_rows(&mut book, name, hidden, &moved, bold)?;
         let mut bands = bands::join(bands, hidden, &bold, &mut spare);
+        let mut links = Vec::new();
         let mut required = bands
             .iter()
             .map(|b| b.area())
@@ -570,10 +587,7 @@ fn read(
                 {
                     required += band.rows.len();
                     spacers.push(last + 1);
-                    row_links.push(
-                        json!({"sheet":name,"label_column":left+1,"calculation_column":right+1,
-                        "end_column":end+1,"rows":rows.iter().map(|r|r+1).collect::<Vec<_>>()}),
-                    );
+                    links.push((left, right, end, rows.to_vec()));
                 } else {
                     left = right;
                 }
@@ -583,104 +597,88 @@ fn read(
             }
         }
         bands::attach(&mut bands, hidden, remaining, &mut spare);
-        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
-        if let Some(book) = &mut session.book {
-            book.looks(cells.styles());
-        }
-        let styles = styles(cells.styles());
-        let mut unseen = Unseen::new(spans, secret(hidden, cells.styles()));
-        below.into_iter().for_each(|first| unseen.under(first));
-        let mut read = || {
-            let cell = cells.next_cell_with_style_id().map_err(invalid)?;
-            Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
+        remaining = bands
+            .iter()
+            .fold(remaining, |n, b| n.saturating_sub(b.area()));
+        let mut found = Found {
+            name,
+            hidden,
+            open,
+            empty_text,
+            spans,
+            moved,
+            below,
+            bands,
         };
-        let mut order = Order::new(&moved);
-        let mut next = order.next(&mut read)?;
-        let mut names = Names::default();
-        for band in bands {
-            remaining = remaining
-                .checked_sub(band.area())
-                .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
+        let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+            if let Some(end) = end {
+                found.cut(end.row);
+            }
+            // Passages are no blocks.
+            if session.book.is_none()
+                && let Some(full) = bands::fit(&mut found.bands, out, &behind)
+            {
+                found.cut(full.row);
+                *end = Some(full);
+            }
+            let written = found.write(out, session, &mut book, &opts, &behind)?;
+            if let (Err(_), Some(book)) = (&written, &mut session.book) {
+                book.again();
+            }
+            Ok(written)
+        })?;
+        let Found { open, spans, .. } = found;
+        // Where the sheet ends early, what its other rows hold does not count.
+        let above = |row: u32| end.is_none_or(|end| row < end.row);
+        if let Some(end) = end {
+            told.retain(|((row, _), _)| above(*row));
+            lacking.retain(|(row, _)| above(*row));
             if let Some(book) = &mut session.book {
-                book.block(&band, hidden);
+                book.end(end.row);
             }
-            let mut writer = match session.book {
-                Some(_) => None,
-                None => Some(Writer::new(out, name, &band)?),
-            };
-            let mut budget = out.limits.max_output_bytes;
-            for &r in &band.rows {
-                doctwill_core::cancel::check()?;
-                let mut values = Vec::new();
-                while let Some(((i, c), (cell, style))) = &next {
-                    let (i, c) = (*i, *c);
-                    if i > r {
-                        break;
-                    }
-                    let formula = open.get(&(i, c));
-                    let holds = !blank(cell.get_value()) || formula.is_some();
-                    let value = formula.is_none().then(|| cell.get_value());
-                    if !holds && empty_text.remove(&(i, c)) {
-                        unseen.protect((i, c), *style);
-                        unseen.below((i, c));
-                    }
-                    if i == r
-                        && holds
-                        && !hidden.contains(r, c)
-                        && let Some(mut text) =
-                            unseen.text((r, c), value, *style, styles.get(*style), &opts)
-                    {
-                        if let Some(formula) = formula.filter(|_| unseen.tells((r, c))) {
-                            text += formula;
-                        }
-                        budget = budget.checked_sub(text.len()).ok_or(Error::Limit(
-                            "max_output_bytes",
-                            out.limits.max_output_bytes,
-                        ))?;
-                        match &mut session.book {
-                            Some(book) => match unseen.words.get(&(r, c)) {
-                                Some(words) => {
-                                    let words = DataRef::SharedString(words);
-                                    book.cell((r, c), &words, *style, &text)?;
-                                }
-                                None => book.cell((r, c), cell.get_value(), *style, &text)?,
-                            },
-                            None => {
-                                let look = styles.get(*style);
-                                let stored = value.filter(|_| out.include_table_cells);
-                                let stored = stored
-                                    .and_then(|value| display::stored(value, look, &opts, &text));
-                                values.push((c, text, stored));
-                            }
-                        }
-                    }
-                    next = order.next(&mut read)?;
-                }
-                if let Some(writer) = &mut writer {
-                    writer.row(out, &mut values)?;
-                }
-            }
-            if let Some(writer) = writer {
-                writer.finish(out, &mut names)?;
+            total = before + held;
+            lost.rows(name, end);
+        }
+        listed &= untold.is_none_or(|row| !above(row));
+        for (left, right, end, rows) in links {
+            let rows = rows.iter().filter(|&&row| above(row)).map(|row| row + 1);
+            let rows: Vec<_> = rows.collect();
+            if !rows.is_empty() {
+                row_links.push(
+                    json!({"sheet":name,"label_column":left+1,"calculation_column":right+1,
+                    "end_column":end+1,"rows":rows}),
+                );
             }
         }
-        // There need not be any visible band after a formula returning "".
-        while !empty_text.is_empty() {
-            let Some((position, (_, style))) = next else {
-                break;
-            };
-            if empty_text.remove(&position) {
-                unseen.protect(position, style);
-                unseen.below(position);
-            }
-            next = order.next(&mut read)?;
+        if session.options.include_table_cells && !spans.is_empty() {
+            // Retain even empty template ranges outside an occupied band.
+            // These do not represent new text and should not be indexed.
+            let ranges: Vec<_> = spans
+                .iter()
+                .filter(|s| !hidden.contains(s.start.0, s.start.1) && above(s.start.0))
+                .map(|s| {
+                    Value::String(format!(
+                        "{}:{}",
+                        address(s.start.0, s.start.1),
+                        address(s.end.0, s.end.1)
+                    ))
+                })
+                .collect();
+            worksheet_merges.insert(name.clone(), Value::Array(ranges));
         }
         unseen.report(out, name, session.book.is_none());
         // The styles came after the formulas, so the cells that hide them are known only now.
-        let untold = |(position, _): &&(_, Value)| unseen.formulas.contains(position);
-        crate::visibility::left_out(out, "formulas", told.iter().filter(untold).count());
+        // Without a list, the formulas of hidden cells count all the same.
+        let untold = |position: (u32, u32)| unseen.formulas.contains(&position);
+        let untold = match &session.book {
+            Some(book) if session.unlisted => book.formulas().filter(|&at| untold(at)).count(),
+            _ => told.iter().filter(|(at, _)| untold(*at)).count(),
+        };
+        if session.options.include_formulas {
+            crate::visibility::left_out(out, "formulas", untold);
+        }
         told.retain(|(position, _)| unseen.tells(*position));
-        for (position, formula) in told.iter_mut().filter(|_| !session.unlisted) {
+        for (position, formula) in &mut told {
             if let Some(words) = unseen.words.get(position) {
                 formula["cached"] = words.as_str().into();
             } else if unseen.blank.contains(position) {
@@ -726,7 +724,12 @@ fn read(
         }
     }
     crate::visibility::left_out(out, "notes", noted);
-    let chartsheets = charts.chartsheets(out, names.len(), session.options.location_markers)?;
+    let sheets = names.len();
+    if let Some((index, limit)) = full {
+        lost.sheets(&names[index], sheets - index, limit);
+        names.truncate(index);
+    }
+    let chartsheets = charts.chartsheets(out, sheets, session.options.location_markers)?;
     if !row_links.is_empty() {
         out.field("linked_row_spacers", row_links);
     }
@@ -738,6 +741,14 @@ fn read(
         uncached.report(out);
     }
     if session.options.include_formulas && !session.unlisted {
+        if !listed {
+            out.warn(format!(
+                "The list of formulas ends after {} of them: max_blocks ({}) is reached.",
+                formulas.len(),
+                out.limits.max_blocks
+            ));
+            out.field("incomplete", true);
+        }
         out.field("formulas", Value::Array(formulas));
     }
     if session.media() {
@@ -753,6 +764,17 @@ fn read(
         }
     }
     session.read_media(out, 0)?;
+    if merged.lost > 0 {
+        let areas = match merged.lost {
+            1 => "a merged area".to_owned(),
+            n => format!("{n} merged areas"),
+        };
+        out.warn(format!(
+            "The tables show {areas} as single cells: max_cells ({}) is reached.",
+            out.limits.max_cells
+        ));
+    }
+    lost.report(out);
     if !worksheet_merges.is_empty() {
         out.field("worksheet_merges", Value::Object(worksheet_merges));
     }
@@ -762,6 +784,162 @@ fn read(
         book.close(visibility, opts.date_system == DateSystem::Date1904);
     }
     Ok(())
+}
+
+/// What the first reading of a sheet tells the second one, which writes its tables.
+struct Found<'a> {
+    name: &'a str,
+    hidden: &'a Hidden,
+    /// Cells without a stored result, each with its formula.
+    open: HashMap<(u32, u32), String>,
+    /// Cells whose formula returns an empty text.
+    empty_text: HashSet<(u32, u32)>,
+    /// The merged areas, and where the first cells of those that begin hidden stand.
+    spans: Vec<Dimensions>,
+    moved: Moved,
+    /// The first cells of those of them that have something else at the place of their text.
+    below: Vec<(u32, u32)>,
+    bands: Vec<Band>,
+}
+
+impl Found<'_> {
+    /// Forgets the rows from this one on.
+    fn cut(&mut self, end: u32) {
+        self.open.retain(|(row, _), _| *row < end);
+        self.empty_text.retain(|(row, _)| *row < end);
+        self.below.retain(|first| self.moved[first].0 < end);
+        bands::cut(&mut self.bands, end);
+    }
+
+    /// Writes the tables. Returns what they keep to themselves and how many cells they hold or,
+    /// where a limit is reached, the row that the sheet has to end with. What is written is of no
+    /// use then.
+    fn write(
+        &self,
+        out: &mut Builder,
+        session: &mut Session,
+        book: &mut Book<'_>,
+        opts: &FormatOptions,
+        behind: &dyn Fn() -> usize,
+    ) -> Result<std::result::Result<(Unseen, usize), End>> {
+        let (name, hidden) = (self.name, self.hidden);
+        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
+        if let Some(book) = &mut session.book {
+            book.looks(cells.styles());
+        }
+        let styles = styles(cells.styles());
+        let mut unseen = Unseen::new(self.spans.clone(), secret(hidden, cells.styles()));
+        self.below.iter().for_each(|&first| unseen.under(first));
+        let mut read = || {
+            let cell = cells.next_cell_with_style_id().map_err(invalid)?;
+            Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
+        };
+        let mut order = Order::new(&self.moved);
+        let mut next = order.next(&mut read)?;
+        let mut names = Names::default();
+        let (mut held, mut empty) = (0, self.empty_text.len());
+        let mut gauge = match &session.book {
+            // It keeps positions in 32 bits.
+            Some(book) => {
+                let max_output_bytes = out.limits.max_output_bytes.min(u32::MAX as usize);
+                let limits = Limits {
+                    max_output_bytes,
+                    ..out.limits
+                };
+                Gauge::bytes(&limits, book.used())
+            }
+            None => Gauge::bytes(&out.limits, out.doc.content.len()),
+        };
+        for band in &self.bands {
+            if let Some(book) = &mut session.book {
+                book.block(band, hidden);
+            }
+            let mut writer = match session.book {
+                Some(_) => None,
+                None => Some(Writer::new(out, name, band)?),
+            };
+            for &r in &band.rows {
+                doctwill_core::cancel::check()?;
+                let mut values = Vec::new();
+                let mut room = out.limits.max_output_bytes;
+                while let Some(((i, c), (cell, style))) = &next {
+                    let (i, c) = (*i, *c);
+                    if i > r {
+                        break;
+                    }
+                    let formula = self.open.get(&(i, c));
+                    let holds = !blank(cell.get_value()) || formula.is_some();
+                    let value = formula.is_none().then(|| cell.get_value());
+                    if !holds && self.empty_text.contains(&(i, c)) {
+                        empty -= 1;
+                        unseen.protect((i, c), *style);
+                        unseen.below((i, c));
+                    }
+                    if i == r && holds && !hidden.contains(r, c) {
+                        held += 1;
+                        let text = unseen.text((r, c), value, *style, styles.get(*style), opts);
+                        if let Some(mut text) = text {
+                            if let Some(formula) = formula.filter(|_| unseen.tells((r, c))) {
+                                text += formula;
+                            }
+                            match &mut session.book {
+                                Some(book) => {
+                                    match unseen.words.get(&(r, c)) {
+                                        Some(words) => {
+                                            let words = DataRef::SharedString(words);
+                                            book.cell((r, c), &words, *style, &text);
+                                        }
+                                        None => {
+                                            book.cell((r, c), cell.get_value(), *style, &text);
+                                        }
+                                    }
+                                    if let Some(end) = gauge.end(book.used(), r, behind) {
+                                        return Ok(Err(end));
+                                    }
+                                }
+                                None => {
+                                    let Some(rest) = room.checked_sub(text.len()) else {
+                                        return Ok(Err(gauge.full(r)));
+                                    };
+                                    room = rest;
+                                    let look = styles.get(*style);
+                                    let stored = value.filter(|_| out.include_table_cells);
+                                    let stored = stored.and_then(|value| {
+                                        display::stored(value, look, opts, &text)
+                                    });
+                                    values.push((c, text, stored));
+                                }
+                            }
+                        }
+                    }
+                    next = order.next(&mut read)?;
+                }
+                if let Some(writer) = &mut writer
+                    && let Some(end) = writer.fits(out, &mut values, &mut gauge, r, behind)?
+                {
+                    return Ok(Err(end));
+                }
+            }
+            if let Some(writer) = writer
+                && let Some(end) = writer.ends(out, &mut names, &gauge)?
+            {
+                return Ok(Err(end));
+            }
+        }
+        // There need not be any visible band after a formula returning "".
+        while empty > 0 {
+            let Some((position, (_, style))) = next else {
+                break;
+            };
+            if self.empty_text.contains(&position) {
+                empty -= 1;
+                unseen.protect(position, style);
+                unseen.below(position);
+            }
+            next = order.next(&mut read)?;
+        }
+        Ok(Ok((unseen, held)))
+    }
 }
 
 #[cfg(test)]

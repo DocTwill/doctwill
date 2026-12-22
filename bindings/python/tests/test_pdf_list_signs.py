@@ -40,6 +40,43 @@ def test_a_sign_of_other_texts_marks_items_where_lines_show_a_list(tmp_path: Pat
     assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", sign)
 
 
+def test_the_middle_dot_of_japanese_touches_the_words_of_its_item(tmp_path: Path):
+    lines = [[BEFORE], *([0, words] for words in GOODS)]
+    assert LIST in document(tmp_path, lines, "ABCDEF+Garamond", "・")
+
+
+def test_items_with_the_letter_o_keep_their_dashes_on_a_page_of_short_lines(tmp_path: Path):
+    """The letter is no part of the text, so a page with a dash in its place has lost nothing."""
+    words = [
+        f"{kind} {place}"
+        for kind in ("Flour", "Butter", "Honey")
+        for place in ("in sacks", "in jars", "in boxes")
+    ]
+    runs = body(72, BEFORE)
+    for n, item in enumerate(words):
+        runs += [(72, 90 + 14 * n, "Courier", 11, "o"), (90, 90 + 14 * n, "Helvetica", 11, item)]
+    assert "\n".join(f"- {item}" for item in words) in page(tmp_path, runs)
+
+
+@pytest.mark.parametrize("sign", ["o", "–"])
+def test_a_page_whose_lines_are_written_again_keeps_the_items_of_its_lists(tmp_path: Path, sign):
+    """The sign of an amount that stands alone is lost at first, so that the lines are read again."""
+    runs = body(72, BEFORE)
+    for n, words in enumerate(GOODS):
+        font = "Courier" if sign == "o" else "Helvetica"
+        runs += [(72, 90 + 14 * n, font, 11, sign), (90, 90 + 14 * n, "Helvetica", 11, words)]
+    for n, (words, amount) in enumerate([("Flour", "1,250.00"), ("Butter", "310.50"), ("Honey", "98.75")]):
+        y = 160 + 20 * n
+        runs += [
+            (72, y, "Helvetica", 11, words),
+            (300, y, "Helvetica", 11, "€"),
+            (420, y, "Helvetica", 11, amount),
+        ]
+    text = page(tmp_path, runs)
+    assert "€" in text
+    assert LIST in text.replace("\n\n-", "\n-")
+
+
 def test_the_boxes_of_a_form_stay_beside_their_words(tmp_path: Path):
     lines = [[BEFORE], [0, "  Flour from the mill"], [1, "  Honey from the garden"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐☑")
@@ -66,6 +103,25 @@ def test_a_dash_that_stands_for_no_amount_is_no_item(tmp_path: Path):
     lines = page(tmp_path, runs).split("\n")
     assert "Honey 1,775.87" in lines
     assert not [line for line in lines if line.startswith("-")]
+
+
+def test_a_dash_without_words_below_an_item_is_no_item(tmp_path: Path):
+    runs = [*body(72, BEFORE), *body(88, "•"), *body(88, "Repairs of the year", x=90)]
+    runs += [*body(104, "-", "-", "-", x=112), *body(160, BEFORE)]
+    lines = page(tmp_path, runs).split("\n")
+    assert [line for line in lines if line.startswith(("-", " "))] == ["- Repairs of the year"]
+
+
+def test_a_circle_in_the_place_of_a_word_is_no_sign_of_a_list(tmp_path: Path):
+    lines = [
+        [0, 0, "ville, the ", 0, "th of May"],
+        [0, "h", 0, " in the evening"],
+        [0, "Flour for ", 0, "ville"],
+    ]
+    text = document(tmp_path, [[BEFORE], [], *lines, [], [BEFORE]], "ABCDEF+Garamond", "○")
+    assert "○○ville, the ○th of May" in text
+    assert "○h○ in the evening" in text
+    assert "- Flour for ○ville" in text
 
 
 def test_a_row_of_boxes_is_no_item(tmp_path: Path):
@@ -117,6 +173,29 @@ def test_the_lines_of_a_dialogue_keep_their_dashes(tmp_path: Path):
     assert "\n- " not in text
 
 
+def test_the_same_sign_at_both_ends_of_a_line_adorns_it(tmp_path: Path):
+    lines = [[BEFORE], [], [0, " The goods of the year ", 0], [], [BEFORE]]
+    assert "\nThe goods of the year\n" in document(tmp_path, lines, "ABCDEF+Garamond", "*")
+    # The hyphen of a word that goes on in the next line is no such sign.
+    lines = [[BEFORE], [0, " the keys of the ware-"], ["house and of the mill"], [BEFORE]]
+    assert "- the keys of the warehouse and of the mill" in document(tmp_path, lines, "ABCDEF+Garamond", "-")
+
+
+def test_an_item_goes_on_behind_the_dash_at_the_end_of_its_line(tmp_path: Path):
+    lines = [
+        "- flour - one sack from the mill by the river, and one from the town;",
+        "- butter, which is kept in the cold cellar of the lodge by the gate -",
+        "two boxes from the farm on the hill;",
+        "- honey - ten jars from the garden.",
+    ]
+    text = page(tmp_path, [*body(72, "The cart brings on Monday:"), *body(86, *lines)])
+    items = [line for line in text.split("\n") if line.startswith("- ")]
+    assert len(items) == 3
+    assert items[1].startswith("- butter, which") and items[1].endswith(
+        "two boxes from the farm on the hill;"
+    )
+
+
 def test_the_words_between_dots_are_no_items(tmp_path: Path):
     line = "•  Flour  •  Butter  •  Honey  •  Salt  •"
     text = page(tmp_path, body(72, BEFORE, line, BEFORE))
@@ -153,6 +232,14 @@ def test_a_number_behind_other_words_begins_no_item(tmp_path: Path):
     assert "# Meeting of [4. January 2021](https://lodge.example/4)\n" in text
 
 
+@pytest.mark.parametrize(
+    ("words", "heading"), [("Section 1. Goods of the year", True), ("Table 1. Goods of the year", False)]
+)
+def test_the_number_of_a_table_makes_no_heading(tmp_path: Path, words, heading):
+    runs = [(72, 72, "Helvetica-Bold", 14, words), *body(100, *[BEFORE] * 4)]
+    assert page(tmp_path, runs).startswith("#") is heading
+
+
 def test_the_numbers_of_items_are_not_bold(tmp_path: Path):
     runs = body(72, BEFORE)
     for n, words in enumerate(GOODS, 1):
@@ -173,3 +260,10 @@ def test_a_date_in_bold_type_stays_as_it_is(tmp_path: Path):
         (150, 100, "Helvetica", 11, "the kitchen opens"),
     ]
     assert "**19. May 2021** the kitchen opens" in page(tmp_path, runs)
+
+
+def test_a_box_before_an_amount_is_shown_once(tmp_path: Path):
+    """No dash stands before an amount, which would look like a debt. The star is the sign of the item."""
+    lines = [[BEFORE], [0, "  Flour from the mill"], [0, "  $10.00 for the school"], [BEFORE]]
+    text = document(tmp_path, lines, "ABCDEF+Garamond", "❏")
+    assert "\n* $10.00 for the school\n" in text

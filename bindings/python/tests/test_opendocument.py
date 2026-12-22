@@ -867,9 +867,12 @@ def test_long_values_of_repeated_cells_stay_within_the_output_limit():
     keys = (
         f'office:value-type="time" office:time-value="PT{hours}H00M00S" table:number-columns-repeated="9000"'
     )
-    sheet = table(row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
-    with pytest.raises(doctwill.DocumentError, match="max_output_bytes"):
-        load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    sheet = table(row("a"), row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
+    doc = load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    assert doc.warnings == [
+        "Left out the rows of sheet Data from row 2 on: max_output_bytes (1048576) is reached."
+    ]
+    assert doc.content.endswith("| a |\n| --- |") and hours not in str(doc.to_dict())
 
 
 def test_divided_cell_stays_in_its_cell():
@@ -911,8 +914,12 @@ def test_overlapping_merges_keep_the_document(fmt):
     ],
 )
 def test_huge_claims_fail_cleanly(fmt, grid):
-    with pytest.raises(doctwill.LimitError):
-        load(fmt, grid)
+    try:
+        doc = load(fmt, grid)
+    except doctwill.LimitError:
+        return
+    # The rows of a worksheet are told up to the limit.
+    assert fmt == "ods" and doc.metadata["incomplete"] and any("is reached" in w for w in doc.warnings)
 
 
 def test_excess_sheet_repeats_leave_the_stored_values_and_next_rows():
@@ -966,8 +973,9 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
     doc = doctwill.load_bytes("range.ods", packaged(setting))
     assert "There" in doc.content and "Last" in doc.content
     assert "Table A" not in doc.content
-    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
-        doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=1 << 20)
+    # Nobody reads the ranges, so they do not count.
+    short = doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=2 << 20)
+    assert short.to_dict() == doc.to_dict() and not doc.warnings
     with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
         doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))
     doc = doctwill.load_bytes("blank.ods", packaged("", "<table:table-cell/>" * 260_000))
@@ -979,10 +987,10 @@ def test_empty_repeats_keep_their_position_and_populated_repeats_are_bounded():
     doc = load("ods", table(empty, row("Anchor")), max_blocks=3, max_cells=2)
     assert "Anchor" in doc.content
     assert doc.tables[0]["range"].startswith("A700001")
-    with pytest.raises(doctwill.LimitError, match="max_blocks"):
-        load(
-            "ods", table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50)), max_blocks=10
-        )
+    grid = table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50))
+    doc = load("ods", grid, max_blocks=10)
+    assert doc.warnings == ["Left out the rows of sheet Data from row 10 on: max_blocks (10) is reached."]
+    assert doc.tables[0]["range"] == "A1:C9" and len(doc.blocks) == 10
 
 
 def test_empty_claims_cost_nothing():

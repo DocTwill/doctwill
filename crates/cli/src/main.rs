@@ -103,7 +103,23 @@ struct Args {
     /// OpenDocument package parts (otherwise 100,000).
     #[arg(long)]
     max_entries: Option<usize>,
+    /// Limit the blocks of a document. Each row of a table is one (default 1,000,000).
+    #[arg(long)]
+    max_blocks: Option<usize>,
+    /// Limit the cells of its tables (default 10,000,000).
+    #[arg(long)]
+    max_cells: Option<usize>,
 }
+
+/// The limits above, by the names that an error gives them.
+const LIMITS: [&str; 6] = [
+    "max_input_bytes",
+    "max_output_bytes",
+    "max_archive_bytes",
+    "max_entries",
+    "max_blocks",
+    "max_cells",
+];
 
 fn to(name: &str) -> std::result::Result<doctwill::Output, String> {
     name.parse().map_err(|e: Error| e.to_string())
@@ -120,8 +136,15 @@ fn warn(doc: &Document, ocr: bool) {
     }
 }
 
-/// The sentence of an error. For a folder it says how to read the files in it.
+/// The sentence of an error. For a folder it says how to read the files in it,
+/// for a limit which option takes a larger one.
 fn explain(error: &Error) -> String {
+    if let Error::Limit(name, _) = error
+        && LIMITS.contains(name)
+    {
+        let option = name.replace('_', "-");
+        return format!("{error}. Use --{option} to allow more.");
+    }
     if let Error::Io(cause) = error
         && cause.kind() == io::ErrorKind::IsADirectory
         && let Some(PathError { path, .. }) = cause.get_ref().and_then(|e| e.downcast_ref())
@@ -172,6 +195,12 @@ fn run(args: Args) -> Result<bool> {
     }
     if let Some(value) = args.max_entries {
         limits.set_max_entries(value);
+    }
+    if let Some(value) = args.max_blocks {
+        limits.max_blocks = value;
+    }
+    if let Some(value) = args.max_cells {
+        limits.max_cells = value;
     }
     loader.options.strict_jsonl = args.strict_jsonl;
     if let Some(c) = args.delimiter {

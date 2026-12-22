@@ -57,7 +57,8 @@ def style_sheet(styles):
 
 def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks=()):
     """`stories` holds the runs of each story, (text, properties), `tables` more of the table stream. `marks` gives
-    every paragraph its style and its properties, for the `styles` of `style_sheet`."""
+    every paragraph its style and its properties, for the `styles` of `style_sheet`. A font is a name, or a name and
+    the number of its character set, which is 2 for symbols."""
     runs = [run for at in range(BODY, HEADER_BOXES + 1, 4) for run in stories.get(at, [])]
     if len(stories) > 1:
         runs.append(("\r", b""))
@@ -78,12 +79,16 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     text = "".join(text for text, _ in runs)
     body = text.encode("utf-16-le" if wide else "cp1252")
     body += bytes(-len(body) % 512)
-    names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
+    faces = [(font, 0) if isinstance(font, str) else font for font in fonts]
+    names = [bytes([0, 0, 0, kind]) + bytes(35) + name.encode("utf-16-le") + bytes(2) for name, kind in faces]
     place = start if wide else 2 * start | 0x40000000
     if marks:
         stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f\x07")]
-        page += paragraph_page(stops, marks)
-        paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
+        firsts = range(0, len(marks), 8)
+        page += b"".join(paragraph_page(stops[i : i + 9], marks[i : i + 8]) for i in firsts)
+        places = [*(stops[i] for i in firsts), stops[-1]]
+        numbers = range((start + len(body)) // 512 + 1, (start + len(body)) // 512 + 1 + len(firsts))
+        paragraphs = struct.pack(f"<{len(places) + len(numbers)}I", *places, *numbers)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
     for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
@@ -196,6 +201,75 @@ def test_characters_inserted_from_a_symbol_font(tmp_path, wide):
 
 
 @pytest.mark.parametrize("wide", [False, True])
+def test_signs_of_an_unknown_symbol_font_of_word_97_are_no_letters(tmp_path, wide):
+    """The font draws an ornament for the code of a letter, and nobody has listed which."""
+    fonts = ["Symbol", ("Ornaments", 2), "Company Letters"]
+    body = [
+        ("Berg", b""),
+        ("(", symbol(1, 0xF072)),
+        (" und Tal (", b""),
+        ("(", symbol(0, 0xF061)),
+        ("(", symbol(2, 0xF041)),
+        # The code of a bullet in Symbol is one of its own signs here, but a blank is a blank in every font.
+        ("(", symbol(1, 0xF0B7)),
+        ("(", symbol(1, 0xF020)),
+        ("x) \r", b""),
+    ]
+    path = tmp_path / "ornaments.doc"
+    path.write_bytes(word_97({BODY: body}, fonts, wide))
+    doc = doctwill.load(path)
+    assert "Berg und Tal (αA x)" in doc.content
+    assert [
+        said
+        for said in doc.warnings
+        if "symbol fonts" in said and "Ornaments" in said and "Letters" not in said
+    ]
+    # A note with such a mark has a number of its own instead.
+    mill = note("footnote", " Of oak.", symbol(1, 0xF043), mark="(")
+    path.write_bytes(noted([("Mill", b""), mill, (".\r", b"")], fonts=fonts, wide=wide))
+    assert doctwill.load(path).content.split("\n\n") == ["Mill[^1].", "[^1]: Of oak."]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
+    """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
+    fonts = [
+        "Times New Roman",
+        "Symbol",
+        "WP MathA",
+        "WP TypographicSymbols",
+        "Wingdings",
+        ("Monotype Sorts", 2),
+    ]
+
+    def drawn(font, text):
+        return text, struct.pack("<HH", 0x4A4F, font)
+
+    body = [("5 ", b""), drawn(1, "m"), ("g, 6 ", b""), drawn(2, "F"), ("g, ", b""), drawn(2, "#")]
+    body += [(" 7, ", b""), drawn(3, "A"), ("NHTSA", b""), drawn(3, "="), ("s", b""), drawn(3, "@")]
+    body += [
+        (" Box ", b""),
+        drawn(4, "\uf06e" if wide else "n"),
+        (" (", b""),
+        ("(", symbol(5, 0xF072)),
+        drawn(0, " m)\r"),
+    ]
+    path = tmp_path / "dose.doc"
+    path.write_bytes(word_97({BODY: body}, fonts, wide))
+    doc = doctwill.load(path)
+    assert doc.content.lstrip("# ") == "5 μg, 6 µg, ≤ 7, “NHTSA’s” Box ◼ (❒ m)"
+    assert not [said for said in doc.warnings if "symbol fonts" in said]
+    # More signs than a text with one byte a character has room for keep their letters.
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    path.write_bytes(word_97({BODY: [drawn(1, letters), (" end\r", b"")]}, fonts, wide))
+    shown = doctwill.load(path).content.lstrip("# ")
+    assert len(shown) == 30 and shown.endswith(" end")
+    signs = "αβχδεφγηιϕκλμνοπθρστυϖωξψζ"
+    assert all(sign in (letter, greek) for sign, letter, greek in zip(shown, letters, signs))
+    assert sum(map(str.__eq__, shown, signs)) >= (26 if wide else 10)
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_a_word_97_file_with_many_symbols(tmp_path, wide):
     # The controls that stand in for the signs of a text with one byte a character run out here.
     signs = "αβχδεφγηιϕκλμνοπ"
@@ -242,7 +316,9 @@ def noted(body, authors=(), late=0, **more):
             sign = mark or ("\5" if kind == "comment" else "\2")
             runs.append((sign, properties if mark else SPECIAL + properties))
             text = [(text, b"")] if isinstance(text, str) else text
-            texts.setdefault(kind, []).append([(sign, b""), *text, ("\r", b"")])
+            # A mark from a symbol font is one in the text of the note too.
+            own = properties if mark == "(" else b""
+            texts.setdefault(kind, []).append([(sign, own), *text, ("\r", b"")])
             about = (
                 struct.pack("<H", 0 if mark else 1)
                 if kind != "comment"
@@ -404,7 +480,7 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
-        ("NOTES\r", 0, "## NOTES"),
+        ("NOTES\r", 0, "### NOTES"),
         (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),

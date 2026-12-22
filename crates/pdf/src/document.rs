@@ -397,7 +397,7 @@ struct PageSpans {
 }
 
 /// What a page has beside its spans.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PageRest {
     pub drawings: Arc<Vec<Vec<TextSpan>>>,
     /// The raised and lowered runs, which the spans no longer tell: they stand
@@ -413,6 +413,7 @@ pub struct HeaderPage(Option<(RawPage, bool)>);
 /// a page may have many fewer spans than the buffer originally held.
 struct PendingPage {
     spans: Box<[TextSpan]>,
+    drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<PendingGlyphs>,
     raised: Option<Scripts>,
 }
@@ -421,7 +422,7 @@ impl PendingPage {
     fn into_raw(self) -> RawPage {
         RawPage {
             spans: self.spans.into_vec(),
-            drawings: Vec::new(),
+            drawings: self.drawings,
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
             raised: self.raised,
         }
@@ -563,14 +564,14 @@ impl PendingSpans {
         }
     }
 
-    fn keep(
-        &mut self,
-        page: usize,
-        spans: Vec<TextSpan>,
-        glyphs: Option<Vec<TextChar>>,
-        raised: Option<Scripts>,
-    ) {
-        if spans.is_empty() {
+    fn keep(&mut self, page: usize, raw: RawPage) {
+        let RawPage {
+            spans,
+            drawings,
+            glyphs,
+            raised,
+        } = raw;
+        if spans.is_empty() && drawings.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
@@ -578,7 +579,11 @@ impl PendingSpans {
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
             + spans.len() * std::mem::size_of::<TextSpan>()
             + raised.as_ref().map_or(0, Scripts::bytes);
-        for span in &spans {
+        for drawing in &drawings {
+            bytes += drawing.capacity() * std::mem::size_of::<TextSpan>()
+                + 4 * std::mem::size_of::<Vec<TextSpan>>();
+        }
+        for span in spans.iter().chain(drawings.iter().flatten()) {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
                 + (span.char_widths.capacity() + span.char_x_offsets.capacity())
@@ -604,11 +609,35 @@ impl PendingSpans {
             page,
             PendingPage {
                 spans: spans.into_boxed_slice(),
+                drawings,
                 glyphs,
                 raised,
             },
         );
     }
+}
+
+/// Sort the letters of a page by their height, the lowest first, letters of one
+/// height in the order that they have. They come line by line from the top, so
+/// mostly the lines only have to change places.
+fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
+    let compare = |a: u32, b: u32| crate::utils::safe_float_cmp(y(a), y(b));
+    if letters.is_sorted_by(|&a, &b| compare(a, b).is_ge()) {
+        letters.reverse();
+        letters
+            .chunk_by_mut(|&a, &b| compare(a, b).is_eq())
+            .for_each(<[u32]>::reverse);
+    } else {
+        letters.sort_by(|&a, &b| compare(a, b));
+    }
+}
+
+/// Modified by DocTwill: whether content can draw a picture, by its name or
+/// inline. An operator cannot be there without its letters, and most pages of
+/// text have neither. Those are not parsed to look for pictures.
+fn may_draw_pictures(content: &[u8]) -> bool {
+    let holds = |operator: &[u8]| memchr::memmem::find(content, operator).is_some();
+    holds(b"Do") || holds(b"BI")
 }
 
 /// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
@@ -753,6 +782,12 @@ pub struct PdfDocument {
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
     tag_ordered: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: the pages that are known to have no form field.
+    pub(crate) without_fields: Mutex<HashSet<usize>>,
+    /// Modified by DocTwill: how many filled fields a viewer hides, by page.
+    pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// Modified by DocTwill: whether the file says that it has a form.
+    pub(crate) has_form: std::sync::OnceLock<bool>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -1534,6 +1569,9 @@ impl PdfDocument {
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
             tag_ordered: Mutex::default(),
+            without_fields: Mutex::default(),
+            hidden_fields: Mutex::default(),
+            has_form: std::sync::OnceLock::new(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -1862,6 +1900,7 @@ impl PdfDocument {
         if compact && program.len() > 4 && program[0] == 1 {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
+        crate::fonts::font_dict::sort_tables(&mut program);
         let program = Arc::new(program);
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)
@@ -2860,6 +2899,52 @@ impl PdfDocument {
         spans.clone_from_slice(&reordered);
     }
 
+    /// Modified by DocTwill: the lines of `column` that go on below a line of a
+    /// row. The second line of a title that hangs beside its number stands
+    /// between the numbers, as the label of several rows does, but the line
+    /// right above it, at the same left edge, has a number beside it.
+    fn hanging_lines(
+        spans: &[crate::layout::TextSpan],
+        column: &[usize],
+        in_row: impl Fn(f32) -> bool,
+    ) -> std::collections::HashSet<usize> {
+        // Runs of one line between a line and the one above it, at most.
+        const BETWEEN: usize = 8;
+        let mut lines = column.to_vec();
+        lines.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
+        let mut hanging = std::collections::HashSet::new();
+        for (at, &i) in lines.iter().enumerate() {
+            let (line, em) = (&spans[i].bbox, spans[i].font_size);
+            let above = lines[..at].iter().rev().take(BETWEEN).find(|&&j| {
+                let (edge, step) = (spans[j].bbox.x - line.x, spans[j].bbox.y - line.y);
+                edge.abs() <= 0.1 * em && step > 0.5 * em && step <= 1.5 * em
+            });
+            if above.is_some_and(|j| in_row(spans[*j].bbox.y) || hanging.contains(j)) {
+                hanging.insert(i);
+            }
+        }
+        hanging
+    }
+
+    /// Modified by DocTwill: whether a run reaches across the fields of the row
+    /// above or below it. The label of several rows stands beside them. A line of
+    /// a paragraph whose other lines are cut into runs reaches across those, and
+    /// so does a title between the rows of a table. `rows` has the runs of the
+    /// dense column from the top down.
+    fn reaches_across(spans: &[crate::layout::TextSpan], rows: &[usize], i: usize) -> bool {
+        // The runs of one row that are looked at.
+        const FIELDS: usize = 64;
+        let (line, em) = (&spans[i].bbox, spans[i].font_size);
+        let at = rows.partition_point(|&j| spans[j].bbox.y > line.y);
+        let crossed = |row: &mut dyn Iterator<Item = &usize>| {
+            let mut row = row.take(FIELDS).map(|&j| &spans[j].bbox).peekable();
+            let y = row.peek().map_or(0.0, |b| b.y);
+            row.take_while(|b| (b.y - y).abs() <= 0.1 * em)
+                .any(|b| line.x < b.x - em && line.right() > b.x + em)
+        };
+        crossed(&mut rows[..at].iter().rev()) || crossed(&mut rows[at..].iter())
+    }
+
     pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
         use std::collections::HashMap;
 
@@ -3014,12 +3099,14 @@ impl PdfDocument {
         // it belongs to has at least two entries inside that range —
         // single-span sparse cells are almost always stray annotations,
         // not labels.
-        let mut labels: Vec<usize> = Vec::new();
+        let (mut labels, mut across): (Vec<usize>, usize) = (Vec::new(), 0);
+        let mut rows = dense_col.clone();
+        rows.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
         for col in &columns {
             if col.len() < 2 || col.len() * 2 >= max_count {
                 continue;
             }
-            let in_data: Vec<usize> = col
+            let mut in_data: Vec<usize> = col
                 .iter()
                 .copied()
                 .filter(|&i| {
@@ -3034,11 +3121,21 @@ impl PdfDocument {
                         && !numbered_excluded.contains(&i)
                 })
                 .collect();
-            if in_data.len() >= 2 {
-                labels.extend(in_data);
+            let all = in_data.len();
+            in_data.retain(|&i| !Self::reaches_across(spans, &rows, i));
+            across += all - in_data.len();
+            if in_data.len() < 2 {
+                continue;
+            }
+            let hanging = Self::hanging_lines(spans, col, |y| dense_bands.contains(&band_of(y)));
+            let labelled = in_data.iter().filter(|i| !hanging.contains(i));
+            if labelled.clone().count() >= 2 {
+                labels.extend(labelled);
             }
         }
-        if labels.is_empty() {
+        // Modified by DocTwill: a page with as many lines across the fields as
+        // labels beside them is text with its headings.
+        if labels.is_empty() || across >= labels.len() {
             return;
         }
 
@@ -5405,9 +5502,7 @@ impl PdfDocument {
         // AND /MarkInfo /Suspects is not true. Suspect documents fall through to
         // the geometric `else` arm below, the spec-correct behaviour.
         let cached_tree = self.struct_tree_trustworthy();
-        let widget_spans = self.widget_spans_in_frame(page_index, reading_frame);
 
-        // Table detection uses base spans only (no widget spans).
         let tables = if options.extract_tables {
             // text_fallback=false: extract_text preserves the pre-v0.3.47 behaviour
             // where line-less pages return no tables. Only the structured-output
@@ -5420,9 +5515,7 @@ impl PdfDocument {
             Vec::new()
         };
 
-        let mut all_spans = base_spans;
-        Self::append_dedup_widget_spans(&mut all_spans, widget_spans);
-
+        let all_spans = base_spans;
         if all_spans.is_empty() {
             let page = self.page(page_index)?;
             let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
@@ -6102,6 +6195,7 @@ impl PdfDocument {
             }
 
             // RTL correction
+            Self::order_placed_lines(&mut spans);
             Self::reverse_rtl_visual_order_runs(&mut spans);
 
             // Filter out invalid spans
@@ -6215,7 +6309,9 @@ impl PdfDocument {
                     }
                 }
 
-                if let Some(prev) = &prev_span {
+                if (prev_span.as_ref()).is_some_and(|prev| Self::follows_in_line(prev, span)) {
+                    // Nothing stands between them.
+                } else if let Some(prev) = &prev_span {
                     let prev_end_x = prev.bbox.x + prev.bbox.width;
                     let span_end_x = span.bbox.x + span.bbox.width;
                     // Containment check: skip a span only if it is geometrically
@@ -6410,6 +6506,7 @@ impl PdfDocument {
                                 text.push('\n');
                             }
                         } else if prev.font_name != span.font_name
+                            && !Self::one_formula(prev, span, gap)
                             && span_end_x > prev_end_x + 0.5
                             && !text.ends_with(' ')
                             && !text.ends_with('\n')
@@ -6482,6 +6579,11 @@ impl PdfDocument {
                         if !text.ends_with('\n') {
                             text.push('\n');
                         }
+                    } else if gap > 0.0
+                        && prev.font_name != span.font_name
+                        && Self::one_formula(prev, span, gap)
+                    {
+                        // Modified by DocTwill: less than a blank.
                     } else if prev.font_name != span.font_name
                         && gap > 0.5
                         && gap < prev.font_size.max(span.font_size).max(6.0) * 3.0
@@ -6714,6 +6816,29 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Put the runs of each line that the extractor has read as a whole, with
+    /// its numbers, signs and Latin words, one after the other as they are read.
+    fn order_placed_lines(spans: &mut [TextSpan]) {
+        let same_line = |a: &TextSpan, b: &TextSpan| {
+            let em = a.font_size.max(b.font_size).max(1.0);
+            a.rtl_place.is_some() == b.rtl_place.is_some()
+                && (a.bbox.y - b.bbox.y).abs() <= 0.5 * em
+        };
+        for line in spans.chunk_by_mut(same_line) {
+            if line[0].rtl_place.is_some() {
+                line.sort_by_key(|s| s.rtl_place);
+            }
+        }
+    }
+
+    /// Whether `next` goes on in the stretch of a right-to-left line where
+    /// `prev` ends. The two hold the blank between them, if there is one.
+    fn follows_in_line(prev: &TextSpan, next: &TextSpan) -> bool {
+        (prev.rtl_place.zip(next.rtl_place)).is_some_and(|((line, at), (other, start))| {
+            line == other && at as usize + prev.text.chars().count() == start as usize
+        })
+    }
+
     /// Reverse visual-order RTL character runs to logical reading order.
     ///
     /// Some PDFs position Arabic/Hebrew characters individually left-to-right
@@ -6754,6 +6879,7 @@ impl PdfDocument {
             // whitespace so per-word logical spans are left untouched.
             let has_internal_whitespace = span.text.trim().chars().any(|c| c.is_whitespace());
             if !span.rtl_draw_logical
+                && span.rtl_place.is_none()
                 && has_presentation_form
                 && has_internal_whitespace
                 && total >= 4
@@ -6774,7 +6900,7 @@ impl PdfDocument {
         let is_rtl_word = |s: &TextSpan| {
             let mut has_rtl = false;
             for c in s.text.chars() {
-                if c.is_ascii_alphabetic() {
+                if c.is_ascii_alphabetic() || s.rtl_place.is_some() {
                     return false; // Latin letter → not a pure-RTL word
                 }
                 if is_rtl_text(c as u32) {
@@ -6818,6 +6944,7 @@ impl PdfDocument {
         while i < spans.len() {
             // Check if this span starts an RTL single-char run
             let is_short_rtl = !spans[i].rtl_draw_logical
+                && spans[i].rtl_place.is_none()
                 && spans[i].text.chars().count() <= 2
                 && spans[i].text.chars().any(|c| is_rtl_text(c as u32));
 
@@ -7297,6 +7424,22 @@ impl PdfDocument {
                 }
                 n >= 3
             }
+    }
+
+    /// Modified by DocTwill: whether two runs in different fonts stand together
+    /// without a blank, as in a formula. TeX adds the slant of a letter behind it
+    /// and half a point behind an index. That is less than a blank, and a bracket,
+    /// a comma or an exponent goes on with the letter. An exponent begins where
+    /// the index of its letter does, and an accent where its letter does.
+    fn one_formula(prev: &TextSpan, span: &TextSpan, gap: f32) -> bool {
+        if gap < 0.0 {
+            return span.bbox.x - prev.bbox.x <= 0.35 * span.font_size;
+        }
+        let em = prev.font_size.max(span.font_size);
+        gap <= 0.15 * em
+            && (span.font_size < 0.85 * em
+                || span.text.starts_with(|c| "()[]{}⟨⟩,.;:!?′″".contains(c))
+                || prev.text.ends_with(['(', '[', '{', '⟨']))
     }
 
     /// # Returns
@@ -8246,7 +8389,7 @@ impl PdfDocument {
         // the same document, so a blanket word reversal would corrupt the
         // logical ones.) A visual string that has already been put into
         // reading order also has its first character at the right.
-        if span.rtl_draw_logical || Self::has_rtl_origins(span) {
+        if span.rtl_draw_logical || span.rtl_place.is_some() || Self::has_rtl_origins(span) {
             Self::push_span_text(out, span);
             return;
         }
@@ -8572,77 +8715,6 @@ impl PdfDocument {
         10.0 // default
     }
 
-    /// Extract widget annotation values as TextSpans positioned at their /Rect locations.
-    ///
-    /// Converts each widget annotation's field value into a `TextSpan` with the annotation's
-    /// bounding box. These spans merge naturally with content stream spans and get positioned
-    /// correctly by existing layout algorithms.
-    /// Widget annotation spans in the same frame as the caller's page spans.
-    ///
-    /// A widget's `/Rect` is page-space (ISO 32000-1:2008 §12.5.2), so on a page
-    /// whose spans were mapped into a rotated reading frame the two are not
-    /// comparable: appending unmapped widget spans to mapped page spans puts
-    /// two coordinate frames in one vector, and the field value sorts into a
-    /// position belonging to some other field.
-    fn widget_spans_in_frame(
-        &self,
-        page_index: usize,
-        frame: Option<ReadingFrame>,
-    ) -> Vec<TextSpan> {
-        let mut spans = self.extract_widget_spans(page_index);
-        if let Some(f) = frame {
-            for s in &mut spans {
-                f.map_span_origin(s);
-            }
-        }
-        spans
-    }
-
-    /// Append widget spans while skipping any widget whose text duplicates text
-    /// already painted by the page content stream inside the same widget `/Rect`
-    /// (e.g. pdflatex/Acrobat pushbuttons whose caption is both drawn in the page
-    /// stream and stored in `/MK /CA` or `/AP /N`).
-    fn append_dedup_widget_spans(spans: &mut Vec<TextSpan>, widget_spans: Vec<TextSpan>) {
-        if widget_spans.is_empty() {
-            return;
-        }
-        let norm = |s: &str| -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") };
-        let base_len = spans.len();
-        for w in widget_spans {
-            let w_norm = norm(&w.text);
-            if w_norm.is_empty() {
-                continue;
-            }
-            let wx0 = w.bbox.x - 2.0;
-            let wx1 = w.bbox.x + w.bbox.width + 2.0;
-            let wy0 = w.bbox.y - 2.0;
-            let wy1 = w.bbox.y + w.bbox.height + 2.0;
-            let mut overlapping: Vec<&TextSpan> = spans[..base_len]
-                .iter()
-                .filter(|s| {
-                    !s.text.trim().is_empty()
-                        && s.bbox.x < wx1
-                        && s.bbox.x + s.bbox.width > wx0
-                        && s.bbox.y < wy1
-                        && s.bbox.y + s.bbox.height > wy0
-                })
-                .collect();
-            let already_painted = overlapping.iter().any(|s| norm(&s.text) == w_norm)
-                || (overlapping.len() >= 2 && {
-                    overlapping.sort_by(|a, b| crate::utils::safe_float_cmp(a.bbox.x, b.bbox.x));
-                    let parts: Vec<&str> = overlapping
-                        .iter()
-                        .map(|s| s.text.trim())
-                        .filter(|t| !t.is_empty())
-                        .collect();
-                    norm(&parts.join(" ")) == w_norm || norm(&parts.join("")) == w_norm
-                });
-            if !already_painted {
-                spans.push(w);
-            }
-        }
-    }
-
     /// Returns true when an annotation or widget dictionary is hidden via its
     /// `/F` flags (ISO 32000-1 §12.5.3: Invisible 0x1, Hidden 0x2, NoView 0x20,
     /// direct or indirect) or its `/OC` optional-content entry (§12.5.2).
@@ -8664,340 +8736,6 @@ impl PdfDocument {
             }
         }
         false
-    }
-
-    fn extract_widget_spans(&self, page_index: usize) -> Vec<TextSpan> {
-        use crate::extractors::forms::field_flags;
-        use crate::geometry::Rect;
-
-        let page_obj = match self.page(page_index) {
-            Ok(o) => o,
-            Err(_) => return Vec::new(),
-        };
-        let page_dict = match page_obj.as_dict() {
-            Some(d) => d,
-            None => return Vec::new(),
-        };
-
-        // Get /Annots array (may be direct or indirect)
-        let annots_arr = match page_dict.get("Annots") {
-            Some(Object::Array(arr)) => arr.clone(),
-            Some(Object::Reference(r)) => match self.load_object(*r) {
-                Ok(Object::Array(arr)) => arr,
-                _ => return Vec::new(),
-            },
-            _ => return Vec::new(),
-        };
-
-        let mut spans = Vec::new();
-        let base_sequence = 1_000_000; // high sequence number so widget spans sort after content spans at same Y
-
-        for (idx, annot_obj) in annots_arr.iter().enumerate() {
-            let annot_ref = match annot_obj {
-                Object::Reference(r) => *r,
-                _ => continue,
-            };
-            let dict = match self.load_object(annot_ref) {
-                Ok(obj) => match obj.as_dict() {
-                    Some(d) => d.clone(),
-                    None => continue,
-                },
-                Err(_) => continue,
-            };
-
-            // Only process Widget annotations
-            let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
-            if !subtype.eq_ignore_ascii_case("widget") {
-                continue;
-            }
-
-            // Check /F flags (direct or indirect) and /OC optional-content visibility.
-            if self.annotation_is_hidden(&dict) {
-                continue;
-            }
-
-            // Parse /Rect [x1, y1, x2, y2] → Rect { x, y, width, height }
-            let rect = match dict.get("Rect") {
-                Some(Object::Array(arr)) if arr.len() == 4 => {
-                    let mut coords = [0.0f32; 4];
-                    let mut ok = true;
-                    for (i, item) in arr.iter().enumerate() {
-                        match item {
-                            Object::Integer(n) => coords[i] = *n as f32,
-                            Object::Real(f) => coords[i] = *f as f32,
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !ok {
-                        continue;
-                    }
-                    let x = coords[0].min(coords[2]);
-                    let y = coords[1].min(coords[3]);
-                    let w = (coords[2] - coords[0]).abs();
-                    let h = (coords[3] - coords[1]).abs();
-                    if w < 0.1 || h < 0.1 {
-                        continue;
-                    } // skip zero-area rects
-                    Rect::new(x, y, w, h)
-                }
-                Some(Object::Reference(r)) => match self.load_object(*r) {
-                    Ok(Object::Array(arr)) if arr.len() == 4 => {
-                        let mut coords = [0.0f32; 4];
-                        let mut ok = true;
-                        for (i, item) in arr.iter().enumerate() {
-                            match item {
-                                Object::Integer(n) => coords[i] = *n as f32,
-                                Object::Real(f) => coords[i] = *f as f32,
-                                _ => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if !ok {
-                            continue;
-                        }
-                        let x = coords[0].min(coords[2]);
-                        let y = coords[1].min(coords[3]);
-                        let w = (coords[2] - coords[0]).abs();
-                        let h = (coords[3] - coords[1]).abs();
-                        if w < 0.1 || h < 0.1 {
-                            continue;
-                        }
-                        Rect::new(x, y, w, h)
-                    }
-                    _ => continue,
-                },
-                _ => continue,
-            };
-
-            // Get field type via /FT (with parent-chain inheritance)
-            let ft = dict
-                .get("FT")
-                .and_then(|o| o.as_name())
-                .map(|s| s.to_string())
-                .or_else(|| self.resolve_inherited_ft(&dict));
-
-            // Get field flags /Ff (with parent-chain inheritance)
-            let ff = dict
-                .get("Ff")
-                .and_then(|o| match o {
-                    Object::Integer(i) => Some(*i as u32),
-                    _ => None,
-                })
-                .or_else(|| self.resolve_inherited_ff(&dict));
-            let ff = ff.unwrap_or(0);
-
-            // Text from an appearance stream is painted; every other value
-            // is a text string of the file.
-            let mut painted = false;
-            // Determine display text based on field type
-            let display_text = match ft.as_deref() {
-                Some("Tx") => {
-                    // Text field: use /V string value
-                    if ff & field_flags::PASSWORD != 0 {
-                        // Password field: render as asterisks
-                        Some("********".to_string())
-                    } else {
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        match value {
-                            Some(v) if !v.trim().is_empty() => {
-                                // Bound the value to the widget's visual
-                                // capacity. Multi-line text-area fields
-                                // can hold scrollable content far larger
-                                // than the bbox visually renders; per
-                                // spec §12.7.4.3 `/V` is the field's
-                                // data, but `extract_text` semantics
-                                // target what would be visible on the
-                                // page. Truncate keeps the rendered
-                                // portion and drops the overflow.
-                                Some(Self::truncate_to_widget_capacity(
-                                    v.trim().to_string(),
-                                    &rect,
-                                ))
-                            }
-                            _ => {
-                                // Fallback: try AP stream text. Truncate
-                                // to bbox capacity — some PDFs reuse a
-                                // single Form XObject for many widgets'
-                                // `/AP /N`, pointing every widget's
-                                // appearance at the page-background
-                                // content; without the cap each widget
-                                // would extract that content once.
-                                painted = true;
-                                self.extract_text_from_ap_stream(page_index, &dict)
-                                    .and_then(|t| {
-                                        let t = t.trim().to_string();
-                                        if t.is_empty() {
-                                            return None;
-                                        }
-                                        Some(Self::truncate_to_widget_capacity(t, &rect))
-                                    })
-                            }
-                        }
-                    }
-                }
-                Some("Btn") => {
-                    if ff & field_flags::PUSH_BUTTON != 0 {
-                        // Push button: caption is in /MK /CA per PDF Spec
-                        // ISO 32000-1:2008 §12.5.6.19 (Appearance Characteristics
-                        // Dictionary). Extracting it lets screen readers
-                        // text-extraction consumers see the button label.
-                        dict.get("MK")
-                            .and_then(|mk| mk.as_dict())
-                            .and_then(|mk| Self::parse_string_value_static(mk.get("CA")))
-                            .and_then(|s| {
-                                let t = s.trim().to_string();
-                                if t.is_empty() {
-                                    None
-                                } else {
-                                    Some(t)
-                                }
-                            })
-                    } else {
-                        // Checkbox or radio button
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        let is_checked = match &value {
-                            Some(v) => {
-                                let v_lower = v.to_ascii_lowercase();
-                                v_lower != "off" && !v_lower.is_empty()
-                            }
-                            None => false,
-                        };
-                        if is_checked {
-                            // A checked box is meaningful state worth surfacing.
-                            Some("[x]".to_string())
-                        } else {
-                            // An UNCHECKED box carries no text. Emitting "[ ]"
-                            // here injected noise that pdftotext/PyMuPDF never
-                            // produce — the dominant cause of pdf_oxide being
-                            // the sole outlier on AcroForm-heavy PDFs in the
-                            // cross-corpus sweep (CORPUS-1). Emit nothing.
-                            None
-                        }
-                    }
-                }
-                Some("Ch") => {
-                    // Choice field (ISO 32000-1 §12.7.4.4 Table 231): resolve
-                    // /Opt [export, display] pairs (with /Parent inheritance) so
-                    // selected /V export values emit the user-visible display
-                    // label rather than an internal export code. Fall back to
-                    // /I selected indices when /V is absent.
-                    self.extract_choice_display_text(&dict)
-                }
-                Some("Sig") => {
-                    // Signature field: skip (no user-visible text)
-                    None
-                }
-                _ => {
-                    // Unknown field type: try /V as text
-                    Self::parse_string_value_static(dict.get("V"))
-                        .or_else(|| self.resolve_inherited_field_value(&dict))
-                        .and_then(|v| {
-                            let t = v.trim().to_string();
-                            if t.is_empty() {
-                                None
-                            } else {
-                                Some(t)
-                            }
-                        })
-                }
-            };
-
-            let text = match display_text {
-                Some(t) if !t.is_empty() => t,
-                _ => {
-                    // CORPUS-5: a widget with no extractable /V value (notably a
-                    // signature field, /FT /Sig) often carries its VISIBLE text
-                    // in the /AP/N appearance stream (e.g. "Firmato
-                    // elettronicamente da ..."). pdftotext / PyMuPDF surface it;
-                    // fall back to the appearance stream so it isn't dropped.
-                    // Fields that DO yield a /V value take the arm above, so this
-                    // never double-extracts.
-                    painted = true;
-                    match self.extract_text_from_ap_stream(page_index, &dict) {
-                        Some(ap) if !ap.trim().is_empty() => ap.trim().to_string(),
-                        _ => continue,
-                    }
-                }
-            };
-
-            // Parse font size from /DA string
-            let font_size = {
-                let da = dict
-                    .get("DA")
-                    .and_then(|o| match o {
-                        Object::String(s) => Some(Self::decode_pdf_text_string(s)),
-                        _ => None,
-                    })
-                    .or_else(|| self.resolve_inherited_da(&dict));
-
-                match da {
-                    Some(da_str) => {
-                        let size = Self::parse_font_size_from_da(&da_str);
-                        if size <= 0.0 {
-                            // Auto-size: estimate from rect height
-                            (rect.height * 0.7).clamp(6.0, 24.0)
-                        } else {
-                            size
-                        }
-                    }
-                    None => {
-                        // No DA at all: estimate from rect height
-                        (rect.height * 0.7).clamp(6.0, 24.0)
-                    }
-                }
-            };
-            // A text string of the file is stored in reading order (§7.9.2.2).
-            let rtl_draw_logical = !painted && text.chars().any(crate::text::bidi::rtl_letter);
-
-            spans.push(TextSpan {
-                provenance: None,
-                artifact_type: None,
-                text,
-                bbox: rect,
-                font_name: String::new(),
-                font_size,
-                font_weight: crate::layout::text_block::FontWeight::Normal,
-                is_italic: false,
-                is_monospace: false,
-                color: crate::layout::text_block::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                },
-                mcid: None,
-                mcid_scope: None,
-                sequence: base_sequence + idx,
-                split_boundary_before: false,
-                offset_semantic: false,
-                char_spacing: 0.0,
-                word_spacing: 0.0,
-                horizontal_scaling: 100.0,
-                primary_detected: false,
-                char_widths: vec![],
-                char_x_offsets: Vec::new(),
-                heading_level: None,
-                rotation_degrees: 0.0,
-                wmode: 0,
-                text_rise: 0.0,
-                rtl_draw_logical,
-                rtl_keep_order: false,
-                mirrored: false,
-                page_rotation_applied: 0,
-                is_invisible: false,
-            });
-        }
-
-        spans
     }
 
     /// Build TextSpan objects from the /Contents field of content-bearing annotations.
@@ -9164,6 +8902,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -9171,40 +8912,6 @@ impl PdfDocument {
         }
 
         spans
-    }
-
-    /// Walk /Parent chain to find inherited /Ff (field flags) value.
-    fn resolve_inherited_ff(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<u32> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(Object::Integer(ff)) = parent_dict.get("Ff") {
-                        return Some(*ff as u32);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
     }
 
     /// Walk /Parent chain (and AcroForm) to find inherited /DA (Default Appearance) string.
@@ -9436,13 +9143,37 @@ impl PdfDocument {
     /// AP streams are content streams with their own /Resources. This creates
     /// a temporary TextExtractor, loads fonts from the AP stream resources,
     /// and extracts text spans from the decoded stream data.
-    fn extract_text_from_ap_stream(
+    pub(crate) fn extract_text_from_ap_stream(
         &self,
         page_index: usize,
         annot_dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
+        let (spans, _) = self.appearance_runs(page_index, annot_dict, &mut { usize::MAX })?;
+        // Collect span text
+        let text: String = spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.trim().is_empty() {
+            return None;
+        }
+        Some(text)
+    }
+
+    /// Modified by DocTwill: the runs that the normal appearance of an annotation paints, in its
+    /// own coordinates, and the form that paints them. `most` is the number of bytes to read.
+    pub(crate) fn appearance_runs(
+        &self,
+        page_index: usize,
+        annot_dict: &std::collections::HashMap<String, Object>,
+        most: &mut usize,
+    ) -> Option<(Vec<TextSpan>, Object)> {
         use crate::extractors::TextExtractor;
 
+        if *most == 0 {
+            return None;
+        }
         // Get /AP dictionary
         let ap_obj = annot_dict.get("AP")?;
         let ap = if let Some(r) = ap_obj.as_reference() {
@@ -9467,6 +9198,9 @@ impl PdfDocument {
             Ok(data) => data,
             Err(_) => return None,
         };
+        let left = most.checked_sub(stream_data.len());
+        *most = left.unwrap_or(0);
+        left?;
 
         // Quick check: does the stream contain text operators?
         if !Self::may_contain_text(&stream_data) {
@@ -9496,20 +9230,7 @@ impl PdfDocument {
 
         // Extract text spans from the AP stream
         let spans = extractor.extract_text_spans(&stream_data).ok()?;
-        if spans.is_empty() {
-            return None;
-        }
-
-        // Collect span text
-        let text: String = spans
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.trim().is_empty() {
-            return None;
-        }
-        Some(text)
+        (!spans.is_empty()).then_some((spans, n_stream))
     }
 
     /// Char-count capacity for what physically fits inside a widget
@@ -9537,47 +9258,16 @@ impl PdfDocument {
     /// extraction (and other content paths) so a single widget can't
     /// dump page-background prose or scrollable field internals into
     /// the page text.
-    fn truncate_to_widget_capacity(text: String, bbox: &crate::geometry::Rect) -> String {
+    pub(crate) fn truncate_to_widget_capacity(
+        text: String,
+        bbox: &crate::geometry::Rect,
+    ) -> String {
         let cap = Self::widget_text_capacity(bbox);
         let n = text.chars().count();
         if n <= cap {
             return text;
         }
         text.chars().take(cap).collect()
-    }
-
-    /// Walk /Parent chain to find inherited /FT (field type) value.
-    fn resolve_inherited_ft(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(ft) = parent_dict.get("FT").and_then(|o| o.as_name()) {
-                        return Some(ft.to_string());
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
     }
 
     /// Resolve an inheritable field entry (such as `/Opt`, `/V`, `/I`) on the
@@ -9620,7 +9310,7 @@ impl PdfDocument {
     /// Maps selected `/V` export values through `/Opt` `[export, display]`
     /// pairs so users see the rendered dropdown/listbox labels instead of raw
     /// export codes. Falls back to `/I` selected indices when `/V` is absent.
-    fn extract_choice_display_text(
+    pub(crate) fn extract_choice_display_text(
         &self,
         dict: &std::collections::HashMap<String, Object>,
     ) -> Option<String> {
@@ -9720,38 +9410,9 @@ impl PdfDocument {
         None
     }
 
-    /// Walk /Parent chain to find inherited /V value (PDF spec 12.7.3.1).
-    fn resolve_inherited_field_value(
-        &self,
-        dict: &std::collections::HashMap<String, Object>,
-    ) -> Option<String> {
-        let mut parent_ref = match dict.get("Parent") {
-            Some(Object::Reference(r)) => Some(*r),
-            _ => return None,
-        };
-        let mut depth = 0;
-        while let Some(pref) = parent_ref {
-            if depth >= 10 {
-                break;
-            }
-            depth += 1;
-            if let Ok(parent_obj) = self.load_object(pref) {
-                if let Some(parent_dict) = parent_obj.as_dict() {
-                    if let Some(v) = Self::parse_string_value_static(parent_dict.get("V")) {
-                        return Some(v);
-                    }
-                    parent_ref = match parent_dict.get("Parent") {
-                        Some(Object::Reference(r)) => Some(*r),
-                        _ => None,
-                    };
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        None
+    /// Modified by DocTwill: the text of a name or string, for the forms.
+    pub(crate) fn name_or_text(obj: &Object) -> Option<String> {
+        Self::parse_string_value_static(Some(obj))
     }
 
     /// Parse a string value from a PDF object with proper PDF string decoding.
@@ -9970,7 +9631,9 @@ impl PdfDocument {
         let has_latin = spans
             .iter()
             .any(|s| s.text.chars().any(|c| c.is_ascii_alphabetic()));
-        if !has_rtl {
+        if spans.iter().all(|s| s.rtl_place.is_some()) {
+            ordered.sort_by_key(|s| s.rtl_place);
+        } else if !has_rtl {
             // LTR multi-span MCID: left-to-right row-aware reading order.
             ordered.sort_by(|a, b| {
                 crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x)
@@ -10104,7 +9767,8 @@ impl PdfDocument {
         let mut any_gated = false;
         let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
         for line in &lines {
-            if Self::rtl_line_needs_glyph_reorder(line) {
+            let ordered = line.iter().all(|s| s.rtl_place.is_some());
+            if !ordered && Self::rtl_line_needs_glyph_reorder(line) {
                 any_gated = true;
                 out.push(Self::merge_positioned_rtl_line(line));
             } else {
@@ -10185,6 +9849,7 @@ impl PdfDocument {
             let span_chars: Vec<char> = if (s.rtl_draw_logical
                 || crate::text::bidi::plain_hebrew(&s.text))
                 && !Self::has_rtl_origins(s)
+                && s.glyphs_as_read().is_none()
             {
                 Self::reverse_rtl_keeping_marks(&s.text).chars().collect()
             } else {
@@ -10410,6 +10075,16 @@ impl PdfDocument {
             let line = &mut spans[i..j];
 
             let has_rtl = line.iter().any(has_any_rtl);
+            if has_rtl && line.iter().all(|s| s.span.rtl_place.is_some()) {
+                // The extractor has read the whole line, with its numbers,
+                // signs and Latin words, from the places of its glyphs.
+                line.sort_by_key(|s| s.span.rtl_place);
+                for s in line.iter_mut() {
+                    s.span.bbox.y = anchor_y;
+                }
+                i = j;
+                continue;
+            }
             let has_latin = line
                 .iter()
                 .any(|s| s.span.text.chars().any(|c| c.is_ascii_alphabetic()));
@@ -11091,12 +10766,22 @@ impl PdfDocument {
         crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
     }
 
+    /// Modified by DocTwill: the form fields of a page that the structure tree names.
+    pub(crate) fn tagged_fields(&self, page: usize) -> std::collections::HashSet<u32> {
+        let tree = self.struct_tree_trustworthy();
+        let content = tree.map(|tree| self.cached_mcid_order_for_page(&tree, page as u32));
+        let content = content.into_iter().flatten().map(|(_, content)| content);
+        content
+            .filter(|content| *content >= crate::extractors::forms::FIELD_CONTENT)
+            .collect()
+    }
+
     /// Modified by DocTwill: whether the tags name any heading, so that the levels are the author's. Ask
     /// after the pages have been read.
     pub fn tags_name_headings(&self) -> bool {
         let pages = self.structure_content_cache.get().into_iter();
-        let mut content = pages.flat_map(|pages| pages.values()).flatten();
-        content.any(|item| item.heading_level.is_some())
+        let mut parts = pages.flat_map(HashMap::values).flatten();
+        parts.any(|part| part.heading_level.is_some())
     }
 
     /// Page's MCID reading order from the all-pages traversal cache
@@ -12064,7 +11749,7 @@ impl PdfDocument {
         let mut spans = raw_spans;
 
         self.drop_offpage_spans(page_index, &mut spans);
-        let side = spans.split_off(body_len(&spans));
+        let mut side = spans.split_off(body_len(&spans));
 
         // Recover decimal points mis-decoded as `¬` (U+00AC) in Computer-Modern
         // math subsets, where the `/Differences` names the decimal slot
@@ -12080,6 +11765,9 @@ impl PdfDocument {
         // Re-attach oversized lone leading capitals to their word before the
         // reading-order sort can strand them (drop-cap / table-title initials).
         Self::merge_drop_cap_initials(&mut spans);
+
+        // Modified by DocTwill: what a field shows stands in the lines of the page.
+        self.join_fields(page_index, &mut spans, &mut side);
 
         // Apply page /Rotate to span geometry BEFORE reading-order sorting.
         //
@@ -12395,7 +12083,12 @@ impl PdfDocument {
             }
             *count -= 1;
         }
-        span.text = run.iter().rev().map(|c| c.char).collect();
+        let turned: String = run.iter().rev().map(|c| c.char).collect();
+        if span.rtl_place.is_some() && turned != span.text {
+            // Its line is in order, with what stands beside this run in view.
+            return false;
+        }
+        span.text = turned;
         span.char_x_offsets = run.iter().rev().map(|c| c.origin_x).collect();
         span.char_widths = run.iter().rev().map(|c| c.advance_width).collect();
         true
@@ -12467,12 +12160,7 @@ impl PdfDocument {
         if slanted {
             by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
         }
-        by_y.sort_by(|&a, &b| {
-            crate::utils::safe_float_cmp(
-                accurate[a as usize].origin_y,
-                accurate[b as usize].origin_y,
-            )
-        });
+        from_the_lowest(&mut by_y, |i| accurate[i as usize].origin_y);
         let ys: Vec<f32> = by_y
             .iter()
             .map(|&i| accurate[i as usize].origin_y)
@@ -12504,6 +12192,10 @@ impl PdfDocument {
             // Start clean: any offsets carried over via struct-update from a
             // source span must not be trusted for this (possibly edited) text.
             span.char_x_offsets.clear();
+            // Modified by DocTwill: the page has no glyphs for what a field shows.
+            if span.font_name == crate::extractors::forms::FIELD_FONT {
+                continue;
+            }
 
             if span.text.is_empty() {
                 continue;
@@ -12568,6 +12260,14 @@ impl PdfDocument {
             if !span.rtl_keep_order && Self::stamp_hebrew_origins(span, &glyphs, line, start) {
                 continue;
             }
+            let cw = &span.char_widths;
+            let width_at = |i: usize| -> f32 {
+                if cw.len() == n {
+                    cw[i]
+                } else {
+                    span.bbox.width / n as f32
+                }
+            };
             let mut assigned: Vec<Option<f32>> = vec![None; n];
             let mut li = start;
             for (k, &g) in glyphs.iter().enumerate() {
@@ -12587,6 +12287,21 @@ impl PdfDocument {
                     }
                     j += 1;
                     steps += 1;
+                }
+                // Modified by DocTwill: a field gives the box that is printed below it a sign of its
+                // own. The page still has another one in the same place.
+                if assigned[k].is_none() && crate::extractors::forms::is_state(g) {
+                    let known = (0..k).rev().take(8).find_map(|i| Some((i, assigned[i]?)));
+                    let known = known.or((k <= 8).then_some((0, span.bbox.x)));
+                    let place = known.map(|(i, x)| x + (i..k).map(width_at).sum::<f32>());
+                    let there = |c: &&TextChar| {
+                        !c.char.is_whitespace()
+                            && place.is_some_and(|x| (c.origin_x - x).abs() < 0.25 * span.font_size)
+                    };
+                    if let Some(j) = line[li..].iter().take(6).position(there) {
+                        assigned[k] = Some(line[li + j].origin_x);
+                        li += j + 1;
+                    }
                 }
             }
 
@@ -12609,14 +12324,6 @@ impl PdfDocument {
             // between them; if there is no preceding anchor, walk back from the
             // nearest following one. Over the short spans between anchors the
             // cumulative drift these interpolations reintroduce is sub-point.
-            let cw = &span.char_widths;
-            let width_at = |i: usize| -> f32 {
-                if cw.len() == n {
-                    cw[i]
-                } else {
-                    span.bbox.width / n as f32
-                }
-            };
             let mut offs = vec![0.0f32; n];
             // forward pass from preceding anchors
             let mut last: Option<(usize, f32)> = None;
@@ -13870,7 +13577,10 @@ impl PdfDocument {
     /// corpus discriminator PDFs (see `examples/classify_probe.rs`). Returns the
     /// gutter X on accept, else `None` (caller keeps prior behaviour).
     fn classifier_column_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
-        Self::classifier_columns(spans).map(|(gutter, ..)| gutter)
+        let (gutter, left, right) = Self::classifier_columns(spans)?;
+        // A half with a gutter of its own is no column: the page has more than two.
+        let parted = |half: &[usize]| Self::gutter_within(spans, half, 1).is_some();
+        (!parted(&left) && !parted(&right)).then_some(gutter)
     }
 
     /// The same gutter with the spans on its left and on its right.
@@ -14465,7 +14175,8 @@ impl PdfDocument {
         });
         let mut out: Vec<TextSpan> = Vec::with_capacity(src.len());
         let mut col_buf: Vec<TextSpan> = Vec::new();
-        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>| {
+        // `next` is the place of the full-width line that follows.
+        let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>, next: Option<f32>| {
             if buf.is_empty() {
                 return;
             }
@@ -14503,36 +14214,36 @@ impl PdfDocument {
             let left_bottom = bottom_y(&left);
             // A column that runs on below the end of the other one is a column
             // still, as on the last page of an article. The block stands apart
-            // from it, by more than a blank line between two paragraphs.
-            let apart = |column: &[TextSpan], bottom: f32| {
-                if gutter.is_none() {
-                    return true;
-                }
+            // from it, by more than a blank line between two paragraphs. So does
+            // the title of a full-width text, which stands nearer to that text.
+            let apart = |column: &[TextSpan], bottom: f32| -> Option<f32> {
                 let mut lines: Vec<f32> = column.iter().map(|s| s.bbox.y).collect();
                 lines.sort_by(|a, b| b.total_cmp(a));
                 lines.dedup_by(|lower, upper| *upper - *lower <= 3.0);
                 let below = lines.partition_point(|y| *y >= bottom - line_h);
-                if below == 0 || below == lines.len() {
-                    return true;
+                if below == 0 {
+                    return lines.first().copied();
                 }
-                let over = lines[below - 1] - lines[below];
                 let mut steps: Vec<f32> = lines.windows(2).map(|w| w[0] - w[1]).collect();
                 steps.sort_by(f32::total_cmp);
-                over > 2.2 * steps[steps.len() / 2]
+                let usual = *steps.get(steps.len() / 2)?;
+                let under = lines.last().zip(next).map(|(last, next)| last - next);
+                let begins = |&k: &usize| {
+                    let over = lines[k - 1] - lines[k];
+                    let nearer = under.is_some_and(|under| over > under);
+                    over > 2.2 * usual && (k == below || nearer)
+                };
+                (below..lines.len()).find(begins).map(|k| lines[k])
             };
             let mut trailing: Vec<TextSpan> = Vec::new();
-            if right.len() >= 2 && apart(&left, right_bottom) {
-                left.retain(|s| {
-                    let below = s.bbox.y < right_bottom - line_h;
-                    if below {
-                        trailing.push(s.clone());
-                    }
-                    !below
-                });
-            }
-            if left.len() >= 2 && apart(&right, left_bottom) {
-                right.retain(|s| {
-                    let below = s.bbox.y < left_bottom - line_h;
+            let (lefts, rights) = (left.len(), right.len());
+            for (column, others, bottom) in [
+                (&mut left, rights, right_bottom),
+                (&mut right, lefts, left_bottom),
+            ] {
+                let top = apart(column, bottom).filter(|_| others >= 2);
+                column.retain(|s| {
+                    let below = top.is_some_and(|top| s.bbox.y <= top);
                     if below {
                         trailing.push(s.clone());
                     }
@@ -14616,13 +14327,13 @@ impl PdfDocument {
             if is_band {
                 // Full-width band row: flush the columns above it, then emit the
                 // band whole (left→right), keeping it out of the column stream.
-                flush(&mut col_buf, &mut out);
+                flush(&mut col_buf, &mut out, Some(y0));
                 out.append(&mut row);
             } else {
                 col_buf.append(&mut row);
             }
         }
-        flush(&mut col_buf, &mut out);
+        flush(&mut col_buf, &mut out, None);
         *spans = out;
     }
 
@@ -16296,22 +16007,17 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let Some((raw, reusable)) = read(pi).0 else {
+            let Some((page, reusable)) = read(pi).0 else {
                 continue;
             };
-            let RawPage {
-                spans,
-                glyphs,
-                raised,
-                ..
-            } = raw;
+            let spans = &page.spans;
             let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
             let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
             // The header pass uses raw runs, before postprocess_spans.
-            let body = &spans[..body_len(&spans)];
+            let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16334,7 +16040,11 @@ impl PdfDocument {
             }
             let mut seen_this_page: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
-            for s in body {
+            // Modified by DocTwill: a field in a margin can say the same on every page.
+            let fields = self.fields_in_margins(pi, |place| {
+                Self::in_chrome_band(place, page_width, page_height, vertical)
+            });
+            for s in body.iter().chain(&fields) {
                 let trimmed = s.text.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -16382,7 +16092,7 @@ impl PdfDocument {
             }
             if self.reuse_header_spans && reusable && current != Some(pi) {
                 let mut pending = self.pending_spans.lock_or_recover();
-                pending.keep(pi, spans, glyphs, raised);
+                pending.keep(pi, page);
             }
             if !has_body_content {
                 continue;
@@ -16652,18 +16362,10 @@ impl PdfDocument {
             }
         }
 
-        // The marked-content replacement path uses a separate character
-        // cursor. Skip speculative work before the first such operator.
-        // A false match can only force the normal character reading.
-        if reusable
-            && self.reuse_header_spans
-            && glyph_bytes > 0
-            && memchr::memmem::find(&content_data, b"/ActualText").is_none()
-        {
+        if reusable && self.reuse_header_spans && glyph_bytes > 0 {
             extractor.collect_glyphs(glyph_bytes);
         }
         let (spans, drawings) = extractor.read_spans(&content_data, true)?;
-        // A partially captured form cannot supply the character layer.
         let reusable = reusable && extractor.can_reuse_spans();
         let glyphs = if reusable {
             extractor.take_glyphs()
@@ -16680,8 +16382,6 @@ impl PdfDocument {
         } else {
             guard.insert(page_index, mc_set);
         }
-        // The pending header cache only budgets ordinary page spans.
-        let reusable = reusable && drawings.is_empty();
         Ok((
             RawPage {
                 spans,
@@ -16967,12 +16667,17 @@ impl PdfDocument {
         &self,
         page_index: usize,
     ) -> Result<(Vec<crate::layout::Word>, Vec<bool>, Vec<bool>)> {
+        use crate::extractors::forms::is_lone_box;
         use crate::layout::{clustering, Word};
         // Keep the ordered body in place. Moving each span into another
         // buffer would copy the page just to discard its order metadata.
-        let spans = crate::pipeline::page_order::body_order(self, page_index)?;
+        let mut spans = crate::pipeline::page_order::body_order(self, page_index)?;
         if spans.is_empty() {
             return Ok(Default::default());
+        }
+        let stretch = |s: &crate::pipeline::OrderedTextSpan| s.span.rtl_place.map(|p| p.0);
+        for runs in spans.chunk_by_mut(|a, b| stretch(a).is_some() && stretch(a) == stretch(b)) {
+            runs.sort_by_key(|run| run.span.rtl_place);
         }
 
         // Materialize each span's chars ONCE (to_chars allocates + decodes); the
@@ -17041,7 +16746,18 @@ impl PdfDocument {
             // follows the first's highest — a dropped whitespace char (or a
             // glyph of another word) in between would occupy that index.
             let mut word_src_ranges: Vec<(usize, usize)> = Vec::new();
-            if clustering::ordered_line(span_chars) {
+            let place = span.rtl_place.filter(|_| span.glyphs_as_read().is_some());
+            if let Some((stretch, before)) = place {
+                // The text of such a run holds its blanks, and its words stand
+                // in it as they are read.
+                for range in clustering::word_ranges(span_chars, f32::INFINITY) {
+                    word_src_ranges.push((range.start, range.end - 1));
+                    let mut word = Word::from_span(span, &span_chars[range.clone()]);
+                    word.rtl_place = Some((stretch, before + range.start as u32));
+                    words.push(word);
+                    continues_prev.push(false);
+                }
+            } else if clustering::ordered_line(span_chars) {
                 for range in clustering::word_ranges(span_chars, word_gap) {
                     word_src_ranges.push((range.start, range.end - 1));
                     words.push(Word::from_span(span, &span_chars[range]));
@@ -17079,10 +16795,14 @@ impl PdfDocument {
             }
             // Only horizontal runs use source-order adjacency for word continuation.
             if !is_rotated_run && span.wmode == 0 {
+                // Modified by DocTwill: a box to tick is no cell beside its label.
+                let boxed = |k: usize| is_lone_box(&words[first_word_idx + k].text);
                 for k in 1..word_src_ranges.len() {
                     let (_, prev_hi) = word_src_ranges[k - 1];
                     let (cur_lo, _) = word_src_ranges[k];
-                    if cur_lo == prev_hi + 1 {
+                    let labelled =
+                        boxed(k - 1) || k + 1 == word_src_ranges.len() && boxed(k) && !boxed(0);
+                    if cur_lo == prev_hi + 1 || labelled && cur_lo == prev_hi + 2 {
                         continues_prev[first_word_idx + k] = true;
                     }
                 }
@@ -17144,7 +16864,12 @@ impl PdfDocument {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                if let Some(prev) = merged.last_mut() {
+                let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
+                if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
+                    prev.absorb(word);
+                    continue;
+                }
+                if let Some(prev) = merged.last_mut().filter(|_| goes_on.is_none()) {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;
@@ -17711,6 +17436,7 @@ impl PdfDocument {
     /// surface as spaces inside a table cell. Re-glue the fragments the
     /// merger marked as boundary-free before handing spans to the detector.
     fn extract_table_word_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
+        use crate::extractors::forms::is_lone_box;
         let (words, continues_prev, turned) = self.extract_words_inner(page_index)?;
         let mut fused: Vec<crate::layout::Word> = Vec::with_capacity(words.len());
         for ((word, continues), turned) in words.into_iter().zip(continues_prev).zip(turned) {
@@ -17734,6 +17460,10 @@ impl PdfDocument {
             // A sub-em kerned seam — the case this whole path exists for — is
             // ~0.2 em, comfortably inside the band from either side.
             match fused.last_mut() {
+                Some(prev) if continues && (is_lone_box(&prev.text) || is_lone_box(&word.text)) => {
+                    prev.text.push(' ');
+                    prev.absorb(word)
+                }
                 Some(prev)
                     if continues
                         && (word.bbox.x - (prev.bbox.x + prev.bbox.width)).abs()
@@ -17776,8 +17506,11 @@ impl PdfDocument {
                 rotation_degrees: 0.0,
                 wmode: 0,
                 text_rise: 0.0,
-                rtl_draw_logical: false,
+                rtl_draw_logical: w.rtl_place.is_some(),
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: w.rtl_place,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -19521,9 +19254,20 @@ impl PdfDocument {
         // value pairs that align horizontally, form fillable boxes drawn
         // with thin lines). Drop tables that don't look like real grids.
         let raw_count = raw_tables.len();
+        // Modified by DocTwill: the entries of a table of contents are no grid, unless rules
+        // between their fields draw one.
+        let ruled = paths.iter().any(|p| p.is_vertical_line(2.0));
+        let listed = |t: &crate::structure::Table| {
+            let lines = t.rows.iter().map(|row| {
+                let cells: Vec<&str> = row.cells.iter().map(|c| c.text.trim()).collect();
+                cells.join(" ")
+            });
+            !ruled && crate::pipeline::converters::listed(lines)
+        };
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
+            .filter(|t| !listed(t))
             // Prose-shape filter — applies to line-based detection too: a
             // PDF with decorative horizontal rules (newsletter mastheads,
             // press-release banners) can hand `is_real_grid` a "wide data
@@ -19688,6 +19432,7 @@ impl PdfDocument {
                 // running sentences), so a high comma-tail ratio is the
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
+                .filter(|t| !listed(t))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -19809,11 +19554,6 @@ impl PdfDocument {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
             return Ok(String::new());
         }
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        if base_spans.iter().any(|span| span.text.trim() == "|") {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
-        }
         // Apply caller-specified region filters up front so excluded content is
         // gone from EVERY downstream path — tables, headings, reading order
         // (#609: markdown previously ignored `exclude_regions`/`include_region`,
@@ -19849,16 +19589,18 @@ impl PdfDocument {
         } else {
             Vec::new()
         };
+        // A stand-alone rule can get merged into a table during layout.
+        // Signal an ambiguous page so the caller can use the text layer.
+        // Modified by DocTwill: only then. A bar beside no table, as between
+        // the names of a running foot, takes no layout from its page.
+        let mut cells = (tables.iter().flat_map(|t| &t.rows)).flat_map(|row| &row.cells);
+        if cells.any(|cell| cell.spans.iter().any(|span| span.text.trim() == "|")) {
+            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
+        }
 
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.
         spans.retain(|span| !tables.iter().any(|table| table.repeats(span)));
-        if options.include_form_fields {
-            Self::append_dedup_widget_spans(
-                &mut spans,
-                self.widget_spans_in_frame(page_index, reading_frame),
-            );
-        }
 
         // B1: stitch a full-width line that the producer drew as adjacent
         // fragments straddling the gutter back into one span, so the column
@@ -20491,9 +20233,13 @@ impl PdfDocument {
             None => None,
         };
 
-        let operators = match parse_content_stream_images_only(&content_data) {
-            Ok(ops) => ops,
-            Err(_) => return Ok(Vec::new()),
+        let operators = if may_draw_pictures(&content_data) {
+            match parse_content_stream_images_only(&content_data) {
+                Ok(ops) => ops,
+                Err(_) => return Ok(Vec::new()),
+            }
+        } else {
+            Vec::new()
         };
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
@@ -20742,18 +20488,19 @@ impl PdfDocument {
             .get(&xobject_ref)
             .cloned();
         let stream_data = if let Some(cached) = cached_stream {
-            cached.as_ref().clone()
+            cached
         } else {
             match self.decode_stream_with_encryption(xobject, xobject_ref) {
                 Ok(data) => {
                     const MAX_STREAM_CACHE_BYTES: usize = 50 * 1024 * 1024;
+                    let data = Arc::new(data);
                     let current_bytes = self.xobject_stream_cache_bytes.load(Ordering::Relaxed);
                     if current_bytes + data.len() <= MAX_STREAM_CACHE_BYTES {
                         self.xobject_stream_cache_bytes
                             .store(current_bytes + data.len(), Ordering::Relaxed);
                         self.xobject_stream_cache
                             .lock_or_recover()
-                            .insert(xobject_ref, std::sync::Arc::new(data.clone()));
+                            .insert(xobject_ref, Arc::clone(&data));
                     }
                     data
                 }
@@ -20766,12 +20513,16 @@ impl PdfDocument {
         };
 
         // Parse with the fast images-only parser (same as the materialised path).
-        let operators = match parse_content_stream_images_only(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => {
-                xobject_stack.pop();
-                return Ok(Vec::new());
+        let operators = if may_draw_pictures(&stream_data) {
+            match parse_content_stream_images_only(&stream_data) {
+                Ok(ops) => ops,
+                Err(_) => {
+                    xobject_stack.pop();
+                    return Ok(Vec::new());
+                }
             }
+        } else {
+            Vec::new()
         };
 
         // ISO 32000-1 §8.10.2: the form matrix acts first on points in
@@ -22429,11 +22180,12 @@ mod header_pass_tests {
     #[test]
     fn a_logical_rtl_replacement_has_the_same_glyphs_after_a_header_scan() {
         let stream = |s: &str| format!("<</Length {}>>\nstream\n{s}\nendstream", s.len());
-        for (show, expected_text) in [
-            ("<00010002> Tj <0004> Tj", "AשלוםB"),
-            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB"),
-            ("[<0004>] TJ <00010002> Tj", "ABשלום"),
-            ("[<0004>] TJ [<00010002>] TJ", "ABשלום"),
+        // The line has twice as many letters that are read from the right.
+        for (show, painted, in_order) in [
+            ("<00010002> Tj <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0004>] TJ <00010002> Tj", "ABשלום", "שלוםAB"),
+            ("[<0004>] TJ [<00010002>] TJ", "ABשלום", "שלוםAB"),
         ] {
             let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</Font<</F 6 0 R>>>>/Contents 5 0 R>>";
             let objects = [
@@ -22452,15 +22204,12 @@ mod header_pass_tests {
             let actual = read(&warmed, 1);
             let expected = read(&fresh, 1);
             let glyphs = fresh.extract_chars(1).unwrap();
-            assert_eq!(
-                glyphs.iter().map(|g| g.char).collect::<String>(),
-                expected_text
-            );
+            assert_eq!(glyphs.iter().map(|g| g.char).collect::<String>(), painted);
             assert_eq!(warmed.extract_chars(1).unwrap(), glyphs, "{show}");
             assert_eq!(actual, expected, "{show}");
             assert_eq!(
                 actual.iter().map(|s| s.0.as_str()).collect::<String>(),
-                expected_text,
+                in_order,
                 "{show}"
             );
         }
@@ -22562,58 +22311,113 @@ mod header_pass_tests {
         assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
     }
 
+    /// The first pass keeps `page` with its letters, and what it kept is what a
+    /// document without that pass reads.
+    fn is_read_once(open: &dyn Fn() -> PdfDocument, page: usize, what: &str) {
+        let (mut doc, control) = (open(), open());
+        doc.reuse_header_spans();
+        for pdf in [&doc, &control] {
+            pdf.extract_spans(1 - page).unwrap();
+        }
+        let kept = |doc: &PdfDocument| {
+            let pending = doc.pending_spans.lock_or_recover();
+            pending.pages.get(&page).map(|p| p.glyphs.is_some())
+        };
+        assert_eq!(kept(&doc), Some(true), "{what}");
+        assert_eq!(kept(&control), None, "{what}");
+        let drawings = |doc: &PdfDocument| format!("{:?}", doc.page_layout(page).unwrap());
+        assert_eq!(drawings(&doc), drawings(&control), "{what}");
+        assert_eq!(kept(&doc), None, "{what}");
+        assert_eq!(read(&doc, page), read(&control, page), "{what}");
+        assert_eq!(
+            doc.extract_chars(page).unwrap(),
+            control.extract_chars(page).unwrap(),
+            "{what}"
+        );
+    }
+
     #[test]
-    fn a_parent_tag_can_be_shared_unless_its_text_changes_during_the_form() {
+    fn a_form_in_a_tag_is_read_once_also_if_the_tag_replaces_its_text() {
         let form = "BT /F 12 Tf 12 80 Td (inside) Tj ET";
-        for (call, reusable) in [
-            ("/Artifact BMC /X Do EMC ", true),
-            ("/Span <</MCID 2>> BDC /X Do EMC ", true),
-            ("/Span <</ActualText (caption)>> BDC /X Do EMC ", false),
+        for call in [
+            "/Artifact BMC /X Do EMC ",
+            "/Span <</MCID 2>> BDC /X Do EMC ",
+            "/Span <</ActualText (caption)>> BDC /X Do EMC ",
         ] {
-            let mut doc = invocation(form, call);
-            doc.reuse_header_spans();
-            let control = invocation(form, call);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert_eq!(
-                doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                reusable,
-                "{call}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1), "{call}");
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap(),
-                "{call}"
-            );
+            is_read_once(&|| invocation(form, call), 1, call);
         }
     }
 
     #[test]
-    fn forms_that_change_page_state_are_read_again() {
+    fn forms_that_change_page_state_are_read_once() {
         for form in [
             "BT /F 10 Tf [(first) -800 (second)] TJ ET",
             "/Artifact BMC BT /F 8 Tf (footer) Tj ET EMC",
             "/Missing Do BT /F 8 Tf (tail) Tj ET",
             "BT /F 8 Tf 30 90 Td (item) Tj ET 1 2 3 4 re",
+            "/Span <</ActualText (other)>> BDC BT /F 8 Tf (words) Tj ( here) Tj ET EMC BT /F 8 Tf (tail) Tj ET",
         ] {
-            let mut doc = with_form(form);
-            doc.reuse_header_spans();
-            let control = with_form(form);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert!(
-                !doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                "{form}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1));
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap()
-            );
+            is_read_once(&|| with_form(form), 1, form);
         }
+    }
+
+    #[test]
+    fn nested_forms_and_placed_drawings_are_read_once() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "BT /F 12 Tf 65 300 Td (row one) Tj 0 -40 Td (row two) Tj ET";
+        // The inner form shows a part of its text, the outer one twice the form.
+        for page in [
+            "/X Do ".to_owned(),
+            "/X Do q 1 0 0 1 0 -90 cm /X Do Q ".to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q BT /F 9 Tf 200 200 Td (Pump and) Tj 0 -12 Td (valve) Tj ET Q EMC "
+                .to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q 0 0 300 260 re W n /X Do Q EMC ".to_owned(),
+        ] {
+            let objects = [
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 7 0 R>>/XObject<</X 8 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>".into(),
+                stream("", text),
+                stream("", &format!("{page}{text}")),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 300 250]/Resources<</Font<</F 7 0 R>>/XObject<</Y 9 0 R>>>>",
+                    "BT /F 9 Tf 20 200 Td (outer) Tj ET q 1 0 0 1 30 20 cm /Y Do Q /Y Do",
+                ),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 90 60]/Resources<</Font<</F 7 0 R>>>>",
+                    "BT /F 9 Tf 10 20 Td (inner) Tj 200 200 Td (cut off) Tj ET",
+                ),
+            ];
+            is_read_once(&|| from_objects(&objects), 1, &page);
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_form_that_cannot_be_read_is_read_again() {
+        use super::tree_tests::from_objects;
+        let text = "/X Do BT /F 12 Tf 65 300 Td (row) Tj ET";
+        let page = "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>";
+        let mut doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 2/Kids[3 0 R 7 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+            page.into(),
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Filter/Unknown/Length 3>>\nstream\nabc\nendstream".into(),
+            page.into(),
+        ]);
+        doc.reuse_header_spans();
+        doc.extract_spans(0).unwrap();
+        assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+        assert_eq!(read(&doc, 1), read(&doc, 0));
     }
 
     #[test]
@@ -22660,6 +22464,85 @@ mod header_pass_tests {
     }
 
     #[test]
+    fn only_content_that_can_draw_a_picture_is_parsed_for_one() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "q 1 0 0 1 5 5 cm 0 0 9 9 re f Q BT /F 9 Tf (words) Tj ET ";
+        let form = |body: &str| {
+            let dict =
+                "/Type/XObject/Subtype/Form/BBox[0 0 99 99]/Resources<</XObject<</P 7 0 R>>>>";
+            stream(dict, body)
+        };
+        let inline = "BI /W 1 /H 1 /BPC 8 /CS /G ID a EI ";
+        for (content, drawn, may, found) in [
+            (text.to_owned(), text, false, 0),
+            (format!("{text}/X Do"), text, true, 0),
+            (format!("{text}/X Do"), "/P Do", true, 1),
+            (
+                format!("{text}/X Do {inline}/X Do"),
+                "q 2 0 0 2 0 0 cm /P Do Q",
+                true,
+                3,
+            ),
+            (format!("{text}{inline}"), text, true, 1),
+        ] {
+            assert_eq!(may_draw_pictures(content.as_bytes()), may, "{content}");
+            let doc = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>".into(),
+                stream("", &content),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                form(drawn),
+                stream(
+                    "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
+                    "a",
+                ),
+            ]);
+            // The second look takes the form from the store.
+            for _ in 0..2 {
+                let pictures = doc.page_image_handles(0).unwrap();
+                assert_eq!(pictures.len(), found, "{content} {drawn}");
+            }
+        }
+    }
+
+    #[test]
+    fn letters_from_the_top_down_only_swap_their_lines() {
+        use std::cell::Cell;
+        let sorted = |ys: &[f32]| {
+            let looks = Cell::new(0);
+            let mut found: Vec<u32> = (0..ys.len() as u32).collect();
+            from_the_lowest(&mut found, |i| {
+                looks.set(looks.get() + 1);
+                ys[i as usize]
+            });
+            let mut expected: Vec<u32> = (0..ys.len() as u32).collect();
+            expected.sort_by(|&a, &b| crate::utils::safe_float_cmp(ys[a as usize], ys[b as usize]));
+            assert_eq!(found, expected, "{ys:?}");
+            looks.get()
+        };
+        // Sixty lines of eighty letters: two looks at each pair of neighbours.
+        let lines: Vec<f32> = (0..4800).map(|i| 700.0 - (i / 80) as f32 * 11.5).collect();
+        assert!(sorted(&lines) <= 4 * lines.len());
+        for ys in [
+            &[][..],
+            &[1.0],
+            &[2.0, 2.0, 2.0],
+            &[f32::NAN, f32::INFINITY, 3.0, 0.0, -0.0, 0.0, -1.0, -1.0],
+            &[3.0, 1.0, 2.0, 2.0, f32::NAN, 1.0],
+            &[1.0, 2.0, 3.0],
+        ] {
+            sorted(ys);
+        }
+    }
+
+    #[test]
     fn a_coalesced_run_does_not_hold_its_input_buffer() {
         let mut spans = Vec::with_capacity(4096);
         spans.push(TextSpan::default());
@@ -22667,7 +22550,13 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None, None);
+        pending.keep(
+            0,
+            RawPage {
+                spans,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             pending
                 .pages
@@ -22687,22 +22576,39 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None, None);
-        pending.keep(
-            1,
+        pending.keep(0, RawPage::default());
+        let large = || {
             vec![TextSpan {
                 char_widths: Vec::with_capacity(1024),
                 ..Default::default()
-            }],
-            None,
-            None,
+            }]
+        };
+        pending.keep(
+            1,
+            RawPage {
+                spans: large(),
+                ..Default::default()
+            },
+        );
+        pending.keep(
+            1,
+            RawPage {
+                drawings: vec![large()],
+                ..Default::default()
+            },
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None, None);
+            pending.keep(
+                page,
+                RawPage {
+                    spans: vec![TextSpan::default()],
+                    ..Default::default()
+                },
+            );
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));

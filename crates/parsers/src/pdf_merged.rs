@@ -3,6 +3,7 @@
 //! The tags state the merged cells. The Markdown of the page cannot show them, so its pipe table
 //! has an empty cell for each place that a merged cell covers. Draw such a table as every other
 //! table with merged cells, with the text that the page has by then.
+use super::compose::{Body, Part};
 use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source, scripts};
 use doctwill_pdf::{PdfDocument, structure::TableShape};
 use std::path::Path;
@@ -14,30 +15,52 @@ impl Tables {
         Self(pdf.take_table_shapes(page))
     }
 
+    /// These tables and others that the text of the page got later.
+    pub fn with(mut self, others: Vec<TableShape>) -> Self {
+        self.0.extend(others);
+        self
+    }
+
+    /// Gives the tables that a composed page has from the first view their merged cells.
+    pub fn give(&mut self, parts: &mut [Part]) {
+        for part in parts {
+            if let Body::Table(rows, merges) = &mut part.body
+                && merges.is_empty()
+                && let Some((own, _)) = self.take(rows)
+            {
+                *merges = own;
+            }
+        }
+    }
+
     /// Draws a pipe table with its merged cells. `false` if it has none.
     pub fn draw(&mut self, out: &mut Builder, text: &str, page: usize) -> Result<bool> {
         if self.0.is_empty() {
             return Ok(false);
         }
         let rows = fields(text);
-        let Some(at) = self.0.iter().position(|shape| fits(shape, &rows)) else {
+        let Some((merges, header)) = self.take(&rows) else {
             return Ok(false);
         };
+        let source = Source::Page { page };
+        doctwill_renderers::headed_grid(out, &rows, merges, source, header)?;
+        Ok(true)
+    }
+
+    /// The merged cells of a table with these rows, and how many of them are its header.
+    pub fn take(&mut self, rows: &[Vec<String>]) -> Option<(Vec<Merge>, usize)> {
+        let at = self.0.iter().position(|shape| fits(shape, rows))?;
         let shape = self.0.remove(at);
-        let merges = shape
-            .merges
-            .iter()
-            .map(|&[row, column, rows, columns]| Merge {
-                row: row + 1,
-                column: column + 1,
-                rowspan: rows,
-                colspan: columns,
-            });
+        let merges = shape.merges.iter();
+        let merges = merges.map(|&[row, column, rows, columns]| Merge {
+            row: row + 1,
+            column: column + 1,
+            rowspan: rows,
+            colspan: columns,
+        });
         // A table of header cells only tells nothing about its rows.
         let header = shape.header_rows.checked_rem(shape.rows).unwrap_or(0);
-        let source = Source::Page { page };
-        doctwill_renderers::headed_grid(out, &rows, merges.collect(), source, header)?;
-        Ok(true)
+        Some((merges.collect(), header))
     }
 }
 

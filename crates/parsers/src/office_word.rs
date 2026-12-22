@@ -34,6 +34,8 @@ pub(super) struct Found {
     pub chunks: super::altchunk::Chunks,
     /// Which styles hide their text.
     pub styles: crate::word_pictures::Styles,
+    /// Signs of symbol fonts for which no character is known.
+    pub symbols: super::symbols::Symbols,
 }
 
 /// Write omitted table columns and automatic numbers into the document part
@@ -90,8 +92,9 @@ pub(super) fn prepare(
     // Remove hidden pictures and text-bearing shapes before lifting boxes,
     // joining vanished paragraphs, numbering lists or rewriting links so
     // nothing inside a hidden shape alters numbering or overlaps later edits.
+    found.styles = crate::word_pictures::Styles::read(package);
     let hidden_cuts =
-        crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+        crate::word_pictures::hidden(&found.styles, &xml, &mut found.pictures, &mut found.shapes);
     let xml = if hidden_cuts.is_empty() {
         xml
     } else {
@@ -113,7 +116,6 @@ pub(super) fn prepare(
     });
     rewritten |= lifted.is_some();
     let xml = lifted.unwrap_or(xml);
-    found.styles = crate::word_pictures::Styles::read(package);
     let concealed = super::heads::conceal(&xml, &found.styles);
     rewritten |= concealed.is_some();
     let xml = concealed.unwrap_or(xml);
@@ -123,6 +125,7 @@ pub(super) fn prepare(
     let xml = joined.unwrap_or(xml);
     let notes = crate::word_pictures::notes(
         package,
+        &found.styles,
         &mut found.pictures,
         &mut found.shapes,
         &mut found.lost,
@@ -148,7 +151,8 @@ pub(super) fn prepare(
         let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
-        let ff_cuts = form_fields(&xml);
+        let mut ff_cuts = form_fields(&xml);
+        ff_cuts.extend(found.symbols.edits(package, &xml));
         let xml = if ff_cuts.is_empty() {
             xml
         } else {
@@ -232,6 +236,8 @@ pub(super) fn prepare(
     edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
     edits.extend(table_titles(&xml));
+    // The mark of a note can be such a sign, so this comes after the notes.
+    edits.extend(found.symbols.edits(package, &xml));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
     let diagram_names: Vec<String> = package

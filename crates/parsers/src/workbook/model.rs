@@ -9,7 +9,7 @@ use crate::{
     visibility::Hidden,
 };
 use calamine::{DataRef, Dimensions, ExcelDateTimeType, HorizontalAlignment, Style};
-use doctwill_core::{Error, Result};
+use doctwill_core::scripts;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -93,6 +93,7 @@ pub(crate) struct Block {
     /// Columns that a person sees side by side, although the sheet has others between.
     pub neighbours: Vec<(u32, u32)>,
     pub areas: Vec<Area>,
+    /// In the order of their first cells.
     pub merges: Vec<Dimensions>,
 }
 
@@ -115,10 +116,14 @@ pub(crate) struct Sheet {
     code: String,
     /// Texts that a number format changes on the sheet, by position of the cell.
     stored: HashMap<usize, String>,
+    /// What cells with raised or lowered text show, without the tags that `text` has around it.
+    plain: HashMap<usize, String>,
     /// Text boxes, other shapes with text, and controls.
     pub shapes: Vec<Shape>,
     /// The blocks of the document that hold the charts of this sheet.
     pub drawn: Range<usize>,
+    /// The first row that is missing because a limit is reached.
+    pub end: Option<u32>,
 }
 
 impl Sheet {
@@ -156,8 +161,18 @@ impl Sheet {
         self.formulas.get(cell.array as usize)
     }
 
+    /// What the sheet shows for a cell, with tags around raised and lowered text.
     pub fn shown(&self, cell: &Cell) -> &str {
         &self.text[cell.at as usize..(cell.at + cell.len) as usize]
+    }
+
+    /// The same where no tag can stand, such as `10³`.
+    pub fn plain(&self, cell: &Cell) -> &str {
+        if self.plain.is_empty() {
+            return self.shown(cell);
+        }
+        let text = self.plain.get(&self.position(cell));
+        text.map_or_else(|| self.shown(cell), String::as_str)
     }
 
     /// The cells of one row between two columns, from left to right.
@@ -228,9 +243,9 @@ impl Sheet {
                 let position = self.position(cell);
                 self.stored
                     .get(&position)
-                    .map_or_else(|| self.shown(cell).into(), |text| text.as_str().into())
+                    .map_or_else(|| self.plain(cell).into(), |text| text.as_str().into())
             }
-            _ => self.shown(cell).into(),
+            _ => self.plain(cell).into(),
         }
     }
 
@@ -299,13 +314,15 @@ pub(crate) struct Book {
     pub looks: Vec<Look>,
     pub dates: Dates,
     pub hidden: HashMap<String, Hidden>,
-    /// Bytes of text and of formulas that this can still take.
-    text_left: usize,
+    /// The bytes of text so far, and those of formulas that this can still take.
+    used: usize,
     code_left: usize,
     /// Per-workbook bound on the extra descriptions of formulas.
     pub(super) description_limit: usize,
     /// Formulas that did not fit.
     pub dropped: usize,
+    /// Whether a cell has raised or lowered text, so that there are tags in the texts.
+    pub tagged: bool,
 }
 
 impl Book {
@@ -320,7 +337,9 @@ impl Book {
                 + sheet.formulas.capacity() * size_of::<Formula>()
                 + sheet.begins.capacity() * size_of::<u32>()
                 + sheet.concealed.capacity() * size_of::<(u32, u32)>()
-                + sheet.stored.values().map(String::capacity).sum::<usize>()
+                + (sheet.stored.values().chain(sheet.plain.values()))
+                    .map(String::capacity)
+                    .sum::<usize>()
                 + sheet.merged.capacity() * size_of::<Dimensions>();
             for shape in &sheet.shapes {
                 bytes += shape.lines.iter().map(String::capacity).sum::<usize>()
@@ -343,7 +362,6 @@ impl Book {
         // Positions are kept in 32 bits.
         let limit = limit.min(u32::MAX as usize);
         Self {
-            text_left: limit,
             code_left: limit,
             description_limit: limit,
             ..Default::default()
@@ -368,7 +386,13 @@ impl Book {
         self.sheets.last_mut().expect("a sheet is being read")
     }
 
+    /// `array_end` is the last cell that an array formula fills. Where a merged area hides the first
+    /// one, the result shows further on, and that can be outside of what the formula fills.
     pub fn formula(&mut self, row: u32, column: u32, text: &str, array_end: Option<(u32, u32)>) {
+        let array_end = array_end.map(|end| match row <= end.0 && column <= end.1 {
+            true => end,
+            false => (row, column),
+        });
         let text = folders::formula(text.trim_start_matches('='));
         // The cell keeps its sign of a formula without the text.
         let text = match self.code_left.checked_sub(text.len()) {
@@ -395,6 +419,8 @@ impl Book {
     pub fn block(&mut self, band: &Band, hidden: &impl Hiding) {
         let sheet = self.open();
         sheet.merged.extend_from_slice(band.merges());
+        let mut merges = band.merges().to_vec();
+        merges.sort_unstable_by_key(|m| m.start);
         sheet.blocks.push(Block {
             rows: band.rows.clone(),
             neighbours: band.neighbours(hidden),
@@ -408,22 +434,58 @@ impl Book {
                     rows: region.rows(),
                 })
                 .collect(),
-            merges: band.merges().to_vec(),
+            merges,
         });
     }
 
-    /// A cell in reading order, with the text that the sheet shows for it.
+    /// The bytes that the texts of the cells take so far.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    /// Takes back the cells of the sheet that is being read, to read them again.
+    pub fn again(&mut self) {
+        let sheet = self.open();
+        let used = std::mem::take(&mut sheet.text).len();
+        (sheet.cells, sheet.blocks) = Default::default();
+        (sheet.merged, sheet.stored, sheet.plain) = Default::default();
+        self.used -= used;
+    }
+
+    /// Ends the sheet that is being read above this row.
+    pub fn end(&mut self, row: u32) {
+        let sheet = self.open();
+        sheet.formulas.retain(|formula| formula.row < row);
+        sheet.end = Some(row);
+    }
+
+    /// Where the formulas of the sheet that is being read stand.
+    pub fn formulas(&self) -> impl Iterator<Item = (u32, u32)> {
+        let sheet = self.sheets.last().expect("a sheet is being read");
+        sheet.formulas.iter().map(|f| (f.row, f.column))
+    }
+
+    /// A cell in reading order, with the text that the sheet shows for it. Both can have
+    /// [marks](scripts) around raised and lowered text. The caller sees to it that all texts together
+    /// stay below 4 GiB.
     pub fn cell(
         &mut self,
         (row, column): (u32, u32),
         value: &DataRef<'_>,
         style: usize,
         shown: &str,
-    ) -> Result<()> {
-        self.text_left = self
-            .text_left
-            .checked_sub(shown.len())
-            .ok_or(Error::Limit("max_output_bytes", u32::MAX as usize))?;
+    ) {
+        let raw = match value {
+            DataRef::String(text) => Some(text.as_str()),
+            DataRef::SharedString(text) => Some(*text),
+            _ => None,
+        };
+        let text = match raw {
+            Some(_) => scripts::tagged(shown),
+            None => shown.into(),
+        };
+        let plain = matches!(text, Cow::Owned(_)).then(|| scripts::plain(shown).into_owned());
+        self.used += text.len();
         let (kind, number) = match value {
             DataRef::Int(n) => (Kind::Number, *n as f64),
             DataRef::Float(n) => (Kind::Number, *n),
@@ -436,14 +498,14 @@ impl Book {
             DataRef::Empty => (Kind::Missing, 0.0),
             _ => (Kind::Text, 0.0),
         };
+        self.tagged |= plain.is_some();
         let sheet = self.open();
-        let raw = match value {
-            DataRef::String(text) => Some(text.as_str()),
-            DataRef::SharedString(text) => Some(*text),
-            _ => None,
-        };
         if let Some(raw) = raw.filter(|raw| *raw != shown) {
-            sheet.stored.insert(sheet.cells.len(), raw.into());
+            let raw = scripts::plain(raw).into_owned();
+            sheet.stored.insert(sheet.cells.len(), raw);
+        }
+        if let Some(plain) = plain {
+            sheet.plain.insert(sheet.cells.len(), plain);
         }
         sheet.cells.push(Cell {
             row,
@@ -452,11 +514,10 @@ impl Book {
             kind,
             array: u32::MAX,
             at: sheet.text.len() as u32,
-            len: shown.len() as u32,
+            len: text.len() as u32,
             number,
         });
-        sheet.text.push_str(shown);
-        Ok(())
+        sheet.text.push_str(&text);
     }
 
     /// Leaves out the formulas of the sheet that was read last whose cells do not tell them.
@@ -489,6 +550,14 @@ impl Book {
         }
         self.hidden = hidden;
         self.dates = Dates { from_1904 };
+    }
+
+    /// A text of the passages where no tag can stand, as in the name of a column.
+    pub fn untagged(&self, text: String) -> String {
+        match self.tagged {
+            true => scripts::plain_of(&text).into_owned(),
+            false => text,
+        }
     }
 
     pub fn look(&self, cell: &Cell) -> Look {

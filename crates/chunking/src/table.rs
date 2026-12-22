@@ -6,8 +6,8 @@ use crate::{
     titles::Titles,
 };
 use doctwill_core::{
-    Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount, is_number,
-    scripts,
+    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
+    is_number, scripts,
 };
 use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
 
@@ -105,6 +105,8 @@ pub struct Piece {
     pub index: String,
     /// The blocks that it shows. Those of the lines that it only repeats are not among them.
     pub blocks: Vec<usize>,
+    /// The columns that it shows, from left to right, where these are not all of them.
+    pub columns: Option<Vec<Range<usize>>>,
     /// Counts the pages that the table has gone through.
     pub area: usize,
 }
@@ -222,8 +224,7 @@ impl Row<'_> {
         self.cells.iter().filter(|cell| cell.filled())
     }
 
-    /// The filled cells in some columns. One that reaches down is in all of its rows, unless it
-    /// holds a long text.
+    /// The filled cells in some columns. One that reaches down is in all of its rows.
     fn over(&self, columns: &Range<usize>) -> impl Iterator<Item = &Cell<'_>> {
         let first = self
             .cells
@@ -232,20 +233,49 @@ impl Row<'_> {
         let cells = self.cells[first..]
             .iter()
             .take_while(move |cell| cell.column < end);
-        cells.filter(|cell| cell.filled() && (cell.row == self.number || short(&cell.text)))
+        cells.filter(|cell| cell.filled())
+    }
+
+    /// Whether a cell reaches down into this row with a text that is too long to be repeated.
+    fn below(&self, cell: &Cell) -> bool {
+        cell.row < self.number && cell.long
+    }
+
+    /// The labels of the row as the groups after the first one repeat them: the start of a long one.
+    fn brief<'r>(&self, labels: &[&'r Cell]) -> Vec<Cell<'r>> {
+        let again = |cell: &&'r Cell| match self.below(cell) {
+            true => cell.with(cell.text.as_ref()),
+            false => brief(cell),
+        };
+        labels.iter().map(again).collect()
+    }
+
+    /// The cells of the row as the first one of a passage. Nothing stands above it there, so it says
+    /// again how a long text from above begins.
+    fn first<'r>(&self, cells: &[&'r Cell]) -> Vec<Cell<'r>> {
+        let again = |cell: &&'r Cell| match self.below(cell) {
+            true => Cell {
+                row: self.number,
+                ..brief(cell)
+            },
+            false => cell.with(cell.text.as_ref()),
+        };
+        cells.iter().map(again).collect()
     }
 }
 
-/// The cell as the groups after the first one repeat it.
-fn brief<'r>(cell: &Cell<'r>) -> Cell<'r> {
-    let mut cell = cell.clone();
-    if !short(&cell.text) {
-        cell.text = index::escape(&shorten(&index::plain(&cell.text), LABEL)).into();
+/// The cell with no more than the start of a long text.
+fn brief<'r>(cell: &'r Cell) -> Cell<'r> {
+    match cell.long {
+        true => cell.with(index::escape(&shorten(
+            &index::plain(&cell.text),
+            LABEL - 1,
+        ))),
+        false => cell.with(cell.text.as_ref()),
     }
-    cell
 }
 
-fn short(text: &str) -> bool {
+pub(super) fn short(text: &str) -> bool {
     short_of(text, LABEL)
 }
 
@@ -267,6 +297,8 @@ struct Open {
     text: String,
     index: String,
     blocks: Vec<usize>,
+    /// The columns of its rows.
+    columns: Vec<Range<usize>>,
     size: usize,
     /// Whether the names of the columns stand in it.
     named: bool,
@@ -461,6 +493,10 @@ struct Grid {
     /// cells, their borders only stand at different places, and each cell belongs to one name. The
     /// columns of a worksheet are its own, not made of borders.
     spread: bool,
+    /// Whether `←` and `↑` stand where a merged cell reaches and its text is not repeated, so that an
+    /// empty cell is always one without a text. Where only the borders of the rows stand at other
+    /// places, no cell is merged.
+    signs: bool,
     /// Ends a row that holds nothing but a label. Where a title is as wide as the table, an empty
     /// cell tells the two apart.
     blank: &'static str,
@@ -474,6 +510,7 @@ impl Grid {
             return Self {
                 places,
                 spread: false,
+                signs: !table.merges.is_empty(),
                 blank: "",
             };
         }
@@ -493,12 +530,12 @@ impl Grid {
             let several = filled().nth(1).is_some();
             for cell in filled() {
                 begins[cell.column] = true;
-                if i < head || cell.row < i && !short(&cell.text) {
+                if i < head || cell.row < i && cell.long {
                     continue;
                 }
                 let size = cell.text.len() + 3;
                 own += size;
-                if cell.right > cell.column && (several || cell.column > 0) && short(&cell.text) {
+                if cell.right > cell.column && (several || cell.column > 0) && !cell.long {
                     more[cell.column + 1] += size as isize;
                     more[cell.right + 1] -= size as isize;
                 }
@@ -519,6 +556,7 @@ impl Grid {
         Self {
             places,
             spread: all <= own && !even,
+            signs: !even,
             blank: if titled { "  |" } else { "" },
         }
     }
@@ -563,8 +601,8 @@ struct Filler<'a> {
     /// where they follow each other, then the last row with nothing but a label, and the last label
     /// at the left.
     over: Vec<String>,
-    section: Option<String>,
-    label: Option<String>,
+    section: Option<Cell<'static>>,
+    label: Option<Cell<'static>>,
     /// So many titles as wide as the table end with the last row.
     run: usize,
     area: usize,
@@ -617,7 +655,7 @@ impl<'a> Filler<'a> {
             }
             for cell in cells.iter().filter(|cell| cell.filled()) {
                 let chars = cell.text.chars().count();
-                if grid.spread && short(&cell.text) {
+                if grid.spread && !cell.long {
                     for c in (cell.column + 1..=cell.right).filter(|&c| grid.own(c)) {
                         sample.columns[c].chars += chars;
                     }
@@ -852,6 +890,13 @@ impl<'a> Filler<'a> {
             let line = self.line(row.text, index);
             return self.put(row.block, &line, names, names);
         }
+        if row.filled().next().is_none() {
+            // An empty row says nothing above the names either.
+            if let Some(open) = &mut self.groups[0].open {
+                open.blocks.push(row.block);
+            }
+            return;
+        }
         let inside = |cell: &Cell| {
             let text = index::plain(&cell.text);
             let mut names = self.names[cell.column..=cell.right].iter();
@@ -863,18 +908,19 @@ impl<'a> Filler<'a> {
                 group.header.push(row.block);
             }
         } else if !self.above.contains(&row.block) {
+            // Where a name is too long to be repeated, its row stands for itself above the first
+            // rows. A sign is no name.
+            let whole = names && self.head.len() == 1 && self.groups.len() == 1;
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
                 [cell] if !names => index::plain(&cell.text),
                 _ => {
-                    let row = self.markdown(&cells, &(0..self.width));
+                    let signs = self.grid.signs && !whole;
+                    let row = self.markdown(row, &cells, &(0..self.width), signs);
                     self.doc.plain_rows(&row).into_owned()
                 }
             };
-            let mut index = self.index(row.filled());
-            // Where a name is too long to be repeated, its row stands for itself above the first
-            // rows.
-            let whole = names && self.head.len() == 1 && self.groups.len() == 1;
+            let mut index = self.index(row.filled().filter(|cell| whole || !row.below(cell)));
             if names {
                 let cells: Vec<_> = cells.iter().map(|cell| index::plain(&cell.text)).collect();
                 index = index::labels(cells.iter().map(String::as_str));
@@ -904,6 +950,8 @@ impl<'a> Filler<'a> {
         };
         open.add(line);
         open.blocks.push(block);
+        open.columns.clear();
+        open.columns.push(0..self.width);
         open.named |= whole;
         self.groups[0].open = Some(open);
     }
@@ -938,6 +986,7 @@ impl<'a> Filler<'a> {
                 text: text.clone(),
                 index: index.clone(),
                 blocks,
+                columns: None,
                 area: 0,
             };
             self.done.push((0, piece));
@@ -957,13 +1006,14 @@ impl<'a> Filler<'a> {
         }
         self.read += row.text.len();
         let most = self.read.saturating_mul(4).saturating_add(MOST);
-        if self.written > most && (self.grid.spread || !self.names.is_empty()) {
+        let repeats = self.grid.spread || self.grid.signs || !self.names.is_empty();
+        if self.written > most && repeats {
             self.repeat_nothing();
         }
-        let labels: Vec<_> = row.over(&(0..self.labels)).cloned().collect();
-        let brief: Vec<_> = match self.groups.len() {
+        let labels: Vec<_> = row.over(&(0..self.labels)).collect();
+        let brief = match self.groups.len() {
             1 => Vec::new(),
-            _ => labels.iter().map(brief).collect(),
+            _ => row.brief(&labels),
         };
         let mut parts = Vec::with_capacity(self.groups.len());
         for (g, group) in self.groups.iter().enumerate() {
@@ -974,22 +1024,18 @@ impl<'a> Filler<'a> {
                 continue;
             }
             // Without a cell of its own it says again what the row above it says.
-            let mut all = labels.iter().chain(cells.iter().copied());
+            let mut all = labels.iter().chain(&cells);
             if !brief.is_empty() && !self.stacked && !all.any(|cell| cell.row == row.number) {
                 continue;
             }
-            cells.splice(..0, if g == 0 { &labels } else { &brief });
+            match g {
+                0 => drop(cells.splice(..0, labels.iter().copied())),
+                _ => drop(cells.splice(..0, &brief)),
+            }
             if cells.is_empty() {
                 continue;
             }
-            let text = match self.anew {
-                true => {
-                    let row = self.markdown(&cells, &group.columns);
-                    self.doc.plain_rows(&row).into_owned().into()
-                }
-                false => self.doc.plain_rows(row.text),
-            };
-            let size = self.room.of(&text);
+            let (text, size) = self.shown(g, row, &cells);
             parts.push((g, cells, text, size));
         }
         if self.stacked {
@@ -1021,40 +1067,74 @@ impl<'a> Filler<'a> {
             if !fits {
                 self.finish(g);
             }
-            if self.groups[g].names.size + size > limit {
-                self.spread(g, row.block, &cells, &text);
+            let names = self.groups[g].names.size;
+            let first = row.first(&cells);
+            let first: Vec<_> = first.iter().collect();
+            if names + size > limit {
+                self.spread(g, row.block, &first, &text);
                 continue;
             }
+            let again = cells.iter().any(|cell| row.below(cell));
+            let again = again.then(|| self.shown(g, row, &first));
+            let again = again.filter(|(_, size)| names + size <= limit);
+            let told = again.is_some();
+            let (text, size) = again.unwrap_or((text, size));
             let mut open = self.begin(g, row, size);
-            let above = cells.iter().copied().filter(|cell| cell.row < row.number);
-            open.push("", &self.index(above), 0);
+            let above = cells.iter().zip(first);
+            let above =
+                above.filter(|(cell, _)| cell.row < row.number && (told || !row.below(cell)));
+            open.push("", &self.index(above.map(|(_, first)| first)), 0);
             open.push(&text, &index, size);
             open.blocks.push(row.block);
             self.groups[g].open = Some(open);
         }
         let run = mem::take(&mut self.run);
         match section {
-            Some((text, true)) => {
+            Some((cell, true)) => {
                 if !(1..LEVELS).contains(&run) {
                     self.over.clear();
                 }
-                self.over.push(text);
+                self.over.push(cell.text.into_owned());
                 self.run = run + 1;
                 (self.section, self.label) = (None, None);
             }
-            Some((text, false)) => (self.section, self.label) = (Some(text), None),
+            Some((cell, false)) => (self.section, self.label) = (Some(cell), None),
             None => {
                 if let Some(cell) = row.cells.first().filter(|cell| cell.filled()) {
-                    self.label = short(&cell.text).then(|| cell.text.to_string());
+                    self.label = (!cell.long).then(|| cell.with(cell.text.to_string()));
                 }
             }
         }
     }
 
-    /// A Markdown row with the cells of one group. A cell that is alone in its row stands once: a
-    /// title as wide as the table, `| North |`, or the label of a row without values, `| Pump |  |`.
-    /// So does a long text.
-    fn markdown(&self, cells: &[&Cell], columns: &Range<usize>) -> String {
+    /// A row as a group of columns shows some of its cells, and its size. The signs of merged cells
+    /// alone do not make it too long for a passage.
+    fn shown<'t>(&self, g: usize, row: &Row<'t>, cells: &[&Cell]) -> (Cow<'t, str>, usize) {
+        if !self.anew {
+            let text = self.doc.plain_rows(row.text);
+            let size = self.room.of(&text);
+            return (text, size);
+        }
+        let group = &self.groups[g];
+        let line = |signs: bool| {
+            let line = self.markdown(row, cells, &group.columns, signs);
+            let text = self.doc.plain_rows(&line).into_owned();
+            let size = self.room.of(&text);
+            (text.into(), size)
+        };
+        let shown = line(self.grid.signs);
+        match self.grid.signs && group.names.size + shown.1 > self.room.size + 1 {
+            true => line(false),
+            false => shown,
+        }
+    }
+
+    /// A Markdown row with the cells of one group. What a cell over several columns holds stands in
+    /// each of them. Where it is not repeated, as a long text or one that is alone in its row, `←`
+    /// says that the cell at the left reaches here, and `↑` that the one above does:
+    /// `| Checked by Berg | ← | ← |`. A title as wide as the table has nothing beside it, `| North |`,
+    /// and the label of a row without values an empty cell, `| Pump |  |`.
+    fn markdown(&self, row: &Row, cells: &[&Cell], columns: &Range<usize>, signs: bool) -> String {
         let places = &self.grid.places;
         let first = columns.start.max(self.labels);
         let labels = match self.labels {
@@ -1067,14 +1147,18 @@ impl<'a> Filler<'a> {
         };
         let mut out = String::new();
         let mut next = 0;
-        let alone = matches!(cells, [cell] if cell.column == 0);
+        let alone = cells.len() == 1;
+        let title = alone && self.grid.whole(cells[0]);
         for cell in cells {
+            let below = row.below(cell);
+            if below && !signs {
+                continue;
+            }
             let from = place(cell.column);
-            let last = match self.grid.spread && !alone && short(&cell.text) {
+            let again = self.grid.spread && !alone && !cell.long;
+            let last = match again || signs && !title {
                 // The columns between the labels and this group are not here.
-                true if cell.column < self.labels && first > self.labels => {
-                    place(cell.right.min(self.labels - 1))
-                }
+                true if cell.right < first => place(cell.right.min(self.labels - 1)),
                 true => place(cell.right.min(columns.end - 1)),
                 false => from,
             };
@@ -1084,25 +1168,31 @@ impl<'a> Filler<'a> {
             let begins = cell.column < self.labels || cell.column >= first;
             for at in from..=last {
                 out.push_str("| ");
-                if amount && !(begins && at == from) {
-                    out.push(SAME);
+                match below {
+                    true => out.push(ABOVE),
+                    false if at > from && !again => out.push(SAME),
+                    false => {
+                        if amount && !(begins && at == from) {
+                            out.push(SAME);
+                        }
+                        out.push_str(&cell.text);
+                    }
                 }
-                out.push_str(&cell.text);
                 out.push(' ');
             }
             next = last + 1;
         }
         out.push('|');
-        if alone && !self.grid.whole(cells[0]) {
+        if alone && !title && next == 1 {
             out.push_str(self.grid.blank);
         }
         out
     }
 
-    /// The text of a row that holds nothing else, a label for the rows below it, and whether it is a
+    /// The cell of a row that holds nothing else, a label for the rows below it, and whether it is a
     /// title as wide as the table. Only a title can be a year, and names rows whose columns have no
     /// names. A label that reaches down names no rows but its own.
-    fn section(&self, row: &Row) -> Option<(String, bool)> {
+    fn section(&self, row: &Row) -> Option<(Cell<'static>, bool)> {
         let mut filled = row.filled();
         let (Some(cell), None) = (filled.next(), filled.next()) else {
             return None;
@@ -1114,8 +1204,8 @@ impl<'a> Filler<'a> {
             Shown::Year | Shown::Date => title,
             _ => false,
         };
-        let own = cell.row == row.number && short(&cell.text);
-        (own && names).then(|| (cell.text.to_string(), title))
+        let own = cell.row == row.number && !cell.long;
+        (own && names).then(|| (cell.with(cell.text.to_string()), title))
     }
 
     /// A new passage for a row of this size, with the names of the columns.
@@ -1128,20 +1218,37 @@ impl<'a> Filler<'a> {
             },
             false => self.titled(1, self.groups[g].names.size + row_size),
         };
+        open.columns = self.columns(g);
         let group = &mut self.groups[g];
         open.blocks.append(&mut group.header);
         open.add(&group.names);
         open.named = true;
         let own = self.section(row);
-        let line = |text: &String, end| {
+        let columns = self.groups[g].columns.clone();
+        let line = |text: &str, line: String| {
             let mut index = String::new();
             index::field(&mut index, text, true);
-            self.line(&format!("| {text} |{end}"), index)
+            self.line(&line, index)
+        };
+        // A label at the left says which rows these are, and one sign tells it from a title. One further
+        // right names the same columns as in its own row, if this group shows them.
+        let again = |cell: &Cell| {
+            let here = cell.column < columns.end && cell.right >= columns.start;
+            if cell.column > 0 && (cell.column < self.labels || here) {
+                return self.markdown(row, &[cell], &columns, self.grid.signs);
+            }
+            let merged = self.grid.signs && cell.right > cell.column && !self.grid.whole(cell);
+            match merged {
+                true => format!("| {} | {SAME} |", cell.text),
+                false => format!("| {} |{}", cell.text, self.grid.blank),
+            }
         };
         let mut labels: Vec<_> = match own {
             // A title below other rows begins a group of its own.
             Some((_, true)) if !(1..LEVELS).contains(&self.run) => Vec::new(),
-            _ => self.over.iter().map(|text| line(text, "")).collect(),
+            _ => (self.over.iter())
+                .map(|text| line(text, format!("| {text} |")))
+                .collect(),
         };
         if own.is_none() && !self.names.is_empty() {
             // A row of amounts without a label is a sum, and not one that belongs to the last label.
@@ -1149,7 +1256,7 @@ impl<'a> Filler<'a> {
             let bare = row.cells.first().is_some_and(|cell| !cell.filled());
             let label = (self.label.iter()).filter(|_| bare && row.filled().any(words));
             let below = self.section.iter().chain(label);
-            labels.extend(below.map(|text| line(text, self.grid.blank)));
+            labels.extend(below.map(|cell| line(&cell.text, again(cell))));
         }
         // The nearest one counts most, and all of them leave half of the passage to the rows.
         let size = |labels: &[Line]| labels.iter().map(|line| line.size).sum::<usize>();
@@ -1176,6 +1283,7 @@ impl<'a> Filler<'a> {
         }
         let mut above = Open::default();
         above.add(&self.titles[1]);
+        above.columns.push(0..self.labels);
         let mut fields = Vec::new();
         for (n, cell) in cells.iter().enumerate() {
             let name = match shorten(&self.names[cell.column], quarter) {
@@ -1187,10 +1295,12 @@ impl<'a> Filler<'a> {
             let line = format!("{name}{text}");
             let size = self.room.of(&line);
             let label = cell.column < self.labels || n == 0;
+            let columns = cell.column..cell.right + 1;
             if label && short(&text) && above.size + size <= self.room.size / 2 {
                 above.push(&line, if amount { "" } else { &line }, size);
+                above.columns.push(columns);
             } else {
-                fields.push((name, text, amount));
+                fields.push((name, text, amount, columns));
             }
         }
         let limit = self.room.size + 1;
@@ -1209,12 +1319,13 @@ impl<'a> Filler<'a> {
             text: above.text.clone(),
             index: above.index.clone(),
             blocks: blocks.clone(),
+            columns: above.columns.clone(),
             size: above.size,
             named: true,
         };
         let mut open = begin();
         let mut done = Vec::new();
-        for (name, text, amount) in &fields {
+        for (name, text, amount, columns) in &fields {
             let mut rest = text.as_str();
             while !rest.is_empty() {
                 let mut end = rest.len();
@@ -1240,6 +1351,7 @@ impl<'a> Filler<'a> {
                     index::line(&line)
                 };
                 open.push(&line, &index, size);
+                open.columns.push(columns.clone());
                 rest = rest[end..].trim_start();
             }
         }
@@ -1254,6 +1366,7 @@ impl<'a> Filler<'a> {
             let open = Open {
                 text: part.into(),
                 blocks: vec![block],
+                columns: self.columns(g),
                 ..Open::default()
             };
             self.push(g, open);
@@ -1273,7 +1386,7 @@ impl<'a> Filler<'a> {
     /// Goes on with the rows alone.
     fn repeat_nothing(&mut self) {
         self.end();
-        self.grid.spread = false;
+        (self.grid.spread, self.grid.signs) = (false, false);
         self.stacked = false;
         (self.names, self.titles, self.labels) = Default::default();
         self.whole = None;
@@ -1299,9 +1412,15 @@ impl<'a> Filler<'a> {
             text: open.text,
             index,
             blocks: open.blocks,
+            columns: together(open.columns).filter(|all| all[0] != (0..self.width)),
             area: self.area,
         };
         self.done.push((g, piece));
+    }
+
+    /// The columns of a group, with the labels that it repeats.
+    fn columns(&self, g: usize) -> Vec<Range<usize>> {
+        vec![0..self.labels, self.groups[g].columns.clone()]
     }
 
     fn finish(&mut self, g: usize) {
@@ -1324,6 +1443,7 @@ impl<'a> Filler<'a> {
             }
             all.push(&open.text, &open.index, 0);
             all.blocks.extend(open.blocks);
+            all.columns.extend(open.columns);
         }
         all.blocks.sort_unstable();
         all.blocks.dedup();
@@ -1361,19 +1481,34 @@ impl<'a> Filler<'a> {
     }
 }
 
+/// Columns from left to right, and those side by side as one range. None where there are none.
+fn together(mut columns: Vec<Range<usize>>) -> Option<Vec<Range<usize>>> {
+    columns.retain(|range| !range.is_empty());
+    columns.sort_unstable_by_key(|range| range.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(columns.len());
+    for range in columns {
+        match out.last_mut().filter(|last| range.start <= last.end) {
+            Some(last) => last.end = last.end.max(range.end),
+            None => out.push(range),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The start of a text, on one line.
 fn shorten(text: &str, most: usize) -> String {
     let text = text.replace(['\r', '\n'], " ");
     if short_of(&text, most) {
         return text;
     }
-    // No tag is cut in two.
+    // No tag is cut in two, and no exponent.
     let text = scripts::untagged(&text);
     let Some((end, _)) = text.char_indices().nth(most) else {
         return scripts::tagged(&text).into_owned();
     };
     let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
-    scripts::tagged(&format!("{}…", text[..word.unwrap_or(end)].trim_end())).into_owned()
+    let start = scripts::uncut(&text[..word.unwrap_or(end)]);
+    scripts::tagged(&format!("{}…", start.trim_end())).into_owned()
 }
 
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole

@@ -1,12 +1,16 @@
 """Rule 15's programs on tables made here: for every way in which a reader writes a merged cell, an output that must pass
 and one that must fail; and small files whose merged cells are known."""
 
+import fcntl
 import gzip
+import hashlib
 import importlib
 import json
+import random
 import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -238,6 +242,57 @@ def test_names_joined_with_spaces():
         assert cells.judged(markdown([top, ["a", "b", "c"]]), good, bad)[0] == kept
 
 
+def test_columns_that_a_reader_ran_together_show_no_pair():
+    texts = [x[4] for x in HEAD + BODY]
+    # The whole table in one cell shows nothing: neither a pair nor a false one, whatever the order of its texts.
+    for order in (texts, texts[::-1], sorted(texts)):
+        assert judge(f"| {'  '.join(order)} |\n|---|") == (set(), set())
+        assert judge(json.dumps([[1, 1, [[0, 0, 1, 1, " ".join(order)]]]]), "structured") == (set(), set())
+    # Nor a header whose two groups stand in one cell: Spring stands before Orders there as it does before Costs.
+    body = [["North", "Oslo", "101 102 103 104"], ["South", "Rome", "301 302 303 304"]]
+    kept, false = judge(markdown([["Branch", "Branch", "Spring Autumn Sales Costs Orders Refunds"], *body]))
+    assert not {"Spring>Costs", "Autumn>Refunds"} & kept
+    assert not {"Spring>Orders", "Autumn>Costs"} & false
+    # A cell with one group and nothing from beside it shows what the merged cell covers.
+    body = [["North", "Oslo", "101 102", "103 104"], ["South", "Rome", "301 302", "303 304"]]
+    kept, false = judge(
+        markdown([["Branch", "Branch", "Spring Sales Costs", "Autumn Orders Refunds"], *body])
+    )
+    assert {"Spring>Costs", "Autumn>Refunds"} <= kept
+    assert not {"Spring>Orders", "Autumn>Costs"} & false
+    # A value from beside the merged cell alone with its text is a false pair, as before.
+    body = [["North", "Oslo", *values(1)], ["South", "Rome", *values(3)]]
+    slipped = ["Branch", "Branch", "Sales", "Spring Costs", "Spring Orders", "Autumn Refunds"]
+    assert judge(markdown([slipped, *body]))[1] == {"Spring>Orders"}
+
+
+@pytest.mark.parametrize("mark", [" / ", " - ", ".", " "])
+def test_a_heading_between_the_two_is_a_part_of_the_name(mark):
+    # Year stands over First and Second, First over b1 and b2: `Year / First / b2` ties b2 to both.
+    rows = [(0, 0, 1, 4, "Year"), (0, 4, 1, 1, "Note"), (1, 0, 1, 2, "First"), (1, 2, 1, 2, "Second")]
+    rows += [(1, 4, 1, 1, "more")] + [(2, c, 1, 1, t) for c, t in enumerate(("b1", "b2", "c1", "c2", "d1"))]
+    rows += [(3, c, 1, 1, str(n)) for c, n in enumerate((11, 12, 13, 14, 15))]
+    found = truth.Table("t", 4, 5, [truth.Cell(*x) for x in rows])
+    good, bad = truth.pairs([found])
+    assert [p.texts[:2] for p in good] == [
+        ["Year", "b2"],
+        ["Year", "Second"],
+        ["First", "b2"],
+        ["Second", "c2"],
+    ]
+    top = [
+        ["Year", "First", "b1"],
+        ["Year", "First", "b2"],
+        ["Year", "Second", "c1"],
+        ["Year", "Second", "c2"],
+    ]
+    top = [mark.join(x) for x in (*top, ["Note", "more", "d1"])]
+    assert cells.judged(markdown([top, ["11", "12", "13", "14", "15"]]), good, bad) == (
+        [True] * 4,
+        [False] * len(bad),
+    )
+
+
 def test_a_name_is_not_a_part_of_a_longer_word():
     body = REPEATED.replace("| Spring | Spring |", "| Springfield | Offspring Spring |")
     assert "Spring>Costs" not in judge(body)[0]
@@ -384,6 +439,24 @@ def test_name_and_value():
     assert kept == {"Spring>Costs"}
 
 
+def test_a_label_before_each_of_its_values():
+    # A label with one column beside it: ingest() writes it before every value.
+    rows = ["North: Oslo", "North: Bergen", "South: Rome", "South: Bari"]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(rows)), "passages") == (
+        {"North>Bergen", "South>Bari"},
+        set(),
+    )
+    # Only once, it says nothing about the second row; before a value of the next label, it is wrong.
+    once = [rows[0], "Bergen", *rows[2:]]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(once)), "passages") == ({"South>Bari"}, set())
+    far = [*rows[:2], "North: Rome", rows[3]]
+    assert judge(passages("Report!A3:B6\n" + "\n".join(far)), "passages")[1] == {"North>Rome"}
+    # The same words in the cells of any other output count in the same way.
+    table = markdown([["Place"], *([row] for row in rows)])
+    assert judge(table) == ({"North>Bergen", "South>Bari"}, set())
+    assert judge(table.replace("South: Rome", "North: Rome"))[1] == {"North>Rome"}
+
+
 def test_structured_cells():
     grid = [6, 6, [[r, c, h, w, t] for r, c, h, w, t in HEAD + BODY]]
     assert judge(json.dumps([grid]), "structured") == (EVERY, set())
@@ -400,6 +473,112 @@ def test_words_about_a_workbook_are_no_table():
     assert judge(json.dumps([["formula", told]]), "passages") == (set(), set())
     assert judge(json.dumps([["row", SHEET]]), "passages") == (EVERY, set())
     assert judge(json.dumps([["table", ADDRESSED], ["text", "Spring | Costs"]]), "passages") == (EVERY, set())
+
+
+def test_rows_with_bars_at_both_ends_are_a_table_without_a_rule():
+    rows = "\n".join(line for line in REPEATED.split("\n") if "---" not in line)
+    assert rows.count("\n") == REPEATED.count("\n") - 1
+    assert judge(json.dumps([["table", rows]]), "passages") == (EVERY, set()) == judge(rows)
+    # Below a line without a bar, as ingest() writes the title of a slide.
+    assert judge(json.dumps([["table", "A title\n" + rows]]), "passages") == (EVERY, set())
+    # Other lines with bars are no table, and neither are the words about a workbook.
+    assert judge(rows.replace("\n| ", "\n")) == (set(), set())
+    assert judge("\n".join(line.strip("| ") for line in rows.split("\n"))) == (set(), set())
+    # In a worksheet the bars at the ends stand for an empty first and an empty last column.
+    lines = [" | " + " | ".join(line.split(" | ")) + " | " for line in SHEET.split("\n")[1:]]
+    assert all(line.strip()[0] == line.strip()[-1] == "|" for line in lines)
+    aside = "Report!A1:H6\n" + "\n".join(lines) + "\n\nReport!A9:B10\nTotal | 1\nRest | 2"
+    assert judge(json.dumps([["row", aside]]), "passages") == (EVERY, set())
+
+
+# ------------------------------------------------------------------------- a heading in a line of its own above a table
+
+merged_titles = importlib.import_module("merged_titles")
+CITIES = [["North", "Oslo"], ["North", "Bergen"], ["South", "Rome"], ["South", "Bari"]]
+# The table without its first row: what stands above it says nothing about its columns.
+LOW = [["Branch", "Branch", "Sales", "Costs", "Orders", "Refunds"]]
+LOW += [[*city, *values(n)] for n, city in enumerate(CITIES, 1)]
+STRICT = {"Branch>Oslo", "North>Bergen", "South>Bari"}
+WIDE = (
+    STRICT | {"Spring>Costs"},
+    {"Spring>Oslo", "Spring>Orders"},
+)  # a title over every column shows false pairs too
+
+
+def generously(body, form="markdown"):
+    return judge(merged_titles.generous(body, form), form)
+
+
+def as_html(rows):
+    return (
+        "<table>" + "".join("<tr>" + "".join(f"<td>{x}</td>" for x in r) + "</tr>" for r in rows) + "</table>"
+    )
+
+
+@pytest.mark.parametrize("table", [markdown(LOW), as_html(LOW)], ids=["pipes", "html"])
+def test_a_line_above_a_table_covers_its_columns_only_in_the_generous_reading(table):
+    for above in (
+        "Spring",
+        "## Spring\n",
+        "**Spring**\n\n<!-- image -->\n\n![](a.png)\n",
+        "Spring\n\nSecond\n\nThird\n",
+        "| x |\n|---|\n| y |\n\nSpring",
+        "<table><tr><td>x</td><td>y</td></tr></table>\n\nSpring",
+        "<table><tr><td>Spring</td></tr></table>\n",
+    ):
+        assert judge(f"{above}\n{table}") == (STRICT, set()), above
+        assert generously(f"{above}\n{table}") == WIDE, above
+    for above in (
+        "Spring\n\nSecond\n\nThird\n\nFourth\n",
+        "Spring\n\na | b\n",
+        "Spring\n\n| x |\n|---|\n| y |\n",
+        "Spring\n\n<table><tr><td>x</td><td>y</td></tr></table>\n",
+        "Spring " + "and more words " * 40 + "\n",
+    ):
+        assert generously(f"{above}\n{table}") == (STRICT, set()), above
+    assert generously(f"{table}\n\nSpring") == (STRICT, set())
+
+
+def test_the_title_of_a_passage_in_the_generous_reading():
+    rows = "\n".join(" | ".join(r) for r in LOW)
+    for text in (
+        f"Report!A2:F6 \u203a Spring\n{rows}",
+        f"Report!A2:F6 \u203a The year \u203a Spring\n{rows}",
+        f"Report!A2:F6\nSpring\n{rows}",
+        f"Report!A1:B1 \u203a No\nTotal | 5\n\nReport!A2:F6 \u203a Spring\n{rows}",
+    ):
+        for body in (passages(text), json.dumps([["row", text]])):
+            assert judge(body, "passages") == (STRICT, set()), text
+            assert generously(body, "passages") == WIDE, text
+    # The title of another block of the same passage is not its title.
+    apart = f"Report!A1:B1 \u203a Spring\nTotal | 5\n\nReport!A2:F6\n{rows}"
+    assert generously(passages(apart), "passages") == (STRICT, set())
+    slide = json.dumps([["table", "Spring\n" + markdown(LOW)]])
+    assert judge(slide, "passages") == (STRICT, set()) and generously(slide, "passages") == WIDE
+    words = json.dumps([["workbook", f"Report!A2:F6 \u203a Spring\n{rows}"]])
+    assert json.loads(merged_titles.generous(words, "passages")) == json.loads(words)
+    assert merged_titles.generous("[[1, 1, []]]", "structured") == "[[1, 1, []]]"
+
+
+def test_what_the_strict_reading_keeps_is_kept_in_the_generous_one():
+    for body, form in (
+        (SPANS, "markdown"),
+        (REPEATED, "markdown"),
+        ("Words\n\n" + REPEATED, "markdown"),
+        (passages(ADDRESSED), "passages"),
+        (passages(SHEET), "passages"),
+        (passages(SHEET.replace("F6", "F6 \u203a Words")), "passages"),
+        (json.dumps([["table", "Words\n" + ADDRESSED]]), "passages"),
+    ):
+        assert judge(body, form) == (EVERY, set()) == generously(body, form), body
+
+
+def test_only_the_outer_one_of_nested_tables_takes_a_title():
+    text = "a <table>b<table>c</table>d<table/></table> e </table> <TABLE x='1'>f</TABLE> <table>g"
+    found = [text[i:j] for i, j in merged_titles.outermost(text)]
+    assert found == ["<table>b<table>c</table>d<table/></table>", "<TABLE x='1'>f</TABLE>"]
+    inner = "<table><tr><td>x<table><tr><td>y</td><td>z</td></tr></table></td></tr></table>"
+    assert merged_titles.generous("Spring\n" + inner).count("<td>Spring</td>") == 1
 
 
 def test_cells_filled_up_with_spaces():
@@ -458,6 +637,67 @@ def test_numbers_are_compared_as_stored_and_as_shown():
     ):
         assert truth.number_keys(raw, code)[0] is None and truth.number_keys(raw, code)[2] == why
     assert truth.key("1.23") != truth.key("12.3") and truth.key("1,234") == truth.key("1234")
+
+
+PHONE = r"[<=9999999]###\-####;\(###\)\ ###\-####"
+
+
+@pytest.mark.parametrize(
+    ("raw", "code", "text", "wrong"),
+    [
+        ("8809", '0#"-"0#', "88-09", "88-90"),
+        ("2125551234", PHONE, "(212) 555-1234", "212555-1234"),
+        ("5551234", PHONE, "555-1234", "55-51234"),
+        ("31122024", '00"."00"."0000" г."', "31.12.2024 г.", "31.12.2024"),
+        ("12345", r"00000\-0000", "00001-2345", "12345-0000"),
+        ("123", '0" "#" "#', "1 2 3", "1 23"),
+        ("12", '0#" "##" "##', "0  12", "0 0 12"),
+        ("12345", r"_(* ###0\,0_);_(* \(###0\,0\)", "1234,5", "123,45"),
+        ("5", '"Q1 "0', "Q1 5", "Q2 5"),
+        ("5", '"Q1 "General', "Q1 5", "Q2 5"),
+        ("1234567", '"No. 3: "#,##0', "No. 3: 1,234,567", "No. 4: 1,234,567"),
+        ("0.0165", '"40 to 64 ("0.00%")"', "40 to 64 (1.65%)", "40 to 64 (0.0165)"),
+        ("20.5", '0.0" of 100"', "20.5 of 100", "20.5 of 10"),
+        ("20.25", '0.0#0" of 100"', "20.250 of 100", "20.25 100"),
+        ("1234.5", '0"."0', "123.5", "1.235"),
+        ("1500", '0"h"00', "15h00", "1h500"),
+    ],
+)
+def test_a_number_also_counts_with_the_signs_that_its_format_puts_between_the_digits(raw, code, text, wrong):
+    # LibreOffice's output of 400 workbooks showed that this was missing; readers that write 8809 are right as well.
+    keys, shown, why = truth.number_keys(raw, code)
+    assert why == "" and truth.key(shown) == truth.key(text)
+    assert keys & truth.forms(text) and keys & truth.forms(raw)
+    assert not keys & truth.forms(wrong)
+
+
+def test_a_number_is_also_rounded_as_a_spreadsheet_program_does_it():
+    # 76.35 is stored as 76.349999999999994: Excel shows 76.4, a program that rounds the stored number itself 76.3.
+    for raw, code, texts, wrong in (
+        ("76.349999999999994", "0.0", ("76.4", "76.3"), "76.5"),
+        ("0.28499999999999998", "0%", ("29%", "28%"), "30%"),
+        ("27253.294999999998", "#,##0.00", ("27,253.30", "27,253.29"), "27,253.31"),
+        ("0.49999999999999994", "0", ("1",), "0"),
+    ):
+        keys = truth.number_keys(raw, code)[0]
+        assert all(keys & truth.forms(text) for text in texts), raw
+        assert not keys & truth.forms(wrong), raw
+
+
+def test_the_section_of_a_format_that_shows_a_number():
+    scale = '[>=1000000]0.0,,"M";[>=1000]0.0,"K";0.0'
+    assert [truth.number_keys(raw, scale)[2] for raw in ("2500000", "2500", "250")] == [
+        "scaled",
+        "scaled",
+        "",
+    ]
+    assert truth.number_keys("-1.26", "0.0;@")[1] == "1.3"  # the last section is for texts
+    assert truth.number_keys("-5", "dd/mm/yyyy;@")[2] == "date"
+    assert (
+        truth.number_keys("-1.26", "0.0;0.00")[1] == "1.26"
+        and truth.number_keys("1.26", "0.0;0.00")[1] == "1.3"
+    )
+    assert truth.number_keys("5", '[=1]"yes";[=2]"no";0')[1] == "5"
 
 
 # ----------------------------------------------------------------------------------------------- which pairs count
@@ -598,7 +838,10 @@ def test_a_text_that_covers_the_value_the_other_way_makes_no_false_pair():
 
 def test_numbers_in_joined_names():
     find = cells.Finder(truth.forms("8") | truth.forms("2023") | truth.forms("Costs"), truth.forms("Spring"))
-    names = lambda text: {k for k, *_ in find(text)}
+
+    def names(text):
+        return {k for k, *_ in find(text)}
+
     assert names("2023 Costs") == truth.forms("2023") | truth.forms("Costs") == names("2023 Spring Costs")
     assert (
         not names("8 000,0") and not names("8 000 000") and not names("8 June 2015") and not names("8 to 9")
@@ -629,16 +872,19 @@ def test_a_pair_that_another_table_of_the_file_shows_is_left_out():
         [["Name", "Town"]],
         [["Name", "Street"]],
     )
-    for word, left in (("Town", (0, 1)), ("Street", (1, 0))):
+    for word, left in (("Town", (0, 0)), ("Street", (1, 0))):  # without a pair there is nothing to count
         other = table(2, 1, (0, 0, 1, 1, "Name"), (1, 0, 1, 1, word))
         kept = cells.countable(good, bad, cells.copied_files([found, other]))
-        assert tuple(map(len, kept)) == left
+        assert tuple(map(len, kept[:2])) == left
 
 
 def test_the_copies_of_a_table():
     texts = cells.copied_files([TABLE])
-    good, bad = cells.countable(GOOD, BAD, texts)
+    good, bad, seen = cells.countable(GOOD, BAD, texts)
     assert (len(good), len(bad)) == (len(GOOD), len(BAD))
+    assert {name: sum(kept) for name, (kept, _) in seen.items()} == dict(
+        zip(cells.COPIES, (6, 6, 0, 0), strict=True)
+    )
     for name, share in (("spans", 6), ("repeated", 6), ("blank", 0), ("short", 0)):
         kept, false = cells.judged(texts[name], good, bad)
         assert sum(kept) == share, name
@@ -882,13 +1128,119 @@ def test_the_programs_read_what_the_generator_wrote(tmp_path, fmt, kind):
         (found,) = truth.tables(path, fmt)
         want = {(r, c, h, w, t) for r, c, h, w, t in data[2] if t}
         assert {(x.r, x.c, x.h, x.w, x.shown) for x in found.cells} == want
-        good, bad, _, texts = cells.file_pairs(path, fmt)
+        good, bad, _, seen = cells.file_pairs(path, fmt)
         assert len(good) > 10 and len(bad) > 10
-        for name in ("spans", "repeated"):
+        for name, share in (("spans", 1), ("repeated", 1), ("blank", 0), ("short", 0)):
+            assert sum(seen[name].get(f"{s} kept", 0) for s in ("across", "down", "block")) == share * len(
+                good
+            )
+            assert name == "short" or seen[name]["false"] == 0
+
+
+def test_a_stopped_run_goes_on_and_a_second_one_does_not_start(tmp_path):
+    run = importlib.import_module("merged_run")
+    options = SimpleNamespace(out=str(tmp_path / "rows"), shard="0/1", seconds=5)
+    names, seen = [c * 64 for c in "0123"], []
+    jobs = [(name, "xlsx", lambda row, name=name: (seen.append(name), row.update(n=1))) for name in names]
+    run.rows_of(options, jobs[:2])
+    path = tmp_path / "rows.0-1"
+    with path.open("a") as f:
+        f.write('{"sha256": "2222')  # killed while it wrote
+    run.rows_of(options, jobs)
+    assert seen == names and [json.loads(x)["sha256"] for x in path.read_text().splitlines()] == names
+    with path.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="another run"):
+            run.rows_of(options, jobs)
+
+
+def test_what_is_left_passes_in_right_copies_and_in_no_wrong_one():
+    """Small random tables whose texts share their words, so that names seem joined and stand there twice."""
+    words, counted, again = ["Costs", "Sales", "North", "South", "2023", "Unit"], 0, 0
+    for seed in range(400):
+        rng, taken, rows = random.Random(seed), set(), []
+        for r in range(7):
+            for c in range(5):
+                h, w = rng.choice([(1, 1), (1, 1), (1, 1), (1, 2), (1, 3), (2, 1), (3, 1), (2, 2)])
+                tile = {(i, j) for i in range(r, r + h) for j in range(c, c + w)}
+                if tile & taken or r + h > 7 or c + w > 5:
+                    tile, h, w = {(r, c)}, 1, 1
+                if tile & taken:
+                    continue
+                taken |= tile
+                name = " ".join(rng.sample(words, rng.choice([1, 1, 2, 2, 3])))
+                rows.append((r, c, h, w, name if rng.random() < 0.7 else f"{rng.randrange(100, 999)}"))
+        found = [table(7, 5, *rows)]
+        good, bad = truth.pairs(found)
+        texts = cells.copied_files(found)
+        first = cells.checked(good, bad, texts)
+        good, bad, seen = cells.countable(good, bad, texts)
+        counted += len(good)
+        again += (len(first[0]), len(first[1])) != (len(good), len(bad))
+        for name in cells.COPIES if good else ():
             kept, false = cells.judged(texts[name], good, bad)
-            assert all(kept) and not any(false)
-        assert not any(cells.judged(texts["blank"], good, bad)[0])
-        assert not any(cells.judged(texts["short"], good, bad)[0])
+            assert (kept, false) == seen[name]
+            assert all(kept) if name in ("spans", "repeated") else not any(kept), (seed, name)
+            assert name == "short" or not any(false), (seed, name)
+    assert counted > 500 and again  # some needed the second look
+
+
+def test_a_made_up_table_is_right_only_with_every_text_in_its_place(tmp_path):
+    made = importlib.import_module("merged_made")
+    assert made.layout(0)[1] != made.layout(1)[1]
+    for n in (0, 99):
+        data, _ = made.layout(n)
+        (tmp_path / f"{n:02d}.json").write_text(json.dumps(made.label(data)), encoding="utf-8")
+        good, bad, table = made.truth(tmp_path, n, "pdf")
+        texts = cells.copied_files([table])
+        want = {
+            "spans": (True, True),
+            "repeated": (True, True),
+            "blank": (False, True),
+            "short": (False, False),
+        }
+        for name, (whole, placed) in want.items():
+            marks = made.right(good, bad, *cells.judged(texts[name], good, bad))
+            assert len(marks) > 5 and all(marks.values()) == whole
+            assert made.in_place(cells.grids(texts[name], "markdown"), table) == placed
+        # Two texts have changed places: the merged cells may still be right, the table is not.
+        first, second = (x.shown for x in table.cells[:2])
+        turned = texts["repeated"].replace(first, "@").replace(second, first).replace("@", second)
+        assert not made.in_place(cells.grids(turned, "markdown"), table)
+        # A text too many, or one row more between the others.
+        more = texts["repeated"] + "\n| " + " | ".join(["", "X1"] + [""] * (table.cols - 2)) + " |"
+        assert not made.in_place(cells.grids(more, "markdown"), table)
+        lines = texts["repeated"].split("\n")
+        lines.insert(4, "| " + " | ".join([""] * table.cols) + " |")
+        assert not made.in_place(cells.grids("\n".join(lines), "markdown"), table)
+
+
+def test_the_made_up_tables_of_a_format_are_counted_all_or_not_at_all(tmp_path, monkeypatch):
+    made = importlib.import_module("merged_made")
+    monkeypatch.setattr(made, "LAYOUTS", (0, 99))
+    monkeypatch.setattr(made, "FORMATS", ("docx", "pdf"))
+    ledger = []
+    for n, name in ((0, "blank"), (99, "spans")):
+        (tmp_path / f"{n:02d}.json").write_text(json.dumps(made.label(made.layout(n)[0])), encoding="utf-8")
+        for fmt in made.FORMATS:
+            (tmp_path / f"{n:02d}.{fmt}").write_text(f"{fmt} {n}")
+        body = cells.copied_files([made.truth(tmp_path, n, "pdf")[2]])[name].encode()
+        sha = hashlib.sha256(body).hexdigest()
+        (tmp_path / "texts" / sha[:2]).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "texts" / sha[:2] / f"{sha}.gz").write_bytes(gzip.compress(body))
+        file = hashlib.sha256(f"pdf {n}".encode()).hexdigest()
+        ledger.append(json.dumps({"sha256": file, "status": "ok", "text_sha": sha}))
+
+    def counted(lines):
+        (tmp_path / "ledger").write_text("\n".join(lines))
+        made.count(tmp_path, "a", "markdown", tmp_path / "ledger", tmp_path / "texts", tmp_path / "out")
+        return [json.loads(x) for x in (tmp_path / "out").read_text().splitlines()]
+
+    first, second = counted(ledger)  # the reader never got the DOCX files: no zeros for them
+    assert (first["format"], first["layout"], first["right"], first["table"]) == ("pdf", 0, 0, False)
+    assert (second["layout"], second["right"], second["table"]) == (99, second["cells"], True)
+    with pytest.raises(ValueError, match="1 of 2 files in pdf"):
+        counted(ledger[:1])
 
 
 def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, monkeypatch):
@@ -936,7 +1288,194 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
         ("error", "0", "0"),
     ]
 
+    # The heading in a line above the table counts only in the generous reading, and there for the third column too.
+    above = "Head\n\n<table><tr><td>a</td><td>b</td><td>c</td></tr></table>"
+    (tmp_path / "texts/ab/ab2.gz").write_bytes(gzip.compress(above.encode()))
+    (tmp_path / "ledger").write_text(
+        json.dumps({"sha256": names[0], "status": "ok", "text_sha": "ab2"}) + "\n"
+    )
+    for out, more, marks in (("strict", [], ("0", "0")), ("titles", ["--titles"], ("1", "1"))):
+        order[1] = tmp_path / out
+        monkeypatch.setattr(sys, "argv", ["merged_run.py", "score", *map(str, order), *more])
+        run.main()
+        made = json.loads((tmp_path / f"{out}.0-1").read_text().splitlines()[0])
+        assert (made["kept"], made["false"]) == marks
+
+
+def test_a_number_with_more_digits_than_decimal_keeps():
+    keys, shown, why = truth.number_keys("1234567890123456", "0." + "0" * 14)
+    assert "n::1234567890123456" in keys and shown == "1,234,567,890,123,460." + "0" * 14 and not why
+
 
 def test_a_broken_file_is_an_error():
     with pytest.raises(Exception, match="zip"):
         truth.tables(BytesIO(b"nothing"), "docx")
+
+
+def test_the_tables_that_hold_pairs_are_counted():
+    head = truth.Cell(0, 0, 1, 2, "Head")
+    body = [truth.Cell(0, 2, 1, 1, "Next"), *(truth.Cell(1, c, 1, 1, x) for c, x in enumerate("abc"))]
+    whole, other = truth.Table("one", 2, 3, [head, *body]), truth.Table("two", 2, 3, body)
+    title = truth.Table("three", 2, 3, [truth.Cell(0, 0, 1, 3, "Title"), *body[1:]])
+    again = truth.Table("four", 2, 3, [head, *body])
+    found = [whole, other, title, again]
+    good, _ = truth.pairs(found)
+    assert len(good) == 2 and len({p.merge for p in good}) == 2
+    assert truth.holding(found, {p.merge for p in good}) == 2
+    assert truth.holding(found, {good[0].merge}) == 1 and truth.holding(found, set()) == 0
+
+
+def summed(tmp_path, files):
+    """merged_sums.sums() of files (sha256, maker, pairs, {reader: kept}); one false pair each, shown by Tika only."""
+    pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    names = module.readers("docx")
+    (tmp_path / "pairs").mkdir()
+    (tmp_path / "scores").mkdir()
+    pair = ["across", "across", ["t"], ["v"], None, 0, False, ["t", "v", None], []]
+    false = [pair]
+    with (tmp_path / "pairs/docx.jsonl.0-1").open("w") as f:
+        for sha, _, shapes, _ in files:
+            pairs = [
+                [*pair[:1], shape, *pair[2:5], i, shape == "block", *pair[7:]]
+                for i, shape in enumerate(shapes)
+            ]
+            f.write(json.dumps({"sha256": sha, "pairs": pairs, "false": false}) + "\n")
+        f.write(json.dumps({"sha256": "0" * 64, "pairs": [], "false": []}) + "\n")
+        f.write(json.dumps({"sha256": "1" * 64, "error": "BadZipFile: no zip"}) + "\n")
+    for name in names:
+        with (tmp_path / f"scores/docx.{name}.jsonl.0-1").open("w") as f:
+            for sha, _, shapes, marks in files:
+                kept = marks.get(name, "0" * len(shapes))
+                row = {"sha256": sha, "status": "ok", "kept": kept, "false": str(int(name == "tika"))}
+                row |= {"lenient kept": "1" * len(shapes), "lenient false": "0"}
+                f.write(
+                    json.dumps({"sha256": sha, "error": "TimeoutError: over"} if kept == "late" else row)
+                    + "\n"
+                )
+    (tmp_path / "makers.tsv").write_text("".join(f"{sha}\t{maker}\n" for sha, maker, *_ in files))
+    (tmp_path / "opened.txt").write_text(files[-1][0] + "\n")
+    return module, module.sums(tmp_path)["main"]["docx"]
+
+
+def test_the_sums_are_means_over_files_with_intervals_over_makers(tmp_path):
+    names = [c * 63 + d for c, d in ("a0", "b1", "c9", "df", "ef")]
+    files = [
+        (names[0], "one", ["across", "down"], {"doctwill": "11", "doctwill-ingest": "10", "xberg": "01"}),
+        (names[1], "one", ["across"] * 4, {"doctwill": "1100", "doctwill-ingest": "1111", "xberg": "0000"}),
+        (names[2], "two", ["block"], {"doctwill": "1", "doctwill-ingest": "1", "xberg": "1"}),
+        (names[3], "two", ["across"], {"doctwill": "1", "doctwill-ingest": "1", "docling": "late"}),
+        (names[4], "three", ["down"], {"doctwill": "0", "doctwill-ingest": "1", "docling": "1"}),
+    ]
+    module, made = summed(tmp_path, files)
+    # A file on which the program fails for one reader is left out for all of them.
+    assert (made["files"], made["makers"], made["pairs"], made["cells"]) == (4, 3, 8, 8)
+    assert made["left out"] == {"docling": {"TimeoutError": 1}} and made["not readable"] == {"BadZipFile": 1}
+    assert made["copied"] == 1 and made["looked at"] == 7 and made["left out in all"] == 2
+    value = {m: {r: round(x["value"], 6) for r, x in made["all"][m].items()} for m in made["all"]}
+    assert value["both"]["doctwill"] == round((1 + 0.5 + 1 + 0) / 4, 6)
+    assert value["both"]["doctwill-ingest"] == round((0.5 + 1 + 1 + 1) / 4, 6)
+    assert (
+        value["across"]["doctwill"] == 0.75
+        and value["down"]["doctwill"] == 0.5
+        and value["block"]["xberg"] == 1
+    )
+    assert value["false"] == {r: float(r == "tika") for r in module.readers("docx")}
+    # The other row of DocTwill is no other reader for DocTwill; for all others both are.
+    gap = made["all"]["gap"]
+    assert gap["doctwill"]["other"] == "xberg" == gap["doctwill-ingest"]["other"]
+    assert gap["xberg"]["other"] == "doctwill-ingest"
+    assert round(gap["doctwill"]["value"], 6) == round(value["both"]["doctwill"] - value["both"]["xberg"], 6)
+    # Halves by the last digit of the hash; the last file counts as open.
+    assert (made["files open"], made["files closed"]) == (3, 1)
+    assert made["closed"]["both"]["xberg"]["value"] == 1 and made["open"]["both"]["docling"]["value"] == 1 / 3
+
+
+def test_the_readers_whose_tables_are_counted_as_data():
+    pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    assert module.readers("pdf", module.OFFERS_TABLES) == ["doctwill", "docling", "xberg", "pymupdf4llm"]
+    assert module.readers("docx", module.OFFERS_TABLES) == ["doctwill", "docling", "xberg"]
+
+
+def test_html_of_pymupdf4llm_differs_from_its_markdown_only_in_the_tables(monkeypatch):
+    calls = []
+    fake = SimpleNamespace(to_markdown=lambda path, **options: calls.append((path, options)))
+    monkeypatch.setitem(sys.modules, "pymupdf4llm", fake)
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "engines")
+    monkeypatch.delenv("DOCTWILL_BENCH_ORT_THREADS", raising=False)
+    importlib.import_module("worker").converter("pymupdf4llm")(Path("a.pdf"))
+    importlib.import_module("merged_read").html()(Path("a.pdf"))
+    (path, usual), (again, asked) = calls
+    assert path == again == "a.pdf" and asked == usual | {"table_output": "html"}
+
+
+def test_a_file_that_a_reader_never_got_stops_the_sums(tmp_path):
+    files = [("a" * 63 + d, "one", ["across"], {"doctwill": "1"}) for d in "01"]
+    module, _ = summed(tmp_path, files)
+    path = tmp_path / "scores/docx.xberg.jsonl.0-1"
+    rows = path.read_text().splitlines()
+    for hole in (rows[:1], [rows[0], rows[1].replace('"ok"', '"missing"')]):
+        path.write_text("\n".join(hole) + "\n")
+        with pytest.raises(ValueError, match="'xberg': 1"):
+            module.sums(tmp_path)
+
+
+def test_the_generous_reading_is_summed_for_the_readers_that_were_counted_so(tmp_path):
+    files = [("a" * 63 + d, "one", ["across"], {"doctwill": "1"}) for d in "90"]
+    module, _ = summed(tmp_path, files)
+    assert module.sums(tmp_path)["titles"] == {}
+    (tmp_path / "titles").mkdir()
+    for name in ("doctwill-ingest", "docling"):
+        rows = (tmp_path / f"scores/docx.{name}.jsonl.0-1").read_text().replace('"kept": "0"', '"kept": "1"')
+        (tmp_path / f"titles/docx.{name}.jsonl.0-1").write_text(rows)
+    made = module.sums(tmp_path)["titles"]["docx"]
+    assert {r: x["value"] for r, x in made["all"]["both"].items()} == {"doctwill-ingest": 1, "docling": 1}
+    assert made["all"]["gap"]["doctwill-ingest"]["other"] == "docling"
+    assert made["closed"]["both"]["docling"]["value"] == 1 == made["files open"]
+
+
+def test_the_calls_of_doctwill_are_set_against_the_tables_that_others_offer(tmp_path):
+    marks = {"doctwill": "11", "doctwill-ingest": "10", "docling": "00"}
+    files = [("a" * 63 + d, "one", ["across", "down"], marks) for d in "90"]
+    module, main = summed(tmp_path, files)
+    assert module.sums(tmp_path)["against data"] == {} == module.sums(tmp_path)["structured"]
+    (tmp_path / "structured").mkdir()
+    for name, kept in (("doctwill", "00"), ("docling", "10"), ("xberg", "00")):
+        rows = [{"sha256": sha, "status": "ok", "kept": kept, "false": "0"} for sha, *_ in files]
+        rows = [row | {"lenient kept": kept, "lenient false": "0"} for row in rows]
+        (tmp_path / f"structured/docx.{name}.jsonl.0-1").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
+    made = module.sums(tmp_path)
+    # The calls keep the marks of the column, the other readers get those of their tables.
+    both = made["against data"]["docx"]["all"]["both"]
+    assert {r: x["value"] for r, x in both.items()} == {
+        "doctwill": 1,
+        "doctwill-ingest": 0.5,
+        "docling": 0.5,
+        "xberg": 0,
+    }
+    gap = made["against data"]["docx"]["all"]["gap"]
+    assert (gap["doctwill"]["value"], gap["doctwill"]["other"]) == (0.5, "docling")
+    assert (gap["doctwill-ingest"]["value"], gap["doctwill-ingest"]["other"]) == (0, "docling")
+    assert made["structured"]["docx"]["all"]["gap"]["doctwill"]["value"] == -0.5
+    assert made["main"]["docx"] == main
+
+
+def test_the_interval_is_that_of_makers_drawn_one_by_one():
+    np = pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    rng = np.random.default_rng(5)
+    makers = [f"m{i}" for i in rng.integers(0, 12, 60)]
+    values = np.column_stack([rng.random(60), rng.random(60)])
+    values[rng.random(60) < 0.3, 1] = np.nan
+    fast = module.drawn(values, makers)
+    assert fast.shape == (module.DRAWS, 2)
+    names, slow = sorted(set(makers)), []
+    for _ in range(4000):
+        chosen = [i for m in rng.choice(names, len(names)) for i, x in enumerate(makers) if x == m]
+        slow.append(np.nanmean(values[chosen], axis=0))
+    for q in (2.5, 50, 97.5):
+        assert np.allclose(np.percentile(fast, q, axis=0), np.percentile(slow, q, axis=0), atol=0.012)
+    assert module.interval(0.5, np.full(5, np.nan)) is None

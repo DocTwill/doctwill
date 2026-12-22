@@ -32,11 +32,11 @@ TIKA_JAR_SHA256 = "0e8ee9795ac4244feab466f4a5a9c3b94675af392848243842cb6e1e69d27
 SETTINGS = {
     "doctwill": {
         "call": "doctwill.Loader().load(path).content",
-        "threads": "PDFs of 2 or more pages on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs); every other file on one thread",
+        "threads": "PDFs of 2 or more pages and larger Office files on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs, threads.rs, digest.rs); every other file on one thread",
     },
     "doctwill-ingest": {
         "call": "doctwill.ingest(path), every passage",
-        "threads": "PDFs of 2 or more pages on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs); every other file on one thread",
+        "threads": "PDFs of 2 or more pages and larger Office files on up to 4 threads, the caller's among them and never more than the cores (crates/parsers/src/pdf_ahead.rs, threads.rs, digest.rs); every other file on one thread",
     },
     "tika": {
         "call": "AutoDetectParser.parse, BodyContentHandler(-1)",

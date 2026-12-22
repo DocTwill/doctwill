@@ -192,7 +192,7 @@ pub(super) fn shortened(xml: &str) -> Option<String> {
 /// over it. Such an ampersand is written `&amp;`; those in comments, CDATA
 /// sections and processing instructions are text already and stay. `None`
 /// when there is none to write.
-pub(super) fn ampersands(xml: &str) -> Option<String> {
+pub(crate) fn ampersands(xml: &str) -> Option<String> {
     let bytes = xml.as_bytes();
     // The usual part has none: look for one before walking the markup.
     memchr::memchr_iter(b'&', bytes).find(|&at| !reference(&bytes[at + 1..]))?;
@@ -248,19 +248,39 @@ fn reference(after: &[u8]) -> bool {
 /// Apply `edits` to `xml`. One inside an already replaced range disappears
 /// with it, one in front of such a range does not.
 pub(super) fn splice(xml: &str, mut edits: Edits) -> String {
-    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    sort(&mut edits);
     let mut out = String::with_capacity(xml.len());
-    let mut from = 0;
-    for (at, text) in edits {
+    piece(xml, &edits, 0..xml.len(), &mut out);
+    out
+}
+
+/// Put edits into the order in which [`piece`] takes them.
+pub(super) fn sort(edits: &mut Edits) {
+    edits.sort_by_key(|(at, _)| (at.start, at.end));
+}
+
+/// Write a piece of a part with the edits that begin in it.
+pub(super) fn piece(
+    xml: &str,
+    edits: &[(Range<usize>, String)],
+    piece: Range<usize>,
+    out: &mut String,
+) {
+    let mut from = piece.start;
+    let first = edits.partition_point(|(at, _)| at.start < from);
+    let last = piece.end == xml.len();
+    for (at, text) in &edits[first..] {
+        if at.start >= piece.end && !last {
+            break;
+        }
         if at.start < from {
             continue;
         }
         out.push_str(&xml[from..at.start]);
-        out.push_str(&text);
+        out.push_str(text);
         from = at.end;
     }
-    out.push_str(&xml[from..]);
-    out
+    out.push_str(xml.get(from..piece.end).unwrap_or_default());
 }
 
 /// Copy the package with the given parts replaced. All other parts keep their

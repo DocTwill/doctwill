@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from ._beside import beside, cut, headless, paragraphs, titles
+from ._beside import beside, cut, headless, paragraphs, stands, titles
 from ._index import _ADDRESS, heading_text
 from ._line_budget import LineBudget
 from ._merged import title_lines
@@ -69,27 +69,34 @@ def join(graph, chunks, max_size, measure):
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
     out, lines, told = [], [], set()
-    # The heading line of the last part, and its slide: each slide begins with its title, below an empty line.
+    # The heading line of the last part, its slide and its last block: each slide begins with its title, below an empty
+    # line.
     area_of_last = previous = named = None
     budget = LineBudget(measure, max_size)
 
     def finish():
         if len(lines) > 1:
             first = out[-1]
-            out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
+            text = "\n".join(lines)
+            out[-1] = LayoutChunk(text, ids, sources, first.parent, first.index, rows=rows, columns=columns)
 
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
     for n, (chunk, area, head, announced) in enumerate(parts):
+        last = head, chunk.sources[-1].get("slide"), chunk.block_ids[-1]
         if area is not None and area == area_of_last:
             if named is None:
                 named = _last_names(lines[0]) if area[0] == "part" else ""
             slide = chunk.sources[0].get("slide")
-            extra = _rest(chunk.text, area, lines[0], previous == (head, slide) and head, told, named)
+            start = head, slide, chunk.block_ids[0]
+            extra = _rest(chunk.text, area, lines[0], stands(lookup, previous, start) and head, told, named)
             if slide != previous[1]:
                 extra = f"\n{extra}"
             # Titles leave the passage where the text below them fits below them, but not here.
-            below = parts[n + 1] if announced else None
-            text = _rest(below[0].text, area, "", below[2] == head and head, told) if below else ""
+            text = ""
+            if announced:
+                below, _, line, _ = parts[n + 1]
+                start = line, last[1], below.block_ids[0]
+                text = _rest(below.text, area, "", stands(lookup, last, start) and head, told)
             leaves = (
                 announced
                 and measure(f"{chunk.text}\n{text}") <= max_size
@@ -100,7 +107,7 @@ def join(graph, chunks, max_size, measure):
                     first = out[-1]
                     ids, sources = list(first.block_ids), list(first.sources)
                     seen = set(ids)
-                    rows = first.rows
+                    rows, columns = first.rows, first.columns
                 lines.append(extra)
                 if area[0] == "part":
                     told.update(title_lines(extra))
@@ -113,15 +120,16 @@ def join(graph, chunks, max_size, measure):
                 if rows and chunk.rows:
                     # Parts of one table: the rows of both, and the table cited up to the last of them.
                     rows = (rows[0], chunk.rows[1])
+                    columns = _both(columns, chunk.columns)
                     if "last_row" in chunk.sources[0]:
                         sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
                     rows = None
-                previous = head, chunk.sources[-1].get("slide")
+                previous = last
                 continue
         finish()
         out.append(chunk)
-        area_of_last, previous = area, (head, chunk.sources[-1].get("slide"))
+        area_of_last, previous = area, last
         lines = [chunk.text]
         told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
         named = None
@@ -129,6 +137,19 @@ def join(graph, chunks, max_size, measure):
     finish()
     for i, chunk in enumerate(out):
         chunk.index = i
+    return out
+
+
+def _both(columns, more):
+    """The columns that two parts of a table show, as ranges from left to right, or None where one shows all."""
+    if columns is None or more is None:
+        return None
+    out = []
+    for first, last in sorted({*columns, *more}):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = out[-1][0], max(out[-1][1], last)
+        else:
+            out.append((first, last))
     return out
 
 

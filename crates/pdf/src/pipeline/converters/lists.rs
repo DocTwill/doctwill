@@ -77,6 +77,17 @@ impl Levels {
         std::iter::repeat_n(BLANK, columns).collect()
     }
 
+    /// Whether a span stands beside the sign of the item that was opened last.
+    pub fn beside(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
+        let span = &spans[at].span;
+        let em = span.font_size.max(1.);
+        let near = |level: &Level| {
+            let gap = (span.bbox.x - level.left).max(level.left - span.bbox.right());
+            (0. ..6. * em).contains(&gap)
+        };
+        self.open.last().is_some_and(near) && (span.bbox.y - self.y).abs() < 0.5 * em
+    }
+
     /// Closes the items whose text starts to the right of a place.
     fn leave(&mut self, x: f32, em: f32) {
         while self.open.last().is_some_and(|level| level.x > x + 0.5 * em) {
@@ -126,7 +137,9 @@ impl Levels {
             return None;
         }
         let skip = super::marks::sign(&span.text)?;
-        if super::starts_with_bullet(&span.text) {
+        // A dash without words is the value of a field.
+        let alone = skip >= span.text.chars().count();
+        if super::starts_with_bullet(&span.text) || alone && beside(spans, at).is_none() {
             return None;
         }
         let em = span.font_size.max(1.);
@@ -254,6 +267,11 @@ fn beside<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> 
         .filter(|s| baseline_distance(span, s) < 0.5 * span.font_size.max(1.))
 }
 
+/// Whether a line has words where a span stands or behind it.
+pub(super) fn has_words(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    !spans[at].span.text.trim().is_empty() || beside(spans, at).is_some()
+}
+
 /// Whether a span holds only the number of an item, and the text of the item starts beside it.
 /// One such line is no list, so another number has to stand above or below it.
 pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
@@ -271,6 +289,19 @@ pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
     };
     let close = 0.5 * spans[at].span.font_size.max(1.);
     near(spans, at).any(|other| text_at(other).is_some_and(|y| (x - y).abs() < close))
+}
+
+/// Whether a run stands on the line of the run before it, which is the sign of an item.
+pub(super) fn behind_sign(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let run = &spans[at].span;
+    let before = spans[..at].iter().rev().map(|other| &other.span);
+    let mut before = before.take(3).filter(|other| !other.text.trim().is_empty());
+    before.next().is_some_and(|sign| {
+        super::marks::signed(&sign.text)
+            && sign.text.trim().chars().count() == 1
+            && sign.bbox.x < run.bbox.x
+            && (sign.bbox.y - run.bbox.y).abs() < 0.5 * sign.font_size.max(run.font_size)
+    })
 }
 
 /// The characters of the marker at the start of a text, with its blanks, and its columns.

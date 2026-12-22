@@ -9,6 +9,7 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
 mod marks;
@@ -16,10 +17,11 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use contents::{brief, entry, leaders, led, listed, values};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use marks::{list_sign, may_mark, tick_box};
+pub use marks::{adorned, list_sign, may_mark, speaks, tick_box};
 pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
@@ -499,6 +501,17 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 }
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
+    if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
+        // The run that is read next can stand on either side of this one. Each
+        // knows how many letters are read before it: a blank between them can
+        // be a run of its own, which is not part of the text.
+        return from.0 != to.0 || from.1 as usize + prev.text.chars().count() != to.1 as usize;
+    }
+    if prev.rtl_place.is_some() != current.rtl_place.is_some() {
+        // Only one of them stands in a right-to-left stretch of the line, so a
+        // wide gap parts the two, on whichever side.
+        return true;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a

@@ -65,13 +65,18 @@ pub(super) fn prepare(
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         edited |= prepared.is_some();
         let mut xml = prepared.unwrap_or(xml);
-        let cut =
-            crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+        let cut = crate::word_pictures::hidden(
+            &found.styles,
+            &xml,
+            &mut found.pictures,
+            &mut found.shapes,
+        );
         if !cut.is_empty() {
             xml = package::splice(&xml, cut);
             edited = true;
         }
-        let ff_cuts = super::word::form_fields(&xml);
+        let mut ff_cuts = super::word::form_fields(&xml);
+        ff_cuts.extend(found.symbols.edits(package, &xml));
         if !ff_cuts.is_empty() {
             xml = package::splice(&xml, ff_cuts);
             edited = true;

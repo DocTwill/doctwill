@@ -26,6 +26,7 @@ def test_unchanged_single_vector_path_and_serializable_groups(tmp_path):
         "workers",
         "max_batch_bytes",
         "include_macro_source",
+        "limits",
     ]
     for (text, p), record in zip(d.records(), d.layered_records(), strict=True):
         assert record["packet"] is p and p.layers == record["layers"]

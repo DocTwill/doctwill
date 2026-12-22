@@ -11,7 +11,7 @@ use crate::{
     visibility::left_out,
 };
 use calamine::DataRef;
-use doctwill_core::{Builder, Error, Merge, Result, Source};
+use doctwill_core::{Builder, Error, Merge, Result, Source, scripts::Script};
 use doctwill_renderers::Grid;
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use roxmltree::Node;
@@ -47,7 +47,7 @@ fn parse_span(value: Option<&str>) -> usize {
 }
 
 /// Map Excel 2003 SpreadsheetML named number formats to standard OOXML format codes.
-fn named_format(code: &str) -> &str {
+pub(super) fn named_format(code: &str) -> &str {
     match code.trim() {
         "General" | "General Number" => "",
         "Fixed" => "0.00",
@@ -60,6 +60,9 @@ fn named_format(code: &str) -> &str {
         "Short Time" => "hh:mm",
         "Medium Time" | "Long Time" => "hh:mm:ss",
         "General Date" => "yyyy-mm-dd hh:mm",
+        "Yes/No" => "[=0]\"No\";[=1]\"Yes\";\"Yes\"",
+        "True/False" => "[=0]\"False\";[=1]\"True\";\"True\"",
+        "On/Off" => "[=0]\"Off\";[=1]\"On\";\"On\"",
         other => other,
     }
 }
@@ -131,13 +134,23 @@ fn collect_properties(out: &mut Builder, root: Element<'_>) {
     }
 }
 
+/// The text of a cell or a note, with marks around what stands higher or lower than the rest.
 fn data_text(node: Element<'_>) -> String {
     let mut out = String::new();
     for desc in node.descendants() {
         if desc.is_text()
             && let Some(t) = desc.text()
         {
-            out.push_str(t);
+            let mut around = desc.ancestors().take_while(|parent| *parent != node);
+            let script = around.find_map(|parent| match local(parent) {
+                "Sup" => Some(Script::Raised),
+                "Sub" => Some(Script::Lowered),
+                _ => None,
+            });
+            match script.filter(|_| !t.trim().is_empty()) {
+                Some(script) => out.push_str(&script.mark(t)),
+                None => out.push_str(t),
+            }
         }
     }
     out
@@ -235,6 +248,7 @@ fn read_table(
     let mut hidden_cols: HashSet<usize> = HashSet::new();
     let mut col_styles: HashMap<usize, &str> = HashMap::new();
     let mut col_cursor = 1usize;
+    let mut named = 0usize;
     for col in table.children().filter(|n| local(*n) == "Column") {
         if let Some(index) = parse_pos(attr(col, "Index")) {
             col_cursor = index;
@@ -244,6 +258,11 @@ fn read_table(
         let style_id = attr(col, "StyleID");
         let end = col_cursor.saturating_add(span).min(max_cols);
         if hidden || style_id.is_some() {
+            // Columns follow each other. To name all of them again and again only takes time.
+            named += (end + 1).saturating_sub(col_cursor);
+            if named > 64 * max_cols {
+                return Err(Error::Limit("max_columns", max_cols));
+            }
             for c in col_cursor..=end {
                 if hidden {
                     hidden_cols.insert(c);

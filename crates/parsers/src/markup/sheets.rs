@@ -361,7 +361,7 @@ struct Group {
 }
 
 /// What stands before a brace, without comments and the marks of a page around a style sheet.
-fn selector(head: &str) -> Cow<'_, str> {
+pub(super) fn selector(head: &str) -> Cow<'_, str> {
     fn bare(text: &str) -> &str {
         let text = text.trim().trim_start_matches("<!--");
         text.trim_start_matches("-->").trim()
