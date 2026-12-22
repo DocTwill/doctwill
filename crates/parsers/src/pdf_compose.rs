@@ -465,13 +465,22 @@ fn title(text: &str, large: bool) -> bool {
         && letters >= 2
         && letters * 10 >= n * 3
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
-        && !text.ends_with(['-', ','])
+        && !text.ends_with(['-', ',', ';'])
+        && !goes_on(text)
         && !text.contains("....")
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()
             .windows(3)
             .any(|w| w[0] == b'.' && w[1] == b' ' && w[2].is_ascii_alphabetic())
+}
+
+/// Whether a line closes a bracket that it has not opened, in the middle of its sentence: "eds. 2002),
+/// see". The sign of an entry, "a)", and that of a note, "Fees1)", close none.
+fn goes_on(text: &str) -> bool {
+    text.split_once(')').is_some_and(|(before, after)| {
+        before.contains(' ') && !before.contains('(') && after.starts_with([',', ';', ':', '.'])
+    })
 }
 
 /// Whether a heading of the first view is one beside a ruled table. Tags often make a heading of the
@@ -2773,6 +2782,10 @@ pub(super) mod tests {
         assert!(!title(long, false));
         assert!(!title(&format!("{long}."), true));
         assert!(!title("12 cases were found in the second quarter", false));
+        assert!(!title("eds. 2002), http://example.org/survey", false));
+        assert!(!title("The bidder is not on the list;", false));
+        assert!(title("Costs of item 110 a) of the account", false));
+        assert!(title("Prices for measuring1)", false));
     }
 
     #[test]
