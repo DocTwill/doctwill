@@ -46,7 +46,8 @@ impl Loader {
     pub fn to_png(&self, path: impl AsRef<Path>, dpi: Option<u32>) -> Result<Vec<Vec<u8>>> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
-        let data = read_bytes(open_file(path, limit)?, limit)?;
+        let (file, size) = open_file(path, limit)?;
+        let data = read_bytes(file, size, limit)?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         doctwill_parsers::to_png(&name, data.into(), dpi, &self.options.limits)
     }
@@ -64,10 +65,10 @@ impl Loader {
     pub fn load(&self, path: impl AsRef<Path>) -> Result<Document> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
-        let file = open_file(path, limit)?;
+        let (file, size) = open_file(path, limit)?;
+        let data = read_bytes(file, size, limit)?;
         // The content decides the reader, so an unknown or missing extension is read too.
-        let data =
-            doctwill_parsers::project_input(path, read_bytes(file, limit)?, self.options.limits)?;
+        let data = doctwill_parsers::project_input(path, data, self.options.limits)?;
         self.load_bytes(path, data)
     }
 
@@ -95,7 +96,8 @@ impl Loader {
     pub fn model_rows(&self, path: impl AsRef<Path>, table: Option<&str>) -> Result<ModelRows> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
-        let data = read_bytes(open_file(path, limit)?, limit)?;
+        let (file, size) = open_file(path, limit)?;
+        let data = read_bytes(file, size, limit)?;
         ModelRows::open(&data, table, self.options.limits)
     }
 
@@ -103,7 +105,7 @@ impl Loader {
     pub fn rows(&self, path: impl AsRef<Path>) -> Result<Rows<std::io::Take<File>>> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
-        let file = open_file(path, limit)?;
+        let (file, _) = open_file(path, limit)?;
         self.require_utf8()?;
         Rows::new(file.take(limit as u64), Format::detect(path)?, self.options)
     }
@@ -112,7 +114,7 @@ impl Loader {
     pub fn records(&self, path: impl AsRef<Path>) -> Result<Records<std::io::Take<File>>> {
         let path = path.as_ref();
         let limit = self.options.limits.max_input_bytes;
-        let file = open_file(path, limit)?;
+        let (file, _) = open_file(path, limit)?;
         self.require_utf8()?;
         if Format::detect(path)? != Format::Jsonl {
             return Err(Error::Unsupported("record streaming requires JSONL".into()));
