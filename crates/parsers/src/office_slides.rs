@@ -4,11 +4,11 @@
 //! through columns, parts a label from its value and puts every shape which
 //! inherits its place from the layout last. The shape tree is the order that
 //! PowerPoint lists as reading order and hands to screen readers. Without
-//! positions the reader's stable sort keeps it. A drawing that was taken apart
-//! into text boxes may list them from the bottom up; it is read by place, each
-//! group as one shape.
+//! positions the reader's stable sort keeps it. Where the places of two shapes
+//! contradict it, the shapes are put into the order in which one reads them,
+//! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Scene};
+use super::scene::{Cover, Family, Look, Order, Scene};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
 use crate::symbol_fonts::{self, Font};
@@ -1683,8 +1683,10 @@ pub(super) struct Shape {
     pub cover: Cover,
     pub clear: bool,
     pub square: Option<bool>,
-    /// Where its parent begins: the shapes of one group share it.
-    parent: usize,
+    /// Whether it says that it has a ground and an outline, and whether its style gives it them.
+    painted: [Option<bool>; 2],
+    styled: [bool; 2],
+    pub table: bool,
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     pub filled: bool,
@@ -1693,17 +1695,23 @@ pub(super) struct Shape {
     /// Where its properties as part of a slide begin, unless it is a placeholder.
     plain: Option<Range<usize>>,
     /// Whether it shows the number of its slide, and whether other words.
-    number: bool,
-    words: bool,
+    pub number: bool,
+    pub words: bool,
     pub kind: Kind,
     /// The shape that it stands in.
     pub owner: Option<usize>,
     /// The left, top, width and height that it sets itself.
     pub place: Option<[i64; 4]>,
-    /// The element that holds its left and top.
-    corner: Option<Range<usize>>,
     /// How far its own frame is read: `spPr`, then `xfrm` in it, and the corner and size.
     frame: Frame,
+}
+
+impl Shape {
+    /// Whether one sees its frame: a ground, or an outline.
+    pub fn framed(&self) -> bool {
+        let mut sides = self.painted.into_iter().zip(self.styled);
+        sides.any(|(own, styled)| own.unwrap_or(styled))
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1725,8 +1733,9 @@ struct Frame {
     corner: Option<Option<[i64; 2]>>,
     size: Option<Option<[i64; 2]>>,
     inner: [Option<[i64; 2]>; 2],
-    /// Where the picture that fills it begins.
+    /// Where the picture that fills it begins, and what is said of its outline.
     fill: Option<usize>,
+    line: Option<usize>,
 }
 
 /// What an open element of the shape tree is to this pass.
@@ -1890,11 +1899,11 @@ fn slide(
         mut pictures,
         ..
     } = found;
-    // What nobody sees was drawn with the rest and says how the slide was made.
-    let from_below = count > 1 && upward(&shapes);
+    let mut order = None;
     if let Some((scene, package)) = stage {
-        let [unseen, pictured] = scene.look(package, xml, &shapes);
-        for at in pictured {
+        let look: Look = scene.look(package, xml, &shapes);
+        order = look.order;
+        for at in look.filled {
             // The shared reader passes over a box without words, but not one that somebody described and
             // that has no place for words.
             edits.extend(shapes[at].body.clone().map(|body| (body, String::new())));
@@ -1906,7 +1915,7 @@ fn slide(
                 edits.push((place..place, " descr=\" \"".to_owned()));
             }
         }
-        for at in unseen {
+        for at in look.unseen {
             let shape = &mut shapes[at];
             match shape.kind {
                 Kind::Picture => pictures += 1,
@@ -1925,13 +1934,12 @@ fn slide(
     }
     // The reader takes one title per slide and drops the text of every other
     // title placeholder. Those become plain text in their place.
-    let mut titled = false;
-    for shape in &shapes {
-        if let Some(title) = &shape.title {
-            if titled || !shape.filled {
-                edits.push((title.clone(), String::new()));
-            }
-            titled |= shape.filled;
+    let read = order.iter().flat_map(Order::values).flatten().copied();
+    let titled = |&at: &usize| shapes[at].filled && shapes[at].title.is_some();
+    let first = read.chain(0..shapes.len()).find(titled);
+    for (at, shape) in shapes.iter().enumerate() {
+        if let Some(title) = shape.title.clone().filter(|_| Some(at) != first) {
+            edits.push((title, String::new()));
         }
     }
     // A text box that shows the number of its slide and nothing else is what a placeholder for that
@@ -1953,12 +1961,41 @@ fn slide(
             });
         }
     }
-    if from_below {
-        edits.extend(ranks(xml, &shapes));
-    } else if count > 1 {
+    if count > 1 {
         edits.append(&mut positions);
     }
-    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+    Ok(match order {
+        Some(order) => Some(ordered(xml, edits, &shapes, &order)),
+        None => (!edits.is_empty()).then(|| package::splice(xml, edits)),
+    })
+}
+
+/// The slide with its shapes in this order, after the edits.
+fn ordered(xml: &str, mut edits: Edits, shapes: &[Shape], order: &Order) -> String {
+    package::sort(&mut edits);
+    let mut out = String::with_capacity(xml.len());
+    // What is still to be written, the next one last: a piece of the slide, with the shape that it is.
+    let mut todo = vec![(None, 0..xml.len(), true)];
+    while let Some((at, piece, whole)) = todo.pop() {
+        let Some(members) = order.get(&at).filter(|_| whole) else {
+            package::piece(xml, &edits, piece, &mut out);
+            continue;
+        };
+        // The members were found in the order of the file. Between them stands what is not theirs.
+        let mut places = members.clone();
+        places.sort_unstable();
+        let mut from = piece.start;
+        let first = todo.len();
+        for (&place, &member) in places.iter().zip(members) {
+            let old = &shapes[place].span;
+            todo.push((None, from..old.start, false));
+            todo.push((Some(member), shapes[member].span.clone(), true));
+            from = old.end;
+        }
+        todo.push((None, from..piece.end, false));
+        todo[first..].reverse();
+    }
+    out
 }
 
 /// What a tree of shapes holds, with the edits that take out its hidden shapes, and whether the
@@ -2060,7 +2097,6 @@ fn begin(
             let undo = found.lengths();
             found.count += usize::from(matches!(name, "sp" | "pic" | "graphicFrame"));
             found.shapes.push(Shape {
-                parent: open[parent].start,
                 kind: match name {
                     "sp" => Kind::Text,
                     "grpSp" => Kind::Group,
@@ -2139,6 +2175,12 @@ fn begin(
             // The format limits a coordinate to far less than this.
             value.parse().ok().map(|n: i32| i64::from(n))
         };
+        if name.ends_with("Fill") {
+            let of = [frame.properties, frame.line].map(|start| start == Some(at));
+            if let Some(part) = of.into_iter().position(|own| own) {
+                shape.painted[part] = Some(name != "noFill");
+            }
+        }
         match name {
             "spPr" | "grpSpPr" if direct && frame.properties.is_none() => {
                 frame.properties = Some(start);
@@ -2148,9 +2190,12 @@ fn begin(
                 let flag = |key: &str| attribute(key).as_deref().and_then(truth) == Some(true);
                 shape.turn = (number("rot").unwrap_or(0), flag("flipH"), flag("flipV"));
             }
+            "ln" if frame.properties == Some(at) => frame.line = Some(start),
+            "fillRef" => shape.styled[0] = attribute("idx").as_deref() != Some("0"),
+            "lnRef" => shape.styled[1] = attribute("idx").as_deref() != Some("0"),
+            "tbl" => shape.table = true,
             "off" if frame.transform == Some(at) && frame.corner.is_none() => {
                 frame.corner = Some(number("x").zip(number("y")).map(|(x, y)| [x, y]));
-                shape.corner = Some(start..end);
             }
             "ext" if frame.transform == Some(at) && frame.size.is_none() => {
                 frame.size = Some(number("cx").zip(number("cy")).map(|(x, y)| [x, y]));
@@ -2266,65 +2311,6 @@ fn shown(open: &mut [Open], visible: bool) {
     {
         *filled |= visible;
     }
-}
-
-/// Edits that number the shapes from the top of the slide, for the shared reader to sort them by. A
-/// group counts as one shape: the places in it are its own, and say nothing about the slide.
-fn ranks(xml: &str, shapes: &[Shape]) -> Edits {
-    let mut members: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-    for (at, shape) in shapes.iter().enumerate() {
-        members.entry(shape.owner).or_default().push(at);
-    }
-    for members in members.values_mut() {
-        // Those without a place come last. They are read from the top of the stack.
-        members.sort_by_key(|&at| {
-            let corner = shapes[at].place.map(|[x, y, ..]| (y, x));
-            (corner.is_none(), corner)
-        });
-        members.reverse();
-    }
-    let mut edits = Edits::new();
-    let mut todo = members.remove(&None).unwrap_or_default();
-    while let Some(at) = todo.pop() {
-        let shape = &shapes[at];
-        if shape.kind == Kind::Group {
-            todo.extend(members.remove(&Some(at)).unwrap_or_default());
-        } else if let Some(corner) = &shape.corner {
-            let tag = &xml[corner.clone()];
-            let name = tag.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
-            let name = name.into_iter().next().unwrap_or(tag);
-            let end = if tag.ends_with("/>") { "/>" } else { ">" };
-            edits.push((
-                corner.clone(),
-                format!("{name} x=\"0\" y=\"{}\"{end}", edits.len()),
-            ));
-        }
-    }
-    edits
-}
-
-/// Whether the tree mostly climbs from one text to the next within a column.
-/// People fill a column from the top, so this is the order of a drawing.
-fn upward(shapes: &[Shape]) -> bool {
-    let (mut up, mut down) = (0, 0);
-    let mut previous: Option<(usize, [i64; 4])> = None;
-    for shape in shapes.iter().filter(|shape| shape.filled) {
-        let Some(here) = shape.place else {
-            continue;
-        };
-        if let Some((parent, [x, y, width, height])) = previous
-            && parent == shape.parent
-        {
-            let shared = (x + width).min(here[0] + here[2]) - x.max(here[0]);
-            let middle = here[1] + here[3] / 2;
-            if shared > 0 && shared * 2 >= width.min(here[2]) {
-                up += usize::from(middle <= y);
-                down += usize::from(middle >= y + height);
-            }
-        }
-        previous = Some((shape.parent, here));
-    }
-    up > 2 && up > down
 }
 
 #[cfg(test)]

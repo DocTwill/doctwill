@@ -1,4 +1,4 @@
-"""Drawing order, positions and group transforms must survive paragraph and list conversion."""
+"""The order, positions and group transforms of shapes must survive paragraph and list conversion."""
 
 import doctwill
 from test_office_text import deck, group, replaced, shape
@@ -25,18 +25,19 @@ def test_same_word_in_two_shapes_and_two_paragraphs(tmp_path):
     title = box(7, "Flow\nMap", 127, 0, kind="title")
     hidden = box(11, "Entrée", 254, 127, hidden=True)
     path = tmp_path / "places.pptx"
+    # The second slide lists the shape on the right first.
     path.write_bytes(deck(a + hidden + b + title, b + a))
     shown = list(spans(path))
     assert [(text, ref["slide"], ref["shape"]) for text, ref in shown] == [
         (text, slide, id_)
-        for slide, order in [(1, [4, 9]), (2, [9, 4])]
-        for id_ in order
+        for slide in (1, 2)
+        for id_ in (4, 9)
         for text in ["Entrée", "Valve", "Entrée"]
     ]
     for _, ref in shown:
         x = 10 if ref["shape"] == 4 else 40
         assert ref["bbox_pt"] == [x, 10, x + 10, 20]
-    assert doctwill.load(path).metadata["block_shapes"] == [7, 4, 4, 4, 9, 9, 9, 9, 9, 9, 4, 4, 4]
+    assert doctwill.load(path).metadata["block_shapes"] == [7, 4, 4, 4, 9, 9, 9, 4, 4, 4, 9, 9, 9]
 
 
 def test_scaled_group_child_paragraphs_and_numbered_list(tmp_path):
@@ -57,7 +58,7 @@ def test_scaled_group_child_paragraphs_and_numbered_list(tmp_path):
         assert ref["bbox_pt"] == [10, 50, 30, 80]
 
 
-def test_a_group_is_one_shape_on_a_slide_that_lists_its_texts_from_the_bottom(tmp_path):
+def test_a_group_is_one_shape_among_the_shapes_beside_it(tmp_path):
     words = ["Total", "Pumps", "Valves", "Seals", "Tanks"]
     column = [box(10 + i, text, 0, 300 * i) for i, text in enumerate(words)]
     # The places in the group are of its own scale. By them "12 %" would stand below the valves.

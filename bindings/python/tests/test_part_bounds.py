@@ -142,10 +142,10 @@ def deck(slide_text):
 
 
 def test_a_slide_that_the_shared_reader_refuses_is_not_passed_on_in_a_plain_copy():
-    # The shape order of the slide is kept: the lower box is listed first.
-    assert doctwill.load_bytes("plain.pptx", deck("")).content.split() == ["second", "first"]
+    # The lower box is listed first, so the slide is written anew in the order of reading.
+    assert doctwill.load_bytes("plain.pptx", deck("")).content.split() == ["first", "second"]
     # 72 MiB that deflate packs more than a thousand times: the shared reader
-    # refuses such a part, and so must the copy that the shape order is written to.
+    # refuses such a part, and so must the copy that the new order is written to.
     bomb = deck(f"<!--{'A' * (72 << 20)}-->")
     assert len(bomb) < 1 << 20
     with pytest.raises(doctwill.DocumentError, match="(?i)decompress"):

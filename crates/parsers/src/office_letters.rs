@@ -1,0 +1,352 @@
+//! Where the letters of a text stand in its frame, as far as the markup says how large they are.
+//!
+//! The frame of a text on a slide says little about its place: a title of one line can stand in a frame
+//! as high as half the slide.
+use super::xml::Tags;
+use quick_xml::events::{BytesStart, Event};
+
+/// English Metric Units in a hundredth of a point.
+const UNIT: f64 = 127.0;
+/// The height of a line, as a multiple of the size of its letters.
+const LINE: f64 = 1.2;
+
+/// A side of a frame, or its middle.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Start,
+    Middle,
+    End,
+}
+
+/// What is said of the letters of a text: by itself, by the placeholder that it fills, or for all texts.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Style {
+    /// For each level the size in hundredths of a point, and the side that its lines lean to.
+    levels: [(Option<i32>, Option<Side>); 9],
+    /// What stays free in the frame on the left, on top, on the right and below.
+    free: [Option<i32>; 4],
+    anchor: Option<Side>,
+    /// Whether a line goes on beyond the frame, and whether the lines run down.
+    open: Option<bool>,
+    down: Option<bool>,
+}
+
+impl Style {
+    /// What a shape says before its first paragraph, or a list of styles.
+    pub fn read(xml: &str) -> Self {
+        let (mut style, mut level) = (Self::default(), 0);
+        let mut tags = Tags::new(xml, false);
+        while let Ok(event) = tags.read_event() {
+            match event {
+                Event::Start(tag) | Event::Empty(tag) => {
+                    if tag.local_name().as_ref() == "p" {
+                        break;
+                    }
+                    style.note(&tag, &mut level);
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        style
+    }
+
+    /// Take from an element what it says of a level or of the whole text.
+    fn note(&mut self, tag: &BytesStart<'_>, level: &mut usize) {
+        match tag.local_name().as_ref() {
+            "bodyPr" => {
+                self.free = ["lIns", "tIns", "rIns", "bIns"].map(|side| number(tag, side));
+                self.anchor = side(tag, "anchor");
+                self.open = value(tag, "wrap").map(|wrap| wrap == "none");
+                self.down = value(tag, "vert").map(|lines| lines != "horz");
+            }
+            "defRPr" => {
+                if let Some(own) = self.levels.get_mut(*level) {
+                    own.0 = number(tag, "sz").filter(|size| *size > 0);
+                }
+            }
+            name => {
+                let own = name.strip_prefix("lvl");
+                if let Some(own) = own.and_then(|own| own.strip_suffix("pPr")) {
+                    *level = own.parse::<usize>().unwrap_or(0).wrapping_sub(1);
+                    if let Some(own) = self.levels.get_mut(*level) {
+                        own.1 = side(tag, "algn");
+                    }
+                }
+            }
+        }
+    }
+
+    /// This one, with what it does not say taken from `below`.
+    pub fn over(mut self, below: &Self) -> Self {
+        for (own, below) in self.levels.iter_mut().zip(below.levels) {
+            *own = (own.0.or(below.0), own.1.or(below.1));
+        }
+        for (own, below) in self.free.iter_mut().zip(below.free) {
+            *own = own.or(below);
+        }
+        self.anchor = self.anchor.or(below.anchor);
+        self.open = self.open.or(below.open);
+        self.down = self.down.or(below.down);
+        self
+    }
+}
+
+fn value(tag: &BytesStart<'_>, key: &str) -> Option<String> {
+    let found = tag.try_get_attribute(key).ok().flatten()?;
+    Some(found.value.trim().to_owned())
+}
+
+fn number(tag: &BytesStart<'_>, key: &str) -> Option<i32> {
+    value(tag, key)?.parse().ok()
+}
+
+fn side(tag: &BytesStart<'_>, key: &str) -> Option<Side> {
+    Some(match &*value(tag, key)? {
+        "ctr" => Side::Middle,
+        "b" | "r" => Side::End,
+        _ => Side::Start,
+    })
+}
+
+/// How wide a letter is, as a share of its height.
+fn wide(letter: char) -> f64 {
+    match letter {
+        '\u{2E80}'.. => 1.0,
+        ' ' | 'i' | 'l' | 'j' | 't' | 'f' | 'r' | 'I' | '!' | '"' | '\'' | '(' | ')' | ','
+        | '-' | '.' | '/' | ':' | ';' | '[' | '\\' | ']' | '`' | '|' => 0.3,
+        _ if letter.is_uppercase() => 0.68,
+        _ => 0.52,
+    }
+}
+
+/// The lines of a text so far, with heights and widths in English Metric Units.
+struct Lines {
+    style: Style,
+    /// How much of the size of the letters is left where a program made them fit.
+    fit: f64,
+    /// The width of the frame that the lines can take.
+    room: f64,
+    /// How many empty lines stand above the first letter, and the height of the lines from there on, with
+    /// the empty ones that follow the last letter apart.
+    before: f64,
+    high: f64,
+    after: f64,
+    across: f64,
+    /// The size of the last letters, and the side that the first line leans to.
+    size: f64,
+    lean: Option<Side>,
+}
+
+impl Lines {
+    /// Add a paragraph with these lines, each as wide as so many letters of the height 1.
+    fn add(&mut self, widths: &[f64], size: Option<i32>, lean: Option<Side>) {
+        let open = self.style.open == Some(true);
+        let filled = size.is_some();
+        if let Some(size) = size {
+            self.size = f64::from(size) * self.fit * UNIT;
+        }
+        let mut rows = 0.0;
+        for wide in widths {
+            let wide = wide * self.size;
+            rows += match open {
+                true => 1.0,
+                false => (wide / self.room - 0.02).ceil().max(1.0),
+            };
+            let seen = if open { wide } else { wide.min(self.room) };
+            self.across = self.across.max(seen);
+        }
+        let high = rows * self.size * LINE;
+        if filled {
+            self.lean.get_or_insert(lean.unwrap_or(Side::Start));
+            self.high += std::mem::take(&mut self.after) + high;
+        } else if self.lean.is_some() {
+            self.after += high;
+        } else {
+            self.before += rows;
+        }
+    }
+}
+
+/// The left, top, right and bottom of the letters in a text box with this markup, whose frame stands at
+/// `frame`. `usual` holds where the box says nothing itself. It is the frame where nobody can tell.
+pub(super) fn seen(shape: &str, usual: &Style, frame: [f64; 4]) -> [f64; 4] {
+    let [left, top, right, bottom] = frame;
+    let mut lines = Lines {
+        style: Style::default(),
+        fit: 1.0,
+        room: 1.0,
+        before: 0.0,
+        high: 0.0,
+        after: 0.0,
+        across: 0.0,
+        size: 0.0,
+        lean: None,
+    };
+    let mut free = [0.0; 4];
+    let mut tags = Tags::new(shape, false);
+    let (mut level, mut lean, mut begun, mut text) = (0, None, false, false);
+    // The size of the run in hand and the largest one of the paragraph, and the widths of its lines.
+    let (mut own, mut size, mut widths) = (None, None, Vec::new());
+    while let Ok(event) = tags.read_event() {
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
+                "p" => {
+                    if !std::mem::replace(&mut begun, true) {
+                        lines.style = lines.style.over(usual);
+                        if lines.style.down == Some(true) {
+                            return frame;
+                        }
+                        let [l, t, r, b] = lines.style.free;
+                        free = [
+                            l.or(Some(91_440)),
+                            t.or(Some(45_720)),
+                            r.or(Some(91_440)),
+                            b,
+                        ]
+                        .map(|side| f64::from(side.unwrap_or(45_720)));
+                        lines.room = (right - left - free[0] - free[2]).max(1.0);
+                    }
+                    (level, lean, size) = (0, None, None);
+                    widths.clear();
+                    widths.push(0.0);
+                }
+                "pPr" if begun => {
+                    level = number(&tag, "lvl").map_or(0, |own| own.clamp(0, 8) as usize);
+                    lean = side(&tag, "algn");
+                }
+                "r" | "fld" => own = None,
+                "rPr" => own = number(&tag, "sz").filter(|size| *size > 0),
+                "br" => widths.push(0.0),
+                "t" => text = true,
+                "normAutofit" => {
+                    let scale = number(&tag, "fontScale").filter(|scale| *scale > 0);
+                    lines.fit = f64::from(scale.unwrap_or(100_000)) / 100_000.0;
+                }
+                _ if !begun => lines.style.note(&tag, &mut level),
+                _ => {}
+            },
+            Event::Text(words) if text && begun => {
+                if let Some(width) = widths.last_mut() {
+                    *width += words.chars().map(wide).sum::<f64>();
+                }
+                if !words.trim().is_empty() {
+                    let usual = lines.style.levels[level].0.unwrap_or(1800);
+                    size = size.max(Some(own.unwrap_or(usual)));
+                }
+            }
+            // A sign that the markup names, such as `&amp;`.
+            Event::GeneralRef(_) if text => {
+                if let Some(width) = widths.last_mut() {
+                    *width += wide('&');
+                }
+            }
+            Event::End(tag) => match tag.local_name().as_ref() {
+                "t" => text = false,
+                "p" => lines.add(&widths, size, lean.or(lines.style.levels[level].1)),
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let Some(lean) = lines.lean else {
+        return frame;
+    };
+    // A line of nothing is as high as the first letters.
+    let before = lines.before * lines.size * LINE;
+    let place = |side: Side, from: f64, to: f64, long: f64| match side {
+        Side::Start => from,
+        Side::Middle => (from + to - long) / 2.0,
+        Side::End => to - long,
+    };
+    let across = lines.across.max(1.0);
+    let x = place(lean, left + free[0], right - free[2], across);
+    let anchor = lines.style.anchor.unwrap_or(Side::Start);
+    let all = before + lines.high + lines.after;
+    let y = place(anchor, top + free[1], bottom - free[3], all) + before;
+    // What hangs out of the frame does not count.
+    let seen = [
+        x.max(left),
+        y.max(top),
+        (x + across).min(right),
+        (y + lines.high).min(bottom),
+    ];
+    if seen[0] < seen[2] && seen[1] < seen[3] {
+        seen
+    } else {
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: [f64; 4] = [0.0, 0.0, 1_270_000.0, 1_270_000.0];
+
+    fn shape(body: &str, paragraphs: &[&str]) -> String {
+        format!(
+            "<p:sp><p:txBody>{body}{}</p:txBody></p:sp>",
+            paragraphs.concat()
+        )
+    }
+
+    fn rounded(shape: &str, usual: &Style) -> [i32; 4] {
+        seen(shape, usual, FRAME).map(|side| (side / 1270.0).round() as i32)
+    }
+
+    #[test]
+    fn letters_stand_at_the_side_that_the_frame_says() {
+        // Ten letters of 10 points: 52 points wide and 12 high, in a frame of 100 by 100 points.
+        const ROW: &str = r#"<a:p><a:r><a:rPr sz="1000"/><a:t>aaaaaaaaaa</a:t></a:r></a:p>"#;
+        const FREE: &str = r#"lIns="0" tIns="0" rIns="0" bIns="0""#;
+        let body = |more: &str| format!("<a:bodyPr {FREE} {more}/>");
+        let plain = Style::default();
+        let top = shape(&body(""), &[ROW]);
+        assert_eq!(rounded(&top, &plain), [0, 0, 520, 120]);
+        let below = shape(&body(r#"anchor="b""#), &[ROW, ROW]);
+        assert_eq!(rounded(&below, &plain), [0, 760, 520, 1000]);
+        // Lines of nothing take room, and are not seen.
+        let empty = shape(&body(r#"anchor="ctr""#), &["<a:p></a:p>", ROW, ROW]);
+        assert_eq!(rounded(&empty, &plain), [0, 440, 520, 680]);
+        // A line that is wider than the frame goes on in the next one, unless the text says otherwise.
+        let long = ROW
+            .repeat(3)
+            .replace("</a:t></a:r></a:p><a:p><a:r><a:rPr sz=\"1000\"/><a:t>", "");
+        assert_eq!(
+            rounded(&shape(&body(""), &[&long]), &plain),
+            [0, 0, 1000, 240]
+        );
+        let open = shape(&body(r#"wrap="none""#), &[&long]);
+        assert_eq!(rounded(&open, &plain), [0, 0, 1000, 120]);
+        // Lines that run down, and a text without a letter.
+        let down = shape(&body(r#"vert="vert270""#), &[ROW]);
+        assert_eq!(rounded(&down, &plain), [0, 0, 1000, 1000]);
+        assert_eq!(
+            rounded(&shape(&body(""), &["<a:p/>"]), &plain),
+            [0, 0, 1000, 1000]
+        );
+    }
+
+    #[test]
+    fn what_a_text_does_not_say_comes_from_its_placeholder() {
+        let list = r#"<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"/><a:lstStyle>
+            <a:lvl1pPr algn="r"><a:defRPr sz="2000"/></a:lvl1pPr><a:lvl2pPr><a:defRPr sz="1000"/></a:lvl2pPr>
+            </a:lstStyle>"#;
+        let usual = Style::read(&shape(list, &["<a:p><a:pPr algn=\"l\"/></a:p>"]));
+        let first = shape("<a:bodyPr/>", &["<a:p><a:r><a:t>aaaa</a:t></a:r></a:p>"]);
+        assert_eq!(rounded(&first, &usual), [584, 380, 1000, 620]);
+        let second = "<a:p><a:pPr lvl=\"1\" algn=\"ctr\"/><a:r><a:t>aaaa</a:t></a:r></a:p>";
+        let second = shape(
+            "<a:bodyPr><a:normAutofit fontScale=\"50000\"/></a:bodyPr>",
+            &[second],
+        );
+        assert_eq!(rounded(&second, &usual), [448, 470, 552, 530]);
+        let own =
+            Style::read(r#"<a:bodyPr anchor="b"/><a:lvl2pPr><a:defRPr sz="700"/></a:lvl2pPr>"#);
+        let both = own.over(&usual);
+        assert!(both.anchor == Some(Side::End) && both.levels[1].0 == Some(700));
+        assert!(both.levels[0].0 == Some(2000) && both.free == [Some(0); 4]);
+    }
+}

@@ -247,19 +247,39 @@ fn reference(after: &[u8]) -> bool {
 /// Apply `edits` to `xml`. One inside an already replaced range disappears
 /// with it, one in front of such a range does not.
 pub(super) fn splice(xml: &str, mut edits: Edits) -> String {
-    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    sort(&mut edits);
     let mut out = String::with_capacity(xml.len());
-    let mut from = 0;
-    for (at, text) in edits {
+    piece(xml, &edits, 0..xml.len(), &mut out);
+    out
+}
+
+/// Put edits into the order in which [`piece`] takes them.
+pub(super) fn sort(edits: &mut Edits) {
+    edits.sort_by_key(|(at, _)| (at.start, at.end));
+}
+
+/// Write a piece of a part with the edits that begin in it.
+pub(super) fn piece(
+    xml: &str,
+    edits: &[(Range<usize>, String)],
+    piece: Range<usize>,
+    out: &mut String,
+) {
+    let mut from = piece.start;
+    let first = edits.partition_point(|(at, _)| at.start < from);
+    let last = piece.end == xml.len();
+    for (at, text) in &edits[first..] {
+        if at.start >= piece.end && !last {
+            break;
+        }
         if at.start < from {
             continue;
         }
         out.push_str(&xml[from..at.start]);
-        out.push_str(&text);
+        out.push_str(text);
         from = at.end;
     }
-    out.push_str(&xml[from..]);
-    out
+    out.push_str(xml.get(from..piece.end).unwrap_or_default());
 }
 
 /// Copy the package with the given parts replaced. All other parts keep their

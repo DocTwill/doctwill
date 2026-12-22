@@ -14,6 +14,8 @@ pub(crate) mod encoding;
 mod fields;
 #[path = "office_held.rs"]
 pub(crate) mod held;
+#[path = "office_letters.rs"]
+mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
