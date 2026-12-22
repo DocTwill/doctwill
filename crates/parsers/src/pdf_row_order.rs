@@ -5,7 +5,7 @@ use super::columns::{Gaps, parted};
 use super::compose::BULLETS;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
 use doctwill_pdf::layout::TextSpan;
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -209,6 +209,21 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
         })
         .collect::<Option<_>>()?;
     Some((places, columns.len()))
+}
+
+/// Whether rows without common columns are a table. The words of a text in type of one width can
+/// stand below each other by chance: then their number changes from line to line, and few of them
+/// are values.
+fn tabular(rows: &[Line]) -> bool {
+    let mut counts = HashMap::new();
+    let (mut cells, mut words) = (0, 0);
+    for row in rows.iter().filter(|row| row.cells.len() > 1) {
+        let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
+        *counts.entry(row.cells.len()).or_insert(0) += 1;
+        cells += row.cells.len();
+        words += row.cells.iter().filter(named).count();
+    }
+    words * 2 < cells || counts.into_values().any(|count| count * 2 > rows.len())
 }
 
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
@@ -585,7 +600,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        if end > at {
+        if end > at && tabular(&rows[at..end]) {
             for (i, row) in rows[at..end].iter().enumerate() {
                 text.push_str(if i > 0 { "\n| " } else { "| " });
                 for (j, cell) in row.cells.iter().enumerate() {
@@ -599,7 +614,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        let end = at + table[at..].iter().take_while(|&&t| !t).count();
+        let end = end.max(at + table[at..].iter().take_while(|&&t| !t).count());
         plain(at, end, &mut text);
         at = end;
     }
