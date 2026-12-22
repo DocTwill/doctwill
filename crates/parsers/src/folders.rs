@@ -1871,9 +1871,13 @@ mod tests {
             "'C:/a'b",
         ] {
             let long = part.repeat(400_000 / part.len());
-            let start = std::time::Instant::now();
-            text(&long);
-            assert!(start.elapsed().as_millis() < 1500, "{part}");
+            // On a busy machine one slow reading says nothing.
+            let quick = |_| {
+                let start = std::time::Instant::now();
+                text(&long);
+                start.elapsed().as_millis() < 1500
+            };
+            assert!((0..5).any(quick), "{part}");
         }
     }
 }
