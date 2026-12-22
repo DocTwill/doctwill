@@ -799,14 +799,17 @@ def _pieces(text, a, b, budget, measure):
 def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
-    Whole lines around the unit join it, one below and one above in turn, while the names and the stretch hold at
-    most `size` tokens and the lines above at most half of the room that the unit and its names leave; then a
-    piece of the next line below fills what is left, cut at a sentence end, else between words. Rows above join
+    A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
+    and one above in turn, while the names and the stretch hold at most `size` tokens and the lines above at most half
+    of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
+    sentence end, else between words. Rows above join
     only from the unit's own table, whose column names the names repeat: a row is never given without them, and a
     table above is not entered from below. A line of the names that the lines above the unit show already is not
     repeated. Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
+    if len(text) <= _WIDEST * size and measure(text) <= size:
+        return 0, len(text), ""
     room = size - (measure(names) + 1 if names else 0) - measure(text[start:end])
     if room <= 0:
         return start, end, names
