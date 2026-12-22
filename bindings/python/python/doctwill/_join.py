@@ -26,9 +26,23 @@ from ._native import count_tokens
 from ._units import _announces
 
 # One passage of these kinds is one addressable unit with its own citation: a worksheet row, grid or
-# sheet, a formula, a JSON record, a procedure, a form control or a drawing element.
+# sheet, a formula, a JSON record, a procedure, a form control or a drawing element. The notes on the cells of a
+# sheet have a passage of their own, too.
 _ALONE = frozenset(
-    {"row", "grid", "sheet", "formula", "record", "procedure", "control", "cad", "video", "audio", "media"}
+    {
+        "row",
+        "grid",
+        "sheet",
+        "formula",
+        "record",
+        "procedure",
+        "control",
+        "cad",
+        "video",
+        "audio",
+        "media",
+        "note",
+    }
 )
 # These join only parts of themselves.
 _WHOLE = frozenset({"table", "chart", "image"})

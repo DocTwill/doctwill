@@ -26,7 +26,7 @@ const OPERATOR: [bool; 256] = {
     table
 };
 
-pub(super) struct Scan<'a> {
+pub(crate) struct Scan<'a> {
     data: &'a [u8],
     /// After the last operator.
     pub at: usize,
@@ -50,6 +50,11 @@ impl<'a> Scan<'a> {
         let mut scan = Self::new(data);
         (scan.at, scan.picture) = (at, Some(at));
         scan.next().map_or(&[], |(_, entries)| &data[entries])
+    }
+
+    /// Whether a string or a picture without an end was met.
+    pub fn is_broken(&self) -> bool {
+        self.broken > 0
     }
 
     /// The next operator, and the bytes since the last one, which hold its
@@ -76,8 +81,9 @@ impl<'a> Scan<'a> {
                         b"BI" => self.picture = Some(at),
                         b"ID" => {
                             if let Some(entries) = self.picture.take() {
-                                at = inline_data(data, entries..start)
-                                    .map_or(data.len(), |found| found.after);
+                                let found = inline_data(data, entries..start);
+                                self.broken += usize::from(found.is_none());
+                                at = found.map_or(data.len(), |found| found.after);
                             }
                         }
                         _ => {}
