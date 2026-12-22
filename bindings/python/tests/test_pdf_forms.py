@@ -59,6 +59,12 @@ def lines(path):
     return [line.removeprefix("- ") for line in doctwill.load(path).content.splitlines() if line.strip()]
 
 
+def said(path):
+    """What the page says in its order. A row of a table and a paragraph say the same."""
+    own = [line.lstrip("# ") for line in lines(path) if not set(line) <= set("|- ")]
+    return " ".join(" ".join(own).replace("|", " ").split())
+
+
 @pytest.mark.parametrize(
     "state, sign",
     [
@@ -532,3 +538,65 @@ def test_the_word_behind_a_printed_box_goes_on_in_its_line(tmp_path):
     boxes = [box(207, 498, "/AS/Off"), box(245, 498, "/AS/Yes")]
     path = form(tmp_path / "printed.pdf", [], boxes, more={4: stream(draw.encode())})
     assert "Do you work in this office? ☐ YES ☒ NO" in lines(path)
+
+
+ASKED = [
+    ("Do you smoke?", False),
+    ("Have you ever been refused a visa?", True),
+    ("Do you own a vehicle?", False),
+    ("Are you employed at present?", True),
+    ("Do you receive a pension?", False),
+]
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_a_question_goes_on_with_its_boxes_far_at_the_right(tmp_path, behind):
+    words, fields = [HEAD], []
+    for n, (question, yes) in enumerate(ASKED):
+        y = 700 - 24 * n
+        words.append((72, y, 11, question))
+        for x, word, on in ((330, "Yes", yes), (394, "No", not yes)):
+            words.append((x + 14 if behind else x, y, 11, word))
+            fields.append(box(x if behind else x + 22, y - 2, "/AS/Yes" if on else "/AS/Off"))
+    signs = ("☐ Yes ☒ No", "☒ Yes ☐ No") if behind else ("Yes ☐ No ☒", "Yes ☒ No ☐")
+    read = said(form(tmp_path / "questions.pdf", words, fields))
+    assert read == " ".join(["Application", *(f"{question} {signs[yes]}" for question, yes in ASKED)])
+
+
+def test_answers_below_each_other_stay_with_their_question(tmp_path):
+    asked = [
+        (["Should the money be held by the notary until", "the entry in the register is made and the keys", "are given to the buyer?"], True),
+        (["Is the house empty?"], False),
+        (["Is the house let to somebody who stays in it after", "the sale?"], True),
+        (["Does the buyer know the state of the house?"], True),
+    ]
+    words, fields, y = [HEAD], [], 700
+    for question, yes in asked:
+        words += [(72, y - 12 * n, 10, line) for n, line in enumerate(question)]
+        for n, (word, on) in enumerate((("Yes", yes), ("No", not yes))):
+            words.append((360, y - 25 * n, 10, word))
+            fields.append(box(334, y - 25 * n - 2, "/AS/Yes" if on else "/AS/Off"))
+        y -= 68
+    whole = [" ".join(question) + (" ☒ Yes ☐ No" if yes else " ☐ Yes ☒ No") for question, yes in asked]
+    assert said(form(tmp_path / "sale.pdf", words, fields)) == " ".join(["Application", *whole])
+
+
+def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
+    text = [
+        "The office is open on every day of the week",
+        "but Sunday. Who comes for the first time brings",
+        "a passport and a letter from the landlord. The",
+        "letter must not be older than three months. We",
+        "send the answer by post within two weeks, and",
+        "no fee is due before it has come. Who moves in",
+        "the meantime tells us the new address at once.",
+        "Children need no form of their own. They are",
+        "named on the form of one of their parents.",
+    ]
+    papers = ["Passport", "Letter of the landlord", "Proof of income", "Photograph", "Certificate of birth", "Old permit"]
+    words = [HEAD] + [(72, 700 - 13 * n, 10, line) for n, line in enumerate(text)]
+    words += [(348, 700 - 19 * n, 10, word) for n, word in enumerate(papers)]
+    fields = [box(330, 698 - 19 * n, "/AS/Yes" if n % 2 else "/AS/Off") for n in range(len(papers))]
+    read = said(form(tmp_path / "beside.pdf", words, fields))
+    assert " ".join(text) in read
+    assert " ".join(f"{'☒' if n % 2 else '☐'} {word}" for n, word in enumerate(papers)) in read

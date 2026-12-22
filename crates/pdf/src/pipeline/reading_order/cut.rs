@@ -13,6 +13,8 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::ops::Range;
 
+mod answers;
+
 /// Lines that have to stand beside each other for columns in a part of a region.
 const PAIRS: usize = 3;
 /// Labels that make a list.
@@ -540,7 +542,8 @@ impl<'a> Region<'a> {
     /// text on the other side. A label ends with a colon or is the marker of an item, or its text is longer than
     /// itself, and white follows it as far as the text goes on.
     fn rows(&self, part: Range<usize>) -> Option<Vec<Range<usize>>> {
-        let mut rows = match self.labels(&part, Side::Left, Side::Right) {
+        let labels = self.labels(&part, Side::Left, Side::Right);
+        let mut rows = match labels.or_else(|| self.answers(&part)) {
             Some(rows) => rows,
             None => self.above(&part, self.labels(&part, Side::Right, Side::Left)?),
         };
