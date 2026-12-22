@@ -87,7 +87,7 @@ The Markdown splitter accepts the native flat HTML table syntax and pipe grids. 
 
 ## Tables on one PDF page
 
-When several names and their amounts line up inside one ruled row, `load()` can give each record its own row.
+When several names and their amounts line up inside one ruled row, `load()` can give each record its own row. Where a table has upright lines, a frame and a line below its header, but none between its rows, the order in which the page paints the texts tells the rows, and a text that wraps stays in its cell. Painted one column at a time, at least six names below each other in the first column do.
 It can join adjacent parts of a table when the lower part starts with data in the same columns.
 For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
 
