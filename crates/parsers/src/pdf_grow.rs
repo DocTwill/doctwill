@@ -33,7 +33,7 @@ pub(super) fn leads(c: &Cell) -> bool {
 /// Whether a field holds a value: a number, a day or a dash, a figure with its unit or currency as
 /// in "7,50 EUR", or figures with a few letters as in "0.7 (n = 12)". A word before the figures, as in
 /// "Phone 081 810 15 64", makes a label of them.
-fn value(text: &str) -> bool {
+pub(super) fn value(text: &str) -> bool {
     let formula = text.contains(['∫', '∑', '∏', '√', '∂']);
     if formula || LEADERS.iter().any(|dots| text.contains(dots)) {
         return false;
@@ -164,7 +164,7 @@ pub(super) fn cut(row: &mut Row) {
 
 /// Whether half of the fields behind the first one of a row are values, and at least one is. The
 /// sign before an item of a list is no field, so that a date in each item makes no values of them.
-fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
+pub(super) fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
     let sign = |f: &T| {
         let text = f.as_ref().trim();
         !text.is_empty() && !text.contains(char::is_alphanumeric)
@@ -267,6 +267,12 @@ fn holds(rows: &[Vec<String>]) -> bool {
         && !counts(rows)
         && with.len() >= without.len()
         && (named * 2 >= with.len() || without.into_iter().chain(with).any(names))
+}
+
+/// Whether some rows hold values, as a table of them does.
+pub(super) fn values(rows: &[Row]) -> bool {
+    let texts = |r: &Row| r.cells.iter().map(cell_text).collect();
+    holds(&rows.iter().map(texts).collect::<Vec<_>>())
 }
 
 /// The tables of values among the parts of a page.

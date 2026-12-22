@@ -55,6 +55,8 @@ pub use merged::page_table;
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
 mod pictures;
+#[path = "pdf_ranks.rs"]
+mod ranks;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
 #[path = "pdf_titled.rs"]

@@ -206,3 +206,41 @@ def test_a_table_with_its_years_takes_the_place_of_one_without(tmp_path):
     content = doctwill.load(path)
     assert [tuple(row) for row in rows(content.content)] == [years, (group, "", ""), *ACCOUNT]
     assert len(content.tables) == 1
+
+
+def test_a_sign_that_hangs_into_the_next_column_does_not_join_the_two(tmp_path):
+    shares = [
+        ("In the fourth quarter", "2016", "2015"),
+        ("Average of the dues in a day", "$5,779", "$5,756"),
+        ("Average of the rent in a day", "6.9%", "6.8%"),
+    ]
+    path = tmp_path / "shares.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    # The percent sign ends one point before the dollar sign of the next column.
+    end = 470 + width("$5,756") + width("%") + 1
+    for i, (row, years) in enumerate(zip(shares, (3, 0, 0))):
+        fields(page, 700 - 15 * i, row, [470 - years, end - years])
+    page.save()
+    assert [tuple(row) for row in rows(doctwill.load(path).content)] == shares
+
+
+def test_a_form_with_two_days_stays_text(tmp_path):
+    form = [
+        [(27, "(vii) Year of the harbour from"), (171, "01/04/2020"), (279, "(DD/MM/YYYY) To date")],
+        [(27, "(viii) Whether a meeting of the members was held"), (343, "Yes"), (408, "No")],
+        [(49, "(a) If yes, on which day")],
+        [(49, "(b) Day on which it is due"), (199, "30/09/2021")],
+        [(49, "(c) Whether more time was given for it"), (361, "Yes"), (427, "No")],
+    ]
+    form[0] += [(407, "31/03/2021"), (502, "(DD/MM/YYYY)")]
+    path = tmp_path / "form.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    for i, row in enumerate(form):
+        for x, text in row:
+            page.drawString(x, 700 - 22 * i, text)
+    page.save()
+    text = doctwill.load(path).content
+    assert not rows(text)
+    assert all(field in text for row in form for _, field in row)
