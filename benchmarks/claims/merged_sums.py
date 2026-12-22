@@ -121,12 +121,13 @@ def table(values, makers, names):
     return out
 
 
-def format_sums(run, fmt, folder, names, maker, opened):
-    """The numbers of one format; None without rows."""
+def format_sums(run, fmt, folders, maker, opened):
+    """The numbers of one format, from the folder of rows of each reader; None without rows."""
+    names = list(folders)
     found = rows(run / "pairs", fmt) if names else None
     if not found:
         return None
-    scores = {reader: rows(run / folder, f"{fmt}.{reader}") for reader in names}
+    scores = {reader: rows(run / folder, f"{fmt}.{reader}") for reader, folder in folders.items()}
     if not all(scores.values()):
         return None
     counted = {sha: row for sha, row in found.items() if row.get("pairs")}
@@ -189,15 +190,20 @@ def made_sums(run):
 def sums(run):
     maker = dict(line.split("\t") for line in (run / "makers.tsv").read_text(encoding="utf-8").splitlines())
     opened = set((run / "opened.txt").read_text(encoding="utf-8").split())
-    out = {"draws": DRAWS, "seed": SEED, "main": {}, "structured": {}, "titles": {}, "made": made_sums(run)}
+    out = {"draws": DRAWS, "seed": SEED, "main": {}, "structured": {}, "against data": {}, "titles": {}}
     for fmt in FORMATS:
-        for part, folder, names in (
-            ("main", "scores", readers(fmt)),
-            ("structured", "structured", readers(fmt, OFFERS_TABLES)),
-            ("titles", "titles", [r for r in readers(fmt) if any((run / "titles").glob(f"{fmt}.{r}.*"))]),
+        data = dict.fromkeys(readers(fmt, OFFERS_TABLES), "structured")
+        titles = [r for r in readers(fmt) if any((run / "titles").glob(f"{fmt}.{r}.*"))]
+        for part, folders in (
+            ("main", dict.fromkeys(readers(fmt), "scores")),
+            ("structured", data),
+            # The two calls of DocTwill as they stand in the column, beside the tables that others offer as data.
+            ("against data", data | dict.fromkeys(DOCTWILL, "scores")),
+            ("titles", dict.fromkeys(titles, "titles")),
         ):
-            if (made := format_sums(run, fmt, folder, names, maker, opened)) is not None:
+            if (made := format_sums(run, fmt, folders, maker, opened)) is not None:
                 out[part][fmt] = made
+    out["made"] = made_sums(run)
     return out
 
 

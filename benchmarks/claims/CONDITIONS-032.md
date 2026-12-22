@@ -543,6 +543,17 @@ is dated where it stands.
       them. The same reader is first in each format, but on XLSX DocTwill's lead over Docling is no longer certain (+1.9
       points, -0.3 to +4.4). A lead that hangs on our judgement is none that we may claim: a text says that a reader
       leads only where it does so in both readings.
+    - *Each call on its own, added on 23 December, 03:37, after the totals:* the paragraph on structured output spoke of
+      the better call of DocTwill only. When the tables of the Office formats had been counted, Docling's tables as data
+      kept 99.1 % on DOCX, less than `load()` (99.6 %) but more than `ingest()` (99.0 %) in the column. So each call is
+      now judged on its own: a text says that a call of DocTwill leads only where, besides what stands above, no form
+      that another reader offers as data keeps as much as this call does in the column, as printed. With that, `load()`
+      leads on DOCX, PPTX and XLSM, and `ingest()` in no format. On DOCX Docling comes close: the difference between
+      `load()` and its tables as data is +0.5 points (-0.2 to +1.5), not certain, while text against text it is +2.0
+      (+1.0 to +3.2) and data against data +0.9 (+0.2 to +1.8). Every text that says that `load()` leads on DOCX names
+      the 99.1 % beside it. On PPTX, XLSX and XLSM the difference between `load()` and Docling's tables as data is +1.3
+      (+0.4 to +2.5), +4.0 (+1.6 to +6.7) and +4.8 (+3.6 to +6.3). [merged_sums.py](merged_sums.py) counts these
+      differences since then.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and

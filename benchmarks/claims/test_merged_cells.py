@@ -1435,6 +1435,34 @@ def test_the_generous_reading_is_summed_for_the_readers_that_were_counted_so(tmp
     assert made["closed"]["both"]["docling"]["value"] == 1 == made["files open"]
 
 
+def test_the_calls_of_doctwill_are_set_against_the_tables_that_others_offer(tmp_path):
+    marks = {"doctwill": "11", "doctwill-ingest": "10", "docling": "00"}
+    files = [("a" * 63 + d, "one", ["across", "down"], marks) for d in "90"]
+    module, main = summed(tmp_path, files)
+    assert module.sums(tmp_path)["against data"] == {} == module.sums(tmp_path)["structured"]
+    (tmp_path / "structured").mkdir()
+    for name, kept in (("doctwill", "00"), ("docling", "10"), ("xberg", "00")):
+        rows = [{"sha256": sha, "status": "ok", "kept": kept, "false": "0"} for sha, *_ in files]
+        rows = [row | {"lenient kept": kept, "lenient false": "0"} for row in rows]
+        (tmp_path / f"structured/docx.{name}.jsonl.0-1").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows)
+        )
+    made = module.sums(tmp_path)
+    # The calls keep the marks of the column, the other readers get those of their tables.
+    both = made["against data"]["docx"]["all"]["both"]
+    assert {r: x["value"] for r, x in both.items()} == {
+        "doctwill": 1,
+        "doctwill-ingest": 0.5,
+        "docling": 0.5,
+        "xberg": 0,
+    }
+    gap = made["against data"]["docx"]["all"]["gap"]
+    assert (gap["doctwill"]["value"], gap["doctwill"]["other"]) == (0.5, "docling")
+    assert (gap["doctwill-ingest"]["value"], gap["doctwill-ingest"]["other"]) == (0, "docling")
+    assert made["structured"]["docx"]["all"]["gap"]["doctwill"]["value"] == -0.5
+    assert made["main"]["docx"] == main
+
+
 def test_the_interval_is_that_of_makers_drawn_one_by_one():
     np = pytest.importorskip("numpy")
     module = importlib.import_module("merged_sums")
