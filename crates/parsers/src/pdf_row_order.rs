@@ -609,16 +609,17 @@ fn beside<'a>(row: &Line, titles: &[(String, &'a str)]) -> Option<Vec<&'a str>> 
     (key.is_empty() && found.len() > 1).then_some(found)
 }
 
-/// The paragraph that begins with the first of these lines and ends with one of them, and how many
-/// lines it has.
-fn paragraph<'a>(
-    lines: &[(String, String)],
+/// The paragraph that begins with this text and goes on with these lines, how many of them it has,
+/// and what stands behind its end in the last one: nothing, unless it may end `within` a line.
+fn paragraph<'a, 'l>(
+    first: &'l str,
+    lines: &'l [(String, String)],
     known: &[(String, &'a str)],
-) -> Option<(&'a str, usize)> {
+    within: bool,
+) -> Option<(&'a str, usize, &'l str)> {
     // The hyphen at the end of a line can be gone.
     let stem = |line: &str| line.trim_end_matches('-').len();
-    let first = letters(&lines.first()?.1);
-    let start = &first[..stem(&first)];
+    let start = &first[..stem(first)];
     if start.is_empty() {
         return None;
     }
@@ -626,21 +627,47 @@ fn paragraph<'a>(
     let alike = known[from..].iter().take(ALIKE);
     let mut alike = alike.take_while(|(key, _)| key.starts_with(start));
     alike.find_map(|(key, text)| {
-        let (mut rest, mut line, mut count) = (key.as_str(), first.as_str(), 1);
+        let (mut rest, mut line, mut count) = (key.as_str(), first, 0);
         loop {
+            if within && let Some(behind) = line.strip_prefix(rest) {
+                return Some((*text, count, behind));
+            }
             let (start, hyphen) = line.split_at(stem(line));
             rest = rest.strip_prefix(start)?;
             rest = rest.strip_prefix(hyphen).unwrap_or(rest);
             if rest.is_empty() {
-                return Some((*text, count));
+                return Some((*text, count, ""));
             }
-            let next = lines.get(count).filter(|_| count < PARAGRAPH_LINES)?;
+            let next = lines.get(count).filter(|_| count + 1 < PARAGRAPH_LINES)?;
             (line, count) = (&next.0, count + 1);
             if line.is_empty() {
                 return None;
             }
         }
     })
+}
+
+/// The paragraphs that begin with the first of these lines and end with one of them, and how many
+/// lines they have. The lines of a cell are one here, so one can end `within` it where another
+/// begins.
+fn read<'a>(
+    lines: &[(String, String)],
+    known: &[(String, &'a str)],
+    within: bool,
+) -> Option<(Vec<&'a str>, usize)> {
+    let start = letters(&lines.first()?.1);
+    let (mut line, mut count) = (start.as_str(), 1);
+    let mut found = vec![];
+    while found.len() < ALIKE {
+        let (text, more, behind) = paragraph(line, &lines[count..], known, within)?;
+        found.push(text);
+        count += more;
+        if behind.is_empty() {
+            return Some((found, count));
+        }
+        line = behind;
+    }
+    None
 }
 
 /// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
@@ -981,32 +1008,35 @@ pub(super) fn recover(
         while at < to {
             let title = titles.get(&at).copied();
             let title = title.or_else(|| asides.get(&at).map(String::as_str));
-            let title = title.map(|title| (title, 1));
-            let whole = |&(text, count): &(&str, usize)| {
-                let shown = links::apart(text).1;
+            let title = title.map(|title| (vec![title], 1));
+            let whole = |(found, count): &(Vec<&str>, usize)| {
+                let shown = found.iter().flat_map(|text| links::apart(text).1);
+                let shown: HashSet<_> = shown.collect();
                 let mut own = lines[at..at + count]
                     .iter()
                     .map(|line| links::apart(&line.1).1);
                 own.all(|own| own.is_subset(&shown))
             };
             let known = || {
-                let found = known.iter().map(|k| paragraph(&lines[at..to], k));
-                let found: Vec<_> = found.flatten().collect();
-                // One of the readings can have a text without its links.
-                let linked = found.iter().position(whole).unwrap_or(0);
-                found.into_iter().nth(linked)
+                [false, true].into_iter().find_map(|within| {
+                    let found = known.iter().map(|k| read(&lines[at..to], k, within));
+                    let found: Vec<_> = found.flatten().collect();
+                    // One of the readings can have a text without its links.
+                    let linked = found.iter().position(whole).unwrap_or(0);
+                    found.into_iter().nth(linked)
+                })
             };
-            let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
+            let own = || (vec![lines[at].1.as_str()], 1);
+            let (found, count) = title.or_else(known).unwrap_or_else(own);
             at += count;
-            if paragraph.is_empty() {
-                continue;
+            for paragraph in found.into_iter().filter(|text| !text.is_empty()) {
+                if !last.is_empty() {
+                    let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
+                    text.push_str(if list { "\n" } else { "\n\n" });
+                }
+                text.push_str(paragraph);
+                last = paragraph;
             }
-            if !last.is_empty() {
-                let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
-                text.push_str(if list { "\n" } else { "\n\n" });
-            }
-            text.push_str(paragraph);
-            last = paragraph;
         }
     };
     let mut text = String::new();
@@ -1423,8 +1453,10 @@ mod tests {
         let line = |text: &str| (bare(text), text.to_owned());
         let lines = ["10", "0"].map(line);
         let known = paragraphs("100\n\n50\n\n10\n\n0");
-        assert_eq!(paragraph(&lines, &known), Some(("10", 1)));
-        assert_eq!(paragraph(&lines[1..], &known), Some(("0", 1)));
+        for within in [false, true] {
+            assert_eq!(read(&lines, &known, within), Some((vec!["10"], 1)));
+            assert_eq!(read(&lines[1..], &known, within), Some((vec!["0"], 1)));
+        }
     }
 
     #[test]
@@ -1443,6 +1475,41 @@ mod tests {
         // The two parts stand in one line, or in the other order.
         assert!(!keeps("4567"));
         assert!(!keeps("312"));
+    }
+
+    #[test]
+    fn a_paragraph_can_end_within_a_row() {
+        let view = "The first boat leaves at six.\n\nThe second one [waits](x) for it.\n\nThe third stays.";
+        let known = paragraphs(view);
+        let lines = |rows: &[&str]| -> Vec<_> {
+            let keyed = rows.iter().map(|row| (bare(row), (*row).to_owned()));
+            keyed.collect()
+        };
+        // The lines of a cell are one, and the next cell begins behind them.
+        let rows = lines(&[
+            "The first boat",
+            "leaves at six. The second",
+            "one waits for it.",
+            "Quay",
+        ]);
+        assert_eq!(read(&rows, &known, false), None);
+        let (found, count) = read(&rows, &known, true).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(
+            found,
+            [
+                "The first boat leaves at six.",
+                "The second one [waits](x) for it."
+            ]
+        );
+        // What stands behind the end is no paragraph.
+        let rows = lines(&["The first boat", "leaves at six. Quay"]);
+        assert_eq!(read(&rows, &known, true), None);
+        let rows = lines(&["The third", "stays."]);
+        assert_eq!(
+            read(&rows, &known, false),
+            Some((vec!["The third stays."], 2))
+        );
     }
 
     #[test]
