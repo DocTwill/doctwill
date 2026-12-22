@@ -1,15 +1,16 @@
 //! Count the ordinary o200k tokens of structured text. A table or an evidence
 //! packet repeats the same words and punctuation around different numbers.
 //! Cache the counts of complete regex matches for this document or table only.
-//! BPE never merges across those boundaries. The tokenizer itself measures
-//! each unfamiliar piece.
+//! BPE never merges across those boundaries. The vocabulary measures each
+//! unfamiliar piece.
+use super::{
+    o200k,
+    o200k_tables::{LETTER, LOWER, NUMBER, SPACE, UPPER},
+};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use regex_syntax::hir::{Class, HirKind};
-use std::sync::OnceLock;
-use tiktoken_rs::o200k_base_singleton;
 
-// Bound stored text independently of the input. A miss always uses the
-// ordinary tokenizer, including when a document has filled the cache.
+// Bound stored text independently of the input. A miss is always measured,
+// including when a document has filled the cache.
 const KEY: usize = 96;
 /// A register of companies or places has some twenty thousand different words.
 const ENTRIES: usize = 1 << 16;
@@ -56,15 +57,15 @@ impl Counter {
         if text.len() <= limit {
             return Some(true);
         }
-        doctwill::quietly(|| {
-            let (mut at, mut total) = (0, 0);
-            while total <= limit && total + (text.len() - at) > limit {
-                let (end, count) = self.next(text, at);
-                (at, total) = (end, total + count);
-            }
-            total <= limit
-        })
-        .ok()
+        if refused(text) {
+            return None;
+        }
+        let (mut at, mut total) = (0, 0);
+        while total <= limit && total + (text.len() - at) > limit {
+            let (end, count) = self.next(text, at);
+            (at, total) = (end, total + count);
+        }
+        Some(total <= limit)
     }
 
     /// A row measured while cutting a table will be measured again when
@@ -90,15 +91,15 @@ impl Counter {
     }
 
     pub(super) fn tokens(&mut self, text: &str) -> Option<usize> {
-        doctwill::quietly(|| {
-            let (mut at, mut total) = (0, 0);
-            while at < text.len() {
-                let (end, count) = self.next(text, at);
-                (at, total) = (end, total + count);
-            }
-            total
-        })
-        .ok()
+        if refused(text) {
+            return None;
+        }
+        let (mut at, mut total) = (0, 0);
+        while at < text.len() {
+            let (end, count) = self.next(text, at);
+            (at, total) = (end, total + count);
+        }
+        Some(total)
     }
 
     /// The end of the piece that starts here, or of all digits, and its tokens.
@@ -118,12 +119,12 @@ impl Counter {
         }
         let piece = &text[at..end];
         if piece.len() > KEY {
-            return (end, o200k_base_singleton().count_ordinary(piece));
+            return (end, o200k::count(piece.as_bytes()));
         }
         if let Some(&count) = self.counts.get(piece) {
             return (end, count as usize);
         }
-        let count = o200k_base_singleton().count_ordinary(piece);
+        let count = o200k::count(piece.as_bytes());
         if self.counts.len() < ENTRIES {
             self.counts.insert(piece.into(), count as u32);
         }
@@ -131,14 +132,53 @@ impl Counter {
     }
 }
 
-// What the pattern of o200k asks about a character. One without any of these is a sign.
-/// `[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]`: the first part of a word.
-const UPPER: u8 = 1;
-/// `[\p{Ll}\p{Lm}\p{Lo}\p{M}]`: the second part.
-const LOWER: u8 = 2;
-const LETTER: u8 = 4;
-const NUMBER: u8 = 8;
-const SPACE: u8 = 16;
+/// The tokens of a text, without a cache.
+pub(super) fn ordinary(text: &str) -> Option<usize> {
+    let mut count = 0;
+    pieces(text, |piece| count += o200k::count(piece))?;
+    Some(count)
+}
+
+/// The ends of the tokens of a text, in order.
+pub(super) fn ends(text: &str, mut end: impl FnMut(usize)) -> Option<()> {
+    let mut start = 0;
+    pieces(text, |piece| {
+        o200k::ends(piece, |at| end(start + at));
+        start += piece.len();
+    })
+}
+
+fn pieces(text: &str, mut each: impl FnMut(&[u8])) -> Option<()> {
+    if refused(text) {
+        return None;
+    }
+    let mut at = 0;
+    while at < text.len() {
+        let end = boundary(text, at);
+        each(&text.as_bytes()[at..end]);
+        at = end;
+    }
+    Some(())
+}
+
+/// The regular expression of the tokenizer gives up at this many spaces in a row, unless a line
+/// break ends them. A text with so many has never had a count, so it gets none here.
+const SPACES: usize = 999_999;
+
+fn refused(text: &str) -> bool {
+    let space = |c: char| c.is_whitespace() && !matches!(c, '\r' | '\n');
+    // So many of them cover one of these places.
+    (SPACES - 1..text.len()).step_by(SPACES).any(|at| {
+        let (before, behind) = text.split_at(text.floor_char_boundary(at));
+        let start = before.trim_end_matches(space).len();
+        let behind = behind.trim_start_matches(space);
+        let run = &text[start..text.len() - behind.len()];
+        !behind.starts_with(['\r', '\n']) && run.chars().count() >= SPACES
+    })
+}
+
+// The table of kinds below knows of each character what the pattern of o200k asks about it. One
+// without any kind is a sign.
 /// Behind the text.
 const END: u8 = 32;
 
@@ -158,32 +198,6 @@ const ASCII: [u8; 128] = {
     kinds
 };
 
-/// The kinds of all characters, as the regular expressions of the tokenizer know them.
-fn kinds() -> &'static [u8] {
-    static KINDS: OnceLock<Vec<u8>> = OnceLock::new();
-    KINDS.get_or_init(|| {
-        let classes = [
-            (r"[\p{Lu}\p{Lt}]", UPPER | LETTER),
-            (r"\p{Ll}", LOWER | LETTER),
-            (r"[\p{Lm}\p{Lo}]", UPPER | LOWER | LETTER),
-            (r"\p{M}", UPPER | LOWER),
-            (r"\p{N}", NUMBER),
-            (r"\s", SPACE),
-        ];
-        let mut kinds = vec![0; char::MAX as usize + 1];
-        for (class, kind) in classes {
-            let class = regex_syntax::parse(class).expect("a class of characters");
-            let HirKind::Class(Class::Unicode(class)) = class.kind() else {
-                unreachable!("a class of characters");
-            };
-            for range in class.ranges() {
-                kinds[range.start() as usize..=range.end() as usize].fill(kind);
-            }
-        }
-        kinds
-    })
-}
-
 /// The kind of the character at a place, and its length.
 #[inline(always)]
 fn kind(text: &str, at: usize) -> (u8, usize) {
@@ -196,8 +210,12 @@ fn kind(text: &str, at: usize) -> (u8, usize) {
 
 #[inline(never)]
 fn wide(text: &str, at: usize) -> (u8, usize) {
+    // Each 256 characters share a page.
+    static PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pages"));
+    static PLACES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/places"));
     let c = text[at..].chars().next().expect("a character");
-    (kinds()[c as usize], c.len_utf8())
+    let page = usize::from(PLACES[c as usize >> 8]);
+    (PAGES[page << 8 | c as usize & 255], c.len_utf8())
 }
 
 /// The end of the characters from here on that all have one of these kinds.
@@ -292,4 +310,129 @@ fn suffix(text: &[u8]) -> usize {
         (rest.get(..end.len())).is_some_and(|b| b.eq_ignore_ascii_case(end.as_bytes()))
     });
     end.map_or(0, |end| 1 + end.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiktoken_rs::o200k_base_singleton;
+
+    /// The tokenizer itself says the same, token for token.
+    fn alike(text: &str) {
+        let encoder = o200k_base_singleton();
+        let tokens = encoder._decode_native_and_split(encoder.encode_ordinary(text));
+        let mut found = Vec::new();
+        ends(text, |end| found.push(end)).unwrap();
+        let mut end = 0;
+        let expected: Vec<_> = tokens
+            .map(|token| {
+                end += token.len();
+                end
+            })
+            .collect();
+        assert_eq!(found, expected, "{text:?}");
+        assert_eq!(ordinary(text), Some(expected.len()), "{text:?}");
+        assert_eq!(Counter::default().tokens(text), Some(expected.len()));
+    }
+
+    /// Numbers that are the same in each run.
+    fn numbers(mut state: u64) -> impl FnMut(usize) -> usize {
+        move |below| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % below
+        }
+    }
+
+    #[test]
+    fn each_token_of_the_vocabulary_is_one_and_in_the_order_of_the_ranks() {
+        let encoder = o200k_base_singleton();
+        let mut last = 0;
+        for rank in 0..199_998 {
+            let token = encoder.decode_bytes(&[rank]).unwrap();
+            assert_eq!(o200k::count(&token), 1);
+            let place = o200k::place(&token);
+            assert!(place > last && place != o200k::NONE, "{token:?}");
+            last = place;
+        }
+        assert!(encoder.decode_bytes(&[199_998]).is_err());
+        assert_eq!(o200k::place(b""), o200k::NONE);
+        assert_eq!(o200k::place(b"\xff\xfe\xfd"), o200k::NONE);
+    }
+
+    #[test]
+    fn characters_of_every_block_are_cut_and_counted_alike() {
+        let around = [
+            ["", ""],
+            ["a", "b"],
+            ["A", "B"],
+            [" ", "x"],
+            ["7", "8"],
+            ["!", "\r\n/"],
+            ["\u{a0}", "\u{301}Q"],
+            ["DZ\u{1c5}", "q's"],
+        ];
+        for code in (0..=char::MAX as u32).step_by(29) {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let [before, behind] = around[code as usize % around.len()];
+            alike(&format!("{before}{c}{behind}"));
+        }
+    }
+
+    #[test]
+    fn random_texts_and_long_pieces_are_counted_alike() {
+        let mut next = numbers(0x2545_f491_4f6c_dd1d);
+        let pieces: Vec<&str> = "a Z ' s , . - _ / < > | = 0 1 9 é É ß ŞŞ ı ǅ ʰ ª д Ж α 水 槽 表 あ 한 ² Ⅲ ٣ 👩 🔧 … — \
+            the ing tion Pump VALVE 're 'LL 'ſ ================ ---------- aaaa ABAB http:// 12345"
+            .split(' ')
+            .chain([" ", "  ", "\t", "\n", "\r\n", "\u{a0}", "\u{2028}", "\u{301}", "\u{200d}", "\u{fe0f}"])
+            .collect();
+        for _ in 0..12_000 {
+            let n = next(30) + 1;
+            let text: String = (0..n).map(|_| pieces[next(pieces.len())]).collect();
+            alike(&text);
+        }
+        // One piece each, on both sides of the length from which pairs wait in a queue.
+        for n in (1..140).chain([255, 256, 257, 1000, 4097]) {
+            let letters: String = (0..n).map(|_| (b'a' + next(26) as u8) as char).collect();
+            let signs: String = (0..n).map(|_| ['-', '=', '*', '#', '"'][next(5)]).collect();
+            let few: String = (0..n).map(|_| ['a', 'b'][next(2)]).collect();
+            let wide: String = (0..n).map(|_| ['水', '槽', '表', 'の'][next(4)]).collect();
+            for text in [
+                letters,
+                signs,
+                few,
+                wide,
+                "=".repeat(n),
+                " ".repeat(n),
+                "ha".repeat(n),
+            ] {
+                alike(&text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_the_tokenizer_gives_up_on_has_no_count() {
+        let encoder = o200k_base_singleton();
+        let mut counter = Counter::default();
+        for (before, space, behind) in [("", " ", ""), ("a\n", "\t", "b"), ("水", "\u{3000}", "!")]
+        {
+            let text = |n: usize| format!("{before}{}{behind}", space.repeat(n));
+            assert!(!refused(&text(SPACES - 1)));
+            let text = text(SPACES);
+            assert_eq!(ordinary(&text), None);
+            assert_eq!(counter.tokens(&text), None);
+            assert_eq!(counter.within(&text, text.len()), Some(true));
+            assert_eq!(counter.within(&text, 9), None);
+            assert!(doctwill::quietly(|| encoder.count_ordinary(&text)).is_err());
+        }
+        // One less has a count, and a line break ends them, wherever they begin.
+        let less = " ".repeat(SPACES - 1);
+        assert_eq!(ordinary(&less), Some(encoder.count_ordinary(&less)));
+        assert!(!refused(&format!("ab{}\nc", " ".repeat(2 * SPACES))));
+    }
 }
