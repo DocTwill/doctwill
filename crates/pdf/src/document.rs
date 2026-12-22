@@ -652,7 +652,7 @@ pub struct PdfDocument {
     pub(crate) xobject_spans_cache:
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
     /// LRU cache of decompressed page content streams, keyed by page index.
-    page_content_cache: Mutex<BoundedEntryCache<usize, std::sync::Arc<Vec<u8>>>>,
+    page_content_cache: Mutex<crate::cache::PageContents>,
     /// LRU cache of postprocessed [`TextSpan`]s per page. `to_markdown`/`to_html`
     /// reach `extract_spans` twice per page — once directly, once via
     /// `extract_page_tables` → `extract_words` → `page_reading_order`; this serves
@@ -1374,7 +1374,7 @@ impl PdfDocument {
             xobject_spans_cache: Mutex::new(BoundedEntryCache::new(
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
-            page_content_cache: Mutex::new(BoundedEntryCache::new(64)),
+            page_content_cache: Mutex::new(crate::cache::PageContents::new()),
             page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
             page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
             reuse_header_spans: false,
@@ -16732,8 +16732,8 @@ impl PdfDocument {
     pub fn cached_page_content(&self, page_index: usize) -> Result<std::sync::Arc<Vec<u8>>> {
         {
             let mut cache = self.page_content_cache.lock_or_recover();
-            if let Some(data) = cache.get(&page_index) {
-                return Ok(std::sync::Arc::clone(data));
+            if let Some(data) = cache.get(page_index) {
+                return Ok(data);
             }
         }
 

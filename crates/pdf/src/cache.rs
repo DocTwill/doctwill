@@ -5,7 +5,11 @@
 //! multiple modules (e.g., `document`, `fonts::cmap`).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// A map by character codes or glyph numbers. It is asked for each glyph of a
+/// page, where the hash of the standard library costs more than all the rest.
+pub type NumberMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
 /// Extension trait for Mutex to recover from poisoned locks.
 ///
@@ -79,5 +83,58 @@ impl<K: Eq + std::hash::Hash + Copy, V> BoundedEntryCache<K, V> {
         }
         self.map.insert(key, value);
         self.insertion_order.push_back(key);
+    }
+}
+
+/// The decoded content of pages. Several passes read the pages of a document
+/// one after the other, so all pages stay while they are small together.
+pub(crate) struct PageContents {
+    cache: BoundedEntryCache<usize, Arc<Vec<u8>>>,
+    bytes: usize,
+}
+
+impl PageContents {
+    /// So many pages stay if all pages so far have no more bytes than this,
+    /// and so many otherwise.
+    const SMALL: (usize, usize) = (4096, 16 << 20);
+    const LARGE: usize = 64;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            cache: BoundedEntryCache::new(Self::LARGE),
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn get(&mut self, page: usize) -> Option<Arc<Vec<u8>>> {
+        self.cache.get(&page).cloned()
+    }
+
+    pub(crate) fn insert(&mut self, page: usize, content: Arc<Vec<u8>>) {
+        self.bytes += content.len();
+        let (pages, bytes) = Self::SMALL;
+        self.cache.max_entries = match self.bytes <= bytes {
+            true => pages,
+            false => Self::LARGE,
+        };
+        self.cache.insert(page, content);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_pages_stay_and_of_large_ones_the_last() {
+        let kept = |size: usize| {
+            let mut pages = PageContents::new();
+            (0..100).for_each(|page| pages.insert(page, Arc::new(vec![0; size])));
+            let kept: Vec<_> = (0..100).filter(|page| pages.get(*page).is_some()).collect();
+            kept
+        };
+        assert_eq!(kept(1 << 10), Vec::from_iter(0..100));
+        let large = PageContents::SMALL.1 / 50;
+        assert_eq!(kept(large), Vec::from_iter(100 - PageContents::LARGE..100));
     }
 }
