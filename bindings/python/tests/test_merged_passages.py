@@ -192,6 +192,23 @@ def test_each_passage_of_a_word_table_has_all_levels_of_its_names_and_the_labels
     ]
 
 
+def test_a_long_name_over_several_columns_leaves_room_for_the_names_below_it(tmp_path):
+    text = "Loss of power in percent of what the mast gave in calm weather, by the distance of the ship from the coast "
+    text += "in kilometres and by the height of the waves"
+    rows = [f"Mast {n} | {n}.2 | {n}.4 | {n}.7" for n in range(40)]
+    path = html(tmp_path / "a.html", f"!2^Set-up | !3*{text}", "!2 km | !4 km | !8 km", *rows)
+    for size in (4096, 256):
+        packets = passages(path, size)
+        assert len(packets) > 1 or size == 4096
+        for packet in packets:
+            names, _ = shown(packet["text"])
+            own = [name.strip().rsplit(" / ")[-1] for name in names.strip("|").split("|")]
+            assert own == ["Set-up", "2 km", "4 km", "8 km"]
+            assert names.count("| Loss of power in percent of what the mast gave") == 3
+            lines = [line for unit in packet.units for line in unit["text"].split("\n")]
+            assert any("2 km" in line and "8 km" in line for line in lines)
+
+
 def test_empty_rows_above_the_names_of_a_table_leave_no_line(tmp_path):
     docx = pytest.importorskip("docx")
     document = docx.Document()

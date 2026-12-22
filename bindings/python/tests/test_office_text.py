@@ -474,7 +474,7 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
         "Due on Monday.[^i]",
         "**Comment (Bob):** Check Monday.",
         "Paid later.[^1][^2]",
-        "[^2]: In cash.\n\n    Or by card.",
+        "[^2]: In cash.  \n    Or by card.",
         "# Last chapter",
         "Final words.",
         "[^i]: A bank holiday.",
@@ -1031,7 +1031,8 @@ def test_omml_math_preserves_operators_delimiters_and_structure():
         "(x+y)/2 + Alpha/Beta + (n, k)",
         "x_{0}^{n} √(u) √[3] (v)",
         "f(x) [1;2] y|",
-        "∑_{i=1}^{n} a ∫ t sin x lim_{n→∞} a",
+        # A reader of Markdown would take the two lines for the marks of text in italics.
+        r"∑\_{i=1}^{n} a ∫ t sin x lim\_{n→∞} a",
         "[a b] [c d]",
     ]
     assert "PhantomHidden" not in "\n".join(lines)

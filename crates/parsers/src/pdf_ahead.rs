@@ -28,8 +28,11 @@ pub const MIN_PAGES: usize = 2;
 /// time on the clock than they cost of processor time, for the look for hidden
 /// text and the one for running heads. To start them and to fill the caches of
 /// their processors costs up to a millisecond for each pass over the pages. The
-/// pass that reads the text is worth it in every document.
-pub const HIDDEN: usize = 128 << 10;
+/// look for hidden text is the first pass and loads the fonts, so there each
+/// font counts as some bytes more. The pass that reads the text is worth it in
+/// every document.
+pub const HIDDEN: usize = 192 << 10;
+pub const FONT: usize = 8 << 10;
 pub const HEADS: usize = 32 << 10;
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
@@ -257,21 +260,29 @@ mod tests {
 
     #[test]
     fn short_passes_have_helpers_only_in_documents_with_much_to_read() {
-        let font = ["<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned()];
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned();
         let services = crate::Services::default();
-        for (size, passes) in [(1 << 10, 1), (HEADS, 2), (HIDDEN, 3)] {
+        let cases = [
+            (1 << 10, 1, 1),
+            (HEADS, 1, 2),
+            (HIDDEN, 1, 3),
+            (1 << 10, HIDDEN / FONT, 2),
+        ];
+        for (size, count, passes) in cases {
+            let names: String = (0..count).map(|i| format!("/F{i} {} 0 R", 3 + i)).collect();
             let filled = " ".repeat(size / 2);
             let page = |text: &str| {
-                let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
-                let show = format!("BT /F 12 Tf 50 700 Td ({text}) Tj ET{filled}");
+                let entries = format!("/Resources<</Font<<{names}>>>>");
+                let show = format!("BT /F0 12 Tf 50 700 Td ({text}) Tj ET{filled}");
                 (entries, show)
             };
-            let bytes = file(&[page("Harbour"), page("Lantern")], &font);
+            let fonts = vec![font.clone(); count];
+            let bytes = file(&[page("Harbour"), page("Lantern")], &fonts);
             HELPED.set(0);
             let path = std::path::Path::new("two.pdf");
             let doc = services.load(path, bytes, Default::default()).unwrap();
             assert!(doc.content.contains("Harbour") && doc.content.contains("Lantern"));
-            assert_eq!(HELPED.get(), passes, "{size}");
+            assert_eq!(HELPED.get(), passes, "{size} {count}");
         }
     }
 

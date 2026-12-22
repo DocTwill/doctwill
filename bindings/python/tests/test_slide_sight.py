@@ -259,16 +259,28 @@ def open_row(place, align):
     return long.replace("<a:p>", f'<a:p><a:pPr algn="{align}"/>')
 
 
-def table(place, rows):
+def held(place, uri, what):
+    """What is no shape of its own: a table, a chart or an embedded object."""
     x, y, width, height = (side * 1000 for side in place)
-    cell = "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></a:txBody></a:tc>".format
-    body = "".join(f'<a:tr h="9">{cell(row)}</a:tr>' for row in rows)
     return (
         "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='5' name='t'/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
         f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></p:xfrm><a:graphic>'
-        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/>'
-        f"</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        f'<a:graphicData uri="{uri}">{what}</a:graphicData></a:graphic></p:graphicFrame>'
     )
+
+
+def table(place, rows, high=9):
+    cell = "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></a:txBody></a:tc>".format
+    body = "".join(f'<a:tr h="{high}">{cell(row)}</a:tr>' for row in rows)
+    grid = '<a:tblGrid><a:gridCol w="9"/></a:tblGrid>'
+    uri = "http://schemas.openxmlformats.org/drawingml/2006/table"
+    return held(place, uri, f"<a:tbl>{grid}{body}</a:tbl>")
+
+
+def embedded(place):
+    """An object with the picture that stands for it, as PowerPoint writes both."""
+    inner = f'<p:oleObj name="Sheet" progId="Excel.Sheet.12"><p:embed/>{picture(place)}</p:oleObj>'
+    return held(place, "http://schemas.openxmlformats.org/presentationml/2006/ole", inner)
 
 
 LOW = (1000, 1500, 5000, 400)
@@ -310,6 +322,42 @@ def test_words_that_hang_out_of_their_frame_show(shapes):
 def test_words_that_do_not_come_out_of_the_cover_stay_out(shapes):
     doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
     assert words(doc) == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1}
+
+
+@pytest.mark.parametrize("cover", [picture(OVER), box(OVER), box((0, 0, WIDTH, HEIGHT)), box(OVER, "SEEN")])
+def test_a_table_wholly_under_a_cover_stays_out(tmp_path, cover):
+    path = tmp_path / "a.pptx"
+    path.write_bytes(slides(table(BOX, ["LEAK one", "LEAK two"]) + cover + shape("SEEN", (0, 0, 900, 500))))
+    doc = doctwill.load(path)
+    assert "SEEN" in doc.content and doc.metadata["hidden_content"] == {"shapes": 1}
+    (item,) = doctwill.ingest(path)
+    everything = doc.content + repr([dict(chunk) for chunk in item.chunks]) + repr(doctwill.read_layout(path))
+    assert "LEAK" not in everything and not doc.warnings
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        # One row lies under the picture, or the picture under the table.
+        table(BOX, ["one", "SEEN"]) + picture((900, 1900, 3200, 600)),
+        picture(OVER) + table(BOX, ["SEEN"]),
+        # More rows than the frame has room for, and rows that are higher than the frame.
+        table(BOX, ["one"] * 9 + ["SEEN"]) + picture(OVER),
+        table(BOX, ["one", "SEEN"], high=1_000_000) + picture(OVER),
+        table(BOX, ["SEEN"]) + picture(OVER, blip="<a:blip r:embed='none'/>"),
+    ],
+)
+def test_a_table_that_may_show_stays(shapes):
+    doc = read(slides(shapes), "a.pptx")
+    assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+def test_the_picture_of_an_object_does_not_cover_it():
+    doc = read(slides(shape("SEEN", (0, 0, 900, 500)) + embedded(BOX)), "a.pptx")
+    assert "<!-- picture -->" in doc.content and "hidden_content" not in doc.metadata
+    # Another picture does.
+    doc = read(slides(shape("SEEN", (0, 0, 900, 500)) + embedded(BOX) + box(OVER)), "a.pptx")
+    assert doc.content == "SEEN"
 
 
 def test_what_stands_beside_the_slide_says_nothing():
