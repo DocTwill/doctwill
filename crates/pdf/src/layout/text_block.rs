@@ -146,6 +146,19 @@ pub struct TextSpan {
     /// order as well as the order inside each of them.
     #[serde(skip)]
     pub rtl_keep_order: bool,
+    /// The text of a right-to-left run as it is painted, from the left, while
+    /// its line has not been put in order: the run alone cannot tell where its
+    /// numbers, signs and Latin words belong.
+    #[serde(skip)]
+    pub rtl_painted: Option<Box<crate::text::rtl_line::Painted>>,
+    /// The stretch of a line without a wide gap that this run belongs to, and
+    /// how many characters of it are read before this run. Stretches are counted
+    /// as the page is read. Only lines with right-to-left letters have them.
+    #[serde(skip)]
+    pub rtl_place: Option<(u32, u32)>,
+    /// Where each character of such a run begins and how wide it is.
+    #[serde(skip)]
+    pub rtl_glyphs: Option<Box<[(f32, f32)]>>,
     /// True when the composed text rendering matrix has a negative
     /// determinant — the run is mirrored, so its glyph-up axis is the writing
     /// axis *reflected*, not rotated (`snap_run_rotation` likewise refuses to
@@ -228,6 +241,9 @@ impl Default for TextSpan {
             text_rise: 0.0,
             rtl_draw_logical: false,
             rtl_keep_order: false,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,
@@ -315,11 +331,30 @@ impl TextSpan {
         Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
+    /// The places of the characters, if the line of this run was put in reading
+    /// order as a whole.
+    pub(crate) fn glyphs_as_read(&self) -> Option<&[(f32, f32)]> {
+        let glyphs = self.rtl_glyphs.as_deref();
+        glyphs.filter(|glyphs| glyphs.len() == self.text.chars().count())
+    }
+
     /// Decompose the span into individual characters.
     pub fn to_chars(&self) -> Vec<TextChar> {
         let char_count = self.text.chars().count();
         if char_count == 0 {
             return Vec::new();
+        }
+        if let Some(glyphs) = self.glyphs_as_read() {
+            let letter = |(char, &(x, width)): (char, &(f32, f32))| TextChar {
+                char,
+                bbox: Rect::new(x, self.bbox.y, width, self.bbox.height),
+                font_size: self.font_size,
+                origin_x: x,
+                origin_y: self.bbox.y,
+                rotation_degrees: self.rotation_degrees,
+                advance_width: width,
+            };
+            return self.text.chars().zip(glyphs).map(letter).collect();
         }
 
         // Preferred path: accurate per-glyph x-origins captured from the

@@ -8860,6 +8860,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -9033,6 +9036,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -9973,7 +9979,8 @@ impl PdfDocument {
         let mut any_gated = false;
         let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
         for line in &lines {
-            if Self::rtl_line_needs_glyph_reorder(line) {
+            let ordered = line.iter().all(|s| s.rtl_place.is_some());
+            if !ordered && Self::rtl_line_needs_glyph_reorder(line) {
                 any_gated = true;
                 out.push(Self::merge_positioned_rtl_line(line));
             } else {
@@ -10054,6 +10061,7 @@ impl PdfDocument {
             let span_chars: Vec<char> = if (s.rtl_draw_logical
                 || crate::text::bidi::plain_hebrew(&s.text))
                 && !Self::has_rtl_origins(s)
+                && s.glyphs_as_read().is_none()
             {
                 Self::reverse_rtl_keeping_marks(&s.text).chars().collect()
             } else {
@@ -10279,6 +10287,16 @@ impl PdfDocument {
             let line = &mut spans[i..j];
 
             let has_rtl = line.iter().any(has_any_rtl);
+            if has_rtl && line.iter().all(|s| s.span.rtl_place.is_some()) {
+                // The extractor has read the whole line, with its numbers,
+                // signs and Latin words, from the places of its glyphs.
+                line.sort_by_key(|s| s.span.rtl_place);
+                for s in line.iter_mut() {
+                    s.span.bbox.y = anchor_y;
+                }
+                i = j;
+                continue;
+            }
             let has_latin = line
                 .iter()
                 .any(|s| s.span.text.chars().any(|c| c.is_ascii_alphabetic()));
@@ -12263,7 +12281,12 @@ impl PdfDocument {
             }
             *count -= 1;
         }
-        span.text = run.iter().rev().map(|c| c.char).collect();
+        let turned: String = run.iter().rev().map(|c| c.char).collect();
+        if span.rtl_place.is_some() && turned != span.text {
+            // Its line is in order, with what stands beside this run in view.
+            return false;
+        }
+        span.text = turned;
         span.char_x_offsets = run.iter().rev().map(|c| c.origin_x).collect();
         span.char_widths = run.iter().rev().map(|c| c.advance_width).collect();
         true
@@ -17610,6 +17633,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical: false,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,

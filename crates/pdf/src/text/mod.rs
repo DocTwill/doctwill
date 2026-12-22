@@ -13,6 +13,7 @@ pub mod hyphenation;
 pub mod kangxi;
 pub mod ligature_processor;
 pub mod rtl_detector;
+pub mod rtl_line;
 pub mod script_detector;
 pub mod word_boundary;
 
