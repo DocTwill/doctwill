@@ -101,3 +101,44 @@ def test_a_root_is_read_before_the_number_that_it_covers(tmp_path):
     content += t(107, 203.6, "√") + t(115.3, 212, "N) that is needed")
     text = read(tmp_path, content)
     assert "the known solution of the time O(√N) that is needed" in text
+
+
+@pytest.mark.parametrize("sign", ["∞", "∈"])
+def test_the_limit_of_a_sum_is_no_ornament(tmp_path, sign):
+    content = t(200, 200, "y(x) = ") + t(235, 190.5, "∑") + t(251, 200, "w(i) f(x)")
+    text = read(tmp_path, content + t(238, 186, sign, 7) + t(235, 212, "i=1", 7))
+    assert sign in text
+
+
+def fraction(x, above, below):
+    return t(x, 193.2, above) + t(x, 206.9, below) + b"%.1f %.1f %d 0.4 re f\n" % (x, H - 197.3, 5 * len(above))
+
+
+def test_a_sign_between_two_fractions_is_no_ornament(tmp_path):
+    content = fraction(200, "Q(s) + 1", "P(s) + 2") + t(243, 200, "=")
+    content += fraction(251, "Z(s) + 3", "N(s) + 4")
+    text = read(tmp_path, content)
+    assert " = " in text
+
+
+def test_every_sign_of_a_row_of_fractions_stays(tmp_path):
+    content = t(200, 200, "I =") + fraction(218, "(1 + 4) + 5", "(2 + 8) + 3") + t(276, 200, "=")
+    content += fraction(284, "110", "82") + t(302, 200, "=") + t(309, 200, "1,341.")
+    text = read(tmp_path, content)
+    assert text.count("=") == 3
+
+
+def test_the_sign_before_a_raised_fraction_stays(tmp_path):
+    """The lower number stands on the line of the letter below the exponent."""
+    content = t(200, 200, "f(x) = 8 + 5e") + t(266, 192.1, "−", 6)
+    content += t(271.7, 188.3, "x + 1", 6) + t(275, 200, "2", 6) + t(300, 200, "for all x")
+    assert "−" in read(tmp_path, content)
+
+
+@pytest.mark.parametrize("sign", ["=", "+", "()", "·", "∞", "⊂"])
+def test_a_sign_alone_is_an_ornament(tmp_path, sign):
+    assert read(tmp_path, t(300, 200, sign)) == " ".join(PROSE * 2)
+
+
+def test_the_tick_of_a_form_stays(tmp_path):
+    assert "√" in read(tmp_path, t(300, 200, "√"))

@@ -3125,6 +3125,96 @@ fn ellipsis(
     matches!(text, "." | "·") && dots <= MAX_DOTS && close
 }
 
+/// Whether a sign stands in formulas only. Dots, stars, dashes, bars and circled
+/// signs of formulas adorn pages as well, and a piece of a large bracket says
+/// nothing by itself.
+fn of_formula(c: char) -> bool {
+    let adorns = matches!(
+        c,
+        '−' | '∕'..='∙' | '∣'..='∦' | '∶' | '∷' | '∼' | '⊕'..='⊡' | '⋄'..='⋆' | '⋮'..='⋱'
+    );
+    let formula = matches!(
+        c,
+        '±' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
+    );
+    formula && !adorns
+}
+
+/// Runs before and behind a sign that are looked through for the rest of its
+/// formula. Every glyph of a formula can be a run of its own.
+const MAX_RUNS_OF_FORMULA: usize = 64;
+
+/// The runs near a sign, with the sign itself.
+fn around(sorted: &[&OrderedTextSpan], idx: usize) -> std::ops::Range<usize> {
+    idx.saturating_sub(MAX_RUNS_OF_FORMULA)..(idx + MAX_RUNS_OF_FORMULA + 1).min(sorted.len())
+}
+
+/// Whether a sign of formulas that is alone on its line, as the limit of a sum is,
+/// has another one near it. An ornament stands among words.
+fn in_company(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    around(sorted, idx).any(|at| {
+        let sign = |c: char| of_formula(c) || matches!(c, '=' | '+' | '−' | '×');
+        at != idx && sorted[at].span.text.chars().take(256).any(sign)
+    })
+}
+
+/// Whether a fraction or two rows of a matrix stand on one side of a sign: one
+/// part a little higher than the sign, one a little lower, and one of the two so
+/// close that no more than the blank of a sign lies between. The lower part of a
+/// raised fraction can have been set down to the line of its letter.
+fn beside_fraction(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> bool {
+    let sign = &sorted[idx].span;
+    let em = sign.font_size.max(1.0);
+    // The gap of the next part above and below.
+    let mut gaps = [f32::MAX; 2];
+    for run in &sorted[around(sorted, idx)] {
+        let run = &run.span;
+        let rise = (run.bbox.y - sign.bbox.y) / em;
+        if !(0.3..=1.0).contains(&rise) && !(-1.5..=-0.3).contains(&rise)
+            || !(0.6..=1.3).contains(&(run.font_size / em))
+            || run.rotation_degrees != 0.0
+            || run.text.trim().is_empty()
+        {
+            continue;
+        }
+        let gap = match step < 0 {
+            true => sign.bbox.x - run.bbox.right(),
+            false => run.bbox.x - sign.bbox.right(),
+        };
+        let least = &mut gaps[usize::from(rise < 0.0)];
+        if gap >= -0.3 * em && gap < *least {
+            *least = gap;
+        }
+    }
+    gaps[0].min(gaps[1]) <= 0.7 * em && gaps[0].max(gaps[1]) <= 8.0 * em
+}
+
+/// Whether a sign that need not be one of a formula, as "=" or a bracket, stands
+/// in one: a sign of formulas is beside it on its line, or a fraction is.
+fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let sign = &sorted[idx].span;
+    [-1, 1].into_iter().any(|step| {
+        // Signs that follow each other, as in "= −", have the fraction in common.
+        let mut at = idx;
+        for _ in 0..MAX_SIGNS_BESIDE_WORD {
+            let Some(next) = beside(sorted, sign, at, step) else {
+                break;
+            };
+            let (from, to) = (&sorted[at].span.bbox, &sorted[next].span.bbox);
+            let text = &sorted[next].span.text;
+            if text.chars().any(of_formula) {
+                return true;
+            }
+            let gap = (from.x - to.right()).max(to.x - from.right());
+            if gap > 0.7 * sign.font_size || text.chars().any(char::is_alphanumeric) {
+                break;
+            }
+            at = next;
+        }
+        beside_fraction(sorted, at, step)
+    })
+}
+
 /// Whether the signs of a span belong to the text: a sign that stands on a line
 /// with a word is read with it. An ornament stands alone on its line, or is
 /// part of a drawn row of the same sign, or stands on both sides of a page
@@ -3147,6 +3237,15 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     }
     // The mark of a note or of trade, raised at its word.
     if sign.text_rise.abs() >= 0.1 {
+        return true;
+    }
+    // The sign of a root is the tick of a form as well.
+    if text.contains('√') || text.chars().any(of_formula) && in_company(sorted, idx) {
+        return true;
+    }
+    // Dots and dashes also stand beside the lines of a slanted text, and bars beside those of a
+    // form.
+    if text.chars().all(|c| "=+−×÷<>()[]{}/".contains(c)) && in_formula(sorted, idx) {
         return true;
     }
     // A soft hyphen shows at the end of a line, behind the first half of a word.
