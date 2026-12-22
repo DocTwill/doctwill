@@ -6,8 +6,12 @@
 //! place of a view only if it holds the same letters, digits and signs as often,
 //! so that it neither loses nor adds any, and only if its order is the better
 //! one: it follows more lines down their column, and it puts no more of them
-//! before a line that stands above them.
+//! before a line that stands above them. The page as it was painted keeps its
+//! articles and boxes whole, which this order does not tell. So it only gives
+//! way if it puts lines before those above them, or if it leaves its columns
+//! often: at more than one line in ten, and twice as often as this order.
 
+use super::compose::{Body, Part};
 use super::{links, paint, quietly};
 use doctwill_pdf::{PdfDocument, layout::TextSpan};
 use std::collections::HashMap;
@@ -16,13 +20,24 @@ use std::collections::HashMap;
 /// newspaper has about a thousand.
 const MAX_LINES: usize = 2_000;
 
+/// The text of a page as it was painted. None if it has a table.
+pub(super) fn plain(parts: &[Part]) -> Option<String> {
+    let text = |part: &Part| match &part.body {
+        Body::Text(text) | Body::Heading(text, _) => Some(text.clone()),
+        Body::Table(..) | Body::Region(_) => None,
+    };
+    let texts: Option<Vec<_>> = parts.iter().map(text).collect();
+    Some(texts?.join("\n"))
+}
+
 /// The view of a page with its columns one after the other. None for a page
-/// with fewer columns, or if the view is as good.
+/// with fewer columns, or if the view or the page as it was `painted` is as good.
 pub(super) fn recover(
     pdf: &PdfDocument,
     page: usize,
     spans: &[TextSpan],
     view: &str,
+    painted: Option<&str>,
 ) -> Option<String> {
     let text = quietly(|| pdf.columns_markdown(page, &Default::default(), spans))
         .ok()?
@@ -51,11 +66,12 @@ pub(super) fn recover(
         return None;
     }
     let joins = joins(&lines);
-    let (old, new) = (
-        Order::of(&lines, &joins, &before),
-        Order::of(&lines, &joins, &now),
-    );
-    (new.followed > old.followed && new.raised <= old.raised).then_some(text)
+    let new = Order::of(&lines, &joins, &now);
+    if !new.better(&Order::of(&lines, &joins, &before)) {
+        return None;
+    }
+    let mends = |old: &str| new.mends(&Order::of(&lines, &joins, old), joins.len());
+    painted.is_none_or(mends).then_some(text)
 }
 
 /// How often a text holds each character. Blanks, hyphens and the marks of
@@ -118,6 +134,17 @@ struct Order {
 }
 
 impl Order {
+    fn better(&self, old: &Self) -> bool {
+        self.followed > old.followed && self.raised <= old.raised
+    }
+
+    /// Whether it is the better one where the page as it was painted is out of order.
+    fn mends(&self, old: &Self, joins: usize) -> bool {
+        let left = |order: &Self| joins - order.followed;
+        let often = 10 * left(old) > joins && 2 * left(self) <= left(old);
+        self.better(old) && (self.raised < old.raised || often)
+    }
+
     fn of(lines: &[Line], joins: &[String], text: &str) -> Self {
         let text = key(text);
         let followed = joins.iter().filter(|join| text.contains(join.as_str()));
@@ -187,5 +214,22 @@ mod tests {
         assert_eq!(read([(0, 0), (0, 1), (1, 0), (1, 1)]), (2, 0));
         assert_eq!(read([(0, 0), (1, 0), (0, 1), (1, 1)]), (0, 0));
         assert_eq!(read([(0, 1), (0, 0), (1, 0), (1, 1)]), (1, 1));
+    }
+
+    #[test]
+    fn a_painted_page_gives_way_only_where_it_is_out_of_order() {
+        let order = |followed, raised| Order { followed, raised };
+        let mends = |new: (usize, usize), old: (usize, usize), joins| {
+            order(new.0, new.1).mends(&order(old.0, old.1), joins)
+        };
+        // It leaves its columns at more than half of the lines.
+        assert!(mends((486, 0), (210, 0), 506));
+        // It puts lines before those above them.
+        assert!(mends((174, 0), (150, 12), 174));
+        // One line more is as good.
+        assert!(!mends((167, 0), (166, 0), 167));
+        // Both leave the columns about as often.
+        assert!(!mends((80, 0), (71, 0), 101));
+        assert!(!mends((167, 1), (90, 0), 167));
     }
 }
