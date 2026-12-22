@@ -1,0 +1,234 @@
+"""The run on all public files (README.md), without any reader: what is not given to a reader again, the longer warm-up,
+the order of the readers from block to block, and evaluate.py on made-up results with known answers."""
+
+import argparse
+import collections
+import csv
+import gzip
+import hashlib
+import importlib.util
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+
+def load(name):
+    """This folder's module by its path, under its own name (as in test_speed.py)"""
+    key = f"speed_{name}"
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, Path(__file__).resolve().parent / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        spec.loader.exec_module(module)
+    return sys.modules[key]
+
+
+run, cut, evaluate = load("run"), load("cut"), load("evaluate")
+
+
+def sha(name):
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+class Quiet:
+    """A machine on which nothing else runs"""
+
+    interval = 0.0
+
+    def attach(self, pid, sink):
+        pass
+
+    def detach(self):
+        pass
+
+    def recent(self, seconds):
+        return None
+
+    def covering(self, t0, t1):
+        return (0.0, 0.0)
+
+
+@pytest.fixture
+def timed(tmp_path, monkeypatch):
+    """One pass of a made-up reader over a corpus and a warm-up folder; gives the summary, the files it was asked for,
+    process by process, and the files of its journal"""
+
+    def go(corpus, warm, stops_on=(), takes=0.0, warm_seconds=60.0):
+        asked = []
+
+        class Reader:
+            def __init__(self, args, engine, log):
+                self.started, self.ready = time.monotonic(), {"wall_ms": 1.0, "version": "1"}
+                self.proc = argparse.Namespace(pid=1)
+                asked.append([])
+
+            def ask(self, path, seconds):
+                asked[-1].append(path.name)
+                if path.name in stops_on:
+                    raise TimeoutError
+                time.sleep(takes)
+                return {"status": "ok", "ms": 2.0, "peak_mib": 1.0}
+
+            def stop(self):
+                pass
+
+        for folder, rows in (("corpus", corpus), ("warm", warm)):
+            (tmp_path / folder / "files").mkdir(parents=True)
+            for r in rows:
+                r.update(sha256=sha(r["file"]), bytes=1, format="pdf")
+                (tmp_path / folder / "files" / r["file"]).write_bytes(b"x")
+            text = "".join(json.dumps(r) + "\n" for r in rows)
+            (tmp_path / folder / "sources.jsonl").write_text(text)
+        monkeypatch.setattr(run, "Worker", Reader)
+        monkeypatch.setattr(run, "check_start", lambda load, args, events: {})
+        monkeypatch.setattr(run, "is_busy", lambda state, args: False)
+        args = argparse.Namespace(
+            out=tmp_path / "out",
+            corpus=tmp_path / "corpus",
+            warmup_corpus=tmp_path / "warm",
+            warm_seconds=warm_seconds,
+            timeout=300,
+            retries=0,
+            busy=1.0,
+        )
+        chosen = run.warmups(args, corpus)
+        plan = {"warmup": [r["file"] for r in chosen], "warmup_corpus": str(tmp_path / "warm")}
+        summary = run.run_pass(args, plan, "tika", 1, corpus, Quiet())
+        read = [r["file"] for r in run.read_jsonl(tmp_path / "out/files/tika/pass1.jsonl")]
+        return summary, asked, read
+
+    return go
+
+
+def test_a_reader_is_not_given_a_file_that_it_did_not_finish_before(timed):
+    corpus = [{"file": "a.pdf", "skip": []}, {"file": "b.pdf", "skip": ["tika"]}, {"file": "c.pdf"}]
+    summary, asked, read = timed(corpus, [{"file": "w.pdf"}])
+    assert sorted(read) == ["a.pdf", "c.pdf"] and "b.pdf" not in asked[0]
+    assert summary["complete"] is True and summary["files"] == 2
+
+
+def test_a_process_warms_up_on_the_whole_list_in_its_order_but_not_on_a_file_of_the_corpus(timed):
+    warm = [{"file": f"{i}.pdf"} for i in (3, 1, 2)]
+    summary, asked, _ = timed([{"file": "1.pdf"}], warm)
+    assert asked == [["3.pdf", "2.pdf", "1.pdf"]]  # two files of the list, then the file to time
+    assert summary["starts"][0]["warmup"] == [2.0, 2.0] and summary["starts"][0]["warmup_not_ok"] == 0
+
+
+def test_the_warm_up_ends_when_its_time_is_over(timed):
+    warm = [{"file": f"w{i:03d}.pdf"} for i in range(200)]
+    summary, asked, _ = timed([{"file": "a.pdf"}], warm, takes=0.02, warm_seconds=0.05)
+    assert 1 <= len(summary["starts"][0]["warmup"]) <= 3 and asked[0][-1] == "a.pdf"
+
+
+def test_a_warm_up_file_on_which_the_reader_stops_is_left_out_and_said(timed):
+    warm = [{"file": f"w{i}.pdf"} for i in range(3)]
+    summary, asked, read = timed([{"file": "a.pdf"}], warm, stops_on={"w1.pdf"})
+    assert asked == [["w0.pdf", "w1.pdf"], ["w0.pdf", "w2.pdf", "a.pdf"]] and read == ["a.pdf"]
+    assert summary["warm_dropped"] == [{"at": 1, "why": "TimeoutError"}] and len(summary["starts"]) == 1
+
+
+def test_every_reader_comes_equally_often_at_every_place():
+    assert cut.NOT == evaluate.NOT and cut.READERS == evaluate.READERS
+    for fmt, ways in evaluate.WAYS.items():
+        n = len(ways)
+        orders = [cut.order(fmt, i) for i in range(2 * n)]
+        assert orders[0] == list(ways) and orders[1] == [*ways[1:], ways[0]] and orders[n] == orders[0][::-1]
+        for place in range(n):
+            assert set(collections.Counter(o[place] for o in orders).values()) == {2}
+
+
+TIMES = {"doctwill": 1, "doctwill-ingest": 2, "tika": 3, "xberg": 0.5, "markitdown": 40, "docling": 100}
+
+
+@pytest.fixture
+def results(tmp_path):
+    """Three blocks of Word files. One was read twice, the later try with absurd times; one file was left out of the set,
+    one ran out of Docling's time, one is not given to Xberg, and one was timed again."""
+    plan, facts = {}, []
+    for b in ("s-docx-000", "b-docx-001", "b-docx-002"):
+        names = [f"{sha(f'{b}{i}')}.docx" for i in range(8)]
+        plan[b] = {"format": "docx", "sample": b[0] == "s", "order": cut.order("docx", 0), "files": names}
+        facts += [{"sha256": n[:64], "format": "docx", "skip": []} for n in names]
+    gone, late = plan["b-docx-001"]["files"][:2]
+    skipped, again = plan["b-docx-002"]["files"][0], plan["s-docx-000"]["files"][0]
+    next(f for f in facts if f["sha256"] == skipped[:64])["skip"] = ["xberg"]
+    (tmp_path / "results").mkdir()
+    for b, v in plan.items():
+        for later in (0, 1) if b == "b-docx-002" else (0,):
+            head = {"kind": "block", "block": b, "began": 100 + later, "ended": 200, "order": v["order"]}
+            rows = [head]
+            for e in v["order"]:
+                start = {"version": "1", "ready_wall_ms": 5.0, "first_doc_wall_ms": 9.0, "warm_wall_ms": 50.0}
+                start |= {"warmup": [1.0, 1.0], "warmup_not_ok": 0}
+                rows.append({"kind": "reader", "engine": e, "block": b, "starts": [start]})
+                for i, n in enumerate(v["files"], 1):
+                    if e == "xberg" and n == skipped:
+                        continue
+                    ms = 10.0 * i * TIMES[e] * (1000 if later else 1)
+                    r = {"kind": "row", "file": n, "format": "docx", "bytes": 1, "attempt": 1, "engine": e}
+                    r |= {
+                        "ms": ms,
+                        "cpu_ms": ms,
+                        "peak_mib": 100.0 * TIMES[e] + i,
+                        "chars": 7,
+                        "status": "ok",
+                    }
+                    if e == "docling" and n == late:
+                        r |= {"ms": 300_000.0, "status": "timeout", "peak_mib": None, "chars": None}
+                    if e == "tika" and n == again:
+                        rows.append({**r, "ms": 9e9, "disturbed": True})
+                        r["attempt"] = 2
+                    rows.append(r)
+            path = tmp_path / f"results/{b}@machine-{b}-{later}.jsonl.gz"
+            path.write_bytes(gzip.compress("".join(json.dumps(r) + "\n" for r in rows).encode()))
+    (tmp_path / "blocks-plan.json").write_text(json.dumps(plan))
+    (tmp_path / "facts.jsonl").write_text("".join(json.dumps(f) + "\n" for f in facts))
+    (tmp_path / "withdrawn.txt").write_text(gone[:64] + "\n")
+    (tmp_path / "opened.txt").write_text(f"# read before the halves were fixed\n{late[:64]}\n")
+    evaluate.merge(tmp_path, tmp_path / "rows-out")
+    return argparse.Namespace(folder=tmp_path / "rows-out", plan=plan, gone=gone, late=late)
+
+
+def test_the_numbers_are_the_ones_that_were_put_in(results):
+    got = evaluate.numbers(results.folder, False)
+    assert got["given"]["docx"] == 23 and got["blocks"] == got["blocks_planned"] == 3 and got["machines"] == 3
+    for other, times in TIMES.items():
+        if other != "doctwill":
+            p = got["pairs"][f"doctwill|{other}|docx"]
+            assert [p["ratio"], p["low"], p["high"]] == pytest.approx([times] * 3)
+    assert got["pairs"]["doctwill|tika|docx"]["files"] == 23
+    assert (
+        got["pairs"]["doctwill|docling|docx"]["files"] == 22 == got["pairs"]["doctwill|xberg|docx"]["files"]
+    )
+    assert got["timeouts"]["docx"] == {e: int(e == "docling") for e in TIMES}
+    assert got["tried"]["docx"]["xberg"] == 22 and got["same_files"]["docx"]["files"] == 21
+    assert got["memory"]["docx"]["tika"]["max_mib"] == 308.0
+    assert evaluate.numbers(results.folder, True)["pairs"]["doctwill|tika|docx"]["files"] == 8
+
+
+def test_the_published_rows_hold_no_name_and_the_same_run_gives_the_same_bytes(results, tmp_path):
+    before = {p.name: p.read_bytes() for p in results.folder.iterdir()}
+    names = [n[:64] for v in results.plan.values() for n in v["files"]]
+    for name, data in before.items():
+        text = (gzip.decompress(data) if name.endswith(".gz") else data).decode()
+        assert not any(n[:12] in text for n in names) and "machine-" not in text, name
+    with gzip.open(results.folder / "rows-docx.csv.gz", "rt") as f:
+        rows = list(csv.DictReader(f))
+    by_time = collections.defaultdict(list)
+    for r in rows:
+        if r["reader"] == "doctwill":
+            by_time[r["block"]].append(float(r["ms"]))
+    assert all(v == sorted(v) for v in by_time.values()) and {r["half"] for r in rows} == {"open", "closed"}
+    evaluate.merge(tmp_path, results.folder)
+    assert before == {p.name: p.read_bytes() for p in results.folder.iterdir()}
+
+
+def test_a_row_that_should_be_there_and_is_not_stops_the_evaluation(results, tmp_path):
+    path = next((tmp_path / "results").glob("s-docx-000@*"))
+    lines = gzip.decompress(path.read_bytes()).decode().splitlines(True)
+    path.write_bytes(gzip.compress("".join(lines[:-1]).encode()))
+    with pytest.raises(SystemExit, match="rows are missing"):
+        evaluate.merge(tmp_path, results.folder)
