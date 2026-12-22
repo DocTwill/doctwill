@@ -1655,6 +1655,11 @@ struct Shape {
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     filled: bool,
+    /// Where its properties as part of a slide begin, unless it is a placeholder.
+    plain: Option<Range<usize>>,
+    /// Whether it shows the number of its slide, and whether other words.
+    number: bool,
+    words: bool,
     kind: Kind,
     /// The shape that it stands in.
     owner: Option<usize>,
@@ -1697,6 +1702,8 @@ enum Role {
     Names,
     Transform,
     Title,
+    /// A field for the number of the slide.
+    Number,
     Text(bool),
 }
 
@@ -1850,6 +1857,25 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
             titled |= shape.filled;
         }
     }
+    // A text box that shows the number of its slide and nothing else is what a placeholder for that
+    // number is.
+    for shape in shapes.iter().filter(|shape| shape.number && !shape.words) {
+        if let Some(own) = &shape.plain {
+            let tag = &xml[own.clone()];
+            let name = tag[1..]
+                .split(|c: char| c.is_ascii_whitespace() || "/>".contains(c))
+                .next();
+            let name = name.unwrap_or_default();
+            let mark = format!(
+                "<{}ph type=\"sldNum\"/>",
+                name.strip_suffix("nvPr").unwrap_or_default()
+            );
+            edits.push(match tag.strip_suffix("/>") {
+                Some(open) => (own.clone(), format!("{open}>{mark}</{name}>")),
+                None => (own.end..own.end, mark),
+            });
+        }
+    }
     if count > 1 && upward(&shapes) {
         edits.extend(ranks(xml, &shapes));
     } else if count > 1 {
@@ -1960,6 +1986,9 @@ fn begin(
                 parent: open[parent].start,
                 title: None,
                 filled: false,
+                plain: None,
+                number: false,
+                words: false,
                 kind: match name {
                     "sp" => Kind::Text,
                     "grpSp" => Kind::Group,
@@ -1999,7 +2028,22 @@ fn begin(
             Role::Other
         }
         "xfrm" => Role::Transform,
-        "ph" if matches!(attribute("type").as_deref(), Some("title" | "ctrTitle")) => Role::Title,
+        "nvPr" if matches!(open[parent].role, Role::Names) => {
+            if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
+                shape.plain = Some(start..end);
+            }
+            Role::Other
+        }
+        "ph" => {
+            if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
+                shape.plain = None;
+            }
+            match attribute("type").as_deref() {
+                Some("title" | "ctrTitle") => Role::Title,
+                _ => Role::Other,
+            }
+        }
+        "fld" if attribute("type").as_deref() == Some("slidenum") => Role::Number,
         "t" => Role::Text(false),
         _ => Role::Other,
     };
@@ -2065,12 +2109,23 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
         Role::Transform => found.positions.push((start..end, String::new())),
         // A group or picture suspends the outer shape just as a nested text shape does.
         Role::Title | Role::Text(true) => {
+            let number = matches!(
+                open.last(),
+                Some(Open {
+                    role: Role::Number,
+                    ..
+                })
+            );
             if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at))
                 && shape.kind == Kind::Text
             {
                 match role {
                     Role::Title => shape.title = Some(start..end),
-                    _ => shape.filled = true,
+                    _ => {
+                        shape.filled = true;
+                        shape.number |= number;
+                        shape.words |= !number;
+                    }
                 }
             }
         }
