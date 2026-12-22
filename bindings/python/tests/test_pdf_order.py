@@ -710,6 +710,6 @@ def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, m
                 content += t(x + 0.2, top - 3.4, mark, size=5.6)
                 x += 5
     text, _ = read(tmp_path / "scan.pdf", content)
-    words = " ".join(re.sub(r"[*#]", " ", text).split())
+    words = " ".join(re.sub(r"</?sup>", "", text).replace("*", " ").replace("#", " ").split())
     for line in lines:
         assert line + mark in words, text
