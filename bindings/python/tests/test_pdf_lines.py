@@ -182,3 +182,43 @@ def test_a_bar_beside_no_table_takes_no_layout_from_the_page(tmp_path):
     content += text(130, 40, "Volume 11", size=8)
     out = doctwill.load(page(tmp_path / "bar.pdf", content, (595, 842))).content
     assert "# Growth of the river\n" in out and "Later the **bridge** was closed." in out, out
+
+
+def test_the_groups_of_one_table_are_the_columns_of_the_next(tmp_path):
+    """The heads of the second table repeat the names of the groups in the rows of the first one.
+    Side by side there, they do not say that two rows of the first table were merged."""
+    content = text(57, 746, "TABLE 2 Groups of farms", size=7)
+    heads = [(57, "Group", "of farms"), (135, "Size of their", "fields"), (254, "Fruit", "")]
+    for x, *lines in [*heads, (352, "Where this group sells", "most of its fruit")]:
+        for y, line in zip((730, 720), lines):
+            content += text(x, y, line, b"F2", 9)
+    groups = [
+        ("1", "Orchards", ("Mostly apples, about as", "many as in all groups"), "At the market"),
+        ("2", "Vineyards", (), "To the shops of the next town"),
+        ("3", "Greenhouses", (), "Abroad"),
+        ("4", "Vineyards", ("Slightly more pears than", "the groups before"), "To schools and"),
+        ("5", "Gardens", ("None",), "NA"),
+    ]
+    for (label, name, fruit, where), y in zip(groups, (690, 677, 664, 651, 629)):
+        content += text(57, y, label, size=7) + text(135, y, name, size=7)
+        for n, line in enumerate(fruit):
+            content += text(254, y - 9.5 * n, line, size=7)
+        content += text(352, y, where, size=7)
+    content += text(57, 612, "NA, not available.", size=6)
+    content += text(57, 543, "TABLE 3 Farms by the group that they belong to", size=7)
+    columns = [
+        (57, "Farms", "counted"),
+        (150, "#1. Orchards", "for apples"),
+        (219, "#2. Vineyards", "for wine"),
+        (292, "#3. Greenhouses", "for plants"),
+        (377, "#4. Vineyards", "for grapes"),
+    ]
+    for m, (x, head, below) in enumerate(columns):
+        content += text(x, 527, head, b"F2", 9) + text(x, 517, below, b"F2", 9)
+        for n, row in enumerate(("Fields in use", "Workers", "Tractors", "Barns", "Wells", "Horses")):
+            words = f"{37 * (n + 2) * m + 11} (3{m}.{n}0)" if m else row
+            content += text(x, 500 - 13 * n, words, size=7)
+    out = doctwill.load(page(tmp_path / "groups.pdf", content, (595, 791))).content
+    assert "| 2 | Vineyards |  | To the shops of the next town |" in out, out
+    assert "| 3 | Greenhouses |  | Abroad |" in out, out
+    assert "| Workers | 122 (31.10) | 233 (32.10) | 344 (33.10) | 455 (34.10) |" in out, out

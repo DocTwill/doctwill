@@ -10,7 +10,7 @@
 //! "2a" of a form, into one row where the first view kept them in rows of
 //! their own: a number then stands beside the wrong text. A label stays beside
 //! its words unless the words wrap from the line above.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -128,13 +128,13 @@ impl Line {
             })
     }
 
-    /// The first words behind each label, and the block of the label with
-    /// the band of the line.
-    fn labelled(&self) -> impl Iterator<Item = (&[char], Break)> {
+    /// Each label with the first words behind it, where these begin, and the
+    /// block of the label with the band of the line.
+    fn labelled(&self) -> impl Iterator<Item = (&[char], usize, Break)> {
         let labels = self.joints.iter().filter(|j| j.label);
         labels.filter_map(|j| {
-            let words = self.chars.get(j.at..j.at + WINDOW)?;
-            Some((words, self.band((j.blocks.0, j.blocks.0))))
+            let line = self.chars.get(..j.at + WINDOW)?;
+            Some((line, j.at, self.band((j.blocks.0, j.blocks.0))))
         })
     }
 }
@@ -195,6 +195,44 @@ struct Found {
     rows: Vec<Vec<usize>>,
 }
 
+/// The rows of a reading that begin with a label of the page and its words.
+struct Homes {
+    /// By row: the words it begins with.
+    of: Vec<Option<usize>>,
+    /// By words: the lines that no row begins with.
+    lost: Vec<usize>,
+}
+
+impl Homes {
+    fn new(lines: &[Line], heads: &HashMap<&[char], usize>, rows: &[String]) -> Self {
+        let mut lost = vec![0_usize; heads.len()];
+        let mut starts: HashMap<&[char], usize> = HashMap::new();
+        for (line, words, _) in lines.iter().flat_map(Line::labelled) {
+            if let Some(&id) = heads.get(&line[words..]) {
+                starts.insert(line, id);
+                lost[id] += 1;
+            }
+        }
+        let sizes: BTreeSet<usize> = starts.keys().map(|line| line.len()).collect();
+        let longest = sizes.last().copied().unwrap_or_default();
+        let of = rows.iter().map(|row| {
+            let row: Vec<char> = letters(row).take(longest).collect();
+            let mut found = sizes.iter().filter_map(|n| starts.get(row.get(..*n)?));
+            let id = found.next().copied()?;
+            lost[id] = lost[id].saturating_sub(1);
+            Some(id)
+        });
+        let of = of.collect();
+        Self { of, lost }
+    }
+
+    /// Whether words stand in this row by chance: each of their lines begins
+    /// a row, and this is none of these.
+    fn stranger(&self, words: usize, row: usize) -> bool {
+        self.lost[words] == 0 && self.of[row] != Some(words)
+    }
+}
+
 /// The places of the lines in both readings. A place stands together where
 /// its letters follow each other in the text of a reading, also from one of
 /// its blocks into the next. A row is a paragraph, a heading or a row of a
@@ -214,8 +252,8 @@ pub(crate) fn kept(lines: &[Line], before: &[String], after: &[String]) -> Kept 
     }
     let mut heads: HashMap<&[char], usize> = HashMap::new();
     let mut owner: Vec<Break> = Vec::new();
-    for (words, at) in lines.iter().flat_map(Line::labelled) {
-        let next = heads.len();
+    for (line, words, at) in lines.iter().flat_map(Line::labelled) {
+        let (words, next) = (&line[words..], heads.len());
         if next < MAX_LABELS && !heads.contains_key(words) {
             heads.insert(words, next);
             owner.push(at);
@@ -304,9 +342,17 @@ pub(crate) fn kept(lines: &[Line], before: &[String], after: &[String]) -> Kept 
     for row in &old.rows {
         together.extend(pairs(row, &mut budget));
     }
-    for row in &new.rows {
+    let mut homes = None;
+    for (n, row) in new.rows.iter().enumerate() {
         for (a, b) in pairs(row, &mut budget) {
             if seen.contains(&a) && seen.contains(&b) && !together.contains(&(a, b)) {
+                // The words of a line that has a row of its own are other
+                // words here: beside "1 High" a cell says "Moderate use", and
+                // "2 Moderate" is the next row.
+                let homes = homes.get_or_insert_with(|| Homes::new(lines, &heads, after));
+                if homes.stranger(a, n) || homes.stranger(b, n) {
+                    continue;
+                }
                 out.merged += 1;
                 let (a, b) = (owner[a], owner[b]);
                 out.breaks.push(Break {
@@ -461,6 +507,40 @@ mod tests {
         assert_eq!(kept(&lines, &before, &after).merged, 1);
         // The first reading had them in one row as well.
         assert_eq!(kept(&lines, &after, &after).merged, 0);
+    }
+
+    #[test]
+    fn a_cell_that_repeats_the_words_of_another_row_merges_nothing() {
+        let cells = |label, words, visits| {
+            line(&[
+                (label, false, false),
+                (words, false, true),
+                (visits, false, false),
+            ])
+        };
+        let lines = [
+            cells("1", "High", "Moderate use Visits"),
+            cells("2", "Moderate", "Stays"),
+            cells("3", "Very high", "Calls"),
+        ];
+        let before = rows(&[
+            "1 High Moderate use Visits",
+            "2 Moderate Stays",
+            "3 Very high Calls",
+        ]);
+        // The cell beside the first row reaches down to the third.
+        let after = rows(&[
+            "1 | High | Moderate use | Visits",
+            "2 | Moderate | Moderate use | Stays",
+            "3 | Very high | Moderate use | Calls",
+        ]);
+        assert_eq!(kept(&lines, &before, &after).merged, 0);
+        // Without a row of its own the line has moved into another one.
+        let after = rows(&[
+            "1 | High | Moderate use | Visits",
+            "3 2 | Very high Moderate | Calls Stays",
+        ]);
+        assert_eq!(kept(&lines, &before, &after).merged, 1);
     }
 
     #[test]
