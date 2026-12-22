@@ -9,6 +9,7 @@ use super::{
     notes,
     numbering::{self, BULLET, CLOSE, OPEN},
 };
+use doctwill_core::scripts::{self, Script};
 use office_oxide::{
     DocumentIR,
     ir::{
@@ -511,6 +512,51 @@ pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
     holds
 }
 
+/// Put the marks of `scripts` around the raised and lowered text of a table cell. The writer of the
+/// table makes tags of them, and the plain form for the value of the cell.
+pub(super) fn mark_scripts(elements: &mut [Element]) {
+    for element in elements {
+        let content = match element {
+            Element::Paragraph(p) => &mut p.content,
+            Element::Heading(h) => &mut h.content,
+            Element::List(list) => {
+                mark_list(list);
+                continue;
+            }
+            Element::TextBox(frame) => {
+                mark_scripts(&mut frame.content);
+                continue;
+            }
+            _ => continue,
+        };
+        for item in content {
+            if let InlineContent::Text(span) = item
+                && let Some(script) = script(span)
+                && !span.text.trim().is_empty()
+            {
+                span.text = script.mark(&span.text);
+            }
+        }
+    }
+}
+
+fn mark_list(list: &mut List) {
+    for item in &mut list.items {
+        mark_scripts(&mut item.content);
+        if let Some(nested) = &mut item.nested {
+            mark_list(nested);
+        }
+    }
+}
+
+fn script(span: &TextSpan) -> Option<Script> {
+    match span.vertical_align {
+        Some(VerticalAlign::Superscript) => Some(Script::Raised),
+        Some(VerticalAlign::Subscript) => Some(Script::Lowered),
+        _ => None,
+    }
+}
+
 /// Whether any element inside a table cell carries an external hyperlink.
 pub(super) fn has_cell_links(elements: &[Element]) -> bool {
     let mut open: Vec<&[Element]> = vec![elements];
@@ -732,7 +778,7 @@ struct Style {
     bold: bool,
     italic: bool,
     strike: bool,
-    script: Option<&'static str>,
+    script: Option<Script>,
     link: Option<String>,
 }
 
@@ -742,11 +788,7 @@ impl Style {
             bold: span.bold,
             italic: span.italic,
             strike: span.strikethrough,
-            script: match span.vertical_align {
-                Some(VerticalAlign::Superscript) => Some("sup"),
-                Some(VerticalAlign::Subscript) => Some("sub"),
-                _ => None,
-            },
+            script: script(span),
             link: span.hyperlink.as_deref().and_then(target),
         }
     }
@@ -792,12 +834,15 @@ fn push(pieces: &mut Vec<Piece>, style: Style, text: &str) {
     });
 }
 
-/// The raised letters of `7th` and `no 3` are typography. Anything that could
-/// be a note mark or an exponent stays raised.
-fn ordinals(pieces: Vec<Piece>) -> Vec<Piece> {
-    const AFTER_DIGIT: [&str; 12] = [
-        "st", "nd", "rd", "th", "er", "re", "ère", "ème", "eme", "ième", "nde", "os",
-    ];
+/// Raised and lowered text that is typography loses its mark: `7th`, `no 3`, a raised `®`, and a
+/// whole paragraph in small print.
+fn ordinals(mut pieces: Vec<Piece>) -> Vec<Piece> {
+    if pieces.iter().all(|piece| piece.style.script.is_none()) {
+        return joined(pieces);
+    }
+    if scripts::small_print(pieces.iter().map(|p| (p.style.script, p.text.as_str()))) {
+        pieces.iter_mut().for_each(|p| p.style.script = None);
+    }
     let mut out: Vec<Piece> = Vec::new();
     let mut pieces = pieces.into_iter().peekable();
     while let Some(mut piece) = pieces.next() {
@@ -805,24 +850,30 @@ fn ordinals(pieces: Vec<Piece>) -> Vec<Piece> {
             out.push(piece);
             continue;
         }
-        if piece.style.script == Some("sup") {
-            let mark = piece.text.trim().to_lowercase();
-            let mut before = out.last().map_or("", |p| &p.text).chars().rev();
-            let previous = before.next();
-            let abbreviates = matches!(previous, Some('n' | 'N'))
-                && !before.next().is_some_and(char::is_alphanumeric)
-                && matches!(mark.as_str(), "o" | "os");
-            let counts = previous.is_some_and(|c| c.is_ascii_digit())
-                && AFTER_DIGIT.contains(&mark.as_str());
-            let open = piece.text.ends_with(char::is_whitespace)
-                || !pieces
-                    .peek()
-                    .is_some_and(|next| next.text.starts_with(char::is_alphanumeric));
-            if (abbreviates || counts) && open {
+        if let Some(script) = piece.style.script {
+            let before = out.last().map_or("", |p| &p.text);
+            let below = pieces.peek().map_or("", |next| &next.text);
+            let after = match piece.text.ends_with(char::is_whitespace) {
+                true => None,
+                false => below.chars().next(),
+            };
+            if scripts::customary(script, before, &piece.text, after) {
                 piece.style.script = None;
             }
         }
         push(&mut out, piece.style, &piece.text);
+    }
+    out
+}
+
+/// Each piece joined to the one before it where [`push`] allows it.
+fn joined(pieces: Vec<Piece>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        match piece.fixed {
+            true => out.push(piece),
+            false => push(&mut out, piece.style, &piece.text),
+        }
     }
     out
 }
@@ -1086,7 +1137,7 @@ fn write(pieces: &[Piece]) -> String {
             if seg_start >= seg_end {
                 continue;
             }
-            if let Some(tag) = piece.style.script {
+            if let Some([open, close]) = piece.style.script.map(Script::tags) {
                 let seg = &raw[seg_start..seg_end];
                 let inner = seg.trim();
                 if inner.is_empty() {
@@ -1096,9 +1147,9 @@ fn write(pieces: &[Piece]) -> String {
                 let s_first = seg_start + seg.len() - seg.trim_start().len();
                 let s_last = s_first + inner.len();
                 out.push(&raw[seg_start..s_first]);
-                out.text.push_str(&format!("<{tag}>"));
+                out.text.push_str(open);
                 out.escape(s_first..s_last, wrapped, link.is_some());
-                out.text.push_str(&format!("</{tag}>"));
+                out.text.push_str(close);
                 out.push(&raw[s_last..seg_end]);
             } else if shown {
                 out.push(&raw[seg_start..seg_end]);

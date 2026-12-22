@@ -36,7 +36,7 @@ from ._index import (
     unsigned,
 )
 from ._merged import TITLE, wide
-from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
+from ._native import _shorter_names, _TokenCounter, _typed_scripts, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
 
@@ -1104,7 +1104,7 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     # The heading that a later unit repeats reads as it does in the first one.
     lead = [unsigned(line, getattr(packet, "_headings", ())) for line in lead]
     if packet.get("kind") not in LITERAL:
-        lead = [unlinked(line) for line in lead]
+        lead = [_typed_scripts(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:

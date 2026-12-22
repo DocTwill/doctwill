@@ -1122,6 +1122,24 @@ fn _value_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString
     project(text, doctwill::workbook::value_text)
 }
 
+/// Raised and lowered figures without tags, `10³` for `10<sup>3</sup>`: the form of a title.
+#[pyfunction]
+fn _plain_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_scripts)
+}
+
+/// The same as people type them, `10^3` and `m2`: the form of the text for a search.
+#[pyfunction]
+fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_scripts)
+}
+
+/// The same for a title, where the figures are `³` and `²` already, or for a text that may show it.
+#[pyfunction]
+fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_title)
+}
+
 /// Use the Office reader's alternative text rule on worksheet drawings.
 #[pyfunction]
 fn written_description(text: &str) -> bool {
@@ -1270,6 +1288,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_before_ocr, m)?)?;
     m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
     m.add_function(wrap_pyfunction!(_value_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
