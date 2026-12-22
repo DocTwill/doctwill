@@ -908,7 +908,9 @@ impl Lists {
             text.next();
             let i = i as usize - 1;
             let format = match get(i).map_or("decimal", |l| l.format.as_str()) {
-                format @ ("bullet" | "none") => format,
+                // Legal numbers are plain digits. Word keeps a leading zero in
+                // them: `Section 1.01`.
+                format @ ("bullet" | "none" | "decimalZero") => format,
                 _ if this.legal => "decimal",
                 format => format,
             };

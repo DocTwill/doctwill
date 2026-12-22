@@ -1,7 +1,7 @@
 """How items of Word lists stand to each other, on packages built here."""
 
 import doctwill
-from test_office_text import level, paragraph, read, run, table, text_box, word
+from test_office_text import level, numbering, paragraph, read, run, table, text_box, word
 
 NUMBERS, DOTS, DASHES = 1, 2, 3
 
@@ -177,6 +177,25 @@ def test_a_heading_after_an_item_of_its_list_stays_a_heading():
             "- A point.",
             "# 3. Delivery",
         ]
+
+
+def test_legal_numbers_are_digits_and_keep_a_leading_zero():
+    levels = [
+        level(0, "Article %1", "upperRoman"),
+        level(1, "Section %1.%2", "decimalZero", more="<w:isLgl/>"),
+        level(2, "%1.%2.%3", "lowerRoman", more="<w:isLgl/>"),
+        level(3, "%1.%2.%4", "lowerRoman"),
+    ]
+    body = "".join(item("", 1, depth) for depth in (0, 0, 1, 2, 2, 3))
+    text = read(word(body, numbering=numbering(*levels))).content
+    assert [line.strip(" -") for line in text.splitlines()] == [
+        "Article I",
+        "Article II",
+        "Section 2.01",
+        "2.01.1",
+        "2.01.2",
+        "II.01.i",
+    ]
 
 
 def test_other_text_ends_the_items_that_belong_together():
