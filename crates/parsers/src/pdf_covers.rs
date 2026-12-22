@@ -6,10 +6,13 @@
 //! ways stays over the column below it, because a wrong name is worse than none.
 use super::columns::Column;
 use crate::pdf_sheet::Area;
+use doctwill_core::Shown;
 use std::{collections::HashSet, ops::RangeInclusive};
 
 /// Lines looked at for one table.
 const MAX_LOOKS: usize = 2_000_000;
+/// Upright lines and boxes around one table.
+const MAX_WALLS: usize = 20_000;
 /// Ranges of columns that one text can stand in the middle of, from the widest.
 const MAX_RANGES: usize = 8;
 
@@ -42,41 +45,84 @@ pub(super) struct Cover {
     pub last: usize,
 }
 
-/// The lower edges of what a page draws, from the top down, in the frame of a writing direction.
-pub(super) struct Edges(Vec<Area>);
+/// The lower edges of what a page draws, from the top down, and its upright lines from left to
+/// right, in the frame of a writing direction.
+pub(super) struct Edges {
+    level: Vec<Area>,
+    upright: Vec<Area>,
+    /// The boxes that are high enough for a line of text.
+    boxes: Vec<Area>,
+}
+
+/// The boxes of a page in the frame of a writing direction.
+pub(super) fn turned(boxes: &[Area], axis: i8) -> Vec<Area> {
+    let place = |x: f32, y: f32| match axis {
+        1 => (y, -x),
+        -1 => (-y, x),
+        2 => (-x, -y),
+        _ => (x, y),
+    };
+    let turned = |b: &Area| {
+        let (p, q) = (place(b.x0, b.y0), place(b.x1, b.y1));
+        Area {
+            x0: p.0.min(q.0),
+            y0: p.1.min(q.1),
+            x1: p.0.max(q.0),
+            y1: p.1.max(q.1),
+        }
+    };
+    boxes.iter().map(turned).collect()
+}
 
 impl Edges {
     pub fn of(boxes: &[Area], axis: i8) -> Self {
-        let place = |x: f32, y: f32| match axis {
-            1 => (y, -x),
-            -1 => (-y, x),
-            2 => (-x, -y),
-            _ => (x, y),
-        };
-        let turned = |b: &Area| {
-            let (p, q) = (place(b.x0, b.y0), place(b.x1, b.y1));
-            Area {
-                x0: p.0.min(q.0),
-                y0: p.1.min(q.1),
-                x1: p.0.max(q.0),
-                y1: p.1.max(q.1),
-            }
-        };
-        let mut edges: Vec<Area> = boxes.iter().map(turned).collect();
-        edges.retain(|b| b.width() >= 3.);
-        edges.sort_by(|a, b| b.y0.total_cmp(&a.y0).then(a.x0.total_cmp(&b.x0)));
-        Self(edges)
+        let boxes = turned(boxes, axis);
+        let upright = |b: &&Area| b.width() < 2.5 && b.height() >= 3.;
+        let mut upright: Vec<Area> = boxes.iter().filter(upright).copied().collect();
+        upright.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let high = |b: &&Area| b.width() >= 3. && b.height() > 5.;
+        let high: Vec<Area> = boxes.iter().filter(high).copied().collect();
+        let mut level = boxes;
+        level.retain(|b| b.width() >= 3.);
+        level.sort_by(|a, b| b.y0.total_cmp(&a.y0).then(a.x0.total_cmp(&b.x0)));
+        Self {
+            level,
+            upright,
+            boxes: high,
+        }
+    }
+
+    /// The upright lines that some texts of a table stand between, and the boxes behind them.
+    fn around(&self, rows: &[Vec<Text>], columns: &[Column]) -> [Vec<Area>; 2] {
+        let em = rows.iter().flatten().map(|t| t.em).fold(0., f32::max);
+        let left = columns[0].x0 - 3. * em;
+        let right = columns[columns.len() - 1].x1 + 3. * em;
+        let top = rows
+            .iter()
+            .flatten()
+            .map(|t| t.top)
+            .fold(f32::MIN, f32::max);
+        let low = rows
+            .iter()
+            .flatten()
+            .map(|t| t.low)
+            .fold(f32::MAX, f32::min);
+        [&self.upright, &self.boxes].map(|all| {
+            let near = all.iter().filter(|b| b.y0 < top + em && b.y1 > low);
+            let near = near.filter(|b| b.x1 > left && b.x0 < right);
+            near.take(MAX_WALLS).copied().collect()
+        })
     }
 
     /// The ends of the first line below a text that reaches over it, above the baseline `next`,
     /// and the ends of the whole line that it is a piece of.
-    fn below(&self, t: &Text, next: f32, looks: &mut usize) -> Option<[(f32, f32); 2]> {
-        let from = self.0.partition_point(|e| e.y0 > t.low + 0.15 * t.em);
-        let to = self.0.partition_point(|e| e.y0 > next + 0.4 * t.em);
+    pub fn below(&self, t: &Text, next: f32, looks: &mut usize) -> Option<[(f32, f32); 2]> {
+        let from = self.level.partition_point(|e| e.y0 > t.low + 0.15 * t.em);
+        let to = self.level.partition_point(|e| e.y0 > next + 0.4 * t.em);
         let over = |line: &(f32, f32)| {
             line.0 <= t.x0 + 0.2 * t.em && line.1 >= t.x1 - 0.2 * t.em && line.0 < line.1
         };
-        let near = self.0.get(from..to)?;
+        let near = self.level.get(from..to)?;
         for level in near.chunk_by(|a, b| a.y0 - b.y0 < 0.75) {
             *looks = looks.checked_sub(level.len())?;
             let mut pieces: Vec<(f32, f32)> = level.iter().map(|e| (e.x0, e.x1)).collect();
@@ -115,11 +161,11 @@ fn under(line: (f32, f32), columns: &[Column]) -> Option<(usize, usize)> {
 }
 
 /// The ends of the line below a text and of the whole line that it is a piece of.
-type Below = Option<[(f32, f32); 2]>;
+pub(super) type Below = Option<[(f32, f32); 2]>;
 
 /// What the lines of the page say about a text.
 #[derive(Clone, Copy, PartialEq)]
-enum Ruled {
+pub(super) enum Ruled {
     /// The line below it runs over these columns.
     Range(usize, usize),
     /// It has a line of its own over its column.
@@ -127,7 +173,7 @@ enum Ruled {
     Nothing,
 }
 
-fn ruled(t: &Text, below: Below, columns: &[Column]) -> Ruled {
+pub(super) fn ruled(t: &Text, below: Below, columns: &[Column]) -> Ruled {
     let Some([piece, line]) = below else {
         return Ruled::Nothing;
     };
@@ -157,17 +203,147 @@ fn ruled(t: &Text, below: Below, columns: &[Column]) -> Ruled {
 struct Drawn {
     /// What stands below each text.
     below: Vec<Vec<Below>>,
-    /// The columns above lines that run below several texts of one row, as the line below a sum
-    /// does with an amount and its currency. Such lines do not end where the cells do.
+    /// The columns above lines that run below an amount and a sign of its own, as the line below a
+    /// sum does. The two are one cell, and such lines do not end where the columns do.
     loose: HashSet<Range>,
+    /// The columns above lines that run below any two texts of one row.
+    shared: HashSet<Range>,
+    /// Whether each text is only a sign.
+    signs: Vec<Vec<bool>>,
     /// Whether some value of a column has a line that ends with the column.
     single: Vec<bool>,
+    /// The cell that upright lines draw around each text.
+    cells: Vec<Vec<Ruled>>,
     /// The first row of values.
     body: usize,
 }
 
+/// The columns of the box behind a heading that is alone in it and stands in its middle.
+fn boxed(t: &Text, texts: &[Text], columns: &[Column], boxes: &[Area]) -> Ruled {
+    let around = |b: &&Area| {
+        b.x0 <= t.x0 + 0.2 * t.em
+            && b.x1 >= t.x1 - 0.2 * t.em
+            && b.y0 <= t.low + 0.1 * t.em
+            && b.y1 >= t.top + 0.6 * t.em
+            // The background of a whole head or table says nothing about its cells.
+            && b.height() < t.top - t.low + 3. * t.em
+    };
+    let own = boxes.iter().filter(around);
+    let own = own.min_by(|a, b| a.width().total_cmp(&b.width()));
+    let Some(own) = own.filter(|b| {
+        let others = |o: &&Text| o.x0 != t.x0 && o.x1 > b.x0 && o.x0 < b.x1;
+        !texts.iter().any(|o| others(&o)) && ((b.x0 + b.x1) * 0.5 - t.middle()).abs() < NEAR * t.em
+    }) else {
+        return Ruled::Nothing;
+    };
+    match under((own.x0, own.x1), columns) {
+        Some((first, last)) if first < last && first <= t.first && t.last <= last => {
+            Ruled::Range(first, last)
+        }
+        _ => Ruled::Nothing,
+    }
+}
+
+/// The cells that a page draws around the texts of each row.
+///
+/// A line between two columns that goes on in the row below and not through this row leaves one
+/// cell over both. A text that is alone behind a line, in the middle of the columns there, covers
+/// them too, and so does a heading in the middle of a box of its own.
+fn cells(rows: &[Vec<Text>], columns: &[Column], body: usize, edges: &Edges) -> Vec<Vec<Ruled>> {
+    let [walls, boxes] = edges.around(rows, columns);
+    let mut out: Vec<Vec<Ruled>> = rows.iter().map(|r| vec![Ruled::Nothing; r.len()]).collect();
+    let mut looks = MAX_LOOKS;
+    let whole = Ruled::Range(0, columns.len() - 1);
+    for (texts, out) in rows.iter().zip(&mut out).take(body) {
+        if texts.len() == columns.len() || looks < texts.len() * boxes.len() {
+            continue;
+        }
+        looks -= texts.len() * boxes.len();
+        for (t, out) in texts.iter().zip(out) {
+            *out = boxed(t, texts, columns, &boxes);
+            if *out == whole {
+                *out = Ruled::Nothing;
+            }
+        }
+    }
+    // The columns with a line before them at the height of a text, and one behind the last column.
+    let last = columns.len();
+    let mut at = |y: f32| -> Option<Vec<bool>> {
+        looks = looks.checked_sub(walls.len() + 1)?;
+        let mut before = vec![false; last + 1];
+        for w in walls.iter().filter(|w| w.y0 <= y && y <= w.y1) {
+            let k = columns.partition_point(|c| (c.x0 + c.x1) * 0.5 < w.x0);
+            before[k] = true;
+        }
+        Some(before)
+    };
+    if walls.is_empty() {
+        return out;
+    }
+    let mut below: Option<Vec<bool>> = None;
+    for (row, texts) in rows.iter().enumerate().rev() {
+        let mut here = None;
+        for (i, t) in texts.iter().enumerate() {
+            let Some(before) = at((t.top + t.low) * 0.5 + 0.3 * t.em) else {
+                return out;
+            };
+            // A line through a text belongs to something else.
+            let cut = |w: &&Area| {
+                w.x0 > t.x0
+                    && w.x1 < t.x1
+                    && w.y0 <= t.low + 0.3 * t.em
+                    && w.y1 >= t.low + 0.3 * t.em
+            };
+            if t.last >= last || walls.iter().any(|w| cut(&w)) {
+                continue;
+            }
+            let first = (0..=t.first).rev().find(|k| before[*k]);
+            let end = (t.last + 1..=last).find(|k| before[*k]);
+            here.get_or_insert_with(|| vec![false; last + 1]);
+            if let Some(here) = &mut here {
+                here.iter_mut().zip(&before).for_each(|(a, b)| *a |= b);
+            }
+            let Some(below) = below.as_ref().filter(|_| first.is_some() || end.is_some()) else {
+                continue;
+            };
+            // Without a line at the end of the table no row has one there.
+            let (a, b) = (first.unwrap_or(0), end.unwrap_or(last));
+            if first.is_none() && below[0] || end.is_none() && below[last] {
+                continue;
+            }
+            let alone = |o: &Text| o.first == t.first && o.x0 == t.x0 || o.last < a || o.first >= b;
+            if !texts.iter().all(alone) {
+                continue;
+            }
+            if b - a == 1 {
+                out[row][i] = Ruled::One;
+            } else if below[a + 1..b].contains(&true)
+                || row < body && (a > 0 || b < last) && off(t, columns, (a, b - 1)) < NEAR * t.em
+            {
+                out[row][i] = Ruled::Range(a, b - 1);
+            }
+        }
+        below = here.or(below);
+    }
+    out
+}
+
 impl Drawn {
-    fn of(rows: &[Vec<Text>], columns: &[Column], body: usize, edges: &Edges) -> Self {
+    fn of(
+        rows: &[Vec<Text>],
+        columns: &[Column],
+        names: &dyn Fn(usize, usize) -> String,
+        body: usize,
+        edges: &Edges,
+    ) -> Self {
+        let cells = cells(rows, columns, body, edges);
+        let sign = |row: usize, t: &Text| {
+            let words = names(row, t.first);
+            !words.contains(char::is_alphanumeric) && Shown::of(&words) != Shown::Nothing
+        };
+        let signs = rows.iter().enumerate();
+        let signs = signs.map(|(row, texts)| texts.iter().map(|t| sign(row, t)).collect());
+        let signs: Vec<Vec<bool>> = signs.collect();
         let mut looks = MAX_LOOKS;
         let mut next = f32::MIN;
         let mut below: Vec<Vec<Below>> = Vec::with_capacity(rows.len());
@@ -178,14 +354,19 @@ impl Drawn {
             next = tops.reduce(f32::max).unwrap_or(next);
         }
         below.reverse();
-        let mut loose = HashSet::new();
+        let (mut loose, mut shared) = (HashSet::new(), HashSet::new());
         let mut single = vec![false; columns.len()];
         for (row, (texts, below)) in rows.iter().zip(&below).enumerate() {
             for (i, (t, below)) in texts.iter().zip(below).enumerate() {
-                if let Ruled::Range(first, last) = ruled(t, *below, columns)
-                    && texts.get(i + 1).is_some_and(|t| t.last <= last)
-                {
-                    loose.insert((first, last));
+                if let Ruled::Range(first, last) = ruled(t, *below, columns) {
+                    let above = texts[i..].iter().take_while(|t| t.last <= last).count();
+                    if above > 1 {
+                        shared.insert((first, last));
+                        let signs = signs[row][i..i + above].iter();
+                        if signs.filter(|sign| **sign).count() + 1 >= above {
+                            loose.insert((first, last));
+                        }
+                    }
                 }
                 let own = below.and_then(|[piece, _]| under(piece, columns));
                 if row >= body && own == Some((t.first, t.first)) {
@@ -196,24 +377,55 @@ impl Drawn {
         Self {
             below,
             loose,
+            shared,
+            signs,
             single,
+            cells,
             body,
         }
     }
 
-    /// What the lines say about the texts of a row.
-    fn lines(&self, row: usize, texts: &[Text], columns: &[Column]) -> Vec<Ruled> {
+    /// Whether a text alone in its row, too wide for one column, is a title over the whole table:
+    /// it stands in the middle of the line below it, which is as wide as the table, and not in the
+    /// middle of the columns behind the labels.
+    fn titled(&self, row: usize, t: &Text, columns: &[Column]) -> bool {
+        let last = columns.len() - 1;
+        let Some([_, line]) = self.below[row][0].filter(|_| last > 1) else {
+            return false;
+        };
+        let near = |x: f32| (t.middle() - x).abs() < NEAR * t.em;
+        under(line, columns) == Some((0, last))
+            && near((line.0 + line.1) * 0.5)
+            && !near((columns[1].x0 + line.1) * 0.5)
+            && off(t, columns, (1, last)) >= NEAR * t.em
+    }
+
+    /// What the lines say about the texts of a row, which stands below the texts `above`.
+    fn lines(&self, row: usize, texts: &[Text], above: &[Text], columns: &[Column]) -> Vec<Ruled> {
+        let within = |t: &Text, (first, last): Range| first <= t.first && t.last <= last;
+        // A line below several headings of the row, below a second line of names, below a sum and
+        // its sign or below the values of all rows is no line of this text.
+        let foreign = |t: &Text, range: Range| {
+            let same = texts.iter().zip(&self.signs[row]);
+            let same = same.filter(|(o, sign)| !**sign && within(o, range)).count();
+            let finer = above.iter().filter(|o| within(o, range)).count();
+            let own = t.first == t.last && off(t, columns, (t.first, t.last)) < NEAR * t.em;
+            let values = row >= self.body;
+            same > 1
+                || self.loose.contains(&range)
+                || (values || range.0 == 0) && self.shared.contains(&range)
+                || !values && finer > 1 && own
+                || values && !self.single[range.0..=range.1].contains(&true)
+        };
         let line = |(t, below): (&Text, &Below)| match ruled(t, *below, columns) {
-            Ruled::Range(first, last)
-                if self.loose.contains(&(first, last))
-                    // The line below a row of values is no news where all rows have it.
-                    || row >= self.body && !self.single[first..=last].contains(&true) =>
-            {
-                Ruled::Nothing
-            }
+            Ruled::Range(first, last) if foreign(t, (first, last)) => Ruled::Nothing,
             line => line,
         };
-        texts.iter().zip(&self.below[row]).map(line).collect()
+        let lines = texts.iter().zip(&self.below[row]).map(line);
+        let cells = self.cells[row].iter().zip(lines);
+        cells
+            .map(|(cell, line)| if *cell == Ruled::Nothing { line } else { *cell })
+            .collect()
     }
 }
 
@@ -255,6 +467,32 @@ fn wide(t: &Text, columns: &[Column], set: &[Set]) -> bool {
         || set[t.first] == Set::Left && t.x0 < c.x0 - EDGE * t.em
 }
 
+/// Whether a label begins left of the other ones and does not reach the next column.
+fn set_out(t: &Text, columns: &[Column]) -> bool {
+    t.last == 0
+        && t.x0 < columns[0].x0 - EDGE * t.em
+        && columns.get(1).is_none_or(|next| t.x1 <= next.x0)
+}
+
+/// Whether labels alone in their rows, left of the other ones, stand for parts of the table: one of
+/// them has two rows with values before the next text that begins as far left. The first line of a
+/// label whose other lines are set in has one.
+fn parted(rows: &[Vec<Text>], columns: &[Column]) -> bool {
+    let mut filled = None;
+    for texts in rows {
+        match (&texts[..], &mut filled) {
+            ([t], _) if set_out(t, columns) => filled = Some(0),
+            ([t, ..], _) if set_out(t, columns) => filled = None,
+            ([_, _, ..], Some(count)) => *count += 1,
+            _ => {}
+        }
+        if filled == Some(2) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Which edge of a column its texts keep to.
 #[derive(Clone, Copy, PartialEq)]
 enum Set {
@@ -267,7 +505,9 @@ enum Set {
 impl Set {
     fn of(rows: &[Vec<Text>], columns: &[Column]) -> Vec<Self> {
         let mut counts = vec![[0usize; 3]; columns.len()];
-        for t in rows.iter().flatten().filter(|t| t.first == t.last) {
+        // A text alone in its line can belong to more columns than one.
+        let beside = rows.iter().filter(|row| row.len() > 1).flatten();
+        for t in beside.filter(|t| t.first == t.last) {
             let count = &mut counts[t.first];
             let (left, right) = (at_left(t, columns), at_right(t, columns));
             count[0] += 1;
@@ -476,6 +716,11 @@ impl Line<'_> {
         if wide.windows(2).any(|w| names(&w[0]) == names(&w[1])) {
             return true;
         }
+        // Years and dates are no second lines of a name.
+        let period = |name: &String| matches!(Shown::of(name), Shown::Year | Shown::Date);
+        if wide.iter().all(|r| names(r).iter().all(period)) {
+            return true;
+        }
         // One line below all of them, and no other column above it.
         let lined = |i: usize| match self.lines[i] {
             Ruled::Range(first, last) => {
@@ -540,7 +785,8 @@ pub(super) fn across(
     let width = columns.len();
     let set = Set::of(rows, columns);
     let mut columns = columns.to_vec();
-    let drawn = Drawn::of(rows, &columns, body, edges);
+    let drawn = Drawn::of(rows, &columns, names, body, edges);
+    let parted = parted(rows, &columns);
     let mut out = Vec::new();
     let mut below: Vec<Option<usize>> = vec![None; width];
     for (row, texts) in rows.iter().enumerate().rev() {
@@ -548,13 +794,21 @@ pub(super) fn across(
         for t in texts {
             here[t.first..=t.last].fill(Some(t.first));
         }
+        let above = row.checked_sub(1).map_or(&[][..], |row| &rows[row]);
         let mut found: Vec<Option<Range>> = vec![None; texts.len()];
         if let [t] = texts[..]
             && t.first == 0
             && wide(&t, &columns, &set)
+            && (parted || !set_out(&t, &columns))
             && !(1..width).any(|k| held(row, k))
         {
             // A label alone in its row runs on over the whole row.
+            found[0] = Some((0, width - 1));
+        } else if let [t] = texts[..]
+            && wide(&t, &columns, &set)
+            && drawn.titled(row, &t, &columns)
+            && !(0..width).any(|k| held(row, k))
+        {
             found[0] = Some((0, width - 1));
         } else if texts.len() < width && texts.windows(2).all(|t| t[0].last < t[1].first) {
             let line = Line {
@@ -565,7 +819,7 @@ pub(super) fn across(
                     .map(|k| here[k].is_some() || held(row, k))
                     .collect(),
                 below: &below,
-                lines: drawn.lines(row, texts, &columns),
+                lines: drawn.lines(row, texts, above, &columns),
                 head: row < body,
             };
             let name = |k: usize| names(row + 1, k);
@@ -629,19 +883,28 @@ mod tests {
     }
 
     fn found(heads: Vec<Text>, lines: &[(f32, f32)], names: [&str; 5]) -> Vec<(usize, usize)> {
-        let row = |y: f32| {
-            let at = |k: usize| text(k, k, 50. * k as f32 + 20., 40., y);
-            (0..5).map(at).collect::<Vec<_>>()
-        };
-        let rows = [heads, row(685.), row(670.)];
         let line = |&(x0, x1): &(f32, f32)| Area {
             x0,
             x1,
             y0: 696.,
             y1: 696.5,
         };
-        let edges = Edges::of(&lines.iter().map(line).collect::<Vec<_>>(), 0);
-        let name = |_: usize, k: usize| names[k].to_string();
+        drawn(heads, &lines.iter().map(line).collect::<Vec<_>>(), names)
+    }
+
+    /// The columns that the headings cover, with what the page draws around them. The words of a
+    /// heading are its first column.
+    fn drawn(heads: Vec<Text>, boxes: &[Area], names: [&str; 5]) -> Vec<(usize, usize)> {
+        let row = |y: f32| {
+            let at = |k: usize| text(k, k, 50. * k as f32 + 20., 40., y);
+            (0..5).map(at).collect::<Vec<_>>()
+        };
+        let rows = [heads, row(685.), row(670.)];
+        let edges = Edges::of(boxes, 0);
+        let name = |row: usize, k: usize| match row {
+            0 => k.to_string(),
+            _ => names[k].to_string(),
+        };
         let covers = across(&rows, &columns(), &|_, _| false, &name, 2, &edges);
         covers.iter().map(|c| (c.first, c.last)).collect()
     }
@@ -662,6 +925,141 @@ mod tests {
             found(head(), &[(48., 95.), (95., 145.), (145., 192.)], NAMES),
             [(1, 3)]
         );
+    }
+
+    #[test]
+    fn a_title_in_the_middle_of_a_line_as_wide_as_the_table_covers_it() {
+        // The first column of the page is wider than its texts here.
+        let title = |x: f32, width: f32| vec![text(2, 3, x, width, 700.)];
+        assert_eq!(found(title(110., 90.), &[(-20., 240.)], NAMES), [(0, 4)]);
+        // Without the line, in the middle of a shorter one, and in the middle of no line.
+        assert_eq!(found(title(110., 90.), &[], NAMES), []);
+        assert_eq!(found(title(110., 90.), &[(48., 172.)], NAMES), []);
+        assert_eq!(found(title(128., 90.), &[(-20., 240.)], NAMES), []);
+        // Over the columns behind the labels it is a heading of theirs.
+        assert_eq!(found(title(145., 90.), &[(-20., 240.)], NAMES), [(1, 4)]);
+        // A short one can be the name of the third column.
+        let short = vec![text(2, 2, 110., 30., 700.)];
+        assert_eq!(found(short, &[(-20., 240.)], NAMES), []);
+    }
+
+    /// An upright line from the first row of a table down to its last one, or from the names down.
+    fn wall(x: f32, y1: f32) -> Area {
+        Area {
+            x0: x,
+            x1: x + 0.5,
+            y0: 660.,
+            y1,
+        }
+    }
+
+    #[test]
+    fn a_heading_covers_the_cell_that_upright_lines_draw_around_it() {
+        // At the left edge of its cell, whose columns have lines between them from the names down.
+        let head = || vec![text(1, 1, 60., 16., 700.)];
+        let cell = |top: f32| {
+            [45., 95., 145., 195., 245.].map(|x| wall(x, if x == 145. { top } else { 715. }))
+        };
+        assert_eq!(drawn(head(), &cell(696.), NAMES), []);
+        let open = [
+            wall(45., 715.),
+            wall(95., 696.),
+            wall(145., 696.),
+            wall(195., 715.),
+            wall(245., 715.),
+        ];
+        assert_eq!(drawn(head(), &open, NAMES), [(1, 3)]);
+        // Another text in the cell.
+        let two = vec![text(1, 1, 60., 16., 700.), text(3, 3, 170., 16., 700.)];
+        assert_eq!(drawn(two, &open, NAMES), []);
+        // A line between two columns of the page that runs through the text.
+        assert_eq!(
+            drawn(head(), &[&open[..], &[wall(60., 740.)]].concat(), NAMES),
+            []
+        );
+    }
+
+    #[test]
+    fn a_heading_alone_behind_an_upright_line_covers_the_columns_in_whose_middle_it_stands() {
+        // The fourth column is as well in the middle of the last three.
+        let head = |x: f32| vec![text(3, 3, x, 20., 700.)];
+        assert_eq!(drawn(head(170.), &[], NAMES), []);
+        assert_eq!(drawn(head(170.), &[wall(95., 715.)], NAMES), [(2, 4)]);
+        // Not in their middle, and with a line that the names have alone.
+        assert_eq!(drawn(head(180.), &[wall(95., 715.)], NAMES), []);
+        assert_eq!(drawn(head(170.), &[wall(95., 696.)], NAMES), []);
+    }
+
+    #[test]
+    fn a_heading_in_the_middle_of_a_box_of_its_own_covers_the_columns_of_the_box() {
+        let area = |x0: f32, x1: f32, y0: f32, y1: f32| Area { x0, x1, y0, y1 };
+        // Below the box, the cells of the next row have a border each, from end to end of the table.
+        let borders = [-10., 98., 142., 148., 192., 198., 260.];
+        let borders = borders.windows(2).map(|x| area(x[0], x[1], 696.4, 697.1));
+        let borders: Vec<Area> = borders.collect();
+        let head = |x: f32| vec![text(3, 3, x, 20., 700.)];
+        let boxed = |heads: Vec<Text>, top: f32| {
+            let cell = area(98., 242., 697., top);
+            drawn(heads, &[&borders[..], &[cell]].concat(), NAMES)
+        };
+        assert_eq!(drawn(head(170.), &borders, NAMES), []);
+        assert_eq!(boxed(head(170.), 712.), [(2, 4)]);
+        // The background of a table, the text at one side of the box, and another one in it.
+        assert_eq!(boxed(head(170.), 760.), []);
+        assert_eq!(boxed(head(180.), 712.), []);
+        let beside = text(2, 2, 120., 20., 700.);
+        assert_eq!(boxed([vec![beside], head(170.)].concat(), 712.), []);
+    }
+
+    #[test]
+    fn a_line_below_a_heading_counts_though_a_sum_has_one_too() {
+        // One line below the heading, and one as long below the last amounts.
+        let line = |y0: f32| Area {
+            x0: 98.,
+            x1: 242.,
+            y0,
+            y1: y0 + 0.5,
+        };
+        let head = || vec![text(2, 2, 120., 20., 700.)];
+        assert_eq!(drawn(head(), &[line(696.), line(666.)], NAMES), [(2, 4)]);
+        // One line below two headings is none of either.
+        let two = vec![text(2, 2, 120., 20., 700.), text(4, 4, 220., 20., 700.)];
+        assert_eq!(drawn(two, &[line(696.)], NAMES), []);
+    }
+
+    #[test]
+    fn a_label_left_of_the_others_heads_a_part_of_the_table_and_is_no_first_line() {
+        // Labels are set in by ten points where they belong to another one, with a value each.
+        let labels = |rows: &[(f32, bool)]| -> Vec<usize> {
+            let row = |(i, &(x0, value)): (usize, &(f32, bool))| {
+                let y = 700. - 14. * i as f32;
+                let label = text(0, 0, x0 + 10., 20., y);
+                let value = value.then(|| text(1, 1, 70., 40., y));
+                std::iter::once(label).chain(value).collect::<Vec<_>>()
+            };
+            let rows: Vec<_> = rows.iter().enumerate().map(row).collect();
+            let columns = [Column { x0: 10., x1: 40. }, Column { x0: 50., x1: 90. }];
+            let edges = Edges::of(&[], 0);
+            let name = |_: usize, _: usize| String::new();
+            let covers = across(&rows, &columns, &|_, _| false, &name, 0, &edges);
+            covers.iter().map(|c| c.row).collect()
+        };
+        let part = [(0., false), (10., true), (10., true)];
+        assert_eq!(labels(&[part, part].concat()), [0, 3]);
+        // One part with one row beside others, and labels of two lines with a value beside the last.
+        assert_eq!(labels(&[&part[..], &part[..2]].concat()), [0, 3]);
+        let line = [(0., false), (10., true)];
+        assert!(labels(&[line, line, line].concat()).is_empty());
+    }
+
+    #[test]
+    fn a_heading_over_years_covers_them() {
+        // In the middle of the last three columns, and of the fourth one alone.
+        let head = || vec![text(3, 3, 170., 20., 700.)];
+        assert_eq!(found(head(), &[], NAMES), []);
+        // Names go on in a second line, years do not.
+        let years = ["Name", "a", "2017", "2016", "2015"];
+        assert_eq!(found(head(), &[], years), [(2, 4)]);
     }
 
     #[test]
