@@ -687,6 +687,17 @@ def test_notes_show_the_marks_that_the_document_sets():
     assert lines[0] == "Text[^*] next[^1]"
     assert "[^1]: numbered note" in lines and any(line.startswith("[^*]:") for line in lines)
 
+    # The mark can be a sign of a symbol font. The text after it stays text, also when the sign
+    # is blank or missing.
+    sign = '<w:sym w:font="Symbol" w:char="F0A7"/>'
+    for mark in (sign, sign.replace("/>", "></w:sym>"), sign.replace("A7", "20"), ""):
+        own = f'<w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/>{mark}</w:r>'
+        body = paragraph(run("Text") + own + run(" goes on after it") + reference("footnote", 2))
+        lines = notes_of(body, footnotes=[(1, "own mark"), (2, "numbered note")])
+        if "A7" in mark:
+            assert lines == ["Text[^♣] goes on after it[^1]", "[^♣]: own mark", "[^1]: numbered note"]
+        assert lines[0].startswith("Text[^") and " goes on after it[^" in lines[0]
+
 
 def test_notes_that_restart_keep_marks_of_their_own():
     first = run("First") + reference("footnote", 1)
