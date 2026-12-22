@@ -275,7 +275,12 @@ impl Items {
         let alike =
             |item: &Item| item.look.bold == bold && (item.look.size - size).abs() < 0.05 * size;
         self.last = self.last.take().filter(alike);
-        let Some(Number { parts, .. }) = number(text.trim()) else {
+        let Some(Number {
+            parts,
+            closed,
+            title,
+        }) = number(text.trim())
+        else {
             return;
         };
         let count = count(text).filter(|_| parts == 1);
@@ -289,7 +294,8 @@ impl Items {
             self.found.extend([last.at, at]);
         }
         self.last = Some(item);
-        if let Some(count) = count {
+        // A bare number can be that of the page.
+        if let Some(count) = count.filter(|_| closed || !title.is_empty()) {
             let next = |above: &Item| {
                 above.count.is_some_and(|n| n + 1 == count)
                     && above.look.plain != look.plain
