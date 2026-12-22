@@ -377,6 +377,8 @@ pub(super) struct Band {
     /// What the rows above the head hold, which have a single text or number each.
     lone: u8,
     head: Option<Head>,
+    /// How many rows of the header below the head have a single text or number.
+    alone: usize,
     /// The next row with several cells, and whether it holds only text.
     second: Option<(u32, bool)>,
     /// What all columns hold below the head.
@@ -949,6 +951,7 @@ impl Band {
         if !self.body {
             if let [title] = &cells[..] {
                 self.titles.push(title.words);
+                self.alone += 1;
             }
             self.names.push(std::mem::take(cells));
         }
@@ -1214,6 +1217,7 @@ impl Band {
             self.leaps.entry(place).or_default().add(&leap);
         }
         self.below |= below.below;
+        self.alone += below.alone;
         if self.head.is_none() {
             self.head = below.head;
             self.second = below.second;
@@ -1259,15 +1263,14 @@ impl Band {
                 return false;
             };
             let before = below.columns.range(..from).count();
-            return from < to && (before > 0 && to < right || before > 2 && to == right);
+            let merged = self.spans.iter().any(|span| span.end.1 > span.start.1);
+            return merged && (before > 0 && to < right || before > 2 && to == right);
         };
-        if first.repeats(header) || self.said(first) {
+        if first.repeats(header) || self.said(first) || self.is_front(below) {
             return false;
         }
         // The outer names of its columns, or no names at all
-        let only_names = self.rows.len() <= HEADER_ROWS
-            && (header.kinds | self.below) & !LABELS == 0
-            && header.cells.iter().all(|cell| cell.speaks);
+        let only_names = self.names_only() && header.cells.iter().all(|cell| cell.speaks);
         let opens_group = || {
             let values = |column: &Column| column.kinds & VALUES != 0;
             below.columns.values().any(values) && self.opens_group(below)
@@ -1406,10 +1409,28 @@ impl Band {
         *spare = spare.saturating_sub(self.area().saturating_sub(before));
     }
 
+    /// Whether there are only words, few rows of them, from the first with several cells on. The lines
+    /// of a title above them do not count.
+    fn names_only(&self) -> bool {
+        self.head.as_ref().is_some_and(|head| {
+            let above = self.rows.partition_point(|&row| row < head.row);
+            self.rows.len() - above <= HEADER_ROWS && (head.kinds | self.below) & !LABELS == 0
+        })
+    }
+
+    /// Whether these are the lines of a title or a form in front of the table below: only words, some
+    /// of them alone in their row, and nothing above most columns of that table.
+    fn is_front(&self, below: &Self) -> bool {
+        let known = |column: &&u32| self.columns.contains_key(column);
+        self.alone > 0
+            && self.names_only()
+            && below.columns.keys().filter(known).count() * 2 < below.columns.len()
+    }
+
     /// Whether this is nothing but the names of the columns below, which some blank rows part from
     /// them: two of them or more stand above values, and no column of values has none.
     fn heads(&self, below: &Self, blanks: u32) -> bool {
-        let (Some(names), Some(first)) = (&self.head, &below.head) else {
+        let Some(first) = &below.head else {
             return false;
         };
         let values = below.columns.iter();
@@ -1419,8 +1440,7 @@ impl Band {
             .clone()
             .filter(|&(column, _)| known(column).is_some_and(|names| names.named));
         blanks < FAR
-            && self.rows.len() <= HEADER_ROWS
-            && (names.kinds | self.below) & !LABELS == 0
+            && self.names_only()
             && first.kinds & VALUES != 0
             && named.count() > 1
             && values.all(|(column, _)| known(column).is_some())
@@ -1457,8 +1477,7 @@ impl Band {
         if first.repeats(header) || self.said(first) {
             return false;
         }
-        let only_header =
-            self.rows.len() <= HEADER_ROWS && (header.kinds | self.below) & !LABELS == 0;
+        let only_header = self.names_only();
         let known = |column: &u32| self.columns.contains_key(column);
         let names_values = first.kinds & !LABELS == 0
             && below
@@ -2205,7 +2224,7 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
 fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
     let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
-    let table = &mut out.doc.tables[at];
+    let table = &out.doc.tables[at];
     let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
     let columns: Vec<_> = region.columns().map(|c| (c, kinds(c))).collect();
     let own = columns.iter().zip(&table.headers);
@@ -2215,10 +2234,14 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
         return;
     }
     let text = |c| (band.head.as_ref()).is_some_and(|head| head.kind(c) & TEXT != 0);
-    if let Some((from, found)) = names.over(&columns, text) {
+    if let Some((from, found)) = names.over(&columns, text)
+        && let Some(mut table) = out.doc.tables.pop()
+    {
+        let last = std::mem::take(&mut table.header_rows).last().copied();
+        doctwill_renderers::mark_headings(&mut out.doc, &table, 1..=last.unwrap_or(0));
         table.headers = found;
-        table.header_rows.clear();
         table.header_table = Some(from);
+        out.doc.tables.push(table);
     }
 }
 

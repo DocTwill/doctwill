@@ -940,7 +940,7 @@ mod tests {
             "<p>\u{fffd}</p>",
             "<list ordered=\"true\">\n<item number=\"1\">first</item>\n<item number=\"2\">second</item>",
             "</section>\n</page>\n<page number=\"2\">",
-            "<row header=\"true\"><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
+            "<row><cell column=\"1\" colspan=\"2\">Cost</cell></row>",
             "<cell column=\"1\">Valve | x</cell><cell column=\"2\">a\nb</cell>",
             "<pre language=\"rust\">fn main() {}</pre>",
             "<figure width=\"640\" height=\"480\">[Image 640 × 480]</figure>",
@@ -972,7 +972,7 @@ mod tests {
     #[test]
     fn html_shows_spans_and_runs_nothing() {
         let html = render(&report(), Output::Html, usize::MAX).unwrap();
-        assert!(html.contains("<th colspan=\"2\">Cost</th>"), "{html}");
+        assert!(html.contains("<td colspan=\"2\">Cost</td>"), "{html}");
         assert!(html.contains("<td>a<br>b</td>"), "{html}");
         assert!(html.contains(
             "<a href=\"https://example.com\" rel=\"noopener noreferrer nofollow\">a link</a>"

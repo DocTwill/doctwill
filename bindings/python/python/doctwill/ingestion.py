@@ -8,14 +8,14 @@ import os
 import re
 import sys
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from ._convert import Source, _least, _parsed, _workers
+from ._convert import Source, _least, _limits, _parsed, _workers
 from ._index import passage
 from ._native import (
     DocumentError,
@@ -393,6 +393,7 @@ def _one(
     max_video_seconds=None,
     max_video_calls=32,
     include_macro_source=False,
+    limits=None,
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -408,6 +409,7 @@ def _one(
         "video": video,
         "max_video_seconds": max_video_seconds,
         "max_video_calls": max_video_calls,
+        **(limits or {}),
     }
     # The native reader finds the text encoding the way load() does and says what it inferred.
     if fmt in ("xlsx", "xlsm"):
@@ -419,6 +421,7 @@ def _one(
             max_video_seconds=max_video_seconds,
             max_video_calls=max_video_calls,
             include_macro_source=include_macro_source,
+            **(limits or {}),
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
         return _workbook(name, reader_name, size, notices, doc, packets, lost)
@@ -514,6 +517,7 @@ def ingest(
     workers: int | None = None,
     max_batch_bytes: int | None = None,
     include_macro_source: bool = False,
+    limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
 
@@ -531,9 +535,13 @@ def ingest(
     normally four or one for a supplied recognizer object or video callback.
     max_batch_bytes controls read-ahead (default 256 MiB). Check each
     result’s status and warnings.
+
+    limits changes reading limits by the names that Loader gives them, for
+    example limits={"max_blocks": 3_000_000}. Larger ones take more memory.
     """
     chunk_size = _least(chunk_size, "chunk_size")
     workers = _workers(ocr, workers, video)
+    limits = _limits(limits)
     try:
         stream = _parsed(
             source,
@@ -543,6 +551,7 @@ def ingest(
                 max_video_seconds=max_video_seconds,
                 max_video_calls=max_video_calls,
                 include_macro_source=include_macro_source,
+                **limits,
             ),
             workers,
             max_batch_bytes,

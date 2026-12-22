@@ -349,6 +349,11 @@ impl<'m> Maker<'m> {
         format!("g{}", self.ids)
     }
 
+    /// Note whether a text that is not that of a cell has tags around raised and lowered text.
+    pub fn saw(&mut self, text: &str) {
+        self.tagged |= matches!(scripts::untagged(text), Cow::Owned(_));
+    }
+
     pub fn count(&self, text: &str) -> usize {
         self.tally.count(text)
     }

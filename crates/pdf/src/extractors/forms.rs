@@ -1,4 +1,25 @@
 // Modified by DocTwill from pdf_oxide 0.3.78 for read-only document extraction.
+//! What the fields of a form show.
+//!
+//! A field is an annotation and no part of the content of its page, but a reader sees both as
+//! one: a ticked box before its label, a name on the line behind "Surname". The runs of the
+//! fields are made here and join those of the page before anything is decided about its lines,
+//! columns and tables.
+use crate::cache::MutexExt;
+use crate::document::PdfDocument;
+use crate::geometry::Rect;
+use crate::layout::TextSpan;
+use crate::object::{Object, ObjectRef};
+use crate::structure::McidScope;
+use beside::{is_tick, join_labels, Beside, Mark, Placed, Side};
+use look::{take_value, Match};
+use std::collections::HashMap;
+
+mod beside;
+mod look;
+
+type Dict = HashMap<String, Object>;
+
 /// Field flag constants from PDF Table 221.
 pub mod field_flags {
     /// Field is read-only (bit 1)
@@ -6,12 +27,501 @@ pub mod field_flags {
 
     // Text field flags (PDF Table 228)
 
+    /// Text field takes several lines (bit 13)
+    pub const MULTILINE: u32 = 1 << 12;
     /// Text field is a password field (bit 14)
     pub const PASSWORD: u32 = 1 << 13;
+    /// Text field has a cell for each letter (bit 25)
+    pub const COMB: u32 = 1 << 24;
 
     // Button field flags (PDF Table 226)
     /// Button is a push button (bit 17)
     pub const PUSH_BUTTON: u32 = 1 << 16;
 
     // Choice field flags (PDF Table 230)
+    /// Choice field shows one entry and not its list (bit 18)
+    pub const COMBO: u32 = 1 << 17;
+}
+
+/// A box that is ticked and one that is not, as in the form fields of Word.
+pub const TICKED: char = '☒';
+pub const EMPTY: char = '☐';
+/// The name of the font of what a field shows.
+pub(crate) const FIELD_FONT: &str = "FormField";
+/// The marked content of a field: a number above those that a file gives, and its object.
+pub(crate) const FIELD_CONTENT: u32 = 1 << 30;
+/// The degrees, counter-clockwise, by which a page that is painted turned was set upright. Its
+/// fields have their new places then, and their appearances are still to be turned.
+pub const TURNED: &str = "DocTwillTurned";
+/// Fields that are read on a page, at most.
+const MAX_FIELDS: usize = 20_000;
+/// Bytes of the appearances that are read on a page, at most. The values stand for the others.
+const MAX_LOOKS: usize = 1 << 24;
+
+/// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
+/// something without any word.
+fn is_box(c: char) -> bool {
+    matches!(
+        c,
+        '☐'..='☒' | '❏'..='❒' | '□' | '▢' | '◻' | '⬜' | '⊠' | '⌧' | '🗷' | '🗹' | '⮽'
+    )
+}
+
+/// Whether this is a box to tick as the conversion writes them.
+pub(crate) fn is_state(c: char) -> bool {
+    matches!(c, TICKED | EMPTY)
+}
+
+/// Whether a text has a box to tick in it, as the conversion writes them. It asks for an answer or
+/// gives one, and is no title.
+pub fn has_box(text: &str) -> bool {
+    text.contains([TICKED, EMPTY])
+}
+
+/// Whether a line ends in a box to tick. The words before it are what it asks, and nothing of the
+/// next line belongs to them.
+pub fn ends_in_box(line: &str) -> bool {
+    // Most lines end in a letter, and are asked no more.
+    !line.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && line.trim_end().ends_with([TICKED, EMPTY])
+}
+
+/// Whether a run is what a field shows.
+pub fn is_field(run: &TextSpan) -> bool {
+    run.font_name == FIELD_FONT
+}
+
+/// Whether a word is a box to tick and nothing else.
+pub(crate) fn is_lone_box(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(is_box) && chars.next().is_none()
+}
+
+/// The runs that a line of a form has around its fields, a letter apart at most. A label and what
+/// is written behind it are read together, and so is a sentence with fields in it.
+pub(crate) fn with_labels(spans: &[TextSpan]) -> Vec<Vec<usize>> {
+    let is_field = |s: &TextSpan| s.font_name == FIELD_FONT && s.rotation_degrees == 0.0;
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, pair) in spans.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        let size = a.font_size.max(b.font_size);
+        let gap = b.bbox.x - a.bbox.right();
+        let joined = (is_field(a) || is_field(b))
+            && a.rotation_degrees == b.rotation_degrees
+            && (a.bbox.y - b.bbox.y).abs() <= 0.3 * size
+            && (-0.5 * size..=size).contains(&gap);
+        match groups.last_mut() {
+            Some(group) if joined && group.last() == Some(&i) => group.push(i + 1),
+            _ if joined => groups.push(vec![i, i + 1]),
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// The marked content that stands for a field in the structure tree, which names the object of
+/// the field and no content of the page (ISO 32000-1, 14.7.4.3).
+pub(crate) fn field_content(widget: ObjectRef) -> Option<u32> {
+    (widget.id < FIELD_CONTENT).then(|| FIELD_CONTENT + widget.id)
+}
+
+/// A field as a viewer shows it.
+struct Field {
+    place: Rect,
+    /// Its marked content, if a structure tree can name it.
+    content: Option<u32>,
+    shows: Shows,
+}
+
+enum Shows {
+    /// A check box or a radio button, chosen or not.
+    Button(bool),
+    /// Words that somebody wrote or chose.
+    Words(Words),
+    /// The name of a push button.
+    Caption(Words),
+}
+
+/// What a field shows, in one piece: the lines of a long text and the two halves of a signature
+/// are read one after the other, and no word of the page comes between them.
+#[derive(Clone, Debug, PartialEq)]
+struct Words {
+    text: String,
+    /// The middle of the letters of the first line, and their size.
+    middle: f32,
+    size: f32,
+    /// Where they begin and end, if the appearance of the field paints them.
+    across: Option<(f32, f32)>,
+    /// Read from the glyphs of the appearance and not from a text of the file.
+    painted: bool,
+    /// The angle, the origin and the length of turned letters, which share no line with others.
+    turned: Option<(f32, f32, f32, f32)>,
+}
+
+impl PdfDocument {
+    /// Put what the fields of a page show among its runs.
+    pub(crate) fn join_fields(
+        &self,
+        page: usize,
+        spans: &mut Vec<TextSpan>,
+        side: &mut Vec<TextSpan>,
+    ) {
+        let fields = self.fields_at(page, |_| true);
+        if fields.is_empty() {
+            return;
+        }
+        let named = self.tagged_fields(page);
+        let mut beside = Beside::of(spans);
+        let mut marks = Vec::new();
+        for Field {
+            place,
+            content,
+            shows,
+        } in fields
+        {
+            let content = content.filter(|content| named.contains(content));
+            let content = content.map(|content| (McidScope::Page(page as u32), content));
+            let side = match shows {
+                Shows::Button(_) => Side::Label,
+                Shows::Words(_) => Side::Field,
+                Shows::Caption(_) => Side::Alone,
+            };
+            let words = match shows {
+                Shows::Button(chosen) => {
+                    let sign = if chosen { TICKED } else { EMPTY };
+                    if beside.fill_box(spans, &place, sign) {
+                        continue;
+                    }
+                    Words {
+                        text: sign.to_string(),
+                        middle: place.y + place.height / 2.0,
+                        size: place.height.clamp(6.0, 12.0),
+                        across: None,
+                        painted: false,
+                        turned: None,
+                    }
+                }
+                Shows::Words(words) | Shows::Caption(words) => {
+                    if beside.painted(spans, &place, &words.text) {
+                        continue;
+                    }
+                    words
+                }
+            };
+            marks.push(Mark {
+                place,
+                words,
+                content,
+                side,
+                room: None,
+            });
+        }
+        if beside.make_room(spans, &mut marks) {
+            let order = spans.iter().map(|s| s.sequence).collect();
+            renumber(spans, order);
+            beside = Beside::of(spans);
+        }
+        let on_page = self.on_page(page);
+        let (buttons, marks): (Vec<_>, Vec<_>) =
+            marks.into_iter().partition(|mark| mark.side == Side::Label);
+        let place = |marks: Vec<Mark>, spans: &[TextSpan]| -> Vec<Placed> {
+            let runs = marks.into_iter().map(|mark| beside.run(spans, mark));
+            runs.filter(|(run, _)| on_page(run)).collect()
+        };
+        let mut runs = place(marks, spans);
+        let apart = runs.extract_if(.., |(run, _)| run.is_slanted());
+        side.extend(apart.map(|(run, _)| run));
+        let signs = place(buttons, spans);
+        runs.extend(join_labels(spans, signs));
+        insert(spans, runs);
+        spans.retain(|run| !run.text.is_empty());
+    }
+
+    /// What the fields in the margins of a page show, for the search for its running lines.
+    pub(crate) fn fields_in_margins(
+        &self,
+        page: usize,
+        in_margin: impl Fn(&Rect) -> bool,
+    ) -> Vec<TextSpan> {
+        let run = |field: Field| {
+            let Shows::Words(words) = field.shows else {
+                return None;
+            };
+            let (left, right) = words.across.unwrap_or((field.place.x, field.place.right()));
+            words.turned.is_none().then(|| TextSpan {
+                bbox: Rect::new(
+                    left,
+                    words.middle - 0.3 * words.size,
+                    right - left,
+                    words.size,
+                ),
+                font_size: words.size,
+                text: words.text,
+                ..TextSpan::default()
+            })
+        };
+        let fields = self.fields_at(page, in_margin);
+        fields.into_iter().filter_map(run).collect()
+    }
+
+    /// The fields that a viewer shows on a page at the places asked for, with what they show.
+    fn fields_at(&self, page: usize, wanted: impl Fn(&Rect) -> bool) -> Vec<Field> {
+        if self.without_fields.lock_or_recover().contains(&page) {
+            return Vec::new();
+        }
+        let entries = self.page(page).ok();
+        let notes = entries
+            .as_deref()
+            .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
+        let notes = notes.as_ref().and_then(Object::as_array);
+        let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
+        let read = |note: &Object| {
+            let id = note.as_reference();
+            let note = self.resolve_object(note).ok()?;
+            let widget = note.as_dict()?;
+            let kind = widget.get("Subtype")?.as_name()?;
+            if !kind.eq_ignore_ascii_case("widget") {
+                return None;
+            }
+            any = true;
+            if self.annotation_is_hidden(widget) {
+                hidden += usize::from(hidden < MAX_FIELDS && self.is_filled(widget));
+                return None;
+            }
+            let place = self.numbers(widget.get("Rect")?)?;
+            let &[x0, y0, x1, y1] = &place[..] else {
+                return None;
+            };
+            let place = Rect::from_points(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+            // Nothing can be seen of a field without an area.
+            let area = place.width >= 0.1 && place.height >= 0.1;
+            if !area || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || !wanted(&place) {
+                return None;
+            }
+            let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
+            Some(Field {
+                shows: self.shows(page, widget, &place, stale, &mut looks)?,
+                content: id.and_then(field_content),
+                place,
+            })
+        };
+        let notes = notes.into_iter().flatten().filter_map(read);
+        let fields = notes.take(MAX_FIELDS).collect();
+        if !any {
+            self.without_fields.lock_or_recover().insert(page);
+        }
+        if hidden > 0 {
+            self.hidden_fields.lock_or_recover().insert(page, hidden);
+        }
+        fields
+    }
+
+    /// How many fields of a page hold a value or a tick that a viewer does not show. They are known
+    /// once the page is read.
+    pub fn hidden_fields(&self, page: usize) -> usize {
+        let hidden = self.hidden_fields.lock_or_recover();
+        hidden.get(&page).copied().unwrap_or(0)
+    }
+
+    /// Whether somebody wrote something into a field, chose an entry of it or ticked it.
+    fn is_filled(&self, widget: &Dict) -> bool {
+        let entry = |key| self.resolve_inherited_field_object(widget, key);
+        match entry("FT").as_ref().and_then(Object::as_name) {
+            Some("Btn") => self.has_states(widget) && self.button_is_chosen(widget),
+            Some("Sig") => false,
+            _ => entry("V").is_some_and(|value| match value {
+                Object::Array(chosen) => !chosen.is_empty(),
+                value => Self::name_or_text(&value).is_some_and(|text| !text.trim().is_empty()),
+            }),
+        }
+    }
+
+    /// Whether the catalog of the file has a form.
+    pub(crate) fn has_form(&self) -> bool {
+        *self.has_form.get_or_init(|| {
+            let catalog = self.catalog().ok();
+            let entries = catalog.as_ref().and_then(Object::as_dict);
+            entries.is_some_and(|entries| entries.contains_key("AcroForm"))
+        })
+    }
+
+    fn numbers(&self, list: &Object) -> Option<Vec<f32>> {
+        let list = self.resolve_object(list).ok()?;
+        let value = |part: &Object| match self.resolve_object(part).ok()? {
+            Object::Integer(v) => Some(v as f32),
+            Object::Real(v) => Some(v as f32),
+            _ => None,
+        };
+        list.as_array()?.iter().map(value).collect()
+    }
+
+    /// Whether a viewer makes the appearances of the fields anew from their values.
+    fn looks_are_stale(&self) -> bool {
+        let entry = |dict: &Object, key: &str| self.resolve_object(dict.as_dict()?.get(key)?).ok();
+        let form = self
+            .catalog()
+            .ok()
+            .and_then(|root| entry(&root, "AcroForm"));
+        let need = form.and_then(|form| entry(&form, "NeedAppearances"));
+        matches!(need, Some(Object::Boolean(true)))
+    }
+
+    /// What a field shows. `looks` is what is left to read of the appearances of the page.
+    fn shows(
+        &self,
+        page: usize,
+        widget: &Dict,
+        place: &Rect,
+        stale: bool,
+        looks: &mut usize,
+    ) -> Option<Shows> {
+        let entry = |key| self.resolve_inherited_field_object(widget, key);
+        let kind = entry("FT");
+        let kind = kind.as_ref().and_then(Object::as_name);
+        let flags = entry("Ff").and_then(|flags| flags.as_integer());
+        let flags = flags.unwrap_or(0) as u32;
+        let value = match kind {
+            Some("Tx") if flags & field_flags::PASSWORD != 0 => Some("********".to_owned()),
+            Some("Btn") if flags & field_flags::PUSH_BUTTON == 0 && self.has_states(widget) => {
+                return Some(Shows::Button(self.button_is_chosen(widget)));
+            }
+            Some("Btn") => (|| {
+                let look = self.resolve_object(widget.get("MK")?).ok()?;
+                Self::name_or_text(&self.resolve_object(look.as_dict()?.get("CA")?).ok()?)
+            })(),
+            Some("Ch") => self.extract_choice_display_text(widget),
+            Some("Sig") => None,
+            _ => entry("V").and_then(|value| Self::name_or_text(&value)),
+        };
+        let value = value.filter(|value| !value.trim().is_empty());
+        let mut lines = self.painted_lines(page, widget, place, looks);
+        // The list of a choice shows entries that are not chosen, and a password no letters. The
+        // letters of a word with a cell for each stand too far apart to be read as one.
+        let own = field_flags::PASSWORD | field_flags::COMB;
+        let own = kind == Some("Ch") && flags & field_flags::COMBO == 0
+            || kind == Some("Tx") && flags & own != 0;
+        if stale && value.is_none() && matches!(kind, Some("Tx" | "Ch")) {
+            lines.clear();
+        }
+        if let Some(value) = &value {
+            let seen = !lines.is_empty() && !own;
+            let seen = seen.then(|| take_value(&mut lines, value));
+            if !matches!(seen, Some(Match::Same)) && (stale || seen != Some(Match::Other)) {
+                lines.clear();
+            }
+        }
+        let words = look::in_one_piece(lines).or_else(|| {
+            // A field for a long text can hold more than it shows.
+            let text = Self::truncate_to_widget_capacity(value?.trim().to_owned(), place);
+            let style = entry("DA").and_then(|style| Self::name_or_text(&style));
+            let size = style.map(|style| Self::parse_font_size_from_da(&style));
+            let size = size.filter(|size| *size > 0.0);
+            let from_top = kind == Some("Tx") && flags & field_flags::MULTILINE != 0;
+            Some(written(&text, place, size, from_top))
+        })?;
+        let mut letters = words.text.chars();
+        let sign = letters.next().filter(|_| letters.next().is_none());
+        Some(match (kind, sign) {
+            (Some("Btn"), Some(sign))
+                if flags & field_flags::PUSH_BUTTON == 0 && (is_box(sign) || is_tick(sign)) =>
+            {
+                Shows::Button(is_tick(sign))
+            }
+            (Some("Btn"), _) => Shows::Caption(words),
+            _ => Shows::Words(words),
+        })
+    }
+
+    /// Whether a button has a look for each state. One look for all of them shows none.
+    fn has_states(&self, button: &Dict) -> bool {
+        let entry = |dict: &Dict, key: &str| self.resolve_object(dict.get(key)?).ok();
+        let looks = entry(button, "AP").and_then(|looks| entry(looks.as_dict()?, "N"));
+        !matches!(looks, Some(Object::Stream { .. }))
+    }
+
+    /// Whether a viewer shows this check box or radio button as chosen.
+    ///
+    /// All buttons of a group share the value of their field, so it does not tell which one is
+    /// chosen. Each button names the state that is painted for it in `AS`, one of the appearances
+    /// in its `AP` (ISO 32000-1, 12.5.5 and 12.7.4.2.3). One without a state of its own is chosen
+    /// if the value of the field names an appearance of it.
+    pub(crate) fn button_is_chosen(&self, button: &Dict) -> bool {
+        let read = |entry: &Object| self.resolve_object(entry).ok();
+        let own = |key: &str| Self::name_or_text(&read(button.get(key)?)?);
+        let inherited = || Self::name_or_text(&self.resolve_inherited_field_object(button, "V")?);
+        let state = own("AS").or_else(|| own("V"));
+        let alone = state.is_some() || self.has_one_widget(button);
+        let Some(state) = state.or_else(inherited) else {
+            return false;
+        };
+        if state.is_empty() || state.eq_ignore_ascii_case("off") {
+            return false;
+        }
+        let looks = || read(read(button.get("AP")?)?.as_dict()?.get("N")?);
+        match looks() {
+            // Of a state without an appearance nothing is painted.
+            Some(Object::Dictionary(looks)) => looks
+                .get(&state)
+                .and_then(read)
+                .is_some_and(|look| matches!(look, Object::Stream { .. })),
+            _ => alone,
+        }
+    }
+
+    /// Whether no other button belongs to the field of this one.
+    fn has_one_widget(&self, button: &Dict) -> bool {
+        let field = button
+            .get("Parent")
+            .and_then(|field| self.resolve_object(field).ok());
+        let field = field.as_ref().and_then(Object::as_dict);
+        let kids = field.and_then(|field| self.resolve_object(field.get("Kids")?).ok());
+        kids.is_none_or(|kids| kids.as_array().is_none_or(|kids| kids.len() < 2))
+    }
+}
+
+/// The words of a field that has no look, in its middle or from its top on.
+fn written(text: &str, place: &Rect, size: Option<f32>, from_top: bool) -> Words {
+    let size = size.unwrap_or((0.7 * place.height).min(12.0));
+    let size = size.clamp(4.0, 24.0);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let long = text.chars().count() as f32 * 0.5 * size > place.width;
+    let middle = if from_top || long {
+        place.y + place.height - 0.7 * size.min(place.height)
+    } else {
+        place.y + place.height / 2.0
+    };
+    Words {
+        text,
+        middle,
+        size,
+        across: None,
+        painted: false,
+        turned: None,
+    }
+}
+
+/// Put the runs of the fields among those of the page, each where the page itself would have
+/// painted it: before or after the words beside it, and else at the end.
+fn insert(spans: &mut Vec<TextSpan>, runs: Vec<Placed>) {
+    let mut keys: Vec<usize> = spans.iter().map(|s| 3 * s.sequence + 1).collect();
+    let mut places: Vec<usize> = (0..spans.len()).map(|i| 3 * i + 1).collect();
+    for (_, beside) in &runs {
+        let at = |n: usize, follows: bool| 3 * n + if follows { 0 } else { 2 };
+        keys.push(beside.map_or(usize::MAX, |(i, follows)| at(spans[i].sequence, follows)));
+        places.push(beside.map_or(usize::MAX, |(i, follows)| at(i, follows)));
+    }
+    spans.extend(runs.into_iter().map(|(run, _)| run));
+    renumber(spans, keys);
+    let mut all: Vec<_> = places.into_iter().zip(std::mem::take(spans)).collect();
+    all.sort_by_key(|(place, _)| *place);
+    spans.extend(all.into_iter().map(|(_, run)| run));
+}
+
+/// Number the runs of a page anew, in the order of the keys given for them.
+fn renumber(spans: &mut [TextSpan], keys: Vec<usize>) {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| keys[i]);
+    for (n, i) in order.into_iter().enumerate() {
+        spans[i].sequence = n;
+    }
 }
