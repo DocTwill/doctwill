@@ -4976,7 +4976,7 @@ impl FontInfo {
         let result = self
             .char_to_unicode_uncached(char_code, width)
             .or_else(|| self.blank_for_width(char_code, width))
-            .or_else(|| self.text_by_order(char_code))
+            .or_else(|| self.text_by_order(char_code, width))
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {

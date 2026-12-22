@@ -6,7 +6,7 @@ from struct import pack
 import doctwill
 import pytest
 from test_pdf_characters import stream
-from test_pdf_mapping import page
+from test_pdf_mapping import composite, page
 
 TEXT = "The quick brown fox jumps over the lazy dog"
 
@@ -22,7 +22,7 @@ LETTERS = measures("""
 T 611 0 688 a 556 -10 538 b 556 -10 725 c 500 -10 538 d 556 -10 725 e 556 -10 538 f 278 0 724 g 556 -208 537
 h 556 0 725 i 222 0 725 j 222 -208 725 k 500 0 725 l 222 0 725 m 833 0 538 n 556 0 538 o 556 -10 538 p 556 -208 538
 q 556 -208 538 r 333 0 538 s 500 -10 537 t 278 -8 646 u 556 -10 528 v 500 0 528 w 722 0 528 x 500 0 528
-y 500 -208 528 z 500 0 528
+y 500 -208 528 z 500 0 528 ’ 222 465 688
 """)
 
 
@@ -30,6 +30,45 @@ def drawn(c):
     """A letter as a box with its edges."""
     width, low, high = LETTERS[c]
     return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)]]
+
+
+def sfnt(tables):
+    out, payload = pack(">IHHHH", 65536, len(tables), 64, 2, 16 * (len(tables) - 4)), b""
+    for tag, data in sorted(tables.items()):
+        out += pack(">4sIII", tag, 0, 12 + 16 * len(tables) + len(payload), len(data))
+        payload += data + bytes(-len(data) % 4)
+    return out + payload
+
+
+def truetype(glyphs):
+    """A TrueType program with the drawing of a glyph for its place."""
+    count = max(glyphs) + 1
+    glyf, loca, hmtx = b"", pack(">I", 0), b""
+    for place in range(count):
+        width, lines = glyphs.get(place, (500, []))
+        if points := [point for line in lines for point in line]:
+            xs, ys = zip(*points, strict=True)
+            glyf += pack(">hhhhh", len(lines), min(xs), min(ys), max(xs), max(ys))
+            glyf += b"".join(pack(">H", sum(map(len, lines[: at + 1])) - 1) for at in range(len(lines)))
+            glyf += pack(">H", 0) + b"\1" * len(points)
+            for axis in (xs, ys):
+                steps = zip((0, *axis), axis, strict=False)
+                glyf += b"".join(pack(">h", after - before) for before, after in steps)
+            glyf += bytes(-len(glyf) % 4)
+        loca += pack(">I", len(glyf))
+        hmtx += pack(">Hh", width, 0)
+    head = bytearray(54)
+    head[18:20], head[50:52] = pack(">H", 1000), pack(">H", 1)
+    return sfnt(
+        {
+            b"head": bytes(head),
+            b"hhea": pack(">I", 65536) + bytes(30) + pack(">H", count),
+            b"maxp": pack(">IH", 0x5000, count),
+            b"glyf": glyf,
+            b"loca": loca,
+            b"hmtx": hmtx,
+        }
+    )
 
 
 def shown(words, codes, size=2):
@@ -125,3 +164,41 @@ def test_a_few_letters_prove_nothing(tmp_path):
     text, warnings = read(tmp_path / "few.pdf", font, shown("The dog", codes), more)
     assert not text
     assert any("no Unicode mapping" in w for w in warnings)
+
+
+def by_cid(path, text, cids, *, places=None, draws=None, name=b"Orchid"):
+    """Read a text in a composite font with a TrueType program. `cids` tells the CID of a character, `places` the
+    place of a CID in the program, and `draws` the drawing at the place of a character."""
+    letters = sorted(set(text) - {" "})
+    places = places or {cids[c]: cids[c] for c in letters}
+    glyphs = {places[cids[c]]: drawn((draws or {}).get(c, c)) for c in letters}
+    table = b"".join(pack(">H", places.get(cid, 0)) for cid in range(max(places) + 1))
+    font = composite(descriptor=b"/FontDescriptor 7 0 R/CIDToGIDMap 9 0 R").replace(b"Orchid", name)
+    descriptor = b"<</Type/FontDescriptor/FontName/%s/Flags 4/FontFile2 8 0 R>>" % name
+    more = {7: descriptor, 8: stream(truetype(glyphs)), 9: stream(table)}
+    return read(path, font, shown(text, cids, 4), more)
+
+
+def mixed(cids):
+    """Places in the program that say nothing of the characters."""
+    places = random.Random(2).sample(range(1, len(cids) + 1), len(cids))
+    return dict(zip(cids, places, strict=True))
+
+
+def test_a_cid_that_is_the_number_of_the_character(tmp_path):
+    # The forms of the letters prove it. Then it holds for a character without a form too.
+    text = TEXT + " ’Ω"
+    cids = {c: ord(c) for c in sorted(set(text) - {" "})}
+    draws = {"Ω": "m"}
+    found, warnings = by_cid(tmp_path / "unicode.pdf", text, cids, places=mixed(cids.values()), draws=draws)
+    assert found == text
+    assert not warnings
+
+
+def test_a_cid_with_the_form_of_another_letter(tmp_path):
+    letters = sorted(set(TEXT) - {" "})
+    cids = {c: ord(c) for c in letters}
+    draws = dict(zip(letters, random.Random(3).sample(letters, len(letters)), strict=True))
+    found, warnings = by_cid(tmp_path / "other.pdf", TEXT, cids, places=mixed(cids.values()), draws=draws)
+    assert not found
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)

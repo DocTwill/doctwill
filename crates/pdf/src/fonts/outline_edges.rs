@@ -4,7 +4,7 @@
 //! A glyph can call others, and those others again. A few bytes would then keep
 //! us busy without end, so the work for one font has a limit.
 use super::cff_encoding::{cff_outlines, CffOutlines};
-use ttf_parser::{glyf, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
+use ttf_parser::{glyf, hmtx, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
 
 /// Steps of drawing for all glyphs of a font. A letter has about 40 of them.
 const STEPS: u32 = 1 << 18;
@@ -270,6 +270,7 @@ pub(super) struct TrueType<'a> {
     glyphs: glyf::Table<'a>,
     places: loca::Table<'a>,
     data: &'a [u8],
+    widths: Option<hmtx::Table<'a>>,
     em: f32,
     steps: u32,
 }
@@ -291,9 +292,28 @@ impl<'a> Outlines<'a> {
             glyphs: tables.glyf?,
             places: loca::Table::parse(count, format, table(b"loca")?)?,
             data: table(b"glyf")?,
+            widths: tables.hmtx,
             em: tables.head.units_per_em.into(),
             steps: STEPS,
         }))
+    }
+
+    /// How many glyphs the program has.
+    pub fn count(&self) -> u16 {
+        match self {
+            Self::TrueType(font) => font.places.len().saturating_sub(1),
+            Self::Cff(outlines, _) => outlines.glyphs.len().try_into().unwrap_or(u16::MAX),
+        }
+    }
+
+    /// The width that the program gives a glyph, in thousandths of the em. A CFF
+    /// program hides it in the drawing.
+    pub fn width(&self, glyph: u16) -> Option<f32> {
+        let Self::TrueType(font) = self else {
+            return None;
+        };
+        let width = font.widths.as_ref()?.advance(GlyphId(glyph))?;
+        Some(f32::from(width) * 1000. / font.em)
     }
 
     /// The ink of a glyph. `None` if it has none or cannot be read.

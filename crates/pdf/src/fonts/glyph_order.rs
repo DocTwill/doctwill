@@ -3,7 +3,8 @@
 //!
 //! Many programs put a font into a file without saying which glyph is which
 //! character. There is no ToUnicode, and a glyph has a number instead of a name:
-//! a name such as C84. The number is rarely arbitrary. In nearly every font the glyphs stand in the order of the
+//! the code that shows it, or a name such as C84. The number is rarely
+//! arbitrary. In nearly every font the glyphs stand in the order of the
 //! characters, so that one shift leads from the number to the character. It is 0
 //! where the number is the code of the character, and 29 in the fonts of Windows.
 //!
@@ -14,7 +15,7 @@
 //! without a character, and so does a glyph that does not fit its own one,
 //! whatever the others prove.
 use super::character_order::{ascii, ADOBE, WINDOWS};
-use super::font_dict::FontInfo;
+use super::font_dict::{Encoding, FontInfo};
 use super::glyph_likeness::{heights, is_like, is_same, likeness};
 use super::shown_glyphs::{shown_glyphs, Numbering, Shown, NUMBERINGS};
 use std::collections::HashMap;
@@ -113,6 +114,10 @@ impl Reading {
 #[derive(Clone, Debug)]
 pub(super) struct GlyphOrder {
     text: HashMap<u16, char>,
+    /// The CID or the byte that stands for a blank, with a glyph or without one.
+    blank: Option<u16>,
+    /// Whether the CIDs are the numbers of the characters in Unicode.
+    is_unicode: bool,
 }
 
 impl GlyphOrder {
@@ -122,16 +127,17 @@ impl GlyphOrder {
             return None;
         }
         let mut proven = proven(&glyphs).into_iter();
-        let (shift, best) = proven.next()?;
+        let (numbering, shift, best) = proven.next()?;
         let mut latin: HashMap<u16, char> = best.text.iter().copied().collect();
         // Two guesses that both hold and differ prove nothing.
-        let mut others = proven.flat_map(|(_, other)| other.text);
+        let mut others = proven.flat_map(|(_, _, other)| other.text);
         if others.any(|(key, c)| latin.get(&key).is_some_and(|known| *known != c)) {
             return None;
         }
-        // The name of a glyph says more than its form, which a maker is free to
-        // draw.
-        if latin.len() >= 2 * LEAST && 20 * best.misfits.len() <= latin.len() {
+        // The place of a glyph says more than its form, which a maker is free to
+        // draw. A code of one byte can be put to any use.
+        let is_sure = numbering != Numbering::Code || font.subtype == "Type0";
+        if is_sure && latin.len() >= 2 * LEAST && 20 * best.misfits.len() <= latin.len() {
             latin.extend(best.misfits);
         }
         // All figures look alike. In a rare order they can stand one place off the
@@ -140,16 +146,29 @@ impl GlyphOrder {
         if !matches!(shift, 0 | WINDOWS | ADOBE) && !latin.values().any(is_beside) {
             latin.retain(|_, c| !c.is_ascii_digit());
         }
-        Some(Self { text: latin })
+        // The number of the blank is the CID or the byte itself.
+        let is_key = |glyph: &Shown| glyph.numbers[numbering as usize] == Some(glyph.key.into());
+        let blank = u16::try_from(32 - shift).ok();
+        let blank = blank.filter(|_| glyphs.iter().all(is_key));
+        let is_code = numbering == Numbering::Code && font.subtype == "Type0";
+        Some(Self {
+            text: latin,
+            blank,
+            is_unicode: is_code && are_unicode(&glyphs),
+        })
     }
 }
 
 /// The guesses for the characters from `!` to `~` that the glyphs prove, the best
 /// one first.
-fn proven(glyphs: &[Shown]) -> Vec<(i32, Reading)> {
+fn proven(glyphs: &[Shown]) -> Vec<(Numbering, i32, Reading)> {
     let mut proven = Vec::new();
     for numbering in NUMBERINGS {
         for shift in SHIFTS {
+            // A name can count from anywhere. A code is the one of the character.
+            if numbering == Numbering::Code && shift != 0 {
+                continue;
+            }
             let guess = |number: u32| ascii(number, shift);
             let Some(reading) = Reading::new(glyphs, numbering, &guess) else {
                 continue;
@@ -159,28 +178,55 @@ fn proven(glyphs: &[Shown]) -> Vec<(i32, Reading)> {
                 _ => reading.is_proven(2, 3, VERY_ALIKE),
             };
             if is_proven {
-                proven.push((shift, reading));
+                proven.push((numbering, shift, reading));
             }
         }
     }
-    proven.sort_by(|a, b| b.1.rank().total_cmp(&a.1.rank()));
+    proven.sort_by(|a, b| b.2.rank().total_cmp(&a.2.rank()));
     proven
+}
+
+/// Whether the CIDs of a font can be numbers of Unicode, if those of its Latin
+/// letters are. The older codes of Chinese, Japanese and Korean lie among the
+/// ideographs and syllables. A font by Unicode has the quotes, the punctuation or
+/// the letters of these scripts too, which are far from there.
+fn are_unicode(glyphs: &[Shown]) -> bool {
+    let has = |wanted: fn(u16) -> bool| glyphs.iter().any(|glyph| wanted(glyph.key));
+    let is_east = has(|cid| (0x3400..0xe000).contains(&cid));
+    !is_east || has(|cid| matches!(cid, 0x2010..=0x2026 | 0x3001..=0x30ff | 0xff01..=0xff60))
 }
 
 impl FontInfo {
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
-    pub(super) fn text_by_order(&self, code: u32) -> Option<String> {
+    pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
         if self.tex_slots.is_some() || is_pictures(&self.base_font) {
             return None;
         }
+        let key = u16::try_from(code).ok()?;
+        let key = match (&self.code_to_cid, self.subtype == "Type0") {
+            (Some(encoding), true) => encoding.cid_for_width(key, width)?,
+            (None, true) if !matches!(self.encoding, Encoding::Identity) => return None,
+            _ => key,
+        };
         let order = self.glyph_order.get_or_init(|| GlyphOrder::new(self));
-        let text = &order.as_ref()?.text;
-        text.get(&u16::try_from(code).ok()?).map(char::to_string)
+        let order = order.as_ref()?;
+        if order.blank == Some(key) {
+            return Some(" ".to_owned());
+        }
+        let c = order.text.get(&key).copied().or_else(|| {
+            let is_told = |c: &char| *c > '\u{17f}' && !is_none(*c);
+            let c = char::from_u32(key.into()).filter(is_told);
+            c.filter(|_| order.is_unicode)
+        })?;
+        Some(c.to_string())
     }
 
-    /// The character that the file itself tells for a byte.
+    /// The character that the file itself tells for a CID or a byte.
     pub(super) fn told_character(&self, key: u16) -> Option<char> {
+        if self.code_to_cid.is_some() {
+            return None;
+        }
         let text = self.char_to_unicode_uncached(key.into(), 0)?;
         let mut characters = text.chars();
         let c = characters.next().filter(|_| characters.next().is_none())?;
