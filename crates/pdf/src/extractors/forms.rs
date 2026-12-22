@@ -46,8 +46,6 @@ pub mod field_flags {
 /// A box that is ticked and one that is not, as in the form fields of Word.
 pub const TICKED: char = '☒';
 pub const EMPTY: char = '☐';
-/// Squares that a page prints for someone to tick, ticked or not.
-const BOXES: &str = "☐☑☒□▢◻⬜❏❐❑❒⊠⌧🗷🗹⮽";
 /// The name of the font of what a field shows.
 pub(crate) const FIELD_FONT: &str = "FormField";
 /// The marked content of a field: a number above those that a file gives, and its object.
@@ -60,9 +58,13 @@ const MAX_FIELDS: usize = 20_000;
 /// Bytes of the appearances that are read on a page, at most. The values stand for the others.
 const MAX_LOOKS: usize = 1 << 24;
 
-/// Whether this is a box to tick, which tells a reader something without any word.
+/// Whether this is a square that a page prints for someone to tick, ticked or not. It tells a reader
+/// something without any word.
 fn is_box(c: char) -> bool {
-    BOXES.contains(c)
+    matches!(
+        c,
+        '☐'..='☒' | '❏'..='❒' | '□' | '▢' | '◻' | '⬜' | '⊠' | '⌧' | '🗷' | '🗹' | '⮽'
+    )
 }
 
 /// Whether a text has a box to tick in it, as the conversion writes them. It asks for an answer or
@@ -74,7 +76,9 @@ pub fn has_box(text: &str) -> bool {
 /// Whether a line ends in a box to tick. The words before it are what it asks, and nothing of the
 /// next line belongs to them.
 pub fn ends_in_box(line: &str) -> bool {
-    line.trim_end().ends_with([TICKED, EMPTY])
+    // Most lines end in a letter, and are asked no more.
+    !line.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && line.trim_end().ends_with([TICKED, EMPTY])
 }
 
 /// Whether a run is what a field shows.
