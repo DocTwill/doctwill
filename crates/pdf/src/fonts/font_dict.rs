@@ -1277,7 +1277,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff2_ref))
                             })
                             .and_then(|(ff2_stream, ff2_ref)| {
-                                doc.decode_stream_with_encryption(&ff2_stream, ff2_ref)
+                                doc.font_program(&ff2_stream, ff2_ref, false)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile2 stream {}: {}",
@@ -1288,13 +1288,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
+                            .inspect(|data| {
                                 log::info!(
                                     "Font '{}' loaded embedded TrueType font ({} bytes)",
                                     base_font,
                                     data.len()
                                 );
-                                Arc::new(data)
                             });
                         (font_data, true) // TrueType - can have cmaps
                     } else if let Some(ff3_obj) = descriptor_dict.get("FontFile3") {
@@ -1318,7 +1317,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff3_ref))
                             })
                             .and_then(|(ff3_stream, ff3_ref)| {
-                                doc.decode_stream_with_encryption(&ff3_stream, ff3_ref)
+                                doc.font_program(&ff3_stream, ff3_ref, true)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile3 stream {}: {}",
@@ -1329,24 +1328,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
-                                // Wrap raw CFF in OpenType container for ttf-parser
-                                let data = if !data.is_empty() && data[0] == 1 && data.len() > 4 {
-                                    log::info!(
-                                        "Font '{}': Wrapping raw CFF in OpenType ({} bytes)",
-                                        base_font,
-                                        data.len()
-                                    );
-                                    wrap_cff_in_opentype(&data)
-                                } else {
-                                    log::info!(
-                                        "Font '{}' loaded embedded CFF/OpenType font ({} bytes)",
-                                        base_font,
-                                        data.len()
-                                    );
-                                    data
-                                };
-                                Arc::new(data)
+                            .inspect(|data| {
+                                log::info!(
+                                    "Font '{}' loaded embedded CFF/OpenType font ({} bytes)",
+                                    base_font,
+                                    data.len()
+                                );
                             });
                         (font_data, false) // CFF - no TrueType cmap
                     } else if let Some(ff_obj) = descriptor_dict.get("FontFile") {
@@ -1367,7 +1354,7 @@ impl FontInfo {
                                     .map(|obj| (obj, ff_ref))
                             })
                             .and_then(|(ff_stream, ff_ref)| {
-                                doc.decode_stream_with_encryption(&ff_stream, ff_ref)
+                                doc.font_program(&ff_stream, ff_ref, false)
                                     .inspect_err(|e| {
                                         log::warn!(
                                             "Font '{}': failed to decode FontFile stream {}: {}",
@@ -1378,13 +1365,12 @@ impl FontInfo {
                                     })
                                     .ok()
                             })
-                            .map(|data| {
+                            .inspect(|data| {
                                 log::info!(
                                     "Font '{}' loaded embedded Type 1 font ({} bytes)",
                                     base_font,
                                     data.len()
                                 );
-                                Arc::new(data)
                             });
                         (font_data, false) // Type 1 - no TrueType cmap
                     } else {
@@ -2658,7 +2644,7 @@ impl FontInfo {
                         continue;
                     }
                 };
-                let font_data = match doc.decode_stream_with_encryption(&ff_stream, ff_ref) {
+                let font_data = match doc.font_program(&ff_stream, ff_ref, *key == "FontFile3") {
                     Ok(data) => data,
                     Err(e) => {
                         log::warn!(
@@ -2671,28 +2657,13 @@ impl FontInfo {
                     }
                 };
                 if !font_data.is_empty() {
-                    // If this is raw CFF data (FontFile3), wrap it in an OpenType
-                    // container so ttf-parser can parse it.
-                    let font_data = if *key == "FontFile3" && !font_data.is_empty()
-                        && font_data[0] == 1 // CFF version 1
-                        && font_data.len() > 4
-                    {
-                        log::info!(
-                            "Font '{}': Wrapping raw CFF in OpenType container ({} bytes)",
-                            base_font,
-                            font_data.len()
-                        );
-                        wrap_cff_in_opentype(&font_data)
-                    } else {
-                        font_data
-                    };
                     log::info!(
                         "Font '{}': Extracted embedded font from {} ({} bytes)",
                         base_font,
                         key,
                         font_data.len()
                     );
-                    return (has_font_program, Some(Arc::new(font_data)));
+                    return (has_font_program, Some(font_data));
                 }
             }
         }
@@ -2702,7 +2673,7 @@ impl FontInfo {
 
 /// Wrap raw CFF font data in a minimal OpenType container so ttf-parser can parse it.
 /// Creates an OpenType font with `head` and `CFF ` tables (both required by ttf-parser).
-fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
+pub(crate) fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
     let num_tables: u16 = 4; // CFF + head + hhea + maxp
     let search_range: u16 = 32; // largest power of 2 <= numTables*16 = 64 → 32 (2 tables)
     let entry_selector: u16 = 2;

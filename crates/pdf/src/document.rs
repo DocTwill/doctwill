@@ -564,6 +564,10 @@ pub struct PdfDocument {
     /// Arc-wrapped to eliminate deep cloning when populating per-page TextExtractor.
     /// Bounded at 512 entries — TeX PDFs can create unique font objects per page.
     font_cache: Mutex<BoundedEntryCache<ObjectRef, Arc<crate::fonts::FontInfo>>>,
+    pub(crate) font_turns: crate::cache::Turns,
+    /// The programs of fonts that are in use, and whether they are compact ones
+    /// (`/FontFile3`). Fonts with the same program share its bytes.
+    font_programs: Mutex<HashMap<(ObjectRef, bool), std::sync::Weak<Vec<u8>>>>,
     /// Font dictionaries sharing a FontFile2 stream share its parsed
     /// cmap as well. Distinct indirect objects retain separate mappings.
     program_cmaps: Mutex<
@@ -1372,6 +1376,8 @@ impl PdfDocument {
             encrypt_dict_ref: Mutex::new(None),
 
             font_cache: Mutex::new(BoundedEntryCache::new(512)),
+            font_turns: Default::default(),
+            font_programs: Mutex::default(),
             program_cmaps: Mutex::new(BoundedEntryCache::new(512)),
             font_set_cache: Mutex::new(BoundedEntryCache::new(256)),
             font_fingerprint_cache: Mutex::new(BoundedEntryCache::new(256)),
@@ -1696,6 +1702,27 @@ impl PdfDocument {
             // No encryption, use regular decoding
             stream_obj.decode_stream_data()
         }
+    }
+
+    /// The program of a font, ready for the reader of its outlines.
+    pub(crate) fn font_program(
+        &self,
+        stream: &Object,
+        id: ObjectRef,
+        compact: bool,
+    ) -> Result<Arc<Vec<u8>>> {
+        let programs = || self.font_programs.lock_or_recover();
+        let known = programs().get(&(id, compact)).and_then(|p| p.upgrade());
+        if let Some(program) = known {
+            return Ok(program);
+        }
+        let mut program = self.decode_stream_with_encryption(stream, id)?;
+        if compact && program.len() > 4 && program[0] == 1 {
+            program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
+        }
+        let program = Arc::new(program);
+        programs().insert((id, compact), Arc::downgrade(&program));
+        Ok(program)
     }
 
     /// Authenticate with a password to decrypt encrypted PDFs.
@@ -18419,9 +18446,9 @@ impl PdfDocument {
 
         // Resources can be a reference or a dictionary
         let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            self.load_object(res_ref)?
+            &self.load_object(res_ref)?
         } else {
-            resources.clone()
+            resources
         };
 
         let resources_dict = match resources_obj.as_dict() {
@@ -18440,9 +18467,9 @@ impl PdfDocument {
             // Font can be a reference or direct dictionary - need to dereference
             let font_dict_ref = font_obj.as_reference();
             let font_dict_obj = if let Some(font_ref) = font_dict_ref {
-                self.load_object(font_ref)?
+                &self.load_object(font_ref)?
             } else {
-                font_obj.clone()
+                font_obj
             };
 
             // Layer 2: Check font set cache for the /Font dictionary.
@@ -18564,13 +18591,18 @@ impl PdfDocument {
                 for (name, font_obj) in &sorted_font_entries {
                     // If font is a reference, check per-font cache first
                     if let Some(font_ref) = font_obj.as_reference() {
-                        let cached_font_opt =
-                            self.font_cache.lock_or_recover().get(&font_ref).cloned();
-                        if let Some(cached) = cached_font_opt {
+                        let cached_font =
+                            || self.font_cache.lock_or_recover().get(&font_ref).cloned();
+                        if let Some(cached) = cached_font() {
                             extractor.add_font_shared((*name).clone(), cached);
                             continue;
                         }
                         all_from_cache = false;
+                        let _turn = self.font_turns.take(font_ref);
+                        if let Some(cached) = cached_font() {
+                            extractor.add_font_shared((*name).clone(), cached);
+                            continue;
+                        }
                         let font = self.load_object(font_ref)?;
 
                         // Compute identity hash. For Type0 fonts this also
