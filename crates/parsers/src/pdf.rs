@@ -909,7 +909,8 @@ impl Finish {
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
         let whole = || better(md)?.lines();
-        let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
+        let enough = || super::pdf_accents::attach(pdf, i, md).is_none();
+        let ordered = row_order::recover(spans, md, values, whole, enough, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
         let view = complete.as_deref().unwrap_or(view);
