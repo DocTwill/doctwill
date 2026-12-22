@@ -232,6 +232,7 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
 use crate::object::{Object, ObjectRef};
 use crate::pipeline::config::WordBoundaryMode;
+use crate::text::ideographs;
 use crate::text::rtl_line::{self, Painted};
 use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDetector};
 use std::collections::{HashMap, HashSet};
@@ -1553,6 +1554,40 @@ fn written_without_spaces(c: char) -> bool {
             | 0xFF00..=0xFFEF // Half-width and full-width forms
             | 0x20000..=0x3134F // CJK Unified Ideographs Extensions B to G
     )
+}
+
+/// Whether the move at the start of `rest` is a blank between two Chinese or
+/// Japanese characters, told by the gaps beside it. The character spacing moves
+/// the pen as well, and can take back what the array gives.
+fn blank_of_ideographs(buffer: &TjBuffer, rest: &[TextElement]) -> Option<bool> {
+    let font = buffer.cached_font.as_deref()?;
+    let (left, before) =
+        ideographs::end_of(&buffer.unicode, &buffer.char_widths, buffer.font_size)?;
+    let spacing = buffer.char_space / buffer.font_size.abs().max(1e-3);
+    let mut gap = spacing;
+    let mut right = None;
+    // Empty strings hold no place, so a few elements are enough.
+    for element in rest.iter().take(16) {
+        let string = match element {
+            TextElement::Offset(by) => {
+                gap -= by / 1000.0;
+                continue;
+            }
+            TextElement::String(string) => string,
+        };
+        for (code, bytes) in TextCharIter::new(string, Some(font)) {
+            let next = font.glyph_text(u32::from(code), bytes)?.chars().next()?;
+            let Some((right, between)) = right else {
+                right = Some((next, gap)).filter(|(c, _)| ideographs::ideographic(*c));
+                right?;
+                gap = spacing;
+                continue;
+            };
+            let behind = ideographs::tells(right, next, gap);
+            return Some(ideographs::blank(left, right, between, [before, behind]));
+        }
+    }
+    right.map(|(right, gap)| ideographs::blank(left, right, gap, [before, None]))
 }
 
 /// The share of a proportional font's own space glyph that a gap between two
@@ -6721,6 +6756,7 @@ impl<'doc> TextExtractor<'doc> {
         // used below to rescue a narrow word gap the fixed kerning guard
         // suppressed. Computed before the fold consumes the list.
         let line_thresholds = Self::bimodal_line_gap_thresholds(&spans);
+        let blanks = ideographs::blanks_before(&spans);
         let mut merged = Vec::with_capacity(old_len);
         // A line is put together from left to right, each run as it is
         // painted, and is put in reading order when all of it is there. The
@@ -6732,6 +6768,7 @@ impl<'doc> TextExtractor<'doc> {
         let mut filled = f32::MIN;
 
         for (span_idx, mut span) in spans.into_iter().enumerate() {
+            span.blank_before = blanks.get(span_idx).copied().flatten();
             let own = if has_rtl {
                 let words = rtl_line::paint(&mut span);
                 rtl_line::Shows::of(&span, words)
@@ -7163,6 +7200,11 @@ impl<'doc> TextExtractor<'doc> {
                         if gap < limit {
                             space_decision.insert_space = false;
                         }
+                    }
+
+                    // The gaps of a line tell the blanks of Chinese and Japanese text.
+                    if let Some(blank) = span.blank_before {
+                        space_decision.insert_space = blank;
                     }
 
                     // ReversedChars Arabic word-shatter guard (ISO 32000-1
@@ -10122,6 +10164,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_painted: buffer.unturned.take(),
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: buffer.mirrored,
             page_rotation_applied: 0,
             is_invisible: buffer.is_invisible,
@@ -10343,8 +10386,11 @@ impl<'doc> TextExtractor<'doc> {
                                 .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
                                 .is_none_or(|bound| *offset < bound)
                     };
-                    let mut wide =
-                        || wide() && !moves_for_mark(&array[idx..], font.as_deref(), threshold);
+                    let mut wide = || {
+                        wide()
+                            && !moves_for_mark(&array[idx..], font.as_deref(), threshold)
+                            && blank_of_ideographs(&buffer, &array[idx..]).unwrap_or(true)
+                    };
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
@@ -10828,6 +10874,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
             is_invisible: matches!(state.render_mode, 3 | 7)
@@ -11501,6 +11548,7 @@ impl<'doc> TextExtractor<'doc> {
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
             is_invisible: matches!(state.render_mode, 3 | 7),
@@ -11997,6 +12045,7 @@ impl<'doc> TextExtractor<'doc> {
                     rtl_painted: buffer.unturned.take(),
                     rtl_place: None,
                     rtl_glyphs: None,
+                    blank_before: None,
                     mirrored: buffer.mirrored,
                     page_rotation_applied: 0,
                     is_invisible: buffer.is_invisible,

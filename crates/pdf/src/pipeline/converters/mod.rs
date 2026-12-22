@@ -28,6 +28,7 @@ use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
+use crate::text::ideographs::runs_on;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
@@ -602,6 +603,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(p), Some(c)) = (prev_last, curr_first) {
         if matches!((p, c), ('\u{AC00}'..='\u{D7A3}', '\u{AC00}'..='\u{D7A3}')) {
             return gap > threshold;
+        }
+        if let Some(on) = runs_on(prev, current) {
+            return !on;
         }
         let p_cjk = is_cjk_char(p);
         let c_cjk = is_cjk_char(c);

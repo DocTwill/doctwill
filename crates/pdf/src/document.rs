@@ -7469,6 +7469,10 @@ impl PdfDocument {
             return false; // Different lines - no space needed
         }
 
+        if let Some(on) = crate::text::ideographs::runs_on(prev, current) {
+            return !on;
+        }
+
         // CJK scripts (Chinese, Japanese, Korean) do not use spaces between
         // words. If both the tail of prev and the head of current are CJK characters,
         // inserting a space would produce incorrect tokenisation.
@@ -9132,6 +9136,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: None,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -9308,6 +9313,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: None,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -17948,6 +17954,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: w.rtl_place,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
