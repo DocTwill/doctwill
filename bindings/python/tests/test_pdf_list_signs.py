@@ -260,3 +260,10 @@ def test_a_date_in_bold_type_stays_as_it_is(tmp_path: Path):
         (150, 100, "Helvetica", 11, "the kitchen opens"),
     ]
     assert "**19. May 2021** the kitchen opens" in page(tmp_path, runs)
+
+
+def test_a_box_before_an_amount_is_shown_once(tmp_path: Path):
+    """No dash stands before an amount, which would look like a debt. The star is the sign of the item."""
+    lines = [[BEFORE], [0, "  Flour from the mill"], [0, "  $10.00 for the school"], [BEFORE]]
+    text = document(tmp_path, lines, "ABCDEF+Garamond", "❏")
+    assert "\n* $10.00 for the school\n" in text
