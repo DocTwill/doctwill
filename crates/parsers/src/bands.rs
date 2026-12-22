@@ -12,7 +12,6 @@ use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet},
-    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
 };
 
@@ -20,6 +19,9 @@ pub(super) const MAX_ROWS: u32 = 1_048_576;
 pub(super) const MAX_COLUMNS: u32 = 16_384;
 /// A header with its titles is not longer than this.
 const HEADER_ROWS: usize = 6;
+/// Rows of words above the first values of a table that can hold its names. A column that says `end
+/// of row` everywhere makes several cells of every title.
+const WORDS: usize = 16;
 /// Parts of a sheet that are further apart than this are never one table.
 const GAP: usize = 256;
 /// Values stand at most this many empty columns away from their labels.
@@ -39,7 +41,8 @@ pub(super) trait Hiding {
 pub(super) enum Value<'a> {
     Text(&'a str),
     Number(f64),
-    Date,
+    /// With a number that tells it from another date.
+    Date(u64),
     /// Booleans, errors and formulas without a result. They fit any column.
     Other,
 }
@@ -70,16 +73,36 @@ fn fits(found: u8, column: u8) -> bool {
 struct Seen {
     column: u32,
     kind: u8,
-    /// Tells a text from another one, where that matters. The bits of a number.
+    /// Tells a text or a date from another one. The bits of a number.
     words: u64,
     /// A date, or a text with a letter. Only these can name a row.
     names: bool,
+    /// Whether it can name a column: such a cell, a year, or a text such as `2019/20`. A mark such as
+    /// `-` cannot, nor a number that is stored as a text, nor a label such as `Month:`.
+    speaks: bool,
 }
 
 impl Seen {
     fn number(&self) -> Option<f64> {
         (self.kind & (NUMBER | YEAR) != 0).then(|| f64::from_bits(self.words))
     }
+}
+
+/// A number that tells a text from another one. The start of a long text is enough.
+pub(super) fn mark(text: &str) -> u64 {
+    let bytes = &text.as_bytes()[..text.len().min(256)];
+    bytes.chunks(8).fold(text.len() as u64, |mark, chunk| {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let mark = mark ^ u64::from_le_bytes(word);
+        mark.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+    })
+}
+
+/// The cell of a row in this column.
+fn at(cells: &[Seen], column: u32) -> Option<&Seen> {
+    let i = cells.binary_search_by_key(&column, |cell| cell.column);
+    i.ok().map(|i| &cells[i])
 }
 
 /// The first row of a table with several cells, which is where its header would be.
@@ -91,9 +114,7 @@ struct Head {
 
 impl Head {
     fn kind(&self, column: u32) -> u8 {
-        self.cells
-            .binary_search_by_key(&column, |c| c.column)
-            .map_or(0, |i| self.cells[i].kind)
+        at(&self.cells, column).map_or(0, |cell| cell.kind)
     }
     fn repeats(&self, other: &Self) -> bool {
         self.kinds == TEXT
@@ -135,6 +156,11 @@ struct Column {
     cells: usize,
     /// The number of cells that can name their row.
     names: usize,
+    /// The cells below the header: how many are values, how many are words, and what they hold.
+    /// Marks such as `-`, which can stand for a number, do not count.
+    values: usize,
+    words: usize,
+    data: u8,
     count: Count,
     /// Whether a text of its own stands above the head in this column, and whether that text
     /// reaches over the next columns.
@@ -149,6 +175,9 @@ impl Column {
         kinds: 0,
         cells: 0,
         names: 0,
+        values: 0,
+        words: 0,
+        data: 0,
         count: Count::Empty,
         title: false,
         wide: false,
@@ -189,6 +218,43 @@ impl Leap {
 /// left that names the row.
 type Place = (u32, Option<u32>, Option<u32>);
 
+/// A row of words below values. What follows tells whether it belongs to them or begins a table.
+struct Waiting {
+    row: u32,
+    cells: Vec<Seen>,
+    /// Hidden columns with data in this row.
+    hidden: Vec<u32>,
+}
+
+impl Waiting {
+    /// A single text, such as the title of a table. It can have a number before it. What the row
+    /// below says as well in the same column, such as `end of row`, does not count.
+    fn title(&self, below: &Self) -> Option<&Seen> {
+        let own =
+            |cell: &&Seen| at(&below.cells, cell.column).is_none_or(|b| b.words != cell.words);
+        let mut own = self.cells.iter().filter(own);
+        let title = match (own.next(), own.next(), own.next()) {
+            (Some(title), None, _) => title,
+            (Some(number), Some(title), None) if !number.names => title,
+            _ => return None,
+        };
+        Some(title).filter(|title| title.names)
+    }
+    /// Whether it has names for most values of the row below it.
+    fn names(&self, next: &[Seen]) -> bool {
+        let values = next.iter().filter(|cell| cell.kind & VALUES != 0);
+        let named = |cell: &&Seen| at(&self.cells, cell.column).is_some_and(|name| name.speaks);
+        values.clone().filter(named).count() * 2 > values.count()
+    }
+    /// Whether it can hold names for groups of the columns that the row below names: each one stands
+    /// above another name, or at the left of all.
+    fn groups(&self, below: &Self) -> bool {
+        let first = below.cells[0].column;
+        (self.cells.iter())
+            .all(|cell| cell.column < first || at(&below.cells, cell.column).is_some())
+    }
+}
+
 /// Rows without a separating blank row.
 #[derive(Default)]
 pub(super) struct Band {
@@ -209,6 +275,16 @@ pub(super) struct Band {
     second: Option<(u32, bool)>,
     /// What all columns hold below the head.
     below: u8,
+    /// Whether the header has ended. It goes on with rows of words, years and dates below the head.
+    body: bool,
+    /// Whether a column has more than one value below the header.
+    long: bool,
+    /// While the rows of the band are read: the texts that stand alone above the head, and the rows
+    /// of the header below it.
+    titles: Vec<u64>,
+    names: Vec<Vec<Seen>>,
+    /// Whether it begins right below the band above.
+    touches: bool,
 }
 
 /// Consecutive columns and the rows they fill. Hidden columns in between are left out.
@@ -249,6 +325,8 @@ pub(super) struct Bands {
     start: u32,
     separated: bool,
     row: Vec<Seen>,
+    /// The rows of words right above the row at hand.
+    waiting: Vec<Waiting>,
     /// Hidden columns with data in this row.
     aside: (u32, Vec<u32>),
     /// How many hidden rows hold data, the last of them, and one bit for each
@@ -322,7 +400,8 @@ impl Bands {
             self.end_row();
             self.reach(row);
             if std::mem::take(&mut self.separated) {
-                self.bands.push(Band {
+                self.settle();
+                self.open(Band {
                     first: self.start,
                     last: row,
                     ..Default::default()
@@ -331,18 +410,19 @@ impl Bands {
             self.bands.last_mut().unwrap().rows.push(row);
         }
         let band = self.bands.last_mut().unwrap();
-        let (mut words, mut names) = (0, false);
+        let (mut words, mut names, mut speaks) = (0, false, false);
         let kind = match value {
             Value::Text(text) => {
                 let text = text.trim();
                 names = text.contains(char::is_alphabetic);
-                // Only a head is compared by its words. The start of a long text is enough.
-                if band.head.is_none() {
-                    let mut hasher = DefaultHasher::new();
-                    let text = text.as_bytes();
-                    (text.len(), &text[..text.len().min(256)]).hash(&mut hasher);
-                    words = hasher.finish();
-                }
+                speaks = if names {
+                    // `Month:` is the label of the value beside it.
+                    !text.ends_with([':', '：'])
+                } else {
+                    text.contains(|c: char| c.is_ascii_digit())
+                        && doctwill_core::Shown::of(text) != doctwill_core::Shown::Number
+                };
+                words = mark(text);
                 TEXT
             }
             Value::Number(n) => {
@@ -353,8 +433,8 @@ impl Bands {
                     NUMBER
                 }
             }
-            Value::Date => {
-                names = true;
+            Value::Date(date) => {
+                (words, names, speaks) = (date, true, true);
                 DATE
             }
             Value::Other => OTHER,
@@ -364,32 +444,290 @@ impl Bands {
             kind,
             words,
             names,
+            speaks: speaks || kind == YEAR,
         });
         band
+    }
+
+    fn open(&mut self, band: Band) {
+        if let Some(above) = self.bands.last_mut() {
+            (above.titles, above.names) = Default::default();
+        }
+        self.bands.push(band);
     }
 
     fn end_row(&mut self) {
         let Some(band) = self.bands.last_mut() else {
             return;
         };
-        if band.rows.last() == Some(&self.aside.0) {
+        let row = *band.rows.last().unwrap();
+        let aside = self.aside.0 == row;
+        if band.waits(&self.row, &self.waiting) {
+            if self.waiting.len() == HEADER_ROWS {
+                // Titles and names take fewer rows.
+                band.take(self.waiting.remove(0));
+            }
+            let mut waiting = Waiting {
+                row,
+                cells: std::mem::take(&mut self.row),
+                hidden: Vec::new(),
+            };
+            if aside {
+                waiting.hidden.append(&mut self.aside.1);
+            }
+            self.waiting.push(waiting);
+            return;
+        }
+        if !self.row.is_empty() {
+            self.settle();
+        }
+        let band = self.bands.last_mut().unwrap();
+        if aside {
             band.hidden.extend(self.aside.1.drain(..));
         }
         if !self.row.is_empty() {
-            band.observe(&mut self.row);
+            band.observe(row, &mut self.row);
             self.row.clear();
+        }
+    }
+
+    /// Gives the rows that wait to the values above them, or to a table that begins with them.
+    fn settle(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let begins = (self.bands.last()).and_then(|band| band.begins(&self.waiting, &self.row));
+        if begins.is_none()
+            && let Some(band) = self.bands.last_mut()
+            && band.is_form()
+            && (self.waiting.iter().rfind(|row| row.cells.len() > 1))
+                .is_some_and(|names| names.names(&self.row))
+        {
+            band.reopen();
+        }
+        for (i, waiting) in std::mem::take(&mut self.waiting).into_iter().enumerate() {
+            let above = self.bands.last_mut().unwrap();
+            if begins == Some(i) {
+                let first = waiting.row;
+                let at = above.rows.partition_point(|&row| row < first);
+                let mut below = Band {
+                    rows: above.rows.split_off(at),
+                    first,
+                    last: above.last,
+                    touches: true,
+                    ..Default::default()
+                };
+                above.last = first - 1;
+                below.take(waiting);
+                self.open(below);
+            } else {
+                above.take(waiting);
+            }
         }
     }
 
     pub fn finish(mut self) -> Vec<Band> {
         self.end_row();
+        self.settle();
         self.bands
     }
 }
 
 impl Band {
-    fn observe(&mut self, cells: &mut Vec<Seen>) {
-        let row = *self.rows.last().unwrap();
+    /// Whether this is no table so far but a line such as `Level: | 22 | Month: | 3`, whose values
+    /// have no names above them.
+    fn is_form(&self) -> bool {
+        !self.long && !self.top().flatten().any(|cell| self.names_values(cell))
+    }
+
+    /// The first row with several cells and the rows of words below it, up to the first values.
+    fn top(&self) -> impl Iterator<Item = &[Seen]> {
+        let names = self.names.iter().map(Vec::as_slice);
+        self.head.iter().map(|head| &head.cells[..]).chain(names)
+    }
+
+    /// Begins with the header again, because the rows so far are above it.
+    fn reopen(&mut self) {
+        self.body = false;
+        for column in self.columns.values_mut() {
+            (column.values, column.words, column.data) = (0, 0, 0);
+        }
+    }
+
+    fn take(&mut self, mut waiting: Waiting) {
+        self.hidden.extend(waiting.hidden);
+        self.observe(waiting.row, &mut waiting.cells);
+    }
+
+    /// Whether a row below the values of this table can be a title, or the names of another table.
+    /// Years and dates can be names below a title, or where this table has years and dates as well.
+    fn waits(&self, cells: &[Seen], waiting: &[Waiting]) -> bool {
+        let known = |cell: &&Seen| {
+            let mut own = self.top().filter_map(|row| at(row, cell.column));
+            own.any(|own| own.words == cell.words || own.kind & cell.kind & !TEXT != 0)
+        };
+        self.body
+            && !cells.is_empty()
+            && cells.iter().all(|cell| cell.kind & LABELS != 0)
+            && (!waiting.is_empty()
+                || cells.iter().all(|cell| cell.kind == TEXT)
+                || cells.iter().filter(known).nth(1).is_some())
+    }
+
+    /// The rows of the header, each with the number of rows above it. Below the first one, a row of
+    /// words belongs to it if it names a column of values that no row above names. Otherwise it can
+    /// be the first row with data, such as `Ulm | n/a | n/a`.
+    fn header(&self) -> Vec<(usize, &[Seen])> {
+        let mut header = Vec::new();
+        let mut above: Vec<&[Seen]> = Vec::new();
+        for (i, row) in self.top().enumerate() {
+            let names = |cell: &Seen| {
+                let named = |row: &&[Seen]| at(row, cell.column).is_some_and(|name| name.speaks);
+                self.names_values(cell) && !above.iter().any(named)
+            };
+            if i == 0 || row.iter().any(names) {
+                header.push((i, row));
+            }
+            above.push(row);
+        }
+        header
+    }
+
+    /// Which of the rows between the values of this table and the row `next` begins another table,
+    /// if one does. That table has names of its own, or the ones of this table below another title.
+    fn begins(&self, waiting: &[Waiting], next: &[Seen]) -> Option<usize> {
+        let several = |row: &Waiting| row.cells.len() > 1;
+        let header = self.header();
+        let same = |own: &[Seen], cell: &Seen| {
+            cell.speaks && at(own, cell.column).is_some_and(|own| own.words == cell.words)
+        };
+        let named = |cell: &Seen| header.iter().any(|(_, own)| same(own, cell));
+        // This also knows the rows of words between the names and the first values.
+        let says = |cell: &Seen| self.top().any(|own| same(own, cell));
+        // The first row that says again what one of the header says, and the number of the latter.
+        let again = |row: &Waiting| {
+            let own = header.iter().find(|(_, own)| {
+                let found = || row.cells.iter().filter(|cell| same(own, cell));
+                let count = found().count();
+                let name = found().find(|cell| self.names_values(cell));
+                count > 1
+                    && count * 2 >= row.cells.len()
+                    && name.is_some_and(|name| {
+                        // The same word in several columns behind the label, such as `n/a`, is a value.
+                        let label = row.cells[0].column;
+                        let rest = |cell: &&Seen| ![label, name.column].contains(&cell.column);
+                        let mut rest = found().filter(rest).peekable();
+                        rest.peek().is_none() || rest.any(|cell| cell.words != name.words)
+                    })
+            });
+            own.map(|&(above, _)| above)
+        };
+        let mut rows = waiting.iter().enumerate();
+        let again = rows.find_map(|(i, row)| Some((i, again(row)?)));
+        let last = match again {
+            Some((i, _)) => i,
+            None => waiting.iter().rposition(several)?,
+        };
+        // The outer names of its columns stand above, and up to three lines of titles.
+        let outer = waiting[..last].iter().rev().enumerate();
+        let outer = outer.take_while(|(i, row)| {
+            let known = again.is_some_and(|(_, own)| *i < own);
+            several(row)
+                && row.groups(&waiting[last - i])
+                && (known || row.cells.iter().any(|cell| self.is_new(cell)))
+        });
+        let first = last - outer.count();
+        // Such a line at the right edge holds the number of a page, or the unit below a title.
+        let edge = waiting[last].cells.last().map_or(0, |cell| cell.column);
+        let title = |at: usize| waiting[at].title(&waiting[at + 1]);
+        let lines = (0..first)
+            .rev()
+            .take(3)
+            .take_while(|&at| title(at).is_some());
+        let top = (lines.min().unwrap_or(first)..first)
+            .find(|&at| title(at).is_some_and(|title| title.column < edge))
+            .unwrap_or(first);
+        let begins = if again.is_some() {
+            // The same header once more, as at the top of the next printed page, changes nothing.
+            let other = |cell: &Seen| cell.speaks && !says(cell);
+            let renamed = || {
+                let below = waiting[last + 1..].iter().filter(|row| several(row));
+                (waiting[first..=last].iter().flat_map(|row| &row.cells)).any(other)
+                    || (below.flat_map(|row| &row.cells))
+                        .any(|cell| self.names_values(cell) && other(cell))
+            };
+            // Words in every second row, such as `D | Fair` above `48.6 | 50`, are values.
+            let rare = |cell: &Seen| {
+                let column = self.columns.get(&cell.column);
+                named(cell) && column.is_some_and(|c| c.values > 1 && c.values >= c.words * 4)
+            };
+            (top..first)
+                .filter_map(title)
+                .any(|title| !self.titles.contains(&title.words) && !says(title))
+                || waiting[last].cells.iter().any(rare) && renamed()
+        } else {
+            let known = waiting[first..=last].iter().any(|row| named(&row.cells[0]));
+            self.renamed(&waiting[first..=last], next, top < first, known)
+        };
+        begins.then_some(top)
+    }
+
+    /// Whether a cell can be the name of values: its column holds values of another kind, such as
+    /// numbers below a word or a year, and few words.
+    fn names_values(&self, cell: &Seen) -> bool {
+        let column = self.columns.get(&cell.column);
+        cell.speaks
+            && column.is_some_and(|column| {
+                column.data & VALUES & !cell.kind != 0 && column.values >= column.words * 2
+            })
+    }
+
+    /// Whether this is the first cell of its kind among the values of its column: a word below
+    /// numbers, or a year below amounts.
+    fn is_new(&self, cell: &Seen) -> bool {
+        let kinds = if cell.kind == TEXT { TEXT } else { LABELS };
+        let column = self.columns.get(&cell.column);
+        cell.speaks && column.is_none_or(|column| column.data & kinds == 0)
+    }
+
+    /// Whether these rows name the columns of the values `next` below them, as the first words among
+    /// the numbers of several columns. Below a title that is proof enough. Without one, the first
+    /// column must have the same name as before, if that is `known`, or none, as remarks in place of
+    /// the values of a row stand behind its label.
+    fn renamed(&self, names: &[Waiting], next: &[Seen], titled: bool, known: bool) -> bool {
+        // A word that several columns share, such as `n/a`, is a value.
+        let differ = |row: &Waiting| {
+            let mut words: Vec<_> = row.cells.iter().map(|cell| cell.words).collect();
+            words.sort_unstable();
+            words.windows(2).all(|pair| pair[0] != pair[1])
+        };
+        let Some(last) = names.last().filter(|names| names.names(next)) else {
+            return false;
+        };
+        let (mut values, mut new, mut long) = (0, 0, false);
+        for cell in next.iter().filter(|cell| cell.kind & VALUES != 0) {
+            values += 1;
+            if at(&last.cells, cell.column).is_some_and(|name| self.is_new(name)) {
+                new += 1;
+                let above = self.columns.get(&cell.column);
+                long |= above.is_some_and(|column| column.values > 1);
+            }
+        }
+        let unlabelled = known
+            || names.iter().any(|row| {
+                let column = self.columns.get(&row.cells[0].column);
+                column.is_none_or(|column| column.names * 2 < column.cells)
+            });
+        let years = (names.iter().flat_map(|row| &row.cells)).any(|cell| cell.kind != TEXT);
+        let proof = match (titled, new) {
+            (true, 1) => values == 1 && unlabelled,
+            (true, _) => new > 1 && (unlabelled || !years),
+            (false, _) => new > 1 && unlabelled && long,
+        };
+        proof && names.iter().any(differ)
+    }
+
+    fn observe(&mut self, row: u32, cells: &mut Vec<Seen>) {
         let next = |a: &Seen, b: &Seen| {
             let (a, b) = (a.number(), b.number().filter(|_| b.column == a.column + 1));
             a.is_some_and(|n| n.fract() == 0.0 && b == Some(n + 1.0))
@@ -406,11 +744,18 @@ impl Band {
         // Values can have a head of text. A head with values is data as well.
         below |= several && kinds != TEXT;
         self.leap(cells, below);
+        self.body |= below && (kinds & !LABELS != 0 || self.names.len() == WORDS);
         for cell in cells.iter() {
             let column = self.columns.entry(cell.column).or_insert(Column::EMPTY);
             column.add(row, row, if below { cell.kind } else { 0 });
             column.cells += 1;
             column.names += usize::from(below && cell.names);
+            if self.body && (cell.kind != TEXT || cell.speaks) {
+                column.values += usize::from(cell.kind & VALUES != 0);
+                column.words += usize::from(cell.kind == TEXT);
+                column.data |= cell.kind;
+                self.long |= column.values > 1;
+            }
             column.title |= self.head.is_none() && !several;
             if let Some(n) = cell.number().filter(|_| below) {
                 column.count = column.count.then(Count::Up(n, n));
@@ -426,9 +771,19 @@ impl Band {
                     kinds,
                     cells: std::mem::take(cells),
                 });
+            } else if self.titles.len() < HEADER_ROWS {
+                self.titles.push(cells[0].words);
             }
-        } else if several && self.second.is_none() {
+            return;
+        }
+        if several && self.second.is_none() {
             self.second = Some((row, kinds == TEXT));
+        }
+        if !self.body {
+            if let [title] = &cells[..] {
+                self.titles.push(title.words);
+            }
+            self.names.push(std::mem::take(cells));
         }
     }
 
@@ -716,6 +1071,20 @@ impl Band {
     }
 }
 
+/// The first rows of the tables that begin right below the values of another one, among cells in
+/// reading order.
+pub(super) fn touching<'a>(cells: impl Iterator<Item = (u32, u32, Value<'a>)>) -> Vec<u32> {
+    let mut bands = Bands::default();
+    for (row, column, value) in cells {
+        bands.cell(row, column, value);
+    }
+    let bands = bands.finish().into_iter();
+    bands
+        .filter(|band| band.touches)
+        .map(|band| band.first)
+        .collect()
+}
+
 /// The merged ranges of a sheet without the ones that overlap another. A cell belongs to one
 /// merged range at most, and a spreadsheet shows only one; a file that puts a cell in two
 /// contradicts itself. The range that starts first in reading order keeps the cell, as in ODS
@@ -828,8 +1197,9 @@ pub(super) fn merge(
     }
     let mut grouped: Vec<Band> = Vec::new();
     for band in bands {
+        // A merged range can reach from one table into the one that begins right below it.
         if let Some(above) = grouped.last_mut()
-            && above.last + 1 >= band.first
+            && above.last + u32::from(!band.touches) >= band.first
         {
             above.absorb(band);
         } else {
@@ -1363,7 +1733,7 @@ mod tests {
         bands.hidden_row(5);
         bands.hidden_row(2);
         bands.hidden_column(1, 7);
-        bands.cell(6, 0, Value::Date);
+        bands.cell(6, 0, Value::Date(45_000));
         bands.hidden_row(7);
         bands.cell(8, 0, Value::Other);
         let bands = bands.finish();

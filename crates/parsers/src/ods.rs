@@ -50,7 +50,7 @@ impl Cell<'_> {
             Some("float" | "currency" | "percentage") => {
                 number(self.node).map_or(bands::Value::Other, bands::Value::Number)
             }
-            Some("date" | "time") => bands::Value::Date,
+            Some("date" | "time") => bands::Value::Date(bands::mark(&self.text)),
             Some("boolean") => bands::Value::Other,
             _ => bands::Value::Text(&self.text),
         }

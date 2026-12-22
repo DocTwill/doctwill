@@ -486,6 +486,236 @@ def test_names_reach_only_rows_that_fit_them(tmp_path):
     assert (table["headers"], table["header_table"]) == (["Office", "Open", "Shut"], 1)
 
 
+def below(*rows, top=(["Site", "Rent", "Wages", "Fuel"],)):
+    """A table of numbers with these rows right below it, then two more rows of numbers."""
+    values = [["Ulm", 120.5, 310.25, 7.5], ["Jena", 98.75, 287.5, 6.25], ["Trier", 77.5, 201.25, 9]]
+    rows = [*top, *values, *rows, ["Celle", 14.5, 22.25, 3.5], ["Gotha", 9.75, 17.5, 4]]
+    return {n: row for n, row in enumerate(rows, 1)}
+
+
+@pytest.mark.parametrize("make", [book, ods])
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        # A title and names of its own
+        ([["Staff"], ["Office", "Clerks", "Drivers", "Guards"]], 2),
+        ([["Staff"], ["(persons)"], ["Office", "Clerks", "Drivers", "Guards"]], 3),
+        ([["Staff"], ["", "", "", "persons"], ["Office", "Clerks", "Drivers", "Guards"]], 3),
+        # Two rows of names, whose lower one says the same twice
+        ([["Staff"], ["Office", "Town", "", "Land"], ["", "Men", "Women", "Men"]], 3),
+        # Some of the same names again, and all of them below another title or beside another corner
+        ([["Office", "Rent", "Wages", "Guards"]], 1),
+        ([["Last year"], ["Site", "Rent", "Wages", "Fuel"]], 2),
+        ([["Closed sites", "Rent", "Wages", "Fuel"]], 1),
+        # Names without a title, below the name that the labels have, or below none
+        ([["Site", "Clerks", "Drivers", "Guards"]], 1),
+        ([["", "Clerks", "Drivers", "Guards"]], 1),
+    ],
+)
+def test_names_below_the_values_of_a_table_begin_another_one(tmp_path, make, rows, header):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    doc = make(path, below(*rows))
+    assert ranges(doc) == ["A1:D4", f"A5:D{6 + len(rows)}"]
+    upper, lower = doc.tables
+    assert (upper["headers"], upper["header_rows"]) == (["Site", "Rent", "Wages", "Fuel"], [1])
+    assert lower["header_rows"][-1] == header
+    assert [name.split(" / ")[-1] for name in lower["headers"][1:]] == rows[-1][1:]
+    # A passage about the lower table says its title and its names above the rows
+    (text,) = [c["text"] for r in doctwill.ingest(str(path)) for c in r.chunks if "Celle" in c["text"]]
+    above = text[: text.index("Celle")]
+    for cell in filter(None, [rows[0][0], *rows[-1]]):
+        assert above.rindex(cell) > above.find("Trier")
+
+
+@pytest.mark.parametrize("year", [int, str])
+def test_a_second_row_of_names_that_comes_again_brings_the_row_above_it_along(tmp_path, year):
+    names = ["Site", "Rent", "Wages", "Fuel"]
+    above, again = (["", year(n), "", year(n)] for n in (2023, 2024))
+    doc = book(tmp_path / "t.xlsx", below(again, names, top=(above, names)))
+    assert ranges(doc) == ["A1:D5", "A6:D9"]
+    for table, n in zip(doc.tables, (2023, 2024), strict=True):
+        assert table["header_rows"] == [1, 2]
+        assert table["headers"] == ["Site", f"{n} / Rent", "Wages", f"{n} / Fuel"]
+
+
+@pytest.mark.parametrize(
+    ("top", "again", "cut"),
+    [
+        # The names stand below a line of a form
+        (
+            [["Level:", 22, "Month:", 3], ["Site", "Rent", "Wages", "Fuel"]],
+            [["Site", "Clerks", "Wages", "Guards"]],
+            5,
+        ),
+        (
+            [["Entity:", "Ulm", "Month:", "May"], ["Site", "Rent", "Wages", "Fuel"]],
+            [["Site", "Clerks", "Wages", "Guards"]],
+            5,
+        ),
+        # A title has its number in a cell of its own
+        (
+            [["1.", "Costs"], ["Site", "Rent", "Wages", "Fuel"]],
+            [["2.", "Staff"], ["Site", "Rent", "Men", "Women"]],
+            5,
+        ),
+        # The last column says the same in every row, also beside the lines above the names
+        (
+            [
+                *([f"Line {n}", "", "", "end of row"] for n in range(9)),
+                ["Site", "Rent", "Wages", "end of row"],
+            ],
+            [["2019-20", "", "", "end of row"], ["Site", "Rent", "Wages", "end of row"]],
+            13,
+        ),
+        (
+            [["Costs", "", "", "end of row"], ["Site", "Rent", "Wages", "end of row"]],
+            [["Staff", "", "", "end of row"], ["Office", "Clerks", "Guards", "end of row"]],
+            5,
+        ),
+    ],
+)
+def test_lines_above_the_names_do_not_hide_them(tmp_path, top, again, cut):
+    rows = below(*again, top=top)
+    if top[-1][-1] == "end of row":
+        rows = {n: [*row[:3], "end of row"] for n, row in rows.items()}
+    doc = book(tmp_path / "t.xlsx", rows)
+    assert ranges(doc) == [f"A1:D{cut}", f"A{cut + 1}:D{len(rows)}"]
+    assert [name.split(" / ")[-1] for name in doc.tables[1]["headers"][1:]] == again[-1][1:]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Marks and remarks in place of the values of a row
+        [["Worms", "n/a", "n/a", "n/a"]],
+        [["Worms", "c", "x", "c"]],
+        [["Worms", "-", "..", "*"]],
+        [["Worms", "closed", "not yet known", "see note"]],
+        [["Worms", "closed", "not yet known", "see note"], ["Bonn", "sold", "moved", "let"]],
+        # The same below the title of a group
+        [["Closed sites"], ["Worms", "n/a", "n/a", "n/a"]],
+        # A title alone, a line of text, and years below a title that belong to a label
+        [["Closed sites"]],
+        [["Source: survey", "of the sites"]],
+        [["Closed sites"], ["Opened", 1999, 2005, 2011]],
+        # The header again, as on the next printed page
+        [["Site", "Rent", "Wages", "Fuel"]],
+        [["", "", "", "page 2"], ["Site", "Rent", "Wages", "Fuel"], ["Worms", "-", "-", "-"]],
+    ],
+)
+def test_words_in_place_of_values_begin_no_table(tmp_path, rows):
+    path = tmp_path / "t.xlsx"
+    doc = book(path, below(*rows))
+    assert ranges(doc) == [f"A1:D{6 + len(rows)}"]
+    assert doc.tables[0]["headers"] == ["Site", "Rent", "Wages", "Fuel"]
+    # Nor in a passage that is long enough for several search units
+    long = {
+        n: row for n, row in enumerate([row for _ in range(30) for row in below(*rows, top=()).values()], 2)
+    }
+    doc = book(path, {1: ["Site", "Rent", "Wages", "Fuel"], **long})
+    units = [u["excerpt"] for r in doctwill.ingest(str(path)) for c in r.chunks for u in c.units]
+    assert len(units) > 3 and all("Wages" in text for text in units)
+
+
+@pytest.mark.parametrize(
+    ("top", "row", "again"),
+    [
+        (["Site", "Rent", "Wages", "Fuel"], ["Worms", "c", "x", "c"], ["Bonn", "c", "x", "c"]),
+        (["", "Rent", "Wages", "Fuel"], ["Worms", "c", "x", "c"], ["Bonn", "c", "x", "c"]),
+        (["Land", "Town", "Quarter", "Homes"], ["DE", "Ulm", "West", "n/a"], ["DE", "Ulm", "Mitte", "n/a"]),
+        (["Site", "Code", "Class", "Open"], ["Worms", "0241", "1.1D", "No"], ["Bonn", "0241", "1.1D", "No"]),
+    ],
+)
+def test_a_first_row_without_values_is_no_second_row_of_names(tmp_path, top, row, again):
+    values = [[name, "Ulm", kind, 7.5 + n] for n, (name, kind) in enumerate(zip("DE", "FG", strict=True))]
+    if top[1] in ("Rent", "Code"):
+        values = [["Ulm", 120.5, 310.25, 7.5], ["Jena", 98.75, 287.5, 6.25]]
+    if top[1] == "Code":
+        values = [["Ulm", "0360", "1.1B", "Yes"], ["Jena", 33, 5.1, "No"]]
+    rows = [top, row, *values, again, *values, again, *values]
+    doc = book(tmp_path / "t.xlsx", dict(enumerate(rows, 1)))
+    assert ranges(doc) == ["A1:D10"]
+
+
+def test_words_in_every_second_row_begin_no_table(tmp_path):
+    # Each year has its marks above its figures
+    rows, marks = {}, ["Poor", "Fair", "Good", "Fair", "Fair", "Poor"]
+    for n, mark in enumerate(marks):
+        rows[2 * n + 1] = ["", "ABCDEF"[n], "Fair", mark]
+        rows[2 * n + 2] = [2015 + n, 48.7 - n, 40 + n, 3.25 + n]
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:D12"]
+
+
+def test_a_header_with_a_row_of_numbers_begins_no_table_on_the_next_page(tmp_path):
+    header = [
+        ["", "Method", "ICP", "ICP", "XRF"],
+        ["", "Element", "Au", "As", "Fe"],
+        ["", "Limit", 0.5, 0.1, 0.01],
+        ["Sample", "Part", "ppb", "ppm", "%"],
+    ]
+    data = [[f"S-{n}", "Bulk", n + 0.5, 2 * n, n / 8] for n in range(1, 13)]
+    rows = [*header, *data[:6], *header, *data[6:]]
+    doc = book(tmp_path / "t.xlsx", dict(enumerate(rows, 1)))
+    assert ranges(doc) == ["A1:E20"]
+
+
+def test_marks_in_place_of_numbers_that_are_stored_as_texts_begin_no_table(tmp_path):
+    # The first row has marks as well, and only one column holds true numbers
+    marks = {r: [label, "c", "c", "c", "c"] for r, label in ((1, "Asphalt"), (5, "Lamps"), (6, "Boilers"))}
+    rows = {r: marks.get(r, [f"Paint {r}", 90.5 + r, *(f"{r}{k}.5" for k in range(3))]) for r in range(1, 10)}
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:E9"]
+
+
+def test_counts_with_their_share_below_the_names_are_no_names(tmp_path):
+    rows = [
+        ["", "England", "Wales"],
+        ["Men treated", "5,864 [HES]", "284 [NPCA]"],
+        ["Open", "724 (12%)", "59 (24%)"],
+        ["Missing", "-", 41],
+        ["Margins", "NPCA", "NPCA"],
+        ["Negative", "1,979 (69%)", "155 (69%)"],
+        ["Unknown", 2639, 59],
+        ["Radiotherapy"],
+        ["Men treated", "13,978 [RTDS]", "631 [NPCA]"],
+        ["Primary", "12,156 (87%)", "580 (92%)"],
+        ["Missing", 190, 1],
+    ]
+    assert ranges(book(tmp_path / "t.xlsx", dict(enumerate(rows, 1)))) == ["A1:C11"]
+
+
+def test_a_title_that_every_page_repeats_begins_no_table(tmp_path):
+    top = ["Costs"], ["Site", "Rent", "Wages", "Fuel"]
+    assert ranges(book(tmp_path / "t.xlsx", below(*top, top=top))) == ["A1:D9"]
+
+
+def test_a_first_remark_among_the_values_of_one_column_begins_no_table(tmp_path):
+    rows = {n: row[:2] for n, row in below(["Closed sites"], ["Worms", "unknown"]).items()}
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:B8"]
+    # The number of an entry and one remark in its column of amounts
+    rows = {n: [f"{n}.", *row] for n, row in below(["Worms", "9.73 per m2"]).items()}
+    assert ranges(book(tmp_path / "u.xlsx", rows)) == ["A1:E7"]
+
+
+def test_dates_that_two_rows_share_are_no_names(tmp_path):
+    day = dt.date(2014, 4, 1)
+    rows = {
+        1: ["Jo Moor", "Director", day, "Lunch"],
+        2: ["Jo Moor", "Director", day, "Dinner"],
+        3: ["Jo Moor", "Director", dt.date(2014, 5, 2), "Drinks"],
+        4: ["Al Rutnam", "Secretary", day, "Dinner"],
+        5: ["Al Rutnam", "Secretary", day, "Lunch"],
+    }
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:D5"]
+
+
+def test_a_merge_that_reaches_into_the_next_table_keeps_both_together(tmp_path):
+    rows = below(["Staff"], ["", "Clerks", "Drivers", "Guards"])
+    assert ranges(book(tmp_path / "t.xlsx", rows)) == ["A1:D4", "A5:D8"]
+    rows = {n: [None, *row] for n, row in rows.items()}
+    doc = book(tmp_path / "u.xlsx", rows, then=lambda wb, s: s.merge_range("A2:A8", "North"))
+    assert ranges(doc) == ["A1:E8"]
+
+
 def test_numbers_that_count_up_over_the_columns_are_a_header(tmp_path):
     rows = {
         1: ["Plan", "April", "May", "Year 1", "2", "3"],

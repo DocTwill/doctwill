@@ -2,12 +2,13 @@
 //!
 //! `bands` cuts a sheet at blank rows and columns. A form or a dashboard needs more: tables stand
 //! beside each other in rows that are never blank together, and a header in the middle starts a new
-//! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers. A
-//! plain table has none and stays whole.
+//! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
+//! words that `bands` takes for the names of another table. A plain table has none and stays whole.
 use super::{
     layout::{Line, cell_at, is_label},
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
+use crate::bands::{self, Value};
 use calamine::Dimensions;
 
 /// Lines below a name that show what its column holds.
@@ -37,6 +38,7 @@ struct Run {
 
 struct Cutter<'a, 'b> {
     book: &'a Book,
+    sheet: &'a Sheet,
     merges: &'b [Dimensions],
     parts: Vec<Part<'a>>,
 }
@@ -165,6 +167,7 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
     }
     let mut cutter = Cutter {
         book,
+        sheet,
         merges: &block.merges,
         parts: Vec::new(),
     };
@@ -173,9 +176,15 @@ pub(super) fn parts<'a>(book: &'a Book, sheet: &'a Sheet, block: &Block) -> Vec<
     } else {
         lines
     };
+    // `bands` has read the rows as a whole. Beside another table, each one needs a look of its own.
+    let beside = groups.len() > 1;
     for (left, right, rows) in groups {
         let lines = read(sheet, &block.rows[rows], left, right);
-        cutter.cut(lines, Vec::new(), 0);
+        if beside {
+            cutter.stacked(lines, Vec::new(), 0);
+        } else {
+            cutter.cut(lines, Vec::new(), 0);
+        }
     }
     cutter.parts
 }
@@ -218,7 +227,7 @@ impl<'a> Cutter<'a, '_> {
     }
 
     /// Names in the middle of a table: side by side, in a look of their own and above numbers or
-    /// below an empty row, or a line of words between lines of numbers.
+    /// below an empty row.
     fn runs(&self, lines: &[Line<'a>]) -> Vec<Run> {
         let mut runs = Vec::new();
         // The look of names says nothing where rows among the others have it, as every second one
@@ -273,37 +282,30 @@ impl<'a> Cutter<'a, '_> {
                 }
                 from = to;
             }
-            let none = runs.last().is_none_or(|run| run.line != i);
-            if none
-                && i > 0
-                && cells.len() > 2
-                && cells.iter().all(|c| c.kind == Kind::Text)
-                && self.interrupts(line, &lines[..i], &lines[i + 1..])
-            {
-                runs.push(Run {
-                    line: i,
-                    left: cells[0].column,
-                    right: cells[cells.len() - 1].column,
-                    whole: true,
-                });
-            }
         }
         runs
     }
 
-    /// Words in columns that hold numbers before and after them.
-    fn interrupts(&self, line: &Line<'a>, above: &[Line<'a>], below: &[Line<'a>]) -> bool {
-        let (Some(before), Some(after)) = (above.last(), below.first()) else {
-            return false;
-        };
-        let numbers = |line: &Line<'a>, column| {
-            cell_at(line, column).is_some_and(|cell| cell.kind == Kind::Number)
-        };
-        line.cells
-            .iter()
-            .filter(|cell| numbers(before, cell.column) && numbers(after, cell.column))
-            .count()
-            > 1
+    /// Cuts lines beside another table where `bands` would cut a sheet that holds nothing else.
+    fn stacked(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
+        let sheet = self.sheet;
+        let cells = lines.iter().flat_map(|line| line.cells).map(|cell| {
+            let value = match cell.kind {
+                Kind::Text => Value::Text(sheet.shown(cell)),
+                Kind::Number => Value::Number(cell.number),
+                Kind::Date => Value::Date(cell.number.to_bits()),
+                _ => Value::Other,
+            };
+            (cell.row, cell.column, value)
+        });
+        let cuts: Vec<usize> = (bands::touching(cells).into_iter())
+            .map(|row| lines.partition_point(|line| line.row < row))
+            .collect();
+        if cuts.is_empty() {
+            self.cut(lines, titles, depth);
+        } else {
+            self.pieces(&lines, &cuts, titles, depth);
+        }
     }
 
     fn is_title(&self, line: &Line<'a>) -> bool {
@@ -354,8 +356,8 @@ impl<'a> Cutter<'a, '_> {
             let mut shared = titles;
             shared.extend(lines[..top].iter().flat_map(|line| line.cells));
             let body = &lines[top..];
-            self.cut(slice(body, 0, left), shared.clone(), depth + 1);
-            self.cut(slice(body, right, u32::MAX), shared, depth + 1);
+            self.stacked(slice(body, 0, left), shared.clone(), depth + 1);
+            self.stacked(slice(body, right, u32::MAX), shared, depth + 1);
             return;
         }
         self.parts.push(Part { lines, titles });
