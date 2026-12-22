@@ -130,12 +130,16 @@ impl Format {
         )
     }
 
+    /// Whether a batch reads a file with this name from a folder or an archive: the endings that
+    /// [Format::detect] knows, and those of templates, add-ins and flat XML files. The content of the
+    /// latter says what they are.
+    #[doc(hidden)]
+    pub fn is_read_in_batch(path: &Path) -> bool {
+        Self::detect(path).is_ok() || KNOWN_BY_CONTENT.contains(&ending(path).as_str())
+    }
+
     pub fn detect(path: &Path) -> Result<Self> {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let ext = ending(path);
         Ok(match ext.as_str() {
             "txt" | "text" | "log" => Self::Txt,
             "md" | "markdown" => Self::Md,
@@ -192,6 +196,18 @@ impl Format {
             _ => return Err(Error::Unsupported(ext)),
         })
     }
+}
+
+/// Endings of templates, add-ins, master documents and flat XML files of Excel, PowerPoint and
+/// OpenDocument programs.
+const KNOWN_BY_CONTENT: [&str; 14] = [
+    "xltx", "xltm", "xlam", "xlt", "xla", "ppa", "ott", "odm", "oth", "ots", "otp", "fodt", "fods",
+    "fodp",
+];
+
+fn ending(path: &Path) -> String {
+    let ending = path.extension().and_then(|s| s.to_str());
+    ending.unwrap_or("").to_ascii_lowercase()
 }
 
 /// Resource limits for one document or batch. Byte limits use binary units.
@@ -678,6 +694,7 @@ impl Builder {
             _ => (),
         }
     }
+    #[inline]
     pub fn append(&mut self, text: &str) -> Result<()> {
         if text.len()
             > self

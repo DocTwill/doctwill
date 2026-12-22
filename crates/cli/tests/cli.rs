@@ -24,6 +24,34 @@ fn batch_output_is_json_lines_even_when_one_member_fails() {
 }
 
 #[test]
+fn batch_reads_the_templates_and_flat_files_of_a_folder() {
+    let flat = concat!(
+        r#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" "#,
+        r#"xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" "#,
+        r#"office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text>"#,
+        "<text:p>Bolts</text:p></office:text></office:body></office:document>"
+    );
+    let folder = tempfile::tempdir().unwrap();
+    // The content says what a file is, but the name says whether a folder gives it.
+    for name in ["a.OTT", "b.bak", "c.fodt", "d.xlam"] {
+        fs::write(folder.path().join(name), flat).unwrap();
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_doctwill"))
+        .arg(folder.path())
+        .args(["--format", "batch"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    let items: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let names: Vec<_> = items.iter().map(|item| &item["path"]).collect();
+    assert_eq!(names, ["a.OTT", "c.fodt", "d.xlam"]);
+    assert!(items.iter().all(|i| i["document"]["content"] == "Bolts"));
+}
+
+#[test]
 fn batch_reads_a_folder_of_more_files_than_max_entries() {
     // max_entries bounds the members of an archive. A folder the caller
     // names is not one: every file in it is read.

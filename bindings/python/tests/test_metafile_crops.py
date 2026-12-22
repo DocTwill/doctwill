@@ -218,3 +218,35 @@ def test_a_crop_in_a_binary_deck_leaves_the_part_that_shows(side, words):
     for hidden in (ellipse, ppt_picture_shape(1, crop=(side, 65536))):
         doc = read(hidden)
         assert "SEEN" not in doc.content and "LEAK" not in str(doc.to_dict()) and HIDDEN in doc.warnings
+
+
+def test_a_crop_leaves_the_whole_words_of_a_run(tmp_path):
+    drawing = emf(FONT, run(20, 20, "SEENa SEENb LEAKa LEAKb"))
+    doc = check(cropped(drawing, 'r="50000"'), tmp_path, "SEENa", "SEENb")
+    assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+
+
+def test_only_a_place_that_shows_a_picture_cuts_it():
+    """A hidden slide that crops a picture takes nothing from the slide that shows all of it."""
+    whole, half, none = (
+        ppt_picture_shape(1),
+        ppt_picture_shape(1, crop=(0x0103, 32768)),
+        ppt_picture_shape(1, anchor=(10, 10, 14, 14)),
+    )
+
+    def read(second, *slides):
+        pictures = ppt_emf_blip(emf(FONT, run(20, 20, "SEENa"), run(200, 20, second)))
+        stream = b"".join(slides)
+        return doctwill.load_bytes(
+            "deck.ppt", compound_file({"PowerPoint Document": padded(stream), "Pictures": padded(pictures)})
+        )
+
+    shown = ppt_slide("Shown", whole)
+    for hidden in (ppt_slide("Hidden", half, hide=True), ppt_slide("Hidden", none, hide=True)):
+        for slides in ((shown, hidden), (hidden, shown)):
+            doc = read("SEENb", *slides)
+            assert "SEENa SEENb" in doc.content and "Hidden" not in doc.content
+            assert not any("may be hidden" in note for note in doc.warnings)
+    # The other way round, all that shows is the half.
+    doc = read("LEAKa", ppt_slide("Shown", half), ppt_slide("Hidden", whole, hide=True))
+    assert "SEENa" in doc.content and "LEAK" not in doc.content

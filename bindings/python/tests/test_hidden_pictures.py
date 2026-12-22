@@ -613,6 +613,20 @@ def test_a_word_file_reads_only_the_pictures_that_show():
     assert "Secret" not in plain.content and counted(plain) == {"pictures": 8}
 
 
+@pytest.mark.parametrize("between", ["", "<!-- <w:pict> -->", "<?note <w:p>?>", "\n&#10;"])
+@pytest.mark.parametrize("prefix", ["w", "word"])
+def test_a_word_file_hides_the_same_pictures_however_it_is_written(prefix, between):
+    with zipfile.ZipFile(io.BytesIO(document())) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    body = files["word/document.xml"].decode().replace("</w:p><w:p>", f"</w:p>{between}<w:p>")
+    assert body.count("</w:p>") > 8 and (between in body)
+    body = body.replace("<w:", f"<{prefix}:").replace("</w:", f"</{prefix}:").replace(" w:", f" {prefix}:")
+    files["word/document.xml"] = body.replace("xmlns:w=", f"xmlns:{prefix}=")
+    doc, reader = read("file.docx", archive(files))
+    assert reader.seen == ["SHOWN"] * 4 and counted(doc) == {"pictures": 8}
+    assert "HIDDEN" not in doc.content and "Secret" not in doc.content
+
+
 def test_a_word_file_reads_a_picture_where_it_shows_and_not_where_it_is_hidden():
     paragraphs = [
         para(run("<w:t>Hidden place</w:t>"), run(drawing(1, "Chart"), "<w:vanish/>")),
@@ -858,6 +872,36 @@ def test_a_binary_deck_reads_only_the_pictures_that_show_and_where_they_show():
     text = doctwill.load_bytes("deck.ppt", data)
     assert "Slide one" in text.content and "Slide two" in text.content
     assert counted(text) == {"pictures": 3, "slides": 1}
+
+
+def test_a_picture_of_a_hidden_slide_stays_out_where_the_list_of_the_deck_has_another_order():
+    """A shape names its picture by its place in the list of the document, which need not follow the
+    order in which the file keeps the pictures."""
+
+    def deck(kept, listed):
+        blips = [ppt_record(0xF01E, bytes(17) + png, instance=0x6E0) for png in kept]
+        entries = []
+        for at in listed:
+            fields = (2, 6, bytes(16), 0, len(blips[at]), 1, sum(map(len, blips[:at])), 0)
+            entries.append(ppt_record(0xF007, struct.pack("<BB16sH4I", *fields), instance=2, version=2))
+        document = ppt_holder(0x03E8, ppt_holder(0x040B, ppt_holder(0xF000, ppt_holder(0xF001, *entries))))
+        slides = ppt_slide("Slide one", ppt_shape(pib=1)) + ppt_slide(
+            "Slide two", ppt_shape(pib=2), hide=True
+        )
+        return compound_file(
+            {"PowerPoint Document": padded(document + slides), "Pictures": padded(b"".join(blips))}
+        )
+
+    # The library puts the first picture that the file keeps on the first slide.
+    crossed = deck([hidden(1), shown(1)], [1, 0])
+    images, doc = extracted("deck.ppt", crossed)
+    assert "HIDDEN" not in images and "Slide one" in doc.content
+    assert counted(doc)["pictures"] == 1
+    doc, reader = read("deck.ppt", crossed)
+    assert "HIDDEN" not in reader.seen and "HIDDEN" not in doc.content
+    # A picture that the file keeps twice shows where one of the two shows.
+    images, _ = extracted("deck.ppt", deck([shown(1), shown(1)], [0, 1]))
+    assert images == ["SHOWN"]
 
 
 # XLS

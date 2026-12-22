@@ -43,7 +43,8 @@ pub(crate) fn named(path: &Path, error: io::Error) -> Error {
     io::Error::new(kind, PathError { reason, path }).into()
 }
 
-pub(crate) fn open_file(path: &Path, max: usize) -> Result<File> {
+/// The file, and how many bytes it has now.
+pub(crate) fn open_file(path: &Path, max: usize) -> Result<(File, usize)> {
     let meta = path.metadata().map_err(|error| named(path, error))?;
     if meta.is_dir() {
         return Err(named(path, ErrorKind::IsADirectory.into()));
@@ -53,21 +54,40 @@ pub(crate) fn open_file(path: &Path, max: usize) -> Result<File> {
         return Err(Error::Invalid(format!("{path} is not a regular file")));
     }
     let file = File::open(path).map_err(|error| named(path, error))?;
-    if file.metadata()?.len() > max as u64 {
+    let size = file.metadata()?.len();
+    if size > max as u64 {
         return Err(Error::Limit("max_input_bytes", max));
     }
-    Ok(file)
+    Ok((file, size as usize))
 }
 
-pub(crate) fn read_bytes(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    reader
-        .take((limit as u64).saturating_add(1))
-        .read_to_end(&mut data)?;
+/// The whole of a file that has about this size.
+pub(crate) fn read_bytes(mut file: impl Read, size: usize, limit: usize) -> Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(size.min(limit));
+    fill(&mut file, &mut data)?;
+    let more = limit.saturating_sub(data.len()) as u64;
+    file.take(more.saturating_add(1)).read_to_end(&mut data)?;
     if data.len() > limit {
         return Err(Error::Limit("max_input_bytes", limit));
     }
     Ok(data)
+}
+
+/// Read into the room that is there. Most files are small, and come in one piece this way: a reader that
+/// does not know the size asks the system for a few kilobytes at a time.
+pub(crate) fn fill(source: &mut impl Read, data: &mut Vec<u8>) -> io::Result<()> {
+    let mut end = data.len();
+    data.resize(data.capacity().min(end + (256 << 10)), 0);
+    while end < data.len() {
+        match source.read(&mut data[end..]) {
+            Ok(0) => break,
+            Ok(n) => end += n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => (),
+            Err(error) => return Err(error),
+        }
+    }
+    data.truncate(end);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -79,6 +99,44 @@ mod tests {
             Err(Error::Io(error)) => (error.kind(), error.to_string()),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Gives at most so many bytes at a time, and counts how often it is asked.
+    struct Slow<'a>(&'a [u8], usize, usize);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, room: &mut [u8]) -> io::Result<usize> {
+            self.2 += 1;
+            if self.1 < 100 && self.2.is_multiple_of(3) {
+                return Err(ErrorKind::Interrupted.into());
+            }
+            let most = room.len().min(self.1);
+            self.0.read(&mut room[..most])
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_whole_whatever_its_size_was_said_to_be() {
+        let words: Vec<u8> = (0..700_000).map(|n| (n % 251) as u8).collect();
+        for length in [0, 1, 5000, 262_144, 700_000] {
+            let words = &words[..length];
+            for size in [0, 1, length.saturating_sub(1), length, length + 9] {
+                let whole = Slow(words, usize::MAX, 0);
+                assert_eq!(read_bytes(whole, size, 700_000).unwrap(), words);
+            }
+            let pieces = Slow(words, 99, 0);
+            assert_eq!(read_bytes(pieces, length, length).unwrap(), words);
+            if length > 0 {
+                let long = read_bytes(words, length, length - 1);
+                assert!(matches!(long, Err(Error::Limit("max_input_bytes", _))));
+            }
+        }
+        let mut file = Slow(&words[..200_000], usize::MAX, 0);
+        read_bytes(&mut file, 200_000, 700_000).unwrap();
+        assert_eq!(
+            file.2, 2,
+            "one call for the words, and one that finds the end"
+        );
     }
 
     #[test]

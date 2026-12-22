@@ -971,6 +971,14 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_the_end_of_a_line_inside_the_text_of_a_run_is_one_line_end():
+    typed = "first&#13;second&#13;&#10;third"
+    body = paragraph(typed) + paragraph(typed, '<w:outlineLvl w:val="0"/>') + table([paragraph(typed)])
+    doc = read(word(body), include_table_cells=True)
+    assert "\r" not in doc.content and doc.content.startswith("first\nsecond\nthird\n\n# first")
+    assert next(line for line in doc.content.split("\n") if line.startswith("|")).count("third") == 1
+
+
 def test_a_line_above_a_table_may_repeat_its_alternative_title():
     grid = table([paragraph("Town"), paragraph("Rain")], [paragraph("Mill"), paragraph("7 mm")])
     title = '<w:tblCaption w:val="Rain in May"/>'

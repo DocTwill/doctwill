@@ -154,4 +154,4 @@ def test_a_long_outline_is_left_out_without_being_written(monkeypatch):
     )
     assert kept == {"layer": "SITE", "local": {"flags": 1}}
     assert omitted == ["local.points", "vertices"]
-    assert max(written) <= agent._REPEATED
+    assert all(length <= agent._REPEATED for length in written)

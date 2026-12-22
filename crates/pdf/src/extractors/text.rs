@@ -10,7 +10,7 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
-use crate::content::graphics_state::{GraphicsStateStack, Matrix};
+use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
 use crate::error::Result;
@@ -2254,6 +2254,15 @@ fn is_collapsed_tw_space(
 }
 
 impl TjBuffer {
+    /// The run's width in text space, up to the end of its last glyph. A `Tm`
+    /// inside the run leaves `accumulated_width` in the units its matrix maps
+    /// into and may note a word space that no string has followed yet: under
+    /// `/F 1 Tf` and a matrix of scale 10 the run came out ten times too wide,
+    /// and the letter of another font behind it seemed to step back a line.
+    fn text_width(&self) -> f32 {
+        self.accumulated_width + self.pen_offset - self.pending_space.unwrap_or(0.0)
+    }
+
     /// Create a new empty buffer with current state.
     fn new(state: &crate::content::graphics_state::GraphicsState, mcid: Option<u32>) -> Self {
         let cached_font = state.font.clone();
@@ -3195,8 +3204,35 @@ struct DrawingState {
     excluded_ink: bool,
 }
 
+/// Modified by DocTwill: what else a form takes from the page that shows it
+/// (ISO 32000-1 §8.10.1) and its text depends on.
+fn text_state(state: &GraphicsState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let (ctm, fill, stroke) = (&state.ctm, state.fill_color_rgb, state.stroke_color_rgb);
+    let numbers = [
+        [ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f],
+        [fill.0, fill.1, fill.2, stroke.0, stroke.1, stroke.2],
+        [
+            state.char_space,
+            state.word_space,
+            state.horizontal_scaling,
+            state.leading,
+            state.text_rise,
+            state.fill_alpha,
+        ],
+    ];
+    let clip = state.text_clip.map(|r| [r.x, r.y, r.width, r.height]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    numbers.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    clip.map(|part| part.map(f32::to_bits)).hash(&mut hasher);
+    state.stroke_alpha.to_bits().hash(&mut hasher);
+    (state.render_mode, &state.font_name).hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) struct FormSpans {
     inherited: InheritedFont,
+    taken: u64,
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
     spans: Vec<(TextSpan, Option<Arc<FontInfo>>)>,
@@ -7466,6 +7502,7 @@ impl<'doc> TextExtractor<'doc> {
                                 ) {
                                     Some(along) => {
                                         buffer.accumulated_width = along;
+                                        buffer.pen_offset = 0.0;
                                         buffer.array_shown = false;
                                         true
                                     }
@@ -7545,6 +7582,7 @@ impl<'doc> TextExtractor<'doc> {
                                         *last_w = (*last_w + gap).max(0.0);
                                     }
                                     buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
                                     true
                                 }
                                 None => false,
@@ -7593,6 +7631,7 @@ impl<'doc> TextExtractor<'doc> {
                                         *last_w = (*last_w + gap).max(0.0);
                                     }
                                     buffer.accumulated_width = along;
+                                    buffer.pen_offset = 0.0;
                                     true
                                 }
                                 _ => false,
@@ -8982,16 +9021,22 @@ impl<'doc> TextExtractor<'doc> {
             && !self.inside_placed_pdf
             && !has_filters
             && !self.is_content_suppressed()
+            && self.pending_clip.is_none()
+            && !self.complex_path
             && self
                 .marked_content_stack
                 .iter()
                 .all(|ctx| ctx.actual_text.is_none());
         let mcid = self.current_mcid;
         let artifact = self.current_artifact_type();
+        let taken = text_state(self.state_stack.current());
         if cacheable {
             let mut cache = doc.xobject_spans_cache.lock().unwrap();
             if let Some(hit) = cache.get(&spans_cache_key).filter(|hit| {
-                hit.inherited == inherited && hit.mcid == mcid && hit.artifact == artifact
+                hit.inherited == inherited
+                    && hit.taken == taken
+                    && hit.mcid == mcid
+                    && hit.artifact == artifact
             }) {
                 // The cached placement has spans but no character layer.
                 self.discard_glyphs();
@@ -9187,16 +9232,14 @@ impl<'doc> TextExtractor<'doc> {
                 // when decoding this form has no other effect on the
                 // enclosing stream. Marked content and nested forms can
                 // update page-wide bookkeeping even with a local q/Q stack.
-                let isolated = cacheable
+                let alone = cacheable
                     && loaded
                     && has_own_resources
-                    && self.xobject_depth == 0
-                    && self.pending_clip.is_none()
-                    && !self.complex_path
                     && memchr::memmem::find(&stream_data, b"Do").is_none()
                     && memchr::memmem::find(&stream_data, b"BMC").is_none()
                     && memchr::memmem::find(&stream_data, b"BDC").is_none()
                     && memchr::memmem::find(&stream_data, b"EMC").is_none();
+                let isolated = alone && self.xobject_depth == 0;
                 if !isolated {
                     self.discard_glyphs();
                 }
@@ -9364,8 +9407,14 @@ impl<'doc> TextExtractor<'doc> {
                     }
                 }
 
-                if has_own_resources
-                    && cacheable
+                // Modified by DocTwill: store only what a hit gives back in
+                // full. TJ statistics also survive a form and can change the
+                // caller's next word boundary.
+                if alone
+                    && complete
+                    && self.pending_clip.is_none()
+                    && !self.complex_path
+                    && self.tj_offset_history.len() == offsets_before
                     && self.placements.len() == placements_before
                     && self.arabic_runs.len() == arabic_before
                     && self.reversed_chars_runs.len() == reversed_before
@@ -9376,14 +9425,8 @@ impl<'doc> TextExtractor<'doc> {
                 {
                     // At a hit the placement gets one sequence number per
                     // surviving span. A clipped span leaves a hole in the
-                    // original sequence. TJ statistics also survive a form
-                    // and can change the caller's next word boundary.
-                    if isolated
-                        && complete
-                        && self.pending_clip.is_none()
-                        && !self.complex_path
-                        && self.tj_offset_history.len() == offsets_before
-                    {
+                    // original sequence.
+                    if isolated {
                         self.replayable_forms += 1;
                     }
                     let spans = self.spans[spans_before..]
@@ -9394,6 +9437,7 @@ impl<'doc> TextExtractor<'doc> {
                         spans_cache_key,
                         FormSpans {
                             inherited,
+                            taken,
                             mcid,
                             artifact,
                             spans,
@@ -9474,7 +9518,7 @@ impl<'doc> TextExtractor<'doc> {
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
-        let total_width = buffer.accumulated_width * buffer.user_h_scale;
+        let total_width = buffer.text_width() * buffer.user_h_scale;
 
         // Use pre-computed values from buffer creation (avoids
         // matrix multiply + sqrt + HashMap lookup + transform_point per flush)
@@ -9862,7 +9906,10 @@ impl<'doc> TextExtractor<'doc> {
                         // multi-point undershoot. Folding keeps
                         // `sum(char_widths) == accumulated_width == matrix
                         // advance` by construction.
-                        self.fold_offset_into_buffer(&mut buffer, *offset);
+                        let last = !array[idx + 1..]
+                            .iter()
+                            .any(|e| matches!(e, TextElement::String(s) if !s.is_empty()));
+                        self.fold_offset_into_buffer(&mut buffer, *offset, last);
                     }
                 }
             }
@@ -9896,7 +9943,8 @@ impl<'doc> TextExtractor<'doc> {
                 buffer.array_shown = true;
                 self.tj_span_buffer = Some(buffer);
             } else {
-                if matches!(array.last(), Some(TextElement::String(_))) {
+                // A move back after the last string is not in the widths.
+                if !matches!(array.last(), Some(TextElement::Offset(o)) if *o <= 0.0) {
                     Self::restore_trailing_negative_tc(&mut buffer);
                 }
                 self.flush_tj_buffer(buffer)?;
@@ -10931,17 +10979,31 @@ impl<'doc> TextExtractor<'doc> {
     /// spacing after it), so it is added to the last recorded advance; if no
     /// glyph has been recorded yet the matrix move alone already positions the
     /// next buffer, so there is nothing to fold.
-    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32) {
-        let Some(last) = buffer.char_widths.last_mut() else {
+    ///
+    /// Behind the `last` string of an array a move back places no glyph of the
+    /// run. It takes back the spacing (`Tc`, `Tw`) that follows the last glyph,
+    /// never the glyph's own width (9.4.3, 9.4.4): Ghostscript ends an array
+    /// with the whole width of its last glyph, `[(s)-20(n)556]TJ`, and sets the
+    /// next letter, of another font, by a matrix of its own right behind it. A
+    /// glyph without a Unicode value (U+FFFD) is no letter: it is left out of
+    /// the text later, and its place is then the gap between two words.
+    fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
+        let blank = buffer.unicode.ends_with(' ');
+        let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
         let state = self.state_stack.current();
-        let adv = if state.text_wmode == 0 {
+        let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
         } else {
             -offset / 1000.0 * state.font_size
         };
-        *last += adv;
+        if last && adv < 0.0 && state.text_wmode == 0 && !buffer.unicode.ends_with('\u{fffd}') {
+            let word = if blank { state.word_space } else { 0.0 };
+            let spacing = (state.char_space + word) * state.horizontal_scaling / 100.0;
+            adv = adv.max(-spacing.max(0.0));
+        }
+        *width += adv;
         buffer.accumulated_width += adv;
     }
 
@@ -11213,7 +11275,7 @@ impl<'doc> TextExtractor<'doc> {
                 Self::restore_trailing_negative_tc(&mut buffer);
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
-                let total_width = buffer.accumulated_width * buffer.user_h_scale;
+                let total_width = buffer.text_width() * buffer.user_h_scale;
 
                 // Use pre-computed values from buffer creation (avoids
                 // matrix multiply + sqrt + HashMap lookup per flush)

@@ -34,6 +34,8 @@ _ENDS = (".", ",", ";", ":", "!", "?", "。", "，", "；", "：", "！", "？")
 _LABEL = re.compile(r"(?:\S+\s+){0,2}\S*[:：](?:\s|$)")
 # A title and its second part: `Taking Part: England's survey of sport`, but not `File reference: V1.0 of 29 March`
 _PARTS = re.compile(r"\S+\s+[^:：]*[:：]\s*(?:[^\s\d]+\s+){2}[^\s\d]")
+# An entry of a list, or the number of the first part
+_ENTRY = re.compile(r"(?:[-–•]|\(?(?:\d{1,3}(?:\.\d+)*|[A-Za-z]|[ivx]+)[.)])\s")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 _COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 # A title takes at most this share of the text that an encoder averages, so that it cannot outweigh a
@@ -44,14 +46,13 @@ _SHARE = 4
 def title(doc, graph) -> str:
     """The document's title, or "" when it shows none."""
     opening = [b for b in graph.blocks[:_OPENING] if b.text and b.kind not in {"header", "footer", "notes"}]
-    seen = " ".join(_plain(b.text) for b in opening).casefold()
     stated = _plain(str((doc.metadata.get("properties") or {}).get("title") or ""))
     words = set(_WORD.findall(stated.casefold()))
     if (
         stated
         and len(stated) <= _LONGEST
         and any(not w.isdigit() for w in words)
-        and 3 * sum(w in seen for w in words) >= 2 * len(words)
+        and _borne_out(words, opening)
     ):
         return stated
     for b in opening:
@@ -62,26 +63,29 @@ def title(doc, graph) -> str:
 
 
 def _typed(opening):
-    """The short lines at the top of a document without a heading, up to the first text, table, label or heading
-    of a part, which is often one word, such as "Contents"."""
+    """The short lines at the top of a document without a heading, up to the first text, table, list, label or
+    heading of a part, which is often one word, such as "Contents"."""
     lines = []
     for b in opening:
         text = _plain(b.text)
         # The remark of a reader beside the title is no part of it.
         if not any(map(str.isalnum, text)) or _COMMENT.match(b.text.strip()):
             continue
+        dated = _YEAR.search(text)
+        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
         part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
             b.kind != "text"
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
+            or entry
             or part
         ):
             break
         label = _LABEL.match(text) and not (not lines and _PARTS.match(text))
         # The date tells the minutes of one meeting from those of the next.
-        if not label or lines and _YEAR.search(text):
+        if not label or lines and dated:
             lines.append(text)
         if label or len(lines) == _LINES:
             break
@@ -89,11 +93,25 @@ def _typed(opening):
     return text if _named(text) else ""
 
 
+def _borne_out(words, blocks):
+    """Whether two thirds of the words stand in the text. No word holds a space, so each stands within one
+    block, and most titles stand in the first ones."""
+    left = words
+    for b in blocks:
+        text = _plain(b.text).casefold()
+        left = [w for w in left if w not in text]
+        if 3 * (len(words) - len(left)) >= 2 * len(words):
+            return True
+    return False
+
+
 def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
-    return _flat(name) in _flat(text)
+    name = _flat(name)
+    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
+    return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
 
 
 def _flat(text):

@@ -11,7 +11,7 @@ use crate::text::HyphenationHandler;
 use regex::Regex;
 use std::sync::LazyLock;
 
-use super::OutputConverter;
+use super::{lists, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
@@ -61,6 +61,37 @@ fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
         }
         glyphs.next().is_none()
     })
+}
+
+/// The words that the cells of a table hold, from the top of the page down.
+///
+/// Modified by DocTwill: several cells can share the words of one run, such as the values of a row
+/// that a producer paints at once.
+struct CellWords<'a>(Vec<&'a TextSpan>);
+
+impl<'a> CellWords<'a> {
+    fn of(table: &'a Table) -> Self {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        let mut words: Vec<_> = cells.flat_map(|cell| &cell.spans).collect();
+        words.sort_by(|a, b| b.bbox.center().y.total_cmp(&a.bbox.center().y));
+        Self(words)
+    }
+
+    /// Whether every letter of a run is in a cell, at its place on the page.
+    fn hold(&self, run: &TextSpan) -> bool {
+        let b = run.bbox;
+        let from = (self.0).partition_point(|word| word.bbox.center().y > b.y + b.height);
+        let line = self.0[from..]
+            .iter()
+            .take_while(|word| word.bbox.center().y >= b.y);
+        let mut words: Vec<_> = line
+            .filter(|word| b.contains_point(&word.bbox.center()))
+            .collect();
+        words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let letters = |text: &'a str| text.chars().filter(|c| !c.is_whitespace());
+        let run = run.text.chars().filter(|c| !c.is_whitespace());
+        run.eq(words.iter().flat_map(|word| letters(&word.text)))
+    }
 }
 
 #[test]
@@ -241,7 +272,7 @@ fn looks_like_heading_wrap(first: &str, second: &str) -> bool {
 /// Is `line` a Markdown list-item marker line (`- `, `* `, `+ `, or an ordered
 /// `N.`/`N)` marker)? Used to tighten lists.
 fn is_md_list_item_line(line: &str) -> bool {
-    let t = line.trim_start();
+    let t = lists::bare(line);
     if let Some(rest) = t
         .strip_prefix("- ")
         .or_else(|| t.strip_prefix("* "))
@@ -866,62 +897,17 @@ impl MarkdownOutputConverter {
         out
     }
 
-    /// Distinct left-edge x-positions of list-marker spans, ascending,
-    /// collapsed to ~3pt buckets. A list item's nesting depth (WS2.5) is the
-    /// number of these levels strictly to its left. A flat list yields one
-    /// level, so every item is depth 0 and its markdown is byte-identical to
-    /// the pre-nesting output — inert unless a document genuinely indents.
-    fn list_marker_x_levels(spans: &[&OrderedTextSpan]) -> Vec<f32> {
-        let mut xs: Vec<f32> = spans
-            .iter()
-            .filter(|s| {
-                let t = s.span.text.trim_start();
-                Self::is_bullet_span(&s.span.text)
-                    || Self::starts_with_bullet(&s.span.text)
-                    || Self::is_ordered_list_marker(t).is_some()
-                    || (s.struct_role == Some(StructRole::ListItemLabel)
-                        && super::is_standalone_ordered_list_marker(t).is_some())
-            })
-            .map(|s| s.span.bbox.x)
-            .collect();
-        xs.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-        let mut levels: Vec<f32> = Vec::new();
-        for x in xs {
-            if levels.last().is_none_or(|&l| x - l > 3.0) {
-                levels.push(x);
-            }
-        }
-        levels
-    }
-
-    /// Two-space markdown indent for a list marker at `x` (two spaces per level
-    /// to its left; empty at the leftmost level).
-    fn list_indent(x: f32, levels: &[f32]) -> String {
-        "  ".repeat(levels.iter().filter(|&&l| x > l + 3.0).count())
-    }
-
-    /// Append a `- ` list marker to `line`, prefixed with the WS2.5 nesting
-    /// indent when `line` is empty (i.e. at the start of a fresh list line —
-    /// mid-line bullets are left unindented). Flat lists yield an empty indent,
-    /// keeping output byte-identical to before.
-    fn push_list_marker(line: &mut String, x: f32, levels: &[f32]) {
+    /// Append a `- ` list marker to `line`, after the indentation of the item when it starts a line.
+    fn push_list_marker(
+        line: &mut String,
+        levels: &mut lists::Levels,
+        spans: &[&OrderedTextSpan],
+        idx: usize,
+    ) {
         if line.is_empty() {
-            line.push_str(&Self::list_indent(x, levels));
+            line.push_str(&levels.item(spans, idx));
         }
         line.push_str("- ");
-    }
-
-    /// Flush-time trim that preserves a list item's leading indent. Identical
-    /// to `str::trim()` for every non-list line, but keeps leading spaces when
-    /// the trimmed content is a markdown list marker — so WS2.5 nesting
-    /// survives the line flush. Inert on flat lists (their indent is empty).
-    fn flush_line(s: &str) -> &str {
-        let te = s.trim_end();
-        if te.trim_start().starts_with("- ") {
-            te
-        } else {
-            te.trim_start()
-        }
     }
 
     /// Strip the leading bullet character from text, returning the rest.
@@ -1346,8 +1332,8 @@ impl MarkdownOutputConverter {
             out
         }
 
-        // WS2.5: left-edge levels for list-item nesting depth (inert on flat lists).
-        let list_x_levels = Self::list_marker_x_levels(&sorted);
+        // Modified by DocTwill: an item is indented under the item that it stands in.
+        let mut levels = lists::Levels::default();
 
         for (idx, span) in sorted.iter().enumerate() {
             // Skip artifacts (pagination, headers, footers) unless the
@@ -1368,6 +1354,9 @@ impl MarkdownOutputConverter {
             // Whether this span is a confirmed inline footnote marker
             // (a raised superscript token with a matching bottom def).
             let footnote_marker_label = footnote_plan.inline_markers.get(&idx);
+
+            // Modified by DocTwill: a dash or star before an item inside another one is its marker.
+            let sign = levels.sign(&sorted, idx);
 
             // Skip "noise" spans: isolated single-character fragments that
             // are purely punctuation/symbol (e.g. a bare "|" or "—" on its
@@ -1393,6 +1382,7 @@ impl MarkdownOutputConverter {
                     && !t.chars().any(|c| c.is_alphanumeric())
                     && !Self::is_bullet_span(t)
                     && !Self::starts_with_bullet(t)
+                    && sign.is_none()
                     && footnote_marker_label.is_none()
                 {
                     let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
@@ -1658,14 +1648,15 @@ impl MarkdownOutputConverter {
                 .is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
-                        .is_some());
+                        .is_some())
+                || lists::number(&sorted, idx);
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
-            let span_starts_list = is_list_item_role
+            let is_bullet = sign.is_some()
                 || Self::is_bullet_span(&span.span.text)
-                || Self::starts_with_bullet(&span.span.text)
-                || span_is_ordered;
+                || Self::starts_with_bullet(&span.span.text);
+            let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
             if span_starts_list && !current_line.trim().is_empty() {
                 if let Some(level) = current_heading_level {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
@@ -1780,7 +1771,16 @@ impl MarkdownOutputConverter {
                 // bullet `- ` needs its own markdown line regardless
                 // of whether the source PDF rendered the marker
                 // inline with a leading caption.
-                let heading_changed_break = heading_changed && !line_truly_continuous;
+                //
+                // Modified by DocTwill: a line that goes on with an item is part of it, unless a
+                // tag makes it a heading.
+                let below_item =
+                    !same_line && !span_starts_list && is_md_list_item_line(&current_line);
+                let goes_on = below_item
+                    && current_heading_level.is_none()
+                    && !matches!(span.struct_role, Some(StructRole::Heading(_)))
+                    && levels.goes_on(&sorted, idx);
+                let heading_changed_break = heading_changed && !line_truly_continuous && !goes_on;
 
                 // Structure-authoritative paragraph reflow (ISO 32000-1 §14.8.3:
                 // one `<P>` BLSE is a single paragraph that "can be split
@@ -1855,8 +1855,11 @@ impl MarkdownOutputConverter {
                 // geometric gap, a reading-order group change, and a structure
                 // block change (the same `<P>` re-entered). It does NOT override
                 // a list-item transition or a real column gutter.
-                let soft_break = group_flush
-                    || self.is_paragraph_break(span, prev)
+                let ends_item = below_item
+                    && (levels.over(&sorted, idx) || levels.apart(&sorted, idx, base_font_size));
+                let parted = group_flush || self.is_paragraph_break(span, prev);
+                let soft_break = ends_item
+                    || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
                     || block_changed;
                 if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap {
@@ -1880,8 +1883,11 @@ impl MarkdownOutputConverter {
                         current_line.clear();
                     }
                     current_heading_level = span_heading_level;
+                    if !span_starts_list {
+                        levels.paragraph(&sorted, idx);
+                    }
                     if is_list_item_role && !span_is_ordered {
-                        Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                        Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                     }
                 } else if !same_line {
                     // Different visual line but within paragraph spacing.
@@ -1895,8 +1901,6 @@ impl MarkdownOutputConverter {
                     // a wrapped LI keeps the same role across visual
                     // lines and must NOT emit a fresh bullet on each
                     // wrapped line).
-                    let is_bullet = Self::is_bullet_span(&span.span.text)
-                        || Self::starts_with_bullet(&span.span.text);
                     let is_ordered = span_is_ordered;
                     // Tagged docs: each /LI gets its own `block_id`,
                     // so wrapped multi-line items share the same id
@@ -1925,18 +1929,14 @@ impl MarkdownOutputConverter {
                                     strip_emphasis(current_line.trim())
                                 ));
                             } else {
-                                result.push_str(Self::flush_line(&current_line));
+                                result.push_str(current_line.trim());
                                 result.push('\n');
                             }
                             current_line.clear();
                         }
                         current_heading_level = span_heading_level;
                         if starts_new_list_item && !span_is_ordered {
-                            Self::push_list_marker(
-                                &mut current_line,
-                                span.span.bbox.x,
-                                &list_x_levels,
-                            );
+                            Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                         }
                     } else {
                         // Different visual line within the same paragraph — close
@@ -1964,17 +1964,27 @@ impl MarkdownOutputConverter {
             } else {
                 current_heading_level = span_heading_level;
                 if is_list_item_role && !span_is_ordered {
-                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
             }
 
+            // The indentation of an ordered item goes before its number.
+            let ordered_line = span_is_ordered
+                && !is_bullet
+                && current_line.is_empty()
+                && current_heading_level.is_none();
+            if ordered_line {
+                current_line = levels.item(&sorted, idx);
+            }
+
             // Standalone bullet-glyph span → markdown list marker.
-            if Self::is_bullet_span(&span.span.text) {
+            let sign_alone = sign.is_some_and(|n| n >= span.span.text.chars().count());
+            if sign_alone || Self::is_bullet_span(&span.span.text) {
                 if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
-                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
                 prev_span = Some(span);
                 continue;
@@ -2031,13 +2041,19 @@ impl MarkdownOutputConverter {
             let mut text = text_str.as_str();
 
             // Handle inline bullets (text starts with bullet char)
-            if Self::starts_with_bullet(text) {
-                let stripped = Self::strip_bullet(text);
+            if is_bullet {
+                let stripped = if sign.is_some() {
+                    let mut rest = text.trim_start().chars();
+                    rest.next();
+                    rest.as_str().trim_start()
+                } else {
+                    Self::strip_bullet(text)
+                };
                 if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
-                    Self::push_list_marker(&mut current_line, span.span.bbox.x, &list_x_levels);
+                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
                 text = stripped;
             }
@@ -2114,7 +2130,7 @@ impl MarkdownOutputConverter {
             // same gap heuristic used by extract_text()'s should_insert_space():
             // gap > 15% of font size → space, but not if > 5× font size (column
             // boundary).
-            if same_line && !current_line.is_empty() {
+            if same_line && !lists::bare(&current_line).is_empty() {
                 if let Some(prev) = prev_span {
                     let no_existing_ws =
                         !current_line.ends_with(' ') && !linkified.starts_with(' ');
@@ -2198,7 +2214,11 @@ impl MarkdownOutputConverter {
             // point `current_line` reflects the post-flush state (a break above
             // cleared it), so an empty / bullet-only line re-arms the flag before
             // this span's content lands; each non-blank span then narrows it.
-            if current_line.trim_start_matches("- ").trim().is_empty() {
+            if lists::bare(&current_line)
+                .trim_start_matches("- ")
+                .trim()
+                .is_empty()
+            {
                 current_line_all_mono = true;
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
@@ -2241,6 +2261,10 @@ impl MarkdownOutputConverter {
                     !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
                 })
                 .collect();
+            if !orphans.is_empty() {
+                let words = CellWords::of(&tables[table_idx]);
+                orphans.retain(|s| !words.hold(&s.span));
+            }
             if !orphans.is_empty()
                 && !complete_rows(
                     &tables[table_idx],
@@ -2302,11 +2326,11 @@ impl MarkdownOutputConverter {
                 // Trailing monospace paragraph — sentinel-wrap so the fence pass
                 // fuses it with any preceding code lines.
                 result.push(MONO_SENTINEL);
-                result.push_str(Self::flush_line(&current_line));
+                result.push_str(current_line.trim());
                 result.push(MONO_SENTINEL);
                 result.push('\n');
             } else {
-                result.push_str(Self::flush_line(&current_line));
+                result.push_str(current_line.trim());
                 result.push('\n');
             }
         }
@@ -2379,7 +2403,7 @@ impl MarkdownOutputConverter {
         // The span flush always appends a blank line, which turns every list
         // into a Markdown "loose" list (each item wrapped in <p>); the golden
         // corpus and most renderers expect a "tight" list. CommonMark §5.3.
-        final_result = tighten_list_items(&final_result);
+        final_result = lists::indented(&tighten_list_items(&final_result));
 
         // Structure-recovery heuristics — UNTAGGED documents only.
         // For tagged PDFs the structure tree is authoritative (§14.8.4)

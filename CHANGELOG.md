@@ -13,13 +13,14 @@ Every format was read side by side with other readers on public files, and again
 
 ### PDF
 
-- Tables: a table with upright rules only keeps its rows apart, and in a table without lines each value stays in its column, also where a row lacks one. Tagged tables keep their merged cells and every line of a cell, and a part of a table on a later page takes the header that the page repeats. The passages of a table carry its caption and the title of its group of rows.
+- Tables: a table with upright rules only keeps its rows apart, and in a table without lines each value stays in its column, also where a row lacks one. Tagged tables keep their merged cells and every line of a cell, and a worksheet that Acrobat printed keeps its columns where each page repeats their names. A part of a table on a later page takes the header that the page repeats. The passages of a table carry its caption and the title of its group of rows.
 - Lists inside lists keep their levels, and numbered list labels and note labels no longer get a bullet. Pages turned on their side are read like any other.
-- Words: code listings keep their words whole, raised and lowered letters stay in their line, decimal separators stay with their digits, and fewer words are split or run together where letters are placed one by one or spread apart.
+- Words: a word stays whole where a letter of another font stands inside it, as in Czech, Slovak and Polish files (`označené`, not `ozna čené`). On 4,980 public PDFs this made 7,988 words whole that 0.3.1 split, split 648 others and joined 600 with their neighbours. Code listings keep their words whole, raised and lowered letters stay in their line, decimal separators stay with their digits, and fewer words are split or run together where letters are placed one by one or spread apart.
 - Reading order: two columns with full-width lines between them, cards side by side under their headings, rotated text, pages turned by 180 degrees, and tagged lines whose parts are stored out of order.
+- Fonts that share a name keep their own widths, letters and weight, as in files where Word writes a font again for each section. False spaces in numbers and words go away, and such files give the same text in every run. A form that several pages show, such as a header or a stamp, takes letter spacing, scale, colour and clip from each page.
 - Fonts: Chinese, Japanese and Korean text in fonts with GBK, Big5, Shift-JIS or EUC-KR and no Unicode map, fonts that are not embedded and give only glyph numbers, letters beyond ASCII in the 14 standard fonts, and Chinese and Japanese punctuation that stands alone.
 - Arabic and Hebrew: text that the file marks as reversed, numbers with signs, and right-to-left table cells.
-- Encrypted files that use different crypt filters for streams and for strings give their text, a stream with a broken checksum keeps all of its text, and ASCII85 data that begins with `<~` is read.
+- Encrypted files that use different crypt filters for streams and for strings give their text, a stream with a broken checksum keeps all of its text, ASCII85 data that begins with `<~` is read, and a damaged file that is rebuilt takes the pages that are in use.
 - A link marks only the words that it covers. A choice field gives the label of its value, and a field whose text repeats the page gives it once.
 
 ### Word (DOC, DOCX)
@@ -28,7 +29,7 @@ Every format was read side by side with other readers on public files, and again
 - A paragraph in the `Title` style is a heading, and captions in the `Caption` style go into the passages of the table beside them, in any language. A DOC file without outline levels gets headings by the look of its lines, but none from lines without letters or from a contents list.
 - Lists: an item keeps its level when one list stands under another, a numbered heading after a list stays a heading, and legal numbers keep their leading zeros. A drop cap is read with its word. Old form fields show their state: `☒`, `☐` or the chosen entry. Control characters no longer come out as text.
 - DOC: the headers and footers that a section really shows, the authors of comments, inserted symbols, and the text of Word 6 and Word 95 files in other alphabets.
-- DOCX: equations with their operators, fractions and roots; tabs set by position; links in table cells; text in drawing canvases; parts from other files (HTML, MHT, RTF, text, another DOCX); content bound to custom XML or to the document's properties; SmartArt in the order of its outline; and files with decimal or unusual measurements, which failed before. EQ and MACROBUTTON fields without a result give their text in DOC and DOCX.
+- DOCX: equations with their operators, fractions and roots; tabs set by position; emphasis inside a word; links in table cells and old horizontal merges of cells; text in drawing canvases; parts from other files (HTML, MHT, RTF, text, another DOCX); content bound to custom XML or to the document's properties; SmartArt in the order of its outline; and files with decimal or unusual measurements, which failed before. EQ and MACROBUTTON fields without a result give their text in DOC and DOCX.
 - Templates and macro files (`.dot`, `.dotx`, `.dotm`, `.docm`) and Word 2003 XML documents, with their inserted text and comments, are read as Word files.
 
 ### PowerPoint (PPT, PPTX)
@@ -48,6 +49,7 @@ Every format was read side by side with other readers on public files, and again
 - Search units repeat long column names in a shorter form instead of leaving them out, and name the group that their rows belong to. A row too long for a unit is cut between its cells, and each part names its columns.
 - Texts show under number formats whose part for texts says `General`, no row is lost where no-break spaces stand around its values, and spaces at the edges of text runs are kept.
 - Excel comments without a drawing part and the threaded comments of Excel 365 are found: `ingest()` gives them as notes, and `load()` counts them in `hidden_content`, as it does ODS annotations.
+- Excel templates and add-ins (`.xltx`, `.xltm`, `.xlam`) and workbooks with an unknown extension give passages in `ingest()` and `convert(to="chunks")`, which called them unsupported although `load()` read them. `read_workbook()` also opens `.xlt` and `.xla`.
 - XLS: the cell formats of Excel 3 and 4 files, and the cells of a workbook without format records. Excel 2003 XML workbooks are read as sheets. A first line `sep=;` sets the separator of a CSV file and is not data.
 
 ### Macros and formulas
@@ -62,7 +64,7 @@ Every format was read side by side with other readers on public files, and again
 - **ODT and ODP have the numbers and bullets of their lists, the numbers of their headings, their footnote marks and the titles of their slides,** as LibreOffice shows them. ODT gives the headers and footers of the master page in use, links and formulas, ODP the headers, footers, dates and master texts of its slides. Flat OpenDocument files (`.fodt`, `.fods`, `.fodp`) are read like the packed ones.
 - RTF lists keep their levels, WordArt, watermarks and the text around nested tables are read in their place, page numbers of headers and footers stay out, and files from macOS and AbiWord no longer give a false warning. An ODT or RTF text without a heading is named by its first lines in every passage.
 - Web pages and mails: tables that only place the parts of a page are text, lists from Word, Outlook and Google Docs keep their levels, passages carry the title of the page, and image maps give their labels and links.
-- Mails: calendar invitations with the times of the event as dates, contact cards, enriched and rich text, text parts without a subtype, read receipts, and CSV, TSV and Markdown attachments.
+- Mails: a message without a body keeps its last header line; calendar invitations with the times of the event as dates, contact cards, enriched and rich text, text parts without a subtype, read receipts, and CSV, TSV and Markdown attachments.
 - Markdown and plain text: tables, also drawn with signs, titles, underlined headings and front matter are found, and what repeats at the head and foot of printed text pages stays out. A line from the middle of a sentence, from a contents list or of a program no longer heads a passage.
 - Text files with a UTF-32 byte order mark, Unicode escapes in JSON Lines and in the single-line texts of CAD drawings are read as the characters they stand for. An Office or OpenDocument package that is cut off inside its last entry keeps the parts that can be checked.
 
@@ -77,7 +79,7 @@ Every format was read side by side with other readers on public files, and again
 - A PDF no longer gives text that its page does not show. The invisible text layer of a scan is still read.
 - A slide number is the place of the slide in the deck, also where the deck was cut out of a longer one and used to show the old number.
 - A DOC, DOCX, PPT, PPTX, ODT, ODP or RTF file in which the text of a picture is left out, in whole or in part, is `partial`, with a warning. Code that treats `partial` as a failure should check the warning.
-- Files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.fodt`, `.fods` or `.fodp`, and Word 2003 XML and Excel 2003 XML files, are now documents of their kind.
+- More files are read as documents of their kind: Word 2003 XML and Excel 2003 XML files, and files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.ppa`, `.xltx`, `.xltm`, `.xlam`, `.xlt`, `.xla`, `.ott`, `.odm`, `.oth`, `.ots`, `.otp`, `.fodt`, `.fods` or `.fodp`. `Loader.batch()` and the command line, which go by names, passed over many of them in a folder and gave an error in an archive. `DocumentFormat` has a member for each.
 - A table in the JSON output can have the field `header_table`. In Rust, `Table` has the new field `header_table`, which code that builds a `Table` must set to `None`, and `Options` has `include_macro_source`: a struct literal must add it or end with `..Default::default()`.
 
 ### Known limits

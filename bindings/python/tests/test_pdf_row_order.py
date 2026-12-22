@@ -118,6 +118,58 @@ def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, ri
     assert tables(doctwill.load(path).content) == [rows]
 
 
+def in_runs(path, count, years, *, size, step, missing):
+    """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
+    Every seventh value can be missing, and one line is a title over the rows below it."""
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", size)
+    towns = ["Aldby", "Barrow on Sea", "Corley", "Denham Green", "Elsdon", "Formby upon Water", "Garton"]
+    rows = [["", *years]]
+    for i in range(count):
+        values = [f"{11 + i},{137 + 31 * j}" for j in range(len(years))]
+        gone = [missing and (i + 2 * j) % 7 == 0 for j in range(len(years))]
+        rows.append(
+            [f"{towns[i % 7]} {i // 7 + 1}", *("" if g else v for g, v in zip(gone, values, strict=True))]
+        )
+    title = "Memorandum items of the public and the private sector in the northern districts"
+    rows.insert(8, [title, *[""] * len(years)])
+    width = page.stringWidth("11,137", "Helvetica", size)
+    pitch = width + 0.9 * size
+    left = 570 - pitch * len(years)
+    for i, row in enumerate(rows):
+        y = 710 - step * i
+        page.drawString(40, y, row[0])
+        # The header and every third row are painted value by value.
+        alone = i % 3 < 1 or i == 1
+        at = 1
+        while at < len(row):
+            end = at + 1
+            while row[at] and not alone and end < len(row) and row[end]:
+                end += 1
+            gap = pitch - width - page.stringWidth(" ", "Helvetica", size)
+            page.drawString(left + pitch * (at - 1), y, " ".join(row[at:end]), wordSpace=gap)
+            at = end
+    page.save()
+    return rows
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        ("ordered_table_pages", 14, 7, 6, 9, True),
+        ("reflowed_pages", 14, 5, 8, 15, False),
+        ("reflowed_pages", 24, 7, 8, 15, False),
+    ],
+)
+def test_values_painted_in_one_run_stand_in_their_own_columns(tmp_path, form):
+    way, count, width, size, step, missing = form
+    path = tmp_path / "bank.pdf"
+    rows = in_runs(path, count, YEARS[:width], size=size, step=step, missing=missing)
+    doc = doctwill.load(path)
+    assert doc.metadata[way] == [1]
+    assert tables(doc.content) == [rows]
+
+
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
     path = tmp_path / "columns.pdf"
     report(path, order="column")

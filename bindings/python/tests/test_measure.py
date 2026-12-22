@@ -2,7 +2,7 @@
 
 import doctwill
 from doctwill import ingestion
-from doctwill._native import count_tokens, token_ends
+from doctwill._native import _TokenCounter, count_tokens, token_ends
 from doctwill.layout import _split
 
 
@@ -44,8 +44,8 @@ def test_a_passage_that_grows_by_lines_is_measured_from_what_it_extends(monkeypa
         seen.append(line)
         return count_tokens(line)
 
+    monkeypatch.setattr(ingestion, "count_tokens", counting)
     tokens = ingestion._Tokens()
-    tokens.line = counting
     text = "Pumps"
     for n in range(2000):
         text += f"\nP-{n} runs at {n * 7} l/s" + ("\n" if n % 50 == 0 else "")
@@ -76,7 +76,24 @@ def test_measuring_keeps_no_line_of_a_document_after_its_read(tmp_path):
     # Two documents measured at once keep apart what each has seen.
     first, second = ingestion._Tokens(), ingestion._Tokens()
     assert first("a\nb") == second("a\nb") and first.last[0] == "a\nb" and second("c\nd") == first("c\nd")
-    assert first.line.cache_info().currsize == 4 and second.line is not first.line
+    assert first.count is not second.count and first.last is not second.last
+
+
+def test_each_line_is_counted_alone_with_one_token_for_its_break():
+    lines = _TokenCounter().lines
+    assert lines("") == 0 and lines("\n") == 1 and lines("\n\n") == 2
+    long = "| Pump P-1 | 水槽 | naïve café | 12.5 l/s | checked on 3 March |"
+    for text in (
+        "one line",
+        "a\n",
+        "\nb",
+        "a \n b",
+        "x=\n\n=x",
+        "\r\n\r\n",
+        f"{long}\n{long}\n\n{long}",
+        "🔧\n" * 9,
+    ):
+        assert lines(text) == lines(text) == _fresh(text)
 
 
 def _fresh(text):

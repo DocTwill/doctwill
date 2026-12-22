@@ -30,7 +30,10 @@ def test_document_format_covers_native_names_and_extensions():
     # Native metadata serializes the Format variants in lowercase.
     variants = source.split("pub enum Format {", 1)[1].split("}", 1)[0]
     assert names == {v.lower() for v in re.findall(r"^\s*(\w+),", variants, re.MULTILINE)}
-    assert {fmt.value for fmt in doctwill.DocumentFormat} == names | extensions
+    # These are read by their content, and a batch takes them from a folder or an archive.
+    by_content = set(re.findall(r'"([^"]+)"', source.split("const KNOWN_BY_CONTENT", 1)[1].split("];", 1)[0]))
+    assert len(by_content) == 14 and not by_content & extensions
+    assert {fmt.value for fmt in doctwill.DocumentFormat} == names | extensions | by_content
     assert doctwill.DocumentFormat.MARKDOWN.value == "md"
 
 

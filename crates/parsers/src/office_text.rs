@@ -21,6 +21,62 @@ use std::{
     ops::Range,
 };
 
+/// Whether a character draws nothing and is neither the end of a line nor a tab.
+fn is_control(c: char) -> bool {
+    c.is_ascii_control() && !matches!(c, '\n' | '\t')
+}
+
+/// Take the control characters out of the text of a Word element. DOCX files can hold the end of a
+/// line as it was typed, and DOC files the end of a column, the place of a page number and damaged
+/// text. Word draws no sign for them, and many databases refuse a text with a NUL.
+pub(super) fn drop_controls(element: &mut Element) {
+    let content = match element {
+        Element::Paragraph(p) => &mut p.content,
+        Element::Heading(h) => &mut h.content,
+        Element::List(list) => return drop_controls_of_list(list),
+        Element::Table(table) => {
+            let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
+            return cells
+                .flat_map(|cell| &mut cell.content)
+                .for_each(drop_controls);
+        }
+        Element::Footnote(note) | Element::Endnote(note) => {
+            return note.content.iter_mut().for_each(drop_controls);
+        }
+        _ => return,
+    };
+    // Nearly every text has none. Looking at each byte lets the compiler take many at a time.
+    let control = |b: u8| b.is_ascii_control() & (b != b'\n') & (b != b'\t');
+    for item in content {
+        if let InlineContent::Text(span) = item
+            && span.text.bytes().fold(false, |found, b| found | control(b))
+        {
+            let text = span.text.replace("\r\n", "\n");
+            let lines = text.split(['\r', '\u{b}', '\u{c}', '\u{e}']);
+            let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
+            let mut drawn = String::with_capacity(text.len());
+            // Two words that only a control character parts stay two words.
+            for (i, part) in lines.join("\n").split(is_control).enumerate() {
+                let word = char::is_alphanumeric;
+                if i > 0 && drawn.ends_with(word) && part.starts_with(word) {
+                    drawn.push(' ');
+                }
+                drawn.push_str(part);
+            }
+            span.text = drawn;
+        }
+    }
+}
+
+fn drop_controls_of_list(list: &mut List) {
+    for item in &mut list.items {
+        item.content.iter_mut().for_each(drop_controls);
+        if let Some(nested) = &mut item.nested {
+            drop_controls_of_list(nested);
+        }
+    }
+}
+
 /// A longer row of letters is not a word that emphasis could cut in two.
 const WORD: usize = 64;
 

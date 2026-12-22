@@ -10,7 +10,10 @@ use super::{
     tables::Chart,
 };
 use crate::{
-    office::xml::Tags,
+    office::{
+        held::{Places, places},
+        xml::Tags,
+    },
     sheet_media::{attribute, links},
     visibility::{flagged, hides},
 };
@@ -149,6 +152,14 @@ fn frames(zip: &mut ZipArchive<Cursor<&[u8]>>, slide: &str) -> Result<Vec<(Strin
     Ok(frames.collect())
 }
 
+/// A package with marks where its charts stand.
+pub(crate) enum Exchange {
+    /// These parts take the place of the old ones.
+    Parts(Places, HashMap<String, String>),
+    /// A copy of a package that is not an ordinary one.
+    Copy(Vec<u8>),
+}
+
 impl StandIns {
     /// Keep the original package, and so the plain listing, when a copy fails.
     pub fn prepare(
@@ -156,7 +167,7 @@ impl StandIns {
         out: &mut Builder,
         zip: ZipArchive<Cursor<&[u8]>>,
         size: usize,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Exchange> {
         match self.exchange(out, zip, size) {
             Ok(copy) => copy,
             Err(error) => {
@@ -172,7 +183,7 @@ impl StandIns {
         out: &mut Builder,
         mut zip: ZipArchive<Cursor<&[u8]>>,
         size: usize,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<Exchange>> {
         let types = part_text(&mut zip, "[Content_Types].xml")?;
         if !types.contains(CHART) && !types.contains(EXTENDED) {
             return Ok(None);
@@ -276,6 +287,10 @@ impl StandIns {
             unseen.retain(|_, hidden| *hidden);
             parts.extend(unseen.into_keys().map(|part| (part, EMPTY.into())));
         }
+        // A chart that its own list of parts names twice, or that no part holds, stays out.
+        if let Some(places) = places(&mut zip, &parts) {
+            return Ok(Some(Exchange::Parts(places, parts)));
+        }
         let mut copy = ZipWriter::new(Cursor::new(Vec::with_capacity(size)));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         for i in 0..zip.len() {
@@ -288,7 +303,8 @@ impl StandIns {
                 copy.raw_copy_file(file).map_err(invalid)?;
             }
         }
-        Ok(Some(copy.finish().map_err(invalid)?.into_inner()))
+        let copy = copy.finish().map_err(invalid)?.into_inner();
+        Ok(Some(Exchange::Copy(copy)))
     }
 
     /// Take the marks out of rendered text. Returns the charts they stand for.
