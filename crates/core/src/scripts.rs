@@ -304,6 +304,14 @@ pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
     })
 }
 
+/// The text without its marks, to compare it with one that has none.
+pub fn bare(text: &str) -> Cow<'_, str> {
+    if !marked(text) {
+        return text.into();
+    }
+    parts(text).map(|(_, text)| text).collect()
+}
+
 /// The mark that opens (`true`) or closes a raised or lowered text.
 fn mark(c: char) -> Option<(Script, bool)> {
     let at = MARKS.iter().position(|mark| *mark == c)?;
@@ -425,11 +433,13 @@ pub fn settled(text: &str) -> Cow<'_, str> {
 }
 
 /// Whether a text is raised or lowered by custom alone: the end of a number or of an abbreviation,
-/// as in `7th`, `1er` and `No`, the sign of a trade mark, a comma between the marks of two notes, or
-/// the cents of a price. Anything that could be the mark of a note or an exponent is not.
+/// as in `7th`, `1er`, `3ης` and `No`, the sign of a trade mark, a comma between the marks of two
+/// notes, or the cents of a price. Anything that could be the mark of a note or an exponent is not.
 pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) -> bool {
-    const AFTER_DIGIT: [&str; 14] = [
-        "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde", "os",
+    // The Greek ones stand last, without α, which can be the mark of a note.
+    const AFTER_DIGIT: [&str; 25] = [
+        "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde",
+        "os", "ος", "ου", "ης", "ων", "ους", "ες", "ον", "ην", "οι", "ο", "η",
     ];
     let text = text.trim();
     if text.chars().all(|c| ".,;:()[]/|'\"’”®™©℠".contains(c)) {
@@ -779,6 +789,8 @@ mod tests {
             ("7^t^^h^", "7th"),
             ("N^o^ 5, n^os^ 6", "No 5, nos 6"),
             ("7^th^a", "7^th^a"),
+            ("ΤΗΣ 3^ΗΣ^ και 2^ος^, 1^ο^", "ΤΗΣ 3ΗΣ και 2ος, 1ο"),
+            ("Σταθμός 4^α^ και x^η^", "Σταθμός 4^α^ και x^η^"),
             ("A7^b^", "A7^b^"),
             ("Neon^o^", "Neon^o^"),
             ("H~2~^th^", "H~2~^th^"),

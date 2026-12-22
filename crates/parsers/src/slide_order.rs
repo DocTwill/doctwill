@@ -9,9 +9,12 @@
 //!
 //! Places count from the side where one begins to read. Where that is the right one, they come as in a
 //! mirror.
+use crate::pdf_evidence::right_to_left;
+use std::collections::BTreeMap;
+use unicode_normalization::char::is_combining_mark;
 
 /// How many things may be looked at for a slide: twice the most that one of 45,816 slides needs.
-pub(crate) const WORK: usize = 300_000;
+const WORK: usize = 300_000;
 /// The shares of its length by which a thing is narrowed on both sides until a lane is free.
 const STEPS: [f64; 9] = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4];
 /// How far things that follow each other in a column may overlap, as a share of the height of the slide.
@@ -37,7 +40,7 @@ pub(crate) struct Thing {
 
 impl Thing {
     /// Both as one.
-    pub fn with(&self, other: &Self) -> Self {
+    fn with(&self, other: &Self) -> Self {
         let around = |[a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4]| {
             [a.min(p), b.min(q), c.max(r), d.max(s)]
         };
@@ -51,13 +54,167 @@ impl Thing {
     }
 }
 
+/// The side from which one reads a slide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    /// Nobody can tell, so the order of the file stands.
+    Unsure,
+}
+
+/// The letters of a slide.
+#[derive(Default)]
+pub(crate) struct Letters {
+    right: usize,
+    /// Letters from the left in paragraphs that call themselves ones from the right.
+    said: usize,
+    left: usize,
+}
+
+impl Letters {
+    /// Count those of a text. `upright` lines follow one another from the right. `says` is the word of the
+    /// paragraph.
+    pub fn count(&mut self, text: impl Iterator<Item = char>, upright: bool, says: bool) {
+        // The vowels of a verse of the Quran are signs on its letters.
+        for letter in text.filter(|own| own.is_alphabetic() && !is_combining_mark(*own)) {
+            *match (upright || right_to_left(letter), says) {
+                (true, _) => &mut self.right,
+                (_, true) => &mut self.said,
+                _ => &mut self.left,
+            } += 1;
+        }
+    }
+
+    /// Most letters of a slide decide. Programs leave the word that a paragraph runs from the right on
+    /// English ones as well. Where it alone tips the scale nobody can tell.
+    pub fn side(&self) -> Side {
+        if self.right > self.said + self.left {
+            Side::Right
+        } else if self.right + self.said >= self.left.max(1) {
+            Side::Unsure
+        } else {
+            Side::Left
+        }
+    }
+}
+
+/// A shape of a slide, as the order needs it.
+#[derive(Clone, Copy)]
+pub(crate) struct Node {
+    /// The shape that it stands in.
+    pub owner: Option<usize>,
+    pub group: bool,
+}
+
+/// The members of a slide and of each group on it, in order.
+pub(crate) type Order = BTreeMap<Option<usize>, Vec<usize>>;
+
+/// The order of reading of the shapes of a slide of this `size`, if their places contradict the one in
+/// which they are listed, a group before its members. `single` tells what a shape is that is no group, by
+/// its frame, and `seen` where one sees something of it, if that is not its whole frame.
+pub(crate) fn order(
+    nodes: &[Node],
+    size: [f64; 2],
+    side: Side,
+    mut single: impl FnMut(usize) -> Option<Thing>,
+    mut seen: impl FnMut(usize) -> Option<[f64; 4]>,
+) -> Option<Order> {
+    // Who reads from the right to the left finds everything as in a mirror.
+    let mirrored = match side {
+        Side::Left => false,
+        Side::Right => true,
+        Side::Unsure => return None,
+    };
+    let way = |[left, top, right, bottom]: [f64; 4]| match mirrored {
+        true => [size[0] - right, top, size[0] - left, bottom],
+        false => [left, top, right, bottom],
+    };
+    let mut things = together(nodes, |at| {
+        single(at).map(|thing| Thing {
+            frame: way(thing.frame),
+            seen: way(thing.seen),
+            ..thing
+        })
+    });
+    let mut work = WORK;
+    let mut order = Order::new();
+    for (at, node) in nodes.iter().enumerate() {
+        if node.owner.is_none_or(|owner| nodes[owner].group) {
+            order.entry(node.owner).or_default().push(at);
+        }
+    }
+    let on = |things: &[Option<Thing>], members: &[usize]| -> Vec<Thing> {
+        members.iter().filter_map(|&at| things[at]).collect()
+    };
+    let mut ask = |members| frames(&on(&things, members), size, &mut work);
+    let mut listed: Vec<_> = (order.iter())
+        .map(|(key, members)| (*key, ask(members)))
+        .filter(|(_, frames)| *frames != Frames::Agree)
+        .collect();
+    if listed.is_empty() {
+        return None;
+    }
+    things = together(nodes, |at| {
+        let thing = things[at]?;
+        let seen = seen(at).map_or(thing.seen, way);
+        Some(Thing { seen, ..thing })
+    });
+    listed.retain(|(key, frames)| {
+        *frames == Frames::Contradict || wrong(&on(&things, &order[key]), size, &mut work)
+    });
+    if listed.is_empty() {
+        return None;
+    }
+    for (key, _) in listed {
+        let members = order.get_mut(&key)?;
+        let Some(read) = read(&on(&things, members), size, &mut work) else {
+            continue;
+        };
+        // What is no thing of its own stays behind the one that was drawn before it.
+        let mut runs = vec![Vec::new()];
+        for at in members.drain(..) {
+            if things[at].is_some() {
+                runs.push(Vec::new());
+            }
+            runs.last_mut()?.push(at);
+        }
+        members.append(&mut runs[0]);
+        (read.into_iter()).for_each(|at| members.append(&mut runs[at + 1]));
+    }
+    Some(order)
+}
+
+/// The things that shapes are on their slide, a group with all in it as one.
+fn together(nodes: &[Node], mut single: impl FnMut(usize) -> Option<Thing>) -> Vec<Option<Thing>> {
+    let mut things: Vec<Option<Thing>> = vec![None; nodes.len()];
+    for (at, node) in nodes.iter().enumerate().rev() {
+        let owner = node.owner.filter(|&at| nodes[at].group);
+        if node.owner.is_some() && owner.is_none() {
+            continue;
+        }
+        if !node.group {
+            things[at] = single(at);
+        }
+        if let (Some(owner), Some(own)) = (owner, things[at]) {
+            let all = things[owner].map_or(own, |all| all.with(&own));
+            things[owner] = Some(Thing {
+                picture: false,
+                title: false,
+                ..all
+            });
+        }
+    }
+    things
+}
+
 /// No more things may be looked at.
 struct Tired;
 type Read<T> = Result<T, Tired>;
 
 /// What the frames of the things say of the order in which these are listed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Frames {
+enum Frames {
     /// It stands, wherever in its frame one sees something.
     Agree,
     /// Some frames touch. What one sees in them can contradict the order.
@@ -66,7 +223,7 @@ pub(crate) enum Frames {
 }
 
 /// Ask the frames. `work` is what is left of [`WORK`] for the slide: without it every order stands.
-pub(crate) fn frames(things: &[Thing], size: [f64; 2], work: &mut usize) -> Frames {
+fn frames(things: &[Thing], size: [f64; 2], work: &mut usize) -> Frames {
     if spend(work, things.len().saturating_mul(things.len())).is_err() {
         return Frames::Agree;
     }
@@ -81,13 +238,13 @@ pub(crate) fn frames(things: &[Thing], size: [f64; 2], work: &mut usize) -> Fram
 }
 
 /// Whether what one sees of the things contradicts the order in which these are listed.
-pub(crate) fn wrong(things: &[Thing], size: [f64; 2], work: &mut usize) -> bool {
+fn wrong(things: &[Thing], size: [f64; 2], work: &mut usize) -> bool {
     spend(work, things.len().saturating_mul(things.len())).is_ok()
         && pairs(things).any(|(one, other)| contradicts(one.seen, other.seen, size))
 }
 
 /// The places in `things` in the order of reading, or `None` if that is too much work.
-pub(crate) fn read(things: &[Thing], size: [f64; 2], work: &mut usize) -> Option<Vec<usize>> {
+fn read(things: &[Thing], size: [f64; 2], work: &mut usize) -> Option<Vec<usize>> {
     spend(work, things.len().saturating_mul(things.len())).ok()?;
     let mut slide = Slide {
         things,

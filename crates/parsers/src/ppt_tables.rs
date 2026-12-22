@@ -14,6 +14,7 @@
 //! `office_oxide`'s rich formatting, lists, and hyperlinks) into `Element::Table`.
 use crate::{
     office::bullets::is_label,
+    picture_signs::Picture,
     ppt_pictures::{DeckStreams, records},
 };
 use office_oxide::{
@@ -74,27 +75,30 @@ struct TableSpec {
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
 /// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
-/// notes, if `spoken` has them.
+/// notes, if `spoken` has them. Gives the pictures of the shapes of each slide, if the slides are known.
 pub(crate) fn apply(
     streams: &DeckStreams,
     deck: Option<&PptDocument>,
     ir: &mut DocumentIR,
     spoken: &mut [Rc<str>],
-) {
+) -> Vec<Vec<Picture>> {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
     if streams.encrypted() {
-        return;
-    }
-    let live = Live::read(main, current_user);
-    if let (Some(live), Some(deck)) = (&live, deck) {
-        crate::ppt_lists::apply(live, deck, ir, spoken);
-        feet(live, ir);
+        return Vec::new();
     }
     let has_tables = memchr::memmem::find(main, &[0x9F, 0x03]).is_some();
-    let has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
+    let mut has_wordart = memchr::memmem::find(main, &[0xC0, 0xC0]).is_some()
         || memchr::memmem::find(main, &[0xC0, 0x80]).is_some();
+    let live = Live::read(main, current_user);
+    let mut pictures = Vec::new();
+    if let (Some(live), Some(deck)) = (&live, deck) {
+        pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart);
+        feet(live, ir);
+        // It has come to its place.
+        has_wordart = false;
+    }
     if !has_tables && !has_wordart {
-        return;
+        return pictures;
     }
     // A minimal deck without an edit chain holds its slides at the top of the stream.
     let slides = match &live {
@@ -108,11 +112,8 @@ pub(crate) fn apply(
             continue;
         }
         let (specs, wordart) = slide_extras(slide_body, has_tables, has_wordart);
-        let mut cursor = 0usize;
-        for spec in specs {
-            if let Some(next) = apply_table(section, cursor, &spec) {
-                cursor = next;
-            }
+        if !specs.is_empty() {
+            apply_tables(&mut section.elements, &specs);
         }
         if !wordart.is_empty() {
             let insert_at = section
@@ -124,6 +125,7 @@ pub(crate) fn apply(
             section.elements.splice(insert_at..insert_at, extra);
         }
     }
+    pictures
 }
 
 /// The date and the foot that a deck or a slide sets for the edge of the slide, with their roles, if
@@ -185,7 +187,7 @@ pub(crate) fn read_u32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn read_i32(b: &[u8], at: usize) -> Option<i32> {
+pub(crate) fn read_i32(b: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -338,7 +340,7 @@ fn shape_is_hidden(body: &[u8]) -> bool {
     crate::ppt_pictures::shape(body).1
 }
 
-fn shape_is_table(body: &[u8]) -> bool {
+pub(crate) fn shape_is_table(body: &[u8]) -> bool {
     let mut at = 0;
     while let Some((_, inst, kind, data, next)) = next_record(body, at) {
         at = next;
@@ -517,7 +519,7 @@ fn build_table_spec(cells: Vec<CellSpec>) -> Option<TableSpec> {
 /// Extract visible `[MS-ODRAW]` `gtextUNICODE` (`0x00C0`) WordArt text from a shape,
 /// skipping hidden/zero-size shapes, shapes with `fGtext = 0`, and shapes that already
 /// carry `ClientTextbox` prose.
-fn shape_wordart(body: &[u8]) -> Option<String> {
+pub(crate) fn shape_wordart(body: &[u8]) -> Option<String> {
     if shape_is_hidden(body) || crate::ppt_pictures::shape_zero_size(body) {
         return None;
     }
@@ -584,7 +586,7 @@ fn shape_wordart(body: &[u8]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-fn wordart_paragraph(text: String) -> Element {
+pub(crate) fn wordart_paragraph(text: String) -> Element {
     let mut content = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -700,113 +702,101 @@ fn element_norm(el: &Element) -> Option<String> {
     Some(out)
 }
 
-/// Match `spec`'s cells against a contiguous slice of `section.elements[cursor..]` and replace
-/// that slice with a structured `Element::Table` preserving all original cell elements.
-fn apply_table(
-    section: &mut office_oxide::ir::Section,
-    cursor: usize,
-    spec: &TableSpec,
-) -> Option<usize> {
-    let norms: Vec<Option<String>> = section.elements.iter().map(element_norm).collect();
-    let first_non_empty = spec.cells.iter().find(|c| !c.0.is_empty())?.0.as_str();
+/// How many comparisons a slide may take to find its tables. No real one comes near.
+const LOOKS: usize = 1 << 20;
 
-    for start in cursor..section.elements.len() {
-        // Quick reject on the first element.
-        let Some(first_el) = norms[start].as_deref() else {
+/// Which elements from `start` on hold the words of the cells of `spec`, one cell after the other.
+fn cells_at(
+    norms: &[Option<String>],
+    start: usize,
+    spec: &TableSpec,
+    looks: &mut usize,
+) -> Option<Vec<(usize, usize)>> {
+    let mut at = start;
+    let mut spans = Vec::new();
+    for (words, ..) in &spec.cells {
+        let (from, mut rest) = (at, words.as_str());
+        while !rest.is_empty() {
+            let part = norms.get(at)?.as_deref()?;
+            *looks = looks.checked_sub(1 + part.len() / 16)?;
+            rest = rest.strip_prefix(part)?;
+            at += 1;
+        }
+        spans.push((from, at));
+    }
+    (at > start).then_some(spans)
+}
+
+/// Make tables of the elements of a slide that hold the words of the cells of `specs`. The tables stand
+/// in the order of the file, the elements where one reads them.
+fn apply_tables(elements: &mut Vec<Element>, specs: &[TableSpec]) {
+    let mut norms: Vec<Option<String>> = elements.iter().map(element_norm).collect();
+    let mut parts: Vec<Option<Element>> = elements.drain(..).map(Some).collect();
+    let (mut next, mut looks) = (0, LOOKS);
+    for spec in specs {
+        let mut starts = (next..parts.len()).chain(0..next);
+        let found = starts.find_map(|start| {
+            looks = looks.checked_sub(1)?;
+            Some((start, cells_at(&norms, start, spec, &mut looks)?))
+        });
+        let Some((start, spans)) = found else {
             continue;
         };
-        if !first_non_empty.starts_with(first_el) {
-            continue;
+        next = spans.last().map_or(start, |span| span.1);
+        norms[start..next].fill(None);
+        let table = grid(spec, spans, &mut parts);
+        parts[start] = Some(table);
+    }
+    elements.extend(parts.into_iter().flatten());
+}
+
+/// The table of `spec`, whose cells hold the elements in `spans` of `parts`.
+fn grid(spec: &TableSpec, spans: Vec<(usize, usize)>, parts: &mut [Option<Element>]) -> Element {
+    let mut grid_cells: HashMap<(usize, usize), (usize, usize, Vec<Element>)> =
+        HashMap::with_capacity(spec.cells.len());
+    let mut covered = vec![false; spec.rows * spec.cols];
+    for ((_, r0, c0, r1, c1), (start, end)) in spec.cells.iter().zip(spans) {
+        let content = parts[start..end].iter_mut().filter_map(Option::take);
+        for r in *r0..*r1 {
+            for c in *c0..*c1 {
+                if r != *r0 || c != *c0 {
+                    covered[r * spec.cols + c] = true;
+                }
+            }
         }
-        // Try matching every cell in stream order starting at `start`.
-        let mut pos = start;
-        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(spec.cells.len());
-        let mut ok = true;
-        for (expected, _, _, _, _) in &spec.cells {
-            if expected.is_empty() {
-                spans.push((pos, pos));
+        grid_cells.insert((*r0, *c0), (*r1 - *r0, *c1 - *c0, content.collect()));
+    }
+    let mut rows = Vec::with_capacity(spec.rows);
+    for r in 0..spec.rows {
+        let mut row_cells = Vec::new();
+        for c in 0..spec.cols {
+            if covered[r * spec.cols + c] {
                 continue;
             }
-            let cell_start = pos;
-            let mut acc = String::new();
-            while acc.len() < expected.len() && pos < norms.len() {
-                let Some(part) = norms[pos].as_deref() else {
-                    break;
-                };
-                acc.push_str(part);
-                pos += 1;
-                if !expected.starts_with(&acc) {
-                    break;
-                }
+            if let Some((rowspan, colspan, content)) = grid_cells.remove(&(r, c)) {
+                row_cells.push(TableCell {
+                    content,
+                    col_span: colspan as u32,
+                    row_span: rowspan as u32,
+                    ..Default::default()
+                });
+            } else {
+                row_cells.push(TableCell {
+                    content: Vec::new(),
+                    col_span: 1,
+                    row_span: 1,
+                    ..Default::default()
+                });
             }
-            if acc != *expected {
-                ok = false;
-                break;
-            }
-            spans.push((cell_start, pos));
         }
-        if !ok || pos <= start {
-            continue;
-        }
-        // Extract the matched elements out of `section.elements[start..pos]` into each cell.
-        let mut drained: Vec<Option<Element>> =
-            section.elements.drain(start..pos).map(Some).collect();
-        let mut grid_cells: HashMap<(usize, usize), (usize, usize, Vec<Element>)> =
-            HashMap::with_capacity(spec.cells.len());
-        let mut covered = vec![false; spec.rows * spec.cols];
-        for ((_, r0, c0, r1, c1), (s, e)) in spec.cells.iter().zip(spans) {
-            let mut content = Vec::with_capacity(e - s);
-            for slot in &mut drained[(s - start)..(e - start)] {
-                if let Some(el) = slot.take() {
-                    content.push(el);
-                }
-            }
-            for r in *r0..*r1 {
-                for c in *c0..*c1 {
-                    if r != *r0 || c != *c0 {
-                        covered[r * spec.cols + c] = true;
-                    }
-                }
-            }
-            grid_cells.insert((*r0, *c0), (*r1 - *r0, *c1 - *c0, content));
-        }
-        let mut rows = Vec::with_capacity(spec.rows);
-        for r in 0..spec.rows {
-            let mut row_cells = Vec::new();
-            for c in 0..spec.cols {
-                if covered[r * spec.cols + c] {
-                    continue;
-                }
-                if let Some((rowspan, colspan, content)) = grid_cells.remove(&(r, c)) {
-                    row_cells.push(TableCell {
-                        content,
-                        col_span: colspan as u32,
-                        row_span: rowspan as u32,
-                        ..Default::default()
-                    });
-                } else {
-                    row_cells.push(TableCell {
-                        content: Vec::new(),
-                        col_span: 1,
-                        row_span: 1,
-                        ..Default::default()
-                    });
-                }
-            }
-            rows.push(TableRow {
-                cells: row_cells,
-                is_header: r == 0,
-                ..Default::default()
-            });
-        }
-        section.elements.insert(
-            start,
-            Element::Table(Table {
-                rows,
-                ..Default::default()
-            }),
-        );
-        return Some(start + 1);
+        rows.push(TableRow {
+            cells: row_cells,
+            is_header: r == 0,
+            ..Default::default()
+        });
     }
-    None
+    Element::Table(Table {
+        rows,
+        ..Default::default()
+    })
 }

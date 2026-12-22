@@ -25,6 +25,7 @@ from collections import defaultdict
 
 from ._index import (
     _ADDRESS,
+    CODED,
     LITERAL,
     headed,
     heading_text,
@@ -616,7 +617,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
-    if "<su" in text and packet.get("kind") not in LITERAL:
+    if "<su" in text and packet.get("kind") not in CODED:
         # A unit that keeps its layout marks is still searched by `m2` and `10^3`, not by their tags.
         result = [(_typed_scripts(index), *rest) for index, *rest in result]
     return result
