@@ -65,6 +65,8 @@ pub(crate) struct Group<'a> {
     pub x0: f32,
     pub x1: f32,
     pub rows: Vec<Row<'a>>,
+    /// How many of the first rows are known to be the head of a table.
+    pub head: usize,
 }
 
 impl<'a> Group<'a> {
@@ -73,7 +75,13 @@ impl<'a> Group<'a> {
         let cells = rows.iter().flat_map(|r| &r.cells);
         let x0 = cells.clone().map(|c| c.x0).fold(f32::MAX, f32::min);
         let x1 = cells.map(|c| c.x1).fold(f32::MIN, f32::max);
-        Self { axis, x0, x1, rows }
+        Self {
+            axis,
+            x0,
+            x1,
+            rows,
+            head: 0,
+        }
     }
 }
 
@@ -707,6 +715,7 @@ impl<'a> Group<'a> {
             rows: vec![Row {
                 cells: vec![Cell::of(vec![p])],
             }],
+            head: 0,
         }
     }
 
