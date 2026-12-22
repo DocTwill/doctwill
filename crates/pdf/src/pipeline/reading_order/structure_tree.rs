@@ -147,7 +147,8 @@ fn mcid_order_zigzags_columns(
         .collect();
     let ordered_x: Vec<f32> = mcid_order
         .iter()
-        .filter(|k| !left_out.contains(k))
+        // Modified by DocTwill: a field stands beside its label by nature.
+        .filter(|k| !left_out.contains(k) && k.1 < crate::extractors::forms::FIELD_CONTENT)
         .filter_map(|k| mcid_to_idx.get(k))
         .map(|&i| spans[i].bbox.x + spans[i].bbox.width * 0.5)
         .collect();

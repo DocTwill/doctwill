@@ -102,9 +102,10 @@ fn dash(c: char) -> bool {
     matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')
 }
 
-/// Private and invisible characters tell a reader nothing.
+/// Private and invisible characters tell a reader nothing. The conversion keeps every box to tick.
 fn readable(c: char) -> bool {
     !c.is_control()
+        && !doctwill_pdf::extractors::forms::is_box(c)
         && !matches!(
             c,
             '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{fffd}'
