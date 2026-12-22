@@ -18,7 +18,11 @@ use super::{
     words::{self, Namer, aside, brief, is_dynamic, plain, spoken, whole},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
 /// Different formulas of a workbook to tell in words. Nobody writes so many, and what is said about
 /// one takes a hundred times its room in the file.
@@ -43,6 +47,39 @@ const VALUE: usize = 60;
 const MEANING: usize = 120;
 /// Rows or columns to look at for such names. Of a longer range nobody reads them out.
 const SEEN: usize = 64;
+
+/// Places to name where cells call one function of the macros.
+const CALLED: usize = 3;
+/// The functions that a file writes without a mark before their name. Cells that call one of them
+/// mean Excel's own function, also where a macro has one with the same name, as many have `Max`.
+const EXCEL: &str = " ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AMORDEGRC AMORLINC AND AREAS ASC ASIN \
+    ASINH ATAN ATAN2 ATANH AVEDEV AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS BAHTTEXT BESSELI BESSELJ \
+    BESSELK BESSELY BETADIST BETAINV BIN2DEC BIN2HEX BIN2OCT BINOMDIST CEILING CELL CHAR CHIDIST \
+    CHIINV CHITEST CHOOSE CLEAN CODE COLUMN COLUMNS COMBIN COMPLEX CONCATENATE CONFIDENCE CONVERT \
+    CORREL COS COSH COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD \
+    COUPNUM COUPPCD COVAR CRITBINOM CUBEKPIMEMBER CUBEMEMBER CUBEMEMBERPROPERTY CUBERANKEDMEMBER \
+    CUBESET CUBESETCOUNT CUBEVALUE CUMIPMT CUMPRINC DATE DATEDIF DATESTRING DATEVALUE DAVERAGE DAY \
+    DAYS360 DB DBCS DCOUNT DCOUNTA DDB DEC2BIN DEC2HEX DEC2OCT DEGREES DELTA DEVSQ DGET DISC DMAX \
+    DMIN DOLLAR DOLLARDE DOLLARFR DPRODUCT DSTDEV DSTDEVP DSUM DURATION DVAR DVARP EDATE EFFECT \
+    EOMONTH ERF ERFC ERROR.TYPE EVEN EXACT EXP EXPONDIST FACT FACTDOUBLE FALSE FDIST FIND FINDB \
+    FINV FISHER FISHERINV FIXED FLOOR FORECAST FREQUENCY FTEST FV FVSCHEDULE GAMMADIST GAMMAINV \
+    GAMMALN GCD GEOMEAN GESTEP GETPIVOTDATA GROWTH HARMEAN HEX2BIN HEX2DEC HEX2OCT HLOOKUP HOUR \
+    HYPERLINK HYPGEOMDIST IF IFERROR IMABS IMAGINARY IMARGUMENT IMCONJUGATE IMCOS IMDIV IMEXP IMLN \
+    IMLOG10 IMLOG2 IMPOWER IMPRODUCT IMREAL IMSIN IMSQRT IMSUB IMSUM INDEX INDIRECT INFO INT \
+    INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA ISNONTEXT ISNUMBER \
+    ISODD ISPMT ISREF ISTEXT KURT LARGE LCM LEFT LEFTB LEN LENB LINEST LN LOG LOG10 LOGEST LOGINV \
+    LOGNORMDIST LOOKUP LOWER MATCH MAX MAXA MDETERM MDURATION MEDIAN MID MIDB MIN MINA MINUTE \
+    MINVERSE MIRR MMULT MOD MODE MONTH MROUND MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NOMINAL \
+    NORMDIST NORMINV NORMSDIST NORMSINV NOT NOW NPER NPV NUMBERSTRING OCT2BIN OCT2DEC OCT2HEX ODD \
+    ODDFPRICE ODDFYIELD ODDLPRICE ODDLYIELD OFFSET OR PEARSON PERCENTILE PERCENTRANK PERMUT \
+    PHONETIC PI PMT POISSON POWER PPMT PRICE PRICEDISC PRICEMAT PROB PRODUCT PROPER PV QUARTILE \
+    QUOTIENT RADIANS RAND RANDBETWEEN RANK RATE RECEIVED REPLACE REPLACEB REPT RIGHT RIGHTB ROMAN \
+    ROUND ROUNDDOWN ROUNDUP ROW ROWS RSQ RTD SEARCH SEARCHB SECOND SERIESSUM SIGN SIN SINH SKEW \
+    SLN SLOPE SMALL SQRT SQRTPI STANDARDIZE STDEV STDEVA STDEVP STDEVPA STEYX SUBSTITUTE SUBTOTAL \
+    SUM SUMIF SUMIFS SUMPRODUCT SUMSQ SUMX2MY2 SUMX2PY2 SUMXMY2 SYD T TAN TANH TBILLEQ TBILLPRICE \
+    TBILLYIELD TDIST TEXT TIME TIMEVALUE TINV TODAY TRANSPOSE TREND TRIM TRIMMEAN TRUE TRUNC TTEST \
+    TYPE UPPER USDOLLAR VALUE VAR VARA VARP VARPA VDB VLOOKUP WEEKDAY WEEKNUM WEIBULL WORKDAY XIRR \
+    XNPV YEAR YEARFRAC YIELD YIELDDISC YIELDMAT ZTEST ";
 
 const LAST_ROW: u32 = 1_048_575;
 const LAST_COLUMN: u32 = 16_383;
@@ -1190,6 +1227,77 @@ impl<'a> Calculations<'a> {
             },
             near: Some(0),
         }
+    }
+
+    /// The cells that call the functions of the macros, as words: what the cells are called, where
+    /// they are and on which sheet. `functions` has a number for each name in small letters. A
+    /// formula that takes a function of another file writes that file before the name.
+    pub fn callers(&self, functions: &HashMap<String, usize>) -> BTreeMap<usize, String> {
+        let mut found: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (sheet, groups) in self.groups.iter().enumerate() {
+            for (at, group) in groups.iter().enumerate() {
+                if self.labels.hides(sheet, group.first) {
+                    continue;
+                }
+                let written = self.labels.book.sheets[sheet].expression(group.formula);
+                let called: BTreeSet<usize> = pieces(written)
+                    .filter_map(|(token, text)| {
+                        let Token::Function(name) = token else {
+                            return None;
+                        };
+                        let function = functions.get(&name.to_lowercase())?;
+                        let here = matches!(text.strip_suffix(name), Some("" | "[0]!"));
+                        let excel = EXCEL.contains(&format!(" {} ", name.to_uppercase()));
+                        (here && !excel).then_some(*function)
+                    })
+                    .collect();
+                for function in called {
+                    found.entry(function).or_default().push((sheet, at));
+                }
+            }
+        }
+        let say = |places: Vec<(usize, usize)>| {
+            let mut seen = HashSet::new();
+            // The sheets in their order, each with its cells.
+            let mut told: Vec<(usize, Vec<String>)> = Vec::new();
+            let (all, mut shown) = (places.len(), 0);
+            for (sheet, at) in places {
+                if shown == CALLED {
+                    break;
+                }
+                let speaker = self.speaker(sheet, sheet, at);
+                let (first, last) = (speaker.group.first, speaker.group.end());
+                let name = speaker.own.say().map(|name| clip(&name, WITHIN));
+                let near = (name.is_none())
+                    .then(|| self.labels.landmark(sheet, first, last))
+                    .flatten()
+                    .map(|(side, words)| (side, clip(&words, WITHIN)));
+                let words = compose(name, &range(first, last), near, None);
+                // Of cells with the same name the first ones stand for all.
+                if !seen.insert((sheet, brief(&words))) {
+                    continue;
+                }
+                shown += 1;
+                match told.last_mut() {
+                    Some((on, cells)) if *on == sheet => cells.push(whole(&words)),
+                    _ => told.push((sheet, vec![whole(&words)])),
+                }
+            }
+            let sheets = told.iter().map(|(sheet, cells)| {
+                let name = clip(&self.labels.book.sheets[*sheet].name, COVERED);
+                format!("{} on sheet {name}", cells.join(", "))
+            });
+            let mut words = sheets.collect::<Vec<_>>().join(" or ");
+            match all - shown {
+                0 => (),
+                1 => words.push_str(" or 1 more place"),
+                more => words.push_str(&format!(" or {more} more places")),
+            }
+            words
+        };
+        (found.into_iter())
+            .map(|(function, places)| (function, say(places)))
+            .collect()
     }
 
     /// The sentences about inputs that other sheets calculate. Those in `seen` stand in the

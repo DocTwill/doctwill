@@ -9,6 +9,8 @@ use std::ops::Range;
 const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
+/// The names of columns are rarely longer than this, and a shorter text with a full stop can be one.
+const SENTENCE: usize = 60;
 /// Rows of sums or codes above the names, at most.
 const SUMS: usize = 3;
 
@@ -218,6 +220,29 @@ fn label(text: &str) -> Option<Label> {
     (text.match_indices(colon).any(calls)).then_some(Label::WithValue)
 }
 
+/// Whether a text is longer than a name and a sentence ends in it.
+fn prose(text: &str) -> bool {
+    // A character of Chinese or Japanese says about as much as three letters.
+    let size = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
+    if text.chars().map(size).sum::<usize>() < SENTENCE {
+        return false;
+    }
+    let ends = |(at, sign): (usize, &str)| {
+        let mut after = text[at + sign.len()..].chars();
+        match after.next() {
+            // `1. Costs`
+            _ if at < SENTENCE / 3 => false,
+            None => true,
+            Some(c) if c.is_whitespace() => !after
+                .find(|c| c.is_alphanumeric())
+                .is_some_and(char::is_lowercase),
+            Some(_) => !sign.is_ascii(),
+        }
+    };
+    text.match_indices(['.', '!', '?', '。', '！', '？', '।', '۔', '؟'])
+        .any(ends)
+}
+
 struct Lines<'a> {
     rows: &'a [Vec<String>],
     /// The filled cells of each row, with those that reach down into it.
@@ -361,7 +386,7 @@ impl<'a> Lines<'a> {
                 None => return 0..0,
             },
         };
-        if self.form(head) {
+        if self.form(head) || self.tells(head) {
             return 0..0;
         }
         let mut top = head;
@@ -387,16 +412,18 @@ impl<'a> Lines<'a> {
     }
 
     /// Whether a row names columns although values stand above it: its words differ, and three of
-    /// them or more stand above most values. In a form, words in brackets explain what stands above.
+    /// them or more stand above most values. In a form, words in brackets explain what stands above,
+    /// and a cell can list several amounts.
     fn stands_out(&self, row: usize) -> bool {
         if row + 1 >= self.cells.len() || !self.can_name(row) || self.notes(row) {
             return false;
         }
         let line = self.own(row);
         let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
-        let remarks =
-            (words.iter()).filter(|w| w.starts_with(['(', '（']) && w.ends_with([')', '）']));
-        let remarks = remarks.count();
+        let brackets = |w: &str| w.starts_with(['(', '（']) && w.ends_with([')', '）']);
+        let amounts = |w: &str| w.split_whitespace().all(|n| Shown::of(n) == Shown::Number);
+        let others = (words.iter()).filter(|w| brackets(w) || amounts(w));
+        let others = others.count();
         words.sort_unstable();
         words.dedup();
         // A merged name counts once, however many columns it covers.
@@ -410,7 +437,7 @@ impl<'a> Lines<'a> {
         names.dedup();
         names.len() > 2
             && names.len() >= without * 3
-            && remarks * 2 < line.len()
+            && others * 2 < line.len()
             && words.len() * 8 >= line.len() * 7
             && !line.iter().any(|cell| cell.letter)
     }
@@ -455,6 +482,25 @@ impl<'a> Lines<'a> {
         let below = (first + 1..self.cells.len()).filter(|&row| self.own(row).len() > 1);
         let below: Vec<_> = below.map(labels).collect();
         labels(first) && below.iter().filter(|&&labels| labels).count() * 2 > below.len()
+    }
+
+    /// Whether half of a row are sentences, above others that are as well. Such a table lays out
+    /// a text, as those of minutes and glossaries do, and its first row is one of them all.
+    fn tells(&self, row: usize) -> bool {
+        let line = self.own(row);
+        let sentences = |cell: &&&Cell| prose(self.text(cell));
+        let below = |cell: &&&Cell| {
+            let rows = self.cells[row + 1..].iter();
+            let cells = rows.enumerate().filter_map(|(at, line)| {
+                over(line, cell.column).filter(|cell| cell.top == row + 1 + at)
+            });
+            let (told, all) = cells.fold((0, 0), |(told, all), cell| {
+                (told + usize::from(prose(self.text(cell))), all + 1)
+            });
+            told * 2 > all
+        };
+        let told = line.iter().filter(sentences).filter(below).count();
+        told > 0 && told * 2 >= line.len()
     }
 
     /// Whether a row above the names has groups of columns, and not a title or a note.

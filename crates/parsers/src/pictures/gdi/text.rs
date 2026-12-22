@@ -13,6 +13,10 @@ pub(super) struct Font {
     pub charset: u8,
     pub underline: bool,
     pub strikeout: bool,
+    /// The average width that the font is asked for, or 0.
+    pub width: f32,
+    /// All its letters are as wide, or may be.
+    pub fixed: bool,
     pub(super) resolved: std::sync::OnceLock<(Option<fontdb::ID>, bool)>,
 }
 impl Default for Font {
@@ -26,6 +30,8 @@ impl Default for Font {
             charset: 0,
             underline: false,
             strikeout: false,
+            width: 0.,
+            fixed: false,
             resolved: Default::default(),
         }
     }
@@ -88,6 +94,8 @@ impl Font {
         Ok(Self {
             name,
             height: number(0)?,
+            width: number(1)?.abs(),
+            fixed: flags[7] & 3 == 1 || flags[7] >> 4 == 3,
             angle: -number(2)? / 10.,
             weight: number(4)? as u16,
             italic: flags[0] != 0,
@@ -96,6 +104,29 @@ impl Font {
             resolved: Default::default(),
             charset: flags[3],
         })
+    }
+    /// How wide these letters may be at most, in heights of the font.
+    pub(super) fn widest(&self, letters: &str) -> f32 {
+        let natural: f32 = letters
+            .chars()
+            .map(|c| match c {
+                'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.2,
+                _ if self.fixed => 0.7,
+                'i' | 'j' | 'l' | '\'' => 0.4,
+                'f' | 't' | 'r' | 'I' | ' ' | '!' | '"' | '(' | ')' | '*' | ',' | '-' | '.'
+                | '/' | ':' | ';' | '[' | ']' | '|' => 0.55,
+                'a'..='z' | '0'..='9' => 0.7,
+                'A'..='Z' => 0.9,
+                _ => 1.1,
+            })
+            .sum();
+        // A font that is asked for a width is stretched to it.
+        let height = if self.height == 0. {
+            12.
+        } else {
+            self.height.abs()
+        };
+        natural * (self.width / (0.4 * height)).max(1.)
     }
     fn id(&self) -> (Option<fontdb::ID>, bool) {
         *self.resolved.get_or_init(|| self.lookup())
@@ -254,7 +285,7 @@ impl Drawing<'_> {
         if text.value.len().div_ceil(if text.wide { 2 } else { 1 }) > self.limits.max_blocks {
             return Err(Error::Limit("max_blocks", self.limits.max_blocks));
         }
-        if self.pieces.is_some() {
+        if self.scene.is_some() {
             let letters = text.letters(font.charset);
             return self.keep(&text, letters);
         }

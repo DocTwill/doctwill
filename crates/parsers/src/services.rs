@@ -617,6 +617,19 @@ struct Stats {
     bytes: usize,
 }
 
+/// Runs of text that metafile pictures left out, and the pictures that had such runs.
+#[derive(Default)]
+pub(crate) struct DrawnLeft {
+    /// Runs that do not say which characters they draw.
+    pub unread: usize,
+    pub unread_in: usize,
+    /// Runs that the picture does not surely show.
+    pub hidden: usize,
+    pub hidden_in: usize,
+    /// Pictures whose records broke off.
+    pub cut: usize,
+}
+
 pub(crate) struct Session<'a> {
     pub recovered: Option<bytes::Bytes>,
     pub services: &'a Services,
@@ -646,13 +659,12 @@ pub(crate) struct Session<'a> {
     /// The text that metafile pictures say themselves: the first reading of each, by the
     /// digest of its bytes.
     pub(crate) drawn: HashMap<String, usize>,
-    /// Runs of text left out of those pictures, the pictures that had such runs, and the
-    /// pictures whose records broke off: told once for the document.
-    pub(crate) drawn_left: (usize, usize, usize),
-    /// The digests of the metafiles that the file crops or draws at no size. `None`
+    /// What those pictures left out of their text: told once for the document.
+    pub(crate) drawn_left: DrawnLeft,
+    /// The metafiles that the file crops or draws at no size. `None`
     /// until a picture first has words; then `Some(None)` when the file cannot say, and no
     /// metafile gives its text.
-    pub(crate) cut: Option<Option<std::collections::HashSet<String>>>,
+    pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
     pub(crate) package: Option<bytes::Bytes>,
     /// The metafiles whose text is not read because parts of it may be hidden.
@@ -680,7 +692,7 @@ impl<'a> Session<'a> {
             book: None,
             notes: None,
             drawn: HashMap::new(),
-            drawn_left: (0, 0, 0),
+            drawn_left: DrawnLeft::default(),
             cut: None,
             package: None,
             drawn_hidden: Default::default(),

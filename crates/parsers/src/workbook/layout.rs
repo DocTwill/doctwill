@@ -25,6 +25,8 @@ const TITLE_GAP: u32 = 4;
 pub(super) const NAMES: usize = 6;
 pub(super) const TITLE_ROWS: usize = 8;
 const TITLE_BYTES: usize = 300;
+/// Bytes of the name of a column for which there is room everywhere.
+const LONG: usize = 80;
 
 /// Places that name the header of a table, from the parts of the sheet.
 #[derive(Default)]
@@ -85,6 +87,8 @@ pub(crate) struct Table<'a> {
     pub above: Vec<Line<'a>>,
     /// A name for each column, empty where the sheet has none.
     pub names: Vec<String>,
+    /// How many bytes each long name has in common with the start of another one.
+    alike: Vec<usize>,
     /// How many columns at the left tell the rows apart.
     pub labels: usize,
     /// The first line with data.
@@ -118,10 +122,69 @@ impl<'a> Table<'a> {
         self.columns.partition_point(|&c| c < column)
     }
 
-    /// The name of a column in at most so many bytes.
+    /// The name of a column in at most so many bytes. A longer one has no end, or no middle where
+    /// another column begins with the same words: only what follows them tells the two apart.
     pub fn name(&self, i: usize, most: usize) -> String {
-        clip(&self.names[i], most)
+        let name = &self.names[i];
+        match self.alike.get(i) {
+            Some(&alike) if name.len() > most && alike > most / 2 => {
+                without_middle(name, most, alike)
+            }
+            _ => clip(name, most),
+        }
     }
+
+    fn set_names(&mut self, names: Vec<String>) {
+        self.alike = alike(&names);
+        self.names = names;
+    }
+}
+
+/// How many bytes each name has in common with the start of another one that is not the same. Nothing
+/// where all of them have room everywhere.
+fn alike(names: &[String]) -> Vec<usize> {
+    if names.iter().all(|name| name.len() <= LONG) {
+        return Vec::new();
+    }
+    let mut order: Vec<_> = (0..names.len()).collect();
+    order.sort_by_key(|&i| &names[i]);
+    let mut alike = vec![0; names.len()];
+    // In this order the one with the longest common start stands next to a name.
+    let same = |a: &usize, b: &usize| names[*a] == names[*b];
+    let groups: Vec<_> = order.chunk_by(same).collect();
+    for pair in groups.windows(2) {
+        let (a, b) = (&names[pair[0][0]], &names[pair[1][0]]);
+        let common = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+        for &i in pair[0].iter().chain(pair[1]) {
+            alike[i] = common.max(alike[i]);
+        }
+    }
+    alike
+}
+
+/// The start of a long name, and its end or what comes after the bytes that another begins with.
+fn without_middle(name: &str, most: usize, alike: usize) -> String {
+    let border = |mut at: usize| {
+        while !name.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let start = clip(name, most / 3);
+    let room = most.saturating_sub(start.len() + 1);
+    let differs = border(alike);
+    let word = name[..differs].rfind(' ').map_or(0, |space| space + 1);
+    let differs = if word > most / 3 { word } else { differs };
+    let end = border(name.len() - room);
+    if end > differs {
+        return format!("{start} {}", clip(&name[differs..], room));
+    }
+    let next = name[end..differs].find(' ');
+    let next = next.filter(|_| !name[..end].ends_with(' '));
+    format!(
+        "{start} {}",
+        &name[end + next.map_or(0, |space| space + 1)..]
+    )
 }
 
 fn is_year(cell: &Cell) -> bool {
@@ -218,7 +281,8 @@ fn pass_names(tables: &mut [Table<'_>]) {
             let above = tables[from].headers().to_vec();
             let table = &mut tables[at];
             (table.header, table.body) = (first..first, first);
-            (table.above, table.names) = (above, found);
+            table.above = above;
+            table.set_names(found);
         }
     }
 }
@@ -336,6 +400,7 @@ impl<'a> Reader<'a, '_> {
             header: 0..0,
             above: Vec::new(),
             names: Vec::new(),
+            alike: Vec::new(),
             labels: 0,
             body: 0,
         };
@@ -783,7 +848,7 @@ impl<'a> Reader<'a, '_> {
                 name.push_str(&text);
             }
         }
-        table.names = names;
+        table.set_names(names);
     }
 
     /// The columns at the left up to the last one of the first three that holds mostly text.

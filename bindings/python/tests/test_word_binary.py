@@ -75,7 +75,7 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
     place = start if wide else 2 * start | 0x40000000
     if marks:
-        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign == "\r")]
+        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f")]
         page += paragraph_page(stops, marks)
         paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
@@ -358,6 +358,42 @@ def test_the_title_of_a_word_97_file_is_a_heading(tmp_path, wide):
         "# Survey",
         "The quay was measured in spring.",
     ]
+
+
+@pytest.mark.parametrize("data", [b"", bytes(16)])
+def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
+    """A line without a style for headings can be a title, or a heading in capitals. The numbers of years, sums and
+    equations and the lines of a table of contents are none, and only the document has a title, not each section."""
+    styles = [(0, "Normal"), (1, "heading 1"), (2, "heading 2"), (4094, "Heading 1,h1"), (62, "Title")]
+    lines = [
+        ("Annual report\r", 0, "# Annual report"),
+        ("OVERVIEW\r", 0, "## OVERVIEW"),
+        ("RESULTS\t12\r", 0, "RESULTS\t12"),
+        ("2,50 €\r", 0, "2,50 €"),
+        ("§ 2\r", 0, "## § 2"),
+        ("2004\r", 0, "2004"),
+        ("2005\r", 2, "## 2005"),
+        ("The quay was measured in spring.\f", 0, "The quay was measured in spring."),
+        ("Remarks\r", 0, "Remarks"),
+        ("Two piles were replaced.\f", 0, "Two piles were replaced."),
+        ("NOTES\r", 0, "## NOTES"),
+        ("The harbour stayed open.\f", 0, "The harbour stayed open."),
+        ("Appendix\r", 1, "# Appendix"),
+        ("A list of the piles.\f", 0, "A list of the piles."),
+        ("Drawings\r", 3, "# Drawings"),
+        ("One for each pile.\f", 0, "One for each pile."),
+        ("Second report\r", 4, "# Second report"),
+        ("The year after.\r", 0, "The year after."),
+    ]
+    text = "".join(line for line, *_ in lines)
+    ends = [0, *(at for at, sign in enumerate(text, 1) if sign == "\f"), len(text)]
+    table = struct.pack(f"<{len(ends)}I", *ends) + struct.pack("<HIHI", 0, 0xFFFFFFFF, 0, 0) * (len(ends) - 1)
+    marks = [(style, b"") for _, style, _ in lines]
+    path = tmp_path / "quay.doc"
+    path.write_bytes(
+        word_97({BODY: [(text, b"")]}, data=data, styles=styles, marks=marks, tables=[(0xCA, table)])
+    )
+    assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
 
 
 class Form:

@@ -23,7 +23,7 @@ pub(super) const MAX_COLUMNS: u32 = 16_384;
 /// A header with its titles is not longer than this.
 const HEADER_ROWS: usize = 6;
 /// Rows that can part names from the values below them, where nothing else has these names.
-const FAR: u32 = 5;
+pub(super) const FAR: u32 = 5;
 /// Rows of words above the first values of a table that can hold its names. A column that says `end
 /// of row` everywhere makes several cells of every title.
 const WORDS: usize = 16;
@@ -167,6 +167,8 @@ struct Column {
     cells: usize,
     /// The number of cells that can name their row.
     names: usize,
+    /// Whether the header has a name for it. A mark such as `*` is none.
+    named: bool,
     /// The cells below the header: how many are values, how many are words, and what they hold.
     /// Marks such as `-`, which can stand for a number, do not count.
     values: usize,
@@ -186,6 +188,7 @@ impl Column {
         kinds: 0,
         cells: 0,
         names: 0,
+        named: false,
         values: 0,
         words: 0,
         data: 0,
@@ -776,6 +779,7 @@ impl Band {
             column.add(row, row, if below { cell.kind } else { 0 });
             column.cells += 1;
             column.names += usize::from(below && cell.names);
+            column.named |= cell.speaks && !self.body && (below || several);
             if self.body && (cell.kind != TEXT || cell.speaks) {
                 column.values += usize::from(cell.kind & VALUES != 0);
                 column.words += usize::from(cell.kind == TEXT);
@@ -978,6 +982,9 @@ impl Band {
             column.add(seen.first, seen.last, seen.kinds);
             column.cells += seen.cells;
             column.names += seen.names;
+            column.named |= seen.named;
+            column.values += seen.values;
+            column.words += seen.words;
             column.count = column.count.then(seen.count);
         }
         for (place, leap) in below.leaps {
@@ -1017,17 +1024,16 @@ impl Band {
         };
         let values = below.columns.iter();
         let mut values = values.filter(|(_, column)| column.kinds & VALUES != 0);
-        // A mark such as `*` is no name, nor is a number that is stored as a text.
-        let named = values.clone().filter(|&(&column, _)| {
-            let mut rows = self.names.iter().chain([&names.cells]);
-            rows.any(|row| at(row, column).is_some_and(|cell| cell.speaks))
-        });
+        let known = |column: &u32| self.columns.get(column);
+        let named = values
+            .clone()
+            .filter(|&(column, _)| known(column).is_some_and(|names| names.named));
         below.first - self.last <= FAR
             && self.rows.len() <= HEADER_ROWS
             && (names.kinds | self.below) & !LABELS == 0
             && first.kinds & VALUES != 0
             && named.count() > 1
-            && values.all(|(column, _)| self.columns.contains_key(column))
+            && values.all(|(column, _)| known(column).is_some())
     }
 
     /// Whether the rows after one blank row carry on this table. `bold` has the heads in bold text.
@@ -1256,6 +1262,8 @@ impl Band {
 /// The tables of a part of a sheet: each one after the first begins with words above numbers or
 /// dates. The rows of such a part follow those of the table beside it, so blank ones alone prove no
 /// end: `Rent | Wages` can stand four rows above its values. Titles between two tables stay apart.
+/// Most columns of nothing but values have a name, not counting the numbers of the rows: a text
+/// above one of them, such as `not known`, can also stand for a value.
 fn named(parts: Vec<Band>) -> Vec<Band> {
     fn add(above: &mut Band, band: Band) {
         let next = above.rows[above.rows.len() - 1] + 1;
@@ -1268,7 +1276,12 @@ fn named(parts: Vec<Band>) -> Vec<Band> {
     for part in parts {
         let begins = |head: &Head| {
             let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !head.kind(c) != 0;
-            head.kinds & !LABELS == 0 && part.columns.iter().any(values)
+            let pure = (part.columns.values().enumerate())
+                .filter(|(_, column)| column.values > 0 && column.words == 0);
+            let (named, others): (Vec<_>, Vec<_>) = pure.partition(|(_, column)| column.named);
+            head.kinds & !LABELS == 0
+                && part.columns.iter().any(values)
+                && named.len() > others.iter().filter(|&&(i, _)| i > 0).count()
         };
         match tables.last_mut() {
             Some(above) if above.second.is_none() => add(above, part),
@@ -1290,18 +1303,29 @@ fn named(parts: Vec<Band>) -> Vec<Band> {
     tables
 }
 
-/// The first rows of the tables that begin right below the values of another one, among cells in
-/// reading order.
-pub(super) fn touching<'a>(cells: impl Iterator<Item = (u32, u32, Value<'a>)>) -> Vec<u32> {
+/// The first rows of the tables below the first one, among the cells of a part of a sheet in reading
+/// order. The part stands beside others, whose rows part nothing here. A title belongs to the table
+/// below it.
+pub(super) fn below<'a>(cells: impl Iterator<Item = (u32, u32, Value<'a>)>) -> Vec<u32> {
     let mut bands = Bands::default();
     for (row, column, value) in cells {
         bands.cell(row, column, value);
     }
-    let bands = bands.finish().into_iter();
-    bands
-        .filter(|band| band.touches)
-        .map(|band| band.first)
-        .collect()
+    let bands = bands.finish();
+    let touching = bands.iter().filter(|band| band.touches);
+    let mut rows: Vec<_> = touching.map(|band| band.first).collect();
+    let (none, mut spare, mut title) = (BTreeSet::new(), KEPT.0, None);
+    let tables = named(join(bands, &Inside(&none), &HashSet::new(), &mut spare));
+    for band in tables.iter().skip(1) {
+        let first = *title.get_or_insert(band.first);
+        if band.head.is_some() {
+            rows.push(first);
+            title = None;
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 /// The merged ranges of a sheet without the ones that overlap another. A cell belongs to one
