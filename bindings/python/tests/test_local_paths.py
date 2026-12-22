@@ -290,6 +290,15 @@ PARAMETER = 'meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=
             [f'Orders = All{{[#"Folder Path"="{HOME}\\",Name="a.csv"]}}[Content]'],
             'All{[#"Folder Path"="[folder]",Name="a.csv"]}[Content]',
         ),
+        # What Power Query writes when somebody clicks through folders.
+        (
+            [
+                'Orders = let S = Folder.Contents("D:\\Plans"), #"D:\\Plans\\_Zebra" = '
+                'S{[#"Folder Path"="D:\\Plans\\",Name="Zebra"]}[Content] in #"D:\\Plans\\_Zebra"'
+            ],
+            'let S = Folder.Contents("[folder]"), #"[folder]" = '
+            'S{[#"Folder Path"="[folder]",Name="[folder]"]}[Content] in #"[folder]"',
+        ),
         (
             ['Orders = Folder.Files("C:\\Users\\maria.zebra" & "\\")'],
             'Folder.Files("[folder]" & "\\")',

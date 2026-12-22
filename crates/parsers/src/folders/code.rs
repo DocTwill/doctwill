@@ -38,6 +38,8 @@ enum Goal<'a> {
     Like(&'a str),
     /// To a function, by its place among the arguments.
     Param(&'a str, usize),
+    /// It picks a row by its name: `Source{[Name="Maria"]}`.
+    Name,
 }
 
 struct Join<'a> {
@@ -95,6 +97,9 @@ struct Frame<'a> {
     column: Column,
     /// The word right before.
     word: &'a str,
+    /// Whether it is a record that picks a row of a table, and the names in it.
+    row: bool,
+    names: Vec<Range<usize>>,
 }
 impl<'a> Frame<'a> {
     fn new(goal: Goal<'a>, open: char) -> Self {
@@ -121,6 +126,8 @@ impl<'a> Frame<'a> {
             choices: Goal::Line,
             column: Column::Other,
             word: "",
+            row: false,
+            names: vec![],
         }
     }
     fn piece(&mut self, shape: Shape<'a>) {
@@ -149,6 +156,9 @@ struct Walk<'a> {
     /// The steps of a query and what its functions get, and what it gets as a function itself.
     own: HashSet<&'a str>,
     gets: Vec<&'a str>,
+    /// The names of the files and folders that it opens one after the other, and all other names.
+    opened: Vec<Range<usize>>,
+    named: Vec<Range<usize>>,
     changed: Vec<(Range<usize>, String)>,
 }
 impl<'a> Walk<'a> {
@@ -159,16 +169,21 @@ impl<'a> Walk<'a> {
             joins: vec![],
             own: HashSet::new(),
             gets: vec![],
+            opened: vec![],
+            named: vec![],
             changed: vec![],
         };
         walk.all();
         walk
     }
 
-    fn change(&mut self, place: Range<usize>, last: Last) {
-        if let Cow::Owned(text) = path(&self.code[place.clone()], last) {
+    fn change(&mut self, place: Range<usize>, last: Last) -> bool {
+        let text = path(&self.code[place.clone()], last);
+        let changed = matches!(text, Cow::Owned(_));
+        if let Cow::Owned(text) = text {
             self.changed.push((place, text));
         }
+        changed
     }
 
     /// The text that is open is complete.
@@ -190,6 +205,11 @@ impl<'a> Walk<'a> {
         let part = last == Last::Folder && frame.last != last;
         let goal = frame.goal;
         match &pieces[..] {
+            [Shape::Text(at)] if goal == Goal::Name => {
+                if !self.change(at.clone(), last) {
+                    frame.names.push(at.clone());
+                }
+            }
             [Shape::Text(at)] if goal == Goal::Line && last == Last::Unknown => {
                 self.change(at.clone(), last);
             }
@@ -231,10 +251,16 @@ impl<'a> Walk<'a> {
                 '#' if m && rest.starts_with("#\"") => {
                     let end = quoted(code, next + 1, '"');
                     word = &code[next + 1..end];
-                    // The step behind the choice of a file is named `C:\Data\_prices xlsx`.
+                    // The step behind the choice of a file is named `C:\Data\_prices xlsx`, and
+                    // `C:\Data\_prices xlsx1` if there is one of that name.
                     let file = word.rsplit(['\\', '/']).next().unwrap_or_default();
-                    let file = file.starts_with('_') && local(word);
-                    self.change(next + 1..end, if file { Last::File } else { Last::Unknown });
+                    let kind = file.rsplit(' ').next().unwrap_or_default();
+                    let ended = ending(kind) || ending(kind.trim_end_matches(char::is_numeric));
+                    let file = file.starts_with('_') && ended && local(word);
+                    let place = next + 1..end;
+                    if !self.change(place.clone(), if file { Last::File } else { Last::Unknown }) {
+                        self.named.push(place);
+                    }
                     here.piece(Shape::Name(word));
                     if word == "Folder Path" {
                         here.column = Column::Here;
@@ -291,6 +317,7 @@ impl<'a> Walk<'a> {
                         _ => Goal::Line,
                     };
                     let mut inner = Frame::new(goal, c);
+                    inner.row = m && c == '[' && picks(&code[..at]);
                     inner.choices = match c {
                         '[' => std::mem::take(&mut here.choices),
                         '{' => goal,
@@ -312,6 +339,9 @@ impl<'a> Walk<'a> {
                     };
                     self.finish(&mut here);
                     let inner = std::mem::replace(&mut here, frame);
+                    if !inner.names.is_empty() && content(&code[next..]) {
+                        self.opened.extend(inner.names);
+                    }
                     let texts = inner.call.starts_with("Text.");
                     // `Text.Lower([Folder Path])`
                     let same = inner.column != Column::Other && texts;
@@ -349,6 +379,7 @@ impl<'a> Walk<'a> {
                         word = "";
                     } else {
                         here.piece(Shape::Name(word));
+                        self.named.push(at - word.len()..at);
                     }
                 }
                 _ if c.is_whitespace() => {
@@ -378,6 +409,7 @@ impl<'a> Walk<'a> {
                             self.own.insert(here.word);
                             Goal::Step(here.word)
                         }
+                        '=' if here.row && here.word == "Name" => Goal::Name,
                         '=' if !record && !here.word.is_empty() => Goal::Like(here.word),
                         '=' if matches!(here.word, "DefaultValue" | "List") => here.choices,
                         ',' if here.open == '{' => here.choices,
@@ -422,6 +454,9 @@ impl<'a> Walk<'a> {
 
     /// The code with what is known about its names.
     fn done(mut self, names: &Queries, query: usize) -> Cow<'a, str> {
+        if names.tree {
+            self.close();
+        }
         for join in std::mem::take(&mut self.joins) {
             self.mask(&join, names, query);
         }
@@ -439,6 +474,29 @@ impl<'a> Walk<'a> {
         out.into()
     }
 
+    /// Masks the folders that it opens by their names. Power Query names a step like its folder.
+    fn close(&mut self) {
+        let code = self.code;
+        let mut opened = std::mem::take(&mut self.opened);
+        opened.retain(|at| {
+            let name = &code[at.clone()];
+            !ended(name) && name.contains(char::is_alphanumeric)
+        });
+        let folders: HashSet<&str> = opened.iter().map(|at| &code[at.clone()]).collect();
+        let steps = self.named.iter().filter(|at| {
+            let name = &code[at.start..at.end];
+            let first = name.trim_end_matches(char::is_numeric);
+            self.own.contains(name) && (folders.contains(name) || folders.contains(first))
+        });
+        for at in opened.iter().chain(steps) {
+            let folder = match code[..at.start].ends_with('"') {
+                true => FOLDER.to_owned(),
+                false => format!("#\"{FOLDER}\""),
+            };
+            self.changed.push((at.clone(), folder));
+        }
+    }
+
     fn mask(&mut self, join: &Join<'a>, names: &Queries, query: usize) {
         let code = self.code;
         let text = |piece: &Shape| matches!(piece, Shape::Text(_));
@@ -446,7 +504,7 @@ impl<'a> Walk<'a> {
             return;
         }
         let facts = match join.goal {
-            Goal::Line => Facts::default(),
+            Goal::Line | Goal::Name => Facts::default(),
             Goal::Query | Goal::Like("") => names.gives(query),
             Goal::Step(name) | Goal::Like(name) => names.facts(query, name),
             Goal::Param(name, at) => names.handed(query, name, at),
@@ -524,6 +582,18 @@ fn concat(name: &str) -> bool {
     name.eq_ignore_ascii_case("CONCATENATE") || name.eq_ignore_ascii_case("CONCAT")
 }
 
+/// Whether a record behind this picks a row, but no table of the workbook: `Source{`.
+fn picks(above: &str) -> bool {
+    let table = above.trim_end().strip_suffix('{');
+    table.is_some_and(|table| !table.trim_end().ends_with("Excel.CurrentWorkbook()"))
+}
+/// Whether the row that a record picks gives what it holds: `}[Content]`.
+fn content(rest: &str) -> bool {
+    let row = rest.trim_start().strip_prefix('}');
+    let row = row.map(|row| row.trim_start_matches(|c: char| c == '?' || c.is_whitespace()));
+    row.is_some_and(|row| row.starts_with("[Content]"))
+}
+
 /// The names in `(file as text, optional sheet) =>`, and where the brackets end.
 fn gets(code: &str) -> Option<(Vec<&str>, usize)> {
     let end = code.bytes().take(2000).position(|b| b == b')')?;
@@ -553,6 +623,8 @@ pub(crate) struct Queries {
     places: HashMap<String, usize>,
     all: Vec<Query>,
     shared: Routes,
+    /// Whether they go through the folders of a person by their names.
+    tree: bool,
 }
 #[derive(Default)]
 struct Query {
@@ -615,6 +687,7 @@ impl Queries {
         for (query, routes) in names.all.iter_mut().zip(routes) {
             query.routes = routes;
         }
+        names.tree = language == Language::M && tree(queries);
         names
     }
 
@@ -637,7 +710,7 @@ impl Queries {
             Goal::Param(name, at) => self
                 .called(query, name)
                 .map(|called| Who::Param(called, at)),
-            Goal::Like(_) | Goal::Line => None,
+            Goal::Like(_) | Goal::Line | Goal::Name => None,
         };
         match &bits[..] {
             [Bit::Names(names)] => names.iter().for_each(|name| {
@@ -809,9 +882,21 @@ fn alone(code: &str, language: Language) -> Cow<'_, str> {
     walk.done(&names, 0)
 }
 
+/// Whether queries can go through the folders of a person by their names.
+fn tree(queries: &[(&str, &str)]) -> bool {
+    let calls = |name| queries.iter().any(|(_, code)| code.contains(name));
+    let mut codes = queries.iter().map(|(_, code)| code);
+    let mut site = || {
+        let own = |code: &str, at| personal(&code[at..]).is_some();
+        codes.any(|code| code.match_indices("https://").any(|(at, _)| own(code, at)))
+    };
+    calls("Folder.Contents") || calls("SharePoint.Contents") && site()
+}
+
 /// What all queries in M of a file say about their names. `queries` are titles and code.
 pub(crate) fn queries(queries: &[(&str, &str)]) -> Queries {
-    match queries.iter().any(|(_, code)| may(code)) {
+    let paths = |(_, code): &(&str, &str)| may(code) || code.contains("Folder.Contents");
+    match queries.iter().any(paths) {
         true => Queries::new(queries, Language::M),
         false => Queries::default(),
     }
@@ -1124,6 +1209,64 @@ mod tests {
                 ),
                 ("Person", r#""Maria Zebra""#, r#""[folder]""#),
             ],
+        ] {
+            let code: Vec<_> = all.iter().map(|&(title, from, _)| (title, from)).collect();
+            let names = queries(&code);
+            for (title, from, to) in all {
+                assert_eq!(query(title, from, &names), *to);
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_opens_folders_by_their_names() {
+        for all in [
+            // What Power Query writes for a click on a folder, and for one on a file.
+            &[
+                (
+                    "Data",
+                    r##"let S = Folder.Contents("D:\Plans"), #"D:\Plans\_Zebra" = S{[#"Folder Path"="D:\Plans\",Name="Zebra"]}[Content], #"D:\Plans\_a csv1" = S{[#"Folder Path"="D:\Plans\",Name="a.csv"]}[Content] in #"D:\Plans\_Zebra""##,
+                    r##"let S = Folder.Contents("[folder]"), #"[folder]" = S{[#"Folder Path"="[folder]",Name="[folder]"]}[Content], #"[folder]\_a csv1" = S{[#"Folder Path"="[folder]",Name="a.csv"]}[Content] in #"[folder]""##,
+                ),
+                // A table of the workbook has a name, too, and so has a person in a table.
+                (
+                    "Parts",
+                    r#"Table.Distinct(Excel.CurrentWorkbook(){[Name="Zebra"]}[Content])"#,
+                    r#"Table.Distinct(Excel.CurrentWorkbook(){[Name="Zebra"]}[Content])"#,
+                ),
+                (
+                    "Price",
+                    r#"Orders{[Name="Zebra"]}[Price] & Table.FromRecords({[Name="Zebra"]})"#,
+                    r#"Orders{[Name="Zebra"]}[Price] & Table.FromRecords({[Name="Zebra"]})"#,
+                ),
+            ][..],
+            &[
+                ("Root", "Sheet{0}[Root]", "Sheet{0}[Root]"),
+                (
+                    "Data",
+                    r#"let Zebra = Folder.Contents(Root){ [Name = "Zebra", Kind = 1] }?[Content]?, File = Zebra{[Name="a.csv"]}[Content] in Zebra"#,
+                    r##"let #"[folder]" = Folder.Contents(Root){ [Name = "[folder]", Kind = 1] }?[Content]?, File = #"[folder]"{[Name="a.csv"]}[Content] in #"[folder]""##,
+                ),
+            ],
+            // On the site of a person, Power Query names each step like the folder.
+            &[
+                (
+                    "Site",
+                    r#""https://zebra-my.sharepoint.com/personal/m_zebra" meta [Type="Text"]"#,
+                    r#""[folder]" meta [Type="Text"]"#,
+                ),
+                (
+                    "Data",
+                    r##"let S = SharePoint.Contents(Site), Documents1 = S{[Name="Documents"]}[Content], #"M Zebra" = Documents1{[Name="M Zebra"]}[Content], #"a xlsx" = #"M Zebra"{[Name="a.xlsx"]}[Content] in #"a xlsx""##,
+                    r##"let S = SharePoint.Contents(Site), #"[folder]" = S{[Name="[folder]"]}[Content], #"[folder]" = #"[folder]"{[Name="[folder]"]}[Content], #"a xlsx" = #"[folder]"{[Name="a.xlsx"]}[Content] in #"a xlsx""##,
+                ),
+            ],
+            // The folders of a team are not local.
+            &[(
+                "Data",
+                r##"let S = SharePoint.Contents("https://a.sharepoint.com/sites/Team"), #"Shared Documents" = S{[Name="Shared Documents"]}[Content] in #"Shared Documents""##,
+                r##"let S = SharePoint.Contents("https://a.sharepoint.com/sites/Team"), #"Shared Documents" = S{[Name="Shared Documents"]}[Content] in #"Shared Documents""##,
+            )],
         ] {
             let code: Vec<_> = all.iter().map(|&(title, from, _)| (title, from)).collect();
             let names = queries(&code);
