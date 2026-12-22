@@ -392,7 +392,8 @@ pub(crate) fn shape(body: &[u8]) -> (Vec<usize>, bool, bool) {
         if [PIB, FILL].contains(&property) && !complex && value != 0 {
             pictures.push(value as usize - 1);
         } else if property == FLAGS {
-            hidden = value & HIDDEN == HIDDEN;
+            // Another table of the shape can hold more flags, without a word on this one.
+            hidden |= value & HIDDEN == HIDDEN;
         }
     }
     (pictures, hidden, group)
@@ -1051,6 +1052,26 @@ mod tests {
                 record(0xF00B, &table, properties.len() as u16, 3),
             ],
         )
+    }
+
+    #[test]
+    fn a_second_table_does_not_show_a_hidden_shape() {
+        let table = |kind, flags: u32| {
+            let entry = [&FLAGS.to_le_bytes()[..], &flags.to_le_bytes()].concat();
+            record(kind, &entry, 1, 3)
+        };
+        let hides = |flags: [u32; 2]| {
+            shape(
+                &[
+                    table(PROPERTIES[0], flags[0]),
+                    table(PROPERTIES[2], flags[1]),
+                ]
+                .concat(),
+            )
+            .1
+        };
+        assert!(hides([HIDDEN, 1 << 31]) && hides([1 << 31, HIDDEN]));
+        assert!(!hides([2, 1 << 31]) && !hides([HIDDEN - 2, 1 << 31]));
     }
 
     fn slide(shapes: &[Vec<u8>], hidden: bool) -> Vec<u8> {
