@@ -94,3 +94,39 @@ def test_another_letter_at_the_place_of_the_last_one_stays_in_its_word(tmp_path)
     letters = [(72, "f"), (76.5, "i"), (76.6, "n"), (81, "e")]
     seen, _ = read(tmp_path / "rough.pdf", show(letters) + t(72, 220, "One line below"))
     assert seen.split()[0] == "fine"
+
+
+@pytest.mark.parametrize(
+    ("index", "exponent"), [("i", "int"), ("a", "max"), ("1", "10"), ("2", "2"), ("ij", "ij")]
+)
+def test_an_index_under_an_exponent_that_begins_with_the_same_letter_stays(tmp_path, index, exponent):
+    at = 72 + width("noise Z")
+    text, _ = read(
+        tmp_path / "scripts.pdf",
+        t(72, 200, "noise Z")
+        + t(at, 202.3, index, 6)
+        + t(at, 196.6, exponent, 6)
+        + t(at + width(exponent, 6) + 0.5, 200, " of a gene"),
+    )
+    kept = text.replace("<sub>", "").replace("</sub>", " ").replace("<sup>", "").replace("</sup>", " ")
+    assert sorted("".join(kept.split())) == sorted("noiseZ" + index + exponent + "ofagene")
+
+
+def test_a_word_on_the_end_of_one_that_is_set_too_wide_stays(tmp_path):
+    """The widths of the font of a scanned page are too large, and "arthritis" ends over "is"."""
+    at = 72 + width("believes that ")
+    words = [(at, "arthritis "), (at + width("arthrit"), "is "), (at + width("arthritis"), "painful ")]
+    text, _ = read(
+        tmp_path / "wide.pdf",
+        t(72, 200, "believes that ") + b"".join(t(x, 200, word) for x, word in words),
+    )
+    assert text.split() == ["believes", "that", "arthritis", "is", "painful"]
+
+
+def test_the_end_of_a_line_that_is_drawn_again_from_the_middle_of_a_word_is_read_once(tmp_path):
+    at = 72 + width("What is their mis")
+    text, _ = read(
+        tmp_path / "part.pdf",
+        t(72, 200, "What is their mission today") + t(at, 200, "sion today"),
+    )
+    assert text.split() == ["What", "is", "their", "mission", "today"]

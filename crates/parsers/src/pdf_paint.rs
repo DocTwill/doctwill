@@ -1301,7 +1301,12 @@ fn beside_word(p: &Piece, b: &Bit) -> bool {
 // meaning only if it stays off the baseline in the text.
 fn script(p: &Piece, b: &Bit) -> Option<String> {
     let rise = (b.y - p.y) / p.em;
-    if rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
+    // The words under a scan have guessed sizes and heights. Only a short number that stands clearly
+    // higher is a note or an exponent there, no year and no hyphen.
+    let text = b.text.trim();
+    let short = text.len() <= 3 && text.contains(|c: char| c.is_ascii_digit());
+    let guessed = b.span.is_invisible && !(rise >= 0.2 && short);
+    if guessed || rise.abs() <= 0.1 || !marked(b, p.em, rise) || beside_word(p, b) {
         return None;
     }
     let map = if rise > 0. { raised } else { lowered };

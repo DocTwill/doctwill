@@ -16,8 +16,11 @@ fn front(blip: &Blip<'_>, file: &[u8]) -> Option<Vec<u8>> {
     match blip.kind {
         // WMF: a head with the size of the picture, in twentieths of a point or a coarser unit
         0xf01b if !file.starts_with(b"\xd7\xcd\xc6\x9a") => {
-            let side = |at| long(blip.head, at).map(|side| (side as i32).max(1) as u32);
+            let side = |at| long(blip.head, at).map(|side| (side as i32).max(0) as u32);
             let (width, height) = (side(20)?, side(24)?);
+            if width == 0 || height == 0 {
+                return Some(Vec::new());
+            }
             let mut unit = 1440;
             let scaled = |side: u32, unit: u32| u64::from(side) * u64::from(unit) / 914_400;
             while unit > 1 && scaled(width.max(height), unit) > i16::MAX as u64 {

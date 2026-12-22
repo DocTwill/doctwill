@@ -444,6 +444,104 @@ def test_pictures_of_the_sheet_come_out():
             assert [(p.from_cell, p.to_cell) for p in pictures] == [("G2", "J10"), ("G4", "J7")]
 
 
+def stands(kind, first=1, last=8, flags=0x0616):
+    """An object before Excel 97: its record says itself where it stands. 0x0100 hides it, 0x0200 shows it."""
+    corners = struct.pack("<8H", 6, 0, first, 0, 9, 0, last + 1, 0)
+    return (0x005D, struct.pack("<I3H", 1, kind, 1, flags) + corners + bytes(34))
+
+
+def pictured(kind, data, system=1, **options):
+    """One with a picture (2 a metafile, 9 a bitmap), which goes on in more records."""
+    data = struct.pack("<HHI", kind, system, len(data)) + data
+    first, *more = [data[at : at + 2000] for at in range(0, len(data), 2000)]
+    return [stands(8, **options), (0x007F, first), *[(0x003C, part) for part in more]]
+
+
+def bitmap(width, height):
+    """A bitmap as it stands in a file, without the head of a file of its own."""
+    line = bytes(3 * width) + bytes(-3 * width % 4)
+    return struct.pack("<IHHHH", 12, width, height, 1, 24) + line * height
+
+
+def metafile(*size):
+    """A metafile that draws nothing, behind what the clipboard says of its size in hundredths of a millimeter."""
+    drawing = struct.pack("<HHHIHIH", 1, 9, 0x0300, 12, 0, 3, 0) + struct.pack("<IH", 3, 0)
+    return struct.pack("<4H", *(8, *size, 0) if size else (0, 0, 0, 0)) + drawing
+
+
+def test_pictures_before_excel_97_stand_with_their_objects():
+    lines = [
+        *rows(STOCK, page="cp1252"),
+        *pictured(9, bitmap(40, 30)),
+        *pictured(2, metafile(2540, 1270), first=3, last=5),
+        *pictured(2, metafile()),
+        *pictured(9, bitmap(50, 20), flags=0x0716),
+        *pictured(9, bitmap(60, 20), flags=0x0416),
+        # One from a Macintosh is of another kind, and one that ends early is none.
+        *pictured(2, metafile(), system=2),
+        stands(8),
+        (0x007F, struct.pack("<HHI", 9, 1, 5000) + bitmap(8, 8)),
+    ]
+    data = book(("Lager", 0, lines), ("Preise", 1, pictured(9, bitmap(70, 20))), early=True, page=1252)
+    with read(data) as found:
+        first, drawn, bare, *hidden = found.sheets[0].images
+        head = struct.pack("<2sIHHI", b"BM", 26 + len(bitmap(40, 30)) - 12, 0, 0, 26)
+        assert (first.mime_type, first.read()) == ("image/bmp", head + bitmap(40, 30))
+        assert (first.from_cell, first.to_cell, first.hidden) == ("G2", "J10", False)
+        assert (drawn.from_cell, drawn.to_cell) == ("G4", "J7")
+        # One inch by half an inch, in twentieths of a point
+        said = drawn.read()
+        assert said[:4] == b"\xd7\xcd\xc6\x9a" and struct.unpack_from("<5H", said, 6) == (
+            0,
+            0,
+            1440,
+            720,
+            1440,
+        )
+        assert said[22:] == bare.read() == metafile()[8:]
+        assert drawn.mime_type == bare.mime_type == "image/wmf"
+        assert [picture.hidden for picture in hidden] == [True, True]
+    document = doctwill.load_bytes("old.xls", data, extract_images=True)
+    found = [(one["source"]["sheet"], one["width"], one["height"]) for one in document.images]
+    assert found == [("Lager", 40, 30)]
+    assert document.metadata["hidden_content"]["pictures"] == 2
+
+
+@pytest.mark.parametrize("version", [3, 4])
+def test_a_file_of_one_sheet_shows_its_pictures(version):
+    sheet = before_excel_5(version)
+    data = sheet[:-4] + packed(pictured(9, bitmap(8, 6))) + sheet[-4:]
+    with read(data) as found:
+        (picture,) = found.sheets[0].images
+        assert (picture.from_cell, picture.to_cell, picture.mime_type) == ("G2", "J10", "image/bmp")
+    (image,) = doctwill.load_bytes("old.xls", data, extract_images=True).images
+    assert (image["width"], image["height"]) == (8, 6)
+
+
+def test_the_text_of_a_long_text_box_is_no_drawing():
+    """Its record goes on in others, as a drawing does from Excel 97 on, whatever the bytes there look like."""
+    # The beginning of a shape that waits for its text
+    shape = struct.pack("<HHI", 0x000F, 0xF004, 24) + struct.pack("<HHIII", 0x0A02, 0xF00A, 8, 1, 0)
+    boxes = [stands(6), (0x003C, shape), stands(6), (0x003C, b"All that a text box says " * 80)]
+    data = book(
+        ("Lager", 0, [*rows(STOCK, page="cp1252"), *boxes, *pictured(9, bitmap(40, 30))]),
+        early=True,
+        page=1252,
+    )
+    doc = doctwill.load_bytes("old.xls", data, extract_images=True)
+    assert doc.warnings == [] and doc.metadata.get("hidden_content") is None
+    assert [image["width"] for image in doc.images] == [40]
+
+
+def test_a_chart_before_excel_97_stands_over_its_cells():
+    chart = drawn(series("", (1, across(0, 1, 2, 2, 2))))
+    lines = [*rows(STOCK, page="cp1252"), stands(5), *chart, stands(5, flags=0x0516), *chart]
+    with read(book(("Lager", 0, lines), early=True, page=1252, tail=places(0))) as found:
+        shown, hidden = found.sheets[0].charts
+        assert (shown.from_cell, shown.to_cell, shown.hidden) == ("G2", "J10", False)
+        assert hidden.hidden
+
+
 def series(name, *sources, order=0, number=0, count=2):
     """A series of a chart: its name and the areas that its name (0), values (1) and categories (2) come from."""
     areas = []
