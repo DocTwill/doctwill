@@ -217,10 +217,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
     known = {}
 
     def parts(i, a):
-        """Cuts a table row that is longer than a unit between its cells, from `a` on. Gives for each part its start
-        and end, the names of its columns and the row for the index, the same names for an excerpt, and the cells
-        that say which row it is where the part does not hold them. Empty cells need no names in the index. A cell
-        that is longer than a unit is cut between words."""
+        """Cuts a table row that does not fit in a unit with the names of its columns. The cuts are between its cells,
+        from `a` on. Gives for each part its start and end, the names of its columns and the row for the index, the
+        same names for an excerpt, and the cells that say which row it is where the part does not hold them. Empty
+        cells need no names in the index. A cell that is longer than a unit is cut between words."""
         first, last = lines[i]
         own = table_at(i)
         if own not in known:
@@ -363,7 +363,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def is_row(i):
         """Whether a line is a row of a table with several cells."""
-        return table_at(i) is not None and not context[i] and len(_cells(text[slice(*lines[i])])) > 2
+        return table_at(i) is not None and not context[i] and _several(text, *lines[i])
+
+    # The tables with so many columns that no unit has room for all their names: their rows are cut too.
+    crowded = {r for r, line in columns.items() if not line and re.search(r"\w", written[r])}
 
     def showing():
         """The slide of the current unit's last block that has one."""
@@ -385,16 +388,20 @@ def units(packet, primary=None, size=UNIT, measure=None):
             and current[-1][5] not in proc_headers
             and current[-1][5] not in proc_openers
             and used + n < room
+            and table_at(i) not in crowded
         ):
             current[-1][1] = b
             current[-1][2] += n + 1
             used += n + 1
             continue
+        apart = table_at(i) in crowded and is_row(i)
         if context[i] and current and not current[-1][4] and 2 * used >= size:
             flush()
-        elif current and n > room and is_row(i) and all(s[5] in headers for s in current):
+        elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
             # The rule below names that are longer than a unit has no text.
             current, used = [], 0
+        elif current and apart:
+            flush()
         elif (
             current
             and n > room
@@ -422,7 +429,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 flush()
         if not current:
             begin(i)
-        if not current and (n > room or a > lines[i][0]) and is_row(i):
+        if not current and (n > room or a > lines[i][0] or apart) and is_row(i):
             for start, end, *part in parts(i, a):
                 current = [[start, end, tokens(text[start:end]), owner[i], False, i]]
                 flush(part)
@@ -687,6 +694,14 @@ def _cells(line):
     )
 
 
+def _several(text, a, b):
+    """Whether a line is a row of a Markdown table with more than one cell."""
+    while b > a and text[b - 1] == " ":
+        b -= 1
+    pipe = _PIPE.search(text, a + 1, b) if text.startswith("|", a, b) and text.endswith("|", a, b) else None
+    return pipe is not None and pipe.end() < b
+
+
 def _between(line, pipes):
     """The cells of a row: the text between each two of its pipes."""
     return [line[x + 1 : y].strip() for x, y in itertools.pairwise(pipes)]
@@ -762,11 +777,13 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     # The names above a part of a row are those of its own cells, so that the part stays in them.
     upmost, downmost = 0, len(text)
     line, line_end = text.rfind("\n", 0, start) + 1, _line_end(text, start)
-    if in_rows and names and end <= line_end and end - start < line_end - line:
-        places = [line + p for p in _cells(first)]
-        if len(places) > 2:
-            upmost = max((p for p in places if p <= start), default=line)
-            downmost = min((p for p in places[:-1] if p >= end), default=line_end)
+    part = in_rows and names and end <= line_end and end - start < line_end - line
+    if part and _several(text, line, line_end):
+        upmost = start
+        while upmost > line and (text[upmost] != "|" or text[upmost - 1] == "\\"):
+            upmost = max(line, text.rfind("|", line, upmost))
+        after = _PIPE.search(text, end, line_end)
+        downmost = after.start() if after and after.end() < line_end else line_end
 
     def above():
         if top <= upmost:

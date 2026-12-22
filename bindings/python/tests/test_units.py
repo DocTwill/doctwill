@@ -785,6 +785,24 @@ def test_a_piece_of_a_long_cell_has_its_label_and_name(cells):
     assert all(label in last[key] and "State" in last[key] for key in ("text", "excerpt"))
 
 
+def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
+    names = ["Plant", *(f"Reading {c} of the main valve" for c in range(80))]
+    towns = {"1": "Kiel", "2": "Bremen", "3": "Ulm"}
+    rows = [[town, *(f"{r}{c:03}" for c in range(80))] for r, town in towns.items()]
+    lines = [f"| {' | '.join(row)} |" for row in (names, *rows)]
+    assert count_tokens(lines[1]) < UNIT
+    text = "\n".join([lines[0], "| --- " * len(names) + "|", *lines[1:]])
+    seen = set()
+    for unit in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units:
+        start, end = unit["span"]
+        assert count_tokens(unit["text"]) <= UNIT
+        for value in re.findall(r"\b\d{4}\b", text[start:end]):
+            seen.add(value)
+            for told in (unit["text"], unit["excerpt"]):
+                assert towns[value[0]] in told and f"Reading {int(value[1:])} of the main valve" in told, unit
+    assert len(seen) == 240
+
+
 def test_a_row_of_many_columns_is_cut_in_linear_time():
     def seconds(columns):
         row = " | ".join(f"v{c}" for c in range(columns))
