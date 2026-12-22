@@ -619,6 +619,8 @@ struct Stats {
 
 pub(crate) struct Session<'a> {
     pub recovered: Option<bytes::Bytes>,
+    /// An Office package as it came, while its first pass may still ask for a second attempt.
+    pub(crate) file: Option<bytes::Bytes>,
     pub services: &'a Services,
     pub options: Options,
     stats: Stats,
@@ -664,6 +666,7 @@ impl<'a> Session<'a> {
     pub(crate) fn new(services: &'a Services, options: Options) -> Self {
         Self {
             recovered: None,
+            file: None,
             services,
             options,
             stats: Stats::default(),

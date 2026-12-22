@@ -10,6 +10,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_held.rs"]
+pub(crate) mod held;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -55,7 +57,7 @@ pub(crate) use text::comment_marker;
 mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
-use crate::services::Session;
+use crate::{charts::Exchange, services::Session};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
@@ -86,13 +88,32 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     }
     session.settled = false;
     let bytes = bytes::Bytes::from(bytes);
+    session.file = Some(bytes.clone());
     let before = out.doc.warnings.len();
-    match read(out, bytes.clone(), session, true) {
+    let result = read(out, bytes, session, true);
+    let file = session.file.take().unwrap_or_default();
+    match result {
         Err(error) if salvage::retry(&error, out, session) => {
-            salvage::again(out, &bytes, session, before, error)
+            salvage::again(out, &file, session, before, error)
         }
         result => result,
     }
+}
+
+/// Add to the buffer of a package. It starts with the file, which is kept for a second attempt. A
+/// second hold on the buffer would copy it, so the file is found again in the new one.
+fn extend(
+    bytes: bytes::Bytes,
+    session: &mut Session,
+    add: impl FnOnce(Vec<u8>) -> Vec<u8>,
+) -> bytes::Bytes {
+    let file = session.file.take_if(|file| file.as_ptr() == bytes.as_ptr());
+    let length = file.map(|file| file.len());
+    let bytes = bytes::Bytes::from(add(bytes.into()));
+    if let Some(length) = length {
+        session.file = Some(bytes.slice(..length));
+    }
+    bytes
 }
 
 fn read(
@@ -189,6 +210,14 @@ fn read(
             drop(bytes);
             return read(out, copy.into(), session, true);
         }
+        // From here on several passes and the shared reader open the same parts.
+        let length = bytes.len();
+        if office && let Some(parts) = held::find(&bytes) {
+            drop(package);
+            bytes = extend(bytes, session, |bytes| parts.hold(bytes));
+            let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+            package = package::Package::new(zip);
+        }
         check |= crate::properties::package(out, &mut package.zip);
         // A retry is bounded to one private copy, before any content
         // is emitted or a picture is sent to a provider.
@@ -203,6 +232,33 @@ fn read(
                         return read(out, copy.into(), session, false);
                     }
                     out.doc.warnings.extend(warnings);
+                }
+            };
+        }
+        // Changed parts take the place of the old ones for the passes that follow.
+        macro_rules! exchange {
+            ($parts:expr) => {
+                let parts = $parts;
+                // Keep the previous error order for parts awaiting a Unicode repair.
+                if package.transcode && !parts.is_empty() {
+                    aligned = Some(package::replace(&mut package, &parts)?);
+                }
+                if package.transcode {
+                    recover!();
+                } else if !parts.is_empty() {
+                    let broken = package.broken
+                        && !(format == Format::Pptx && package::goes_on(&bytes[..length], &parts));
+                    if let Some(places) = held::places(&mut package, &parts) {
+                        drop(package);
+                        // Stored media still refers to offsets in the original
+                        // members. Add before sharing any slices with readers.
+                        bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
+                        let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+                        package = package::Package::new(zip);
+                    } else {
+                        aligned = Some(package::replace(&mut package, &parts)?);
+                    }
+                    package.broken = broken;
                 }
             };
         }
@@ -260,7 +316,7 @@ fn read(
         styled = format == Format::Docx && package.index_for_name("word/styles.xml").is_some();
         if format == Format::Docx {
             let mut found = word::Found::default();
-            aligned = word::prepare(
+            let parts = word::prepare(
                 &mut package,
                 remaining,
                 out.limits.max_cells,
@@ -269,9 +325,7 @@ fn read(
                 &mut media,
                 &out.limits,
             )?;
-            if package.transcode {
-                recover!();
-            }
+            exchange!(parts);
             skipped.append(&mut found.skipped);
             for name in found.lost {
                 skipped.push(format!("Left out {name}: it is missing or cannot be read."));
@@ -296,24 +350,7 @@ fn read(
                 &mut media,
                 &out.limits,
             )?;
-            // Keep the previous error order for parts awaiting a Unicode repair.
-            if package.transcode && !parts.is_empty() {
-                aligned = Some(package::replace(&mut package, &parts)?);
-            }
-            if package.transcode {
-                recover!();
-            } else if !parts.is_empty() {
-                if let Some(names) = package::editable(&mut package, &parts) {
-                    drop(package);
-                    // Stored media still refers to offsets in the original
-                    // members. Append before sharing any slices with readers.
-                    bytes = package::append(bytes.into(), &parts, names)?.into();
-                    let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
-                    package = package::Package::new(zip);
-                } else {
-                    aligned = Some(package::replace(&mut package, &parts)?);
-                }
-            }
+            exchange!(parts);
             crate::visibility::left_out(out, "shapes", hidden.shapes);
             crate::visibility::left_out(out, "pictures", hidden.pictures);
             if hidden.guessed {
@@ -450,8 +487,15 @@ fn read(
         } else {
             package.zip
         };
-        if let Some(copy) = session.charts.prepare(out, archive, size) {
-            aligned = Some(copy);
+        match (session.charts.prepare(out, archive, size), aligned.take()) {
+            (Some(Exchange::Copy(copy)), _) => aligned = Some(copy),
+            (Some(Exchange::Parts(places, parts)), Some(copy)) => {
+                aligned = Some(places.put(copy, &parts));
+            }
+            (Some(Exchange::Parts(places, parts)), None) => {
+                bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
+            }
+            (None, copy) => aligned = copy,
         }
     }
     if !matches!(format, Format::Docx | Format::Pptx) {
@@ -471,6 +515,14 @@ fn read(
     let mut settings = office_oxide::options::ParseOptions::default();
     settings.limits.embedded_depth = 0;
     settings.limits.package_entries = package_limit(&out.limits);
+    // The budget for text grows with the file, not with the parts that are held behind it.
+    if let Some(file) = &session.file {
+        use office_oxide::limits::{TEXT_BUDGET_CHARS_PER_INPUT_BYTE, TEXT_BUDGET_FLOOR_CHARS};
+        let scaled = (file.len() as u64).saturating_mul(TEXT_BUDGET_CHARS_PER_INPUT_BYTE);
+        let scaled = usize::try_from(scaled).unwrap_or(usize::MAX);
+        let most = &mut settings.limits.text_chars;
+        *most = (*most).min(scaled.max(TEXT_BUDGET_FLOOR_CHARS));
+    }
     let records = match kind {
         Office::Xls => {
             let (records, clear) =

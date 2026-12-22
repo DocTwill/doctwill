@@ -357,10 +357,19 @@ pub(super) fn open(
     };
     let before = texts(&document);
     drop(document);
-    let copy = package::replace(&mut package, &parts)?;
+    let copy = match super::held::places(&mut package, &parts) {
+        Some(places) => {
+            drop(package);
+            places.put(bytes.into(), &parts)
+        }
+        None => {
+            let copy = package::replace(&mut package, &parts)?;
+            drop(package);
+            drop(bytes);
+            copy
+        }
+    };
     drop(parts);
-    drop(package);
-    drop(bytes);
     let document = read(copy.into());
     fixed_text.hidden = before.saturating_sub(texts(&document));
     document

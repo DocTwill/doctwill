@@ -36,6 +36,7 @@ pub(super) struct Found {
 /// and take links apart that hold another one. Tables below the nesting limit
 /// are flattened first, so every position belongs to the text that the shared
 /// reader sees. `available` is what the archive budget leaves for the additions.
+/// The result holds each part that has changed, by its name.
 pub(super) fn prepare(
     package: &mut Package<'_>,
     available: u64,
@@ -44,7 +45,7 @@ pub(super) fn prepare(
     found: &mut Found,
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<HashMap<String, String>> {
     const PART: &str = "word/document.xml";
     let skipped = &mut found.skipped;
     let xml = match package::text(package, PART) {
@@ -52,12 +53,12 @@ pub(super) fn prepare(
             skipped.push(format!(
                 "Automatic numbers and tables of {PART} skipped: {error}"
             ));
-            return Ok(None);
+            return Ok(HashMap::new());
         }
         xml => xml?,
     };
     let Some(xml) = xml else {
-        return Ok(None);
+        return Ok(HashMap::new());
     };
     let loose = package::ampersands(&xml);
     let escaped = loose.is_some();
@@ -202,11 +203,10 @@ pub(super) fn prepare(
             parts.insert(name, updated);
         }
     }
-    if edits.is_empty() && !rewritten && parts.is_empty() {
-        return Ok(None);
+    if !edits.is_empty() || rewritten || !parts.is_empty() {
+        parts.insert(PART.to_owned(), package::splice(&xml, edits));
     }
-    parts.insert(PART.to_owned(), package::splice(&xml, edits));
-    package::replace(package, &parts).map(Some)
+    Ok(parts)
 }
 
 /// Document defaults, paragraph styles and character styles can hide a
