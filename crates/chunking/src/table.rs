@@ -585,9 +585,11 @@ impl Grid {
                 named[c - 1] = named[c];
             }
         }
-        let mut first = table.merges.iter().filter(|merge| merge.column == 1);
-        let titled = |merge: &Merge| places[merge.colspan.clamp(1, table.columns) - 1] == place;
-        let titled = place > 0 && first.any(titled);
+        let at = |column: usize| places[column.clamp(1, table.columns) - 1];
+        let whole = |merge: &Merge| {
+            at(merge.column) == 0 && at(merge.column + merge.colspan.max(1) - 1) == place
+        };
+        let titled = place > 0 && table.merges.iter().any(whole);
         Self {
             places,
             named,
@@ -597,10 +599,18 @@ impl Grid {
         }
     }
 
-    /// Whether a cell is as wide as the table, which has several columns.
+    /// Whether a cell is as wide as the table, which has several columns. One without any text at the
+    /// left does not count.
     fn whole(&self, cell: &Cell) -> bool {
         let last = self.places.last().copied().unwrap_or(0);
-        cell.column == 0 && last > 0 && self.places[cell.right] == last
+        self.places[cell.column] == 0 && last > 0 && self.places[cell.right] == last
+    }
+
+    /// Whether a text that is alone in its row is about some of the columns: it is merged over several
+    /// of them and not over all. Where a single cell stands is often an accident of the layout.
+    fn told(&self, cell: &Cell) -> bool {
+        let [from, to] = [cell.column, cell.right].map(|column| self.places[column]);
+        self.signs && to > from && !self.whole(cell)
     }
 
     /// Whether a column has a place of its own.
@@ -677,7 +687,8 @@ impl<'a> Filler<'a> {
             if i < head.start {
                 let (title, all) = title(&cells);
                 own.extend(Some(title).filter(|title| !title.is_empty()));
-                whole &= all;
+                let mut filled = cells.iter().filter(|cell| cell.filled());
+                whole &= all && !filled.any(|cell| grid.told(cell));
             }
             if i < head.end {
                 tagged.read(&cells);
@@ -936,14 +947,13 @@ impl<'a> Filler<'a> {
             }
         } else if !self.above.contains(&row.block) {
             // Where a name is too long to be repeated, its row stands for itself above the first
-            // rows. A sign is no name.
+            // rows. The words to search for have no signs.
             let whole = names && self.head.len() == 1 && self.groups.len() == 1;
             let cells: Vec<_> = row.filled().collect();
             let mut text = match cells[..] {
-                [cell] if !names => index::plain(&cell.text),
+                [cell] if !names && !self.grid.told(cell) => index::plain(&cell.text),
                 _ => {
-                    let signs = self.grid.signs && !whole;
-                    let row = self.markdown(row, &cells, &(0..self.width), signs);
+                    let row = self.markdown(row, &cells, &(0..self.width), self.grid.signs);
                     self.doc.plain_rows(&row).into_owned()
                 }
             };
