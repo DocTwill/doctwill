@@ -17,7 +17,13 @@ pub fn leaders(text: &str, before: bool) -> (bool, bool) {
     let mut rest = text.trim_end_matches(char::is_alphanumeric);
     let number = &text[rest.len()..];
     let digits = number.ends_with(char::is_numeric);
-    if !digits && !number.chars().all(|c| "ivxlcIVXLC".contains(c)) {
+    let roman = || number.chars().all(|c| "ivxlcIVXLC".contains(c));
+    let capital = number.len() == 1 && number.bytes().all(|b| b.is_ascii_uppercase());
+    let page = match capital && !rest.is_empty() {
+        true => annex(rest),
+        false => digits || roman(),
+    };
+    if !page {
         return (false, false);
     }
     // "S-1", "A–3" and "4-12" are the numbers of pages as well.
@@ -35,6 +41,13 @@ pub fn leaders(text: &str, before: bool) -> (bool, bool) {
     };
     let whole = row.whole() || text.chars().any(|c| row.goes_on(c));
     (whole, whole && !number.is_empty())
+}
+
+/// Whether a capital right behind the leaders is the letter of an annex: "Glossary ..... D". Behind
+/// the number of a page it begins the next part of an index.
+fn annex(before: &str) -> bool {
+    let row = before.trim_end_matches(|c: char| c == '*' || c.is_whitespace());
+    row.ends_with(|c| sign(c).is_some())
 }
 
 /// What a letter adds to a row of leaders, as points and as middle dots, if it is a sign of one.
@@ -110,6 +123,13 @@ pub fn entry(text: &str) -> bool {
     page(text).is_some()
 }
 
+/// Whether a text is no heading because of its leaders: it is an entry, or the end of one that has
+/// lost its title. A title can end with a row of points that leads to nothing.
+pub fn led(text: &str) -> bool {
+    let text = text.trim_matches(|c: char| c == '*' || c.is_whitespace());
+    entry(text) || text.starts_with(|c| sign(c).is_some()) && leaders(text, false).0
+}
+
 /// Whether lines are a table of contents: most of them are entries, and the numbers of their pages
 /// do not fall, as the values of a table do.
 pub fn listed<T: AsRef<str>>(lines: impl Iterator<Item = T>) -> bool {
@@ -146,14 +166,22 @@ pub fn brief(text: &str) -> Option<String> {
         if ends(line) {
             // Where the signs and blanks before a letter begin, and the row that they are.
             let (mut start, mut row) = (0, Row::default());
+            let blank = line.rfind(char::is_whitespace);
+            // Whether the text is stressed so far, its last letter, and where it was read to.
+            let (mut open, mut last, mut read) = (false, ' ', 0);
             for (at, c) in line.char_indices() {
                 if sign(c).is_some() || c.is_whitespace() || c == '*' {
                     row.goes_on(if c == '*' { ' ' } else { c });
                     continue;
                 }
-                let number = c.is_numeric() || !line[at..].contains(char::is_whitespace);
+                let number = c.is_numeric() || blank.is_none_or(|blank| blank < at);
                 if row.whole() && number && !line[start..at].contains('_') {
-                    let (ends, begins) = emphasis(&line[..start], &line[start..at]);
+                    for c in line[read..start].chars() {
+                        open ^= c == '*' && last != '*';
+                        last = c;
+                    }
+                    read = start;
+                    let (ends, begins) = emphasis(open, last, &line[start..at]);
                     out.push_str(&line[from..start]);
                     out.push_str(&ends);
                     out.push('\t');
@@ -169,13 +197,9 @@ pub fn brief(text: &str) -> Option<String> {
 }
 
 /// The asterisks in a row of leaders: those that end the emphasis of the title before it, and those
-/// that begin the one of the number. The ones around leaders alone go with them.
-fn emphasis(title: &str, row: &str) -> (String, String) {
-    let (mut open, mut last) = (false, ' ');
-    for c in title.chars() {
-        open ^= c == '*' && last != '*';
-        last = c;
-    }
+/// that begin the one of the number. The ones around leaders alone go with them. `open` tells whether
+/// the title is stressed at its end, which is the letter `last`.
+fn emphasis(mut open: bool, last: char, row: &str) -> (String, String) {
     let (mut ends, mut begins) = (String::new(), String::new());
     let mut rest = row;
     while let Some(at) = rest.find('*') {
@@ -202,7 +226,7 @@ fn emphasis(title: &str, row: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{brief, entry, leaders, listed, values};
+    use super::{brief, entry, leaders, led, listed, values};
 
     #[test]
     fn a_tab_stands_for_the_leaders_of_an_entry() {
@@ -246,6 +270,23 @@ mod tests {
             brief("Signed ________ 12").as_deref(),
             Some("Signed ________ 12")
         );
+    }
+
+    #[test]
+    fn a_long_line_takes_no_longer_than_its_length() {
+        let entries = ["The Mill ...... 12 ", "*The Mill* ...... 12 ", "ab......"];
+        let entries = entries.map(|part| part.repeat(100_000 / part.len()));
+        let word = "a".repeat(40_000);
+        for text in entries.iter().chain([&word]) {
+            let text = format!("{text} ........ 12");
+            // On a busy machine one slow reading says nothing.
+            let quick = |_| {
+                let start = std::time::Instant::now();
+                assert!(brief(&text).unwrap().ends_with("\t12"));
+                start.elapsed().as_millis() < 1000
+            };
+            assert!((0..5).any(quick), "{}", &text[..20]);
+        }
     }
 
     #[test]
@@ -297,6 +338,8 @@ mod tests {
             "The Flood ........ 12",
             "The Flood . . . . . xviii",
             "GLOSSARY ......S-1",
+            "GLOSSARY ...... D",
+            "GLOSSARY ...... **C",
             "課題 ・・・・22",
         ] {
             assert!(entry(text), "{text}");
@@ -309,10 +352,45 @@ mod tests {
             "The Flood ........",
             "The Flood 12",
             "Population ........ 41203",
+            "Insulation ........ F4H",
+            "Coffee ........ é",
+            "The Flood ........ 12 **T**",
+            "The Flood ........ 12 C",
             "........ 12",
             "",
         ] {
             assert!(!entry(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn leaders_make_no_heading() {
+        for text in [
+            "The Flood ........ 12",
+            "GLOSSARY ........ D",
+            "........ 12",
+            "**........ J-1**",
+            "............",
+            "____________",
+        ] {
+            assert!(led(text), "{text}");
+        }
+        for text in [
+            "The Flood",
+            "And then...",
+            "The Flood ............",
+            "はじめに …………",
+            "He waited ............ for 12 days",
+            "Revenue ........ 1,204",
+            "........ The Flood",
+            "THE EVENING NEWS\n____________",
+            "Signature ____________",
+            "Part 2",
+            "A",
+            "2026",
+            "",
+        ] {
+            assert!(!led(text), "{text}");
         }
     }
 
