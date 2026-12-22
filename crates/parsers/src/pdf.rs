@@ -1713,7 +1713,7 @@ fn write<'p>(
         }
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
             let blocks = first_block..out.doc.blocks.len();
-            titles.read(&out.doc, &boxes, (current, height), blocks);
+            titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
         if let Some(turn) = upright.get(&i) {
             let blocks = first_block..out.doc.blocks.len();

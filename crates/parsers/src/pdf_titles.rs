@@ -8,8 +8,10 @@
 //! The levels of the headings come from the file as well: the same look has the same level, one step
 //! below the headings that such titles stand under. The levels that the tags of the author give stay.
 use super::pdf_caption::letters;
+use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
 use doctwill_core::{Document, Kind, Source};
+use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{caption, caption_number, depth, numbered_title};
 use serde_json::{Map, Value};
 use std::{
@@ -121,6 +123,11 @@ impl Place {
             y1: side(3)?,
         })
     }
+
+    /// The same place, measured from the bottom of a page of this height.
+    fn rect(self, height: f32) -> Rect {
+        Rect::from_points(self.x0, height - self.y1, self.x1, height - self.y0)
+    }
 }
 
 /// The titles of a file, gathered page by page.
@@ -129,6 +136,8 @@ pub struct Titles {
     found: Vec<Title>,
     /// How the headings look that are known without this pass.
     heads: HashMap<usize, Look>,
+    /// Those that are the first copy of a running line.
+    running: HashSet<usize>,
 }
 
 impl Titles {
@@ -138,7 +147,7 @@ impl Titles {
         &mut self,
         doc: &Document,
         boxes: &Map<String, Value>,
-        (sheet, height): (&Sheet, f32),
+        (sheet, height, desk): (&Sheet, f32, &Desk),
         blocks: Range<usize>,
     ) {
         let Some(frame) = sheet.frames.iter().find(|frame| frame.turn == 0) else {
@@ -147,10 +156,14 @@ impl Titles {
         for block in blocks.clone() {
             let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
             let place = words.and_then(|_| Place::of(boxes, block));
-            if let Some((words, place)) = words.zip(place)
-                && let Some(look) = printed(&frame.lines, place, height, words)
-            {
+            let Some((words, place)) = words.zip(place) else {
+                continue;
+            };
+            if let Some(look) = printed(&frame.lines, place, height, words) {
                 self.heads.insert(block, look);
+            }
+            if desk.first_copy(&place.rect(height)) {
+                self.running.insert(block);
             }
         }
         let (mut all, mut heavy) = (0, 0);
@@ -180,6 +193,9 @@ impl Titles {
             else {
                 continue;
             };
+            if desk.first_copy(&place.rect(height)) {
+                continue;
+            }
             let Some(print) = alone(&frame.lines, place, height, (marked, look(&words).1)) else {
                 continue;
             };
@@ -237,7 +253,10 @@ impl Titles {
                 titles.insert(title.block, title.look);
             }
         }
-        let mut heads = Heads::default();
+        let mut heads = Heads {
+            running: self.running,
+            ..Heads::default()
+        };
         // On how many pages the same words are a heading, and the last of them.
         let mut again: HashMap<String, (usize, usize)> = HashMap::new();
         for (i, block) in doc.blocks.iter().enumerate() {
@@ -286,7 +305,7 @@ struct Heads {
     /// How many numbers their numbers have.
     parts: BTreeMap<usize, usize>,
     pages: HashMap<usize, usize>,
-    /// Those whose words are a heading on several pages.
+    /// Those whose words are a heading on several pages, or stand above them.
     running: HashSet<usize>,
 }
 

@@ -354,21 +354,23 @@ def test_a_small_line_above_the_title_of_the_file_is_one_step_below_it(tmp_path)
     assert found == {"Original Article": 2, "Letters of the Harbour": 1, "The boats": 2, "The people": 2}
 
 
-@pytest.mark.parametrize("numbered", [False, True])
-def test_a_word_above_every_page_heads_no_others(tmp_path, numbered):
-    """One with a number is the title of a part."""
+@pytest.mark.parametrize("kind", ["in one place", "in several places", "numbered"])
+def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
+    """In one place its copies leave the text. With a number it is the title of a part."""
     path = tmp_path / "article.pdf"
     page = canvas(path)
     want = []
     for titles in (["The boats"], ["Nets", "Crews"], ["Quays", "Fees"], ["The people"], ["Letters", "Songs"]):
+        n = page.getPageNumber()
+        head = f"Part {n}" if kind == "numbered" else "Article"
         page.setFont("Helvetica-Bold", 28)
-        head = f"Part {page.getPageNumber()}" if numbered else "Article"
-        page.drawString(72, 735, head)
-        want.append((head, 1))
+        page.drawString(72 + 40 * n * (kind == "in several places"), 735, head)
+        if n == 1 or kind != "in one place":
+            want.append((head, 1))
         y = 690
         for words in titles:
             size = 18 if words.startswith("The") else 12
-            want.append((words, 2 if numbered or size == 12 else 1))
+            want.append((words, 2 if kind == "numbered" or size == 12 else 1))
             page.setFont("Helvetica-Bold", size)
             page.drawString(72, y, words)
             page.setFont("Helvetica", 10)
