@@ -31,7 +31,11 @@ fn spell(form: char, out: &mut String) {
         // Fonts that draw the word for God without its first letter show that one before it.
         '\u{fdf2}' if out.ends_with('\u{627}') => out.push_str("\u{644}\u{644}\u{647}"),
         // A vowel sign alone stands on a blank or on the line that joins two letters.
-        _ => out.extend(std::iter::once(form).nfkc().filter(|c| !matches!(c, ' ' | '\u{640}'))),
+        _ => out.extend(
+            std::iter::once(form)
+                .nfkc()
+                .filter(|c| !matches!(c, ' ' | '\u{640}')),
+        ),
     }
 }
 

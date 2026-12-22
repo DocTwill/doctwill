@@ -10542,8 +10542,7 @@ impl<'doc> TextExtractor<'doc> {
                             && same_letter_again(&array[..idx], &array[idx + 1..], &buffer);
                         again
                             || last_w + adv < -em
-                            || buffer.wmode == 0
-                                && back_over_word(&buffer, -adv, &array[idx + 1..])
+                            || buffer.wmode == 0 && back_over_word(&buffer, -adv, &array[idx + 1..])
                     } {
                         gaps.push(idx);
                         self.flush_tj_buffer(buffer)?;
