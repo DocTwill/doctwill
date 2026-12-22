@@ -202,6 +202,25 @@ pub(super) fn titled<'a>(
     below.is_none_or(other) && numbered_title(&text).is_some()
 }
 
+/// Whether a line is the title of nothing, whatever its letters and its tag are: an address on the
+/// net alone, or letters without a neighbour, as the notes of a song and what is left of a scan that
+/// nobody could read. Capitals that are set apart make a word.
+pub fn heads_nothing(line: &str) -> bool {
+    let line = line.trim();
+    let shown = line
+        .strip_prefix('[')
+        .and_then(|line| line.split_once("]("));
+    let line = shown.map_or(line, |(words, _)| words);
+    let www = line
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case("www."));
+    if !line.contains(char::is_whitespace) && (www || line.contains("://") || line.contains('@')) {
+        return true;
+    }
+    let mut words = line.split(|c: char| !c.is_alphabetic());
+    line.contains(char::is_lowercase) && words.all(|word| word.chars().nth(1).is_none())
+}
+
 /// Whether a run begins the numbered title of a section and cannot go on with a title above it.
 pub(super) fn opens(spans: &[&OrderedTextSpan], at: usize) -> bool {
     depth(&spans[at].span.text).is_some()

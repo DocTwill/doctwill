@@ -786,10 +786,9 @@ impl MarkdownOutputConverter {
             return false;
         }
         // Modified by DocTwill: a title says something in a longer word or begins with a capital.
-        // Words of up to three small letters alone are syllables of a song, notes in a font of
-        // music or a part of a formula.
+        // Words of up to three small letters alone are syllables of a song or a part of a formula.
         let small = |word: &str| word.chars().count() < 4 && word.chars().all(char::is_lowercase);
-        if trimmed.split_whitespace().all(small) {
+        if trimmed.split_whitespace().all(small) || sections::heads_nothing(trimmed) {
             return false;
         }
         // Sentence-length guards: a heading rarely exceeds 20 words and
@@ -1047,14 +1046,13 @@ impl MarkdownOutputConverter {
         &self,
         spans: &[&OrderedTextSpan],
         places: &[Option<Place>],
-        runs: impl Iterator<Item = usize>,
+        runs: impl Iterator<Item = usize> + Clone,
         body: f32,
         near: impl Fn(f32, bool) -> (usize, usize, usize),
     ) -> Option<(String, Option<u8>)> {
-        let (mut text, mut level, mut lines) = (String::new(), 0, 0);
-        let mut last: Option<&TextSpan> = None;
+        let (mut level, mut lines) = (0, 0);
         let (mut least, mut size, mut bold) = (f32::MAX, 0_f32, true);
-        for i in runs {
+        for i in runs.clone() {
             let run = &spans[i].span;
             if alphabetic(&run.text) > 1 {
                 level = level.max(Self::level_of_type(run, body)?);
@@ -1062,17 +1060,11 @@ impl MarkdownOutputConverter {
                 bold &= heavy(run);
             }
             lines += usize::from(places[i].is_some());
-            let apart = last
-                .is_some_and(|last| places[i].is_some() || super::has_horizontal_gap(last, run));
-            if apart && !text.ends_with('-') {
-                text.push(' ');
-            }
-            text.push_str(&run.text);
-            last = Some(run);
         }
         if lines < 2 || level == 0 {
             return None;
         }
+        let text = words(spans, places, runs);
         let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
         let bare = 2 * bare > alphabetic(&text);
         let most = match level {
@@ -1459,6 +1451,15 @@ impl MarkdownOutputConverter {
             out
         }
 
+        /// Modified by DocTwill: write a title. A tag can make one of a blank alone, which is none.
+        fn push_title(result: &mut String, line: &str, level: u8) {
+            let title = strip_emphasis(line.trim());
+            if !title.is_empty() {
+                begin_block(result);
+                result.push_str(&format!("{} {title}\n\n", "#".repeat(level.into())));
+            }
+        }
+
         // Modified by DocTwill: an item is indented under the item that it stands in.
         let mut levels = lists::Levels::default();
         let marks = marks::Marks::of(&sorted);
@@ -1491,13 +1492,15 @@ impl MarkdownOutputConverter {
         let mut second = false;
         let mut running = false;
         // The end of the lines that go on from each other, the level of the title that they are,
-        // whether they are none, whether they are an item, and whether a tag calls it a heading.
+        // whether they are none, whether they are an item, whether a tag calls it a heading, and
+        // whether they can head nothing.
         let mut lines_end = 0;
         let mut title_end = 0;
         let mut title = None;
         let mut untitled = false;
         let mut item = false;
         let mut misnamed = false;
+        let mut nothing = false;
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
         let near = |size, bold| {
@@ -1535,6 +1538,8 @@ impl MarkdownOutputConverter {
                         || lists::behind_sign(&sorted, idx)
                         || levels.sign(&sorted, idx).is_some();
                     misnamed = item && named;
+                    nothing =
+                        named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
                     let found = (!item && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
                         .flatten();
@@ -1862,7 +1867,7 @@ impl MarkdownOutputConverter {
                 // Modified by DocTwill: an item with a sign is no title, and neither is a line of a
                 // longer text, whatever its letters. Programs that write the tags by themselves call
                 // the items of a list in large letters headings.
-                _ if item || item_line == Some(marks.line(idx)) => None,
+                _ if item || nothing || item_line == Some(marks.line(idx)) => None,
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
@@ -1905,13 +1910,7 @@ impl MarkdownOutputConverter {
             if span_starts_list && !current_line.trim().is_empty() {
                 if let Some(level) = current_heading_level.filter(|_| !titled()) {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
-                    begin_block(&mut result);
-                    let prefix = "#".repeat(level as usize);
-                    result.push_str(&format!(
-                        "{} {}\n\n",
-                        prefix,
-                        strip_emphasis(current_line.trim())
-                    ));
+                    push_title(&mut result, &current_line, level);
                     current_line.clear();
                     current_heading_level = None;
                 }
@@ -2161,13 +2160,7 @@ impl MarkdownOutputConverter {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
-                            begin_block(&mut result);
-                            let prefix = "#".repeat(level as usize);
-                            result.push_str(&format!(
-                                "{} {}\n\n",
-                                prefix,
-                                strip_emphasis(current_line.trim())
-                            ));
+                            push_title(&mut result, &current_line, level);
                         } else {
                             push_plain_paragraph(
                                 &mut result,
@@ -2217,13 +2210,7 @@ impl MarkdownOutputConverter {
                         close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                         if !current_line.is_empty() {
                             if let Some(level) = current_heading_level {
-                                begin_block(&mut result);
-                                let prefix = "#".repeat(level as usize);
-                                result.push_str(&format!(
-                                    "{} {}\n\n",
-                                    prefix,
-                                    strip_emphasis(current_line.trim())
-                                ));
+                                push_title(&mut result, &current_line, level);
                             } else {
                                 result.push_str(current_line.trim());
                                 result.push('\n');
@@ -2635,13 +2622,7 @@ impl MarkdownOutputConverter {
             if !tables_rendered[i] && !table.is_empty() {
                 if !current_line.is_empty() {
                     if let Some(level) = current_heading_level {
-                        begin_block(&mut result);
-                        let prefix = "#".repeat(level as usize);
-                        result.push_str(&format!(
-                            "{} {}\n\n",
-                            prefix,
-                            strip_emphasis(current_line.trim())
-                        ));
+                        push_title(&mut result, &current_line, level);
                     } else {
                         push_plain_paragraph(
                             &mut result,
@@ -2660,13 +2641,7 @@ impl MarkdownOutputConverter {
         // Flush remaining content
         if !current_line.is_empty() {
             if let Some(level) = current_heading_level {
-                begin_block(&mut result);
-                let prefix = "#".repeat(level as usize);
-                result.push_str(&format!(
-                    "{} {}\n",
-                    prefix,
-                    strip_emphasis(current_line.trim())
-                ));
+                push_title(&mut result, &current_line, level);
             } else if current_line_all_mono {
                 // Trailing monospace paragraph — sentinel-wrap so the fence pass
                 // fuses it with any preceding code lines.
@@ -3470,6 +3445,26 @@ fn find_matching(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 /// `fence_monospace_blocks` can recognise and fuse consecutive ones. NUL never
 /// occurs in extracted text, so it is unambiguous and is always removed.
 const MONO_SENTINEL: char = '\u{0}';
+
+/// Modified by DocTwill: the text of some runs, with a blank where two of them stand apart.
+fn words(
+    spans: &[&OrderedTextSpan],
+    places: &[Option<Place>],
+    runs: impl Iterator<Item = usize>,
+) -> String {
+    let (mut text, mut last) = (String::new(), None);
+    for i in runs {
+        let run = &spans[i].span;
+        let apart =
+            last.is_some_and(|last| places[i].is_some() || super::has_horizontal_gap(last, run));
+        if apart && !text.ends_with('-') {
+            text.push(' ');
+        }
+        text.push_str(&run.text);
+        last = Some(run);
+    }
+    text
+}
 
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass

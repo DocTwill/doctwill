@@ -11,7 +11,9 @@ use doctwill_pdf::{
     layout::TextSpan,
     pipeline::{
         HeadingMarks,
-        converters::{Items, Look, Run, Turn, depth, numbered_title, turns},
+        converters::{
+            Items, Look, Run, Turn, depth, heads_nothing, numbered_title, turns,
+        },
     },
 };
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
@@ -464,6 +466,7 @@ fn title(text: &str, large: bool) -> bool {
     (long || words <= 20 && (2..=200).contains(&n))
         && letters >= 2
         && letters * 10 >= n * 3
+        && !heads_nothing(text)
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ','])
         && !text.contains("....")

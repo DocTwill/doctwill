@@ -286,6 +286,26 @@ def test_a_numbered_title_that_the_tags_call_an_item_is_a_title(tmp_path, size):
     assert found == [" ".join(title) for title in titles]
 
 
+ADDRESSES = ["www.harbour-council.example", "https://harbour.example/mills", "mills@harbour.example"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [*([line] for line in ADDRESSES), ["\\234 \\214 j \\234"], [" ", " "]],
+    ids=[*ADDRESSES, "notes", "blanks"],
+)
+def test_an_address_and_lone_letters_and_blanks_are_no_title(tmp_path, words):
+    """Tags and large letters make titles of them."""
+
+    def line(y, *words):
+        return [(45 + 90 * n, y, 16, True, word) for n, word in enumerate(words)]
+
+    page = [paragraph(750, 4), ("H2", line(690, *words)), paragraph(660, 4), ("P", line(600, *words))]
+    page += [paragraph(570, 4), ("H2", line(500, "Boats"))]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    assert [line for line in content.split("\n") if line.startswith("#")] == ["## Boats"]
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
