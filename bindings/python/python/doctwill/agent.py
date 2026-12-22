@@ -27,8 +27,8 @@ def _fits(payload, limit, measure):
         if len(text.encode()) <= limit:
             return True
         counter = getattr(measure, "_counter", None)
-        if counter is not None and counter.proves_fit(text, limit):
-            return True
+        if counter is not None:
+            return counter.fits(text, limit)
     return measure(text) <= limit
 
 

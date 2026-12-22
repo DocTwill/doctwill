@@ -32,51 +32,70 @@ impl Counter {
             .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 
-    /// Can we prove this single-line JSON fits without encoding the whole
-    /// packet again after adding its citations, context or title?
+    /// Bound the token count by counting just the certain ASCII pieces.
     fn proves_fit(&mut self, py: Python<'_>, text: &str, limit: usize) -> bool {
+        py.detach(|| self.bounds(text, limit) == Some(true))
+    }
+
+    /// Single-line serialized packets use the ordinary count. Large programs
+    /// can exceed the budget on their ASCII fields alone.
+    fn fits(&mut self, py: Python<'_>, text: &str, limit: usize) -> PyResult<bool> {
         py.detach(|| {
-            // Start with one token per byte. Only deduct savings on ASCII
-            // ranges bounded by certain o200k regex breaks. ASCII digits
-            // never join non-digits. A space after a non-space starts a
-            // new piece. Never cut AFTER whitespace: its last character
-            // may form a separate piece when more text follows.
-            let bytes = text.as_bytes();
-            let mut bound = bytes.len();
-            let mut start = 0;
-            let mut cut = 0;
-            let mut ascii = true;
-            for (i, &b) in bytes.iter().enumerate() {
-                if !b.is_ascii() {
-                    if ascii {
-                        let part = &text[start..cut];
-                        bound -= part.len() - self.tokens(part).unwrap_or(part.len());
-                        if bound <= limit {
-                            return true;
-                        }
-                        ascii = false;
-                    }
-                } else if i > 0 && bytes[i - 1].is_ascii() {
-                    let prev = bytes[i - 1];
-                    if !space(prev) && (prev.is_ascii_digit() != b.is_ascii_digit() || b == b' ') {
-                        cut = i;
-                        if !ascii {
-                            start = i;
-                            ascii = true;
-                        }
-                    }
-                }
-            }
-            if ascii {
-                let part = &text[start..];
-                bound -= part.len() - self.tokens(part).unwrap_or(part.len());
-            }
-            bound <= limit
+            self.bounds(text, limit)
+                .or_else(|| self.tokens(text).map(|n| n <= limit))
         })
+        .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 }
 
 impl Counter {
+    fn bounds(&mut self, text: &str, limit: usize) -> Option<bool> {
+        let bytes = text.as_bytes();
+        if bytes.len() <= limit {
+            return Some(true);
+        }
+        // Only count complete o200k regex matches. ASCII numbers do not
+        // join non-digits. A space after a non-space starts a new piece.
+        // Never cut after whitespace: its last character can be a prefix
+        // of the next match. Charge the rest zero to one token per byte.
+        let (mut low, mut high) = (0, bytes.len());
+        let mut include = |part: &str| {
+            let n = self.tokens(part)?;
+            low += n;
+            high -= part.len() - n;
+            if low > limit {
+                Some(false)
+            } else if high <= limit {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        let mut start = 0;
+        let mut cut = 0;
+        let mut ascii = true;
+        for (i, &b) in bytes.iter().enumerate() {
+            if !b.is_ascii() {
+                if ascii {
+                    if let Some(fits) = include(&text[start..cut]) {
+                        return Some(fits);
+                    }
+                    ascii = false;
+                }
+            } else if i > 0 && bytes[i - 1].is_ascii() {
+                let prev = bytes[i - 1];
+                if !space(prev) && (prev.is_ascii_digit() != b.is_ascii_digit() || b == b' ') {
+                    cut = i;
+                    if !ascii {
+                        start = i;
+                        ascii = true;
+                    }
+                }
+            }
+        }
+        if ascii { include(&text[start..]) } else { None }
+    }
+
     /// A row measured while cutting a table will be measured again when
     /// checking whether two passages fit together. Retain exact matches
     /// only. Never reuse a whole-row count for a fragment, or across a

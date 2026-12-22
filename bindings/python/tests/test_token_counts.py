@@ -78,3 +78,20 @@ def test_table_cut_and_passage_share_exact_row_counts():
                 assert counter(text) == count_tokens(text)
     # A caller-supplied measure keeps control over table cutting.
     assert doc._table_passages(0, 128, "", len, counter) == doc._table_passages(0, 128, "", len)
+
+
+def test_packet_bounds_match_exact_count_on_both_sides_of_limit():
+    counter = _TokenCounter()
+    rng = random.Random(4879)
+    alphabet = " A's\t\t:\n\r0٣4.７d_EZ/&#_Ⅲş́一ッé🚰"
+    for _ in range(600):
+        body = "".join(rng.choices(alphabet, k=rng.randrange(1, 160)))
+        text = f"{body} 5,003 12=✅ 4 {body}1234"
+        n = count_tokens(text)
+        assert not counter.fits(text, n - 1)
+        assert counter.fits(text, n)
+    text = "🗒" + '"sheet":"Floor","row":12345,' * 8000 + " Ä"
+    n = count_tokens(text)
+    for limit in (0, 4096, n - 1, n, len(text.encode())):
+        assert counter.fits(text, limit) == (n <= limit)
+    assert counter.fits("", 0)

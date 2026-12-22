@@ -298,9 +298,14 @@ def _linked(doc, name, size, count):
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
     budget = max(4096, size * 8)
+    counter = _TokenCounter() if count_tokens is _ordinary else None
     for packet in packets:
         linked = packet.get("context_nodes", [])
-        if linked and count_tokens(json.dumps(packet, ensure_ascii=False)) > budget:
+        if not linked:
+            continue
+        encoded = json.dumps(packet, ensure_ascii=False)
+        fits = counter.fits(encoded, budget) if counter else count_tokens(encoded) <= budget
+        if not fits:
             packet["limitations"].append("Some linked context is omitted to fit the packet.")
             packet["context_omitted"] = packet.get("context_omitted", 0) + len(linked)
             packet["context_nodes"] = []
