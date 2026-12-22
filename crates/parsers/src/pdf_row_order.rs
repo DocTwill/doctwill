@@ -269,15 +269,33 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
 /// stand below each other by chance: then their number changes from line to line, and few of them
 /// are values.
 fn tabular(rows: &[Line]) -> bool {
+    valued(rows) || even(rows)
+}
+
+fn valued(rows: &[Line]) -> bool {
+    let cells = || rows.iter().map(|row| &row.cells).filter(|c| c.len() > 1);
+    let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
+    cells().flatten().filter(named).count() * 2 < cells().flatten().count()
+}
+
+/// Whether more than half of the rows have the same number of cells.
+fn even(rows: &[Line]) -> bool {
     let mut counts = HashMap::new();
-    let (mut cells, mut words) = (0, 0);
     for row in rows.iter().filter(|row| row.cells.len() > 1) {
-        let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
         *counts.entry(row.cells.len()).or_insert(0) += 1;
-        cells += row.cells.len();
-        words += row.cells.iter().filter(named).count();
     }
-    words * 2 < cells || counts.into_values().any(|count| count * 2 > rows.len())
+    counts.into_values().any(|count| count * 2 > rows.len())
+}
+
+/// Whether these rows are a table by the gaps between their cells. Those of a line that is set to the
+/// full width are no wider than one em and a half.
+fn spaced(rows: &[Line]) -> bool {
+    let wide = |row: &Line, pair: &[Cell]| pair[1].ink.0 - pair[0].ink.1 > 1.5 * row.em;
+    let all = |row: &Line| row.cells.windows(2).all(|pair| wide(row, pair));
+    let one = |row: &&Line| row.cells.windows(2).any(|pair| wide(row, pair));
+    valued(rows)
+        || rows.iter().all(all)
+        || even(rows) && rows.iter().filter(one).count() * 2 > rows.len()
 }
 
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
@@ -608,7 +626,10 @@ fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bo
                 }
             }
         }
-        let ended = divided >= 3 && 2 * (broken + divided) >= count && 2 * known < divided;
+        let ended = divided >= 3
+            && 2 * (broken + divided) >= count
+            && 2 * known < divided
+            && spaced(&rows[i..=end]);
         if count >= 3 && (broken >= 2 || ended) && (end - i + 1) <= count * 4 {
             // Keep the physical header with the rows, without guessing a
             // header when the first line is actually continuation data.
@@ -1088,6 +1109,85 @@ mod tests {
             .map(|row| format!("| {} |", row.join(" | ")))
             .join("\n");
         assert_eq!(bands(&rows, &table, |_| false), None);
+    }
+
+    #[test]
+    fn typed_words_are_no_cells_but_rows_of_any_length_with_wide_gaps_are() {
+        // In type of one width words stand below each other by chance.
+        let typed = [
+            "from 3 May on the boats of this town may land",
+            "at the 2nd pier too but only when the big one",
+            "for 40 of them is full. They pay as much here",
+            "as in 1955 and the men who help get one pound",
+            "a day from the 6 owners who have more than 10",
+        ];
+        // A calendar has a month, days off or a note in some of its rows only.
+        let calendar = [
+            &[
+                (50, "AUGUST"),
+                (140, "2-11"),
+                (200, "MON-WED"),
+                (290, "Plans"),
+                (480, "14"),
+            ][..],
+            &[(140, "12"), (200, "THURS"), (290, "First day of school")],
+            &[
+                (50, "SEPTEMBER"),
+                (140, "6"),
+                (200, "MON"),
+                (290, "Labor day"),
+                (480, "21"),
+                (520, "1"),
+            ],
+            &[(140, "30"), (200, "THURS"), (290, "Reports go home")],
+            &[
+                (50, "OCTOBER"),
+                (140, "11"),
+                (200, "MON"),
+                (290, "Holiday"),
+                (480, "20"),
+                (520, "1"),
+            ],
+            &[(140, "22"), (200, "FRI"), (290, "End of the first quarter")],
+        ];
+        let line = |(i, words): (usize, Vec<(f32, &str)>)| {
+            let cells = words
+                .iter()
+                .map(|&(x, word)| (x, x + 5.4 * word.len() as f32, word));
+            printed(&cells.collect::<Vec<_>>(), 700. - 14. * i as f32, 9.)
+        };
+        let words = |line: &'static str| {
+            let start = line.as_ptr() as usize;
+            let place =
+                move |word: &'static str| (word.as_ptr() as usize - start) as f32 * 5.4 + 50.;
+            line.split(' ')
+                .map(|word| (place(word), word))
+                .collect::<Vec<_>>()
+        };
+        let typed: Vec<_> = typed.map(words).into_iter().enumerate().map(line).collect();
+        let rows = calendar.map(|row| row.iter().map(|&(x, word)| (x as f32, word)).collect());
+        let calendar: Vec<_> = rows.into_iter().enumerate().map(line).collect();
+        for (rows, found) in [(typed, None), (calendar, Some(vec![true; 6]))] {
+            assert!(
+                rows.windows(2)
+                    .filter(|two| two[0].matches(&two[1]))
+                    .count()
+                    > 2
+            );
+            // The view goes over the ends of the lines and ends in the middle of them.
+            let words = rows
+                .iter()
+                .map(|row| row.string(" "))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let words: Vec<_> = words.split(' ').collect();
+            let view = words
+                .chunks(4)
+                .map(|part| part.join(" "))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            assert_eq!(bands(&rows, &view, |_| false), found, "{view}");
+        }
     }
 
     #[test]

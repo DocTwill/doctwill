@@ -6,6 +6,8 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_order import t, width
+from test_pdf_tagged_runs import tagged_page
 
 
 def report(path, *, angle=0, order="row", heading=True, count=12):
@@ -623,3 +625,29 @@ def test_row_order_preserves_touching_identifiers_across_font_switches(tmp_path)
     assert "bufToInt 64" not in out, out
     assert "bufio.NewReader(r0)" in out, out
     assert "bufio . NewReader" not in out, out
+
+
+@pytest.mark.parametrize("pitch", [12, 17, 24])
+def test_the_rows_of_a_tagged_statement_are_no_paragraph_for_each_value(tmp_path, pitch):
+    """A sheet that stands in a Word file as a drawing is one element. Its values are painted row by row."""
+    rows = [
+        ["", "2018", "2017", "2016", "2015"],
+        ["Interest and fees", "-18", "0", "0", "0"],
+        ["Other income", "1.016", "865", "1.642", "2.695"],
+        ["Staff and office", "-7.208", "-3.092", "-2.856", "-2.906"],
+        ["Result before tax", "-6.527", "-2.527", "-1.364", "-211"],
+        ["Employees", "5", "3", "4", "4"],
+        ["Capital required", "1.881", "-", "-", "-"],
+    ]
+    sheet = [
+        t(300 + 60 * column - width(text) if column else 72, 100 + pitch * line, text)
+        for line, row in enumerate(rows)
+        for column, text in enumerate(row)
+        if text
+    ]
+    note = "The group was founded in the spring of 2002."
+    elements = [t(72, 60, "Key figures of the group"), b"".join(sheet), t(72, 130 + pitch * len(rows), note)]
+    data = b"".join(b"/P <</MCID %d>> BDC\n%sEMC\n" % element for element in enumerate(elements))
+    doc = doctwill.load(tagged_page(tmp_path / "sheet.pdf", data, range(3)))
+    assert tables(doc.content) == [rows]
+    assert doc.content.startswith("Key figures of the group\n") and doc.content.endswith(note)
