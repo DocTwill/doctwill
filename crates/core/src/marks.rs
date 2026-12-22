@@ -73,6 +73,7 @@ fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
         own,
         first: first.unwrap_or(text.len()),
         edits: Vec::new(),
+        fences: Vec::new(),
     };
     if first.is_none() && !begins() {
         return page.edits;
@@ -200,6 +201,8 @@ struct Page<'a> {
     /// Where the first sign stands that can be a mark in the middle of a line.
     first: usize,
     edits: Vec<Edit>,
+    /// The rows of backticks that would open a block of code. They have their backslashes.
+    fences: Vec<usize>,
 }
 
 impl Page<'_> {
@@ -318,7 +321,12 @@ impl Page<'_> {
             b'|' | b':' => !first && columns_of_a_table(text),
             b'<' => block(text),
             b'`' | b'~' if run > 2 && !(sign == b'`' && rest.contains('`')) => {
-                (at..at + run).for_each(|sign| self.put(sign));
+                for sign in at..at + run {
+                    if self.owned(sign).is_none() {
+                        self.put(sign);
+                    }
+                }
+                self.fences.push(at);
                 false
             }
             // A list has no item of a thousand, and a year begins a sentence.
@@ -362,7 +370,16 @@ impl Page<'_> {
                         b'*' | b'_' | b'~' if at + length == mark.end => {
                             self.run(&mut runs, at, length, true);
                         }
-                        b'`' => ticks.push((at, length, true)),
+                        b'`' => {
+                            let mut at = at;
+                            while at < mark.end {
+                                let length = same(bytes, at, mark.end);
+                                if bytes[at] == b'`' {
+                                    ticks.push((at, length, true));
+                                }
+                                at += length;
+                            }
+                        }
                         b'[' if at + 1 == mark.end => linked = true,
                         b'!' if at + 2 == mark.end => linked = true,
                         b']' => linked = false,
@@ -471,7 +488,9 @@ impl Page<'_> {
         runs.push(Run::new(sign, at, length, own, false));
     }
 
-    /// A run of backticks opens code where a later one has its length.
+    /// A run of backticks opens code where a later one has its length. In code a backslash is a sign
+    /// like all others, so for a run that is open before them the signs of a longer one that have
+    /// backslashes are runs of one.
     fn code(&mut self, ticks: &[(usize, usize, bool)]) {
         if !ticks.iter().any(|(.., own)| !own) {
             return;
@@ -480,10 +499,21 @@ impl Page<'_> {
         for &(at, length, own) in ticks.iter().rev() {
             if own {
                 later.insert(length, None);
-            } else if let Some(partner) = later.insert(length, Some(at)) {
-                for at in partner.into_iter().chain([at]) {
-                    (at..at + length).for_each(|sign| self.put(sign));
-                }
+                continue;
+            }
+            let partner = later.insert(length, Some(at));
+            if partner.is_none() && self.fences.binary_search(&at).is_err() {
+                continue;
+            }
+            let last = partner.flatten().unwrap_or(at);
+            for at in [at, last] {
+                (at..at + length).for_each(|sign| self.put(sign));
+            }
+            if length > 1
+                && let Some(Some(one)) = later.insert(1, None)
+                && one < last
+            {
+                self.put(one);
             }
         }
     }
@@ -648,8 +678,12 @@ enum Lead {
     Heading,
 }
 
-/// Whether a mark stands in front of a line rather than inside it.
+/// Whether a mark stands in front of a line rather than inside it. A star with no blank behind it is
+/// that of text in italics.
 fn lead(mark: &str) -> Option<Lead> {
+    if mark == "*" {
+        return None;
+    }
     let mark = mark.trim();
     if mark.bytes().all(|b| b == b'#') {
         return Some(match mark.is_empty() {
@@ -1229,6 +1263,10 @@ mod tests {
                 r"from \~\~old\~\~ to new, 10\~12 or 15\~20",
             ),
             ("press `Enter` now", r"press \`Enter\` now"),
+            // A longer row with backslashes would close a single one before it.
+            ("`yes', ``no'' or ``so''", r"\`yes', \`\`no'' or \`\`so''"),
+            ("x `` y ` z `` w", r"x \`\` y \` z \`\` w"),
+            ("``no'' or ``so'' 5`", r"\`\`no'' or \`\`so'' 5`"),
             ("see [a](b), ![c](d.png)", r"see \[a\](b), !\[c\](d.png)"),
             ("[1]: https://example.org", r"\[1\]: https://example.org"),
             ("the <draft> of <b>it</b>", r"the \<draft> of \<b>it\</b>"),
@@ -1259,6 +1297,7 @@ mod tests {
             "*p < 0.05 and **p < 0.01",
             "4* hotel and 5* hotel",
             "R&D, AT&T, a&b;c, ?a=1&copy=2",
+            "5` or ``no''",
             "a<b, c>d, <5 mg>, x <- y",
             "see [1], [2, 3] and f[0] (x)",
             "[1]: see the note below",
@@ -1295,6 +1334,7 @@ mod tests {
             ("Total\n---", "Total\n\\---"),
             ("a | b\n--- | ---", "a | b\n\\--- | ---"),
             ("```\ntext", "\\`\\`\\`\ntext"),
+            ("5` or\n```\ntext", "5\\` or\n\\`\\`\\`\ntext"),
             ("~~~ text", r"\~\~\~ text"),
             ("<table", r"\<table"),
             ("    far in", "far in"),
@@ -1338,6 +1378,9 @@ mod tests {
             ),
             ("{`a*b`} c*d*", r"`a*b` c\*d\*"),
             ("one ` and {`a`}", r"one \` and `a`"),
+            ("~{~~}~~x{~~}", r"\~~~\~\~x~~"),
+            ("{~~}~x{~~} y", r"~~\~x~~ y"),
+            ("one ` and {`` a`b ``}", r"one \` and `` a`b ``"),
             ("{- }5 °C", "- 5 °C"),
             ("{- }- 5 °C", r"- \- 5 °C"),
             ("{## }C #", r"## C \#"),
@@ -1357,6 +1400,11 @@ mod tests {
             ("{*}one{  }\n- two{*}", "*one  \n\\- two*"),
             ("{[}one{  }\n1) two{](x)}", "[one  \n1\\) two](x)"),
             ("{**}one{**}{  }\n1. two", "**one**  \n1. two"),
+            // The star that opens a line in italics is not the mark of an item.
+            ("{*}Price*: net{*}", r"*Price\*: net*"),
+            ("{*}Lee*, Day* and Fox{*}", r"*Lee\*, Day\* and Fox*"),
+            ("{- }{*}Rate 5*, 6** a day{*}", r"- *Rate 5\*, 6\*\* a day*"),
+            ("{* }5*, {*}6*, 7{*}", r"* 5*, *6\*, 7*"),
         ] {
             assert_eq!(marks(text), markdown);
         }

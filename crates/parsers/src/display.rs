@@ -356,12 +356,114 @@ fn letters(code: &str) -> Letters {
     }
 }
 
+/// The same format with the minutes and the months that a sheet shows. One or two `m` count minutes if
+/// the nearest code in front of them is an hour or the nearest one behind them a second, whatever text
+/// or half of the day stands between. The library looks past no text to find a second, and takes every
+/// `m` behind an hour for minutes, also the month of `hh:mm dd.mm.yyyy`.
+fn minutes(code: &str, format: NumberFormat) -> NumberFormat {
+    use DatePart::{
+        Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr, MonthFull, MonthLetter, Second,
+        Second2, SubSecond,
+    };
+    let ambiguous = |part: &FormatPart| {
+        matches!(
+            part,
+            FormatPart::DatePart(
+                Month | Month2 | MonthAbbr | MonthFull | MonthLetter | Minute | Minute2
+            )
+        )
+    };
+    let parts = format.sections().iter().flat_map(|section| section.parts());
+    let count = parts.filter(|part| ambiguous(part)).count();
+    if count == 0 {
+        return format;
+    }
+    // The format does not tell how many `m` stood behind an hour.
+    let bare = pieces(code).map(|piece| if piece.len() == 1 { piece } else { " " });
+    let bare = bare.collect::<String>().to_ascii_lowercase();
+    let bare = bare.replace("am/pm", " ");
+    let mut runs = (bare.split(|c| c != 'm').map(str::len)).filter(|&length| length > 0);
+    if runs.clone().count() != count {
+        return format;
+    }
+    // The codes nearest to it, and whether they are the hour or the second.
+    let hour = |part: &FormatPart| match part {
+        FormatPart::DatePart(SubSecond(_)) => None,
+        FormatPart::DatePart(part) => Some(matches!(part, Hour | Hour2)),
+        FormatPart::Elapsed(part) => Some(matches!(part, ElapsedPart::Hours | ElapsedPart::Hours2)),
+        _ => None,
+    };
+    let second = |part: &FormatPart| match part {
+        FormatPart::DatePart(part) => Some(matches!(part, Second | Second2)),
+        FormatPart::Elapsed(part) => {
+            Some(matches!(part, ElapsedPart::Seconds | ElapsedPart::Seconds2))
+        }
+        _ => None,
+    };
+    let sections = format.sections().iter().map(|section| {
+        let mut parts = section.parts().to_vec();
+        for at in 0..parts.len() {
+            if !ambiguous(&parts[at]) {
+                continue;
+            }
+            let time = parts[..at].iter().rev().find_map(hour) == Some(true)
+                || parts[at + 1..].iter().find_map(second) == Some(true);
+            parts[at] = FormatPart::DatePart(match (runs.next(), time) {
+                (Some(1), true) => Minute,
+                (Some(2), true) => Minute2,
+                (Some(1), false) => Month,
+                (Some(2), false) => Month2,
+                (Some(3), _) => MonthAbbr,
+                (Some(4), _) => MonthFull,
+                _ => MonthLetter,
+            });
+        }
+        ooxml_numfmt::ast::Section::new(section.condition(), section.color(), parts)
+    });
+    NumberFormat::from_sections(sections.collect()).unwrap_or(format)
+}
+
+/// A format code with the signs that the markup of a workbook writes as `_xD83D_`. A sign from outside
+/// the first plane comes in two halves, each with a backslash of its own: `\_xD83D_\_xDD12_`.
+pub(crate) fn decoded(code: &str) -> Cow<'_, str> {
+    let unit = |text: &str| {
+        let digits = text.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+        let digits = Some(digits).filter(|text| text.bytes().all(|c| c.is_ascii_hexdigit()));
+        u16::from_str_radix(digits?, 16).ok()
+    };
+    if !code
+        .match_indices("_x")
+        .any(|(at, _)| unit(&code[at..]).is_some())
+    {
+        return Cow::Borrowed(code);
+    }
+    const BACKSLASH: u16 = b'\\' as u16;
+    let (mut units, mut rest) = (Vec::with_capacity(code.len()), code);
+    while let Some(c) = rest.chars().next() {
+        let coded = unit(rest);
+        match coded {
+            Some(unit) => {
+                if matches!(unit, 0xDC00..=0xDFFF)
+                    && let [.., 0xD800..=0xDBFF, BACKSLASH] = units[..]
+                {
+                    units.pop();
+                }
+                units.push(unit);
+            }
+            None => units.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+        }
+        rest = &rest[if coded.is_some() { 7 } else { c.len_utf8() }..];
+    }
+    Cow::Owned(String::from_utf16_lossy(&units))
+}
+
 /// A number format, or nothing when it cannot be read. The library cuts some codes after their first
 /// byte and panics where a longer letter stands there. Such a code is one more that it cannot read.
 pub(crate) fn read(code: &str) -> Option<NumberFormat> {
     let code = slashes(code);
     let code = weekdays(&code);
-    quietly(|| NumberFormat::parse(&code)).ok()?.ok()
+    let format = quietly(|| NumberFormat::parse(&code)).ok()?.ok()?;
+    Some(minutes(&code, format))
 }
 
 impl Section {
@@ -499,6 +601,7 @@ impl Style {
             return [false; 4];
         };
         let mut hides = [false, false, false, matches!(text, Label::Instead(_))];
+        let conditions = numbers.iter().any(|section| section.condition.is_some());
         for (i, section) in numbers.iter().enumerate() {
             let words = !section.marks.is_empty();
             let of_one = matches!(section.condition, Some(Condition::Equal(_)));
@@ -507,6 +610,7 @@ impl Style {
             }
             let kinds = match (&section.condition, i, numbers.len()) {
                 (Some(_), ..) | (None, _, 1) => [true, true, true],
+                (None, i, n) if conditions && i + 1 == n => [true, true, true],
                 (None, 0, 2) => [true, false, true],
                 (None, 0, _) => [true, false, false],
                 (None, 1, _) => [false, true, false],
@@ -947,13 +1051,21 @@ fn fixed(
     text
 }
 
-/// The section that shows `n`.
+/// The section that shows `n`, or nothing where all sections have a condition and none holds. Beside
+/// one with a condition, a section without one keeps its usual numbers, the first those above zero and
+/// the second those below it, but the last one has all that are left.
 fn choose(n: f64, sections: &[Section]) -> Option<&Section> {
     if sections.iter().any(|s| s.condition.is_some()) {
-        sections
-            .iter()
-            .find(|s| s.condition.is_none_or(|c| c.evaluate(n)))
-            .or(sections.last())
+        let last = sections.len() - 1;
+        let shows = |&(i, section): &(usize, &Section)| match section.condition {
+            Some(condition) => condition.evaluate(n),
+            None if i == last => true,
+            None if i == 1 => n < 0.0,
+            // The first of two is for zero too.
+            None => n > 0.0 || n == 0.0 && last == 1,
+        };
+        let mut sections = sections.iter().enumerate();
+        sections.find(shows).map(|(_, section)| section)
     } else {
         let index = match n {
             n if n < 0.0 => 1,
@@ -1014,17 +1126,33 @@ fn number(n: f64, sections: &[Section], options: &FormatOptions) -> String {
     };
     let text = text.trim();
     // Colour can mark a negative number on a sheet. It does not reach the text, so the minus does,
-    // unless the section marks the sign itself: with a minus or brackets, or with other words or
-    // symbols than the section of positive numbers, such as "Cr", "▼" or U+2212.
+    // unless the section marks the sign itself: with a minus or brackets, or as one for negative
+    // numbers only with other words or symbols than the positive ones have, such as "Cr", "▼" or
+    // U+2212. A section for others too tells no sign by the lack of a "K".
     // Asked only of negative numbers: most cells hold positive ones.
     let marked = || {
         (section.signed && sections.len() > 1)
-            || choose(size, sections).is_some_and(|positive| positive.marks != section.marks)
+            || below_zero(section, sections)
+                && choose(size, sections).is_some_and(|positive| positive.marks != section.marks)
     };
     if n < 0.0 && !text.is_empty() && !marked() {
         format!("-{text}")
     } else {
         text.to_owned()
+    }
+}
+
+/// Whether a section shows no other numbers than those below zero.
+fn below_zero(section: &Section, sections: &[Section]) -> bool {
+    match section.condition {
+        Some(Condition::LessThan(limit)) => limit <= 0.0,
+        Some(Condition::LessOrEqual(limit) | Condition::Equal(limit)) => limit < 0.0,
+        Some(_) => false,
+        // The second one, but not where it has all numbers that the condition of the first leaves.
+        None => {
+            sections.get(1).is_some_and(|it| std::ptr::eq(it, section))
+                && (sections.len() > 2 || sections[0].condition.is_none())
+        }
     }
 }
 
@@ -1841,6 +1969,114 @@ mod tests {
     }
 
     #[test]
+    fn minutes_and_months_follow_the_nearest_codes() {
+        let moment = 45306.604167;
+        for (code, n, text) in [
+            // Any text can stand between a minute and its second, and the month is one again
+            // behind another code.
+            (r#"m"m "ss"s""#, 0.0056319775, "8m 07s"),
+            (r"mm\.ss", moment, "30.00"),
+            (r"hh\.mm\.ss\ dd\.mm\.yyyy", moment, "14.30.00 15.01.2024"),
+            (r"hh:mm\ AM/PM\ yyyy/mm/dd", moment, "02:30 PM 2024/01/15"),
+            (
+                r"hh:mm\ AM/PM\ mmm\-dd\-yyyy",
+                moment,
+                "02:30 PM Jan-15-2024",
+            ),
+            (r"h\ mmm", moment, "14 Jan"),
+            (r"[h]:mm\ mm", 1.5, "36:00 01"),
+            // As before.
+            ("h:mm", moment, "14:30"),
+            ("[h]:mm", 1.5, "36:00"),
+            ("hh AM/PM mm", moment, "02 PM 30"),
+            ("mm:ss.0", 0.0056319775, "08:06.6"),
+            ("mmss", moment, "3000"),
+            ("mm/dd/yyyy hh:mm", moment, "01/15/2024 14:30"),
+            ("d. mmmm yyyy h:mm", moment, "15. January 2024 14:30"),
+            (r#"h"时"mm"分""#, moment, "14时30分"),
+            (r#"yyyy"年"m"月"d"日""#, moment, "2024年1月15日"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_format_has_signs_of_all_planes() {
+        let code = r"\_xd83d_\_xdd12_#,##0";
+        assert_eq!(decoded(code), r"\🔒#,##0");
+        assert_eq!(shown(&decoded(code), 1651.5), "🔒1,652");
+        for (code, text) in [
+            ("_xD83D__xDD12_0", "🔒0"),
+            ("0_x005F_0", "0_0"),
+            // A half alone is no sign, and these are no codes.
+            (r"\_xD83D_0", "\\\u{fffd}0"),
+            ("_x0_", "_x0_"),
+            ("_x00g0_0", "_x00g0_0"),
+            ("0_x+0ff_", "0_x+0ff_"),
+            ("0_x", "0_x"),
+            ("_x12€_", "_x12€_"),
+        ] {
+            assert_eq!(decoded(code), text, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_section_without_a_condition_keeps_its_numbers_beside_one_with_it() {
+        let small = r"[>=5]##,###,##0;;\<\5";
+        for (code, n, text) in [
+            (small, 1234.0, "1,234"),
+            (small, 5.0, "5"),
+            // An office hides the numbers that are too small.
+            (small, 1.0, "<5"),
+            (small, 0.0, "<5"),
+            (small, -1.0, ""),
+            ("[>=100]0.00;0.000;0.0000", 100.0, "100.00"),
+            ("[>=100]0.00;0.000;0.0000", 10.0, "10.0000"),
+            ("[>=100]0.00;0.000;0.0000", -10.0, "-10.000"),
+            ("[>=100]0.00;0.0", -10.0, "-10.0"),
+            ("0.0;[=-1]\"minus\";0", -1.0, "minus"),
+            ("0.0;[=-1]\"minus\";0", -2.0, "-2"),
+            ("0.0;[=-1]\"minus\"", 0.0, "0.0"),
+            // No section shows these. The number itself stays.
+            ("[>=100]0.00", 10.0, "10"),
+            ("[=1]\"Yes\";[=0]\"No\"", 5.0, "5"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
+        let masked = |n| masks(&DataRef::Float(n), Some(&Style::new(small, None)));
+        assert!(masked(1.0) && masked(-1.0) && !masked(5.0));
+    }
+
+    #[test]
+    fn a_negative_number_shows_its_minus_beside_sections_for_thousands() {
+        for (code, n, text) in [
+            // These conditions hold for no negative number, and the last section is for all others.
+            (
+                "[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0",
+                -5000.0,
+                "-5000",
+            ),
+            (
+                "[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0",
+                -2e6,
+                "-2000000",
+            ),
+            ("[<1000]0;[<1000000]0.0,\"K\";0.0,,\"M\"", -5000.0, "-5000"),
+            ("[>=1000]0.0,\"K\";0", -5000.0, "-5000"),
+            ("[<1000]0\" €\";0.0,\" K€\"", -5000.0, "-5000 €"),
+            ("[<100]0.0;(0.00)", -100.0, "-100.0"),
+            // The section is for negative numbers only and has a mark of its own.
+            ("[>=1000]0,\"K\";[<=-1000]-0,\"K\";0", -5000.0, "-5K"),
+            ("[>0]0\" up\";[<0]0\" down\";0", -5.0, "5 down"),
+            ("[<-5]\"low \"0;0", -10.0, "low 10"),
+            ("\"Dr \"0;\"Cr \"0", -5.0, "Cr 5"),
+            ("0\" up\";0\" down\";0", -5.0, "5 down"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
+    }
+
+    #[test]
     fn a_format_says_which_values_it_hides() {
         // Positive and negative numbers, zero and text
         for (code, hidden) in [
@@ -1857,6 +2093,8 @@ mod tests {
             ("0;-0;0;\"text\"", "t"),
             ("[=1]\"Yes\";[=0]\"No\";0", ""),
             ("[>100]\"\";0", "pnz"),
+            ("[>=5]0;;\\<\\5", "pn"),
+            ("[=1]\"Yes\";\"No\"", "pn"),
             ("General;-General;;@", "z"),
             ("General;-General;General;", "t"),
             ("General;-General;General;General", ""),
