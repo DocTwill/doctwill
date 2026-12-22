@@ -1201,8 +1201,10 @@ UNSEEN = {
     "a text layer over a box": (BODY + "0.5 g 60 590 400 40 re f 3 Tr " + _t(72, 600, "LEAK_layer"),),
     "a text layer over a shading": (
         BODY + "q 60 590 400 40 re W n /S1 sh Q 3 Tr " + _t(72, 600, "LEAK_layer"),
-        "/Shading<</S1<</ShadingType 2/ColorSpace/DeviceGray/Coords[60 0 460 0]/Extend[true true]"
-        "/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>",
+        (
+            "/Shading<</S1<</ShadingType 2/ColorSpace/DeviceGray/Coords[60 0 460 0]/Extend[true true]"
+            "/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>"
+        ),
     ),
     "a text layer over a pattern": (
         BODY + "/Pattern cs /P1 scn 60 590 400 40 re f 3 Tr " + _t(72, 600, "LEAK_layer"),
