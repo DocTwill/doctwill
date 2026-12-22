@@ -679,7 +679,6 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     let super::pdf_fonts::Corrected {
         pdf,
         unverified,
-        ahead,
         steady,
     } = super::pdf_fonts::corrected(pdf, pages);
     // The page check already saw the decoded instructions. Only a
@@ -693,7 +692,6 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
     let document = super::pdf_upright::open(pdf, pages);
-    super::pdf_fonts::prepare(&document.pdf, ahead);
     Prepared {
         document,
         corners,

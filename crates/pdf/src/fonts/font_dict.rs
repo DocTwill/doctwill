@@ -1060,21 +1060,13 @@ impl FontInfo {
                         return None;
                     },
                 };
-                let n = face.number_of_glyphs();
-                // `number_of_glyphs` returns u16; cap the vec at that size.
-                let mut out: Vec<Option<String>> = Vec::with_capacity(n as usize);
-                let mut found_any = false;
-                for g in 0..n {
-                    let name = face
-                        .glyph_name(ttf_parser::GlyphId(g))
-                        .filter(|s| !s.is_empty() && *s != ".notdef")
-                        .map(|s| s.to_string());
-                    if name.is_some() {
-                        found_any = true;
-                    }
-                    out.push(name);
-                }
-                if !found_any {
+                let names = super::program_names::glyph_names(&face).into_iter();
+                let names = names.map(|name| {
+                    name.filter(|s| !s.is_empty() && *s != ".notdef")
+                        .map(str::to_owned)
+                });
+                let out: Vec<Option<String>> = names.collect();
+                if out.iter().all(Option::is_none) {
                     log::debug!(
                         "Font '{}': embedded program has no usable glyph names (post Format 3 or stripped)",
                         self.base_font
