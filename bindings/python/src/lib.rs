@@ -824,7 +824,7 @@ impl PyLoader {
                 self.0.options.limits.max_input_bytes,
             )));
         }
-        py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
+        py.detach(move || self.0.services.deck(&name, data.to_vec().into(), self.0.options))
             .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
             .map_err(exception)
     }

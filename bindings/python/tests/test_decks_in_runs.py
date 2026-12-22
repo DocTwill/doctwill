@@ -110,9 +110,28 @@ def slide(n):
     return f"ppt/slides/slide{n}.xml"
 
 
+def layouts(name):
+    """Every slide names its layout in another way."""
+
+    def change(text):
+        return re.sub(r"\.\./slideLayouts/slideLayout(\d+)\.xml", name, text)
+
+    return {f"ppt/slides/_rels/slide{n}.xml.rels": change for n in range(1, SLIDES + 1)}, ()
+
+
+def half(text):
+    return text[: len(text) // 2]
+
+
 CASES = {
     "sound": ({}, ()),
-    "broken off": ({slide(9): lambda text: text[: len(text) // 2]}, ()),
+    "broken off": ({slide(9): half}, ()),
+    "layouts from the root": layouts(r"/ppt/slideLayouts/slideLayout\1.xml"),
+    "layouts in capitals": layouts(r"../SLIDELAYOUTS/slideLayout\1.xml"),
+    "layouts with percent signs": layouts(r"../slideLayouts/slide%4Cayout\1.xml"),
+    "layouts that are not there": layouts(r"../slideLayouts/slideLayout9\1.xml"),
+    "layout broken off": ({"ppt/slideLayouts/slideLayout6.xml": half}, ()),
+    "master broken off": ({"ppt/slideMasters/slideMaster1.xml": half}, ()),
     "no markup": ({slide(20): lambda text: "nothing"}, ()),
     "listed twice": ({"ppt/presentation.xml": lambda text: again(text)}, ()),
     "part missing": (
