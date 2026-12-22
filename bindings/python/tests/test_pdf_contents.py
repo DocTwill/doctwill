@@ -65,3 +65,20 @@ def test_two_columns_of_contents_are_read_one_after_the_other(tmp_path):
             canvas.drawString(x, 700 - 14 * i, line)
     canvas.save()
     assert blocks(tmp_path) == entries
+
+
+def test_the_fields_of_an_entry_can_be_painted_one_by_one(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    want = []
+    for i, title in enumerate(SECTIONS):
+        y, number, page = 740 - 16 * i, f"{i // 4 + 1}.{i % 4 + 1}", str(3 * i + 4)
+        end = 110 + canvas.stringWidth(title + " ")
+        points = "." * int((400 - end) / canvas.stringWidth("."))
+        canvas.drawString(72, y, number)
+        canvas.drawString(110, y, title)
+        canvas.drawString(end, y, points)
+        canvas.drawRightString(RIGHT, y, page)
+        want.append(f"{number} {title} {points} {page}")
+    canvas.save()
+    assert blocks(tmp_path) == want

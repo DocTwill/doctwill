@@ -3,8 +3,11 @@
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
 use super::compose::BULLETS;
-use super::{clean_key, paint, pdf_evidence, pdf_numbers};
-use doctwill_pdf::layout::TextSpan;
+use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
+use doctwill_pdf::{
+    layout::TextSpan,
+    pipeline::converters::{entry, listed},
+};
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 struct Cell<'a> {
@@ -25,6 +28,23 @@ struct Line<'a> {
     /// The cell painted last.
     at: usize,
     digits: bool,
+    /// Whether it ends an entry of a table of contents.
+    entry: bool,
+}
+
+impl contents::Printed for Line<'_> {
+    fn place(&self) -> contents::Place {
+        let (first, last) = (&self.cells[0], &self.cells[self.cells.len() - 1]);
+        let bold = |(run, _): &(&TextSpan, bool)| run.font_weight.is_bold();
+        contents::Place {
+            x0: first.start,
+            x1: last.end,
+            y: self.y,
+            em: self.em,
+            bold: first.runs.first().is_some_and(bold),
+            entry: self.entry,
+        }
+    }
 }
 
 impl Cell<'_> {
@@ -264,6 +284,7 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                 cells: vec![],
                 at: 0,
                 digits: false,
+                entry: false,
             });
         }
         let row = rows.last_mut()?;
@@ -539,6 +560,9 @@ pub(super) fn recover(
         rows[start..].rotate_right(n);
         table[start..].rotate_right(n);
     }
+    for row in &mut rows {
+        row.entry = row.digits && entry(&row.string(" "));
+    }
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
     let painted = painted();
@@ -567,6 +591,25 @@ pub(super) fn recover(
         let end = at + table[at..].iter().take_while(|&&t| t).count();
         if at > 0 {
             text.push_str("\n\n");
+        }
+        // The entries of a table of contents are lines, however their fields are painted.
+        if end > at && listed(rows[at..end].iter().map(|row| row.string(" "))) {
+            let first = at;
+            while at < end {
+                if at > first {
+                    text.push_str("\n\n");
+                }
+                let more = (at + 1..end).take_while(|&i| contents::goes_on(&rows, i));
+                let next = at + 1 + more.count();
+                if rows[next - 1].entry {
+                    let lines: Vec<_> = rows[at..next].iter().map(|r| r.string(" ")).collect();
+                    text.push_str(&lines.join(" "));
+                } else {
+                    plain(at, next, &mut text);
+                }
+                at = next;
+            }
+            continue;
         }
         // Titles above the first row with columns are lines of text.
         let titles = rows[at..end].iter().take_while(|r| r.cells.len() < 2);
