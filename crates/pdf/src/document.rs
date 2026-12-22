@@ -4831,7 +4831,7 @@ impl PdfDocument {
         if !visited.insert(node_ref) {
             return Err(Error::CircularReference(node_ref));
         }
-        let node = self.load_object(node_ref)?;
+        let node = self.shared_object(node_ref)?;
         let node_dict = match node.as_dict() {
             Some(d) => d,
             None => {
