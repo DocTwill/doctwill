@@ -63,6 +63,8 @@ mod strings;
 mod symbols;
 #[path = "office_text.rs"]
 mod text;
+#[path = "office_titles.rs"]
+mod titles;
 pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
@@ -712,6 +714,7 @@ fn read(
     if let Some(deck) = document.as_pptx() {
         let slides = deck.slides.iter().zip(&mut ir.sections);
         for ((slide, section), ids) in slides.zip(&mut origins) {
+            titles::raise(slide, section);
             bullets::apply(slide, section);
             bullets::diagrams(section, ids);
         }

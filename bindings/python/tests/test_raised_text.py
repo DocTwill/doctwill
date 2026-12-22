@@ -95,12 +95,19 @@ def rtf(rows, before=""):
     return "a.rtf", rf"{{\rtf1\ansi {before}\pard {table}}}".encode()
 
 
-def pptx(rows, before=""):
+def drawn(text):
+    """The runs of a text on a slide or in a chart, with a line break for each line end."""
     looks = {"sup": ' baseline="30000"', "sub": ' baseline="-25000"', None: ""}
+    lines = (
+        "".join(f"<a:r><a:rPr{looks[kind]}/><a:t>{part}</a:t></a:r>" for part, kind in pieces(line))
+        for line in text.split("\n")
+    )
+    return "<a:br/>".join(lines)
 
+
+def pptx(rows, before=""):
     def cell(text):
-        parts = "".join(f"<a:r><a:rPr{looks[kind]}/><a:t>{part}</a:t></a:r>" for part, kind in pieces(text))
-        return f"<a:tc><a:txBody><a:bodyPr/><a:p>{parts}</a:p></a:txBody><a:tcPr/></a:tc>"
+        return f"<a:tc><a:txBody><a:bodyPr/><a:p>{drawn(text)}</a:p></a:txBody><a:tcPr/></a:tc>"
 
     lines = "".join(f'<a:tr h="100">{"".join(map(cell, row))}</a:tr>' for row in rows)
     grid = "".join('<a:gridCol w="1000"/>' for _ in rows[0])
@@ -690,3 +697,28 @@ def test_raised_text_in_the_typed_cells_of_a_workbook(make):
         assert [column.name for column in table.columns] == ["Station", "Area, m²", "Output¹"]
         values = [row.values for row in table.iter_rows()]
     assert values == [("A¹", 17, "1,234²"), ("B", 19, "10⁻⁶"), ("CO₂", 23, "7th day")]
+
+
+def test_raised_text_in_the_title_of_a_slide(tmp_path):
+    def holder(number, text, kind="title"):
+        return (
+            f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="Title {number}"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"/></p:nvPr>'
+            f"</p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p>{drawn(text)}</a:p></p:txBody></p:sp>"
+        )
+
+    path = tmp_path / "a.pptx"
+    # The first shape that says it is the title has no words.
+    path.write_bytes(
+        office.deck(holder(2, "") + holder(3, "CO~2~ from 10^3^ km^2^\nof the 7^th^ *site*", "ctrTitle"))
+    )
+    doc = doctwill.load(path)
+    title = r"CO<sub>2</sub> from 10<sup>3</sup> km<sup>2</sup> of the 7th \*site\*"
+    assert doc.content == f"## {title}"
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert packet["text"] == f"## {title}".replace("\\", "")
+    assert "CO2 from 10^3 km2 of the 7th" in packet["index_text"]
+    assert doctwill.convert(path, to="text").strip() == "CO₂ from 10³ km² of the 7th *site*"
+    # A whole title in small print is no power.
+    path.write_bytes(office.deck(holder(2, "^Results of the year^")))
+    assert doctwill.load(path).content == "## Results of the year"
