@@ -116,7 +116,8 @@ pub(super) fn arrange(
             } else {
                 Some(std::collections::HashSet::new())
             };
-            let needs_post = has_enrichment_candidate(&text) || has_ole;
+            let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
+            let needs_post = has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
             if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
                 let mut changed = updated.is_some();
@@ -125,6 +126,13 @@ pub(super) fn arrange(
                     && let Some(enriched) = enrich_slide_xml(current, limits)?
                 {
                     body = Some(enriched);
+                    changed = true;
+                }
+                if pictures
+                    && let Some(ref current) = body
+                    && let Some(dotted) = super::bullets::dots(current)
+                {
+                    body = Some(dotted);
                     changed = true;
                 }
                 if let Some(ref current) = body

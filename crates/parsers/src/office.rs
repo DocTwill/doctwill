@@ -2,6 +2,8 @@
 mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
+#[path = "office_bullets.rs"]
+pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
@@ -553,6 +555,11 @@ fn read(
                 .map(|(slide, section)| origins::for_slide(slide, section))
         })
         .collect();
+    if let Some(deck) = document.as_pptx() {
+        for (slide, section) in deck.slides.iter().zip(&mut ir.sections) {
+            bullets::apply(slide, section);
+        }
+    }
     let mut shape_ids = Vec::new();
     let count = document
         .as_pptx()
