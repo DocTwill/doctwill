@@ -50,6 +50,15 @@ def told(path, **options):
             '=HYPERLINK("https://zebra-my.sharepoint.com/personal/maria_zebra_com/list.xlsx")',
             '=HYPERLINK("[folder]/list.xlsx")',
         ),
+        # Newer functions, as a file has them.
+        (
+            '=_xlfn.CONCAT("C:\\Users\\","maria.zebra","\\",A2)',
+            '=CONCAT("[folder]\\","[folder]","\\",A2)',
+        ),
+        (
+            '=_xlfn.LET(_xlpm.name,"Zebra","D:\\Plans\\"&_xlpm.name&"\\"&A2)',
+            '=LET(name,"[folder]","[folder]\\"&name&"\\"&A2)',
+        ),
     ],
 )
 def test_a_formula_names_a_file_without_its_folders(tmp_path, formula, shown):
@@ -64,7 +73,8 @@ def test_a_formula_names_a_file_without_its_folders(tmp_path, formula, shown):
         sheet.write_formula("C3", formula, value="")
     text = told(path)
     assert f"C2: {shown}" in text
-    assert f"[no cached result] {shown}" in text
+    # The cell shows it as the file has it, also the marks of newer functions.
+    assert f"[no cached result] {shown}" in text.replace("_xlfn.", "").replace("_xlpm.", "")
     assert "zebra" not in doctwill.convert(path).lower()
     # What the workbook stores is given to those who ask for it.
     stored = doctwill.load(path, include_formulas=True).metadata["formulas"]

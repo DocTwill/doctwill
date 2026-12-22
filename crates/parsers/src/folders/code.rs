@@ -1,5 +1,6 @@
 //! The same for code that quotes its texts: formulas, queries in M and commands in SQL.
 use super::{known::*, *};
+use crate::workbook::plain;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -398,7 +399,7 @@ impl<'a> Walk<'a> {
                     here.args += usize::from(comma);
                     here.goal = match c {
                         // `LET(root, "C:\", root & A1)`
-                        _ if comma && named && here.call == "LET" && here.args % 2 == 1 => {
+                        _ if comma && named && plain(here.call) == "LET" && here.args % 2 == 1 => {
                             self.own.insert(here.word);
                             Goal::Step(here.word)
                         }
@@ -579,6 +580,7 @@ const KEYWORDS: [&str; 18] = [
 
 /// Whether a function of a sheet joins the texts that it gets.
 fn concat(name: &str) -> bool {
+    let name = plain(name);
     name.eq_ignore_ascii_case("CONCATENATE") || name.eq_ignore_ascii_case("CONCAT")
 }
 
@@ -1286,6 +1288,14 @@ mod tests {
             (
                 r#"LET(root,"C:\Users\zebra",user,"Zebra",root&"\"&user&"\a.csv")"#,
                 r#"LET(root,"[folder]",user,"[folder]",root&"\"&user&"\a.csv")"#,
+            ),
+            (
+                r#"_xlfn.CONCAT("C:\Users\","maria.zebra","\",A2)"#,
+                r#"_xlfn.CONCAT("[folder]\","[folder]","\",A2)"#,
+            ),
+            (
+                r#"_xlfn.LET(_xlpm.a,"C:\Users\zebra",_xlpm.b,"Zebra",_xlpm.a&"\"&_xlpm.b&"\a.csv")"#,
+                r#"_xlfn.LET(_xlpm.a,"[folder]",_xlpm.b,"[folder]",_xlpm.a&"\"&_xlpm.b&"\a.csv")"#,
             ),
             (
                 r#"("C:\Users\"&"zebra")&"\Zebra\"&A1"#,
