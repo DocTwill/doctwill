@@ -191,3 +191,25 @@ def test_an_office_file_is_kept_only_with_our_checksum(tmp_path, monkeypatch):
     assert files.fetch(archived, "https://x/ours", download, tmp_path) is None
     assert asked[-1] == "https://web.archive.org/web/20250101000000id_/https://x/ours"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.docx", "d.docx"]
+
+
+def test_every_page_with_a_table_has_one_kind_of_fault():
+    faults = module("public_faults")
+    head = "<tr><th>Region</th><th>Sales</th></tr>"
+    body = [f"<tr><td>Town {i}</td><td>{100 + i}</td></tr>" for i in range(9)]
+    reference = f"<table>{head}{''.join(body)}</table>"
+    plain = "Region Sales " + " ".join(f"Town {i} {100 + i}" for i in range(9))
+    cut = f"<table>{head}{body[0]}</table>" + " ".join(f"Town {i} {100 + i}" for i in range(1, 9))
+    joined = f"<table>{head}<tr><td>{' '.join(f'Town {i}' for i in range(9))}</td><td>{' '.join(str(100 + i) for i in range(9))}</td></tr></table>"
+
+    def kind(points, text, characters=500, codes=0.0):
+        return faults.kind(points, text, reference, characters, codes)
+
+    assert kind(0.0, "", characters=3) == "no text layer"
+    assert kind(0.0, "", codes=faults.nameless("(cid:12)(cid:7) ab")) == "letters without name"
+    assert kind(0.0, plain) == "no table"
+    assert kind(0.1, cut) == "part as text"
+    assert kind(0.1, joined) == "rows joined"
+    assert kind(0.4, reference) == "other fault"
+    assert kind(0.8, reference) == "small fault"
+    assert kind(1.0, reference) == "right"

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LIST = Path(__file__).resolve().with_suffix(".csv")
-PAUSE = 4  # seconds between two requests to the Internet Archive, which are sent one after the other
+PAUSE = 15  # seconds before each request to the Internet Archive, which closes the door on quicker ones
 
 
 def digest(path):
