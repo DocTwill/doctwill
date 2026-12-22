@@ -310,10 +310,11 @@ run](benchmarks/speed/README.md)). Seconds, the median time of a file and the me
 
 From some damaged Office files the reader still recovers the parts that are whole. The result then has the status `partial`, with a
 warning that says what can be missing. The options of `Loader` limit the input, the output, the contents of archives, images and cells
-of one file. The unpacked contents of an archive or an Office package may take 512 MiB by default; set
-`max_archive_bytes=256 * 1024 * 1024` or lower for uploads from strangers. `max_entries` (4,096) counts the members of an archive,
-media placements and OCR readings, not the files of a folder: a folder or a list of any size is read. The limits are no hard cap
-on the time or the memory of the process, so read files from strangers in a process of its own, as with every reader.
+of one file. A worksheet, CSV file or text with more rows than they allow is read up to there, and the warning names the first missing
+one. The unpacked contents of an archive or an Office package may take 512 MiB by default; set `max_archive_bytes=256 * 1024 * 1024` or
+lower for uploads from strangers. `max_entries` (4,096) counts the members of an archive, media placements and OCR readings, not the
+files of a folder: a folder or a list of any size is read. The limits are no hard cap on the time or the memory of the process, so read
+files from strangers in a process of its own, as with every reader.
 
 ## Formats
 

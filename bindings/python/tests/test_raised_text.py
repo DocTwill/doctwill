@@ -8,7 +8,9 @@ import re
 import doctwill
 import pytest
 import test_office_text as office
+import test_opendocument as opendocument
 import test_word_2003 as word_2003
+from doctwill.layout import _split
 
 ROWS = [
     ["Quantity^1^", "Area, m^2^"],
@@ -105,7 +107,36 @@ def pptx(rows, before=""):
     return "a.pptx", office.deck(frame)
 
 
-FORMATS = [docx, xml_2003, html, rtf, pptx]
+def style(name, position="", more=""):
+    place = f' style:text-position="{position}"' if position else ""
+    look = f"<style:text-properties{place}/>"
+    return f'<style:style style:name="{name}" style:family="text"{more}>{look}</style:style>'
+
+
+def span(name, text):
+    return f'<text:span text:style-name="{name}">{text}</text:span>'
+
+
+def spans(text):
+    names = {"sup": "Up", "sub": "Down"}
+    return "".join(span(names[kind], part) if kind else part for part, kind in pieces(text))
+
+
+OPEN_STYLES = style("Up", "super 58%") + style("Down", "-33% 58%")
+
+
+def odt(rows, before=""):
+    table = opendocument.table(*(opendocument.row(*map(spans, row)) for row in rows))
+    return "a.odt", opendocument.package("odt", before + (table if rows else ""), OPEN_STYLES)
+
+
+def odp(rows, before=""):
+    table = opendocument.table(*(opendocument.row(*map(spans, row)) for row in rows))
+    page = f"<draw:page><draw:frame>{table}</draw:frame></draw:page>"
+    return "a.odp", opendocument.package("odp", page, OPEN_STYLES)
+
+
+FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
 
 
 @pytest.mark.parametrize("make", FORMATS)
@@ -162,7 +193,9 @@ def test_raised_text_in_merged_cells(tmp_path):
         assert "Volume, m<sup>3</sup>" in packet["text"]
         for unit in packet.units:
             lines = unit["text"].split("\n")
-            assert "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            assert (
+                "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            )
     assert "Hall 7  7,000^a + 10^7" in result.chunks[0].units[0]["text"]
 
 
@@ -177,7 +210,9 @@ def test_the_brackets_of_a_name_stay(tmp_path):
     assert all(text.startswith("Volumes_(old)\n") for text in units)
 
 
-@pytest.mark.parametrize(("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")])
+@pytest.mark.parametrize(
+    ("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")]
+)
 def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, typed, tmp_path):
     rows = "".join(f"<tr><td>Hall {n}</td><td>{n},000</td></tr>" for n in range(9))
     path = tmp_path / "a.html"
@@ -189,7 +224,27 @@ def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, 
         assert text.count(title.split()[0]) == 1
 
 
-@pytest.mark.parametrize("make", [docx, xml_2003, html, rtf])
+@pytest.mark.parametrize("columns", [8, 20, 30])
+def test_a_long_name_of_a_column_is_not_cut_in_an_exponent(columns, tmp_path):
+    name = "CO<sub>2</sub> emission of plant {} in all of its years in 10<sup>12</sup> tons".format
+    head = "".join(f"<th>{name(n)}</th>" for n in range(columns))
+    rows = (f"<td>row {n}</td>" + f"<td>text {n}</td>" * (columns - 1) for n in range(40))
+    path = tmp_path / "wide.html"
+    path.write_text(f"<table><tr>{head}</tr>{''.join(f'<tr>{row}</tr>' for row in rows)}</table>")
+    [result] = doctwill.ingest(path)
+    texts, shortened = [], 0
+    for packet in result.chunks:
+        texts += [(packet["text"], True), (packet["index_text"], False)]
+        for unit in packet.units:
+            texts += [(unit["text"], False), (unit.get("excerpt") or "", True)]
+    for text, tags in texts:
+        shortened += "…" in text
+        rest = re.sub("CO<sub>2</sub>|10<sup>12</sup>" if tags else r"CO2|10\^12", "", text)
+        assert not re.search(r"[<>^_]|10(?! )", re.sub(r"(row|text|plant) \d+", "", rest)), text
+    assert shortened
+
+
+@pytest.mark.parametrize("make", [docx, xml_2003, html, rtf, odt])
 def test_raised_text_in_running_text(make):
     line = "Dose of 10^3^ kg per m^2^ and H~2~O, 1,234^2^ on the 7^th^ day"
     before = {
@@ -197,6 +252,7 @@ def test_raised_text_in_running_text(make):
         xml_2003: lambda text: word_2003.paragraph(runs(text)),
         html: lambda text: f"<p>{tagged(text)}</p>",
         rtf: lambda text: rf"\pard {controls(text)}\par ",
+        odt: lambda text: opendocument.p(spans(text)),
     }[make]
     # A line that is raised as a whole is small print. A note begins with its mark.
     small, note = "^This offer ends on 5 May.^", "^1^ Without tax"
@@ -242,3 +298,144 @@ def test_the_names_of_columns_in_every_passage_of_a_table(tmp_path):
     assert all(text.count(f"| Vessel {n} | {n}00<sup>{n}</sup> |") == 1 for n in range(500))
     for packet in result.chunks:
         assert "<su" not in json.dumps([unit["text"] for unit in packet.units])
+
+
+@pytest.mark.parametrize(
+    ("position", "tag"),
+    [
+        *[("super 58%", "sup"), ("33%", "sup"), ("17% 100%", "sup"), ("sub 58%", "sub"), ("-33% 58%", "sub")],
+        # A text that is moved by a hair stands on its line.
+        *[("16% 100%", None), ("-5% 100%", None), ("0% 100%", None), ("0% 58%", None), ("high", None)],
+    ],
+)
+def test_where_the_text_of_an_opendocument_file_stands(position, tag):
+    body = opendocument.p("Dose of 10" + span("Moved", "3") + " kg")
+    for styles, common in [
+        (style("Moved", position), None),
+        # The name of a common style, itself or as the parent of one in the text
+        ("", f"<office:styles>{style('Moved', position)}</office:styles>"),
+        (
+            style("Moved", more=' style:parent-style-name="Far"'),
+            f"<office:styles>{style('Far', position)}</office:styles>",
+        ),
+    ]:
+        content = opendocument.load("odt", body, styles, common).content
+        assert content == ("Dose of 103 kg" if tag is None else f"Dose of 10<{tag}>3</{tag}> kg")
+
+
+def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():
+    def link(text):
+        return f'<text:a {opendocument.XLINK} xlink:href="https://example.org/a">{text}</text:a>'
+
+    cited = "<text:note-citation>1</text:note-citation>"
+    note = f"<text:note>{cited}<text:note-body>{opendocument.p(spans('In m^3^'))}</text:note-body></text:note>"
+    remark = f"<office:annotation>{opendocument.p(spans('Not H~2~O'))}</office:annotation>"
+    lines = {
+        # A part of a raised text is raised too, unless it says that it stands on the line.
+        "10" + span("Up", "1" + span("Bold", "2")) + " t": "10<sup>12</sup> t",
+        "m" + span("Up", "2" + span("Flat", " of") + " a") + " hall": "m<sup>2</sup> of <sup>a</sup> hall",
+        # No mark is left of raised text that holds nothing.
+        "One" + span("Up", "") + " two" + span("Up", " ") + "three" + span("Up", "<text:s/>"): "One two three",
+        "Paid 56" + span("Up", link("2")) + " and " + link(spans("10^3^")): (
+            "Paid 56[<sup>2</sup>](https://example.org/a) and [10<sup>3</sup>](https://example.org/a)"
+        ),
+        # The mark of a note says itself what it is.
+        "Paid 7" + span("Up", note) + remark: "Paid 7[^1]\n\n[^1]: In m<sup>3</sup>\n\n**Comment:** Not H<sub>2</sub>O",
+    }
+    more = style("Flat", "0% 100%") + style("Bold", more="")
+    body = "".join(map(opendocument.p, lines))
+    content = opendocument.load("odt", body, OPEN_STYLES + more).content
+    assert content == "\n\n".join(lines.values())
+
+
+@pytest.mark.parametrize(
+    ("own", "common", "expected"),
+    [
+        # The text names a common style, one that has it as its parent, or a style of its own that has it so.
+        ("", "", "10<sup>3</sup>"),
+        ("", style("T", more=' style:parent-style-name="Up"'), "10<sup>3</sup>"),
+        (style("T", more=' style:parent-style-name="Up"'), "", "10<sup>3</sup>"),
+        (style("T", "0% 100%", ' style:parent-style-name="Up"'), "", "103"),
+    ],
+)
+def test_common_styles_raise_the_text_of_an_opendocument_file(own, common, expected):
+    text = opendocument.p("10" + span("T" if own or common else "Up", "3"))
+    common = f"<office:styles>{style('Up', 'super 58%')}{common}</office:styles>"
+    assert opendocument.load("odt", text, own, common).content == expected
+
+
+def test_raised_text_in_headings_lists_and_slides():
+    heading = f'<text:h text:outline-level="1">{spans("Halls of 10^3^ m^2^")}</text:h>'
+    items = opendocument.entries(opendocument.entry(spans("CO~2~")), opendocument.entry(spans("On the 7^th^")))
+    content = opendocument.load("odt", heading + items, OPEN_STYLES).content
+    assert content.startswith("# Halls of 10<sup>3</sup> m<sup>2</sup>\n")
+    assert "- CO<sub>2</sub>\n- On the 7th" in content
+
+    def frame(text, kind=""):
+        kind = kind and f' presentation:class="{kind}"'
+        return f"<draw:frame{kind}><draw:text-box>{opendocument.p(spans(text))}</draw:text-box></draw:frame>"
+
+    page = frame("Area, m^2^", "title") + frame("SO~4~^2-^") + frame("Rate^1^", "footer")
+    slide = opendocument.load("odp", f"<draw:page>{page}</draw:page>", OPEN_STYLES)
+    assert slide.content.split("\n\n") == [
+        "## Area, m<sup>2</sup>",
+        "SO<sub>4</sub><sup>2-</sup>",
+        "Rate<sup>1</sup>",
+    ]
+
+
+def test_raised_text_in_a_worksheet(tmp_path):
+    grid = [opendocument.row(*map(spans, row)) for row in ROWS]
+    box = f"<draw:frame><draw:text-box>{opendocument.p(spans('All in 10^3^'))}</draw:text-box></draw:frame>"
+    path = tmp_path / "a.ods"
+    path.write_bytes(
+        opendocument.package("ods", opendocument.table(opendocument.tag("shapes", box), *grid), OPEN_STYLES)
+    )
+    doc = doctwill.load(path, include_table_cells=True)
+    assert doc.content == f"# Data\n\n{MARKDOWN}\n\nAll in 10<sup>3</sup>"
+    [table] = doc.tables
+    assert table["headers"] == VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in VALUES for text in row]
+    [result] = doctwill.ingest(path)
+    text = "\n".join(unit["text"] for packet in result.chunks for unit in packet.units)
+    assert "<su" not in text and "10^3" in text and "CO2 in air" in text and "103" not in text
+
+
+def test_units_that_keep_the_bars_of_a_table_have_no_tags(tmp_path):
+    # Only the amounts tell the units of these rows apart, so they keep them in their columns.
+    names = "<th>Site</th>" + "<th>SO<sub>2</sub> (µg m<sup>-3</sup>)</th><th>Flag</th><th>Comment</th>" * 5
+    rows = (f"<tr><td>Ringsend</td>{f'<td>{n}</td><td></td><td></td>' * 5}</tr>" for n in range(200, 400))
+    path = tmp_path / "a.html"
+    path.write_text(f"<table><tr>{names}</tr>{''.join(rows)}</table>")
+    [result] = doctwill.ingest(path)
+    texts = [unit["text"] for packet in result.chunks for unit in packet.units]
+    assert any("| Ringsend |" in text for text in texts)
+    assert all("SO2 (µg m-3)" in text and "<su" not in text for text in texts)
+
+
+def test_units_of_single_rows_have_no_tags(tmp_path):
+    # Two tables that differ in their amounts only are searched row by row.
+    table = "<h2>Halls, m<sup>2</sup></h2><table><tr><th>Site</th><th>SO<sub>2</sub></th></tr>{}</table>"
+    rows = "<tr><td>North</td><td>{}</td></tr><tr><td>South</td><td>{}</td></tr>"
+    path = tmp_path / "a.html"
+    path.write_text("<h1>Air</h1>" + table.format(rows.format(4, 5)) + table.format(rows.format(6, 7)))
+    [result] = doctwill.ingest(path)
+    texts = [unit["text"] for packet in result.chunks for unit in packet.units]
+    assert sum(text.endswith("South  7") for text in texts) == 1
+    assert all("m2" in text and "SO2" in text and "<su" not in text for text in texts)
+
+
+def test_an_exponent_stays_with_its_number_where_a_text_is_cut(tmp_path):
+    powers = [f"{n}0<sup>{n + 100}</sup>" for n in range(10, 400)]
+    path = tmp_path / "powers.html"
+    places = " ".join(f"a<sub>{n} of {n}</sub>" for n in range(300))
+    path.write_text(f"<h1>Powers</h1><p>{'*'.join(powers)}</p><p>{places}</p>")
+    [result] = doctwill.ingest(path, chunk_size=300)
+    texts = [packet["text"] for packet in result.chunks]
+    excerpts = [unit.get("excerpt") or "" for packet in result.chunks for unit in packet.units]
+    assert len(texts) > 4 and len(excerpts) > 20
+    for text in (*texts, *excerpts):
+        assert re.sub(r"\b\d+0<sup>\d+</sup>|\ba<sub>(\d+) of \1</sub>", "", text).strip("# Powers*\n") == ""
+    # A text that is all raised is cut where it must be.
+    parts = list(_split("<sup>" + "1" * 200 + "</sup>", "", 50, len))
+    assert "".join(parts) == "<sup>" + "1" * 200 + "</sup>" and len(parts) == 5

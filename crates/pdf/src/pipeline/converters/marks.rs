@@ -88,6 +88,16 @@ pub(super) fn sign(text: &str) -> Option<usize> {
     own.then_some(lead + signs + blanks)
 }
 
+/// Whether a text begins with a bullet, or with a dash or a star and a blank. No title does, also
+/// where the page shows no list. A sign that nobody knows can be a picture before a title, as that of
+/// a telephone.
+pub(super) fn signed(text: &str) -> bool {
+    let first = text.trim_start().chars().next();
+    let dash = |c| kind(c) == Some(Kind::Dash) || "-−*∗".contains(c);
+    let known = |c| super::starts_with_bullet(text) || DOTS.contains(&c) || dash(c);
+    first.is_some_and(known) && sign(text).is_some()
+}
+
 /// A sign that begins an item.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
@@ -127,6 +137,25 @@ struct Found {
     text: f32,
     gap: f32,
     lower: bool,
+}
+
+/// Whether the last character of a line stands apart from the word before it. A hyphen that divides
+/// the word touches it.
+fn closes<'a>(line: impl DoubleEndedIterator<Item = &'a TextSpan>) -> bool {
+    let mut runs = line.rev().filter(|s| !s.text.trim().is_empty());
+    let Some(last) = runs.next() else {
+        return false;
+    };
+    let mut before = last.text.trim_end().chars().rev().skip(1);
+    before.next().map_or_else(
+        || {
+            runs.next().is_some_and(|word| {
+                word.text.ends_with(char::is_whitespace)
+                    || last.bbox.x - word.bbox.right() > 0.1 * last.font_size.max(1.)
+            })
+        },
+        char::is_whitespace,
+    )
 }
 
 /// Puts a sign before the words beside it. A sign of another font can stand lower than its words, and
@@ -225,15 +254,18 @@ impl Marks {
     }
 
     /// Whether a span begins its line and words stand behind it: a sign there tells how they are
-    /// meant, also where it marks no item.
+    /// meant, also where it marks no item. The same sign at both ends of a line adorns it.
     pub fn leads(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
-        let sign = |c: char| kind(c).is_some_and(|kind| kind != Kind::Private);
-        self.begins(at)
-            && spans[at].span.text.trim_start().starts_with(sign)
-            && word(
-                (spans[at + 1..self.lines[self.of[at]].to].iter())
-                    .flat_map(|s| s.span.text.chars()),
-            )
+        let line = self.lines.get(self.of[at]);
+        let Some(line) = line.filter(|line| line.from == at) else {
+            return false;
+        };
+        let known = |c: &char| kind(*c).is_some_and(|kind| kind != Kind::Private);
+        let sign = spans[at].span.text.trim_start().chars().next();
+        let rest = || spans[at + 1..line.to].iter().map(|s| &s.span);
+        sign.filter(known).is_some_and(|sign| {
+            word(rest().flat_map(|s| s.text.chars())) && !(line.end == sign && closes(rest()))
+        })
     }
 
     /// Whether a span is a bullet and all that its line holds. A circle, a square or a tick can be

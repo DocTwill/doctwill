@@ -145,7 +145,10 @@ impl Notes {
                 let more = (1..note.run.min(LONGEST)).take_while(same).count();
                 let range = note.cp..note.cp + 1 + more;
                 note.mark = Some(match note.symbol {
-                    Some((font, code)) => symbols::sign(&fonts, font, code).to_string(),
+                    Some((font, code)) => {
+                        let sign = symbols::sign(&fonts, font, code);
+                        sign.map_or_else(String::new, String::from)
+                    }
                     None => self.text.read_out(doc, range.clone()),
                 });
                 dropped.extend(range.skip(1).filter_map(|cp| self.text.alone(doc, cp)));
