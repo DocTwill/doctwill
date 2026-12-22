@@ -874,6 +874,36 @@ def test_a_binary_deck_reads_only_the_pictures_that_show_and_where_they_show():
     assert counted(text) == {"pictures": 3, "slides": 1}
 
 
+def test_a_picture_of_a_hidden_slide_stays_out_where_the_list_of_the_deck_has_another_order():
+    """A shape names its picture by its place in the list of the document, which need not follow the
+    order in which the file keeps the pictures."""
+
+    def deck(kept, listed):
+        blips = [ppt_record(0xF01E, bytes(17) + png, instance=0x6E0) for png in kept]
+        entries = []
+        for at in listed:
+            fields = (2, 6, bytes(16), 0, len(blips[at]), 1, sum(map(len, blips[:at])), 0)
+            entries.append(ppt_record(0xF007, struct.pack("<BB16sH4I", *fields), instance=2, version=2))
+        document = ppt_holder(0x03E8, ppt_holder(0x040B, ppt_holder(0xF000, ppt_holder(0xF001, *entries))))
+        slides = ppt_slide("Slide one", ppt_shape(pib=1)) + ppt_slide(
+            "Slide two", ppt_shape(pib=2), hide=True
+        )
+        return compound_file(
+            {"PowerPoint Document": padded(document + slides), "Pictures": padded(b"".join(blips))}
+        )
+
+    # The library puts the first picture that the file keeps on the first slide.
+    crossed = deck([hidden(1), shown(1)], [1, 0])
+    images, doc = extracted("deck.ppt", crossed)
+    assert "HIDDEN" not in images and "Slide one" in doc.content
+    assert counted(doc)["pictures"] == 1
+    doc, reader = read("deck.ppt", crossed)
+    assert "HIDDEN" not in reader.seen and "HIDDEN" not in doc.content
+    # A picture that the file keeps twice shows where one of the two shows.
+    images, _ = extracted("deck.ppt", deck([shown(1), shown(1)], [0, 1]))
+    assert images == ["SHOWN"]
+
+
 # XLS
 
 
