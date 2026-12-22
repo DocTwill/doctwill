@@ -1094,13 +1094,7 @@ pub(crate) fn of_person(name: &str) -> bool {
 /// words stand before the path, too, or that people read all of it, and `whole` that the path is
 /// complete.
 fn words(text: &str, head: &str, rest: &str, told: bool, whole: bool) -> bool {
-    let done = |&(at, c): &(usize, char)| at > PATH || ends(c) || c == HOME;
-    let line = &rest[..rest
-        .char_indices()
-        .find(done)
-        .map_or(rest.len(), |(at, _)| at)];
-    let parts = |c: char| c == '\\' || c == '/' && !head.contains('\\');
-    let Some(first) = text.chars().next().filter(|_| !line.contains(parts)) else {
+    let Some(first) = text.chars().next() else {
         return false;
     };
     let free = match first {
@@ -1113,7 +1107,14 @@ fn words(text: &str, head: &str, rest: &str, told: bool, whole: bool) -> bool {
         Some(c) => told && whole && c == first && !c.is_lowercase() && !c.is_uppercase(),
         None => told && whole && free && !text.trim().is_empty(),
     };
-    words && file(line).is_none()
+    if !words {
+        return false;
+    }
+    let done = |&(at, c): &(usize, char)| at > PATH || ends(c) || c == HOME;
+    let end = rest.char_indices().find(done).map(|(at, _)| at);
+    let line = &rest[..end.unwrap_or(rest.len())];
+    let parts = line.contains('\\') || line.contains('/') && !head.contains('\\');
+    !parts && file(line).is_none()
 }
 
 /// The same for the pieces of a text that code joins: what becomes of each one that changes, and
