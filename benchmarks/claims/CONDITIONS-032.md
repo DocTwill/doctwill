@@ -472,9 +472,10 @@ is dated where it stands.
       development (12 DOCX, 12 XLSX, 6 PPTX, 6 XLSM), pair by pair, and repaired what was wrong. Where the text above
       says something else or nothing, this holds:
       - *Joined names* count with a sign between the parts (`2023 / Revenue`) or with a space (`2023 Revenue`), which is
-        how `ingest()` joins the headings of a worksheet. With a space, every word before the heading must come from
-        cells of the file near it, and what follows must as well, or hold a number. No other reader that we saw joins
-        with a space, so this helps DocTwill alone.
+        how `ingest()` joins the headings of a worksheet, also before the value itself (`2023 Revenue: 10`; this form and
+        the limit of 5,000 below were added here at 23:51, before any total too). With a space, every word before the
+        heading must come from cells of the file near it, and what follows must as well, or hold a number. No other
+        reader that we saw joins with a space, so this helps DocTwill alone.
       - *The second condition* takes the value of the first column (row) that stands nearest to the pair's own value, no
         longer the first one below the heading, which can stand far away in another table of the output.
       - *Parts of a table.* A value below a later cell that is merged over the same columns, or over more, belongs to
@@ -485,8 +486,8 @@ is dated where it stands.
       - *False pairs.* One is also left out where its text stands elsewhere in the file and does cover the value. Where
         a reader joins the rows of a header to one row, a label is not taken to stand beside the title above it.
       - *Numbers* also count as Python prints them and rounded to up to 17 digits. Not used either are numbers beyond 60
-        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; and
-        labels of SciTSR with LaTeX left in them.
+        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; cells
+        merged over more than 5,000 rows or columns; and labels of SciTSR with LaTeX left in them.
       - *Of `ingest()`* the tables and the rows of worksheets count, not the passages that describe a workbook in words.
       - *Files.* What a reader wrote before it stopped early counts as read. A file whose XML our program cannot read is
         left out, and so is, for every reader, a file on which our program fails or needs more than 600 seconds with the

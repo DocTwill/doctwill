@@ -410,7 +410,7 @@ class Hits:
     """Where the wanted texts stand in one table."""
 
     def __init__(self, grid, find):
-        self.grid, self.filled, self.roofs = grid, None, {}
+        self.grid, self.filled, self.roofs, self.headings = grid, None, {}, {}
         # key -> [(cell number, first word, last word)]: in the cells, and in the names before a value
         self.at, self.names = defaultdict(list), defaultdict(list)
         self.above = defaultdict(set)  # key -> cell numbers under a line that holds it
@@ -464,12 +464,14 @@ class Hits:
         """How many times (a name ties V to T, V stands below or beside T). whole: V must lie inside T; else (for a false
         pair) it is enough that they overlap; but in a row that joins several rows of the file, a value of the row above
         the label is no fault."""
+        if not any(k in self.at or k in self.names for k in v):
+            return 0, 0
         named, placed = set(), set()
         roof = self.roof(t, way, lenient)
-        inside_t = defaultdict(list)
-        for i, _, b in self.of(t, self.at):
-            inside_t[i].append(b)
-        above = {i for i, _, _ in self.of(t, self.names)} if way == "across" else self.of_above(t)
+        inside_t, before, lines = self.heading(t)
+        above = before if way == "across" else lines
+        if not roof and not inside_t and not before and not above:
+            return 0, 0
         test = all if whole else any
         for i, a, _ in self.of(v, self.at):
             r0, c0, r1, c1 = self.grid.cells[i][:4]
@@ -481,16 +483,21 @@ class Hits:
             elif roof and test(roof.get(p, FAR) < start for p in span):
                 placed.add(i)
         # Both in the names before one value: `Spring / Sales R3C3=101` ties Sales to Spring.
-        before = defaultdict(list)
-        for i, _, b in self.of(t, self.names):
-            before[i].append(b)
         for i, a, _ in self.of(v, self.names):
             if any(b < a for b in before.get(i, ())):
                 named.add(self.grid.cells[i][5])
         return len(named), len(placed)
 
-    def of_above(self, keys):
-        return {i for k in keys for i in self.above.get(k, ())}
+    def heading(self, t):
+        """Where T ends in cells and in the names before values (cell -> its last words), and the cells below a line with
+        T."""
+        if (known := self.headings.get(t)) is None:
+            inside, before = {}, {}
+            for where, out in ((self.at, inside), (self.names, before)):
+                for i, _, b in self.of(t, where):
+                    out.setdefault(i, []).append(b)
+            known = self.headings[t] = inside, before, {i for k in t for i in self.above.get(k, ())}
+        return known
 
 
 def wanted_keys(good, bad):
@@ -510,16 +517,32 @@ def places(groups, good, bad, find=None):
     return [Hits(g, find) for group in groups for g in group if g.cells]
 
 
-def ties(hits, good, bad, lenient=False):
-    """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
-    known = {}
+def counter(hits, lenient=False):
+    """A function that gives how many times the tables tie V to T: (by a name, by its place). Only the tables that hold
+    both are asked, and each question only once."""
+    by, holders, known = defaultdict(set), {}, {}
+    for n, h in enumerate(hits):
+        for k in (*h.at, *h.names, *h.above):
+            by[k].add(n)
+
+    def holding(keys):
+        if keys not in holders:
+            holders[keys] = set().union(*(by.get(k, ()) for k in keys))
+        return holders[keys]
 
     def times(t, v, way, whole):
         k = t, v, way, whole
         if k not in known:
-            found = [h.tied(t, v, way, whole, lenient) for h in hits]
+            found = [hits[n].tied(t, v, way, whole, lenient) for n in holding(t) & holding(v)]
             known[k] = sum(x[0] for x in found), sum(x[1] for x in found)
         return known[k]
+
+    return times
+
+
+def ties(hits, good, bad, lenient=False):
+    """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
+    times = counter(hits, lenient)
 
     def mark(rows, right):
         left, out = {}, []
@@ -615,9 +638,9 @@ def countable(good, bad, texts, find=None):
     lost = {p.sign for i, p in enumerate(good) if seen["blank"][0][i] or seen["short"][0][i]}
     wrong = {p.sign for i, p in enumerate(bad) if seen["spans"][1][i] or seen["repeated"][1][i]}
     # Nor one whose text stands a second time in the file, where it does cover the value, only in the other way.
-    hits = places(grids(texts["repeated"], "markdown"), good, bad, find)
+    times = counter(places(grids(texts["repeated"], "markdown"), good, bad, find))
     other = {"across": "down", "down": "across"}
-    wrong |= {p.sign for p in bad if any(sum(h.tied(p.t, p.v, other[p.way])) for h in hits)}
+    wrong |= {p.sign for p in bad if any(times(p.t, p.v, other[p.way], True))}
     # A pair that stands several times falls out as a whole.
     return [p for p in keep if p.sign not in lost], [p for p in bad if p.sign not in wrong]
 
