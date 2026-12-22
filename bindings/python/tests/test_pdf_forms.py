@@ -788,6 +788,19 @@ def test_words_typed_between_printed_ones_stand_at_their_places(tmp_path):
     assert read == "Application Order: D A 2P1 Y N Town: Oslo 0150 Remarks of the office"
 
 
+def test_each_line_of_a_typed_note_stands_in_its_own_line(tmp_path):
+    dots = "." * 60
+    words = [HEAD, (72, 690, 10, f"Name: {dots}"), (72, 670, 10, f"Town: {dots}")]
+    words += [(72, 640, 10, "Remarks of the office")]
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[110 664 290 704]/DA(/Helv 10 Tf 0 g)"
+        "/Contents(Marit Solheim\\r0150 Oslo)/AP<</N 60 0 R>>>>"
+    )
+    looks = {60: look("BT /F 10 Tf 2 27 Td (Marit Solheim) Tj 0 -20 Td (0150 Oslo) Tj ET", 180, 40)}
+    read = said(form(tmp_path / "lines.pdf", words, [note], more=looks))
+    assert read == "Application Name: Marit Solheim Town: 0150 Oslo Remarks of the office"
+
+
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
     fields = []

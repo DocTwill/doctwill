@@ -136,13 +136,14 @@ fn one_of_two(fields: &mut Vec<Field>) {
     fields.retain(|_| !gone.next().unwrap_or(false));
 }
 
-/// Put the words of a note together again where the page prints none between them.
+/// Put the words of a line of a note together again where the page prints none between them.
 fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
     fields.dedup_by(|next, last| {
-        if next.note.is_none() || next.note != last.note {
+        let (a, b) = (last.place, next.place);
+        let level = (a.y - b.y).abs() < 0.5 * a.height;
+        if next.note.is_none() || next.note != last.note || !level {
             return false;
         }
-        let (a, b) = (last.place, next.place);
         let between = Rect::from_points(a.right(), a.y, b.x.max(a.right()), a.y + a.height);
         let (Shows::Words(words), Shows::Words(more)) = (&mut last.shows, &next.shows) else {
             return false;
@@ -369,19 +370,19 @@ impl PdfDocument {
         if lines.len() > MAX_TYPED {
             return Vec::new();
         }
-        let one = lines.len() == 1;
         let mut lines = look::typed_words(lines);
         let text = note.get("Contents").map(|text| self.resolve_object(text));
         let text = text.and_then(|text| Self::name_or_text(&text.ok()?));
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
         let own = same.is_none_or(|same| same == Match::Same);
-        let words: Vec<_> = if one && own {
+        // Each line at its own place, like the printed ones around it.
+        let words: Vec<_> = if own {
             let words = lines.into_iter().map(|line| look::in_one_piece(vec![line]));
             words.flatten().collect()
         } else {
             let mut words = look::in_one_piece(lines);
-            if let (Some(words), Some(text), false) = (&mut words, text, own) {
+            if let (Some(words), Some(text)) = (&mut words, text) {
                 words.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 words.painted = false;
             }
