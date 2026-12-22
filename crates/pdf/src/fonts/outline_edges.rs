@@ -1,5 +1,6 @@
 // Added by DocTwill to pdf_oxide 0.3.78.
-//! Where the ink of a glyph ends above and below, and which mark stands over it.
+//! Where the ink of a glyph ends above and below, which mark stands over it, and
+//! how many holes it has.
 //!
 //! A glyph can call others, and those others again. A few bytes would then keep
 //! us busy without end, so the work for one font has a limit.
@@ -24,7 +25,24 @@ const LINES: usize = 12;
 pub(super) struct Ink {
     pub low: f32,
     pub high: f32,
+    /// How wide it is, in heights of its own.
+    pub slim: f32,
     pub mark: Option<Mark>,
+    pub lines: Option<Lines>,
+}
+
+/// The closed lines of a glyph, and its two ends. All lengths are in widths of
+/// the glyph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lines {
+    /// The lines around ink, and those around a hole in it.
+    pub pieces: usize,
+    pub holes: usize,
+    /// The widths of the upper and of the lower end.
+    pub top: f32,
+    pub foot: f32,
+    /// How far the middle of both ends lies to the right of the middle of all.
+    pub side: f32,
 }
 
 /// The topmost part of a glyph, if a gap parts it from the rest: the accent of a
@@ -87,6 +105,10 @@ struct Line {
     right: f32,
     low: End,
     high: End,
+    first: (f32, f32),
+    last: (f32, f32),
+    /// Twice the area inside, below 0 if the line runs to the right.
+    area: f32,
 }
 
 impl Line {
@@ -101,10 +123,17 @@ impl Line {
             right: x,
             low: end,
             high: end,
+            first: (x, y),
+            last: (x, y),
+            area: 0.,
         }
     }
 
     fn see(&mut self, x: f32, y: f32, grain: f32) {
+        let from = |(a, b): (f32, f32)| (a - self.first.0, b - self.first.1);
+        let (before, now) = (from(self.last), from((x, y)));
+        self.area += before.0 * now.1 - now.0 * before.1;
+        self.last = (x, y);
         self.left = self.left.min(x);
         self.right = self.right.max(x);
         self.low.see(x, y, -1., grain);
@@ -187,15 +216,38 @@ impl Drawing {
     }
 
     fn ink(&self) -> Option<Ink> {
-        let low = self.lines.iter().map(|line| line.low.y);
-        let high = self.lines.iter().map(|line| line.high.y);
-        let low = low.min_by(f32::total_cmp)?;
-        let high = high.max_by(f32::total_cmp)?;
+        let (first, others) = self.lines.split_first()?;
+        let mut all = *first;
+        others.iter().for_each(|line| all.join(line, self.grain));
+        let (low, high) = (all.low.y, all.high.y);
+        let width = all.right - all.left;
         (low < high).then(|| Ink {
             low,
             high,
+            slim: width / (high - low),
             mark: self.mark(),
+            lines: (!self.is_full && width > 0.).then(|| {
+                let holes = self.holes();
+                let middle = (all.high.middle() + all.low.middle()) / 2.;
+                Lines {
+                    pieces: self.lines.len() - holes,
+                    holes,
+                    top: (all.high.right - all.high.left) / width,
+                    foot: (all.low.right - all.low.left) / width,
+                    side: (middle - (all.left + all.right) / 2.) / width,
+                }
+            }),
         })
+    }
+
+    /// The lines that run against the largest one. A hole is drawn like that in
+    /// all formats of fonts.
+    fn holes(&self) -> usize {
+        let areas = self.lines.iter().map(|line| line.area);
+        let largest = areas.clone().max_by(|a, b| a.abs().total_cmp(&b.abs()));
+        areas
+            .filter(|area| area * largest.unwrap_or(0.) < 0.)
+            .count()
     }
 
     /// What stands above the highest gap, or all if there is none.
@@ -352,9 +404,16 @@ impl TrueType<'_> {
         // The header tells the edges without a walk through the others.
         let around = self.glyphs.bbox(glyph)?;
         let (low, high) = (around.y_min.into(), around.y_max.into());
-        let mark = self.draw_parts(glyph, &mut drawing, 2);
-        let mark = mark.and_then(|()| drawing.ink()?.mark);
-        (low < high).then_some(Ink { low, high, mark })
+        let width = f32::from(around.x_max) - f32::from(around.x_min);
+        let drawn = self.draw_parts(glyph, &mut drawing, 2);
+        let drawn = drawn.and_then(|()| drawing.ink());
+        (low < high).then(|| Ink {
+            low,
+            high,
+            slim: width / (high - low),
+            mark: drawn.and_then(|ink| ink.mark),
+            lines: drawn.and_then(|ink| ink.lines),
+        })
     }
 
     /// Draw a glyph that is not made of others.

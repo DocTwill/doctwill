@@ -120,7 +120,7 @@ pub(super) fn drawn_forms(
         for value in &mut box_of {
             *value = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
         }
-        let [_, _, _, one, _, other] = box_of.map(|value| value * up.signum());
+        let [_, _, left, one, right, other] = box_of.map(|value| value * up.signum());
         let (low, high) = (one.min(other), one.max(other));
         let place = usize::try_from(u32::from(code).checked_sub(first?)?).ok()?;
         let width = *widths.as_ref()?.get(place)?;
@@ -129,7 +129,9 @@ pub(super) fn drawn_forms(
             width,
             low,
             high,
+            slim: (right - left).abs() / (high - low),
             mark: None,
+            lines: None,
         })
     };
     let forms = names.iter();

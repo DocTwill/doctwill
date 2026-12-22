@@ -19,6 +19,7 @@ pub mod font_dict; // Private module - only used internally by font_dict
 mod character_order;
 mod cyrillic_run;
 mod far_glyphs;
+mod figure_proof;
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
 mod glyph_forms;

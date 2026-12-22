@@ -28,6 +28,8 @@ y 500 -208 528 z 500 0 528 – 556 220 287 ’ 222 465 688 “ 333 465 688 ” 3
 и 559 0 528 к 438 0 528 л 583 -10 528 м 688 0 528 н 552 0 528 о 556 -10 538 р 556 -208 538 с 500 -10 538 т 458 0 528
 у 500 -208 528 ф 823 -208 725 х 500 0 528 ц 573 -199 528 ш 802 0 528 щ 823 -199 528 ъ 625 0 528 ь 521 0 528
 э 510 -10 538 я 542 0 528 ё 556 -10 538
+0 556 -10 698 1 556 0 688 2 556 0 698 3 556 -10 698 4 556 0 688 5 556 -10 688 6 556 -10 698 7 556 0 688 8 556 -10 698
+9 556 -10 698 . 278 0 107 , 278 -128 107 - 333 227 305 : 278 0 528 / 278 -10 725 ( 333 -207 725 ) 333 -207 725
 """)
 
 # An accent, drawn as one closed line or more above the letter e.
@@ -36,11 +38,43 @@ GRAVE = [[(256, 600), (156, 736), (256, 736), (316, 600)]]
 DOTS = [[(x, 600), (x, 685), (x + 80, 685), (x + 80, 600)] for x in (150, 320)]
 
 
+# From where to where the lower and the upper end of a figure or a bracket go, in
+# parts of its width, and its holes. All others are boxes.
+ENDS = {
+    "0": (0.4, 0.6, 0.4, 0.6, 1),
+    "1": (0.35, 0.6, 0.35, 0.6, 0),
+    "2": (0, 1, 0.4, 0.6, 0),
+    "3": (0.3, 0.6, 0.3, 0.6, 0),
+}
+ENDS |= {
+    "4": (0.6, 0.8, 0.6, 0.8, 1),
+    "5": (0.3, 0.6, 0.1, 0.9, 0),
+    "6": (0.4, 0.6, 0.4, 0.7, 1),
+    "7": (0.2, 0.4, 0, 1, 0),
+}
+ENDS |= {
+    "8": (0.4, 0.6, 0.4, 0.6, 2),
+    "9": (0.3, 0.6, 0.4, 0.6, 1),
+    "(": (0.7, 1, 0.7, 1, 0),
+    ")": (0, 0.3, 0, 0.3, 0),
+}
+
+
 def drawn(c):
     """A letter as a box with its edges, and its accent if it has one."""
     base, accent = {"é": ("e", ACUTE), "è": ("e", GRAVE), "ё": ("ё", DOTS)}.get(c, (c, []))
     width, low, high = LETTERS[base]
-    return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)], *accent]
+    if c not in ENDS:
+        return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)], *accent]
+    *ends, holes = ENDS[c]
+    a, b, d, e = (round(40 + part * (width - 80)) for part in ends)
+    middle = (low + high) // 2
+    # The 1 is as wide as its ends.
+    left, right = (a, b) if c == "1" else (40, width - 40)
+    around = [(a, low), (left, middle), (d, high), (e, high), (right, middle), (b, low)]
+    # A hole runs the other way.
+    inside = [[(x, y), (x + 60, y), (x + 60, y + 60), (x, y + 60)] for x, y in ((250, 360), (250, 220))]
+    return width, [around, *inside[:holes]]
 
 
 def sfnt(tables):
@@ -232,6 +266,60 @@ def test_a_place_with_the_form_of_another_letter(tmp_path):
     found, warnings = by_cid(tmp_path / "other.pdf", TEXT, cids, draws=draws)
     assert not found
     assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+FOX = "The quick brown fox jumps"
+
+
+@pytest.mark.parametrize("shift", [0, 28, 29, 30, 31])
+@pytest.mark.parametrize("figures", ["2019 4100 56738", "(2017: 4,100.50 / 56-738).", "over 7 dogs"])
+def test_figures_in_the_order_of_the_letters(tmp_path, shift, figures):
+    text = f"{FOX} {figures}"
+    cids = {c: ord(c) - shift for c in set(text)}
+    found, warnings = by_cid(tmp_path / "figures.pdf", text, cids)
+    assert found == text
+    assert not warnings
+
+
+# A font that lacks one sign or two between 9 and A, or has more of them there.
+@pytest.mark.parametrize("beside", [-2, -1, 1, 2])
+@pytest.mark.parametrize("shift", [0, 28, 29, 30, 31])
+@pytest.mark.parametrize("figures", ["2019 4100", "12 21", "135", "2", "6", "(2019), 4,100.50"])
+def test_figures_beside_the_order_of_the_letters(tmp_path, shift, beside, figures):
+    text = f"{TEXT} {figures}"
+    cids = {c: ord(c) - shift + (beside if "!" <= c <= "9" else 0) for c in set(text)}
+    found, warnings = by_cid(tmp_path / "beside.pdf", text, cids)
+    # A wrong number is worse than none. With many glyphs in wrong places the
+    # letters are not proven either.
+    assert found in (TEXT, "")
+    assert found or len(set(figures)) > 5
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+def test_a_sign_between_figures_that_stand_beside_their_order(tmp_path):
+    # The colon goes with the letters. It says nothing of the figures.
+    text = f"{TEXT} at 20:19"
+    cids = {c: ord(c) - 30 - c.isdigit() for c in set(text)}
+    found, warnings = by_cid(tmp_path / "colon.pdf", text, cids)
+    assert not any(c.isdigit() for c in found)
+    assert found.startswith(f"{TEXT} at")
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+@pytest.mark.parametrize("beside", [0, -1, 1])
+def test_the_drawings_of_figures_and_signs(tmp_path, beside):
+    # Such a font has the box of a glyph only, so a sign must prove the figures.
+    text = f"{FOX}, over 2019 (4,100.50)"
+    codes, _ = names_of(text, b"C%d")
+    names = [b"C%d" % (ord(c) + (beside if "!" <= c <= "9" else 0)) for c in codes]
+    font, more = type3(text, names)
+    found, warnings = read(tmp_path / "drawings.pdf", font, shown(text, codes), more)
+    if beside:
+        assert not any(c in "0123456789.,()" for c in found)
+        assert any("no Unicode mapping" in w for w in warnings)
+    else:
+        assert found == text
+        assert not warnings
 
 
 # Places behind ~ in Arial, Times New Roman and Courier New.
