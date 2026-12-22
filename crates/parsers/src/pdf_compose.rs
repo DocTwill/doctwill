@@ -8,7 +8,7 @@ use super::{
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
-    extractors::forms::{ends_in_box, has_box, is_field},
+    extractors::forms::{ends_in_box, has_box, is_field, is_labels},
     geometry::Rect,
     layout::TextSpan,
     pipeline::{
@@ -495,7 +495,7 @@ fn title(text: &str, large: bool) -> bool {
         && !text.ends_with(['-', ',', ';'])
         && !goes_on(text)
         && !text.contains("....")
-        && !has_box(text)
+        && !(has_box(text) || is_labels(text))
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()

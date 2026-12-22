@@ -85,6 +85,25 @@ pub fn has_box(text: &str) -> bool {
     text.contains([TICKED, EMPTY])
 }
 
+/// Whether a line has two labels of a form or more, each with a colon and with room behind it for what
+/// somebody writes there: "Signature: Date:". Such a line is no title.
+pub fn is_labels(line: &str) -> bool {
+    const COLONS: [char; 2] = [':', '：'];
+    if !line.trim_end().ends_with(COLONS) {
+        return false;
+    }
+    let labels = line.split_inclusive(COLONS).filter(|label| {
+        let words: Vec<_> = label.trim_end_matches(COLONS).split_whitespace().collect();
+        // "Part 4: The house:" is the title of a part.
+        let part = words
+            .last()
+            .is_some_and(|w| w.chars().all(char::is_numeric));
+        let named = words.concat().chars().filter(|c| c.is_alphabetic()).count() > 1;
+        (1..=4).contains(&words.len()) && named && !part
+    });
+    labels.count() > 1
+}
+
 /// Whether a line ends in a box to tick. The words before it are what it asks, and nothing of the
 /// next line belongs to them.
 pub fn ends_in_box(line: &str) -> bool {

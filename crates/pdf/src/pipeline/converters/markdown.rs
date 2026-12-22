@@ -4,7 +4,7 @@
 //! Converts ordered text spans to Markdown format.
 
 use crate::error::Result;
-use crate::extractors::forms::is_field;
+use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
@@ -774,8 +774,9 @@ impl MarkdownOutputConverter {
         if !(2..=10 * most).contains(&text_len) {
             return false;
         }
-        // A line with a box to tick asks for something, however large its letters are.
-        if crate::extractors::forms::has_box(trimmed) {
+        // A line with a box to tick or with several labels asks for something, however large its
+        // letters are.
+        if has_box(trimmed) || is_labels(trimmed) {
             return false;
         }
         // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
