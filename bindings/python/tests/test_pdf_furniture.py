@@ -645,7 +645,11 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
         else:
             marked(page, "Header", lambda: page.drawString(72, 760, "To the board of the port"))
         if n == 2:
-            marked(page, "Footer", lambda: page.drawString(72, 60, "Tide tables were bought from the observatory."))
+            marked(
+                page,
+                "Footer",
+                lambda: page.drawString(72, 60, "Tide tables were bought from the observatory."),
+            )
         marked(page, "Footer", lambda n=n: page.drawString(300, 36, f"Page {n}"))
         lines += text(page, n)
         page.showPage()
