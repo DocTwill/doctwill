@@ -1266,9 +1266,14 @@ pub(crate) fn order_lines(runs: Vec<Run>, wide: impl Fn(f32) -> f32) -> Vec<Text
         } else {
             rtl > ltr
         };
+        let mut place = 0;
         for n in 0..row.len() {
             let i = if from_right { to - 1 - n } else { from + n };
-            let mut place = 0;
+            // Blanks far from any word end what is read before them.
+            let ink = |&run: &usize| !runs[run].span.text.trim().is_empty();
+            if n > 0 && parts[i].runs.iter().any(ink) {
+                (stretch, place) = (stretch + 1, 0);
+            }
             for span in part_in_order(&runs, &parts, i, &page, from_right) {
                 // The page keeps its runs from left to right, in the old places.
                 let slots = &parts[i].runs;
@@ -1280,11 +1285,11 @@ pub(crate) fn order_lines(runs: Vec<Run>, wide: impl Fn(f32) -> f32) -> Vec<Text
                 list.push(TextSpan { rtl_place, ..span });
                 place += letters;
             }
-            stretch += 1;
             for &slot in &parts[i].runs {
                 new[slot].get_or_insert_default();
             }
         }
+        stretch += 1;
         from = to;
     }
     let mut out = Vec::with_capacity(runs.len());

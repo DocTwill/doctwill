@@ -118,3 +118,29 @@ def test_letters_on_one_place_follow_the_other_runs_of_the_page(tmp_path):
     path = pdf_page(tmp_path / "forms.pdf", font, shown, {7: face.cmap()})
     content = doctwill.load(path).content.translate(dict.fromkeys(range(0x2066, 0x206A)))
     assert " ".join(content.split()) == LINE + " رأس المال وحجم"
+
+
+def test_a_blank_far_behind_an_item_is_no_item(tmp_path):
+    """The text of a tagged item ends with a blank far to the right of it."""
+    items = [
+        ("The letter ", "ש", " is new;"),
+        ("The letter ", "ב", " is old;"),
+        ("The letter ", "ל", " is lost."),
+    ]
+    chars = letters([[("L", "".join(text))] for text in items])
+    draws = []
+    for row, (before, letter, after) in enumerate(items):
+        y = 260 - 20 * row
+        draws += [b"/LBody<</MCID %d>>BDC" % row, show(chars, before, 40, y, font="L")]
+        draws += [show(chars, letter, 106, y), show(chars, after, 112, y, font="L"), show(chars, " ", 220, y)]
+        draws.append(b"EMC")
+    tree = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        11: b"<</Type/StructElem/S/L/P 10 0 R/Pg 3 0 R/K[12 0 R 13 0 R 14 0 R]>>",
+    }
+    for row in range(3):
+        tree[12 + row] = b"<</Type/StructElem/S/LI/P 11 0 R/Pg 3 0 R/K %d 0 R>>" % (15 + row)
+        tree[15 + row] = b"<</Type/StructElem/S/LBody/P %d 0 R/Pg 3 0 R/K %d>>" % (12 + row, row)
+    found = [line.removeprefix("- ") for line in read(tmp_path, chars, draws, tree)]
+    assert found == ["".join(text) for text in items]
