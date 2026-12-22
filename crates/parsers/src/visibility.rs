@@ -65,6 +65,8 @@ pub(crate) struct Hidden {
     /// left and one ref for its entire result, including empty positions.
     pub arrays: HashMap<(u32, u32), (u32, u32)>,
     pub data_tables: usize,
+    /// Its rows or cells do not stand in their order, or the file states one of them again.
+    pub disordered: bool,
     /// The sheet hides a row or a column, and the file does not say which. So none of its cells is
     /// told: a cell that shows cannot be told from one that does not.
     pub unclear: bool,
@@ -428,6 +430,18 @@ impl<'a> Marks<'a> {
     }
 }
 
+/// The letters of the place of a cell as a number. It grows to the right.
+fn letters(place: &str) -> u32 {
+    match *place.as_bytes() {
+        [a, b, c, ..] if b.is_ascii_alphabetic() && c.is_ascii_alphabetic() => {
+            u32::from_be_bytes([0, a, b, c])
+        }
+        [a, b, ..] if b.is_ascii_alphabetic() => u32::from_be_bytes([0, 0, a, b]),
+        [a, ..] => a.into(),
+        [] => 0,
+    }
+}
+
 /// A number without a sign, as the places of texts and formats are written.
 pub(crate) fn digits(text: &str) -> bool {
     !text.is_empty() && text.len() < 19 && text.bytes().all(|b| b.is_ascii_digit())
@@ -722,6 +736,8 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut buf = Vec::new();
     let mut hidden = Hidden::default();
     let mut row = 0u32;
+    // The letters of the last column in this row, as a number.
+    let mut before = 0u32;
     let mut inside = false;
     let mut folded = false;
     let mut value = Value::default();
@@ -754,7 +770,9 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             }
             Event::Eof => break,
             Event::PI(ref mark) if let Some(next) = crate::long_sheets::end(mark) => {
-                hidden.end = Some(next.parse().map_or(row, |next: u32| next.max(1) - 1));
+                let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
+                // Behind the end there can be rows that belong above it, so no row is told then.
+                hidden.end = Some(if hidden.disordered { 0 } else { end });
                 continue;
             }
             event => {
@@ -791,6 +809,11 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 hidden.uses_strings |= marks.kind == Some("s");
                 value = Value::of(marks.kind);
                 hidden.vague |= !empty && marks.style.is_some_and(|style| !digits(style));
+                if let Some(place) = marks.place {
+                    let column = letters(place);
+                    hidden.disordered |= column <= before;
+                    before = column;
+                }
                 // A hidden row hides its cells, also one that says it stands in another row.
                 if inside
                     && let Some((own, _)) = marks.place.and_then(position)
@@ -825,8 +848,10 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 if is_row {
                     let above = row;
                     row = first.unwrap_or(row.saturating_add(1));
+                    before = 0;
                     if row <= above {
-                        // Out of order. Which ones are absent is not known then.
+                        hidden.disordered = true;
+                        // Which ones are absent is not known then.
                         folded = false;
                         hidden.absent.clear();
                     } else if folded && row > above + 1 {

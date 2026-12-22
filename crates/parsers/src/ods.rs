@@ -795,7 +795,7 @@ fn placed<'a>(rows: Vec<Row<'a>>, spans: &mut [Dimensions], hidden: &Hidden) -> 
             columns.map(move |c| ((rows.start, c), (rows.clone(), row.node, cell)))
         })
     });
-    let mut order = Order::new(moved);
+    let mut order = Order::new(moved, false);
     while let Some(((r, c), (rows, node, cell))) = order.next(|| Ok(cells.next()))? {
         let cell = Cell {
             columns: c..c + 1,
