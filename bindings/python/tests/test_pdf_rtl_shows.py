@@ -231,3 +231,18 @@ def test_the_blank_behind_a_number_whose_text_is_given(tmp_path):
         13: b"<</Type/StructElem/S/Span/P 12 0 R/Pg 3 0 R/K 1/ActualText(1.2)>>",
     }
     assert read(tmp_path, chars, draws, tree)[-1].endswith("1.2 ילדים בבית")
+
+
+def test_a_jump_of_the_pen_is_no_part_of_the_word_before_it(tmp_path):
+    """The matrix gives the size of the letters. The pen goes to the end of the line and back to the next word."""
+    chars = letters([[("R", text)] for text in [*HEBREW, "כיתה א חדשה בבית"]])
+    word = b"10 0 0 10 %d 180 Tm %d 0 Td <%s> Tj"
+    first, second = (coded(chars, text[::-1]) for text in ("בבית", "חדשה"))
+    draws = [
+        *page(chars),
+        b"BT /R 1 Tf " + word % (200, 0, first) + b" " + word % (380, -15, second) + b" ET",
+        *(show(chars, " ", x, 180, font="S") for x in (224, 254, 266)),
+        show(chars, "א", 260, 180),
+        right(chars, "כיתה", 296, 180),
+    ]
+    assert read(tmp_path, chars, draws)[-1] == "כיתה א חדשה בבית"
