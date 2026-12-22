@@ -1523,6 +1523,20 @@ impl MarkdownOutputConverter {
                                         | "\u{2019}"
                                         | "\""
                                         | "\u{201D}"
+                                        | "、"
+                                        | "。"
+                                        | "，"
+                                        | "．"
+                                        | "；"
+                                        | "："
+                                        | "？"
+                                        | "！"
+                                        | "）"
+                                        | "」"
+                                        | "』"
+                                        | "】"
+                                        | "〉"
+                                        | "》"
                                 ) && idx > 0
                                     && {
                                         let prev = &sorted[idx - 1].span;
@@ -1545,6 +1559,12 @@ impl MarkdownOutputConverter {
                                         | "\u{2019}"
                                         | "\""
                                         | "\u{201C}"
+                                        | "（"
+                                        | "「"
+                                        | "『"
+                                        | "【"
+                                        | "〈"
+                                        | "《"
                                 ) && idx + 1 < sorted.len()
                                     && {
                                         let next = &sorted[idx + 1].span;
