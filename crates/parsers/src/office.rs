@@ -2,6 +2,8 @@
 mod altchunk;
 #[path = "office_boxes.rs"]
 mod boxes;
+#[path = "office_bullets.rs"]
+pub(crate) mod bullets;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
@@ -59,6 +61,7 @@ use crate::services::Session;
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
+    cfb::CfbReader,
     ir::{Element, Section},
 };
 use std::io::{Cursor, Read};
@@ -482,10 +485,16 @@ fn read(
         _ => None,
     };
     let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
-    if kind == Office::Ppt && crate::ppt95::try_parse(out, &bytes, session)? {
-        return Ok(());
+    let mut streams = None;
+    if kind == Office::Ppt
+        && let Ok(mut file) = CfbReader::new(Cursor::new(&bytes[..]))
+    {
+        if crate::ppt95::try_parse(out, &mut file, session)? {
+            return Ok(());
+        }
+        streams = crate::ppt_pictures::streams(&mut file);
     }
-    let shapes = crate::ppt_pictures::Shapes::read(kind == Office::Ppt, &bytes);
+    let shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
@@ -493,29 +502,32 @@ fn read(
         labels.conceal(&mut original, out);
         bytes = original.into();
     }
-    if kind == Office::Ppt
-        && let Some(padded) = crate::ppt_outline::pad(&bytes)
+    if let Some(old) = &streams
+        && let Some(padded) = crate::ppt_outline::pad(&bytes, &old.main)
     {
         bytes = padded.into();
+        streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+            .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    let ppt_raw = (kind == Office::Ppt).then(|| bytes.clone());
-    let ppt_had_unreadable = if kind == Office::Ppt {
+    if streams.is_some() {
         let outcome = crate::ppt_hidden::conceal(&bytes, out);
         if outcome.withhold_all {
             return Ok(());
         }
         if let Some(clean) = outcome.bytes {
             bytes = clean.into();
+            streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+                .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
         }
-        outcome.had_unreadable
-    } else {
-        false
-    };
+        if outcome.had_unreadable {
+            streams = None;
+        }
+    }
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -557,10 +569,12 @@ fn read(
         session.cut = Some(labels.cut(document.as_doc()));
         marks = labels.apply(&mut ir, out);
     }
-    if let Some(ppt_raw) = ppt_raw.as_deref()
-        && !ppt_had_unreadable
-    {
-        crate::ppt_tables::apply(ppt_raw, &mut ir);
+    if let Some(streams) = streams {
+        crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir);
+        // The cells of tables are told by their text, so its signs are drawn after them.
+        for section in &mut ir.sections {
+            crate::symbol_fonts::draw(&mut section.elements);
+        }
     }
     reports::remove(&document, &mut ir);
     let origins: Vec<_> = document
@@ -573,6 +587,11 @@ fn read(
                 .map(|(slide, section)| origins::for_slide(slide, section))
         })
         .collect();
+    if let Some(deck) = document.as_pptx() {
+        for (slide, section) in deck.slides.iter().zip(&mut ir.sections) {
+            bullets::apply(slide, section);
+        }
+    }
     let mut shape_ids = Vec::new();
     let count = document
         .as_pptx()
