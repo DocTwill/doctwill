@@ -198,6 +198,75 @@ def test_names_in_the_middle_below_a_title_are_not_as_loud_as_it_is():
     assert headings(("A study of quays", BOLD, CENTRED), *names, TEXT, MORE) == ["# A study of quays"]
 
 
+def test_the_largest_line_among_smaller_ones_is_the_title():
+    title = "Piles of the northern quay"
+    office, authors = ("HARBOUR BOARD", BOLD, CENTRED), ("Ann Doe and Bob Roe", BOLD)
+    assert headings(office, (title, BOLD + LARGE), authors, TEXT, MORE) == ["# " + title]
+    # The short name of an office, above its long one
+    assert not headings(
+        ("HARB", BOLD + LARGE), ("Harbour Board of the North", BOLD), authors, "3 March", TEXT
+    )
+
+
+def test_the_line_below_a_title_that_introduces_something_else():
+    rows = [("Supplementary information", BOLD), ("Table S1:", BOLD), "Works by month and by pile", TEXT]
+    assert headings(*rows) == ["# Supplementary information"]
+
+
+def test_a_number_alone_above_a_text_belongs_to_it():
+    rows = [TEXT, ("Rules for the road", BOLD), ("I.", "", CENTRED), MORE, ("II.", "", CENTRED), TEXT]
+    assert headings(*rows) == ["# Rules for the road"]
+
+
+def test_a_text_that_begins_with_a_short_line():
+    rows = [MORE, ("Piles", BOLD), TEXT]
+    assert headings(*rows, ("Cranes", BOLD), "There are two of them", MORE) == ["# Piles", "# Cranes"]
+    # Who signs
+    assert headings(*rows, ("Harbour master", BOLD), "Ann Doe, B.Sc.", MORE) == ["# Piles"]
+    assert headings(*rows, ("Harbour master", BOLD), "Name: Doe", MORE) == ["# Piles"]
+
+
+def test_a_short_sentence_is_a_text():
+    assert headings(MORE, ("Gates", BOLD), "All of the gates are closed in the winter.") == ["# Gates"]
+    assert not headings(MORE, ("Gates", BOLD), "All of them are closed.")
+
+
+def test_a_line_alone_above_a_list_of_names():
+    rest = ["Survey 1", "Piles 3", "Cranes 7", "Roads 9", MORE]
+    assert headings(TEXT, ("CONTENTS", BOLD, CENTRED), *rest) == ["# CONTENTS"]
+    # A line that stands out in one way only, and one of several
+    assert not headings(TEXT, ("Contents", BOLD), *rest)
+    assert not headings(TEXT, ("Quay Street 7", BOLD), ("CONTENTS", BOLD, CENTRED), *rest)
+
+
+def test_what_stands_in_brackets_is_a_gap_to_fill_in():
+    letter = [TEXT, ("[Organization]", BOLD), ("[Street address]", BOLD), "Dear Sir or Madam,", MORE]
+    assert not headings(*letter)
+    assert not headings(TEXT, ("[This page is left blank]", BOLD), MORE)
+    # The parts of a speech, with the slides that it shows
+    rows = [TEXT, ("[Slide 1]", BOLD), MORE, ("[Slide 2]", BOLD), TEXT]
+    assert headings(*rows) == ["# [Slide 1]", "# [Slide 2]"]
+    assert headings(TEXT, ("§ 93.4 [Amended]", BOLD), MORE) == ["# § 93.4 [Amended]"]
+
+
+def test_a_line_that_shouts_names_nothing():
+    assert not headings(TEXT, ("Please turn over!!", BOLD, CENTRED), MORE)
+    assert headings(TEXT, ("Welcome to the quay!", BOLD, CENTRED), MORE) == ["# Welcome to the quay!"]
+
+
+def test_a_heading_does_not_look_like_the_text_below_it():
+    # The questions of a list, in larger type than the text of the file, as one heading is
+    larger = '<w:sz w:val="28"/>'
+    asked = ["Who looks after the quay?", "What did the last survey of the piles say about the wood? Why?"]
+    asked += [
+        "Who closes the road to the quay on the day before the new piles come, and who opens it again after that?"
+    ]
+    rows = body([TEXT, MORE, ("Survey", larger), TEXT, MORE])
+    rows += "".join(listed(run(text, larger)) for text in asked)
+    doc = read(word(rows, numbering=numbering(level(0, "%1."))))
+    assert [line for line in doc.content.split("\n") if line.startswith("#")] == ["# Survey"]
+
+
 def test_a_stamp_above_a_title_is_none():
     rows = [
         ("APPROVED", BOLD),

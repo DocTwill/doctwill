@@ -84,6 +84,7 @@ mod tests {
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,

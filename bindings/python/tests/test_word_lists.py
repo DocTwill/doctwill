@@ -286,10 +286,10 @@ def test_the_end_of_a_page_inside_an_item_or_a_cell_ends_a_line():
 
         cell = paragraph(run("describe the") + end + run("feeling"))
         for inside in (cell, paragraph(run("describe the") + end) + paragraph("feeling")):
-            doc = read(word(table([inside, "<w:p/>"])))
-            assert doc.content.splitlines()[0] == "| describe the<br>feeling |  |"
+            doc = read(word(table([inside, paragraph("now")])))
+            assert doc.content.splitlines()[0] == "| describe the<br>feeling | now |"
 
     # A line that is drawn across a cell.
     line = '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" style="width:0;height:1.5pt" o:hralign="center" o:hrstd="t" o:hr="t"/></w:pict></w:r>'
     cell = paragraph("Above") + paragraph(line) + paragraph("Below")
-    assert read(word(table([cell, "<w:p/>"]))).content.splitlines()[0] == "| Above<br>Below |  |"
+    assert read(word(table([cell, paragraph("now")]))).content.splitlines()[0] == "| Above<br>Below | now |"

@@ -11,6 +11,7 @@ use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::object::Object;
 use crate::utils::safe_float_cmp;
+use std::collections::HashMap;
 
 /// A line of letters that the appearance of a field paints, in the order of painting.
 #[derive(Clone, Debug)]
@@ -299,10 +300,36 @@ pub(super) fn in_one_piece(lines: Vec<Line>) -> Option<Words> {
 pub(super) enum Match {
     /// The letters are those of the value, or of its beginning if more does not fit.
     Same,
-    /// The same number of other letters: a font that does not tell which ones it paints.
+    /// Other letters, each for one of the value: a font that does not tell which ones it paints.
     Unread,
     /// The value in another form, as a number with its currency.
     Other,
+}
+
+/// Whether each painted letter stands for one of the value, and always for the same: a font that does
+/// not tell its letters. Another word of the same length can look so by chance, therefore the others
+/// come again or lie as far from their letters as the last one did, or all of them are signs that no
+/// word holds. A number or a date with other signs between its digits is what the page shows.
+fn is_cipher(own: &[char], painted: &[char]) -> bool {
+    if own.len() != painted.len() {
+        return false;
+    }
+    let (mut there, mut back) = (HashMap::new(), HashMap::new());
+    let (mut proofs, mut letters, mut signs, mut last) = (0, false, true, 0);
+    for (&a, &b) in own.iter().zip(painted) {
+        let first = !there.contains_key(&b);
+        if *there.entry(b).or_insert(a) != a || *back.entry(a).or_insert(b) != b {
+            return false;
+        }
+        let far = b as i64 - a as i64;
+        if far != 0 {
+            proofs += usize::from(!first || far == last);
+            letters |= a.is_alphanumeric() || b.is_alphanumeric();
+            signs &= a.is_alphanumeric() && !b.is_alphanumeric();
+            last = far;
+        }
+    }
+    letters && (signs || proofs >= 2)
 }
 
 /// Compare painted lines with the value of their field, whose letters and blanks are right, while
@@ -326,8 +353,7 @@ pub(super) fn take_value(lines: &mut [Line], value: &str) -> Match {
     if !own.starts_with(&painted) {
         let strange =
             |c: &char| matches!(*c, '\u{FFFD}' | '\u{E000}'..='\u{F8FF}') || c.is_control();
-        let unread = painted.iter().any(strange)
-            || own.len() == painted.len() && sorted(own) != sorted(painted);
+        let unread = painted.iter().any(strange) || is_cipher(&own, &painted);
         return if unread { Match::Unread } else { Match::Other };
     }
     let mut rest = value.chars();
@@ -396,6 +422,26 @@ mod tests {
             take_value(&mut lines(&["03.05.2021"]), "2021.05.03"),
             Match::Other
         );
-        assert_eq!(take_value(&mut lines(&["M#ller"]), "Müller"), Match::Unread);
+        assert_eq!(take_value(&mut lines(&["3,50"]), "3.50"), Match::Other);
+    }
+
+    #[test]
+    fn another_word_of_the_same_length_is_what_the_page_shows() {
+        for (painted, value) in [("Miller", "SECRET"), ("Smith", "Jones"), ("Smyth", "Smith")] {
+            assert_eq!(take_value(&mut lines(&[painted]), value), Match::Other);
+        }
+        for (painted, value) in [
+            ("M#ller", "Müller"),
+            ("Tfdsfu", "Secret"),
+            ("abcab", "Otto!"),
+        ] {
+            let found = take_value(&mut lines(&[painted]), value);
+            let told = value != "Otto!";
+            assert_eq!(
+                found,
+                if told { Match::Unread } else { Match::Other },
+                "{value}"
+            );
+        }
     }
 }
