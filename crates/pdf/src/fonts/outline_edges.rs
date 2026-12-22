@@ -320,20 +320,48 @@ impl<'a> Outlines<'a> {
     pub fn ink(&mut self, glyph: u16) -> Option<Ink> {
         match self {
             Self::TrueType(font) => font.ink(GlyphId(glyph)),
-            Self::Cff(outlines, steps) => {
-                let mut charstring = Charstring {
-                    outlines,
-                    local: outlines.local(glyph),
-                    steps,
-                    numbers: Vec::new(),
-                    stems: 0,
-                    drawing: Drawing::new(1000.),
-                };
-                charstring.run(outlines.glyphs.get(usize::from(glyph))?, 0)?;
-                charstring.drawing.ink()
-            }
+            Self::Cff(outlines, steps) => draw_cff(outlines, steps, glyph)?.ink(),
         }
     }
+
+    /// The width and the height of what a glyph draws, in the units of its font.
+    /// `None` if it cannot be read.
+    pub fn size(&mut self, glyph: u16) -> Option<[f32; 2]> {
+        let drawing = match self {
+            Self::TrueType(font) => {
+                let glyph = GlyphId(glyph);
+                if *font.bytes(glyph)?.first()? >= 0x80 {
+                    let around = font.glyphs.bbox(glyph)?;
+                    let side = |low: i16, high: i16| f32::from(high) - f32::from(low);
+                    let wide = side(around.x_min, around.x_max);
+                    return Some([wide, side(around.y_min, around.y_max)]);
+                }
+                let mut drawing = Drawing::new(font.em);
+                font.draw(glyph, &mut drawing)?;
+                drawing
+            }
+            Self::Cff(outlines, steps) => draw_cff(outlines, steps, glyph)?,
+        };
+        let mut lines = drawing.lines.into_iter();
+        let Some(mut all) = lines.next() else {
+            return Some([0., 0.]);
+        };
+        lines.for_each(|line| all.join(&line, 0.));
+        Some([all.right - all.left, all.high.y - all.low.y])
+    }
+}
+
+fn draw_cff(outlines: &CffOutlines, steps: &mut u32, glyph: u16) -> Option<Drawing> {
+    let mut charstring = Charstring {
+        outlines,
+        local: outlines.local(glyph),
+        steps,
+        numbers: Vec::new(),
+        stems: 0,
+        drawing: Drawing::new(1000.),
+    };
+    charstring.run(outlines.glyphs.get(usize::from(glyph))?, 0)?;
+    Some(charstring.drawing)
 }
 
 impl TrueType<'_> {

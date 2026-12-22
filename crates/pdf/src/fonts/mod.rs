@@ -5,6 +5,7 @@
 //! and ToUnicode CMap parsing for accurate text extraction.
 mod adobe_glyph_list;
 mod blank;
+mod cff_glyph;
 
 pub mod cff_ascii;
 pub mod cff_encoding;
@@ -24,6 +25,7 @@ pub mod global_cache;
 mod glyph_forms;
 mod glyph_likeness;
 mod glyph_order;
+pub(crate) mod ink;
 pub(crate) mod known_texts;
 mod outline_edges;
 mod page_font;

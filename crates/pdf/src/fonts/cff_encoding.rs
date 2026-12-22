@@ -773,7 +773,7 @@ pub(crate) fn cff_table(font_data: &[u8]) -> Option<&[u8]> {
 
 /// The operators of a DICT, each with the numbers before it. An operator of
 /// two bytes, 12 and another one, is 0x0c00 and more.
-fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
+pub(super) fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
     let (mut pos, mut numbers, mut entries) = (0, Vec::new(), Vec::new());
     while let Some(&byte) = dict.get(pos) {
         if byte > 21 {

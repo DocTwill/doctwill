@@ -628,6 +628,8 @@ pub struct FontInfo {
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
+    /// What its glyphs show of their text, for [`Self::ink`].
+    pub(crate) known_ink: std::sync::Arc<super::ink::KnownInk>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2220,6 +2222,7 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
+            known_ink: Default::default(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
