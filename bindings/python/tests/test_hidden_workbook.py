@@ -605,7 +605,7 @@ def test_a_converted_workbook_hides_the_same(tmp_path, monkeypatch):
 
     data = wages(tmp_path / "converted.xlsx")
     monkeypatch.setattr(reader, "_read_biff", lambda *_: None)
-    monkeypatch.setattr(reader, "_packaged", lambda *_: (io.BytesIO(data), (), ()))
+    monkeypatch.setattr(reader, "_packaged", lambda *_: (io.BytesIO(data), ()))
     f = tmp_path / "wages.xls"
     f.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600))
     text = READERS["rows"](f)

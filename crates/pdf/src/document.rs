@@ -1891,6 +1891,7 @@ impl PdfDocument {
         if compact && program.len() > 4 && program[0] == 1 {
             program = crate::fonts::font_dict::wrap_cff_in_opentype(&program);
         }
+        crate::fonts::font_dict::sort_tables(&mut program);
         let program = Arc::new(program);
         programs().insert((id, compact), Arc::downgrade(&program));
         Ok(program)

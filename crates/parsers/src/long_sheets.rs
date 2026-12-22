@@ -28,16 +28,16 @@ use std::{
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Sheets that do not fit are looked through up to so many times the limit, all of them together.
-const SEARCHED: u64 = 4;
+pub(super) const SEARCHED: u64 = 4;
 /// What stands before the cells of a sheet, what follows them, and a single tag or text may each
 /// take so much.
 const FRAME: usize = 16 << 20;
 /// A longer row counts as one that does not fit.
-const ROW: usize = 64 << 20;
+pub(super) const ROW: usize = 64 << 20;
 
 /// Stands behind the last row of a sheet that goes on in the file. The number in it changes with
 /// each process, so that no file can hold it.
-static END: LazyLock<String> =
+pub(super) static END: LazyLock<String> =
     LazyLock::new(|| format!("doctwill-{:x} end", RandomState::new().hash_one(0)));
 
 /// What stands behind that mark, if this is one: the number of the first row that is missing.
@@ -195,9 +195,9 @@ impl Part {
 }
 
 /// Ends where a single tag or text is longer than any real one.
-struct Steps<R> {
-    from: R,
-    left: usize,
+pub(super) struct Steps<R> {
+    pub from: R,
+    pub left: usize,
 }
 
 impl<R: BufRead> Read for Steps<R> {
