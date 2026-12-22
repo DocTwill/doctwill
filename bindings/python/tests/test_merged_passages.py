@@ -295,26 +295,39 @@ def test_a_label_alone_in_its_row_says_how_far_it_reaches(tmp_path):
         "| Pipe |  | 8 | 9 |",
         "| Sold |  |",
         "| Nail | 10 | 11 | 12 |",
-        "|  | Hours | Hours |",
+        "|  | Hours | ← |",
         "| Bolt | 13 | 14 | 15 |",
     ]
 
 
 @pytest.mark.parametrize("size", [4096, 200, 120])
 def test_the_rows_below_a_label_over_some_columns_have_it_in_each_passage(tmp_path, size):
-    lines = [
-        ["Item", "Width", "Height", "Weight"],
-        ["Yards of the north", "", "", ""],
-        ["Checked by Berg", "", "", ""],
-    ]
+    """One sign is enough where a passage says again which rows these are."""
+    lines = [["Item", "Width", "Height", "Weight"], ["Yards of the north", "", "", ""]]
+    lines += [["Checked by Berg", "", "", ""]]
     lines += [[f"Rod {n}", f"4{n}", f"5{n}", f"6{n}"] for n in range(40)]
-    packets = passages(word(tmp_path / "a.docx", lines, [(1, 0, 1, 3), (2, 0, 2, 1)]), size)
+    packets = passages(word(tmp_path / "a.docx", lines, [(1, 0, 1, 3), (2, 0, 2, 2)]), size)
     assert (len(packets) > 1) == (size < 4096)
+    label = "| Checked by Berg | ← | ← |"
     for packet in packets:
-        assert shown(packet["text"])[1][:2] == ["| Yards of the north |", "| Checked by Berg | ← |"]
+        assert shown(packet["text"])[1][:2] == ["| Yards of the north |", label]
         for unit in packet.units:
-            assert "\n| Yards of the north |\n| Checked by Berg | ← |\n" in unit["excerpt"]
+            assert f"\n| Yards of the north |\n{label}\n" in unit["excerpt"]
             assert "Checked by Berg" in unit["text"] and "←" not in unit["text"]
+            label = "| Checked by Berg | ← |"
+
+
+@pytest.mark.parametrize("size", [200, 120])
+def test_a_text_over_the_columns_behind_the_first_one_stays_above_them(tmp_path, size):
+    rows = [[f"Rod {n}", f"4{n}", f"5{n}", f"6{n}"] for n in range(40)]
+    lines = [["Item", "Width", "Height", "Weight"], *rows[:9], ["", "In the yard", "", ""], *rows[9:]]
+    packets = passages(word(tmp_path / "a.docx", lines, [(10, 1, 10, 2)]), size)
+    bodies = [shown(packet["text"])[1] for packet in packets]
+    label = "|  | In the yard | ← |"
+    first = next(n for n, body in enumerate(bodies) if label in body)
+    assert len(bodies) > first + 2
+    assert all(body.count(label) == 1 for body in bodies[first:])
+    assert all(body[0] == label for body in bodies[first + 1 :])
 
 
 @pytest.mark.parametrize("column", [0, 1, 3])

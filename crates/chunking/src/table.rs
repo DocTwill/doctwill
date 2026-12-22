@@ -1140,7 +1140,7 @@ impl<'a> Filler<'a> {
         };
         let mut out = String::new();
         let mut next = 0;
-        let alone = matches!(cells, [cell] if cell.column == 0);
+        let alone = cells.len() == 1;
         let title = alone && self.grid.whole(cells[0]);
         for cell in cells {
             let below = row.below(cell);
@@ -1223,11 +1223,16 @@ impl<'a> Filler<'a> {
             index::field(&mut index, text, true);
             self.line(&line, index)
         };
-        // As its own row shows it, where that stands in this group.
+        // A label at the left says which rows these are, and one sign tells it from a title. One further
+        // right names the same columns as in its own row, if this group shows them.
         let again = |cell: &Cell| {
             let here = cell.column < columns.end && cell.right >= columns.start;
-            match cell.column < self.labels || here {
-                true => self.markdown(row, &[cell], &columns, self.grid.signs),
+            if cell.column > 0 && (cell.column < self.labels || here) {
+                return self.markdown(row, &[cell], &columns, self.grid.signs);
+            }
+            let merged = self.grid.signs && cell.right > cell.column && !self.grid.whole(cell);
+            match merged {
+                true => format!("| {} | {SAME} |", cell.text),
                 false => format!("| {} |{}", cell.text, self.grid.blank),
             }
         };

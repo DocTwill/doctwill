@@ -52,7 +52,6 @@ _PIPE = re.compile(r"(?<!\\)\|")
 # cell of a passage `←` or `↑` alone says that a merged cell reaches there from the left or from above.
 _OPEN = ("|  |", "| ↑ |")
 _COVERED = re.compile(r"(?<=\| )[←↑](?= \|)")
-_REACH = re.compile(r"\|(?: ← \|)+(?=\n|$)")
 _CUT = re.compile(r"(?:<[^<>]*|\\)$")
 # Tokens of names that an excerpt repeats above its stretch: half a unit, the room that a unit gives the column
 # names of its table, so that a reader sees each name that the search found it by. A title or heading that does
@@ -270,8 +269,6 @@ def units(packet, primary=None, size=UNIT, measure=None):
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
-    # The signs behind a label that is merged over several columns are for the reader of an excerpt.
-    inner = {i: _REACH.sub("|", names) if "| ← |" in names else names for i, names in groups.items()}
     # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
     # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
     headings = () if spans else marked
@@ -416,8 +413,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             lead += [heading] if heading else []
             # The names of the table whose rows the unit starts with, not those of a table above it.
             own = table_at(current[0][5])
-            names, inside = columns.get(own, ""), inner.get(current[0][5], "")
-            group = groups.get(current[0][5], "")
+            names, inside = columns.get(own, ""), groups.get(current[0][5], "")
             if part:
                 names, stretch, shown, label = part
             # The tokens of the stretch with what leads it, from the counts of its lines.
@@ -429,10 +425,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # title says which document, which the packet says already.
             if part:
                 # A line of its own says which row it is, and the names stand right above their values.
-                kept = _names([*lead, *filter(None, [group, label, shown])], tokens)
+                kept = _names([*lead, *filter(None, [inside, label, shown])], tokens)
             else:
                 repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
-                kept = "\n".join(filter(None, [_names(repeated, tokens), group]))
+                kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
             found = found or _compose(packet, stretch, lead, names, inside, bound)
             result.append((found, a, b, cited, kept))
         current = []
@@ -470,7 +466,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
         room -= tokens(names) + 1 if names else 0
-        room -= tokens(inner[i]) + 1 if i in inner else 0
+        room -= tokens(groups[i]) + 1 if i in groups else 0
 
     def is_row(i):
         """Whether a line is a row of a table with several cells."""
@@ -827,8 +823,8 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
         if over := [line for line in (*titles, group, last) if line]:
             found[i] = "\n".join(over)
         if alone:
-            # A merged one stands as in its row, with the columns that it covers.
-            group = text[a:b] if text.endswith("| ← |", a, b) and b - a <= 2 * _LABEL else alone + blank
+            # One sign says that it is merged over several columns.
+            group = alone + (" ← |" if text.endswith("| ← |", a, b) else blank)
     return found, held
 
 
