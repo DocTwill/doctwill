@@ -134,15 +134,23 @@ impl<'a, 'b> Line<'a, 'b> {
         let text = self.pieces[0].bits[0].text;
         text.split_whitespace().next().unwrap_or("")
     }
-    // A bullet stands apart from the word after it: in ◦C the circle is a degree.
+    // A bullet stands apart from the word after it: in ◦C the circle is a degree. The lists of Word
+    // have the "o" of a typewriter for one.
     fn bullet(&self) -> bool {
         let bits = &self.pieces[0].bits;
+        let letter = || {
+            let mut bits = self.pieces.iter().flat_map(|p| &p.bits);
+            let (sign, text) = (bits.next(), bits.next());
+            sign.zip(text).is_some_and(|(sign, text)| {
+                sign.text.trim() == "o" && sign.span.is_monospace && !text.span.is_monospace
+            })
+        };
         let apart = || {
             let next = bits.get(1);
             let apart = || next.is_none_or(|next| paint::space(&bits[0], next) == " ");
             bits[0].apart().unwrap_or_else(apart)
         };
-        self.dash || bits[0].text.starts_with(bullet) && apart()
+        self.dash || bits[0].text.starts_with(bullet) && apart() || letter()
     }
     fn last(&self) -> &str {
         self.pieces
@@ -744,7 +752,7 @@ impl Composer<'_> {
             let text = paragraph(lines, Some(self.links));
             // The sign can be as bold as its text.
             let (marks, rest) = text.split_at(text.len() - text.trim_start_matches('*').len());
-            match rest.strip_prefix(|c| bullet(c) || dash(c)) {
+            match rest.strip_prefix(|c| bullet(c) || dash(c) || c == 'o') {
                 Some(rest) if item => format!("- {marks}{}", rest.trim_start()),
                 _ => text,
             }

@@ -109,6 +109,28 @@ def test_a_letter_in_brackets_behind_a_sentence_begins_an_item(tmp_path, sign):
     assert blocks(tmp_path)[1:] == [" ".join(lines[:2]), " ".join(lines[2:])]
 
 
+def test_the_o_of_a_typewriter_is_the_sign_of_an_item(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30
+    items = [
+        ["The council reads the letters in the first week of March and answers", "the owners of the mills"],
+        ["The clerk of the harbour sends the letters to the port"],
+        ["The mills at the river pay for the bread of the villages"],
+    ]
+    for lines in items:
+        canvas.setFont("Courier", SIZE)
+        canvas.drawString(90, y, "o")
+        canvas.setFont(FONT, SIZE)
+        for line in lines:
+            canvas.drawString(108, y, line)
+            y -= 13.2
+    canvas.save()
+    document = doctwill.load(tmp_path / "a.pdf")
+    assert document.metadata.get("reflowed_pages") == [1]
+    found = [line for line in document.content.split("\n") if line.startswith("- ")]
+    assert found == ["- " + " ".join(lines) for lines in items]
+
+
 def typed(path, lines, step=13.2):
     """A page whose writer ended each line by hand; a line in bold letters begins with *."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
