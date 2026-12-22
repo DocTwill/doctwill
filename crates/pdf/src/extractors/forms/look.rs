@@ -18,6 +18,8 @@ pub(super) struct Line {
     pub text: String,
     /// The text is that of the value of the field and not read from the glyphs.
     pub sure: bool,
+    /// Its last word goes on in the next line.
+    open: bool,
     /// The angle of the letters on the page, 0 for level ones.
     degrees: f32,
     /// The origin of the first letter on the page.
@@ -242,11 +244,24 @@ fn line(runs: Vec<Run>) -> Option<Line> {
     (!text.is_empty()).then_some(Line {
         text,
         sure: false,
+        open: false,
         degrees: first.degrees,
         from: first.from,
         length: end - left,
         size: first.size,
     })
+}
+
+/// The lines of a note, two of them together where a word goes on from one into the other.
+pub(super) fn whole_words(lines: Vec<Line>) -> Vec<Vec<Line>> {
+    let mut out: Vec<Vec<Line>> = Vec::with_capacity(lines.len());
+    for line in lines {
+        match out.last_mut() {
+            Some(last) if last.last().is_some_and(|above| above.open) => last.push(line),
+            _ => out.push(vec![line]),
+        }
+    }
+    out
 }
 
 /// The lines of a field as one text, at the place of the first one.
@@ -261,9 +276,15 @@ pub(super) fn in_one_piece(lines: Vec<Line>) -> Option<Words> {
     let right = lines.iter().map(|line| line.from.0 + line.length);
     let right = right.fold(f32::NEG_INFINITY, f32::max);
     let length = lines.iter().map(|line| line.length).fold(0.0, f32::max);
-    let text: Vec<_> = lines.iter().map(|line| &line.text[..]).collect();
+    let mut text = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 && !lines[i - 1].open {
+            text.push(' ');
+        }
+        text.push_str(&line.text);
+    }
     Some(Words {
-        text: text.join(" "),
+        text,
         middle: middle(&first),
         size: first.size,
         last: middle(last),
@@ -310,7 +331,17 @@ pub(super) fn take_value(lines: &mut [Line], value: &str) -> Match {
         return if unread { Match::Unread } else { Match::Other };
     }
     let mut rest = value.chars();
-    for line in lines {
+    for at in 0..lines.len() {
+        // An address on the net goes on in the next line behind a stroke. Between two letters the value
+        // has only lost the end of a paragraph.
+        let on = rest.clone().next().is_some_and(|c| !c.is_whitespace());
+        if let Some(above) = at.checked_sub(1).map(|above| &mut lines[above]) {
+            let signs = [
+                '/', '-', '\u{2010}', '\u{2013}', '\u{2014}', '?', '&', '=', '_',
+            ];
+            above.open = on && above.text.ends_with(signs);
+        }
+        let line = &mut lines[at];
         let mut missing = letters(&line.text).len();
         let mut text = String::with_capacity(line.text.len());
         while missing > 0 {
@@ -332,6 +363,7 @@ mod tests {
         let line = |text: &&str| Line {
             text: (*text).to_owned(),
             sure: false,
+            open: false,
             degrees: 0.0,
             from: (0.0, 0.0),
             length: 50.0,

@@ -323,7 +323,7 @@ def test_a_row_of_labels_is_no_heading(tmp_path):
     words = [HEAD, *((72, 690 - 14 * i, 9, sentence) for i in range(8))]
     words += [(72, 540, 14, "Signature:"), (300, 540, 14, "Date:"), (72, 500, 14, "Part 4: The house:")]
     words += [(72, 480 - 14 * i, 9, sentence) for i in range(4)]
-    found = lines(form(tmp_path / "labels.pdf", words))
+    found = lines(form(tmp_path / "labels.pdf", words, []))
     assert "Signature: Date:" in found, found
     assert [line for line in found if line.startswith("#") and "Part 4" in line], found
 
@@ -790,9 +790,7 @@ def test_words_typed_between_printed_ones_stand_at_their_places(tmp_path):
         note.format(y=656, top=670, text="Oslo          0150", number=61),
     ]
     looks = {
-        60: look(
-            "BT /F 10 Tf 2 4 Td (D            ) Tj 60 0 Td (2P1        ) Tj 50 0 Td (N) Tj ET", 180, 14
-        ),
+        60: look("BT /F 10 Tf 2 4 Td (D            ) Tj 60 0 Td (2P1        ) Tj 50 0 Td (N) Tj ET", 180, 14),
         61: look("BT /F 10 Tf 2 4 Td (Oslo          0150) Tj ET", 180, 14),
     }
     read = said(form(tmp_path / "cells.pdf", words, notes, more=looks))
@@ -810,6 +808,19 @@ def test_each_line_of_a_typed_note_stands_in_its_own_line(tmp_path):
     looks = {60: look("BT /F 10 Tf 2 27 Td (Marit Solheim) Tj 0 -20 Td (0150 Oslo) Tj ET", 180, 40)}
     read = said(form(tmp_path / "lines.pdf", words, [note], more=looks))
     assert read == "Application Name: Marit Solheim Town: 0150 Oslo Remarks of the office"
+
+
+def test_an_address_goes_on_in_the_next_line_of_a_note(tmp_path):
+    """The note itself has no blank there."""
+    words = [HEAD, (72, 640, 10, "Remarks of the office")]
+    first, last = "Source: https://example.org/reports/", "2024/water.html; 6 May 2024."
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[72 664 290 704]/DA(/Helv 10 Tf 0 g)"
+        f"/Contents({first}{last})/AP<</N 60 0 R>>>>"
+    )
+    looks = {60: look(f"BT /F 10 Tf 2 27 Td ({first}) Tj 0 -14 Td ({last}) Tj ET", 218, 40)}
+    read = said(form(tmp_path / "address.pdf", words, [note], more=looks))
+    assert "](https://example.org/reports/2024/water.html); 6 May 2024." in read, read
 
 
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):

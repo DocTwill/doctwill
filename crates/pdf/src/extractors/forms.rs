@@ -397,8 +397,8 @@ impl PdfDocument {
         let own = same.is_none_or(|same| same == Match::Same);
         // Each line at its own place, like the printed ones around it.
         let words: Vec<_> = if own {
-            let words = lines.into_iter().map(|line| look::in_one_piece(vec![line]));
-            words.flatten().collect()
+            let words = look::whole_words(lines).into_iter();
+            words.filter_map(look::in_one_piece).collect()
         } else {
             let mut words = look::in_one_piece(lines);
             if let (Some(words), Some(text)) = (&mut words, text) {
