@@ -11,6 +11,7 @@ use super::{
     xml::Tags,
 };
 use crate::{
+    pdf_evidence::right_to_left,
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
@@ -25,6 +26,7 @@ use std::{
     io::Read,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
+use unicode_normalization::char::is_combining_mark;
 
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
 /// by hand differ by less than the rest.
@@ -38,6 +40,8 @@ const REPLACED: f64 = 0.5;
 const COVERS: usize = 256;
 /// How many times the largest picture that the limits allow is looked through in one deck.
 const PICTURES: u64 = 4;
+/// How a text box says that its lines run down, the first one on the right, as in Chinese and Japanese.
+pub(super) const UPRIGHT: &str = "eaVert";
 
 /// What a shape lays over the ones below it.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -484,6 +488,8 @@ pub(super) struct Scene<'a> {
     /// The placeholders of its layout, and its pictures by their relationships.
     layout: Option<Arc<Holders>>,
     images: Option<BTreeMap<String, String>>,
+    /// Whether one reads it from the right to the left.
+    leftward: bool,
     /// The pictures that show on each slide.
     pub pictures: HashMap<String, Vec<Picture>>,
 }
@@ -495,6 +501,7 @@ impl<'a> Scene<'a> {
             part: String::new(),
             layout: None,
             images: None,
+            leftward: false,
             pictures: HashMap::new(),
         }
     }
@@ -505,8 +512,16 @@ impl<'a> Scene<'a> {
         (self.layout, self.images) = (None, None);
     }
 
-    /// Look at the slide in hand. Its pictures are kept.
-    pub fn look(&mut self, package: &mut Package<'_>, xml: &str, shapes: &[Shape]) -> Look {
+    /// Look at the slide in hand. Its pictures are kept. `backward` says that it may be read from the right
+    /// to the left.
+    pub fn look(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+        backward: bool,
+    ) -> Look {
+        self.leftward = backward && leftward(xml);
         let deck = self.shared.deck(package).0;
         let spots = self.spots(package, shapes);
         let Some(size) = deck else {
@@ -558,9 +573,15 @@ impl<'a> Scene<'a> {
         gone: &BTreeSet<usize>,
         size: [f64; 2],
     ) -> Option<Order> {
+        // Who reads from the right to the left finds everything as in a mirror.
+        let leftward = self.leftward;
+        let way = |[left, top, right, bottom]: [f64; 4]| match leftward {
+            true => [size[0] - right, top, size[0] - left, bottom],
+            false => [left, top, right, bottom],
+        };
         let mut things = together(shapes, |at| {
             let spot = spots[at].filter(|spot| !gone.contains(&at) && !spot.beside(size))?;
-            thing(&shapes[at], &spot, size)
+            thing(&shapes[at], &spot, size, way(spot.sides))
         });
         let mut work = slide_order::WORK;
         let mut order = Order::new();
@@ -573,11 +594,11 @@ impl<'a> Scene<'a> {
             members.iter().filter_map(|&at| things[at]).collect()
         };
         let mut ask = |members| slide_order::frames(&on(&things, members), size, &mut work);
-        let mut turned: Vec<_> = (order.iter())
+        let mut wrong: Vec<_> = (order.iter())
             .map(|(key, members)| (*key, ask(members)))
             .filter(|(_, frames)| *frames != Frames::Agree)
             .collect();
-        if turned.is_empty() {
+        if wrong.is_empty() {
             return None;
         }
         // The frame of a text says little about its place, unless one sees the frame.
@@ -589,18 +610,22 @@ impl<'a> Scene<'a> {
                     None => Some(self.shared.deck(package).1),
                 };
                 let markup = &xml[shape.span.clone()];
-                thing.seen = letters::seen(markup, &usual.unwrap_or_default(), spot.sides);
+                thing.seen = way(letters::seen(
+                    markup,
+                    &usual.unwrap_or_default(),
+                    spot.sides,
+                ));
             }
             Some(thing)
         });
-        turned.retain(|(key, frames)| {
+        wrong.retain(|(key, frames)| {
             let things = on(&things, &order[key]);
             *frames == Frames::Contradict || slide_order::wrong(&things, size, &mut work)
         });
-        if turned.is_empty() {
+        if wrong.is_empty() {
             return None;
         }
-        for (key, _) in turned {
+        for (key, _) in wrong {
             let members = order.get_mut(&key)?;
             let Some(read) = slide_order::read(&on(&things, members), size, &mut work) else {
                 continue;
@@ -808,9 +833,41 @@ fn reach(spots: &[Option<Spot>]) -> [f64; 2] {
     [2, 3].map(|side| (spots.iter().flatten()).fold(1.0, |far, spot| spot.sides[side].max(far)))
 }
 
+/// Whether one reads a slide from the right to the left: most of its letters are of a script that runs
+/// this way, or stand in upright lines, which follow one another from the right as well.
+fn leftward(xml: &str) -> bool {
+    let (mut balance, mut upright, mut text) = (0_i64, false, false);
+    let mut tags = Tags::new(xml, false);
+    while let Ok(event) = tags.read_event() {
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
+                "txBody" => upright = false,
+                "bodyPr" => {
+                    let lines = tag.try_get_attribute("vert").ok().flatten();
+                    upright = lines.is_some_and(|lines| lines.value.trim() == UPRIGHT);
+                }
+                "t" => text = true,
+                _ => {}
+            },
+            Event::End(tag) if tag.local_name().as_ref() == "t" => text = false,
+            Event::Text(words) if text => {
+                // The vowels of a verse of the Quran are signs on its letters.
+                let letters = words.chars().filter(|own| own.is_alphabetic());
+                for letter in letters.filter(|own| !is_combining_mark(*own)) {
+                    let from_right = upright || right_to_left(letter);
+                    balance += if from_right { 1 } else { -1 };
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    balance > 0
+}
+
 /// What a shape is for the order of reading, if it says or shows something at this spot. A foot stands
 /// behind all others anyway.
-fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
+fn thing(shape: &Shape, spot: &Spot, size: [f64; 2], frame: [f64; 4]) -> Option<Thing> {
     use Family::{Date, Foot, Head, Number, Title};
     let family = shape.holder.map(|(family, _)| family);
     if matches!(family, Some(Head | Foot | Date | Number)) || shape.number && !shape.words {
@@ -829,8 +886,8 @@ fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
         Kind::Group | Kind::Line => return None,
     };
     Some(Thing {
-        frame: spot.sides,
-        seen: spot.sides,
+        frame,
+        seen: frame,
         words: shape.filled || shape.kind == Kind::Other,
         picture,
         title: shape.filled && family == Some(Title),
