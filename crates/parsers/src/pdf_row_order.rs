@@ -2,8 +2,8 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::{bullet, displayed};
-use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
+use super::compose::{Links, bullet, displayed};
+use super::{clean_key, contents, links, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
     layout::TextSpan,
@@ -20,6 +20,8 @@ struct Cell<'a> {
     /// Its runs, each with whether it goes on the last word. None if it has several lines.
     runs: Vec<(&'a TextSpan, bool)>,
     text: String,
+    /// Its words with the addresses to which they lead, each word for itself.
+    linked: Option<String>,
 }
 
 struct Line<'a> {
@@ -50,8 +52,12 @@ impl contents::Printed for Line<'_> {
 }
 
 impl Cell<'_> {
-    /// Its texts with the columns that they stand over, if it holds values of several columns.
-    fn divided(&self, columns: &[(f32, f32)], least: f32) -> Option<Row<'_>> {
+    fn shown(&self) -> &str {
+        self.linked.as_deref().unwrap_or(&self.text)
+    }
+
+    /// Where each of its words begins and ends.
+    fn inks(&self) -> Option<Vec<(f32, f32)>> {
         let mut inks: Vec<(f32, f32)> = vec![];
         for &(run, joined) in &self.runs {
             let mut words = paint::words(run)?.into_iter();
@@ -60,10 +66,13 @@ impl Cell<'_> {
             }
             inks.extend(words);
         }
-        let words: Vec<&str> = self.text.split_whitespace().collect();
-        if words.len() != inks.len() {
-            return None;
-        }
+        (self.text.split_whitespace().count() == inks.len()).then_some(inks)
+    }
+
+    /// Its texts with the columns that they stand over, if it holds values of several columns.
+    fn divided(&self, columns: &[(f32, f32)], least: f32) -> Option<Row<'_>> {
+        let inks = self.inks()?;
+        let words: Vec<&str> = self.shown().split_whitespace().collect();
         let only = |ink: &(f32, f32)| {
             let mut under = (0..columns.len()).filter(|&k| overlap(columns[k], *ink) > least);
             under.next().filter(|_| under.next().is_none())
@@ -148,11 +157,64 @@ impl Line<'_> {
     }
 
     fn string(&self, divider: &str) -> String {
-        self.cells
-            .iter()
-            .map(|v| v.text.as_str())
-            .collect::<Vec<_>>()
-            .join(divider)
+        let cells: Vec<_> = self.cells.iter().map(|cell| cell.text.as_str()).collect();
+        cells.join(divider)
+    }
+
+    /// Its text with the addresses to which its words lead.
+    fn shown(&self, divider: &str) -> String {
+        let cells: Vec<_> = self.cells.iter().map(Cell::shown).collect();
+        cells.join(divider)
+    }
+
+    /// Looks for the addresses to which its words lead: those of the areas over them, and those
+    /// that are themselves among the `known` ones of the view.
+    fn link(&mut self, links: &Links, known: &HashSet<&str>) {
+        let sign = |c: char| !c.is_alphanumeric() && c != '/';
+        let y = self.y + 0.3 * self.em;
+        for cell in &mut self.cells {
+            let near = links.near(cell.ink.0, cell.ink.1, y);
+            let inks = (!near.is_empty()).then(|| cell.inks()).flatten();
+            let mut found = false;
+            let linked = cell.text.split_whitespace().enumerate().map(|(n, word)| {
+                let bare = word.trim_matches(sign);
+                let from = word.len() - word.trim_start_matches(sign).len();
+                let ink = inks.as_ref().map(|inks| inks[n]);
+                let over = ink.and_then(|ink| {
+                    let middle = (ink.0 + ink.1) / 2.;
+                    near.iter()
+                        .find(|(area, _)| area.x <= middle && middle <= area.x + area.width)
+                });
+                let (from, to, address) = if let (Some((area, at)), Some(ink)) = (over, ink) {
+                    // The signs around an address can stand outside of its area.
+                    let from = if ink.0 < area.x - 1. { from } else { 0 };
+                    let to = if ink.1 > area.x + area.width + 1. {
+                        word.trim_end_matches(sign).len()
+                    } else {
+                        word.len()
+                    };
+                    (from, to, links.address(*at))
+                } else if let Some(address) = known.get(bare) {
+                    (from, from + bare.len(), *address)
+                } else if let Some(address) = known.get(format!("mailto:{bare}").as_str()) {
+                    (from, from + bare.len(), *address)
+                } else {
+                    return word.to_owned();
+                };
+                if from >= to {
+                    return word.to_owned();
+                }
+                found = true;
+                format!(
+                    "{}[{}]({address}){}",
+                    &word[..from],
+                    &word[from..to],
+                    &word[to..]
+                )
+            });
+            let linked = linked.collect::<Vec<_>>().join(" ");
+            cell.linked = found.then_some(linked);
+        }
     }
 }
 
@@ -253,10 +315,10 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
                 if let Some(parts) = parts.filter(free) {
                     out.extend(parts);
                 } else if matches!(wide[..], [true]) {
-                    out.push((0, Cow::Borrowed(&*cell.text)));
+                    out.push((0, Cow::Borrowed(cell.shown())));
                 } else {
                     let from = out.last().map_or(0, |last| last.0 + 1);
-                    out.push((over(cell, from)?, Cow::Borrowed(&*cell.text)));
+                    out.push((over(cell, from)?, Cow::Borrowed(cell.shown())));
                 }
             }
             Some(out)
@@ -405,6 +467,7 @@ fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
                 ink: drawn,
                 runs: vec![(s, false)],
                 text: t.to_owned(),
+                linked: None,
             };
             row.cells.insert(at, cell);
         }
@@ -466,12 +529,17 @@ fn bare(text: &str) -> String {
     text.chars().filter(left).collect()
 }
 
+/// The letters and signs of a line of a view, without its marks and the addresses of its links.
+fn letters(line: &str) -> String {
+    bare(unmarked(&links::apart(line).0))
+}
+
 /// The paragraphs and items of a view without its tables, sorted by their letters and signs. Each
 /// stands in a line of its own.
 fn paragraphs(view: &str) -> Vec<(String, &str)> {
     let lines = view.lines().map(str::trim);
     let plain = lines.filter(|line| !line.starts_with(['|', '<']));
-    let keyed = plain.map(|line| (bare(unmarked(line)), line));
+    let keyed = plain.map(|line| (letters(line), line));
     let mut known: Vec<_> = keyed.filter(|(key, _)| !key.is_empty()).collect();
     known.sort();
     known
@@ -488,7 +556,7 @@ fn titles<'a>(
     let mut found: HashMap<usize, &str> = HashMap::new();
     let headings = views.into_iter().flat_map(str::lines);
     let headings = headings.map(str::trim).filter(|line| line.starts_with('#'));
-    let keyed = headings.map(|title| (bare(unmarked(title)), title));
+    let keyed = headings.map(|title| (letters(title), title));
     let headings: Vec<_> = keyed.take(TITLES).collect();
     // Whether another title begins within these lines and goes on behind them.
     let cut = |parts: &[usize]| {
@@ -549,7 +617,7 @@ fn paragraph<'a>(
 ) -> Option<(&'a str, usize)> {
     // The hyphen at the end of a line can be gone.
     let stem = |line: &str| line.trim_end_matches('-').len();
-    let first = bare(unmarked(&lines.first()?.1));
+    let first = letters(&lines.first()?.1);
     let start = &first[..stem(&first)];
     if start.is_empty() {
         return None;
@@ -786,7 +854,11 @@ pub(super) fn recover(
     current: &str,
     values: &pdf_numbers::Values,
     painted: impl FnOnce() -> Option<String>,
+    links: impl FnOnce() -> Links,
 ) -> Option<String> {
+    let view = current;
+    let (current, addresses) = links::apart(view);
+    let current = current.as_ref();
     if !(10..=5000).contains(&spans.len())
         || current.len() > 64_000
         || current.contains("](")
@@ -858,18 +930,23 @@ pub(super) fn recover(
     for row in &mut rows {
         row.entry = row.digits && entry(&row.string(" "));
     }
+    if !addresses.is_empty() {
+        let links = links();
+        let upright = rows.iter_mut().filter(|row| row.axis == 0);
+        upright.for_each(|row| row.link(&links, &addresses));
+    }
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
-    let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
-    let keyed = |line: String| (bare(&line), line);
-    let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
+    let known = [painted.as_deref().unwrap_or_default(), view].map(paragraphs);
+    let keyed = |row: &Line| (bare(&row.string(" ")), row.shown(" "));
+    let lines: Vec<_> = rows.iter().map(keyed).collect();
     // The lines above the first row with columns are none of the table.
     let mut above = true;
     let free = rows.iter().zip(&table).map(|(row, &inside)| {
         above = inside.is_none() || above && row.cells.len() < 2;
         above
     });
-    let views = [current, painted.as_deref().unwrap_or_default()];
+    let views = [view, painted.as_deref().unwrap_or_default()];
     let free: Vec<_> = free.collect();
     let titles = titles(&lines, &free, views);
     let headings = |text: &str| -> Vec<String> {
@@ -879,17 +956,20 @@ pub(super) fn recover(
     let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
     // One that only one of the two readings shows can be a row of the table.
     let mut wanted = headings(current);
-    if let Some(other) = painted.as_deref().map(headings) {
+    if let Some(other) = painted
+        .as_deref()
+        .map(|other| headings(&links::apart(other).0))
+    {
         wanted.retain(|heading| holds(&other, heading));
     }
     let mut asides: HashMap<usize, String> = HashMap::new();
     if !wanted.is_empty() {
         let lines = views.into_iter().flat_map(str::lines).map(str::trim);
         let lines = lines.filter(|line| line.starts_with('#')).take(TITLES);
-        let known: Vec<_> = lines.map(|title| (bare(unmarked(title)), title)).collect();
+        let known: Vec<_> = lines.map(|title| (letters(title), title)).collect();
         for (i, row) in rows.iter().enumerate().filter(|&(i, _)| free[i]) {
             let found = beside(row, &known).filter(|found| {
-                let mut keys = found.iter().map(|title| clean_key(title));
+                let mut keys = found.iter().map(|title| clean_key(&links::apart(title).0));
                 keys.any(|key| wanted.contains(&key))
             });
             asides.extend(found.map(|found| (i, found.join("\n\n"))));
@@ -902,7 +982,20 @@ pub(super) fn recover(
             let title = titles.get(&at).copied();
             let title = title.or_else(|| asides.get(&at).map(String::as_str));
             let title = title.map(|title| (title, 1));
-            let known = || known.iter().find_map(|k| paragraph(&lines[at..to], k));
+            let whole = |&(text, count): &(&str, usize)| {
+                let shown = links::apart(text).1;
+                let mut own = lines[at..at + count]
+                    .iter()
+                    .map(|line| links::apart(&line.1).1);
+                own.all(|own| own.is_subset(&shown))
+            };
+            let known = || {
+                let found = known.iter().map(|k| paragraph(&lines[at..to], k));
+                let found: Vec<_> = found.flatten().collect();
+                // One of the readings can have a text without its links.
+                let linked = found.iter().position(whole).unwrap_or(0);
+                found.into_iter().nth(linked)
+            };
             let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
             at += count;
             if paragraph.is_empty() {
@@ -936,7 +1029,7 @@ pub(super) fn recover(
                 let more = (at + 1..end).take_while(|&i| contents::goes_on(&rows, i));
                 let next = at + 1 + more.count();
                 if rows[next - 1].entry {
-                    let lines: Vec<_> = rows[at..next].iter().map(|r| r.string(" ")).collect();
+                    let lines: Vec<_> = rows[at..next].iter().map(|r| r.shown(" ")).collect();
                     text.push_str(&lines.join(" "));
                 } else {
                     plain(at, next, &mut text);
@@ -984,7 +1077,7 @@ pub(super) fn recover(
                     if j > 0 {
                         text.push_str(" | ");
                     }
-                    escape(&cell.text, &mut text);
+                    escape(cell.shown(), &mut text);
                 }
                 text.push_str(" |");
             }
@@ -995,6 +1088,17 @@ pub(super) fn recover(
         plain(at, end, &mut text);
         at = end;
     }
+    let mut gone: Vec<_> = {
+        let written = links::apart(&text).1;
+        let gone = addresses
+            .iter()
+            .filter(|&address| !written.contains(address));
+        gone.copied().collect()
+    };
+    gone.sort_unstable();
+    let text = relinked(text, &gone)?;
+    let linked = links::joined(&text).unwrap_or(text);
+    let text = links::apart(&linked).0;
     // No heading goes into the table.
     let titles = headings(&text);
     // The first view can join two numbers of a row to one that the page does not show.
@@ -1022,9 +1126,26 @@ pub(super) fn recover(
         // A converter can place a row inside its inferred grid and again in
         // adjacent prose. Only discard a duplicate if each original digit
         // run is still separately visible and all protected amounts survive.
-        && !(current.contains("|---") && preserves_runs(current, &text, &lines))
+        && !(current.contains("|---") && preserves_runs(current, &text, &rows))
     {
         return None;
+    }
+    drop(text);
+    Some(linked)
+}
+
+/// The text with a link on the words of each of these addresses. The second reading leaves an
+/// address that the page shows without a link. None if the text does not show one of them.
+fn relinked(mut text: String, addresses: &[&str]) -> Option<String> {
+    let part = |c: char| c.is_alphanumeric() || "[]()/@-_.%".contains(c);
+    for address in addresses {
+        let shown = address.strip_prefix("mailto:").unwrap_or(address);
+        let alone = |&(at, _): &(usize, &str)| {
+            let after = || text[at + shown.len()..].trim_start_matches('.');
+            !text[..at].ends_with(part) && !after().starts_with(part)
+        };
+        let (at, _) = text.match_indices(shown).find(alone)?;
+        text.replace_range(at..at + shown.len(), &format!("[{shown}]({address})"));
     }
     Some(text)
 }
@@ -1040,12 +1161,13 @@ fn escape(cell: &str, text: &mut String) {
 
 /// Whether each number of a view is in the text of these lines too. One that the view has put
 /// together from the end of a line and the beginning of another one is none.
-fn preserves_runs(before: &str, after: &str, lines: &[(String, String)]) -> bool {
+fn preserves_runs(before: &str, after: &str, rows: &[Line]) -> bool {
     let digit = |c: char| c.is_ascii_digit();
     let split = |c: char| !digit(c);
     let runs: HashSet<_> = after.split(split).filter(|s| !s.is_empty()).collect();
     let (mut ends, mut starts) = (HashSet::new(), HashSet::new());
-    for (_, line) in lines {
+    let lines: Vec<String> = rows.iter().map(|row| row.string(" ")).collect();
+    for line in &lines {
         ends.insert(&line[line.trim_end_matches(digit).len()..]);
         starts.insert(&line[..line.len() - line.trim_start_matches(digit).len()]);
     }
@@ -1071,6 +1193,7 @@ mod tests {
             ink: (start, end),
             runs: vec![],
             text: text.to_owned(),
+            linked: None,
         };
         Line {
             axis: 0,
@@ -1306,14 +1429,13 @@ mod tests {
 
     #[test]
     fn a_number_made_of_two_lines_is_not_missed() {
-        let line = |text: &str| (String::new(), text.to_owned());
         let lines = [
             "in the years 2000:01–2007:07",
             "3 (13)",
             "45 67",
             "Total 12",
         ]
-        .map(line);
+        .map(|text| printed(&[(50., 200., text)], 700., 9.));
         let keeps =
             |view: &str| preserves_runs(view, "2000:01–2007:07 | 3 (13) | 45 67 | 12", &lines);
         assert!(keeps("in the years 2000:01–2007:073 (13)"));
@@ -1321,5 +1443,27 @@ mod tests {
         // The two parts stand in one line, or in the other order.
         assert!(!keeps("4567"));
         assert!(!keeps("312"));
+    }
+
+    #[test]
+    fn an_address_that_the_page_shows_gets_its_link_back() {
+        let text =
+            "Write to ann@quay.example, not to joann@quay.example.eu, or see www.quay.example.";
+        let linked = relinked(
+            text.to_owned(),
+            &["mailto:ann@quay.example", "www.quay.example"],
+        );
+        assert_eq!(
+            linked.as_deref(),
+            Some(
+                "Write to [ann@quay.example](mailto:ann@quay.example), not to joann@quay.example.eu, \
+                 or see [www.quay.example](www.quay.example)."
+            )
+        );
+        assert_eq!(
+            relinked(text.to_owned(), &["https://quay.example/boats"]),
+            None
+        );
+        assert_eq!(relinked(text.to_owned(), &["quay.example"]), None);
     }
 }

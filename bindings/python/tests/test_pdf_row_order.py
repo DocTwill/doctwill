@@ -131,10 +131,11 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing, titles=(), below=""):
+def in_runs(path, count, years, *, size, step, missing, titles=(), below="", more=None):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
     Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
-    stand above it, and `below` stands below them, but is painted after the first one."""
+    stand above it, and `below` stands below them, but is painted after the first one. `more` gets the page
+    and the baseline of each row, to paint something else on it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     page.setFont("Helvetica-Bold", 20)
     for i, title in enumerate(titles, 1):
@@ -173,6 +174,8 @@ def in_runs(path, count, years, *, size, step, missing, titles=(), below=""):
             gap = pitch - width - page.stringWidth(" ", "Helvetica", size)
             page.drawString(left + pitch * (at - 1), y, " ".join(row[at:end]), wordSpace=gap)
             at = end
+    if more:
+        more(page, [710 - step * i for i in range(len(rows))])
     page.save()
     return rows
 
@@ -693,3 +696,36 @@ def test_two_titles_beside_each_other_leave_the_rows_whole(tmp_path, sizes):
     words = " ".join(text.replace("|", " ").split())
     for label, lines in sheet:
         assert f"{label} {lines[0].replace('|', ' ')}".strip() in words
+
+
+def test_the_rows_of_a_page_with_links_keep_their_values(tmp_path):
+    """The names of the towns, a paragraph and a typed address are links; the rows are read as on any other page."""
+    path = tmp_path / "links.pdf"
+    note = ["The towns send their figures to the office", "once in every year, before the first of May."]
+
+    def more(page, feet):
+        for i, y in enumerate(feet):
+            if i not in (0, 8):
+                page.linkURL(f"https://example.org/town/{i}", (40, y - 1, 84, y + 5), relative=0, thickness=0)
+        page.setFont("Helvetica", 9)
+        y = feet[-1] - 40
+        for line in note:
+            page.drawString(40, y, line)
+            page.linkURL("https://example.org/office", (40, y - 2, 230, y + 8), relative=0, thickness=0)
+            y -= 11
+        page.drawString(40, y - 20, "Write to clerk@harbour.example or see www.harbour.example/figures for more.")
+
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", doc.content)
+    assert tables(plain) == [rows]
+    links = {}
+    for words, address in re.findall(r"\[([^\]]*)\]\(([^)]*)\)", doc.content):
+        links.setdefault(address, []).append(words)
+    towns = {f"https://example.org/town/{i}": row[0] for i, row in enumerate(rows) if i not in (0, 8)}
+    assert {address for address in links if "/town/" in address} == towns.keys()
+    assert all(name.startswith(" ".join(links[address])) for address, name in towns.items())
+    assert " ".join(links["https://example.org/office"]) == " ".join(note)
+    assert links["mailto:clerk@harbour.example"] == ["clerk@harbour.example"]
+    assert "for more." in plain
