@@ -666,6 +666,8 @@ struct View<'p> {
     media: (f32, f32, f32, f32),
     spans: Vec<TextSpan>,
     slanted: Vec<(Rect, String)>,
+    /// Whether the page itself paints slanted lines, and not only a field of it.
+    crossed: bool,
     drawings: std::sync::Arc<Vec<Vec<TextSpan>>>,
     sheet: Option<Sheet>,
     /// Whether ruled tables decide how the page is read, and these tables.
@@ -703,6 +705,7 @@ impl<'p> View<'p> {
         let media = declared.unwrap_or(PdfDocument::LETTER);
         let (mut spans, side, rest) = pdf.page_layout(i).map_err(invalid)?;
         let (drawings, raised) = (rest.drawings, rest.raised);
+        let crossed = side.iter().any(|s| !s.is_stamp());
         let slanted = doctwill_pdf::layout::slanted_lines(side);
         let points = super::pdf_points::mend(pdf, i, &mut spans);
         let size = (media.2 - media.0, media.3 - media.1);
@@ -729,7 +732,7 @@ impl<'p> View<'p> {
         let text = points.text(&spans, text);
         // A second reading of the whole stream would put the diagonal
         // text back into the body, then print it again below.
-        let clear = slanted.is_empty() && drawings.is_empty();
+        let clear = !crossed && drawings.is_empty();
         let doubt = (clear && readable(pdf, &text))
             .then(|| Doubt::of(&spans, &text, &pdf.cached_page_content(i).ok()?))
             .flatten();
@@ -745,6 +748,7 @@ impl<'p> View<'p> {
             media,
             spans,
             slanted,
+            crossed,
             drawings,
             sheet,
             ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
@@ -790,7 +794,7 @@ impl<'p> View<'p> {
         }
         if all && !self.empty() {
             let (x, y, x2, y2) = self.media;
-            let clear = self.slanted.is_empty() && self.drawings.is_empty();
+            let clear = !self.crossed && self.drawings.is_empty();
             let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
@@ -1356,6 +1360,7 @@ fn write<'p>(
             media: (x, y, x2, y2),
             spans,
             slanted,
+            crossed,
             drawings,
             mut sheet,
             ruled: direct_grid,
@@ -1372,6 +1377,7 @@ fn write<'p>(
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
+        super::visibility::left_out(out, "text", pdf.hidden_fields(i));
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);
@@ -1568,7 +1574,7 @@ fn write<'p>(
         if !read && !empty {
             let page_start = out.doc.content.len();
             let settled = settled.unwrap_or_else(|| {
-                let clear = slanted.is_empty() && drawings.is_empty();
+                let clear = !crossed && drawings.is_empty();
                 let own = (&*spans, (x2 - x, height), clear && !second);
                 let tables = (sheet.take(), regions);
                 Settled::of(pdf, i, own, &md, tables, cell_limit, &mut lock(secondary))

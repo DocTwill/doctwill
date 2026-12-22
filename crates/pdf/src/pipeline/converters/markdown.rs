@@ -672,6 +672,10 @@ impl MarkdownOutputConverter {
         // ("1.1 Foo") and years ("1986") are not promoted to lists.
         let line_changed = gap > current.span.font_size * 0.5;
         if line_changed {
+            // Modified by DocTwill: no line goes on behind a box to tick.
+            if crate::extractors::forms::ends_in_box(&previous.span.text) {
+                return true;
+            }
             let cur_text = current.span.text.trim_start();
             let cur_starts_list = Self::is_bullet_span(cur_text)
                 || Self::starts_with_bullet(cur_text)
@@ -767,6 +771,10 @@ impl MarkdownOutputConverter {
         // 200 chars is ~35 words, which safely accommodates long wrapped titles
         // while excluding paragraph-length runs that share a larger font.
         if !(2..=10 * most).contains(&text_len) {
+            return false;
+        }
+        // A line with a box to tick asks for something, however large its letters are.
+        if crate::extractors::forms::has_box(trimmed) {
             return false;
         }
         // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
@@ -1622,6 +1630,8 @@ impl MarkdownOutputConverter {
                     && !marks.leads(&sorted, idx)
                     && mark.is_none()
                     && footnote_marker_label.is_none()
+                    // Modified by DocTwill: a box to tick asks for an answer or gives one.
+                    && !crate::extractors::forms::has_box(t)
                 {
                     let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
                     let rtl_separator = carries_space && {
