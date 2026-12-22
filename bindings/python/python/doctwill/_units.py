@@ -23,7 +23,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
-from ._index import _ADDRESS, passage, project, table
+from ._index import _ADDRESS, LITERAL, passage, project, table, unlinked
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
@@ -858,6 +858,9 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
     marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the rows that name the
     group of its first row."""
+    if packet.get("kind") not in LITERAL:
+        # The heading that a later unit repeats reads as it does in the first one.
+        lead = [unlinked(line) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:
