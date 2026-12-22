@@ -912,14 +912,31 @@ impl Drawing<'_> {
                 let narrow = if stored.is_some() { 1. } else { 0.8 };
                 self.fits(area, t, body(length * narrow))
             });
-        let piece = words::Piece {
-            text: letters,
-            start,
+        let piece = |letters: &str, body: sight::Body| words::Piece {
+            text: letters.to_owned(),
+            start: body.start,
             along,
-            length,
+            length: body.length,
             height: size,
         };
-        self.lettered(piece, reach, fits, below);
+        // Of a run that is cut, the words that stand inside still show. A run that is read from
+        // right to left does not say which those are.
+        let backwards = text.flags & 0x80 != 0 || align & 0x100 != 0;
+        let (parts, rest) = if backwards || fits && self.clear(reach) {
+            Default::default()
+        } else {
+            let area = text.area.filter(|_| text.flags & 4 != 0);
+            let within = |body| area.is_none_or(|area| self.fits(area, t, body));
+            self.uncut(&letters, &text.advances, known, within)
+        };
+        if parts.is_empty() {
+            self.lettered(piece(&letters, known), reach, fits, below);
+            return Ok(());
+        }
+        for (part, body) in parts {
+            self.lettered(piece(&letters[part], body), body, true, below);
+        }
+        self.concealed(rest);
         Ok(())
     }
 }
