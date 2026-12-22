@@ -135,7 +135,11 @@ impl FontInfo {
                 table.glyph_index(byte)?.0
             }
         };
-        if gid == 0 {
+        // Glyph 0 stands for any glyph that is missing. It proves a blank only
+        // where the file itself gives the code that name, as Ghostscript 8 does
+        // with the blank: then no other glyph was meant.
+        let named = |byte| self.diff_glyph_names.get(&byte).map(String::as_str);
+        if gid == 0 && (self.subtype == "Type0" || named(cid as u8) != Some(".notdef")) {
             return None;
         }
         let blank = if let Some(table) = cff(data) {
