@@ -488,8 +488,8 @@ pub(super) struct Scene<'a> {
     /// The placeholders of its layout, and its pictures by their relationships.
     layout: Option<Arc<Holders>>,
     images: Option<BTreeMap<String, String>>,
-    /// Whether one reads it from the right to the left.
-    leftward: bool,
+    /// The side from which one reads it.
+    side: Side,
     /// The pictures that show on each slide.
     pub pictures: HashMap<String, Vec<Picture>>,
 }
@@ -501,7 +501,7 @@ impl<'a> Scene<'a> {
             part: String::new(),
             layout: None,
             images: None,
-            leftward: false,
+            side: Side::Left,
             pictures: HashMap::new(),
         }
     }
@@ -521,7 +521,7 @@ impl<'a> Scene<'a> {
         shapes: &[Shape],
         backward: bool,
     ) -> Look {
-        self.leftward = backward && leftward(xml);
+        self.side = if backward { side(xml) } else { Side::Left };
         let deck = self.shared.deck(package).0;
         let spots = self.spots(package, shapes);
         let Some(size) = deck else {
@@ -574,8 +574,12 @@ impl<'a> Scene<'a> {
         size: [f64; 2],
     ) -> Option<Order> {
         // Who reads from the right to the left finds everything as in a mirror.
-        let leftward = self.leftward;
-        let way = |[left, top, right, bottom]: [f64; 4]| match leftward {
+        let mirrored = match self.side {
+            Side::Left => false,
+            Side::Right => true,
+            Side::Unsure => return None,
+        };
+        let way = |[left, top, right, bottom]: [f64; 4]| match mirrored {
             true => [size[0] - right, top, size[0] - left, bottom],
             false => [left, top, right, bottom],
         };
@@ -833,10 +837,21 @@ fn reach(spots: &[Option<Spot>]) -> [f64; 2] {
     [2, 3].map(|side| (spots.iter().flatten()).fold(1.0, |far, spot| spot.sides[side].max(far)))
 }
 
-/// Whether one reads a slide from the right to the left: most of its letters are of a script that runs
-/// this way, or stand in upright lines, which follow one another from the right as well.
-fn leftward(xml: &str) -> bool {
-    let (mut balance, mut upright, mut text) = (0_i64, false, false);
+/// The side from which one reads a slide.
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+    /// Nobody can tell, so the order of the file stands.
+    Unsure,
+}
+
+/// One reads a slide from the right if most of its letters are of a script that runs this way, or stand in
+/// upright lines, which follow one another from the right as well. A paragraph can say so of itself, but
+/// programs leave that word on English ones. Where it alone tips the scale nobody can tell.
+fn side(xml: &str) -> Side {
+    let (mut right, mut said, mut left) = (0_usize, 0_usize, 0_usize);
+    let (mut upright, mut says, mut text) = (false, false, false);
     let mut tags = Tags::new(xml, false);
     while let Ok(event) = tags.read_event() {
         match event {
@@ -846,6 +861,8 @@ fn leftward(xml: &str) -> bool {
                     let lines = tag.try_get_attribute("vert").ok().flatten();
                     upright = lines.is_some_and(|lines| lines.value.trim() == UPRIGHT);
                 }
+                "p" => says = false,
+                "pPr" => says = from_right(tag.attributes_raw()),
                 "t" => text = true,
                 _ => {}
             },
@@ -854,15 +871,30 @@ fn leftward(xml: &str) -> bool {
                 // The vowels of a verse of the Quran are signs on its letters.
                 let letters = words.chars().filter(|own| own.is_alphabetic());
                 for letter in letters.filter(|own| !is_combining_mark(*own)) {
-                    let from_right = upright || right_to_left(letter);
-                    balance += if from_right { 1 } else { -1 };
+                    *match (upright || right_to_left(letter), says) {
+                        (true, _) => &mut right,
+                        (_, true) => &mut said,
+                        _ => &mut left,
+                    } += 1;
                 }
             }
             Event::Eof => break,
             _ => {}
         }
     }
-    balance > 0
+    if right > said + left {
+        Side::Right
+    } else if right + said >= left.max(1) {
+        Side::Unsure
+    } else {
+        Side::Left
+    }
+}
+
+/// Whether these attributes of a paragraph say that it runs from the right.
+pub(super) fn from_right(attributes: &str) -> bool {
+    let value = attributes.split_once("rtl=").map(|(_, value)| value);
+    value.is_some_and(|value| matches!(value.as_bytes().get(1), Some(b'1' | b't')))
 }
 
 /// What a shape is for the order of reading, if it says or shows something at this spot. A foot stands

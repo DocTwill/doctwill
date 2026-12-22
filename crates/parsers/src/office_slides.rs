@@ -8,7 +8,7 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Look, Order, Scene, Shared, UPRIGHT};
+use super::scene::{Cover, Family, Look, Order, Scene, Shared, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
 use crate::symbol_fonts::{self, Font};
@@ -2276,6 +2276,10 @@ fn begin(
         "txBody" => Role::Body(matches!(open[parent].role, Role::Shape { .. })),
         "bodyPr" => {
             found.backward |= tag.attributes_raw().contains(UPRIGHT);
+            Role::Other
+        }
+        "pPr" => {
+            found.backward |= from_right(tag.attributes_raw());
             Role::Other
         }
         "p" if matches!(open[parent].role, Role::Body(_)) => Role::Paragraph,

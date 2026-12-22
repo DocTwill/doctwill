@@ -131,6 +131,19 @@ def test_a_slide_that_is_read_from_the_right_to_the_left(case):
     assert lines(head, *grid) == ["## 2026", *(f"{first} {at}" for at in range(4))]
 
 
+def test_where_only_the_paragraphs_say_from_the_right_the_file_decides():
+    # English words, but the paragraphs say that they run from the right.
+    left, right = leaning("Budget of the year", LEFT), leaning("Number of the staff", RIGHT)
+    assert lines(left, right) == ["Budget of the year", "Number of the staff"]
+    assert lines(right, left) == ["Number of the staff", "Budget of the year"]
+    # One such paragraph among many others is a leftover.
+    below = shape(BELOW, (500, 5600, 8200, 500))
+    assert lines(right, left.replace(' algn="r" rtl="1"', ""), below)[:2] == [
+        "Budget of the year",
+        "Number of the staff",
+    ]
+
+
 def test_some_words_from_the_right_do_not_turn_a_slide():
     left = "The left column of a slide in English"
     # The points of the second one are no letters.
