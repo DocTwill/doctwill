@@ -378,7 +378,7 @@ fn nested_links(xml: &str) -> Edits {
 fn table_titles(xml: &str) -> Edits {
     const NAME: &str = "tblCaption";
     let mut edits = Edits::new();
-    if !xml.contains(NAME) {
+    if memchr::memmem::find(xml.as_bytes(), NAME.as_bytes()).is_none() {
         return edits;
     }
     let mut reader = Tags::new(xml, true);
