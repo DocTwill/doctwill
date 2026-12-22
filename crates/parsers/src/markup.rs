@@ -10,6 +10,7 @@ mod shallow;
 mod sheets;
 mod spreadsheetml;
 mod unseen;
+pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
@@ -20,7 +21,7 @@ use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
 pub(super) use rtf::rtf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub(super) use xml::xml;
 
 /// Elements that hold one paragraph in common vocabularies.
@@ -186,6 +187,8 @@ struct Words<'a> {
     text: String,
     /// Tables inside, which are rendered on their own.
     tables: Vec<Node<'a>>,
+    /// How long the text was at each of them
+    places: Vec<usize>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
     /// Tell the signs around words that look different from the words of the file, for a writer that
@@ -445,6 +448,7 @@ impl<'a> Node<'a> {
         }
         if self.table() {
             words.tables.push(self.clone());
+            words.places.push(words.text.len());
             return Ok(());
         }
         let tag = self.tag();
@@ -610,13 +614,15 @@ fn blank(text: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Plan {
+struct Plan<T = ()> {
     headers: usize,
     caption: String,
     rows: Vec<Vec<(usize, String)>>,
+    /// What else its reader asked of each cell in the rows, in their order
+    more: Vec<T>,
     columns: usize,
     spans: Vec<Merge>,
-    nested: Vec<(usize, usize, Plan)>,
+    nested: Vec<(usize, usize, Plan<T>)>,
     repaired: bool,
     hidden_cols: usize,
 }
@@ -696,8 +702,15 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     head
 }
 
-impl Plan {
-    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+impl<T: Default> Plan<T> {
+    /// Places the cells of a table. `more` gets each cell that holds something, and its text.
+    fn lay(
+        node: &Node,
+        left: &mut usize,
+        limits: Limits,
+        depth: usize,
+        more: &mut impl FnMut(&Node, &str) -> T,
+    ) -> Result<Self> {
         if depth > 24 {
             return Err(Error::Limit("nested_tables", 24));
         }
@@ -844,10 +857,11 @@ impl Plan {
                             plan.nested.push((
                                 r + 1,
                                 c + 1,
-                                Self::build(&child, left, limits, depth + 1)?,
+                                Self::lay(&child, left, limits, depth + 1, more)?,
                             ));
                         }
                         if !value.is_empty() {
+                            plan.more.push(more(&cell, &value));
                             values.push((c, value))
                         }
                     } else {
@@ -869,10 +883,11 @@ impl Plan {
                                 plan.nested.push((
                                     r + 1,
                                     new_c + 1,
-                                    Self::build(&child, left, limits, depth + 1)?,
+                                    Self::lay(&child, left, limits, depth + 1, more)?,
                                 ));
                             }
                             if !value.is_empty() {
+                                plan.more.push(more(&cell, &value));
                                 values.push((new_c, value));
                             }
                             plan.columns = plan.columns.max(new_c + vis_w);
@@ -899,6 +914,40 @@ impl Plan {
             .checked_sub(plan.columns.saturating_mul(count))
             .ok_or(Error::Limit("max_cells", limits.max_cells))?;
         Ok(plan)
+    }
+}
+
+impl Plan {
+    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+        Self::lay(node, left, limits, depth, &mut |_, _| ())
+    }
+
+    /// Whether the places of the values say what they are: rows of several values below headings,
+    /// or a label beside several rows. A name and its value in each row need no table.
+    fn places(&self) -> bool {
+        let (mut rows, mut columns) = (0, HashSet::new());
+        for row in &self.rows {
+            let filled = row.iter().filter(|(_, text)| !text.trim().is_empty());
+            let filled: Vec<usize> = filled.map(|(column, _)| *column).collect();
+            if filled.len() > 1 {
+                rows += 1;
+                columns.extend(filled);
+            }
+        }
+        let label = |merge: &Merge| {
+            let mut row = self.rows[merge.row - 1].iter();
+            merge.rowspan > 1 && row.any(|(c, text)| c + 1 == merge.column && !text.is_empty())
+        };
+        rows > 1 && (columns.len() > 2 || self.spans.iter().any(label))
+    }
+
+    /// Gives every text in the table and in those inside.
+    fn texts(&self, give: &mut impl FnMut(&str)) {
+        give(&self.caption);
+        self.rows.iter().flatten().for_each(|(_, text)| give(text));
+        for (.., child) in &self.nested {
+            child.texts(give);
+        }
     }
 
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {

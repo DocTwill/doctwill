@@ -241,6 +241,28 @@ fn xml_values_are_html_only_where_their_place_says_so() {
 }
 
 #[test]
+fn an_ampersand_in_xml_that_begins_no_reference_stands_for_itself() {
+    let load = |text: &str| {
+        let xml = format!(r#"<list><!-- a & b --><buyer at="1&2">{text}</buyer></list>"#);
+        Loader::default().load_bytes("a.xml", xml.into_bytes())
+    };
+    let doc = load("R & D at AT&T, &#53&#54 <![CDATA[x & y]]> &amp; Co.").unwrap();
+    assert!(
+        doc.content.contains("R & D at AT&T, &#53&#54 x & y & Co."),
+        "{}",
+        doc.content
+    );
+    assert!(doc.content.contains("1&2"), "{}", doc.content);
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    // With the name of a sign that only HTML knows
+    let doc = load("Fish & Chips&nbsp;5&euro;").unwrap();
+    assert!(doc.content.contains("Fish & Chips 5€"), "{}", doc.content);
+    assert_eq!(doc.warnings.len(), 1, "{:?}", doc.warnings);
+    // What is broken in another way too is refused as before.
+    assert!(load("R & D</list>").is_err());
+}
+
+#[test]
 fn xml_reads_html_character_names_but_no_entity_declarations() {
     let doc = read("a.xml", "<a><b>caf&eacute;&nbsp;1 &amp; 2</b></a>");
     assert_eq!(doc.content, "**/a**  \nb: café 1 & 2");
@@ -2613,6 +2635,46 @@ fn xml_spreadsheetml_2003_reads_sheets_formats_merges_and_hides_styles() {
         unseen(&doc),
         r#"{"sheets":1,"rows":1,"columns":1,"cells":1,"notes":1}"#
     );
+}
+
+#[test]
+fn excel_2003_xml_shows_truth_as_its_formats_say() {
+    let cell = |style: &str, value: u8| {
+        format!(r#"<Cell ss:StyleID="{style}"><Data ss:Type="Number">{value}</Data></Cell>"#)
+    };
+    let style = |id: &str, name: &str| {
+        format!(r#"<Style ss:ID="{id}"><NumberFormat ss:Format="{name}"/></Style>"#)
+    };
+    let xml = format!(
+        r#"<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles>{}{}{}</Styles><Worksheet ss:Name="S"><Table><Row>{}{}{}</Row></Table></Worksheet></Workbook>"#,
+        style("a", "Yes/No"),
+        style("b", "True/False"),
+        style("c", "On/Off"),
+        cell("a", 1),
+        cell("b", 0),
+        cell("c", 1),
+    );
+    let doc = read("a.xls", &xml);
+    assert!(
+        doc.content.contains("| Yes | False | On |"),
+        "{}",
+        doc.content
+    );
+}
+
+#[test]
+fn excel_2003_xml_that_names_its_columns_again_and_again_is_refused() {
+    let columns = |count: usize| {
+        let column = r#"<Column ss:Index="1" ss:Span="16383" ss:Hidden="1"/>"#.repeat(count);
+        let xml = format!(
+            r#"<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="S"><Table>{column}<Row><Cell><Data ss:Type="String">hidden</Data></Cell></Row></Table></Worksheet></Workbook>"#
+        );
+        Loader::default().load_bytes("a.xls", xml.into_bytes())
+    };
+    let doc = columns(64).unwrap();
+    assert!(!doc.content.contains("hidden"), "{}", doc.content);
+    let error = columns(65).unwrap_err().to_string();
+    assert!(error.contains("max_columns"), "{error}");
 }
 
 #[test]

@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+mod level;
 mod lists;
 mod split;
 use lists::{Lists, Place};
@@ -2343,6 +2344,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             return Ok(());
         }
         let mut layout = Layout::new(&self.styles, node, out.limits, depth)?;
+        layout.level(&self.styles, node)?;
         crate::visibility::left_out(out, "rows", layout.concealed.0);
         crate::visibility::left_out(out, "columns", layout.concealed.1);
         let aside = std::mem::take(&mut layout.aside);

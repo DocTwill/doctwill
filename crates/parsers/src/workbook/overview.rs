@@ -473,6 +473,8 @@ fn names(labels: &Labels<'_>, parts: &Parts) -> Option<Entry> {
     (!names.is_empty()).then_some(Entry { line, proof })
 }
 
+/// Writes the overview. Where it names all sheets, one of which the name is all that there is to say needs no passage of
+/// its own.
 pub(super) fn passage(
     maker: &mut Maker<'_>,
     labels: &Labels<'_>,
@@ -633,6 +635,7 @@ pub(super) fn passage(
     {
         return;
     }
+    maker.packets.retain(|packet| packet.kind != "sheet");
     write(maker, &head, entries);
 }
 
