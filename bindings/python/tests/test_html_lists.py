@@ -161,3 +161,35 @@ def test_a_heading_is_not_bold_as_well():
         "### **One** and **two**",
         "#### x",
     ]
+
+
+@pytest.mark.parametrize(
+    ("page", "text"),
+    [
+        (
+            "<h2>Menu<ul><li>Members</li><li>Partners</li></ul></h2><p>x</p>",
+            ["## Menu", "*   Members", "*   Partners", "x"],
+        ),
+        ("<h2><ul><li>German</li><li>English</li></ul></h2>", ["*   German", "*   English"]),
+        (
+            "<h3>Steps<br>to take<ol><li>Cut</li></ol>and more</h3>",
+            ["### Steps to take", "1.  Cut", "and more"],
+        ),
+        (
+            "<h2><b>Menu</b> of <i>parts</i><div><ul><li>Ring</li></ul></div></h2>",
+            ["## **Menu** of *parts*", "*   Ring"],
+        ),
+        ("<h2>Seals<pre>a = 1\nb = 2</pre></h2>", ["## Seals", "```", "a = 1", "b = 2", "```"]),
+        ("<h2>Seals<blockquote>as they said</blockquote></h2>", ["## Seals", "> as they said"]),
+        ("<h2>Seals<hr></h2><p>x</p>", ["## Seals", "* * *", "x"]),
+        ("<h1><table><tr><td>Seals and rings</td></tr></table></h1>", ["# Seals and rings"]),
+        (
+            "<h1><table><tr><td>Part</td><td>Mass</td></tr><tr><td>Ring</td><td>4</td></tr></table></h1>",
+            ["| Part | Mass |", "| --- | --- |", "| Ring | 4 |"],
+        ),
+        ("<h2>SEEN<ul hidden><li>LEAK</li></ul></h2>", ["## SEEN"]),
+        ("<ul><li><h3>Seals<ul><li>Ring</li></ul></h3></li></ul>", ["*   ### Seals", "    *   Ring"]),
+    ],
+)
+def test_a_list_or_a_table_ends_the_heading_around_it(page, text):
+    assert [line for line in lines(page) if line] == text

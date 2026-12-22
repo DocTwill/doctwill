@@ -10,6 +10,8 @@ use htmd::{
     element_handler::{Context, HandlerResult, Handlers},
 };
 
+type Dom<'a> = htmd::node::Node<'a>;
+
 /// Register a function for each group of elements. Tables come separately,
 /// because they need a place to leave their cells.
 pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder {
@@ -93,24 +95,52 @@ fn inline(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     Some(format!("{before}{start}{text}{end}{after}").into())
 }
 
-/// A line break does not end a heading.
+/// Whether a text begins with a block that is no paragraph. The converter escapes such signs in
+/// the words of a page.
+fn begins_block(text: &str) -> bool {
+    let entry = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let signs = ["*   ", "* * *", "> ", "```", "\0", "\u{1}"];
+    entry.len() < text.len() && entry.starts_with(".  ")
+        || signs.iter().any(|sign| text.starts_with(sign))
+}
+
+/// A line break does not end a heading, but a list or a table in it does.
 fn heading(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let block = |node: &Dom| {
+        let blocks = ["ul", "ol", "dl", "pre", "blockquote", "hr", "table"];
+        node.tag_name().is_some_and(|tag| blocks.contains(&tag))
+    };
+    if !el.context.is_inline() && el.node.find(block).is_some() {
+        let body = handlers.walk_children_content(el.node, Context::BLOCK);
+        let body = body.trim_matches('\n');
+        let (words, below) = match begins_block(body) {
+            true => ("", body),
+            false => body.split_once("\n\n").unwrap_or((body, "")),
+        };
+        let level = usize::from(el.tag.as_bytes()[1] - b'0');
+        let words = headline(&format!("{} {}", "#".repeat(level), line(words)));
+        return Some(format!("{}\n\n{below}\n\n", words.unwrap_or_default()).into());
+    }
     let text = handlers.fallback(el)?.content;
     if el.context.is_inline() || text.contains('\0') {
         return Some(text.into());
     }
-    let text = line(&text);
+    headline(&line(&text)).map(HandlerResult::from)
+}
+
+/// A heading of its own, unless it has no words
+fn headline(text: &str) -> Option<String> {
     if text.trim_matches('#').trim().is_empty() {
         return None;
     }
-    let (signs, words) = text.split_at(hashes(&text));
+    let (signs, words) = text.split_at(hashes(text));
     // A heading is bold as it is.
     let words = words.trim();
     let bold = words
         .strip_prefix("**")
         .and_then(|words| words.strip_suffix("**"))
         .filter(|words| !words.is_empty() && !words.contains("**"));
-    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)).into())
+    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)))
 }
 
 /// Headings that only their role tells from other paragraphs, and entries of lists that only
