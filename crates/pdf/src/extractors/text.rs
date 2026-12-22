@@ -2211,8 +2211,6 @@ fn is_citation_context(
 /// a single logical text span, only breaking on explicit word boundaries.
 #[derive(Debug)]
 struct TjBuffer {
-    /// A same-colour TJ emitted spans between strings in this run.
-    array_shown: bool,
     /// Accumulated Unicode text
     unicode: String,
     /// Multi-character destinations in UTF-8. Each is one painted unit.
@@ -2457,7 +2455,6 @@ impl TjBuffer {
         let text_pos = state.text_matrix.transform_point(0.0, 0.0);
         let user_pos = state.ctm.transform_point(text_pos.x, text_pos.y);
         Self {
-            array_shown: false,
             unicode: String::new(),
             clusters: Vec::new(),
             origins: Vec::new(),
@@ -7768,7 +7765,6 @@ impl<'doc> TextExtractor<'doc> {
                                         // return text space, and their offset is 0.
                                         Self::note_word_space(buffer, along);
                                         buffer.accumulated_width = along;
-                                        buffer.array_shown = false;
                                         true
                                     }
                                     None => false,
@@ -7791,7 +7787,6 @@ impl<'doc> TextExtractor<'doc> {
                                     Some(along) => {
                                         buffer.accumulated_width = along;
                                         buffer.pen_offset = 0.0;
-                                        buffer.array_shown = false;
                                         true
                                     }
                                     None => false,
@@ -7839,7 +7834,7 @@ impl<'doc> TextExtractor<'doc> {
                     match self.tj_span_buffer {
                         Some(ref mut buffer)
                             if !buffer.is_empty()
-                                && !buffer.array_shown
+                                && !buffer.deferred_rtl_tj
                                 && buffer.wmode == 0
                                 && !buffer.replacement
                                 && buffer.mcid == cur_mcid
@@ -7971,7 +7966,11 @@ impl<'doc> TextExtractor<'doc> {
                 // A replacement also follows the preceding array's
                 // advance (§9.4.4). Close the older run before either
                 // the normal string or its replacement can append to it.
-                if self.tj_span_buffer.as_ref().is_some_and(|b| b.array_shown) {
+                if self
+                    .tj_span_buffer
+                    .as_ref()
+                    .is_some_and(|b| b.deferred_rtl_tj)
+                {
                     self.flush_tj_span_buffer()?;
                 }
                 // Note: We do NOT skip /Artifact content here.
@@ -8076,7 +8075,11 @@ impl<'doc> TextExtractor<'doc> {
                     }))
                 });
                 if let Some(actual_text) = current_at {
-                    if self.tj_span_buffer.as_ref().is_some_and(|b| b.array_shown) {
+                    if self
+                        .tj_span_buffer
+                        .as_ref()
+                        .is_some_and(|b| b.deferred_rtl_tj)
+                    {
                         self.flush_tj_span_buffer()?;
                     }
                     // ISO 32000-1 §§9.4.3 and 14.9.4. A move before the
@@ -8165,14 +8168,18 @@ impl<'doc> TextExtractor<'doc> {
                         // "text strings are as long as possible"
                         // This creates one span per logical text unit instead of fragmenting
                         self.capture_glyphs(|this| this.show_array(&array));
-                        self.process_tj_array(&array)?;
-                        if let Some(buffer) = &mut self.tj_span_buffer {
-                            // This is a single paint run. A change of ink
-                            // can instead delimit separately linked labels.
-                            buffer.array_shown |= !array.is_empty()
-                                && buffer.fill_color_rgb
-                                    == self.state_stack.current().fill_color_rgb;
+                        // The strings shown before the array end here. A `Tm`
+                        // behind it would let their run go on past the array,
+                        // whose own text then stood behind the whole line.
+                        if !array.is_empty()
+                            && self
+                                .tj_span_buffer
+                                .as_ref()
+                                .is_some_and(|b| !b.deferred_rtl_tj)
+                        {
+                            self.flush_tj_span_buffer()?;
                         }
+                        self.process_tj_array(&array)?;
                     } else {
                         self.show_array(&array)?;
                     }
@@ -10249,7 +10256,6 @@ impl<'doc> TextExtractor<'doc> {
                 && buffer.unicode.chars().any(crate::text::bidi::rtl_letter);
             if defer_rtl {
                 buffer.deferred_rtl_tj = true;
-                buffer.array_shown = true;
                 self.tj_span_buffer = Some(buffer);
             } else {
                 // A move back after the last string is not in the widths.
@@ -12003,14 +12009,20 @@ mod combined_tests {
             "(Morning ) Tj [] TJ (at the harbour) Tj",
             "(Morning ) Tj 0.03 Tc [(at) 6 ( the )] TJ 0 Tc (harbour) Tj",
             "(Morning ) Tj [(at the )] TJ 1 0 0 1 40 655 Tm (harbour) Tj",
+            "(Morn) Tj 1 0 0 1 67.336 700 Tm [(i) (ng )] TJ 1 0 0 1 86.68 700 Tm (at the ) Tj \
+             1 0 0 1 120.04 700 Tm [(har) (bour)] TJ",
+            "(Morn) Tj 1 0 0 rg [(ing )] TJ 0 g 1 0 0 1 86.68 700 Tm (at the harbour) Tj",
         ] {
             let page = pdf(ops);
-            let spans = page.extract_spans(0).unwrap();
+            let mut spans = page.extract_spans(0).unwrap();
             let chars = page.extract_chars(0).unwrap();
             let drawn = chars.iter().map(|c| c.char).collect::<String>();
             let shown = spans.iter().map(|s| s.text.as_str()).collect::<String>();
             assert_eq!(drawn, "Morning at the harbour", "{ops}");
             assert_eq!(shown, drawn, "{ops}");
+            spans.sort_by_key(|span| span.sequence);
+            let painted = spans.iter().map(|s| s.text.as_str()).collect::<String>();
+            assert_eq!(painted, drawn, "in the order of painting: {ops}");
         }
     }
 
