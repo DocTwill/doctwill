@@ -299,3 +299,11 @@ def test_a_value_stands_for_the_whole_stroke_below_it(tmp_path):
     fields = [text(300, 598, 80, "Marit"), text(110, 566, 100, "Oslo"), text(260, 566, 100, "Bergen")]
     found = " ".join(lines(form(tmp_path / "stroke.pdf", words, fields)))
     assert "Signature: Marit Date:" in found and "From Oslo Bergen by train" in found
+
+
+def test_a_line_with_a_box_is_no_title(tmp_path):
+    long = "This form is for those who live here and want to bring a guest of theirs to the house."
+    words = [HEAD, *((72, 700 - 14 * i, 10, long) for i in range(6)), (72, 580, 14, "Plan"), (134, 580, 14, "indoors"), (224, 580, 14, "outdoors")]
+    boxes = [box(120, 580, "/AS/Yes"), box(210, 580, "/AS/Off")]
+    found = lines(form(tmp_path / "title.pdf", words, boxes))
+    assert "Plan ☒ indoors ☐ outdoors" in found

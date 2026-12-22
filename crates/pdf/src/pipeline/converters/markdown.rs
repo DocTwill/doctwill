@@ -670,6 +670,10 @@ impl MarkdownOutputConverter {
         // ("1.1 Foo") and years ("1986") are not promoted to lists.
         let line_changed = gap > current.span.font_size * 0.5;
         if line_changed {
+            // Modified by DocTwill: no line goes on behind a box to tick.
+            if crate::extractors::forms::ends_in_box(&previous.span.text) {
+                return true;
+            }
             let cur_text = current.span.text.trim_start();
             let cur_starts_list = Self::is_bullet_span(cur_text)
                 || Self::starts_with_bullet(cur_text)
@@ -1410,6 +1414,7 @@ impl MarkdownOutputConverter {
                     && !t.chars().any(|c| c.is_alphanumeric())
                     && !Self::is_bullet_span(t)
                     && !Self::starts_with_bullet(t)
+                    && !t.contains(crate::extractors::forms::is_box)
                     && sign.is_none()
                     && footnote_marker_label.is_none()
                 {
@@ -1646,9 +1651,9 @@ impl MarkdownOutputConverter {
             let span_heading_level = match span.struct_role {
                 Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
                 // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
-                _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size)
-                }
+                _ if config.output.detect_headings && !running && !items.contains(idx) => self
+                    .printed_level(&sorted, idx, base_font_size)
+                    .filter(|_| !asks(&sorted, idx)),
                 _ => None,
             };
 
@@ -3281,6 +3286,16 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
         && a.mcid_scope == b.mcid_scope
         && cell(a)
         && cell(b)
+}
+
+/// Modified by DocTwill: whether a line has a box to tick, from a run of it on. Such a line is no
+/// title. No title has more than some hundred runs.
+fn asks(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let run = &spans[at].span;
+    let on_line =
+        |s: &&&OrderedTextSpan| super::baseline_distance(&s.span, run) < 0.5 * run.font_size;
+    let mut line = spans[at..].iter().take(200).take_while(on_line);
+    line.any(|s| crate::extractors::forms::has_box(&s.span.text))
 }
 
 fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
