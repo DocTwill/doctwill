@@ -190,6 +190,8 @@ pub(crate) fn command(code: &str) -> Option<Cow<'_, str>> {
 pub(crate) fn query(code: &str) -> Cow<'_, str> {
     let mut found = vec![];
     let (mut at, mut name, mut held) = (0, "", false);
+    // The next sign that ends an entry of a list, looked for once only.
+    let mut stop = 0;
     while let Some(c) = code[at..].chars().next() {
         let rest = &code[at..];
         // Two quotes stand for one in a text.
@@ -240,7 +242,12 @@ pub(crate) fn query(code: &str) -> Cow<'_, str> {
                 '=' | '<' | '>' => held = !name.is_empty() && secret(name),
                 ',' | ';' => (name, held) = ("", false),
                 // `Clave` is a password in Spanish, and also a key: `Clave = {"Fecha", "Hora"}`.
-                '{' => held &= !rest[..rest.find('}').unwrap_or(rest.len())].contains(','),
+                '{' if held => {
+                    if stop < at {
+                        stop = at + rest.find(['}', ',']).unwrap_or(rest.len());
+                    }
+                    held = !code[stop..].starts_with(',');
+                }
                 _ => {}
             }
             at += c.len_utf8();
@@ -296,6 +303,20 @@ mod tests {
             assert_eq!(command(from).as_deref(), Some(to));
         }
         assert_eq!(command("INSERT INTO t (a, pw) VALUES ('x', 'zebra')"), None);
+    }
+
+    #[test]
+    fn many_brackets_take_no_longer_than_their_number() {
+        for start in ["let a = ", "let pw = ", "let pw = {\"zebra\"}, a = "] {
+            let long = start.to_owned() + &"{".repeat(400_000);
+            // On a busy machine one slow reading says nothing.
+            let quick = |_| {
+                let start = std::time::Instant::now();
+                query(&long);
+                start.elapsed().as_millis() < 1000
+            };
+            assert!((0..5).any(quick), "{start}");
+        }
     }
 
     #[test]

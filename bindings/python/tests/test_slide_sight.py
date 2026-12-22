@@ -1,0 +1,235 @@
+"""Words of a slide that nobody sees: beside the slide, or under a picture or a box that lets nothing through."""
+
+import io
+import struct
+import zipfile
+import zlib
+
+import doctwill
+import pytest
+from test_office_text import deck, group, read, replaced, shape
+
+WIDTH, HEIGHT = 9144, 6858
+BOX = (1000, 2000, 3000, 1000)
+OVER = (900, 1900, 3200, 1200)
+
+
+def png(*alphas):
+    """Two by two pixels: without transparency, or with these four values of it."""
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixel = [b"\x20\x40\x60" + (bytes([a]) if alphas else b"") for a in alphas or range(4)]
+    rows = b"".join(b"\0" + b"".join(pixel[at : at + 2]) for at in (0, 2))
+    head = struct.pack(">IIBBBBB", 2, 2, 8, 6 if alphas else 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def jpeg():
+    image = pytest.importorskip("PIL.Image")
+    out = io.BytesIO()
+    image.new("RGB", (64, 64), "navy").save(out, "JPEG")
+    return out.getvalue()
+
+
+def frame(place, more=""):
+    x, y, width, height = (side * 1000 for side in place)
+    return f'<a:xfrm{more}><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></a:xfrm>'
+
+
+RECT = '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+FILL = '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>'
+
+
+def picture(place, number=7, more="", outline=RECT, blip="<a:blip r:embed='i'/>"):
+    return (
+        f"<p:pic><p:nvPicPr><p:cNvPr id='{number}' name='x'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>"
+        f"<p:blipFill>{blip}</p:blipFill><p:spPr>{frame(place, more)}{outline}</p:spPr></p:pic>"
+    )
+
+
+def box(place, words="", number=8, more="", fill=FILL, outline=RECT):
+    """A shape with a fill. The words of a text box stand in a shape of the same form."""
+    text = f"<p:txBody><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></p:txBody>" if words else ""
+    return (
+        f"<p:sp><p:nvSpPr><p:cNvPr id='{number}' name='x'/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>"
+        f"<p:spPr>{frame(place, more)}{outline}{fill}</p:spPr>{text}</p:sp>"
+    )
+
+
+def moved(*numbers):
+    targets = "".join(f'<p:tgtEl><p:spTgt spid="{number}"/></p:tgtEl>' for number in numbers)
+    return f"<p:timing><p:tnLst><p:par>{targets}</p:par></p:tnLst></p:timing>"
+
+
+def slides(*shapes, image=None, timing=""):
+    data = deck(*shapes)
+    size = f'<p:sldSz cx="{WIDTH}000" cy="{HEIGHT}000"/></p:presentation>'
+    data = replaced(data, "ppt/presentation.xml", lambda xml: xml.replace("</p:presentation>", size))
+    for at in range(1, len(shapes) + 1):
+        part = f"ppt/slides/slide{at}.xml"
+        data = replaced(data, part, lambda xml: xml.replace("</p:cSld>", "</p:cSld>" + timing))
+    return with_image(data, png() if image is None else image)
+
+
+def with_image(data, image):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
+        for item in source.infolist():
+            target.writestr(item, image if item.filename.endswith("image1.png") else source.read(item))
+    return out.getvalue()
+
+
+def moved_group(place, *members):
+    """A group whose members count in the space of the slide, and which stands at `place`."""
+    inner = f'<a:chOff x="0" y="0"/><a:chExt cx="{WIDTH}000" cy="{HEIGHT}000"/></a:xfrm>'
+    own = frame(place).replace("</a:xfrm>", inner)
+    return group(*members).replace("<p:grpSpPr/>", f"<p:grpSpPr>{own}</p:grpSpPr>")
+
+
+HIDDEN = {
+    "under a picture": shape("LEAK", BOX) + picture(OVER),
+    "under a picture of the same size": shape("LEAK", BOX) + picture(BOX),
+    "under a box": shape("LEAK", BOX) + box(OVER),
+    "under a box with words": shape("LEAK", BOX) + box(OVER, "SEEN"),
+    "under a member of a group": shape("LEAK", BOX) + moved_group((0, 0, WIDTH, HEIGHT), picture(OVER)),
+    "in a group under a picture": moved_group((0, 0, WIDTH, HEIGHT), shape("LEAK", BOX)) + picture(OVER),
+    "on the left": shape("LEAK", (-3100, 0, 3000, 1000)),
+    "on the right": shape("LEAK", (WIDTH + 10, 0, 3000, 1000)),
+    "above": shape("LEAK", (0, -1100, 3000, 1000)),
+    "below": shape("LEAK", (0, HEIGHT + 10, 3000, 1000)),
+    "in a group beside the slide": moved_group((WIDTH + 100, 0, 900, 600), shape("LEAK", BOX)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(HIDDEN))
+def test_words_that_nobody_sees_are_withheld_and_counted(tmp_path, case):
+    path = tmp_path / "a.pptx"
+    path.write_bytes(slides(shape("SEEN before", (0, 0, 900, 500)) + HIDDEN[case]))
+    doc = doctwill.load(path)
+    assert "SEEN before" in doc.content and "LEAK" not in doc.content and not doc.warnings
+    assert doc.metadata["hidden_content"] == {"shapes": 1}
+    (item,) = doctwill.ingest(path)
+    graph = doctwill.read_layout(path)
+    assert "LEAK" not in repr([dict(chunk) for chunk in item.chunks]) + repr(graph.to_dict())
+    assert "SEEN before" in repr([dict(chunk) for chunk in item.chunks])
+
+
+SEEN = {
+    "over the picture": picture(OVER) + shape("SEEN", BOX),
+    "under half a picture": shape("SEEN", BOX) + picture((900, 1900, 1600, 1200)),
+    "under a turned picture": shape("SEEN", BOX) + picture(OVER, more=' rot="600000"'),
+    "under an outline without corners": shape("SEEN", BOX)
+    + picture(OVER, outline=RECT.replace("rect", "ellipse")),
+    "under a drawn outline": shape("SEEN", BOX) + picture(OVER, outline="<a:custGeom/>"),
+    "under a pale picture": shape("SEEN", BOX)
+    + picture(OVER, blip="<a:blip r:embed='i'><a:alphaModFix amt='40000'/></a:blip>"),
+    "under a small picture in a large frame": shape("SEEN", BOX)
+    + picture(OVER, blip="<a:blip r:embed='i'/><a:stretch><a:fillRect l='20000'/></a:stretch>"),
+    "under a picture that is not there": shape("SEEN", BOX) + picture(OVER, blip="<a:blip r:embed='none'/>"),
+    "under a pale box": shape("SEEN", BOX)
+    + box(OVER, fill=FILL.replace("/></a:solidFill>", '><a:alpha val="50000"/></a:srgbClr></a:solidFill>')),
+    "under a box without a fill": shape("SEEN", BOX) + box(OVER, fill="<a:noFill/>"),
+    "under a box without an outline": shape("SEEN", BOX) + box(OVER, outline=""),
+    "partly beside the slide": shape("SEEN", (-2900, 0, 3000, 1000)),
+    "a frame without a height above": shape("SEEN", (0, -10, 3000, 0)),
+    "a place that nobody gives": shape("SEEN") + picture(OVER),
+    "a hidden cover": shape("SEEN", BOX) + picture(OVER).replace("id='7'", "id='7' hidden='1'"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SEEN))
+def test_words_that_may_show_stay(case):
+    doc = read(slides(SEEN[case]), "a.pptx")
+    assert "SEEN" in doc.content and not doc.metadata.get("hidden_content", {}).get("shapes")
+
+
+@pytest.mark.parametrize("number", [2, 7, 9])
+def test_what_an_animation_moves_can_show(number):
+    # The text itself, its cover, or a group around the text.
+    words = group(shape("SEEN", BOX)).replace('id="3"', 'id="9"').replace("id='3'", "id='9'")
+    assert "9" in words
+    covered = slides(words + picture(OVER), timing=moved(number))
+    assert "SEEN" in read(covered, "a.pptx").content
+    beside = slides(shape("SEEN", (WIDTH + 10, 0, 3000, 1000)), timing=moved(2))
+    assert "SEEN" in read(beside, "a.pptx").content
+    # Another shape that moves shows nothing of this one.
+    other = read(slides(shape("LEAK", BOX) + picture(OVER), timing=moved(41)), "a.pptx")
+    assert "LEAK" not in other.content
+
+
+def test_a_picture_hides_words_where_no_pixel_lets_them_through():
+    covered = shape("WORDS", BOX) + picture(OVER)
+    for image, shows in [
+        (png(), False),
+        (png(255, 255, 255, 255), False),
+        (png(255, 255, 254, 255), True),
+        (png()[:60], True),
+        (jpeg(), False),
+        (jpeg()[:200], True),
+        (
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9'/></svg>",
+            True,
+        ),
+        (b"\xd7\xcd\xc6\x9a any metafile", True),
+        (b"", True),
+    ]:
+        doc = read(slides(covered, image=image), "a.pptx")
+        assert ("WORDS" in doc.content) is shows, image[:20]
+
+
+def test_a_title_that_does_not_show_names_its_slide_unless_other_words_do():
+    title = shape("Pump hall", BOX, kind="title")
+    beside = shape("Pump hall", (0, -1100, 3000, 1000), kind="title")
+    # The author laid a picture over the title, or moved it away, so that the slide has a name.
+    for named in (title + picture(OVER), beside + picture(OVER), beside + shape("Words", BOX)):
+        doc = read(slides(named), "a.pptx")
+        assert doc.content.startswith("## Pump hall") and "hidden_content" not in doc.metadata
+    old = shape("LEAK", BOX, kind="title")
+    for replaced_by in (
+        # Other words stand at its place, in the cover itself or on it.
+        old + box(OVER, "Valves"),
+        old + picture(OVER) + shape("Valves", BOX),
+        # Another title shows.
+        old + picture(OVER) + shape("Valves", (0, 0, 900, 500), kind="title"),
+    ):
+        doc = read(slides(replaced_by), "a.pptx")
+        assert "LEAK" not in doc.content and "Valves" in doc.content
+        assert doc.metadata["hidden_content"] == {"shapes": 1}
+
+
+def test_places_come_from_the_layout_and_its_master():
+    body = shape("LEAK", kind="body")
+    data = slides(body + picture(OVER), shape("SEEN", kind="body"))
+    layout = shape("Prompt", BOX, kind="body")
+    for part in ("slideLayouts/slideLayout1.xml", "slideMasters/slideMaster1.xml"):
+        placed = replaced(data, f"ppt/{part}", lambda xml: xml.replace("</p:spTree>", layout + "</p:spTree>"))
+        doc = read(placed, "a.pptx")
+        assert "LEAK" not in doc.content and "SEEN" in doc.content
+    # A layout that says nothing of the place leaves the words where they are.
+    assert "LEAK" in read(data, "a.pptx").content
+
+
+def test_what_stands_beside_the_slide_says_nothing():
+    table = (
+        "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='5' name='t'/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
+        '<p:xfrm><a:off x="-9000000" y="0"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic>'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/></a:tblGrid>'
+        '<a:tr h="9"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>LEAK</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData>'
+        "</a:graphic></p:graphicFrame>"
+    )
+    parked = picture((WIDTH + 100, 0, 900, 900)).replace("name='x'", "name='x' descr='LEAK of a pump'")
+    doc = read(slides(shape("SEEN", BOX) + table + parked), "a.pptx")
+    assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1, "pictures": 1}
+
+
+def test_many_shapes_take_bounded_time():
+    shapes = "".join(shape(f"Words {i}", BOX) + picture(OVER) for i in range(3000))
+    doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
+    assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 3000}

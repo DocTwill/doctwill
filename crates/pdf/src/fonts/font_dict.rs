@@ -531,6 +531,9 @@ pub struct FontInfo {
     /// Initialized on first access via `truetype_cmap()` accessor to avoid
     /// the 10-25ms per-font extraction cost when ToUnicode resolves all chars.
     pub truetype_cmap: Arc<std::sync::OnceLock<Option<TrueTypeCMap>>>,
+    /// What the embedded program tells about the weight of the letters. The
+    /// fonts that share a program share this too.
+    pub(crate) program_weight: Arc<std::sync::OnceLock<super::weight::Told>>,
     /// Lazily-extracted embedded TrueType/CFF `post`-table glyph names,
     /// indexed by GID. `None` element = no name for that GID (post format 3,
     /// or the glyph name table is absent). Use it after the Unicode cmap.
@@ -1220,7 +1223,7 @@ impl FontInfo {
             0.001
         };
 
-        let mut program_ref = None;
+        let (mut program_ref, mut cff_ref) = (None, None);
         // Parse FontDescriptor FIRST to get font flags (needed for encoding decision)
         // PDF Spec: ISO 32000-1:2008, Section 9.6.2 - Font Descriptor
         let (
@@ -1324,6 +1327,7 @@ impl FontInfo {
                             "Font '{}' has FontFile3 entry (CFF/OpenType - no TrueType cmap)",
                             base_font
                         );
+                        cff_ref = ff3_obj.as_reference();
                         let font_data = ff3_obj
                             .as_reference()
                             .and_then(|ff3_ref| {
@@ -1933,6 +1937,11 @@ impl FontInfo {
             .or(descendant_program)
             .map(|id| doc.program_cmap(id))
             .unwrap_or_default();
+        let program_weight = program_ref
+            .or(cff_ref)
+            .or(descendant_program)
+            .map(|id| doc.program_weight(id))
+            .unwrap_or_default();
 
         // Parse CFF GID mapping ONLY for simple (non-Type0) fonts with embedded CFF data.
         // Type0/CID fonts use Identity-H encoding and CIDToGIDMap, not CFF Standard Encoding.
@@ -2171,6 +2180,7 @@ impl FontInfo {
             descent,
             embedded_font_data,
             truetype_cmap: truetype_cmap_lock,
+            program_weight,
             embedded_glyph_names: std::sync::OnceLock::new(),
             is_truetype_font: is_truetype_font || cid_font_type.as_deref() == Some("CIDFontType2"),
             cid_to_gid_map,
@@ -5291,8 +5301,10 @@ impl FontInfo {
             .or(name)
             .or_else(|| {
                 let program = self.embedded_font_data.as_deref()?;
-                super::weight::by_program(program)
-                    .or_else(|| super::weight::by_strokes(&self.base_font, program))
+                match *(self.program_weight).get_or_init(|| super::weight::told(program)) {
+                    Ok(weight) => Some(weight),
+                    Err(strokes) => super::weight::by_strokes(&self.base_font, strokes?),
+                }
             })
             .unwrap_or_default()
     }

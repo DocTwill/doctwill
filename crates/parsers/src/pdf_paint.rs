@@ -1136,8 +1136,9 @@ pub(crate) fn rebase_shared<'a>(
         let s = &spans[i];
         let (c, x) = (s.text.chars().next(), s.char_x_offsets.first());
         let (c, n) = key(c.unwrap_or(' '), x.copied().unwrap_or(s.bbox.x));
-        // pdf_oxide moves a script down by at most half the size of its base.
-        let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + 0.5 * size + 0.01);
+        // The reader moves a script down by at most this share of its base.
+        let most = doctwill_pdf::extractors::text::SCRIPT_RISE * size + 0.01;
+        let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + most);
         let own = (n.saturating_sub(1)..=n.saturating_add(1))
             .filter_map(|n| at.get(&(c, n)))
             .find_map(|ys| {
@@ -1667,6 +1668,27 @@ pub(crate) mod tests {
             .map(|(b, link)| (b.text, *link))
             .collect();
         assert_eq!(found, [("see ", None), ("https://x.org now", Some(7))]);
+    }
+
+    /// A digit gets its baseline back from as high as the reader takes it for
+    /// a script; a glyph that stands higher belongs to the line above.
+    #[test]
+    fn a_digit_behind_a_number_gets_its_baseline_back() {
+        for (rise, back) in [(0.35, true), (0.65, true), (0.7, false)] {
+            let mut script = run("2", 15., 100., 3.5, 1);
+            script.font_size = 6.;
+            let spans = [run("126", 0., 100., 5., 0), script];
+            let y = 100. + rise * spans[0].font_size;
+            let glyph = TextChar {
+                char: '2',
+                origin_x: 15.,
+                origin_y: y,
+                font_size: 6.,
+                ..TextChar::default()
+            };
+            let found = rebase(&spans, || Some(vec![glyph]))[1].bbox.y;
+            assert_eq!(found, if back { y } else { 100. }, "{rise}");
+        }
     }
 
     // Many scripts behind numbers at one place on one baseline, and as many

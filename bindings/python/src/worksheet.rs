@@ -209,6 +209,41 @@ pub(crate) fn read_biff(
     }
 }
 
+type XlsPackage = (Py<pyo3::types::PyBytes>, Vec<Vec<(u32, u32)>>, Vec<String>);
+
+/// An old workbook as an XLSX package, for each sheet the cells centred across those after them,
+/// and warnings. `caps` are the most sheets, cells, merged areas, annotations and bytes.
+#[pyfunction]
+pub(crate) fn xls_package(
+    py: Python<'_>,
+    data: &[u8],
+    caps: [usize; 5],
+    formulas: bool,
+) -> PyResult<XlsPackage> {
+    let [sheets, cells, merges, annotations, bytes] = caps;
+    let caps = doctwill::xls_book::Caps {
+        sheets,
+        cells,
+        merges,
+        annotations,
+        bytes,
+    };
+    let result = py.detach(|| {
+        doctwill::reading("xls workbook", || {
+            doctwill::xls_book::read(data, &caps, formulas)
+        })
+    });
+    match result {
+        Ok(book) => Ok((
+            pyo3::types::PyBytes::new(py, &book.package).unbind(),
+            book.centered,
+            book.warnings,
+        )),
+        Err(Error::Limit(name, max)) => Err(super::LimitError::new_err((name, max))),
+        Err(e) => Err(super::exception(e)),
+    }
+}
+
 #[pyclass]
 pub(crate) struct DelimitedReader(doctwill::typed::Delimited);
 #[pymethods]

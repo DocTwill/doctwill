@@ -131,6 +131,9 @@ def gauges(path, names=None):
     page.save()
 
 
+GAUGE_NAMES = "| Station | Sensor | Rainfall / Spring mm | Rainfall / Autumn mm | Runoff / Peak m3/s |"
+
+
 def test_merged_part_without_a_header_names_its_cells_from_the_part_before(tmp_path):
     path = tmp_path / "gauges.pdf"
     gauges(path)
@@ -138,9 +141,9 @@ def test_merged_part_without_a_header_names_its_cells_from_the_part_before(tmp_p
     later = [c["text"] for c in packet.chunks if "Valley" in c["text"]]
     assert later
     for text in later:
-        assert "Rainfall / Spring mm R" in text and "Runoff / Peak m3/s R" in text
-    # No value of the first row of the part names a column.
-    assert not [t for t in later if "70.5 R" in t or "East R" in t]
+        assert GAUGE_NAMES in text
+    # The first row of the part is data and names no column: it stands once.
+    assert sum(text.count("| Valley 0 | East | 70.5 |") for text in later) == 1
 
 
 def test_merged_part_that_prints_its_header_again_keeps_it(tmp_path):
@@ -148,7 +151,7 @@ def test_merged_part_that_prints_its_header_again_keeps_it(tmp_path):
     gauges(path, GAUGE)
     (packet,) = doctwill.ingest(path, chunk_size=120)
     later = [c["text"] for c in packet.chunks if "Valley" in c["text"]]
-    assert later and all("Rainfall / Spring mm R" in t for t in later)
+    assert later and all(t.count(GAUGE_NAMES) == 1 for t in later)
 
 
 def test_merged_part_that_prints_other_names_keeps_them(tmp_path):
@@ -158,7 +161,7 @@ def test_merged_part_that_prints_other_names_keeps_them(tmp_path):
     later = [c["text"] for c in packet.chunks if "Valley" in c["text"]]
     assert later
     for text in later:
-        assert "Snow / Winter cm R" in text and "Melt / Peak m3/s R" in text
+        assert "| Basin | Gauge | Snow / Winter cm | Snow / Spring cm | Melt / Peak m3/s |" in text
         assert "Rainfall" not in text
 
 

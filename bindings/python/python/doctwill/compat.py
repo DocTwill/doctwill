@@ -53,9 +53,9 @@ class ProcessedDocument:
         }
 
 
-def as_document(doc, *, values=None, plain=False, blocks=None):
+def as_document(doc, *, values=None, plain=False):
     """The compatibility view of a native document. With `plain`, its items hold text without the escapes of
-    Markdown, as passages do. The list `blocks` takes the number of the native block of each item."""
+    Markdown, as passages do, the number of their block, and that of their table in the source."""
     if values is None:
         values = doc.metadata
     values["format"] = DocumentFormat(values["format"])
@@ -90,7 +90,10 @@ def as_document(doc, *, values=None, plain=False, blocks=None):
     }
     # Prose read from a picture keeps its earlier type here.
     read = {n for n, b in enumerate(doc.blocks) if b.get("reading") is not None} if "ocr" in values else ()
+    grids = {t["start_block"]: n for n, t in enumerate(doc._table_layout()) if t["rows"]} if plain else {}
     for i, kind, level, loc, text in doc._compat_blocks(plain=plain):
+        if kind == "table" and i in grids:
+            loc["table_index"] = grids[i]
         if kind == "text" and i in read:
             kind = "ocr"
         page = loc.get("page") or loc.get("slide") or sheet_index.get(loc.get("sheet"), 1)
@@ -113,12 +116,12 @@ def as_document(doc, *, values=None, plain=False, blocks=None):
             "level": level,
             "bbox": boxes.get(str(i)),
         }
+        if plain:
+            item["block"] = i
         # The header or footer of a Word document: never a heading, never in a heading path.
         if loc.get("type") in ("header", "footer"):
             item["region"] = loc["type"]
         items.append(item)
-        if blocks is not None:
-            blocks.append(i)
     meta = DocumentMetadata(**{k: v for k, v in values.items() if k in DocumentMetadata.__dataclass_fields__})
     for key, value in values.items():
         if key not in DocumentMetadata.__dataclass_fields__:

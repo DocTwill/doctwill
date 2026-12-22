@@ -36,7 +36,7 @@ pub mod truetype_cmap;
 pub mod type1_encoding;
 /// The one glyph decoder shared by extraction and rendering.
 pub(crate) mod unicode_decode;
-mod weight;
+pub(crate) mod weight;
 
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
