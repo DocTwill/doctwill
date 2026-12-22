@@ -714,9 +714,11 @@ impl Composer<'_> {
             (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)))
         };
         // An item of a list is no title, however large its letters are.
+        let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || c == '*');
+        let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body))
-            .filter(|_| !item || tagged().is_some());
+            .filter(|_| !signed);
         let look = Look {
             size: lines[0].em,
             bold: lines[0].bold,
