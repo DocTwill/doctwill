@@ -1429,6 +1429,17 @@ impl MarkdownOutputConverter {
                                 && crate::text::bidi::looks_rtl(&other.span.text)
                         })
                     };
+                    // Modified by DocTwill: a sign of a line that was put in
+                    // reading order from the right belongs to its words.
+                    let of_line = span.span.rtl_place.is_some_and(|(line, _)| {
+                        let near = [idx.checked_sub(1), Some(idx + 1)];
+                        let near = near.into_iter().flatten();
+                        let mut near = near.filter_map(|j| sorted.get(j));
+                        near.any(|o| {
+                            o.span.rtl_place.is_some_and(|place| place.0 == line)
+                                && o.span.text.chars().any(char::is_alphanumeric)
+                        })
+                    });
                     // A separately painted numeric separator (decimal point in a
                     // math font such as CMMI10, thousands comma, date hyphen/slash,
                     // time colon) is ink between contiguous digit groups.
@@ -1603,6 +1614,7 @@ impl MarkdownOutputConverter {
                             };
                     let sign_beside_word = sign_beside_word(&sorted, idx);
                     if !rtl_separator
+                        && !of_line
                         && !numeric_separator
                         && !inline_code_symbol
                         && !standalone_code_brace

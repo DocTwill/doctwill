@@ -120,6 +120,19 @@ def test_letters_on_one_place_follow_the_other_runs_of_the_page(tmp_path):
     assert " ".join(content.split()) == LINE + " رأس المال وحجم"
 
 
+def test_a_stop_behind_the_latin_word_of_a_heading(tmp_path):
+    """The same words stand on the page a second time without a stop, so it cannot be put back from the glyphs."""
+    chars = letters([[("R", text)] for text in [*HEBREW, "TOT."]])
+    draws = [right(chars, text, 380, 180 - 20 * row) for row, text in enumerate(HEBREW)]
+    for y in (240, 80):
+        draws += [
+            right(chars, "ילדים ", 380, y, size=20),
+            show(chars, "TOT", 272, y, font="B", size=20),
+        ]
+    draws.append(show(chars, ".", 260, 240, font="S", size=20))
+    assert read(tmp_path, chars, draws)[0].replace("*", "").endswith("ילדים TOT.")
+
+
 def test_a_blank_far_behind_an_item_is_no_item(tmp_path):
     """The text of a tagged item ends with a blank far to the right of it."""
     items = [
