@@ -164,3 +164,47 @@ def test_a_workbook_tells_raised_text_from_a_tag_that_somebody_typed(name, make)
         *(["Not 10<sup>3</sup> but <sup>2</sup> or *b*"] if box else []),
     ):
         assert line in told
+
+
+@pytest.mark.parametrize(("look", "mark"), [("<w:i/>", "*"), ("<w:b/>", "**"), ("<w:b/><w:i/>", "***")])
+def test_a_note_in_italics_keeps_its_own_stars(look, mark):
+    notes = {
+        "Price*: net": r"Price\*: net",
+        "Smith*, Jones* and Lee": r"Smith\*, Jones\* and Lee",
+        "Rate 5*, 6** and 7***.": r"Rate 5\*, 6\*\* and 7\*\*\*.",
+    }
+    file = word("".join(paragraph(run(note, look)) for note in notes))
+    doc = doctwill.load_bytes("notes.docx", file)
+    assert doc.content.split("\n\n") == [mark + note + mark for note in notes.values()]
+    assert doc.render("text").strip().split("\n\n") == list(notes)
+    page = doc.render("html")
+    assert all(f">{note}<" in page for note in notes), page
+
+
+def test_a_single_backtick_before_quotes_of_two_opens_no_code():
+    """Backslashes make runs of one out of the longer row, and one of them would close it."""
+    text = "He said `yes', then ``no'' and ``maybe''."
+    mail = f"From: a@example.org\nSubject: s\n\n{text}\n"
+    content = doctwill.load_bytes("a.eml", mail.encode()).content
+    assert content.strip().endswith(r"He said \`yes', then \`\`no'' and \`\`maybe''.")
+
+
+def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
+    """Its rows are HTML, where no reader of Markdown looks for marks."""
+    texts = [
+        r"C:\_new\#1",
+        r"\\server\.git",
+        "(12)*(13)*(14)",
+        "`code` __a__",
+        "&amp; &nbsp; R&D",
+        "<sup>3</sup> <b>",
+    ]
+    rows = "".join(f"<tr><td>{e(text)}</td><td>x</td></tr>" for text in texts)
+    page = f'<table><tr><td colspan="2">*Signs* 10<sup>3</sup></td></tr>{rows}</table>'
+    for more in ({}, {"include_table_cells": True}):
+        doc = doctwill.load_bytes("signs.html", page.encode(), **more)
+        assert doc.content.startswith("<table>")
+        assert doc.render("text").strip().split("\n") == ["*Signs* 10³", *(f"{text}\tx" for text in texts)]
+        cells = re.findall("<td[^>]*>(.*?)</td>", doc.render("html"))
+        assert cells[0] == "*Signs* 10<sup>3</sup>"
+        assert [html.unescape(cell) for cell in cells[1::2]] == texts

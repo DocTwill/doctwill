@@ -11,7 +11,7 @@ use super::{
     numbering::{attribute, next, reader},
     package::{self, Edits, Package},
 };
-use crate::symbol_fonts::{Font, drawn, exists, known_to_word, unlisted};
+use crate::symbol_fonts::{Font, drawn, exists, is_limit, known_to_word, unlisted};
 use memchr::memmem;
 use quick_xml::{
     escape::{escape, unescape},
@@ -199,9 +199,13 @@ fn limits(xml: &str) -> Edits {
         let (texts, end) = lines(xml, read + begin);
         read = end.max(at);
         let shown = |place: &Range<usize>| match xml[place.clone()].trim() {
-            "&lt;" => Some("≤"),
-            "&gt;" => Some("≥"),
+            "&lt;" => Some(('<', "≤")),
+            "&gt;" => Some(('>', "≥")),
             _ => None,
+        };
+        let text = |(place, _): &(Range<usize>, Below)| {
+            let text = unescape(&xml[place.clone()]).unwrap_or_default();
+            text.chars().collect::<Vec<_>>()
         };
         // The line can go on below the blanks beside the sign.
         let blank = |(place, below): &&(Range<usize>, Below)| {
@@ -211,9 +215,18 @@ fn limits(xml: &str) -> Edits {
             text.is_none_or(|(_, below)| *below == Below::Nothing)
         };
         for (i, (place, below)) in texts.iter().enumerate() {
-            if let (Below::Line, Some(sign)) = (below, shown(place))
-                && ends(texts[..i].iter().rev().find(|text| !blank(text)))
-                && ends(texts[i + 1..].iter().find(|text| !blank(text)))
+            let (before, behind) = (&texts[..i], &texts[i + 1..]);
+            if let (Below::Line, Some((angle, sign))) = (below, shown(place))
+                && ends(before.iter().rev().find(|text| !blank(text)))
+                && ends(behind.iter().find(|text| !blank(text)))
+                && is_limit(
+                    angle,
+                    before
+                        .iter()
+                        .rev()
+                        .flat_map(|part| text(part).into_iter().rev()),
+                    behind.iter().flat_map(text),
+                )
             {
                 let start = place.start + xml[place.clone()].find('&').unwrap_or(0);
                 edits.push((start..start + "&lt;".len(), sign.into()));

@@ -7548,6 +7548,10 @@ impl PdfDocument {
             return false; // Different lines - no space needed
         }
 
+        if let Some(on) = crate::text::ideographs::runs_on(prev, current) {
+            return !on;
+        }
+
         // CJK scripts (Chinese, Japanese, Korean) do not use spaces between
         // words. If both the tail of prev and the head of current are CJK characters,
         // inserting a space would produce incorrect tokenisation.
@@ -8818,7 +8822,8 @@ impl PdfDocument {
     /// human-readable text in their /Contents field. Widget annotations are already
     /// handled by `extract_widget_spans`; Popup annotations hold no independent
     /// content (their text belongs to the parent annotation).
-    fn annotation_content_spans(&self, page_index: usize) -> Vec<TextSpan> {
+    /// `joined` are the numbers of those that are read among the words of the page, ascending.
+    fn annotation_content_spans(&self, page_index: usize, joined: &[usize]) -> Vec<TextSpan> {
         use crate::geometry::Rect;
 
         let page_obj = match self.page(page_index) {
@@ -8840,9 +8845,13 @@ impl PdfDocument {
         };
 
         let mut spans: Vec<TextSpan> = Vec::new();
+        let mut looks = crate::extractors::forms::MAX_LOOKS;
         let base_sequence = 2_000_000usize; // sort after widget spans
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
+            if joined.binary_search(&idx).is_ok() {
+                continue;
+            }
             let Some(annot) = self.deref_object(annot_obj) else {
                 continue;
             };
@@ -8870,8 +8879,7 @@ impl PdfDocument {
             // Text (sticky-note) /Contents is reviewer comment text shown in a pop-up
             // window, not rendered on the page — exclude it to avoid injecting popup
             // notes into the body text stream.
-            // For FreeText/Stamp: try /Contents first; fall back to AP stream so that
-            // Stamp annotations with empty /Contents but a rendered AP stream are included.
+            // Modified by DocTwill: what its look paints is what a reader of the page sees.
             let is_visible = matches!(subtype_lc.as_str(), "freetext" | "stamp");
             if !is_visible {
                 continue;
@@ -8888,15 +8896,9 @@ impl PdfDocument {
                 } else {
                     None
                 };
-                if let Some(t) = from_contents {
-                    (t, true)
-                } else {
-                    match self.extract_text_from_ap_stream(page_index, &dict) {
-                        Some(ap_text) if !ap_text.trim().is_empty() => {
-                            (ap_text.trim().to_string(), false)
-                        }
-                        _ => continue,
-                    }
+                match self.text_of_note(page_index, &dict, from_contents, &mut looks) {
+                    Some(said) => said,
+                    None => continue,
                 }
             };
             // A text string of the file is stored in reading order (§7.9.2.2);
@@ -8979,6 +8981,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: None,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -11825,7 +11828,7 @@ impl PdfDocument {
         Self::merge_drop_cap_initials(&mut spans);
 
         // Modified by DocTwill: what a field shows stands in the lines of the page.
-        self.join_fields(page_index, &mut spans, &mut side);
+        let joined = self.join_fields(page_index, &mut spans, &mut side);
 
         // Apply page /Rotate to span geometry BEFORE reading-order sorting.
         //
@@ -11979,7 +11982,7 @@ impl PdfDocument {
         // Annotation text is horizontal (rotation_degrees == 0), so on a 90°/270°
         // page it stays raw, matching the horizontal content spans above.
         let pre_annotation_len = spans.len();
-        spans.extend(self.annotation_content_spans(page_index));
+        spans.extend(self.annotation_content_spans(page_index, &joined));
         if let Some((rot, llx, lly, w, h)) = page_rotation {
             for s in spans[pre_annotation_len..].iter_mut() {
                 if s.rotation_degrees == 0.0 && !half_turn {
@@ -16877,6 +16880,10 @@ impl PdfDocument {
         for (idx, (word, word_continues)) in words.into_iter().zip(continues_prev).enumerate() {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
+            // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
+            let after_box = merged.last().is_some_and(|prev| is_lone_box(&prev.text));
+            let boxed = after_box || is_lone_box(&word.text);
+            let mut continues = word_continues;
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
                 let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
                 if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
@@ -16913,17 +16920,20 @@ impl PdfDocument {
                         // Incremental merge — O(k) per merge, O(total_chars) overall.
                         // Avoids the O(n²) clone+from_chars pattern that caused
                         // catastrophic slowdown on TOC dot-leader pages.
-                        prev.absorb(word);
-                        if let Some(flag) = merged_rtl.last_mut() {
-                            *flag |= word_rtl;
+                        if !boxed {
+                            prev.absorb(word);
+                            if let Some(flag) = merged_rtl.last_mut() {
+                                *flag |= word_rtl;
+                            }
+                            continue;
                         }
-                        continue;
+                        continues |= after_box;
                     }
                 }
             }
             merged.push(word);
             merged_rtl.push(word_rtl);
-            merged_continues.push(word_continues);
+            merged_continues.push(continues);
             merged_turned.push(turned_word_indices.contains(&idx));
             prev_rotated = cur_rotated;
         }
@@ -17449,7 +17459,10 @@ impl PdfDocument {
     /// from per-glyph advance evidence can come back in fragments and
     /// surface as spaces inside a table cell. Re-glue the fragments the
     /// merger marked as boundary-free before handing spans to the detector.
-    fn extract_table_word_spans(&self, page_index: usize) -> Result<Vec<crate::layout::TextSpan>> {
+    pub(crate) fn extract_table_word_spans(
+        &self,
+        page_index: usize,
+    ) -> Result<Vec<crate::layout::TextSpan>> {
         use crate::extractors::forms::is_lone_box;
         let (words, continues_prev, turned) = self.extract_words_inner(page_index)?;
         let mut fused: Vec<crate::layout::Word> = Vec::with_capacity(words.len());
@@ -17525,6 +17538,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: w.rtl_place,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -19590,10 +19604,9 @@ impl PdfDocument {
             // text_fallback=true: to_markdown explicitly targets structured output,
             // so we enable the text-only spatial fallback for line-less tables
             // (e.g. sailing-score grids with no ruling lines — issue #486).
-            Self::tables_in_frame(
-                self.extract_page_tables(page_index, &base_spans, options, true, rules),
-                reading_frame,
-            )
+            let mut found = self.extract_page_tables(page_index, &base_spans, options, true, rules);
+            self.add_tables_of_boxes(page_index, &base_spans, &mut found);
+            Self::tables_in_frame(found, reading_frame)
         } else {
             Vec::new()
         };

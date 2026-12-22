@@ -12,7 +12,10 @@ use super::{
     package::{Package, attribute},
     xml::Tags,
 };
-use crate::{display::Style, tree};
+use crate::{
+    display::{Style, decoded},
+    tree,
+};
 use doctwill_core::{Error, Format, Result, invalid};
 use quick_xml::{escape::escape, events::Event};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -501,7 +504,10 @@ impl Parts<'_> {
         let mut hides = [settled.count() < 2 && groups("fonts").count() == 0; 4];
         for format in groups("numFmts").flat_map(|n| n.children()) {
             let code = format.attribute("formatCode").unwrap_or_default();
-            for (all, one) in hides.iter_mut().zip(Style::new(code, None).hides()) {
+            for (all, one) in hides
+                .iter_mut()
+                .zip(Style::new(&decoded(code), None).hides())
+            {
                 *all |= one;
             }
         }
