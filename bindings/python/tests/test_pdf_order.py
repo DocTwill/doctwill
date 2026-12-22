@@ -540,6 +540,31 @@ def test_two_column_paper_full_width_title_and_authors_stay_together(tmp_path):
     ), text[:1000]
 
 
+def told(name, seed, lines, room=230):
+    """Prose whose lines each hold a word of their own."""
+    out = []
+    for n, line in enumerate(column(seed, lines, room - width(name + "00 ")), 1):
+        first, _, rest = line.partition(" ")
+        out.append(f"{first} {name}{n:02d} {rest}".strip())
+    return out
+
+
+def test_a_quotation_in_large_letters_between_two_columns_cuts_neither(tmp_path):
+    """The columns go on beside it with shorter lines. Taken for a title over both of them it would
+    part the page in two, and each column would be read in two pieces."""
+    left = told("west", 0, 16) + told("mid", 5, 7, 150) + told("low", 9, 17)
+    right = told("east", 17, 16) + told("far", 23, 7, 150) + told("end", 31, 17)
+    content = b""
+    for n in range(40):
+        content += t(60, 80 + 11.5 * n, left[n])
+        content += t(400 if 16 <= n < 23 else 320, 80 + 11.5 * n, right[n])
+    for n, words in enumerate(("Nobody had seen", "the harbour that", "quiet before")):
+        content += t(222, 80 + 11.5 * (17.5 + 2 * n), words, 18, b"F2")
+    text, _ = read(tmp_path / "quotation.pdf", content)
+    names = re.compile(r"\b(?:west|mid|low|east|far|end)\d\d\b")
+    assert names.findall(text) == names.findall(" ".join(left + right)), text
+
+
 def test_tall_stretched_brace_and_display_numeral_do_not_pull_adjacent_prose_lines(tmp_path):
     """A vertically stretched grouping brace or oversized display numeral standing
     beside multiple lines of body prose must not pull those prose lines (or their
