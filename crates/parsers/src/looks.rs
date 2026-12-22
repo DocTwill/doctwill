@@ -965,8 +965,11 @@ impl<'a> Page<'a> {
         let own = size(groups[0][0].1);
         let ends = groups[0][groups[0].len() - 1].0;
         let later = || known().filter(|(at, seen)| *at > ends && seen.stands_out());
-        let louder =
-            |(at, seen): (usize, &Seen)| can[at] && !chosen[at] && size(seen) + TITLE > own;
+        // Names in the middle below a title in bold or in capitals are not as loud as it is.
+        let strong = groups[0][0].1.strong;
+        let louder = |(at, seen): (usize, &Seen)| {
+            can[at] && !chosen[at] && size(seen) + TITLE > own && (seen.strong || !strong)
+        };
         let stamp = alone(&groups[0]) && later().next().is_some();
         let mut group = 0;
         if stamp || later().any(louder) {
