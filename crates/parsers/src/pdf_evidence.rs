@@ -105,6 +105,50 @@ use std::{
     sync::LazyLock,
 };
 
+/// What speaks for a second reading of a page.
+pub struct Doubt {
+    /// The page has many numbers.
+    numeric: bool,
+    /// It has much ink for its text, or shows it in many fragments.
+    complex: bool,
+    fragmented: bool,
+}
+
+impl Doubt {
+    /// None if the first reading of the page is taken as it is.
+    pub fn of(spans: &[TextSpan], md: &str, stream: &[u8]) -> Option<Self> {
+        let long = stream.len() >= 30_000;
+        let chinese = md.chars().any(|c| matches!(c, '一'..='鿿'));
+        if !long && !chinese {
+            return None;
+        }
+        let numbers = NumberShape::of(md);
+        let numeric = chinese && numbers.digits >= 28 && numbers.isolated >= 10
+            || long && numbers.digits >= 80 && numbers.runs >= 20;
+        if !numeric && !long {
+            return None;
+        }
+        let ops = memchr::memchr_iter(b'T', stream)
+            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
+            .count();
+        let fragmented = ops > spans.len() * 4;
+        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
+        if !numeric && !complex {
+            return None;
+        }
+        // Most of these pages have lost nothing. Then the file is not loaded
+        // and the page not read again for an answer that nobody can take. As
+        // each operator shows a letter or more, a page with more than two for
+        // each letter that was read may still have lost most of them.
+        let letters = md.chars().filter(|c| c.is_alphanumeric()).count();
+        (ops > letters * 2 || !whole(spans, md)).then_some(Self {
+            numeric,
+            complex,
+            fragmented,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Secondary {
     source: Option<Option<Reader>>,
@@ -491,34 +535,8 @@ impl Secondary {
         spans: &[TextSpan],
         md: &str,
         stream: &[u8],
+        doubt: &Doubt,
     ) -> Option<String> {
-        if pdf.is_encrypted() || md.is_empty() || md.len() > 24_000 {
-            return None;
-        }
-        let numbers = NumberShape::of(md);
-        let numeric = (numbers.digits >= 28
-            && numbers.isolated >= 10
-            && md.chars().any(|c| matches!(c, '一'..='鿿')))
-            || (numbers.digits >= 80 && numbers.runs >= 20 && stream.len() >= 30_000);
-        if !numeric && stream.len() < 30_000 {
-            return None;
-        }
-        let ops = memchr::memchr_iter(b'T', stream)
-            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
-            .count();
-        let fragmented = ops > spans.len() * 4;
-        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
-        if !numeric && !complex {
-            return None;
-        }
-        // Most of these pages have lost nothing. Then the file is not loaded
-        // and the page not read again for an answer that nobody can take. As
-        // each operator shows a letter or more, a page with more than two for
-        // each letter that was read may still have lost most of them.
-        let letters = md.chars().filter(|c| c.is_alphanumeric()).count();
-        if ops <= letters * 2 && whole(spans, md) {
-            return None;
-        }
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())
@@ -528,8 +546,8 @@ impl Secondary {
         // run, but it must never put the unsupported glyph numbers back.
         let unmapped = pdf.unmapped_glyphs(index).0 != 0;
         let passes = |candidate: &str| {
-            (complex && credible(&surface, candidate, fragmented)
-                || numeric && numeric_recovery(md, candidate))
+            (doubt.complex && credible(&surface, candidate, doubt.fragmented)
+                || doubt.numeric && numeric_recovery(md, candidate))
                 && (!unmapped || same_characters(&surface, candidate, |c| !c.is_whitespace()))
                 && better(spans, md, candidate)
         };

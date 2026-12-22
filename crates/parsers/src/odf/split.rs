@@ -183,7 +183,7 @@ fn shares(top: usize, has: usize, rows: usize) -> Vec<usize> {
 
 impl<'a> Layout<'a> {
     /// Counts everything in the rows and columns that show, and finds the edges of the columns.
-    fn settle(&mut self, styles: &Styles<'a>, table: Element<'a>) -> Result<()> {
+    pub(super) fn settle(&mut self, styles: &Styles<'a>, table: Element<'a>) -> Result<()> {
         self.spans = self
             .merges()
             .iter()
