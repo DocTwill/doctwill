@@ -232,6 +232,7 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
 use crate::object::{Object, ObjectRef};
 use crate::pipeline::config::WordBoundaryMode;
+use crate::text::rtl_line::{self, Painted};
 use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDetector};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -2218,6 +2219,12 @@ struct TjBuffer {
     /// Explicit Tm origins within a continuing RTL buffer, by UTF-8 offset.
     origins: Vec<(usize, f32)>,
     keep_order: bool,
+    /// The painted text, if its order depends on what stands beside it.
+    unturned: Option<Box<Painted>>,
+    /// The width of the first glyph, before a move behind it changes it.
+    first_width: Option<f32>,
+    /// The text goes to the left, as it is read (see `turn_left`).
+    leftward: bool,
     shaped: bool,
     joining_forms: bool,
     /// Codes and letters painted by a composite font, from its first Arabic
@@ -2459,6 +2466,9 @@ impl TjBuffer {
             clusters: Vec::new(),
             origins: Vec::new(),
             keep_order: false,
+            unturned: None,
+            first_width: None,
+            leftward: false,
             shaped: false,
             joining_forms: false,
             painted: Vec::new(),
@@ -2502,6 +2512,57 @@ impl TjBuffer {
         self.unicode.is_empty()
     }
 
+    /// Some writers show right-to-left text as it is read and move the pen back
+    /// over each glyph (§9.4.3), so the last one stands at the left. Such a run
+    /// gets the place and the widths that it has from left to right. A blank is
+    /// often painted under the letter beside it, so blanks do not tell. Signs
+    /// alone are taken as they stand on the page: their line tells how it is read.
+    fn turn_left(&mut self) {
+        let back = |from: usize, to: usize| {
+            let moved: f32 = self.char_widths[from..to].iter().sum();
+            moved < -0.1 * self.font_size.abs()
+        };
+        let ink = |c: char| !c.is_whitespace();
+        let first = self.unicode.chars().position(ink);
+        let last = self.unicode.chars().rev().position(ink);
+        let last = last.and_then(|n| self.char_widths.len().checked_sub(n + 1));
+        if !first.zip(last).is_some_and(|(a, b)| a < b && back(a, b))
+            || self.wmode != 0
+            || self.mirrored
+            || self.replacement
+            || matches!(self.render_mode, 3 | 7)
+            || self.user_h_scale <= 0.
+            || !self.clusters.is_empty()
+            || self.char_widths.len() != self.unicode.chars().count()
+        {
+            return;
+        }
+        self.leftward = self.unicode.chars().any(crate::text::bidi::rtl_letter);
+        if !self.leftward {
+            if self.unicode.chars().any(char::is_alphanumeric) {
+                return;
+            }
+            self.unicode = self.unicode.chars().rev().collect();
+        }
+        let first = self.first_width.unwrap_or(self.char_widths[0]).max(0.);
+        let mut at = 0.;
+        let mut left = 0f32;
+        // Each glyph reaches as far as the one that was shown before it.
+        let mut end = first;
+        let mut widths: Vec<f32> = Vec::with_capacity(self.char_widths.len());
+        for step in &self.char_widths {
+            left = left.min(at);
+            widths.push((end - at).max(0.));
+            end = at;
+            at += step;
+        }
+        widths.reverse();
+        self.user_pos_x += left * self.user_h_scale;
+        self.accumulated_width = first - left;
+        (self.pen_offset, self.pending_space) = (0., None);
+        self.char_widths = widths;
+    }
+
     /// Resolve one painted buffer before sorting destroys the order
     /// of the advances (§9.4.4). Widths were adjusted for TJ offsets.
     /// An OCR layer and an explicit replacement already supply text.
@@ -2517,8 +2578,13 @@ impl TjBuffer {
         sequence: usize,
         in_reversed_chars: bool,
     ) -> (String, bool, bool) {
-        use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
+        use crate::text::bidi::{
+            logical_run, lone_word, presentation, rtl_letter, stands_still, visual_order,
+        };
         let text = std::mem::take(&mut self.unicode);
+        if self.leftward {
+            return (text, true, false);
+        }
         let mut numeric_or_mark = false;
         let mut letters = text.chars().filter(|&c| {
             if !crate::text::rtl_detector::is_rtl_text(c as u32) {
@@ -2580,6 +2646,15 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
+            if !resolved
+                && !self.replacement
+                && !self.mirrored
+                && self.wmode == 0
+                && !matches!(self.render_mode, 3 | 7)
+            {
+                // One letter has no order, but the signs beside it have one.
+                self.unturned = Painted::of(&text, &self.clusters);
+            }
             self.keep_order = resolved;
             return (text, resolved, false);
         }
@@ -2614,7 +2689,7 @@ impl TjBuffer {
                         (c, at - w)
                     })
                     .collect();
-                visual_order(&glyphs)
+                visual_order(&glyphs) || stands_still(&glyphs, self.font_size.abs())
             } else {
                 self.char_widths.iter().all(|w| w.is_finite() && *w > 0.)
             };
@@ -2681,7 +2756,10 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, false, true);
             }
-            if self.clusters.is_empty() && widths.as_slice().is_empty() && visual_order(&positions)
+            if self.clusters.is_empty()
+                && widths.as_slice().is_empty()
+                && (visual_order(&positions)
+                    || stands_still(&positions, self.effective_font_size.abs()))
             {
                 candidates.insert(sequence, false);
             }
@@ -2696,6 +2774,7 @@ impl TjBuffer {
             // It is in reading order now, and no later pass may turn it again.
             // One that tells by the measured glyphs cannot match a string whose
             // last blank is taken back under a letter, and turned it back.
+            self.unturned = Painted::of(&text, &[]);
             return (text.chars().rev().collect(), true, false);
         }
         if widths.next().is_none() && (visual_order(&positions) || lone_word(&positions)) {
@@ -2709,13 +2788,13 @@ impl TjBuffer {
             {
                 proofs.insert(sequence);
             }
-            if self.clusters.is_empty()
-                && positions.iter().any(|&(c, _)| crate::text::bidi::mark(c))
-            {
-                crate::text::bidi::attach_marks(&mut positions);
-                let grouped: String = positions.iter().map(|&(c, _)| c).collect();
-                return (logical_run(&grouped, &[]), true, false);
+            if positions.iter().any(|&(c, _)| crate::text::bidi::mark(c)) {
+                let (grouped, clusters) =
+                    crate::text::bidi::attach_marks(&text, &positions, &self.clusters);
+                self.unturned = Painted::of(&grouped, &clusters);
+                return (logical_run(&grouped, &clusters), true, false);
             }
+            self.unturned = Painted::of(&text, &self.clusters);
             return (logical_run(&text, &self.clusters), true, false);
         }
         (text, resolved, in_reversed_chars && !resolved)
@@ -3000,6 +3079,21 @@ pub(crate) fn spaced_script(c: char) -> bool {
             | '\u{ff00}'..='\u{ffef}'
             | '\u{20000}'..='\u{3ffff}'
     )
+}
+
+/// Whether the pen goes out of its way for a vowel sign at the start of `rest`:
+/// the moves before and behind the sign count together, and are no word space.
+fn moves_for_mark(rest: &[TextElement], font: Option<&FontInfo>, space: f32) -> bool {
+    let [TextElement::Offset(there), TextElement::String(sign), TextElement::Offset(back), ..] =
+        rest
+    else {
+        return false;
+    };
+    // A sign is one glyph, of at most two letters and four bytes.
+    there + back >= space
+        && sign.len() <= 4
+        && font.is_some()
+        && rtl_line::only_marks(&decode_text_to_unicode(sign, font))
 }
 
 /// The bound beyond which a move of a TJ array parts words, when the array
@@ -6082,6 +6176,7 @@ impl<'doc> TextExtractor<'doc> {
             if self.arabic_runs.contains_key(&span.sequence)
                 && key(span).is_some_and(|k| shaped.contains(&k))
             {
+                span.rtl_painted = Painted::of(&span.text, &[]);
                 span.text = crate::text::bidi::logical_run(&span.text, &[]);
                 span.rtl_keep_order = false;
             }
@@ -6507,58 +6602,35 @@ impl<'doc> TextExtractor<'doc> {
         // suppressed. Computed before the fold consumes the list.
         let line_thresholds = Self::bimodal_line_gap_thresholds(&spans);
         let mut merged = Vec::with_capacity(old_len);
-        // The sort above put separately drawn words in x order. Preserve
-        // the internal order of each resolved word when ordering the line.
-        // An intervening LTR word or number must stay between its neighbours.
-        let mut words: Vec<std::ops::Range<usize>> = Vec::new();
-        let remember = |words: &mut Vec<std::ops::Range<usize>>, offset: usize, text: &str| {
-            let start = offset + text.len() - text.trim_start().len();
-            let end = offset + text.trim_end().len();
-            if start < end {
-                words.push(start..end);
-            }
-        };
-        let finish = |mut span: TextSpan,
-                      words: &mut Vec<std::ops::Range<usize>>,
-                      reversed: bool| {
-            // One resolved word can share the line with an unresolved
-            // amount or name. Keep the word indivisible in that case too.
-            let mixed = match words.as_slice() {
-                [] => false,
-                [word] => span.text[..word.start]
-                    .chars()
-                    .chain(span.text[word.end..].chars())
-                    .any(char::is_alphanumeric),
-                _ => true,
-            };
-            // A span merged from `/ReversedChars BMC ... EMC` (§14.8.2.3.2) is
-            // explicitly in visual LTR order (unless it was a single indivisible
-            // logical ligature that never merged with any visual neighbour).
-            let has_visual_reversed = reversed
-                && !(words.is_empty() && span.rtl_draw_logical)
-                && span.text.chars().any(crate::text::bidi::rtl_letter);
-            if !span.rtl_keep_order
-                && (has_visual_reversed
-                    || (mixed
-                        && (span.rtl_draw_logical || !crate::text::bidi::plain_hebrew(&span.text))))
-            {
-                span.text = crate::text::bidi::logical_run(&span.text, words);
-                span.rtl_draw_logical = true;
-            } else if !span.rtl_keep_order && !words.is_empty() {
-                // This line keeps the order of its one word. Its blanks
-                // were put where they are painted, see below.
-                crate::text::bidi::turn_blanks(&mut span.text);
-            }
-            words.clear();
-            span
-        };
+        // A line is put together from left to right, each run as it is
+        // painted, and is put in reading order when all of it is there. The
+        // words that a run has in reading order already stay whole.
+        let mut shows = rtl_line::Shows::default();
         let mut current_span: Option<TextSpan> = None;
-        let mut current_reversed = false;
+        // How far vowel signs that were drawn by themselves fill the place
+        // behind the current run.
+        let mut filled = f32::MIN;
 
-        for (span_idx, span) in spans.into_iter().enumerate() {
+        for (span_idx, mut span) in spans.into_iter().enumerate() {
+            let own = if has_rtl {
+                let words = rtl_line::paint(&mut span);
+                rtl_line::Shows::of(&span, words)
+            } else {
+                rtl_line::Shows::default()
+            };
+            if has_rtl && rtl_line::only_marks(&span.text) {
+                // It finds its letter when the whole line is there.
+                let end = current_span.as_ref().map_or(0., |s| s.bbox.right());
+                if span.bbox.x <= filled.max(end) + 0.1 * span.font_size {
+                    filled = filled.max(span.bbox.right());
+                }
+                merged.push(rtl_line::Run { span, shows: own });
+                continue;
+            }
+            let filled = std::mem::replace(&mut filled, f32::MIN);
             if current_span.is_none() {
                 // First span — move, no clone needed
-                current_reversed = self.reversed_chars_runs.contains(&span.sequence);
+                shows = own;
                 current_span = Some(span);
                 continue;
             }
@@ -6619,7 +6691,11 @@ impl<'doc> TextExtractor<'doc> {
             let reliable_widths =
                 font.is_none_or(|f| f.has_explicit_widths() || f.has_builtin_widths());
             let space_gap = corrected_space_gap(
-                gap,
+                if filled > current_end_x {
+                    span.bbox.x - filled
+                } else {
+                    gap
+                },
                 reliable_widths,
                 current.bbox.width,
                 current.text.is_empty(),
@@ -6841,35 +6917,8 @@ impl<'doc> TextExtractor<'doc> {
             // position its chars occupy. (Captured before any branch mutates
             // `current.text` / `current.bbox`.)
             let current_chars_before = current.text.chars().count();
+            let bytes_before = current.text.len();
             let span_char_count = span.text.chars().count();
-            let original_len = current.text.len();
-
-            // The line is put together from left to right. A resolved
-            // right-to-left word has its last blank at its left end there.
-            // A visual `/ReversedChars` run whose `rtl_draw_logical` is false
-            // has NOT been reversed yet and must not be marked ordered.
-            let span_reversed = self.reversed_chars_runs.contains(&span.sequence);
-            let ordered = |s: &str, logical: bool, is_visual_reversed: bool| {
-                logical
-                    || (!is_visual_reversed
-                        && has_rtl
-                        && s.chars().nth(1).is_some()
-                        && crate::text::bidi::plain_hebrew(s))
-            };
-            let mut span = span;
-            if (decimal_merge || should_merge || cross_font_word_glue)
-                && !current.rtl_keep_order
-                && !span.rtl_keep_order
-            {
-                if words.is_empty()
-                    && ordered(&current.text, current.rtl_draw_logical, current_reversed)
-                {
-                    crate::text::bidi::turn_blanks(&mut current.text);
-                }
-                if ordered(&span.text, span.rtl_draw_logical, span_reversed) {
-                    crate::text::bidi::turn_blanks(&mut span.text);
-                }
-            }
 
             if decimal_merge {
                 // Join integer and decimal parts with "."
@@ -7062,21 +7111,11 @@ impl<'doc> TextExtractor<'doc> {
             }
 
             if decimal_merge || should_merge || cross_font_word_glue {
-                if words.is_empty()
-                    && ordered(
-                        &current.text[..original_len],
-                        current.rtl_draw_logical,
-                        current_reversed,
-                    )
-                {
-                    remember(&mut words, 0, &current.text[..original_len]);
+                if has_rtl {
+                    // A blank or a point that was put in between is one byte.
+                    let at = current.text.len() - span.text.len();
+                    shows.join(own, at, at - bytes_before, current_end_x);
                 }
-                if current.bbox.x < span.bbox.x
-                    && ordered(&span.text, span.rtl_draw_logical, span_reversed)
-                {
-                    remember(&mut words, current.text.len() - span.text.len(), &span.text);
-                }
-                current_reversed |= span_reversed;
                 current.rtl_draw_logical |= span.rtl_draw_logical;
                 current.rtl_keep_order |= span.rtl_keep_order;
                 // Extend bounding box to include both spans
@@ -7238,15 +7277,17 @@ impl<'doc> TextExtractor<'doc> {
                         );
                     }
                 }
-                merged.push(finish(current, &mut words, current_reversed));
-                current_reversed = span_reversed;
+                merged.push(rtl_line::Run {
+                    span: current,
+                    shows: std::mem::replace(&mut shows, own),
+                });
                 current_span = Some(span);
             }
         }
 
         // Don't forget the last span
         if let Some(last) = current_span {
-            merged.push(finish(last, &mut words, current_reversed));
+            merged.push(rtl_line::Run { span: last, shows });
         }
 
         log::debug!(
@@ -7255,7 +7296,13 @@ impl<'doc> TextExtractor<'doc> {
             merged.len()
         );
 
-        self.spans = merged;
+        self.spans = if has_rtl {
+            // As far apart as the columns above.
+            let floor = self.merging_config.column_boundary_threshold_pt;
+            rtl_line::order_lines(merged, |size| floor.max(size * 0.5))
+        } else {
+            merged.into_iter().map(|run| run.span).collect()
+        };
     }
 
     /// Sort extracted characters by reading order (top-to-bottom, left-to-right).
@@ -9835,6 +9882,7 @@ impl<'doc> TextExtractor<'doc> {
         if buffer.is_empty() {
             return Ok(());
         }
+        buffer.turn_left();
 
         // Use accumulated width from advance_position_for_string calls
         // Convert from text space to user space using pre-computed horizontal scale
@@ -9911,6 +9959,9 @@ impl<'doc> TextExtractor<'doc> {
             text_rise: buffer.text_rise,
             rtl_draw_logical,
             rtl_keep_order: buffer.keep_order,
+            rtl_painted: buffer.unturned.take(),
+            rtl_place: None,
+            rtl_glyphs: None,
             mirrored: buffer.mirrored,
             page_rotation_applied: 0,
             is_invisible: buffer.is_invisible,
@@ -10132,6 +10183,8 @@ impl<'doc> TextExtractor<'doc> {
                                 .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
                                 .is_none_or(|bound| *offset < bound)
                     };
+                    let mut wide =
+                        || wide() && !moves_for_mark(&array[idx..], font.as_deref(), threshold);
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
@@ -10607,6 +10660,9 @@ impl<'doc> TextExtractor<'doc> {
             },
             rtl_draw_logical,
             rtl_keep_order: rtl_draw_logical && matches!(state.render_mode, 3 | 7),
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
             is_invisible: matches!(state.render_mode, 3 | 7)
@@ -11274,6 +11330,9 @@ impl<'doc> TextExtractor<'doc> {
             },
             rtl_draw_logical: false,
             rtl_keep_order: false,
+            rtl_painted: None,
+            rtl_place: None,
+            rtl_glyphs: None,
             mirrored: run_is_mirrored(&state.ctm.multiply(&state.text_matrix)),
             page_rotation_applied: 0,
             is_invisible: matches!(state.render_mode, 3 | 7),
@@ -11342,9 +11401,13 @@ impl<'doc> TextExtractor<'doc> {
     /// the text later, and its place is then the gap between two words.
     fn fold_offset_into_buffer(&self, buffer: &mut TjBuffer, offset: f32, last: bool) {
         let blank = buffer.unicode.ends_with(' ');
+        let alone = buffer.char_widths.len() == 1;
         let Some(width) = buffer.char_widths.last_mut() else {
             return;
         };
+        if alone {
+            buffer.first_width.get_or_insert(*width);
+        }
         let state = self.state_stack.current();
         let mut adv = if state.text_wmode == 0 {
             -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0
@@ -11626,6 +11689,7 @@ impl<'doc> TextExtractor<'doc> {
             }
             if !buffer.is_empty() {
                 Self::restore_trailing_negative_tc(&mut buffer);
+                buffer.turn_left();
                 // Use accumulated width from advance_position_for_string calls
                 // Convert from text space to user space using pre-computed horizontal scale
                 let total_width = buffer.text_width() * buffer.user_h_scale;
@@ -11739,6 +11803,9 @@ impl<'doc> TextExtractor<'doc> {
                     text_rise: buffer.text_rise,
                     rtl_draw_logical,
                     rtl_keep_order: buffer.keep_order,
+                    rtl_painted: buffer.unturned.take(),
+                    rtl_place: None,
+                    rtl_glyphs: None,
                     mirrored: buffer.mirrored,
                     page_rotation_applied: 0,
                     is_invisible: buffer.is_invisible,

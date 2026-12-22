@@ -49,7 +49,10 @@ fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
         {
             return false;
         }
-        let words = row.cells.iter().flat_map(|c| &c.spans);
+        let mut words: Vec<_> = row.cells.iter().flat_map(|c| &c.spans).collect();
+        if line.rtl_place.is_some() {
+            words.sort_by_key(|word| word.rtl_place);
+        }
         let b = line.bbox;
         // Every word must be on this line and within its printed measure.
         let mut glyphs = line.text.chars().filter(|c| !c.is_whitespace());
@@ -91,7 +94,10 @@ impl<'a> CellWords<'a> {
         let mut words: Vec<_> = line
             .filter(|word| b.contains_point(&word.bbox.center()))
             .collect();
-        words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        match run.rtl_place {
+            Some(_) => words.sort_by_key(|word| word.rtl_place),
+            None => words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x)),
+        }
         let letters = |text: &'a str| text.chars().filter(|c| !c.is_whitespace());
         let run = run.text.chars().filter(|c| !c.is_whitespace());
         run.eq(words.iter().flat_map(|word| letters(&word.text)))
@@ -1542,6 +1548,17 @@ impl MarkdownOutputConverter {
                                 && crate::text::bidi::looks_rtl(&other.span.text)
                         })
                     };
+                    // Modified by DocTwill: a sign of a line that was put in
+                    // reading order from the right belongs to its words.
+                    let of_line = span.span.rtl_place.is_some_and(|(line, _)| {
+                        let near = [idx.checked_sub(1), Some(idx + 1)];
+                        let near = near.into_iter().flatten();
+                        let mut near = near.filter_map(|j| sorted.get(j));
+                        near.any(|o| {
+                            o.span.rtl_place.is_some_and(|place| place.0 == line)
+                                && o.span.text.chars().any(char::is_alphanumeric)
+                        })
+                    });
                     // A separately painted numeric separator (decimal point in a
                     // math font such as CMMI10, thousands comma, date hyphen/slash,
                     // time colon) is ink between contiguous digit groups.
@@ -1716,6 +1733,7 @@ impl MarkdownOutputConverter {
                             };
                     let sign_beside_word = sign_beside_word(&sorted, idx);
                     if !rtl_separator
+                        && !of_line
                         && !numeric_separator
                         && !inline_code_symbol
                         && !standalone_code_brace
@@ -2750,33 +2768,9 @@ impl MarkdownOutputConverter {
             }
         }
 
-        // Bidi-isolation markers (UAX #9 §2.4 — #537 follow-up).
-        //
-        // The v0.3.54 #537 detector landed the geometric visual-vs-
-        // logical RTL classifier in `text::bidi::detect_visual_order_run`
-        // and the extractor now reverses content-stream visual-order
-        // runs into logical order. That fixed the *codepoint sequence*
-        // (Hebrew letters appear in correct reading order).
-        //
-        // What it did not fix: bidi-rendering contamination at run
-        // boundaries. When a markdown viewer (Pandoc, GitHub, VS Code
-        // preview, Obsidian) reads a paragraph with mixed LTR + RTL
-        // content and applies the Unicode Bidirectional Algorithm, the
-        // *neutral* characters at run boundaries (parens, commas,
-        // periods, spaces) migrate visually across the boundary
-        // because they inherit direction from surrounding strong
-        // characters. UAX #9 §2.4 fixes this with explicit isolation
-        // markers: U+2067 RLI / U+2069 PDI around an RTL run inside an
-        // LTR paragraph, U+2066 LRI / U+2069 PDI around an LTR run
-        // inside an RTL paragraph.
-        //
-        // Markdown ONLY — `extract_text` and `PlainTextConverter` skip
-        // this step. Plain-text consumers do not honour UAX #9 and
-        // would render the markers as literal garbage. Per the v0.3.55
-        // plan `docs/releases/plans/v0.3.55/fix-537-followup-bidi-isolation-markers.md`.
-        if crate::text::bidi::looks_rtl(&final_result) {
-            final_result = wrap_bidi_isolates_per_line(&final_result);
-        }
+        // Modified by DocTwill: no isolates (U+2066 to U+2069) are written around runs of
+        // the other direction. The text is what the file says, and these signs would part a
+        // name from the word beside it in every search.
 
         // Append confirmed footnote definitions as a trailing block of
         // `[^N]: text` lines, separated from the body by a blank line.
@@ -3279,47 +3273,6 @@ fn detect_footnotes(spans: &[&OrderedTextSpan], base_font_size: f32) -> Footnote
     plan
 }
 
-/// Walk `text` line by line and wrap each line's RTL runs (or LTR
-/// runs inside RTL-dominant lines) with Unicode bidi-isolation
-/// markers per UAX #9 §2.4. Pure-LTR lines (no RTL chars) are
-/// returned unchanged byte-for-byte.
-///
-/// Block direction is decided per *line* because markdown line
-/// breaks (`\n`) implicitly start a new bidi paragraph in every
-/// viewer that honours UAX #9. We use
-/// [`crate::text::bidi::paragraph_is_rtl`] which follows §3.3.1
-/// (first-strong-character rule).
-///
-/// Trailing newlines are preserved (`str::lines()` would otherwise
-/// drop them) so the document-level newline shape stays intact.
-fn wrap_bidi_isolates_per_line(text: &str) -> String {
-    let trailing_newlines: String = text
-        .chars()
-        .rev()
-        .take_while(|&c| c == '\n')
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = String::with_capacity(text.len() + 16);
-    for (i, line) in lines.iter().enumerate() {
-        if crate::text::bidi::looks_rtl(line) {
-            let block_is_rtl = crate::text::bidi::paragraph_is_rtl(line);
-            out.push_str(&crate::text::bidi::wrap_rtl_isolates(line, block_is_rtl));
-        } else {
-            out.push_str(line);
-        }
-        if i + 1 < lines.len() {
-            out.push('\n');
-        }
-    }
-    if !trailing_newlines.is_empty() {
-        out.push_str(&trailing_newlines);
-    }
-    out
-}
-
 /// Remove markdown `**` and `*` emphasis pairs that surround RTL
 /// (Arabic / Hebrew) tokens. Inserted by the bold/italic detector
 /// when the source PDF reports a font-weight change between
@@ -3577,6 +3530,14 @@ pub(super) fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -
     }
     let prev_right = prev.span.bbox.x + prev.span.bbox.width;
     let cur_left = current.span.bbox.x;
+    if let (Some(from), Some(to)) = (prev.span.rtl_place, current.span.rtl_place) {
+        // The run that is read next can stand on either side of this one, and
+        // the next line begins at the other end of the column.
+        let gap = (cur_left - prev_right).max(prev.span.bbox.x - current.span.bbox.right());
+        let down = prev.span.bbox.y - current.span.bbox.y;
+        let wraps = down > font_size * 0.5 && down < font_size * 2.0;
+        return from.0 != to.0 && !wraps && gap > (font_size * 3.0).max(30.0);
+    }
 
     // Right-to-left text reads with *decreasing* X, so the backward-X "column
     // wrap" heuristic below (which assumes left-to-right flow) is inverted for
