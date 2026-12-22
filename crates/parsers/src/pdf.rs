@@ -1018,7 +1018,10 @@ fn drawn(
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
     // A number and the digit of its note or exponent share a cell.
     let runs = paint::rebase_shared(spans, || Some(chars.clone()));
-    let regions = ruled::regions(&paths, &runs, sheet.boxes(), cells);
+    let media = pdf.page_media_box(i).ok().flatten();
+    let (_, low, _, top) = media.unwrap_or(PdfDocument::LETTER);
+    let edges = low + 1.5..top - 1.5;
+    let regions = ruled::regions(&paths, &runs, sheet.boxes(), cells, edges);
     let rules = regions.is_empty().then(|| {
         paths.retain(PathContent::is_table_primitive);
         paths

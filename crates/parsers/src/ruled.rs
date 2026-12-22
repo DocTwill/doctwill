@@ -11,7 +11,7 @@ use doctwill_pdf::{
 use std::{
     cell::LazyCell,
     collections::{BTreeMap, HashMap},
-    ops::Deref,
+    ops::{Deref, Range},
 };
 
 mod stacked;
@@ -150,12 +150,13 @@ fn root(groups: &mut [usize], mut idx: usize) -> usize {
     idx
 }
 
-/// `boxes` are the lines and boxes that the page draws.
+/// `boxes` are the lines and boxes that the page draws, `sheet` its lower and its upper edge.
 pub fn regions(
     paths: &[PathContent],
     spans: &[TextSpan],
     boxes: &[Area],
     limit: usize,
+    sheet: Range<f32>,
 ) -> Vec<Region> {
     let (h, v) = segments(paths);
     if h.len() < 2 || v.is_empty() || h.len().saturating_mul(v.len()) > 4_000_000 {
@@ -193,7 +194,7 @@ pub fn regions(
     let frames = stacked::frames(components.into_values(), &texts);
     let found = frames
         .iter()
-        .filter_map(|f| build(f, &texts, limit, &h, &rules));
+        .filter_map(|f| build(f, &texts, limit, (&h, &sheet), &rules));
     let found = found.collect();
     enclosing(found, spans, &texts)
 }
@@ -235,8 +236,9 @@ fn enclosing(mut regions: Vec<Region>, spans: &[TextSpan], texts: &[Text]) -> Ve
 }
 
 /// The upper and the lower end of a grid without a rule there. All upright rules then end at the
-/// same height beyond the last level rule, and the row between them has its own text.
-fn open_ends(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
+/// same height beyond the last level rule, and the row between them has its own text. Rules that run
+/// to the edge of the `sheet` belong to a table that goes on behind it.
+fn open_ends(h: &[Edge], v: &[Edge], texts: &[Text], sheet: &Range<f32>) -> Vec<Edge> {
     let (xs, ys) = (axes(v), axes(h));
     let (Some(&left), Some((&low, &top))) = (xs.first(), ys.first().zip(ys.last())) else {
         return vec![];
@@ -264,11 +266,12 @@ fn open_ends(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
         let own = texts
             .iter()
             .filter(|(p, s)| own(p) && !s.text.trim().is_empty());
+        let axis = outer * sign;
         if outer > inner * sign + 6.
+            && sheet.contains(&axis)
             && xs.iter().all(|x| (reach(*x) - outer).abs() < 1.5)
             && own.take(2).count() == 2
         {
-            let axis = outer * sign;
             ends.push(Edge { axis, lo, hi });
         }
     }
@@ -329,12 +332,12 @@ fn build(
     frame: &Frame,
     texts: &[Text],
     limit: usize,
-    page: &[Edge],
+    (page, sheet): (&[Edge], &Range<f32>),
     rules: &dyn Deref<Target = Rules>,
 ) -> Option<Region> {
     let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
     let assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
-    h.extend(open_ends(&h, &v, texts));
+    h.extend(open_ends(&h, &v, texts, sheet));
     let h = &h[..];
     v.extend(open_sides(h, &v, texts));
     let v = &stacked::cut(v, &frame.titles)[..];
