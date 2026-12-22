@@ -5,19 +5,24 @@ The files are made up here. `^3^` stands for a raised and `~2~` for a lowered te
 import io
 import json
 import re
+import struct
 import zipfile
 
 import doctwill
 import pytest
 import test_office_text as office
 import test_opendocument as opendocument
+import test_ppt_hidden_shapes as old_deck
 import test_word_2003 as word_2003
 from doctwill._native import _plain_scripts
 from doctwill._units import widen
 from doctwill.layout import _split
+from test_hidden_pictures import ppt_holder, ppt_record, ppt_shape
 from test_package_xml import LINKS, parts
 from test_part_bounds import pack
 from test_sheet_shapes import RELATIONSHIP, book
+from test_speaker_note_lists import talk
+from test_speaker_notes import ppt_slides
 
 ROWS = [
     ["Quantity^1^", "Area, m^2^"],
@@ -722,3 +727,40 @@ def test_raised_text_in_the_title_of_a_slide(tmp_path):
     # A whole title in small print is no power.
     path.write_bytes(office.deck(holder(2, "^Results of the year^")))
     assert doctwill.load(path).content == "## Results of the year"
+
+
+NOTES = ["Dose of 10^3^ mg/m^2^", "At 56^(a)^ of CO~2~", "On the 7^th^ day"]
+SPOKEN = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
+
+
+def old_notes(*lines):
+    """The box of a page of notes in a binary deck."""
+    paragraphs = characters = b""
+    for line in lines:
+        parts = pieces(line)
+        paragraphs += struct.pack("<IHI", sum(len(part) for part, _ in parts) + 1, 0, 0)
+        for n, (part, kind) in enumerate(parts, 1):
+            characters += struct.pack("<II", len(part) + (n == len(parts)), (kind is not None) << 19)
+            characters += struct.pack("<h", {"sup": 30, "sub": -25}[kind]) if kind else b""
+    words = "\r".join("".join(part for part, _ in pieces(line)) for line in lines)
+    text = old_deck.text_header(2) + old_deck.chars(words) + ppt_record(0x0FA1, paragraphs + characters)
+    name = ppt_record(0xF00A, struct.pack("<II", 1024, 0), instance=1, version=2)
+    return ppt_holder(0xF004, name, ppt_holder(0xF00D, text))
+
+
+@pytest.mark.parametrize("form", ["pptx", "ppt", "ppt without pages"])
+def test_raised_text_in_the_notes_of_a_slide(form, tmp_path):
+    path = tmp_path / f"a.{form[:4].strip()}"
+    if form == "pptx":
+        path = talk(tmp_path, *(f"<a:p>{drawn(line)}</a:p>" for line in NOTES))
+    elif form == "ppt":
+        slide = [old_deck.text_shape("Zeitplan")]
+        path.write_bytes(old_deck.build_deck(slide_shapes=slide, notes_shapes=[old_notes(*NOTES)]))
+    else:
+        path.write_bytes(ppt_slides(([ppt_shape(text="Zeitplan"), old_notes(*NOTES)], False)))
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert packet["text"].endswith(f"Zeitplan\nNotes\n{SPOKEN}")
+    [unit] = [unit for unit in packet.units if unit["text"].startswith("Notes")]
+    assert unit["text"] == "Notes\nDose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day"
+    assert packet["text"][slice(*unit["span"])] == f"Notes\n{SPOKEN}"

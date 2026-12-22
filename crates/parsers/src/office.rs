@@ -1158,12 +1158,15 @@ fn spoken(document: &office_oxide::Document, master: &[Option<BulletStyle>]) -> 
     let spoken = slides.iter().map(|slide| {
         let runs = slide.text_runs.iter();
         let runs = runs.filter(|run| run.text_type == office_oxide::ppt::TextType::Notes);
-        let lines = runs.flat_map(|run| run.text.split(['\r', '\n', '\u{b}']));
+        let text: Vec<_> = runs.map(crate::ppt_lists::raised).collect();
+        let lines = text
+            .iter()
+            .flat_map(|text| text.split(['\r', '\n', '\u{b}']));
         let lines: Vec<&str> = lines
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        lines.join("\n").into()
+        scripts::tagged(&lines.join("\n")).into()
     });
     spoken.collect()
 }
