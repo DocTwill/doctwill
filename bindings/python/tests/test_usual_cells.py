@@ -144,8 +144,10 @@ def test_a_formula_for_many_cells_reads_as_one_in_each(tmp_path):
     cells = files[SHEET].decode()
     said = []
     for write in (shared, lambda row: f"<f>{formula(row)}</f>"):
-        text, count = re.subn(r"<f>E(\d+)\*2</f>", lambda cell: write(int(cell[1])), cells)
-        assert count == 399
+        parts = re.split(r"<f>E(\d+)\*2</f>", cells)
+        assert len(parts) == 2 * 399 + 1
+        parts[1::2] = [write(int(row)) for row in parts[1::2]]
+        text = "".join(parts)
         said.append(compared({**files, SHEET: text.encode()}, tmp_path / "pumps.xlsx"))
     assert said[0] == said[1]
     # A passage tells it once for all of its rows, except where it goes over the edge.
@@ -156,7 +158,7 @@ def test_a_formula_for_many_cells_reads_as_one_in_each(tmp_path):
 
 def test_styles_that_name_no_format(tmp_path):
     files = made()
-    text, count = re.subn(rb'(<cellXfs [^>]*>)<xf [^>]*/>', rb"\1<xf/>", files["xl/styles.xml"])
+    text, count = re.subn(rb"(<cellXfs [^>]*>)<xf [^>]*/>", rb"\1<xf/>", files["xl/styles.xml"])
     assert count == 1
     content, *_ = compared({**files, "xl/styles.xml": text}, tmp_path / "pumps.xlsx")
     assert f"{398 * 1.25 + 4:,.2f}" in content
