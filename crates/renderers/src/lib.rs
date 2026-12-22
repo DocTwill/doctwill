@@ -99,7 +99,7 @@ pub fn table_row<'a>(
 mod header;
 pub use header::Header;
 
-use doctwill_core::{Document, Error, Merge, Table, TableStyle, invalid};
+use doctwill_core::{Document, Error, Merge, Shown, Table, TableStyle, invalid};
 use std::{borrow::Cow, ops::RangeInclusive};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
@@ -399,6 +399,94 @@ pub fn mark_headings(doc: &mut Document, table: &Table, rows: RangeInclusive<usi
             doc.content.replace_range(place, &text);
         }
     }
+}
+
+/// Lets the table that was written last begin with the names of its columns, if lines stand above them
+/// and no cells are merged. Markdown calls the first row of every table its header, and a worksheet
+/// does not say which row that is. The lines above the names become a small table of their own in the
+/// text, as if a blank row parted them. They stay rows of the table, each in its block.
+pub fn part_titles(out: &mut Builder) {
+    let limit = out.limits.max_output_bytes;
+    let doc = &mut out.doc;
+    let Some(table) = doc.tables.last() else {
+        return;
+    };
+    let (Some(&first), Some(&last)) = (table.header_rows.first(), table.header_rows.last()) else {
+        return;
+    };
+    // Without a row below them they name nothing.
+    if first == 1 || last >= table.rows || !table.merges.is_empty() {
+        return;
+    }
+    let blocks = table.start_block..table.start_block + first;
+    let line = |block: &doctwill_core::Block| {
+        let text = &doc.content[block.start..block.end];
+        text.split_once('\n').map_or(text, |(line, _)| line)
+    };
+    let fields = |block| outline::pipe_fields(line(block));
+    // In two columns of words nothing tells the names from the first pair of a list, such as
+    // `Code | HRD48` above `Frequency | Annual`.
+    if table.columns == 2 {
+        let end = table.rows.min(Header::ROWS).max(last);
+        let below = blocks.start + last..blocks.start + end;
+        let mut counts = [(0, 0); 2];
+        for block in &doc.blocks[below] {
+            for ((numbers, all), text) in counts.iter_mut().zip(fields(block)) {
+                let kind = Shown::of(text);
+                *numbers += usize::from(kind == Shown::Number);
+                *all += usize::from(kind != Shown::Nothing);
+            }
+        }
+        let names = fields(&doc.blocks[blocks.start + last - 1]);
+        let mut columns = names.iter().zip(counts);
+        let named = |(name, (numbers, all)): (&&str, (usize, usize))| {
+            2 * numbers > all && !matches!(Shown::of(name), Shown::Date | Shown::Nothing)
+        };
+        if !columns.any(named) {
+            return;
+        }
+    }
+    let (names, titles) = doc.blocks[blocks.clone()].split_last().expect("a row");
+    let titles: Vec<_> = titles.iter().map(fields).collect();
+    // These lines end with their last text.
+    let filled = |line: &Vec<&str>| line.iter().rposition(|field| !field.is_empty());
+    let width = 1 + titles.iter().filter_map(filled).max().unwrap_or(0);
+    let rule = |columns: usize| format!("\n|{}", " --- |".repeat(columns));
+    let mut text = String::new();
+    let mut places = Vec::with_capacity(first);
+    for (row, fields) in titles.iter().enumerate() {
+        text.push_str(if row == 0 { "" } else { "\n" });
+        let start = text.len();
+        text.push_str(&format!(
+            "| {} |",
+            fields[..width.min(fields.len())].join(" | ")
+        ));
+        if row == 0 {
+            text.push_str(&rule(width));
+        }
+        places.push(start..text.len());
+    }
+    text.push_str("\n\n");
+    let start = text.len();
+    text.push_str(line(names));
+    text.push_str(&rule(table.columns));
+    places.push(start..text.len());
+    let old = doc.blocks[blocks.start].start..doc.blocks[blocks.end - 1].end;
+    if doc.content.len() - old.len() + text.len() > limit {
+        return;
+    }
+    for block in &mut doc.blocks[blocks.end..] {
+        block.start = block.start - old.len() + text.len();
+        block.end = block.end - old.len() + text.len();
+    }
+    for (row, (block, place)) in (1..).zip(doc.blocks[blocks].iter_mut().zip(places)) {
+        (block.start, block.end) = (old.start + place.start, old.start + place.end);
+        block.kind = match row == first {
+            true => Kind::TableHeader,
+            false => Kind::TableRow,
+        };
+    }
+    doc.content.replace_range(old, &text);
 }
 
 pub fn grid(

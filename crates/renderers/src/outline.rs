@@ -748,6 +748,11 @@ impl<'a> Walker<'a> {
         // Markdown makes the first row of each table its header, also a title or a row of values. The
         // names that a table repeats from the page before stand in a row that `rows` does not count.
         let repeats = table.header_rows.is_empty() && blocks.len() > table.rows;
+        // The lines above the names of a worksheet's table end with their last text.
+        let titles = match (&table.source, table.header_rows.first()) {
+            (Source::Sheet { .. }, Some(names)) => names.saturating_sub(1),
+            _ => 0,
+        };
         let mut covered = vec![0usize; table.columns + 2];
         let mut rows = Vec::new();
         let mut r = 0;
@@ -787,6 +792,8 @@ impl<'a> Walker<'a> {
                                 .and_then(Value::as_u64)
                         {
                             fields.truncate(n as usize);
+                        } else if r <= titles && fields.len() < table.columns {
+                            fields.resize(table.columns, "");
                         }
                         for (c, field) in fields.into_iter().enumerate() {
                             let field = field.trim();
@@ -934,7 +941,7 @@ fn is_separator(line: &str) -> bool {
 }
 
 /// The fields of a pipe row, still escaped. A bar after a backslash is text.
-fn pipe_fields(line: &str) -> Vec<&str> {
+pub(crate) fn pipe_fields(line: &str) -> Vec<&str> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let bytes = line.as_bytes();
