@@ -129,10 +129,14 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing):
+def in_runs(path, count, years, *, size, step, missing, titles=()):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
-    Every seventh value can be missing, and one line is a title over the rows below it."""
+    Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
+    stand above it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica-Bold", 20)
+    for i, title in enumerate(titles, 1):
+        page.drawString(40, 730 + 24 * (len(titles) - i), title)
     page.setFont("Helvetica", size)
     towns = ["Aldby", "Barrow on Sea", "Corley", "Denham Green", "Elsdon", "Formby upon Water", "Garton"]
     rows = [["", *years]]
@@ -179,6 +183,18 @@ def test_values_painted_in_one_run_stand_in_their_own_columns(tmp_path, form):
     doc = doctwill.load(path)
     assert doc.metadata[way] == [1]
     assert tables(doc.content) == [rows]
+
+
+@pytest.mark.parametrize("lines", [1, 2])
+def test_a_numbered_title_of_several_lines_leaves_the_rows_whole(tmp_path, lines):
+    path = tmp_path / "titled.pdf"
+    titles = ["2.4 Debts of the Public and Private Sector", "Reported by the Towns of the Districts"][:lines]
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, titles=titles)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+    heads = [line for line in doc.content.split("\n") if line.startswith("#")]
+    assert [head.lstrip("# ") for head in heads] == [" ".join(titles)]
 
 
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):

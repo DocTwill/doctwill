@@ -12,6 +12,7 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use super::paragraphs::{self, Turn};
 use super::{lists, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
@@ -648,10 +649,17 @@ impl MarkdownOutputConverter {
     ///    they sit under the preceding paragraph (issue #377 D4: many
     ///    untagged docs use a sub-1.5× line gap before lists, which
     ///    glues the first item to the intro sentence).
-    fn is_paragraph_break(&self, current: &OrderedTextSpan, previous: &OrderedTextSpan) -> bool {
+    ///
+    /// Modified by DocTwill: the first test is for lines whose column does not show the usual step.
+    fn is_paragraph_break(
+        &self,
+        current: &OrderedTextSpan,
+        previous: &OrderedTextSpan,
+        turn: Turn,
+    ) -> bool {
         let line_height = current.span.font_size.max(previous.span.font_size);
         let gap = super::baseline_distance(&previous.span, &current.span);
-        if gap > line_height * self.paragraph_gap_ratio {
+        if turn == Turn::Far || turn == Turn::Open && gap > line_height * self.paragraph_gap_ratio {
             return true;
         }
         // List-prefix transition guard. Bullet glyph or `1.` / `a)` /
@@ -1324,8 +1332,38 @@ impl MarkdownOutputConverter {
             true => sections::Items::of(&sorted, base_font_size),
             false => sections::Items::default(),
         };
+        let own_lines = match config.output.detect_headings {
+            true => sections::own_lines(&sorted),
+            false => Default::default(),
+        };
+        // Modified by DocTwill: the lines of a column show where its paragraphs begin.
+        let in_table: Vec<Option<usize>> = if tables.is_empty() {
+            Vec::new()
+        } else {
+            (sorted.iter())
+                .map(|s| super::span_in_table(s, tables))
+                .collect()
+        };
+        let in_table = |idx: usize| in_table.get(idx).copied().flatten();
+        let places = paragraphs::places(&sorted, |i| {
+            let artifact = sorted[i].span.artifact_type.is_some();
+            let left_out = !config.output.include_artifacts && artifact
+                || footnote_plan.definition_spans.contains(&i);
+            (!left_out).then(|| in_table(i).is_none())
+        });
+        let mut turn = Turn::Open;
+        let mut second = false;
+        let mut running = false;
 
         for (idx, span) in sorted.iter().enumerate() {
+            // The first run of a line can be left out below.
+            if let Some(place) = places[idx] {
+                // A line that goes on from one that is no title is none either.
+                running = place.running || place.on && current_heading_level.is_none();
+                turn = place.turn;
+                second = place.second;
+            }
+
             // Skip artifacts (pagination, headers, footers) unless the
             // caller opted in via `config.output.include_artifacts`
             // (default true).
@@ -1573,7 +1611,7 @@ impl MarkdownOutputConverter {
 
             // Check if this span belongs to a table region
             if !tables.is_empty() {
-                if let Some(table_idx) = super::span_in_table(span, tables) {
+                if let Some(table_idx) = in_table(idx) {
                     if !tables_rendered[table_idx] {
                         // Flush current line
                         close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
@@ -1607,7 +1645,8 @@ impl MarkdownOutputConverter {
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
                 Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
-                _ if config.output.detect_headings && !items.contains(idx) => {
+                // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
+                _ if config.output.detect_headings && !running && !items.contains(idx) => {
                     self.printed_level(&sorted, idx, base_font_size)
                 }
                 _ => None,
@@ -1750,7 +1789,12 @@ impl MarkdownOutputConverter {
                 let label_to_body = same_line
                     && prev.struct_role == Some(StructRole::ListItemLabel)
                     && span.struct_role == Some(StructRole::ListItemBody);
-                let column_gap = !label_to_body && is_column_gap(prev, span);
+                // Modified by DocTwill: a line that its column places below the one before is no
+                // other column, also where the lines are two sizes of the letters apart.
+                let step = std::mem::replace(&mut turn, Turn::Open);
+                let column_gap = !label_to_body
+                    && matches!(step, Turn::Open | Turn::Far)
+                    && is_column_gap(prev, span);
                 let line_truly_continuous = same_line && !column_gap;
                 let block_changed = match (span.block_id, prev.block_id) {
                     (Some(a), Some(b)) => a != b,
@@ -1799,12 +1843,14 @@ impl MarkdownOutputConverter {
                 // at the line start is always a continuation, never a new
                 // sentence/field), or with a number that is not an ordered-list
                 // marker (`…downtown by\n2028`). An ordered marker (`2.` / `3)`)
-                // is a deliberate new item and must not merge.
+                // is a deliberate new item and must not merge. Modified by DocTwill: a
+                // number behind a larger step than the usual one begins an entry.
                 let next_trim = span.span.text.trim_start();
                 let next_continues_lowercase = next_trim.chars().next().is_some_and(|c| {
                     c.is_lowercase()
                         || (c.is_alphabetic() && !c.is_uppercase())
                         || (c.is_ascii_digit()
+                            && step != Turn::Far
                             && super::is_ordered_list_marker(next_trim).is_none())
                 });
                 let prev_trimmed = current_line.trim_end();
@@ -1849,7 +1895,27 @@ impl MarkdownOutputConverter {
                 // a list-item transition or a real column gutter.
                 let ends_item = below_item
                     && (levels.over(&sorted, idx) || levels.apart(&sorted, idx, base_font_size));
-                let parted = group_flush || self.is_paragraph_break(span, prev);
+                // Modified by DocTwill: a tag that makes one paragraph of two lines, and the sign of
+                // an item, say more than a step that is a little larger than the usual one.
+                let turn = match step {
+                    Turn::Far if same_block || span_starts_list => Turn::Open,
+                    turn => turn,
+                };
+                // Where all lines are equally far apart, a heading, an item of a list and the number
+                // or the title of a picture can have short lines as well.
+                let begins = !same_line
+                    && turn == Turn::Edge
+                    && !same_block
+                    && !span_starts_list
+                    && current_heading_level.is_none()
+                    && !(below_item && levels.goes_on(&sorted, idx))
+                    && !(second && sections::caption(&current_line))
+                    && !vertical_neighbors(prev, span);
+                // The order of reading and the tags of a file can part each line from the next.
+                let block_changed = block_changed && turn != Turn::Sure;
+                let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
+                    || begins
+                    || self.is_paragraph_break(span, prev, turn);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
@@ -1857,7 +1923,7 @@ impl MarkdownOutputConverter {
                 // Modified by DocTwill: the title of a section can stand right above the title of
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
-                let section = numbered && !same_line;
+                let section = numbered && !same_line || own_lines.contains(&idx);
                 if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap || section
                 {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);

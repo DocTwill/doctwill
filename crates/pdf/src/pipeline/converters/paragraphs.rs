@@ -1,0 +1,425 @@
+//! Where a paragraph begins, told from the lines of its own column.
+//!
+//! The size of the letters says little about it: a text can be set with double spacing. So the
+//! step to a line is measured against the step of lines that surely go on, and a line that its
+//! writer has set in, or has not put on the line above although there was room, begins a
+//! paragraph also where all lines are equally far apart.
+use super::is_cjk_char;
+use crate::layout::TextSpan;
+use crate::pipeline::OrderedTextSpan;
+
+/// Lines above and below a line that are asked for the usual step.
+const NEAR: usize = 12;
+/// Lines above and below a line that show the edge of the column.
+const EDGE: usize = 5;
+/// The width of the shortest line that can fill a column, in sizes of its letters.
+const SHORT: f32 = 8.;
+/// The letters that a title can have.
+const TITLE: usize = 200;
+
+/// What the lines of a column say about a line and the one above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// It stands further below than the lines that go on: a paragraph begins.
+    Far,
+    /// It stands as near as those and begins a paragraph all the same, unless a tag or a list
+    /// makes one of the two lines.
+    Edge,
+    /// Nothing shows that a paragraph begins.
+    On,
+    /// It goes on by its words as well: the line above is full and ends in mid-sentence.
+    Sure,
+    /// They say nothing.
+    Open,
+}
+
+/// A line in its column.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place {
+    pub(super) turn: Turn,
+    /// It goes on with the line above in the same letters.
+    pub(super) on: bool,
+    /// The line above is the first one of its paragraph.
+    pub(super) second: bool,
+    /// It is part of a text that is longer than a title.
+    pub(super) running: bool,
+}
+
+/// A printed line. For a text that is read from the right its places are mirrored.
+#[derive(Debug)]
+struct Line {
+    /// Its first run.
+    first: usize,
+    x0: f32,
+    x1: f32,
+    /// The base line and the size of its longest run, and the letters of that.
+    y: f32,
+    em: f32,
+    most: usize,
+    count: usize,
+    /// The width of its first word, and whether the next run can go on with that word.
+    word: f32,
+    open: bool,
+    rtl: bool,
+    small: bool,
+    ended: bool,
+    /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
+    letter: bool,
+    hyphen: bool,
+    /// Whether it begins in bold letters and has no others.
+    bold: (bool, bool),
+    /// Whether it begins and ends in a script that is written without blanks.
+    cjk: (bool, bool),
+}
+
+/// A blank where a line can be broken.
+fn blank(c: &char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// Where the ink of a run begins and ends behind its place, the width of its first word, and
+/// whether something follows the word.
+fn widths(s: &TextSpan) -> (f32, f32, f32, bool) {
+    let count = s.text.chars().count();
+    let lead = s.text.chars().take_while(blank).count();
+    let tail = s.text.chars().rev().take_while(blank).count();
+    let mut rest = s.text.chars().skip(lead);
+    let word = match rest.next() {
+        Some(c) if is_cjk_char(c) => 1,
+        _ => 1 + rest.take_while(|c| !blank(c)).count(),
+    };
+    let known = s.char_widths.len() == count;
+    let of = |from: usize, n: usize| -> f32 {
+        if known {
+            s.char_widths[from.min(count)..(from + n).min(count)]
+                .iter()
+                .sum()
+        } else {
+            s.bbox.width * n as f32 / count.max(1) as f32
+        }
+    };
+    // The text layer of a scan places each word by itself, and its runs are given too wide.
+    let end = if known && s.is_invisible {
+        of(0, count - tail)
+    } else {
+        s.bbox.width - of(count - tail, tail)
+    };
+    (of(0, lead), end, of(lead, word), lead + word < count)
+}
+
+/// Whether a text ends a sentence, also with a quotation mark, a bracket or the number of a note
+/// behind its last sign.
+fn ends(text: &str) -> bool {
+    let close = |c: char| c.is_whitespace() || "\"'”’»)]」』）".contains(c);
+    let full = |c: char| ".!?。！？؟۔।".contains(c);
+    let text = text.trim_end_matches(close);
+    text.ends_with(|c| full(c) || ":;…：；".contains(c))
+        || (text.trim_end_matches(|c: char| close(c) || c.is_numeric())).ends_with(full)
+}
+
+impl Line {
+    fn of(first: usize, s: &TextSpan) -> Self {
+        let (start, end, word, cut) = widths(s);
+        let text = s.text.trim();
+        let letter = text.chars().find(|c| c.is_alphanumeric());
+        // An address begins in small letters wherever it stands.
+        let head = text.split(char::is_whitespace).next().unwrap_or(text);
+        let address = head.contains("://") || head.contains('@') || head.starts_with("www.");
+        let bold = s.font_weight.is_bold();
+        Self {
+            first,
+            x0: s.bbox.x + start,
+            x1: s.bbox.x + end,
+            y: s.bbox.y,
+            em: s.font_size,
+            most: text.chars().count(),
+            count: text.chars().count(),
+            word,
+            open: !cut,
+            rtl: crate::text::bidi::looks_rtl(text),
+            small: letter.is_some_and(char::is_lowercase) && !address,
+            ended: ends(text),
+            letter: text.starts_with(char::is_alphabetic),
+            hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
+                .is_some_and(|text| text.ends_with(char::is_alphabetic)),
+            bold: (bold, bold),
+            cjk: (text.starts_with(is_cjk_char), text.ends_with(is_cjk_char)),
+        }
+    }
+
+    /// Adds the next run, if it stands on this line.
+    fn take(&mut self, s: &TextSpan) -> bool {
+        let next = Self::of(0, s);
+        let (em, less) = (self.em.max(next.em), self.em.min(next.em));
+        let rise = (self.y - next.y).abs();
+        // A raised or lowered sign in smaller letters stands on the line of its neighbour.
+        let level = rise <= 0.35 * em || less < 0.85 * em && rise < 0.65 * em;
+        let gap = (next.x0 - self.x1).max(self.x0 - next.x1);
+        if !level || gap > 3. * em {
+            return false;
+        }
+        if self.open && gap < 0.15 * em {
+            self.word += next.word;
+            self.open = next.open;
+        } else {
+            self.open = false;
+        }
+        if next.most > self.most {
+            (self.em, self.y, self.most) = (next.em, next.y, next.most);
+        }
+        self.count += next.count;
+        self.x0 = self.x0.min(next.x0);
+        self.x1 = self.x1.max(next.x1);
+        self.rtl |= next.rtl;
+        // The number of a note or a bracket behind the last sign of a sentence.
+        if s.text.chars().any(char::is_alphabetic) || !self.ended {
+            self.ended = next.ended;
+        }
+        self.hyphen = next.hyphen;
+        self.bold.1 &= next.bold.1;
+        self.cjk.1 = next.cjk.1;
+        true
+    }
+
+    /// Whether a line is the next one below in the same column.
+    fn over(&self, b: &Line) -> bool {
+        let em = self.em.max(b.em);
+        let shared = self.x1.min(b.x1) - self.x0.max(b.x0);
+        (0.6 * em..3.5 * em).contains(&(self.y - b.y))
+            && self.rtl == b.rtl
+            && shared > 0.5 * (self.x1 - self.x0).min(b.x1 - b.x0)
+    }
+
+    fn alike(&self, em: f32) -> bool {
+        (self.em - em).abs() < 0.08 * em
+    }
+}
+
+/// The lines of one column, from the top.
+struct Column<'a> {
+    lines: &'a [Line],
+    left: f32,
+    /// The step to each line that surely goes on with the one above it.
+    steps: Vec<Option<f32>>,
+}
+
+impl<'a> Column<'a> {
+    fn new(lines: &'a [Line]) -> Self {
+        let mut column = Self {
+            lines,
+            left: lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min),
+            steps: Vec::new(),
+        };
+        column.steps = (0..lines.len())
+            .map(|i| (i > 0 && column.wraps(i)).then(|| lines[i - 1].y - lines[i].y))
+            .collect();
+        column
+    }
+
+    /// The edges of the column at a line, told from the lines above and below it. A caption or a
+    /// note there can be wider than the column.
+    fn edges(&self, i: usize) -> (f32, f32) {
+        let edge = |lines: &[Line]| lines.iter().map(|l| l.x1).fold(f32::MIN, f32::max);
+        let above = &self.lines[i.saturating_sub(EDGE)..i];
+        let below = &self.lines[i..self.lines.len().min(i + EDGE)];
+        let wide = edge(above).max(edge(below));
+        match (above.len() >= 3, below.len() >= 3) {
+            (true, false) => (edge(above), wide),
+            (false, true) => (edge(below), wide),
+            (true, true) => (edge(above).min(edge(below)), wide),
+            (false, false) => (wide, wide),
+        }
+    }
+
+    /// The edge that the lines in letters of its size show. The title above a column can be wider
+    /// than the column.
+    fn edge(&self, i: usize) -> f32 {
+        let (a, b) = (self.lines[i - 1].em, self.lines[i].em);
+        let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
+        (self.lines[near].iter())
+            .filter(|l| l.alike(a) || l.alike(b))
+            .map(|l| l.x1)
+            .fold(f32::MIN, f32::max)
+    }
+
+    /// The space up to an edge that is left behind the line above and the first word of this one.
+    fn room(&self, i: usize, edge: f32) -> f32 {
+        edge - self.lines[i - 1].x1 - self.lines[i].word
+    }
+
+    /// Whether half of the lines around a line reach the edge, as those of a text do. In a list of
+    /// names the longest ones do.
+    fn filled(&self, i: usize) -> bool {
+        let (em, edge) = (self.lines[i - 1].em, self.edge(i));
+        let near = i.saturating_sub(EDGE)..self.lines.len().min(i + EDGE);
+        let alike = || self.lines[near.clone()].iter().filter(|l| l.alike(em));
+        2 * alike().filter(|l| edge - l.x1 < 1.5 * em).count() >= alike().count()
+    }
+
+    /// The line above is full or ends inside a word, has not ended its sentence, and this one goes
+    /// on in small letters or in a script that has none. The items of a list and the signs before
+    /// them can begin in small letters too, but they do not fill the column.
+    fn wraps(&self, i: usize) -> bool {
+        let (a, b) = (&self.lines[i - 1], &self.lines[i]);
+        let width = a.x1 - a.x0;
+        let full = || width >= SHORT * a.em && self.room(i, self.edge(i)) < a.em;
+        (b.small || a.cjk.1 && b.cjk.0 && self.filled(i))
+            && !a.ended
+            && a.alike(b.em)
+            && b.x0 - a.x0 < a.em
+            && (a.hyphen && width >= 0.5 * SHORT * a.em || full())
+    }
+
+    /// The usual step around a line, of letters in its size.
+    fn pitch(&self, i: usize, em: f32) -> Option<f32> {
+        let near = i.saturating_sub(NEAR)..self.lines.len().min(i + NEAR + 1);
+        let mut steps: Vec<f32> = near
+            .filter(|&k| self.lines[k].alike(em))
+            .filter_map(|k| self.steps[k])
+            .collect();
+        // An item can begin in small letters as well, and stands further below.
+        steps.sort_unstable_by(f32::total_cmp);
+        steps.get(steps.len() / 4).copied()
+    }
+
+    fn turn(&self, i: usize) -> Turn {
+        let (a, b) = (&self.lines[i - 1], &self.lines[i]);
+        let em = a.em.max(b.em);
+        let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
+        // A raised number or a formula can push a line down that goes on by its words.
+        let most = if sure { 1.5 } else { 1.2 };
+        if a.y - b.y > pitch.map_or(1.5 * em, |pitch| most * pitch) {
+            return Turn::Far;
+        }
+        if sure {
+            return Turn::Sure;
+        }
+        // Where no line goes on they are the short ones of a list or a title, and the longest of
+        // them says most about the width of the column.
+        let (near, wide) = self.edges(i);
+        let apart = b.small && a.y - b.y > 1.5 * em;
+        let edge = match pitch {
+            _ if apart => self.edge(i),
+            Some(_) => near,
+            None => wide,
+        };
+        let least = if apart {
+            2. * em
+        } else if b.small {
+            0.5 * (edge - self.left)
+        } else if a.bold.1 && !b.bold.0 {
+            0.
+        } else {
+            em
+        };
+        // The first line of a paragraph is set in and full, and the next one goes back. Below the
+        // first line of an entry with hanging lines, the last one is short or the next stays.
+        let inset = b.x0 - a.x0;
+        let first = || {
+            (0.5 * em..6. * em).contains(&inset)
+                && !b.small
+                && a.ended
+                && (self.lines.get(i + 1))
+                    .is_some_and(|c| b.x0 - c.x0 >= 0.5 * inset && (!b.ended || c.small))
+                && self.room(i + 1, self.edges(i + 1).0) < em
+        };
+        // Without a text around them, the lines of a title have one size, and what stands below it
+        // has another one.
+        let other = pitch.is_none() && !b.small && !a.alike(b.em);
+        // A name that the line divides goes on with a capital: "Saxe-", "Coburg".
+        let cut = a.hyphen && b.letter && !other;
+        if !cut && (self.room(i, edge) > least || first()) || other {
+            return Turn::Edge;
+        }
+        pitch.map_or(Turn::Open, |_| Turn::On)
+    }
+
+    /// Writes what is said of each line to the place of its first run.
+    fn places(&self, out: &mut [Option<Place>]) {
+        let mut from = 0;
+        let mut letters = 0;
+        for (i, line) in self.lines.iter().enumerate() {
+            let turn = if i == 0 { Turn::Open } else { self.turn(i) };
+            // A title above a text can fill its line, and is told by its letters then.
+            let on = turn == Turn::Sure
+                || i > 0 && matches!(turn, Turn::On | Turn::Open) && {
+                    let above = &self.lines[i - 1];
+                    above.alike(line.em) && above.bold.1 == line.bold.0
+                };
+            let second = i > 0 && from + 1 == i;
+            if !on {
+                (from, letters) = (i, 0);
+            }
+            letters += line.count;
+            let running = letters > TITLE;
+            out[line.first] = Some(Place {
+                turn,
+                on,
+                second,
+                running,
+            });
+            if running && letters - line.count <= TITLE {
+                for l in &self.lines[from..i] {
+                    if let Some(place) = &mut out[l.first] {
+                        place.running = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the lines say about each of them, at its first run, for all runs in the order of reading.
+/// `role` tells of a run whether it takes part: None if it is left out, false if it parts what
+/// stands before it from what follows, as the text of a table does.
+pub(super) fn places(
+    spans: &[&OrderedTextSpan],
+    role: impl Fn(usize) -> Option<bool>,
+) -> Vec<Option<Place>> {
+    let mut places = vec![None; spans.len()];
+    let mut lines: Vec<Line> = Vec::new();
+    // The first lines behind something that parts them from the ones before.
+    let mut parted = Vec::new();
+    let mut apart = false;
+    for (i, span) in spans.iter().enumerate() {
+        let s = &span.span;
+        let level = s.rotation_degrees == 0. && s.wmode == 0 && !s.mirrored && s.font_size > 0.;
+        match role(i) {
+            None => continue,
+            _ if s.text.trim().is_empty() => continue,
+            Some(part) if !part || !level => {
+                places[i] = Some(Place {
+                    turn: Turn::Open,
+                    on: false,
+                    second: false,
+                    running: false,
+                });
+                apart = true;
+                continue;
+            }
+            Some(_) => {}
+        }
+        if apart {
+            parted.push(lines.len());
+        } else if lines.last_mut().is_some_and(|line| line.take(s)) {
+            continue;
+        }
+        apart = false;
+        lines.push(Line::of(i, s));
+    }
+    for line in lines.iter_mut().filter(|line| line.rtl) {
+        (line.x0, line.x1) = (-line.x1, -line.x0);
+    }
+    let mut parted = parted.into_iter().peekable();
+    let mut from = 0;
+    for to in 1..=lines.len() {
+        while parted.next_if(|&line| line < to).is_some() {}
+        let cut = parted.peek() == Some(&to);
+        if to < lines.len() && !cut && lines[to - 1].over(&lines[to]) {
+            continue;
+        }
+        Column::new(&lines[from..to]).places(&mut places);
+        from = to;
+    }
+    places
+}
