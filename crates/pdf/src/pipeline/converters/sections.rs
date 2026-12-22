@@ -6,6 +6,7 @@
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
+use doctwill_core::titles::{self, caption, caption_number};
 use std::collections::HashSet;
 
 /// The full stops of the scripts that have one of their own.
@@ -109,7 +110,7 @@ pub fn numbered_title(text: &str) -> Option<&str> {
     // Behind the word for a table stands nothing, or a sign.
     let label = month.trim_end_matches(['.', ':']);
     let ends = year.is_empty() || label.len() < month.len();
-    let caption = ends && COUNTED.contains(&label.to_lowercase().as_str());
+    let caption = ends && titles::counted(label);
     let value = number.parts == 1 && (date || short || many) || bare && counted(title) || caption;
     (opens && !stops && !title.ends_with(PAUSES) && !sentence && !value).then_some(title)
 }
@@ -376,171 +377,6 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> Option<(String, u8)
 /// Lines of one kind that a title has at the most.
 const TITLE_LINES: usize = 3;
 
-/// The words that number pictures, tables and the like, in small letters.
-const CAPTIONS: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
-    "fig",
-    "figs",
-    "figure",
-    "figures",
-    "tab",
-    "table",
-    "scheme",
-    "chart",
-    "exhibit",
-    "plate",
-    "box",
-    "algorithm",
-    "listing",
-    "video",
-    "map",
-    "photo",
-    "image",
-    "illustration",
-    "diagram",
-    "graph",
-    "abb",
-    "abbildung",
-    "tabelle",
-    "grafik",
-    "schaubild",
-    "foto",
-    "bild",
-    "tableau",
-    "graphique",
-    "schéma",
-    "encadré",
-    "figura",
-    "tabla",
-    "cuadro",
-    "gráfico",
-    "gráfica",
-    "ilustración",
-    "imagen",
-    "tabela",
-    "quadro",
-    "imagem",
-    "ilustração",
-    "tabella",
-    "grafico",
-    // Dutch, Swedish, Danish, Norwegian, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
-    "figuur",
-    "afbeelding",
-    "grafiek",
-    "figur",
-    "tabell",
-    "rys",
-    "rysunek",
-    "wykres",
-    "obr",
-    "obrázek",
-    "obrázok",
-    "tabulka",
-    "tabuľka",
-    "graf",
-    "şekil",
-    "tablo",
-    "gambar",
-    "hình",
-    "bảng",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
-    "рис",
-    "рисунок",
-    "табл",
-    "таблица",
-    "таблиця",
-    "схема",
-    "диаграмма",
-    "график",
-    "фото",
-    "фиг",
-    "фигура",
-    "σχήμα",
-    "πίνακας",
-    "εικόνα",
-    "διάγραμμα",
-    "شكل",
-    "الشكل",
-    "جدول",
-    "الجدول",
-    "صورة",
-    "그림",
-    "표",
-    "도표",
-    "사진",
-];
-
-/// The same in languages that number them as they number a section: "1. Taulukko" is Finnish for
-/// "Table 1". A word stands in one of the two lists.
-const COUNTED: &[&str] = &[
-    "taulukko",
-    "taulu",
-    "kuvio",
-    "kuva",
-    "táblázat",
-    "ábra",
-    "kép",
-    "tabel",
-    "joonis",
-    "tabula",
-    "attēls",
-    "lentelė",
-    "pav",
-    "paveikslas",
-    "taula",
-    "irudia",
-];
-
-/// Whether a word names a picture, a table or the like.
-fn named(word: &str) -> bool {
-    let word = word.to_lowercase();
-    CAPTIONS.contains(&word.as_str()) || COUNTED.contains(&word.as_str())
-}
-
-/// Whether a line begins with the number of a picture, a table or the like: "Figure 3", "Tab. 2-1",
-/// "Supplementary Table S4", "图 3".
-pub fn caption(text: &str) -> bool {
-    captioned(text).is_some()
-}
-
-/// Whether a line has the number of a picture or a table and nothing else, so that the words of the
-/// caption stand below it.
-pub fn caption_number(text: &str) -> bool {
-    captioned(text).is_some_and(|words| !words.contains(char::is_alphanumeric))
-}
-
-/// The words behind the number of a picture, a table or the like. None without such a number.
-fn captioned(text: &str) -> Option<&str> {
-    let mut rest = text.trim_start_matches(|c: char| !c.is_alphanumeric());
-    for _ in 0..3 {
-        if let Some(behind) = rest.strip_prefix(['表', '图', '圖', '図']) {
-            let number = behind.trim_start();
-            let words = number.trim_start_matches(|c: char| c.is_numeric() || "-–.".contains(c));
-            return number.starts_with(char::is_numeric).then_some(words);
-        }
-        let end = rest
-            .find(|c: char| !c.is_alphabetic())
-            .unwrap_or(rest.len());
-        let (word, behind) = rest.split_at(end);
-        if word.is_empty() {
-            return None;
-        }
-        let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        if named(word) {
-            // "3", "S4", "ES-1" and "IV", but no word
-            let (number, words) = behind
-                .split_once(char::is_whitespace)
-                .unwrap_or((behind, ""));
-            let number = number.trim_end_matches(|c: char| !c.is_alphanumeric());
-            let counts = number.chars().take(4).any(char::is_numeric)
-                || !number.is_empty() && number.bytes().all(|b| b"IVX".contains(&b));
-            return counts.then_some(words);
-        }
-        rest = behind;
-    }
-    None
-}
-
 /// A printed line of one column, in the order in which the page is read.
 struct Line {
     /// Its first run, and one behind its last.
@@ -716,72 +552,6 @@ fn ended(line: &Line, below: &[Line], spans: &[&OrderedTextSpan]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_word_for_a_table_stands_in_one_list() {
-        let words: HashSet<_> = CAPTIONS.iter().chain(COUNTED).collect();
-        assert_eq!(words.len(), CAPTIONS.len() + COUNTED.len());
-    }
-
-    #[test]
-    fn captions_begin_with_a_word_and_a_number() {
-        for text in [
-            "Figure 3. Boats",
-            "FIG 2−3−19",
-            "Tab. 2-1",
-            "Supplementary Table S4: Boats",
-            "Table IV",
-            "Extended Data Fig. 1",
-            "Abb. 4: Boote",
-            "Рис. 5. Лодки",
-            "图 3 船",
-            "表1",
-            "図 2-1 船",
-            "그림 2",
-            "표 1",
-            "شكل 1",
-            "Table ES-1",
-            "Box 2",
-        ] {
-            assert!(caption(text), "{text}");
-        }
-        for text in [
-            "Table of contents",
-            "Figures and tables",
-            "Chapter 4",
-            "Box office",
-            "Table manners 3",
-            "3 Table 4",
-            "Plate Tectonics",
-            "表現",
-            "Imaging of Class I Objects",
-            "Map in Hand",
-            "",
-        ] {
-            assert!(!caption(text), "{text}");
-        }
-        for text in [
-            "Table 1.",
-            "Taulu 1.",
-            "FIGURE 3:",
-            "Table IV",
-            "表 1",
-            "图2-1.",
-            "Supplementary Table S4",
-        ] {
-            assert!(caption_number(text), "{text}");
-        }
-        for text in [
-            "Table 1. Boats",
-            "表1船",
-            "Figure 3 Boats",
-            "Chapter 4",
-            "4.1",
-            "",
-        ] {
-            assert!(!caption_number(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_title_stands_behind_the_number_of_its_section() {

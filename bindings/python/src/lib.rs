@@ -23,7 +23,12 @@ use pyo3::{
     prelude::*,
 };
 use std::{
-    borrow::Cow, cell::Cell, fs::File, io::Take, path::PathBuf, sync::Arc, sync::Mutex,
+    borrow::Cow,
+    cell::Cell,
+    fs::File,
+    io::Take,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -304,7 +309,16 @@ type TablePassage = (
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
 /// Use to_dict() to serialize the model and to_agent() for a structured evidence inventory.
 #[pyclass(name = "Document", module = "doctwill", frozen)]
-struct PyDocument(Document);
+struct PyDocument(Document, OnceLock<doctwill::Titles>);
+impl PyDocument {
+    fn new(doc: Document) -> Self {
+        Self(doc, OnceLock::new())
+    }
+    /// Which title belongs to which table, for the whole document at once.
+    fn titles(&self) -> &doctwill::Titles {
+        self.1.get_or_init(|| doctwill::Titles::read(&self.0))
+    }
+}
 #[pymethods]
 impl PyDocument {
     /// Markdown text of the document.
@@ -403,6 +417,10 @@ impl PyDocument {
             .collect();
         view(py, &layout)
     }
+    /// The first block of each table or picture that has a title, with the block of the title.
+    fn _titles(&self) -> Vec<(usize, usize)> {
+        self.titles().pairs.clone()
+    }
     fn _table_cells(&self, py: Python<'_>, index: usize) -> PyResult<Py<PyAny>> {
         let table = self
             .0
@@ -495,6 +513,7 @@ impl PyDocument {
         let doc = &self.0;
         let mut local = token_count::Counter::default();
         let shared = counter.as_deref_mut().unwrap_or(&mut local);
+        let title = self.titles().of(table);
         let pieces = py.detach(|| {
             let failed = Cell::new(None);
             let tokens = std::cell::RefCell::new(shared);
@@ -514,7 +533,7 @@ impl PyDocument {
                 bytes: measure.is_none(),
             };
             let style = doctwill::Style { lead, rule: true };
-            let pieces = doctwill::table_pieces(doc, table, &room, style);
+            let pieces = doctwill::titled_pieces(doc, table, &room, style, title);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
         })?;
         let start = doc.tables[table].start_block;
@@ -692,7 +711,7 @@ impl PyLoader {
     /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
         py.detach(move || self.0.load(path))
-            .map(PyDocument)
+            .map(PyDocument::new)
             .map_err(exception)
     }
     /// Return one PNG byte string per picture or PDF page, using this loader's limits.
@@ -716,7 +735,7 @@ impl PyLoader {
             )));
         }
         py.detach(move || self.0.load_bytes(name, data.to_vec()))
-            .map(PyDocument)
+            .map(PyDocument::new)
             .map_err(exception)
     }
     /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
@@ -734,7 +753,7 @@ impl PyLoader {
             )));
         }
         py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, _, notes)| (PyDocument(doc), notes))
+            .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
             .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is
@@ -750,7 +769,7 @@ impl PyLoader {
         let mut book = workbook::read(py, &self.0, &name, data, size).map_err(exception)?;
         let packets = read_part("workbook passages", || workbook::packets(py, &mut book))??;
         let lost = std::mem::take(&mut book.lost);
-        Ok((PyDocument(book.document), packets, lost))
+        Ok((PyDocument::new(book.document), packets, lost))
     }
     #[pyo3(signature=(source, workers, max_batch_bytes, chunks, convert))]
     fn _parsed(
@@ -969,7 +988,7 @@ impl PyBatch {
             }
         };
         let (document, error) = match item.result {
-            Ok(doc) => (Some(Py::new(py, PyDocument(doc))?), None),
+            Ok(doc) => (Some(Py::new(py, PyDocument::new(doc))?), None),
             Err(e) => (None, Some(e.to_string())),
         };
         Ok(Some(PyItem {

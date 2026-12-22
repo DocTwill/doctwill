@@ -1,5 +1,5 @@
 //! Charts in XLSX, PPTX and DOCX packages that are built part by part.
-use doctwill::{Document, Kind, Loader, Source};
+use doctwill::{Document, Kind, Loader, Room, Source, Style, passages, table_pieces};
 use std::{
     fmt::Display,
     io::{Cursor, Write},
@@ -1316,6 +1316,64 @@ fn a_word_chart_leaves_no_trace_in_the_text_around_it() {
         chart("Four"),
     ];
     assert_eq!(doc.content, expected.join("\n\n"));
+}
+
+/// The titles of the tables stand above them or below, all in the same way. That of a chart stands
+/// below, and the chart keeps its own line where the author wrote no title.
+#[test]
+fn tables_and_charts_in_word_have_their_own_titles() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let cell = |text: &str| format!("<w:tc>{}</w:tc>", line(text));
+    let table = |town: &str| {
+        let row = |cells: [&str; 2]| format!("<w:tr>{}</w:tr>", cells.map(cell).concat());
+        format!(
+            "<w:tbl>{}{}</w:tbl>",
+            row(["Town", "Boats"]),
+            row([town, "5"])
+        )
+    };
+    let chart = |id| format!("<w:p><w:r>{}</w:r></w:p>", drawing(CHART, id));
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let charts = [("chart", simple("Output")), ("chart", simple("Input"))];
+    let room = Room {
+        size: 1000,
+        measure: &str::len,
+        bytes: true,
+    };
+    for above in [true, false] {
+        let titled = |title: &str, table: String| match above {
+            true => line(title) + &table,
+            false => table + &line(title),
+        };
+        let body = [
+            text.clone(),
+            titled("Table 1: Boats in the north", table("Alba")),
+            titled("Table 2: Boats in the south", table("Brest")),
+            text.clone(),
+            chart(1),
+            line("Figure 1: Fish by region"),
+            text.clone(),
+            chart(2),
+            text.clone(),
+        ];
+        let doc = word(&body.concat(), &charts).load("titles.docx");
+        let own = [
+            "Table 1: Boats in the north",
+            "Table 2: Boats in the south",
+            "Figure 1: Fish by region",
+            "Column chart: Input",
+        ];
+        assert_eq!(doc.tables.len(), own.len());
+        for (at, title) in own.iter().enumerate() {
+            let pieces = table_pieces(&doc, at, &room, Style::default()).unwrap();
+            assert!(pieces[0].text.starts_with(title), "{}", pieces[0].text);
+        }
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        for (town, title) in [("Alba", own[0]), ("Brest", own[1])] {
+            let shown = all.iter().find(|p| p.text.contains(town)).unwrap();
+            assert!(shown.text.contains(title), "{}", shown.text);
+        }
+    }
 }
 
 #[test]

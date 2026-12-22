@@ -412,8 +412,15 @@ class DocumentGraph:
                     chunks.pop()
                 caption = captions.get(b.id)
                 if caption and caption.id not in shown:
-                    whole = _split(caption.text, "", max_size, measure)
-                    parts[:0] = [LayoutChunk(t, [caption.id], [caption.source], b.parent, 0) for t in whole]
+                    if parts and caption.text.strip() in parts[0].text:
+                        # A title below the table, or one with something between the two.
+                        parts[0].block_ids.append(caption.id)
+                        parts[0].sources.append(caption.source)
+                    else:
+                        whole = _split(caption.text, "", max_size, measure)
+                        parts[:0] = [
+                            LayoutChunk(t, [caption.id], [caption.source], b.parent, 0) for t in whole
+                        ]
                 for part in parts:
                     part.index = len(chunks)
                     chunks.append(part)
@@ -723,7 +730,6 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     graph.warnings.extend(doc.warnings)
     meta = doc.metadata
     stack = []
-    previous = None
     graph._native, graph._ids = doc, {}
     tables = doc._table_layout()
     table_ids = []
@@ -739,7 +745,6 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
-            previous = graph.blocks[-1]
         if kind == "text" and index in read:
             kind = "ocr"
         attrs = {"numeric_field": True} if index in fields else {}
@@ -776,15 +781,13 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         if kind == "heading":
             stack.append((level, bid))
         if kind == "table":
-            if previous and previous.kind == "caption":
-                graph.link(bid, "caption", previous.id)
             box = attrs["parent_cell"]
             if box and box["table_index"] < len(table_ids):
                 graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
             table_ids.append(bid)
-        previous = graph.blocks[-1]
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})
+    _titles(graph, doc, graph._ids)
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
 
@@ -889,8 +892,9 @@ def _pages(graph, path, ocr, native=None):
     blocks = []
     doc = as_document(native, plain=True, blocks=blocks)
     tables = iter(())
+    ids = {}
     if cut:
-        graph._native, graph._ids = native, {}
+        graph._native, graph._ids = native, ids
         tables = iter(enumerate(native._table_layout()))
     if not pdf and doc.metadata.extra.get("incomplete"):
         graph.warnings.extend(doc.metadata.extra["warnings"])
@@ -933,15 +937,15 @@ def _pages(graph, path, ocr, native=None):
         # there; it is never a heading itself.
         above = stack[-2:-1] if stack and stack[-1].ended else stack[-1:]
         block = graph.add(kind, text, loc, above[0].id if above else None)
-        if cut:
-            graph._ids[blocks[i]] = block
+        if not pdf:
+            ids[blocks[i]] = block
         if kind == "heading":
             stack.append(_Heading(level, block, item["page"], box))
             if box:
                 stack[-1].look(near)
         if box and kind != "image":
             near.append(box)
-        if last and last.source.get("page", last.source.get("page_hint")) == item["page"]:
+        if pdf and last and last.source.get("page") == item["page"]:
             if kind == "caption" and last.kind in {"image", "table", "image_description"}:
                 graph.link(last.id, "caption", block)
             elif last.kind == "caption" and kind in {"table", "image", "image_description"}:
@@ -956,6 +960,16 @@ def _pages(graph, path, ocr, native=None):
             getattr(doc.metadata, "table_continuations", ()),
             getattr(doc.metadata, "table_parts", ()),
         )
+    else:
+        _titles(graph, native, ids)
+
+
+def _titles(graph, native, ids):
+    """Give each table and picture its title. Which one that is, above it or below, the reader tells from all
+    titles of the document."""
+    for shown, title in native._titles():
+        if shown in ids and title in ids:
+            graph.link(ids[shown], "caption", ids[title])
 
 
 def _word_pages(graph, path):
@@ -999,10 +1013,11 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
         with path.open("rb") as stream:
             return stream.read((64 << 20) + 1)
 
+    numbers = {}
     if native is not None:
         # The passages of a deck name the values of a table as those of the other formats do. A graph that
         # was read by itself keeps the plain rows of its blocks.
-        graph._native, graph._ids = native, {}
+        graph._native, graph._ids = native, numbers
     else:
         loader = Loader(include_table_cells=True)
         if include_notes:
@@ -1097,8 +1112,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
             if graph._native is not None and block.table is not None:
                 source = {**source, "table_index": block.table}
             bid = graph.add(block.kind, block.text, source, parent, **block.attributes)
-            if graph._native is not None:
-                graph._ids[block.index] = bid
+            numbers[block.index] = bid
             if "shape" in source:
                 ids[source["shape"]] = bid
             if block.kind == "heading":
@@ -1127,6 +1141,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     # without a readable shape tree still has its native slide citation.
     for blocks in readings.values():
         write(blocks)
+    _titles(graph, native, numbers)
 
 
 def _merged_worksheets(path, native=None):

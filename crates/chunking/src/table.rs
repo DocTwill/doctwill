@@ -3,10 +3,9 @@
 use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
+    titles::Titles,
 };
-use doctwill_core::{
-    Document, Error, Kind, Merge, Result, Shown, Source, Table, is_amount, is_number,
-};
+use doctwill_core::{Document, Error, Merge, Result, Shown, Source, Table, is_amount, is_number};
 use std::{collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
@@ -110,8 +109,20 @@ pub struct Style<'a> {
     pub rule: bool,
 }
 
-/// Fills passages with the rows of `doc.tables[at]`.
+/// Fills passages with the rows of `doc.tables[at]`. To find the title of the table, this reads the
+/// whole document. For all tables of a document, read its [`Titles`] once and call [`titled_pieces`].
 pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Vec<Piece>> {
+    titled_pieces(doc, at, room, style, Titles::read(doc).of(at))
+}
+
+/// Fills passages with the rows of `doc.tables[at]`, whose title is the block `title`.
+pub fn titled_pieces(
+    doc: &Document,
+    at: usize,
+    room: &Room,
+    style: Style,
+    title: Option<usize>,
+) -> Result<Vec<Piece>> {
     let invalid = || Error::Invalid("invalid table blocks".into());
     let table = doc.tables.get(at).ok_or_else(invalid)?;
     let blocks = doc.blocks.get(table.start_block..table.end_block);
@@ -120,7 +131,7 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
     let texts = texts.collect::<Result<Vec<_>>>()?;
     // The bytes of a small table prove that it fits. To count its tokens, the vocabulary would have
     // to be loaded, which takes longer than everything else.
-    let titles = above(doc, at).0;
+    let titles = above(doc, at, title).0;
     let lines = (texts.iter().copied()).chain(titles.iter().map(String::as_str));
     let bytes: usize = lines.chain([style.lead]).map(|line| line.len() + 1).sum();
     let small = Room {
@@ -140,7 +151,7 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
         Some(&first) if first > 0 && (first..texts.len()).contains(&last) => first - 1..last,
         _ => 0..0,
     };
-    let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style);
+    let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style, title);
     let mut rows = Rows::new(table);
     for (i, text) in texts.iter().enumerate() {
         if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
@@ -405,6 +416,7 @@ impl<'a> Filler<'a> {
         head: Range<usize>,
         room: &'a Room<'a>,
         Style { lead, rule }: Style,
+        named: Option<usize>,
     ) -> Self {
         let table = &doc.tables[at];
         let first = doc.blocks.get(table.start_block);
@@ -490,7 +502,7 @@ impl<'a> Filler<'a> {
             filler.same = !filler.head.is_empty() && !filler.anew && !rule && size <= room.size / 2;
         }
         if room.size >= LEAST {
-            let (mut titles, mut blocks) = above(doc, at);
+            let (mut titles, mut blocks) = above(doc, at, named);
             if !lead.is_empty() && room.of(lead) <= room.size / 4 {
                 titles.insert(0, lead.to_owned());
             }
@@ -1111,22 +1123,22 @@ fn title(cells: &[Cell]) -> (String, bool) {
     (title, filled().count() < 2)
 }
 
-/// What stands right above a table and not in its rows: the place in a drawing, a caption, or the
+/// What names a table and does not stand in its rows: the place in a drawing, its title, or the
 /// title over the columns, which a sheet can hold in a small table of its own. With the blocks
-/// that this shows in full.
-fn above(doc: &Document, at: usize) -> (Vec<String>, Range<usize>) {
+/// right above the table that this shows in full.
+fn above(doc: &Document, at: usize, named: Option<usize>) -> (Vec<String>, Range<usize>) {
     let table = &doc.tables[at];
     let start = table.start_block;
     let mut titles: Vec<_> = place(&table.source).into_iter().collect();
+    if let Some((block, text)) = named.and_then(|block| Some((block, doc.plain_text(block)?))) {
+        let text = text.trim();
+        titles.push(shorten(text, LABEL));
+        let near = block + 1 == start && short(text);
+        return (titles, start - usize::from(near)..start);
+    }
     let block = start.checked_sub(1).map(|i| &doc.blocks[i]);
-    let Some(block) = block.filter(|block| same_area(&block.source, &table.source)) else {
+    if !block.is_some_and(|block| same_area(&block.source, &table.source)) {
         return (titles, start..start);
-    };
-    if block.kind == Kind::Caption
-        && let Some(text) = doc.plain_text(start - 1)
-    {
-        titles.push(shorten(text.trim(), LABEL));
-        return (titles, start - usize::from(short(text.trim()))..start);
     }
     let small = at.checked_sub(1).map(|i| &doc.tables[i]).filter(|small| {
         small.end_block == start

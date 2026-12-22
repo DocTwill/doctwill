@@ -8,6 +8,7 @@ use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
 use crate::text::HyphenationHandler;
+use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -1909,7 +1910,7 @@ impl MarkdownOutputConverter {
                     && !span_starts_list
                     && current_heading_level.is_none()
                     && !(below_item && levels.goes_on(&sorted, idx))
-                    && !(second && sections::caption(&current_line))
+                    && !(second && caption(&current_line))
                     && !vertical_neighbors(prev, span);
                 // The order of reading and the tags of a file can part each line from the next.
                 let block_changed = block_changed && turn != Turn::Sure;

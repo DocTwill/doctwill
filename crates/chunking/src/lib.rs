@@ -4,10 +4,12 @@ use serde::Serialize;
 mod grid;
 mod index;
 mod table;
+mod titles;
 #[doc(hidden)]
 pub use index::table_values;
 pub use index::{index_rows, index_text, plain_index_rows, plain_index_text};
-pub use table::{Piece, Room, Style, pieces as table_pieces};
+pub use table::{Piece, Room, Style, pieces as table_pieces, titled_pieces};
+pub use titles::Titles;
 
 #[derive(Debug, Serialize)]
 pub struct Chunk<'a> {
@@ -156,6 +158,7 @@ pub fn passages(
     let mut used = 0;
     let id = |block: usize| format!("{}:b{}", doc.metadata.sha256, block + 1);
     let mut tables = doc.tables.iter().enumerate().peekable();
+    let titles = Titles::read(doc);
     let mut next = 0;
     while let Some(block) = doc.blocks.get(next) {
         let i = next;
@@ -177,7 +180,7 @@ pub fn passages(
                 measure: &|text| text.chars().count(),
                 bytes: true,
             };
-            let pieces = table::pieces(doc, at, &room, Style::default())?;
+            let pieces = titled_pieces(doc, at, &room, Style::default(), titles.of(at))?;
             // The first one shows a title above the table, which needs no passage of its own then.
             let first = pieces.first().and_then(|piece| piece.blocks.first());
             while first.is_some_and(|first| result.last().is_some_and(|p| p.first >= *first)) {

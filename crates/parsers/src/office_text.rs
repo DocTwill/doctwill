@@ -9,6 +9,7 @@ use super::{
     notes,
     numbering::{self, BULLET, CLOSE, OPEN},
 };
+use doctwill_core::titles::{self, Named};
 use office_oxide::{
     DocumentIR,
     ir::{
@@ -455,12 +456,9 @@ pub(super) fn captions(element: &Element) -> Option<bool> {
     (style.eq_ignore_ascii_case("table of figures")).then_some(false)
 }
 
-/// Whether a paragraph with this text names a table or a figure.
+/// Whether a paragraph with this text names a table, a figure or the like.
 pub(super) fn is_caption(text: &str) -> bool {
-    ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
-        text.strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-    })
+    titles::title(text).is_some_and(|(named, _)| named != Named::Text)
 }
 
 /// After which blocks a note has to wait: a caption, its table or picture and the
