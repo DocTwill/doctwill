@@ -46,7 +46,7 @@ fn fields(text: &str) -> Vec<Vec<String>> {
     text.lines().filter(row).map(cells).collect()
 }
 
-fn cells(line: &str) -> Vec<String> {
+pub(super) fn cells(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let mut cells = vec![String::new()];

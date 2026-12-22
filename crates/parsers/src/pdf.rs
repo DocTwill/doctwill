@@ -44,6 +44,8 @@ mod merged;
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
 mod pictures;
+#[path = "pdf_titled.rs"]
+mod titled;
 #[path = "pdf_weave.rs"]
 mod weave;
 
@@ -368,7 +370,14 @@ fn page_text(
         };
         let first = out.doc.blocks.len();
         if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
-            out.block(paragraph, kind, Source::Page { page }, level)?;
+            let titled = (kind == Kind::Table)
+                .then(|| titled::split(paragraph))
+                .flatten();
+            if let Some((title, _)) = &titled {
+                out.block(title, Kind::Caption, Source::Page { page }, None)?;
+            }
+            let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
+            out.block(text, kind, Source::Page { page }, level)?;
         }
         if let Some(rect) = location {
             for block in first..out.doc.blocks.len() {

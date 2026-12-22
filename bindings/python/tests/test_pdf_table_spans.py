@@ -520,6 +520,34 @@ def test_every_unit_of_a_table_has_its_caption(tmp_path):
     assert doctwill.load(path).content.count(caption) == 1
 
 
+def test_a_title_in_the_first_rows_of_a_table_does_not_take_the_place_of_the_names(tmp_path):
+    """Yearbooks print the country and the unit of the values right above the years."""
+    names = [("TH", c, name, "") for c, name in enumerate(["", "1994", "1995", "1996", "1997"]) if name]
+    towns = "Aldby Barrow Corley Denham Elsdon Formby Garton Hexham Ilkley Jarrow Kendal Ludlow".split()
+    yards = ("upper", "middle", "lower")
+    rows = values([f"{town} {yard} yard of the northern coast" for yard in yards for town in towns])
+    title = [[("TD", 0, "ALBANIA", "")], [("TD", 0, "in tonnes of coal", "")]]
+    path = tagged(tmp_path / "a.pdf", [[*title, names, *rows]])
+    content = doctwill.load(path).content
+    assert content.startswith("ALBANIA in tonnes of coal\n\n|"), content[:200]
+    assert rows_of(doctwill.load(path))[0] == ["", "1994", "1995", "1996", "1997"]
+    texts = [text for text in excerpts(path) if ".5" in text]
+    assert len(texts) > 1
+    for text in texts:
+        assert "ALBANIA in tonnes of coal" in text and "1996" in text, text
+
+
+def test_the_label_of_a_group_of_rows_is_no_title(tmp_path):
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    group = [("TD", 0, "Northern depots", "")]
+    pages = [
+        [header, group, *values(["Aldby", "Barrow"])],
+        [group, *values(["Corley", "Denham", "Elsdon"], 6)],
+    ]
+    rows = rows_of(doctwill.load(tagged(tmp_path / "a.pdf", pages)))
+    assert rows[1] == rows[4] == ["Northern depots", "", "", "", ""], rows
+
+
 @pytest.mark.parametrize("above", [True, False])
 def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path, above):
     captions = ["Table 1. Stocks in the north", "Table 2. Stocks in the south", "Table 3. Stocks in the west"]
