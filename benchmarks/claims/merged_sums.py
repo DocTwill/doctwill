@@ -132,7 +132,11 @@ def format_sums(run, fmt, folder, names, maker, opened):
     failed = {reader: {sha for sha, row in scores[reader].items() if "error" in row} for reader in names}
     out = set().union(*failed.values())
     keep = sorted(sha for sha in counted if sha not in out)
-    missing = {reader: [sha for sha in keep if sha not in scores[reader]] for reader in names}
+    # "missing" is a file that was never given to the reader: no zero, but a hole in the run.
+    missing = {
+        r: [sha for sha in keep if scores[r].get(sha, {}).get("status", "missing") == "missing"]
+        for r in names
+    }
     if any(missing.values()):
         raise ValueError(f"{fmt}: no score for { ({r: len(x) for r, x in missing.items() if x}) }")
     held = rows(run / "tables", fmt)
@@ -150,6 +154,7 @@ def format_sums(run, fmt, folder, names, maker, opened):
         "cells": sum(len({p[5] for p in counted[sha]["pairs"]}) for sha in keep),
         "copied": sum(any(p[6] for p in counted[sha]["pairs"]) for sha in keep),
         "looked at": len(found),
+        "left out in all": len(out) + sum("error" in r for r in found.values()),
         "not readable": Counter(r["error"].split(":")[0] for r in found.values() if "error" in r),
         "left out": {
             r: Counter(scores[r][s]["error"].split(":")[0] for s in x) for r, x in failed.items() if x

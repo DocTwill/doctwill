@@ -8,6 +8,7 @@ OUT.texts/XX/TEXT_SHA.gz the output. The settings of every reader are those of b
     markdown    what the reader hands to a language model
     structured  its tables as data (worker.py --tables): DocTwill, Docling, Xberg
     xhtml       Tika with the handler that writes XHTML in place of plain text; nothing else differs
+    both        Docling only: its Markdown (text_sha) and its tables as data (tables_sha) from one conversion
     passages    doctwill.ingest(): [[kind, text], ...], one for each passage of Document.records()
 
 Each file is read under the name input.FORMAT by a process that lives on for the next one. One that takes more than
@@ -102,15 +103,63 @@ def xhtml(threads):
     return convert
 
 
+def threads_of_docling(threads):
+    """worker.py asks for four threads. Here every process gets the number it was started with, as in the stored run."""
+    from docling.datamodel import accelerator_options as place
+    from docling.datamodel import pipeline_options  # noqa: F401 - it needs the class itself for its fields
+
+    options = place.AcceleratorOptions
+    place.AcceleratorOptions = lambda **given: options(**given | {"num_threads": threads})
+
+
+def both():
+    """The two adapters of worker.py for Docling, which share the conversion of a file."""
+    import worker
+    from docling.document_converter import DocumentConverter
+
+    convert, made = DocumentConverter.convert, []
+
+    def once(self, path):
+        if not made:
+            made.append(convert(self, path))
+        return made[0]
+
+    DocumentConverter.convert = once
+    text, tables = (worker.converter("docling", data) for data in (False, True))
+
+    def read(path):
+        made.clear()
+        return text(path), None, tables(path)
+
+    return read
+
+
+def keep(folder, text):
+    """Write a text under its hash; the hash."""
+    raw = text.encode("utf-8", "replace")
+    name = hashlib.sha256(raw).hexdigest()
+    target = Path(folder) / name[:2] / f"{name}.gz"
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_suffix(f".{os.getpid()}")
+        part.write_bytes(gzip.compress(raw, 5))
+        part.replace(target)
+    return name
+
+
 def child(engine, form, threads):
     out = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)  # what the libraries print goes to the log
+    sys.path.insert(0, str(HERE.parent / "engines"))
+    if engine == "docling":
+        threads_of_docling(threads)
     if form == "passages":
         convert = passages()
+    elif form == "both":
+        convert = both()
     elif form == "xhtml":
         convert = xhtml(threads)
     else:
-        sys.path.insert(0, str(HERE.parent / "engines"))
         import worker
 
         convert = worker.converter(engine, form == "structured")
@@ -118,18 +167,15 @@ def child(engine, form, threads):
     for line in sys.stdin:
         job = json.loads(line)
         try:
-            text = convert(Path(job["path"]))
-            text, cut = text if isinstance(text, tuple) else (text, None)
-            raw = text.encode("utf-8", "replace")
-            name = hashlib.sha256(raw).hexdigest()
-            target = Path(job["texts"]) / name[:2] / f"{name}.gz"
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                part = target.with_suffix(f".{os.getpid()}")
-                part.write_bytes(gzip.compress(raw, 5))
-                part.replace(target)
-            row = {"status": "partial" if cut else "ok", "text_sha": name, "chars": len(text)}
+            made = convert(Path(job["path"]))
+            text, cut, data = (*made, None)[:3] if isinstance(made, tuple) else (made, None, None)
+            row = {
+                "status": "partial" if cut else "ok",
+                "text_sha": keep(job["texts"], text),
+                "chars": len(text),
+            }
             row |= {"reason": cut} if cut else {}
+            row |= {"tables_sha": keep(job["texts"], data)} if data is not None else {}
         except Exception as exc:  # noqa: BLE001 - a file that a reader does not read is a result
             row = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"[:300]}
         print(json.dumps(row), file=out)
@@ -146,6 +192,7 @@ class Reader:
         o = self.options
         env = dict(os.environ) | {k: str(o.threads) for k in THREADS} | {"PYTHONDONTWRITEBYTECODE": "1"}
         env |= {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": ""}
+        env |= {"OMP_WAIT_POLICY": "PASSIVE"}  # a thread that waits leaves its core to others
         command = [sys.executable, "-I", "-B", __file__, "--child", o.engine, o.form, str(o.threads)]
         pipe = subprocess.PIPE
         self.proc = subprocess.Popen(
@@ -207,7 +254,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("engine")
-    parser.add_argument("form", choices=("markdown", "structured", "xhtml", "passages"))
+    parser.add_argument("form", choices=("markdown", "structured", "both", "xhtml", "passages"))
     parser.add_argument("list", type=Path)
     parser.add_argument("out")
     parser.add_argument("--shard", default="0/1")

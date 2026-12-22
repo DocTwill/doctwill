@@ -22,6 +22,9 @@ gets a row with "error": it is no zero for a reader.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import fcntl
+import gc
 import gzip
 import hashlib
 import json
@@ -54,16 +57,36 @@ def done(path):
     return out
 
 
+def whole(path):
+    """Cut off a last line that a stopped run did not finish."""
+    with path.open("r+b") as f:
+        raw = f.read()
+        if raw and not raw.endswith(b"\n"):
+            f.truncate(raw.rfind(b"\n") + 1)
+
+
 def late(*_):
     raise TimeoutError("over the time limit")
+
+
+def trim():
+    """Give the memory of a large file back, so that many shards fit beside each other."""
+    gc.collect()
+    if hasattr(libc := ctypes.CDLL(None), "malloc_trim"):
+        libc.malloc_trim(0)
 
 
 def rows_of(options, jobs):
     """Write one row for each (sha256, format, function that fills it) that has none yet."""
     out = Path(f"{options.out}.{options.shard.replace('/', '-')}")
-    known = done(out)
     signal.signal(signal.SIGALRM, late)
     with out.open("a", encoding="utf-8") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"{out}: another run writes these rows")
+        whole(out)
+        known = done(out)
         for sha, fmt, fill in jobs:
             if sha in known or not mine(sha, options.shard):
                 continue
@@ -77,6 +100,8 @@ def rows_of(options, jobs):
             row["seconds"] = round(time.time() - start, 3)
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
+            if row["seconds"] > 2:
+                trim()
 
 
 def pairs_of(options):

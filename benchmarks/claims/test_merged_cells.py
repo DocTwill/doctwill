@@ -1,13 +1,16 @@
 """Rule 15's programs on tables made here: for every way in which a reader writes a merged cell, an output that must pass
 and one that must fail; and small files whose merged cells are known."""
 
+import fcntl
 import gzip
+import hashlib
 import importlib
 import json
 import random
 import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -898,6 +901,23 @@ def test_the_programs_read_what_the_generator_wrote(tmp_path, fmt, kind):
             assert name == "short" or seen[name]["false"] == 0
 
 
+def test_a_stopped_run_goes_on_and_a_second_one_does_not_start(tmp_path):
+    run = importlib.import_module("merged_run")
+    options = SimpleNamespace(out=str(tmp_path / "rows"), shard="0/1", seconds=5)
+    names, seen = [c * 64 for c in "0123"], []
+    jobs = [(name, "xlsx", lambda row, name=name: (seen.append(name), row.update(n=1))) for name in names]
+    run.rows_of(options, jobs[:2])
+    path = tmp_path / "rows.0-1"
+    with path.open("a") as f:
+        f.write('{"sha256": "2222')  # killed while it wrote
+    run.rows_of(options, jobs)
+    assert seen == names and [json.loads(x)["sha256"] for x in path.read_text().splitlines()] == names
+    with path.open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="another run"):
+            run.rows_of(options, jobs)
+
+
 def test_what_is_left_passes_in_right_copies_and_in_no_wrong_one():
     """Small random tables whose texts share their words, so that names seem joined and stand there twice."""
     words, counted, again = ["Costs", "Sales", "North", "South", "2023", "Unit"], 0, 0
@@ -957,6 +977,34 @@ def test_a_made_up_table_is_right_only_with_every_text_in_its_place(tmp_path):
         lines = texts["repeated"].split("\n")
         lines.insert(4, "| " + " | ".join([""] * table.cols) + " |")
         assert not made.in_place(cells.grids("\n".join(lines), "markdown"), table)
+
+
+def test_the_made_up_tables_of_a_format_are_counted_all_or_not_at_all(tmp_path, monkeypatch):
+    made = importlib.import_module("merged_made")
+    monkeypatch.setattr(made, "LAYOUTS", (0, 99))
+    monkeypatch.setattr(made, "FORMATS", ("docx", "pdf"))
+    ledger = []
+    for n, name in ((0, "blank"), (99, "spans")):
+        (tmp_path / f"{n:02d}.json").write_text(json.dumps(made.label(made.layout(n)[0])), encoding="utf-8")
+        for fmt in made.FORMATS:
+            (tmp_path / f"{n:02d}.{fmt}").write_text(f"{fmt} {n}")
+        body = cells.copied_files([made.truth(tmp_path, n, "pdf")[2]])[name].encode()
+        sha = hashlib.sha256(body).hexdigest()
+        (tmp_path / "texts" / sha[:2]).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "texts" / sha[:2] / f"{sha}.gz").write_bytes(gzip.compress(body))
+        file = hashlib.sha256(f"pdf {n}".encode()).hexdigest()
+        ledger.append(json.dumps({"sha256": file, "status": "ok", "text_sha": sha}))
+
+    def counted(lines):
+        (tmp_path / "ledger").write_text("\n".join(lines))
+        made.count(tmp_path, "a", "markdown", tmp_path / "ledger", tmp_path / "texts", tmp_path / "out")
+        return [json.loads(x) for x in (tmp_path / "out").read_text().splitlines()]
+
+    first, second = counted(ledger)  # the reader never got the DOCX files: no zeros for them
+    assert (first["format"], first["layout"], first["right"], first["table"]) == ("pdf", 0, 0, False)
+    assert (second["layout"], second["right"], second["table"]) == (99, second["cells"], True)
+    with pytest.raises(ValueError, match="1 of 2 files in pdf"):
+        counted(ledger[:1])
 
 
 def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, monkeypatch):
@@ -1074,7 +1122,7 @@ def test_the_sums_are_means_over_files_with_intervals_over_makers(tmp_path):
     # A file on which the program fails for one reader is left out for all of them.
     assert (made["files"], made["makers"], made["pairs"], made["cells"]) == (4, 3, 8, 8)
     assert made["left out"] == {"docling": {"TimeoutError": 1}} and made["not readable"] == {"BadZipFile": 1}
-    assert made["copied"] == 1 and made["looked at"] == 7
+    assert made["copied"] == 1 and made["looked at"] == 7 and made["left out in all"] == 2
     value = {m: {r: round(x["value"], 6) for r, x in made["all"][m].items()} for m in made["all"]}
     assert value["both"]["doctwill"] == round((1 + 0.5 + 1 + 0) / 4, 6)
     assert value["both"]["doctwill-ingest"] == round((0.5 + 1 + 1 + 1) / 4, 6)
@@ -1092,6 +1140,17 @@ def test_the_sums_are_means_over_files_with_intervals_over_makers(tmp_path):
     # Halves by the last digit of the hash; the last file counts as open.
     assert (made["files open"], made["files closed"]) == (3, 1)
     assert made["closed"]["both"]["xberg"]["value"] == 1 and made["open"]["both"]["docling"]["value"] == 1 / 3
+
+
+def test_a_file_that_a_reader_never_got_stops_the_sums(tmp_path):
+    files = [("a" * 63 + d, "one", ["across"], {"doctwill": "1"}) for d in "01"]
+    module, _ = summed(tmp_path, files)
+    path = tmp_path / "scores/docx.xberg.jsonl.0-1"
+    rows = path.read_text().splitlines()
+    for hole in (rows[:1], [rows[0], rows[1].replace('"ok"', '"missing"')]):
+        path.write_text("\n".join(hole) + "\n")
+        with pytest.raises(ValueError, match="'xberg': 1"):
+            module.sums(tmp_path)
 
 
 def test_the_interval_is_that_of_makers_drawn_one_by_one():

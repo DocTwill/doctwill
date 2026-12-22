@@ -116,10 +116,15 @@ def count(folder, reader, form, ledger, texts, out):
     rows = {r["sha256"]: r for r in map(json.loads, ledger.read_text(encoding="utf-8").splitlines())}
     with out.open("w", encoding="utf-8") as f:
         for fmt in FORMATS:
-            for n in LAYOUTS:
+            names = [hashlib.sha256((folder / f"{n:02d}.{fmt}").read_bytes()).hexdigest() for n in LAYOUTS]
+            given = sum(sha in rows for sha in names)
+            if not given:
+                continue  # a format that this reader does not read
+            if given < len(names):
+                raise ValueError(f"{reader} {form}: {given} of {len(names)} files in {fmt} were read")
+            for n, sha in zip(LAYOUTS, names, strict=True):
                 good, bad, table = truth(folder, n, fmt)
-                sha = hashlib.sha256((folder / f"{n:02d}.{fmt}").read_bytes()).hexdigest()
-                row, groups = rows.get(sha, {"status": "missing"}), []
+                row, groups = rows[sha], []
                 if row["status"] in ("ok", "partial"):
                     name = row["text_sha"]
                     body = gzip.decompress((texts / name[:2] / f"{name}.gz").read_bytes()).decode("utf-8")
