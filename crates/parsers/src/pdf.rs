@@ -604,7 +604,7 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
         items.push((rect, text.trim().to_owned()));
     }
     items.extend(rest);
-    items
+    listed::joined(items)
 }
 
 /// What the library reads of a page before anything is decided about it.

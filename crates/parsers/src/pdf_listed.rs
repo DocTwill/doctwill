@@ -7,7 +7,11 @@ use super::{
     clean_key,
     compose::{displayed, marker},
 };
-use doctwill_pdf::pipeline::converters::{adorned, list_sign, may_mark, tick_box};
+use crate::pdf_evidence::right_to_left;
+use doctwill_pdf::{
+    geometry::Rect,
+    pipeline::converters::{adorned, list_sign, may_mark, tick_box},
+};
 
 /// The first letters of each item, in the order of the alphabet, and how the first view shows it.
 #[derive(Debug, Default)]
@@ -113,6 +117,51 @@ impl Listed {
     }
 }
 
+/// Runs of text from the top of a page, with the sign of each item before the words beside it, which are a
+/// run of their own behind a tab. No sentence begins with such a sign, but one can part two words.
+pub(super) fn joined(runs: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
+    let sign = |text: &str| {
+        let mut chars = text.trim().chars();
+        (chars.next()).filter(|c| list_sign(*c) && chars.next().is_none())
+    };
+    // How far words on the line of a sign stand behind it and before it, as one reads them.
+    let gaps = |sign: &Rect, (rect, text): &(Rect, String)| {
+        let em = rect.height.max(1.);
+        let words = text.chars().filter(|c| c.is_alphabetic()).nth(1).is_some();
+        let (left, right) = (sign.x - rect.right(), rect.x - sign.right());
+        let (behind, before) = match text.contains(right_to_left) {
+            true => (left, right),
+            false => (right, left),
+        };
+        let level = (sign.y - rect.y).abs() < 0.5 * em;
+        (words && level).then_some((behind / em, before / em))
+    };
+    let near = |gap: f32| (-0.1..4.).contains(&gap);
+    let mut out: Vec<(Rect, String)> = Vec::with_capacity(runs.len());
+    let mut runs = runs.into_iter().peekable();
+    while let Some((rect, text)) = runs.next() {
+        let Some(sign) = sign(&text) else {
+            out.push((rect, text));
+            continue;
+        };
+        let words = match out.last().and_then(|last| gaps(&rect, last)) {
+            // The line of a sign that stands lower than its words comes behind them.
+            Some((behind, _)) if near(behind) => out.pop(),
+            Some((_, before)) if near(before) => None,
+            _ => runs.next_if(|next| gaps(&rect, next).is_some_and(|(behind, _)| near(behind))),
+        };
+        match words {
+            Some((place, words)) => {
+                let shown = tick_box(sign).then(|| format!("{sign} "));
+                let shown = shown.unwrap_or_default();
+                out.push((rect.union(&place), format!("- {shown}{words}")));
+            }
+            None => out.push((rect, text)),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +187,43 @@ mod tests {
         ] {
             assert_eq!(listed.mark(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn a_sign_stands_before_the_words_beside_it() {
+        let lines = |runs: &[(f32, f32, f32, &str)]| {
+            let rect = |&(x, y, width, text): &(f32, f32, f32, &str)| {
+                (Rect::new(x, y, width, 10.), text.to_owned())
+            };
+            let lines = joined(runs.iter().map(rect).collect()).into_iter();
+            lines.map(|line| line.1).collect::<Vec<_>>()
+        };
+        let runs = [
+            (50., 100., 5., "•"),
+            (66., 100., 90., "Flour from the mill"),
+            // The sign is of another font and lower than its words.
+            (66., 86., 60., "Butter in jars"),
+            (50., 83., 5., "❖"),
+            (50., 70., 8., "☐"),
+            (66., 70., 30., "Honey"),
+            // Words that run from right to left stand on the other side.
+            (300., 50., 5., "•"),
+            (200., 50., 90., "دقيق من المطحنة"),
+        ];
+        let items = ["- Flour from the mill", "- Butter in jars", "- ☐ Honey"];
+        assert_eq!(lines(&runs), [&items[..], &["- دقيق من المطحنة"]].concat());
+        // Such signs also stand between words, far from any word or in a chart.
+        let others = [
+            (50., 100., 25., "Home"),
+            (80., 100., 5., "•"),
+            (90., 100., 25., "About"),
+            (50., 80., 5., "•"),
+            (150., 80., 30., "Honey"),
+            (50., 60., 5., "•"),
+            (60., 60., 20., "2015"),
+            (50., 40., 5., "•"),
+        ];
+        assert_eq!(lines(&others), others.map(|run| run.3));
     }
 
     #[test]
