@@ -1015,6 +1015,127 @@ End Sub"#,
 }
 
 #[test]
+fn numbers_entries_blanks_and_patterns_of_code_have_words() {
+    let p = read(
+        r#"Sub Convert(line As String, folder As String)
+Range("A1").Value = 0#
+If gap > 150# Then Range("A2").Value = 1.5# * 1000&
+If gap < 1E-07 Or gap > 2.5E+15 Then Range("A3").Value = 5! + 2@
+Range("A4").Value = Split(line, ";")(2)
+Range("A5").Value = Split(line, ";", -1)(n + 1)
+If Split(line)(0) = "Total" Then MsgBox "Sum"
+If boxes(n)(3) <> "" Then Range("A6").Value = boxes(n)(3)
+If lots(n)(1).Value > 5 Then Range("A7").Value = 7
+Range("A8").Value = Array("one", "two")(1)
+Range("A9").Value = Replace(line, "  ", " ") & "    " & part
+Range("A10").Value = "        <result>" & part & "</result>"
+target = ThisWorkbook.Path & "\Slips\2026\"
+web.setRequestHeader "Content-Type", "application/json"
+sign = "\b"
+finder.Pattern = "^(\d{4})[-/](\d{1,2})$"
+Range("B1").Value = "C:\LEAK1\x"
+Range("B2").Value = folder & "C:\LEAK2\"
+Range("B3").Value = "\LEAK3\x" & folder & "\LEAK3b\"
+Range("B4").Value = Environ("SystemDrive") & "\Users\LEAK4\Desktop\"
+Range("B5").Value = "application/LEAK5/x"
+Range("B6").Value = "data/LEAK6"
+finder.Pattern = "token: LEAK7"
+Range("B7").Value = Split("Server=LEAK8;Uid=LEAK9", ";")(0)
+Range("B8").Value = folder & "\share\https://LEAK10"
+pw = Split(line, ";")(3)
+If Split(line, ";")(4) = pw Then MsgBox "ok"
+web.Login Split("LEAK11 LEAK12", " ")(0)
+Range("B9").Value = "x" & "\" & "\LEAK13\share"
+Range("B10").Value = target & sign
+home = ThisWorkbook.Path
+Range("B11").Value = home & "\logs\vba\"
+Range("B12").Value = Environ("TEMP") & "\Slips"
+Range("B13").Value = home & "\..\Users\LEAK14\"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• writes 0 to A1 (line 2)",
+        "• if gap is more than 150, writes 1.5 × 1000 to A2 (line 3)",
+        "• if gap is less than 1E-07 or gap is more than 2.5E+15, writes 5 + 2 to A3 (line 4)",
+        "• writes part 3 of line between “;” to A4 (line 5)",
+        "• writes entry n + 1 (from 0) of the parts of line between “;” to A5 (line 6)",
+        "• if part 1 of line between spaces is “Total”, shows a message “Sum” (line 7)",
+        "• if boxes(n)(3) is not empty, writes boxes(n)(3) to A6 (line 8)",
+        "• if lots(n)(1) is more than 5, writes 7 to A7 (line 9)",
+        "• writes entry 1 of the list “one”, “two” to A8 (line 10)",
+        "(line with a space in place of 2 spaces) & 4 spaces & part to A9 (line 11)",
+        "• writes “        <result>” & part & “</result>” to A10 (line 12)",
+        "• sets target to ThisWorkbook.Path & “\\Slips\\2026\\” (line 13)",
+        "• calls web.setRequestHeader with “Content-Type” and “application/json” (line 14)",
+        "• sets sign to “\\b” (line 15)",
+        "• sets finder.Pattern to “^(\\d{4})[-/](\\d{1,2})$” (line 16)",
+        "• writes home & “\\logs\\vba\\” to B11 (line 32)",
+        "• writes Environ(“TEMP”) & “\\Slips” to B12 (line 33)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+}
+
+#[test]
+fn a_condition_may_ask_whether_there_is_a_password() {
+    let p = read(
+        r#"Const CODE = "LEAK1"
+Sub Connect(apiKey As String, typed As String)
+If apiKey = "" Then Range("A1").Value = 1
+If Len(Trim(apiKey)) = 0 Then Range("A2").Value = 1
+If Me.txtPassword.Value = "" Or amount.Value = "" Then Range("A3").Value = 1
+If token Is Nothing Then Range("A4").Value = 1
+If typed <> password Then Range("A5").Value = 1
+If Not IsEmpty(pw) Then Range("A6").Value = 1
+If pw = "LEAK2" Then Range("B1").Value = 1
+If pw = CODE Then Range("B2").Value = 1
+If person = "LEAK3" And pw = "" Then Range("B3").Value = 1
+If pw = 4711 Then Range("B4").Value = 1
+If pw = Range("Z9").Value Then Range("B5").Value = 1
+If Left(pw, 2) = typed Then Range("B6").Value = 1
+If Check("LEAK5", pw) = "" Then Range("B7").Value = 1
+If "LEAK6" = pw Or pw = "" Then Range("B8").Value = 1
+Select Case True
+Case pw = "LEAK7", pw = ""
+Range("B9").Value = 1
+End Select
+Columns(3).NumberFormat = "@"
+Range("C1").Value = name & "@" & domain
+Range("C2").Value = "LEAK8" & "@" & "x.org"
+Range("C3").Value = "LEAK9@" & domain
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• if apiKey is empty, writes 1 to A1 (line 3)",
+        "• if length of (apiKey without spaces at its ends) is 0, writes 1 to A2 (line 4)",
+        "Password is empty or amount is empty, writes 1 to A3 (line 5)",
+        "• if token is nothing, writes 1 to A4 (line 6)",
+        "• if typed is not password, writes 1 to A5 (line 7)",
+        "• if pw is not empty, writes 1 to A6 (line 8)",
+        "• if the condition holds, writes 1 to B1 (line 9)",
+        "• if the condition holds, writes 1 to B2 (line 10)",
+        "• if the condition holds, writes 1 to B3 (line 11)",
+        "• if the condition holds, writes 1 to B4 (line 12)",
+        "• if the condition holds, writes 1 to B5 (line 13)",
+        "• if the condition holds, writes 1 to B7 (line 15)",
+        "• if the condition holds, writes 1 to B8 (line 16)",
+        "• writes name & “@” & domain to C1 (line 22)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    for secret in ["LEAK", "4711"] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+}
+
+#[test]
 fn files_waits_schedules_and_lists_have_words() {
     let p = read(
         r#"Sub Daily(box As Object)
@@ -2017,6 +2138,38 @@ End Sub"#,
 }
 
 #[test]
+fn a_dialog_for_files_says_what_people_see_in_it() {
+    let p = read(
+        r#"Sub Pick()
+a = Application.GetOpenFilename("Harvest lists (*.csv),*.csv,Old lists (*.txt),*.txt", , "Which harvest?")
+b = Application.GetOpenFilename(FileFilter:="All files (*.*), *.*", Title:="Which " & kind & " list?", MultiSelect:=True)
+c = Application.GetSaveAsFilename(InitialFileName:="Harvest " & Range("B2").Value & ".xlsx", FileFilter:="Excel (*.xlsx), *.xlsx", Title:="Keep the harvest")
+d = Application.GetSaveAsFilename("Weights.xlsx")
+e = Application.GetOpenFilename("Every file, *.*")
+f = Application.GetSaveAsFilename("C:\Users\LEAK1\Weights.xlsx", , , "Password LEAK2")
+g = Application.GetOpenFilename("Lists (*.csv),*.csv", , "\\LEAK3\lists")
+h = Application.GetSaveAsFilename(InitialFileName:=password, Title:="Keep " & apiKey)
+Range("A1").Value = a & b & c & d & e & f & g & h
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "sets a to the file that the user picks from “Harvest lists (*.csv)” or “Old lists (*.txt)” in the dialog “Which harvest?” (line 2)",
+        "sets b to the file that the user picks in the dialog “Which ” & kind & “ list?” (line 3)",
+        "sets c to the file name that the user gives for “Excel (*.xlsx)” in the dialog “Keep the harvest” (by default “Harvest ” & B2 & “.xlsx”) (line 4)",
+        "sets d to the file name that the user gives (by default “Weights.xlsx”) (line 5)",
+        "sets e to the file that the user picks (line 6)",
+        "sets f to the file name that the user gives (line 7)",
+        "sets g to the file that the user picks from “Lists (*.csv)” (line 8)",
+        "sets h to the file name that the user gives (line 9)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK") && !text.contains("apiKey"), "{text}");
+}
+
+#[test]
 fn members_of_excel_itself_are_no_functions_of_a_sheet() {
     let p = read(
         r#"Sub Ask()
@@ -2040,7 +2193,7 @@ End Function"#,
     let text = &p[0].description;
     for phrase in [
         "sets n to the answer to “How many?” (line 2)",
-        "sets f to the file that the user picks (line 3)",
+        "sets f to the file that the user picks from “Text (*.txt)” (line 3)",
         "sets x to Application.GetCustomListContents(1) (line 4)",
         "sets y to column 2 of List!A1:B9 in the row whose first cell is “a” (line 5)",
         "sets r to the last filled row of column A (line 6)",

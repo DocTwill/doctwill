@@ -185,6 +185,9 @@ pub(crate) fn describe(
     let mut bytes = book.description_limit;
     if book.sheets.iter().any(|sheet| !sheet.formulas.is_empty()) {
         let calculations = calculations::Calculations::new(&labels, &parts, &structured);
+        crate::workflows::used(&mut document.metadata.fields, |functions| {
+            calculations.callers(functions)
+        });
         let mut room = calculations::MOST;
         for (index, sheet) in book.sheets.iter().enumerate() {
             let id = &ids[sheet.name.as_str()];

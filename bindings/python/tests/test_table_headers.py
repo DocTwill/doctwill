@@ -147,6 +147,8 @@ def test_names_after_a_long_list_of_properties(tmp_path):
         (["Oslo|5|6|7", "Rome|n/a|n/a|closed", "Bonn|7|8|9", "Bern|8|9|9"], []),
         (["Oslo|5|6|7", "Rome|c|x|z", "Bonn|7|8|9", "Bern|8|9|9"], []),
         (["Oslo|5|6", "Rome|closed|sold", "Bonn|7|8", "Bern|8|9"], []),
+        # Cells that list several amounts.
+        (["Care|100|60|40", "Parts|79.00 21.00|50.00 10.00|30.00 9.00", "Food|20|12|8", "Rent|9|5|4"], []),
         # What a form explains below its values.
         (["3.|1060|6030|0620", "|(code)|(type)|(kind)", "4.|5|6|7", "5.|8|9|3"], []),
         (["Table|Description", "Notes|About the tables", "1|Births", "2|Deaths"], [1]),

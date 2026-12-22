@@ -71,6 +71,17 @@ impl Syntax for Words<'_> {
     }
 }
 
+/// Whether a word is a whole number, also one that is written with an exponent: `12`, `1E-07`.
+pub(super) fn numeral(s: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let mut parts = s.splitn(2, ['e', 'E']);
+    let whole = parts.next().is_some_and(digits);
+    whole
+        && parts
+            .next()
+            .is_none_or(|n| digits(n.strip_prefix(['+', '-']).unwrap_or(n)))
+}
+
 pub(super) fn identifier(s: &str) -> bool {
     s.len() <= 1024
         && s.starts_with(char::is_alphabetic)
@@ -117,6 +128,16 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             n = line
                 .find(|v: char| !v.is_alphanumeric() && v != '_')
                 .unwrap_or(line.len());
+            // `1E-07` is one number.
+            if c.is_ascii_digit()
+                && line[..n].ends_with('E')
+                && line[..n - 1].bytes().all(|c| c.is_ascii_digit())
+                && line[n..].starts_with(['+', '-'])
+            {
+                let more = line[n + 1..].bytes().take_while(u8::is_ascii_digit);
+                let more = more.count();
+                n += if more > 0 { more + 1 } else { 0 };
+            }
             let word = &line[..n];
             if word.eq_ignore_ascii_case("rem")
                 && out
@@ -125,8 +146,9 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             {
                 break;
             }
-            // The type character in f$ is not part of the variable's name.
-            if c.is_alphabetic()
+            // The type character in f$ is not part of the variable's name, and that in 0# not of
+            // the number.
+            if (c.is_alphabetic() || numeral(word))
                 && line[n..].starts_with(['$', '%', '@', '#', '&', '!'])
                 && !line[n + 1..]
                     .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '"' | '[' | '_'))
@@ -145,7 +167,7 @@ fn scan<'a>(mut line: &'a str, out: &mut Vec<Token<'a>>) -> Option<()> {
             Cow::Borrowed(&line[..n])
         };
         out.push(Token {
-            raw: if c.is_alphabetic() {
+            raw: if c.is_alphanumeric() {
                 line[..n].trim_end_matches(['$', '%', '@', '#', '&', '!'])
             } else {
                 &line[..n]

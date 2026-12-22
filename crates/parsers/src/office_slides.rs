@@ -1523,7 +1523,8 @@ fn attach_vml_ole_previews(
             extra_ns.push('"');
         }
         let src_rect = if preview.cropped {
-            format!("<{a_pfx}srcRect l=\"1\"/>")
+            // All of it: how much is cut off is not carried over.
+            format!("<{a_pfx}srcRect l=\"100000\"/>")
         } else {
             String::new()
         };

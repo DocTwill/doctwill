@@ -7,6 +7,8 @@ from functools import lru_cache
 # The button's anchor and source lines belong to the citation. Repeating
 # them in a short index text can make a button match every cell lookup.
 _ANCHOR = re.compile(r" at [A-Z]{1,3}\d+ on sheet ")
+# Behind the name of cells that call a function stands their address.
+_CELLS = re.compile(r" \([A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?\)(?=,| on sheet )")
 _REGION = re.compile(
     r"the (?:region around|range from) \$?[A-Z]{1,3}\$?\d+(?: down to the end of the region)? on "
 )
@@ -136,8 +138,9 @@ def _view(proc, procedures):
             area, _, key = text.partition(" by field ")
             # Recorded filter sequences repeat the same region and differ only
             # by column. The evidence retains every numbered field in order.
-            if key.removesuffix(" for all values").isdigit():
-                text = area
+            if (field := key.removesuffix(" for all values")).isdigit():
+                # Without a criterion all rows show again, which a person can ask for.
+                text = area + key[len(field) :]
         if step["condition"] and action != "if":
             # A single-line `If cond Then action` stores its condition only on this step.
             lead = _COND_SPLIT.split(step["condition"], 1)[0]
@@ -152,7 +155,7 @@ def _view(proc, procedures):
     told = _told_names(lines)
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
-            lines.append(_ANCHOR.sub(" on sheet ", start))
+            lines.append(_CELLS.sub("", _ANCHOR.sub(" on sheet ", start)))
     lines += [*_names(proc["module"], proc["name"]), told]
     return "\n".join(dict.fromkeys(filter(None, lines)))
 
@@ -177,7 +180,7 @@ def stretch_view(text):
             module, _, name = line[len("Macro ") :].partition(" (lines ")[0].partition(".")
             names = _names(module, name)
         elif line.startswith("Starts ") and line != "Starts from Excel’s Macros dialog":
-            starts.append(_ANCHOR.sub(" on sheet ", line[len("Starts ") :]))
+            starts.append(_CELLS.sub("", _ANCHOR.sub(" on sheet ", line[len("Starts ") :])))
     lines = [*steps, *starts, *names, _told_names(steps)]
     return "\n".join(dict.fromkeys(filter(None, lines))) if steps else ""
 
