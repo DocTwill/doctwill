@@ -17,8 +17,8 @@ use doctwill_core::{Builder, Error, Kind, Result, Source};
 use roxmltree::Document;
 use std::{cell::OnceCell, collections::BTreeSet};
 
-#[path = "ods_compact.rs"]
-pub(crate) mod compact;
+#[path = "ods_long.rs"]
+pub(crate) mod long;
 
 #[derive(Default)]
 struct Hidden {
@@ -586,6 +586,8 @@ fn sheet<'a, 's: 'f, 'f>(
             }
         }
     }
+    let short = long::end(table);
+    let end = end.or(short.map(|(end, _)| end));
     let (concealed_rows, concealed_columns) = bands.concealed();
     crate::visibility::left_out(out, "rows", concealed_rows);
     crate::visibility::left_out(out, "columns", concealed_columns);
@@ -700,7 +702,9 @@ fn sheet<'a, 's: 'f, 'f>(
     budget.cells = used;
     if let Some(end) = end {
         budget.cells = before + held;
-        budget.lost.rows(name, end);
+        if short != Some((end, false)) {
+            budget.lost.rows(name, end);
+        }
     }
     for (rows, first, count) in open {
         let last = end.map_or(rows.end, |end| rows.end.min(end.row as usize));
