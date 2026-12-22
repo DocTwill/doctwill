@@ -244,11 +244,21 @@ impl Printed {
     /// the end of its line that closes the paragraph, or at the start of the
     /// one that opens it.
     pub fn cut(&self, text: &str, at: Rect) -> Option<String> {
-        if !holds(&at, &self.rect) {
+        // The run of a number can have a space at its end.
+        let middle = Rect {
+            x: self.rect.x + self.rect.width / 2.,
+            width: 0.,
+            ..self.rect
+        };
+        if !holds(&at, &middle) {
             return None;
         }
         let shown = plain(text);
-        let tight = |text: &str| text.split_whitespace().collect::<String>();
+        let dash = |c: char| matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FF0D}');
+        let tight = |text: &str| {
+            let text = text.split_whitespace().collect::<String>();
+            text.trim_matches(dash).to_owned()
+        };
         let number = tight(&self.text);
         let whole = |text: &str| tight(&plain(text)) == number;
         if whole(text) {
@@ -262,7 +272,8 @@ impl Printed {
         // Do not split a reference, link, larger number, or the markup of a
         // title.
         let letters = squeeze(&number).chars().count();
-        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·');
+        let dashed = self.text.starts_with(dash);
+        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·') || dashed && dash(c);
         if line(|a, b| a.ends_with(b))
             && let Some(cut) = before(text, letters)
             && whole(&text[cut..])

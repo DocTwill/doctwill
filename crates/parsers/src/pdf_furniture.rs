@@ -118,6 +118,8 @@ const OF: &str = r"(?:of|/|\||de|von|ze?|из|sur|di|af|av|van)";
 const SIGNS: &str = r"\s\-\u{2010}-\u{2015}\u{2212}\u{FF0D}|•·";
 /// Bars and dots that part a page number from the words of its line.
 const BARS: &str = r"|•·\u{2502}\u{2758}\u{25AA}\u{25A0}";
+/// Dashes before and behind a page number, as in "- 3 -".
+const DASH: &str = r"[\-\u{2010}-\u{2015}\u{2212}\u{FF0D}]";
 
 /// A line that is only a page number, perhaps with its word and the count of
 /// the pages, between dashes or bars. Letters from the north of Europe set
@@ -130,11 +132,11 @@ static FOLIO: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A page number in a run of its own at one end of a line, perhaps with its
-/// word or the count of the pages: "12", "Page 3", "1/9", "1 (9)". Not in
-/// brackets, which hold the number of an equation or of a reference.
+/// word or the count of the pages: "12", "Page 3", "1/9", "1 (9)", "- 3 -".
+/// Not in brackets, which hold the number of an equation or of a reference.
 static END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:{WORD}[{SIGNS}:]*)?(?-i:{DIGITS}|{ROMAN})(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?$"
+        r"(?i)^(?:{WORD}[{SIGNS}:]*)?(?-i:{DIGITS}|{ROMAN})(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?$|^{DASH}\s*(?-i:{DIGITS}|{ROMAN})\s*{DASH}$"
     ))
     .unwrap()
 });
@@ -148,15 +150,24 @@ static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A page number at the start or the end of a line, parted from its words by
-/// a bar or a dot, or by more than one space: the first group at the start,
-/// the second at the end.
+/// a bar or a dot, by more than one space or by the dashes around it: the
+/// first and the third group at the start, the others at the end.
 static PARTED: LazyLock<Regex> = LazyLock::new(|| {
     let number = format!(r"({DIGITS}|{ROMAN})");
+    let dashed = format!(r"({DASH}\s?(?:{DIGITS}|{ROMAN})\s?{DASH})");
     Regex::new(&format!(
-        r"^{number}(?:\s*[{BARS}]\s|\s{{2,}}|\t)\S|\S(?:\s[{BARS}]\s*|\s{{2,}}|\t){number}$"
+        r"^{number}(?:\s*[{BARS}]\s|\s{{2,}}|\t)\S|\S(?:\s[{BARS}]\s*|\s{{2,}}|\t){number}$|^{dashed}\s+\S|\S\s+{dashed}$"
     ))
     .unwrap()
 });
+
+/// The number that `PARTED` finds in a line, and whether it is at the end.
+fn parted(line: &str) -> Option<(bool, Range<usize>)> {
+    let c = PARTED.captures(line)?;
+    let at = |i: usize| c.get(i).map(|m| m.range());
+    let end = at(2).or(at(4)).map(|range| (true, range));
+    end.or(at(1).or(at(3)).map(|range| (false, range)))
+}
 
 /// A link in Markdown, of which the data keeps the words.
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\([^)\s]*\)").unwrap());
@@ -315,11 +326,8 @@ impl<'a> Row<'a> {
             [.., a, b] if number(b) && apart(a, b) => (!bold).then(|| (true, value(&b.text))),
             [a, b, ..] if number(a) && apart(a, b) => (!bold && !larger).then_some((false, None)),
             _ => {
-                let c = PARTED.captures(text).filter(|_| !bold && !larger)?;
-                Some(
-                    c.get(2)
-                        .map_or((false, None), |n| (true, value(n.as_str()))),
-                )
+                let (end, at) = parted(text).filter(|_| !bold && !larger)?;
+                Some((end, end.then(|| value(&text[at])).flatten()))
             }
         }
     }
@@ -464,7 +472,7 @@ impl<'a> Row<'a> {
             let (a, b) = (&runs[i].bbox, &runs[i + 1].bbox);
             b.x - (a.x + a.width) >= QUAD * self.size
         };
-        let parted = PARTED.captures(text);
+        let parted = parted(text);
         let (at, apart) = if let Some(phrase) = PHRASE.find(text) {
             let start = phrase.end() - phrase.as_str().trim_start().len();
             (start..start + phrase.as_str().trim().len(), true)
@@ -473,8 +481,8 @@ impl<'a> Row<'a> {
             (start..text.len(), gap(last - 1) || parted.is_some())
         } else if number(0) {
             (0..runs[0].text.trim().len(), gap(0) || parted.is_some())
-        } else if let Some(c) = parted {
-            (c.get(1).or(c.get(2))?.range(), true)
+        } else if let Some((_, at)) = parted {
+            (at, true)
         } else {
             let mut inner = (1..last).filter(|&i| number(i) && gap(i - 1) && gap(i));
             let i = inner.next().filter(|_| inner.next().is_none())?;

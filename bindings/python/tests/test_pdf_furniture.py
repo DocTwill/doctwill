@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import doctwill
 import pytest
 
@@ -1549,3 +1551,24 @@ def test_a_large_head_directly_over_the_text_leaves(tmp_path, cells):
     doc = doctwill.load(path)
     assert doc.content.count("Read online") == doc.content.count("how they were made") == 1
     assert doc.content.count("Permit") == doc.content.count("Date") == (6 if cells else 0)
+
+
+@pytest.mark.parametrize("spaced", [False, True])
+def test_a_page_number_between_dashes_at_one_end_of_a_line(tmp_path, spaced):
+    # The words of the first copy stay in the text, its number does not.
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if spaced:
+            page.drawString(72, 48, f"Harbour Office - {n} -")
+        else:
+            page.drawString(72, 60, f"-{n}- ")
+            page.drawString(300, 60, "Item 1.0 of the minutes")
+            page.drawString(72, 48, "Harbour Office")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Office") == 1
+    assert not re.search(r"- ?\d ?-", doc.content)
