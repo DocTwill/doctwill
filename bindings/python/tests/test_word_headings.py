@@ -33,18 +33,33 @@ def old(tmp_path, *rows, names=("Normal", "heading 1", "heading 2")):
     path = tmp_path / "quay.doc"
     marks = [(style, b"") for _, style in rows]
     sheet = [(at if name.startswith("heading") else 0, name) for at, name in enumerate(names)]
-    path.write_bytes(word_97({BODY: [("".join(text + "\r" for text, _ in rows), b"")]}, styles=sheet, marks=marks))
+    path.write_bytes(
+        word_97({BODY: [("".join(text + "\r" for text, _ in rows), b"")]}, styles=sheet, marks=marks)
+    )
     return doctwill.load(path).content.split("\n\n")
 
 
 def test_a_paragraph_as_long_as_text_is_no_heading():
     assert len(CLAUSE.split()) > 40
     # A question of a survey, the name of a law and a title in capitals can be long, and a clause has a number.
-    question = "How often in the last month did you use the road to the northern quay when the crane was not free?"
+    question = (
+        "How often in the last month did you use the road to the northern quay when the crane was not free?"
+    )
     capitals = "RULES FOR THE USE OF THE ROAD TO THE NORTHERN QUAY WHILE THE CRANE IS NOT FREE, WITH ALL CHANGES UP TO MAY."
-    numbered = "2.3 Work of the board that met in March and asked the harbour master to measure the piles in spring."
+    numbered = (
+        "2.3 Work of the board that met in March and asked the harbour master to measure the piles in spring."
+    )
     assert all(16 < len(text.split()) <= 24 for text in (question, capitals, numbered, SENTENCE))
-    rows = [("Pumps", 1), (CLAUSE, 2), (question, 2), (SHORT, 0), (capitals, 2), (SENTENCE, 2), (numbered, 2), (SHORT, 0)]
+    rows = [
+        ("Pumps", 1),
+        (CLAUSE, 2),
+        (question, 2),
+        (SHORT, 0),
+        (capitals, 2),
+        (SENTENCE, 2),
+        (numbered, 2),
+        (SHORT, 0),
+    ]
     assert lines(*rows, ("Piles", 2), ("Cranes", 2), ("Roads", 2)) == [
         "# Pumps",
         CLAUSE,
@@ -71,13 +86,18 @@ def test_a_style_that_serves_for_text_says_little_about_shorter_sentences():
 def test_a_sentence_that_goes_on_is_text():
     two = "The board met in March. It asked the harbour master to measure every pile of the northern quay in spring"
     # The stop of a short word, as in "No.", ends no sentence.
-    one = "Order No. 7 of the board on the measuring of every pile of the northern quay in spring and in autumn"
+    one = (
+        "Order No. 7 of the board on the measuring of every pile of the northern quay in spring and in autumn"
+    )
     rest = [("Piles", 2), ("Cranes", 2), ("Roads", 2)]
     assert lines(("Survey", 1), (two, 2), (one, 2), *rest)[1:3] == [two, f"## {one}"]
 
 
 def test_words_without_spaces_count_too():
-    clause = "供應商應於每月月底前將幫浦運至北碼頭並於船舶到港前兩日通知港務長以便起重機空出且通往碼頭之道路於交貨當日不致封閉" * 2
+    clause = (
+        "供應商應於每月月底前將幫浦運至北碼頭並於船舶到港前兩日通知港務長以便起重機空出且通往碼頭之道路於交貨當日不致封閉"
+        * 2
+    )
     rest = [("範圍", 2), ("期限", 2), ("付款", 2)]
     assert lines(("合約", 1), (clause, 2), *rest)[:3] == ["# 合約", clause, "## 範圍"]
 
@@ -119,10 +139,42 @@ def test_lines_in_capitals_name_the_text_below_them(tmp_path):
 
 @pytest.mark.parametrize("below", [SHORT, "Ja.", "7", "NORTH"])
 def test_the_first_line_is_a_title_only_above_text(tmp_path, below):
-    assert old(tmp_path, ("Survey of the quay", 0), (below, 0)) == ["# " * (below == SHORT) + "Survey of the quay", below]
+    assert old(tmp_path, ("Survey of the quay", 0), (below, 0)) == [
+        "# " * (below == SHORT) + "Survey of the quay",
+        below,
+    ]
 
 
 def test_what_a_word_97_file_calls_a_heading_stays_one(tmp_path):
     rows = [("REPORT", 1), ("PILE 7", 2), ("PILE 8", 2), ("NORTH", 0), ("7", 0), ("SURVEY", 1), (SHORT, 0)]
     marks = {0: "", 1: "# ", 2: "## "}
     assert old(tmp_path, *rows) == [marks[style] + text for text, style in rows]
+
+
+def test_a_heading_that_its_style_hides_stays_out():
+    quiet = (
+        '<w:style w:type="paragraph" w:styleId="Quiet"><w:name w:val="heading 4"/><w:basedOn w:val="H2"/>'
+        "<w:rPr><w:vanish/></w:rPr></w:style>"
+        '<w:style w:type="character" w:styleId="Loud"><w:name w:val="Loud"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>'
+    )
+    look = '<w:pStyle w:val="Quiet"/>'
+    bare = "<w:r><w:t>LEAK</w:t></w:r><w:r><w:rPr/><w:t>LEAK</w:t></w:r>"
+    shown = run("Piles ", '<w:vanish w:val="0"/>') + run("and pumps", '<w:rStyle w:val="Loud"/>')
+    body = (
+        paragraph("Quay", '<w:pStyle w:val="H1"/>')
+        + paragraph(bare, look)
+        + paragraph(run("LEAK", "<w:b/>") + shown, look)
+    )
+    note = (
+        '<w:footnote w:id="1">'
+        + paragraph(bare + run("A note."), look)
+        + paragraph("More.")
+        + "</w:footnote>"
+    )
+    body += paragraph(run(SHORT) + '<w:r><w:footnoteReference w:id="1"/></w:r>')
+    doc = read(word(body, styles=styles(1, 2) + quiet, footnotes=note))
+    assert "LEAK" not in doc.content and "A note" not in doc.content
+    assert doc.content.startswith(f"# Quay\n\n## Piles and pumps\n\n{SHORT}")
+    assert "More." in doc.content
+    # Text that stands together counts once: two headings and one in the note.
+    assert doc.metadata["hidden_content"]["text"] == 3

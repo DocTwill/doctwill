@@ -3,8 +3,13 @@
 //! A heading stands before all text up to the next one, so a wrong one does more harm than a
 //! missing one. Files give a style for headings to whole clauses, to the entries of lists and
 //! bibliographies, and some to all of their text. Such paragraphs go back to the text here.
-use super::numbering::{CLOSE, OPEN, typed};
+use super::{
+    numbering::{CLOSE, OPEN, next, reader, setting, typed},
+    package::{self, Edits},
+};
+use crate::word_pictures::Styles;
 use office_oxide::ir::{Element, Heading, InlineContent, Paragraph, Section, inline_to_text};
+use quick_xml::events::Event;
 use std::collections::HashMap;
 
 /// A stated heading with more words than this is text. Titles of laws, of data and of questions in
@@ -86,7 +91,7 @@ impl Head {
         let kept = capitals(&heading.content)
             || numbered
                 && words <= SENTENCE * 3 / 2
-                && !matches!(next(below), None | Some(Element::Heading(_)));
+                && !matches!(first(below), None | Some(Element::Heading(_)));
         let sentence = words > SENTENCE && (stops || goes_on(&typed));
         Some(Self {
             place,
@@ -122,7 +127,7 @@ fn paragraph(heading: Heading) -> Paragraph {
 }
 
 /// The first of `elements` that shows text or a table.
-fn next(elements: &[Element]) -> Option<&Element> {
+fn first(elements: &[Element]) -> Option<&Element> {
     elements.iter().find(|element| match element {
         Element::Paragraph(p) => !inline_to_text(&p.content).trim().is_empty(),
         Element::Heading(h) => !inline_to_text(&h.content).trim().is_empty(),
@@ -146,7 +151,7 @@ pub(super) fn names_text(line: &str, below: &[Element]) -> bool {
     {
         return false;
     }
-    let content = match next(below) {
+    let content = match first(below) {
         Some(Element::Paragraph(p)) => &p.content,
         Some(Element::List(list)) => {
             let first = list.items.first().and_then(|item| item.content.first());
@@ -175,9 +180,7 @@ fn words(text: &str) -> usize {
 /// Whether a text ends as a sentence or a part of one does.
 fn stops(text: &str) -> bool {
     text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'”’»".contains(c))
-        .ends_with([
-            '.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।',
-        ])
+        .ends_with(['.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।'])
 }
 
 /// Whether a sentence ends inside a text: a word of four letters or more, a stop, and a beginning.
@@ -216,4 +219,57 @@ fn numbered(text: &str) -> bool {
                 || part.chars().all(char::is_uppercase) && part.chars().count() == 1)
     };
     (number.len() < first.len() || number.contains('.')) && number.split('.').all(part)
+}
+
+/// A part of a Word file in which each run that only the style of its paragraph hides says so
+/// itself, or `None` if no style hides text there. The shared reader does not ask that style for
+/// the runs of a heading, and showed them.
+pub(super) fn conceal(xml: &str, styles: &Styles) -> Option<String> {
+    if !styles.hide_in(xml) {
+        return None;
+    }
+    let mut tags = reader(xml);
+    let mut edits = Edits::new();
+    // Whether the style of each open paragraph hides its text: a text box holds others.
+    let mut open = Vec::new();
+    // Where the content of a run begins, until it is known whether it has properties. Then where
+    // those begin, until one of them says whether the run shows.
+    let (mut run, mut silent) = (None, None);
+    while let Some(event) = next(&mut tags) {
+        let at = tags.buffer_position() as usize;
+        match &event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                let (name, filled) = (tag.local_name(), matches!(event, Event::Start(_)));
+                let prefix = tag.name().0.strip_suffix(name.as_ref())?;
+                let said = |styles: &Styles| styles.hides(setting(tag).as_deref());
+                let own = name.as_ref() == "rPr";
+                if let Some(start) = run.take() {
+                    if own && filled {
+                        silent = Some((at, format!("<{prefix}vanish/>")));
+                    } else {
+                        // An empty element for the properties gives way to one that says it.
+                        let end = if own { at } else { start };
+                        let text = format!("<{prefix}rPr><{prefix}vanish/></{prefix}rPr>");
+                        edits.push((start..end, text));
+                    }
+                }
+                match name.as_ref() {
+                    "p" if filled => open.push(false),
+                    "pStyle" => *open.last_mut()? = said(styles) == Some(true),
+                    "r" if filled && open.last() == Some(&true) => run = Some(at),
+                    "vanish" => silent = None,
+                    "rStyle" if said(styles).is_some() => silent = None,
+                    _ => {}
+                }
+            }
+            Event::End(tag) => match tag.local_name().as_ref() {
+                "p" => drop(open.pop()),
+                "r" => run = None,
+                "rPr" => edits.extend(silent.take().map(|(at, text)| (at..at, text))),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    (!edits.is_empty()).then(|| package::splice(xml, edits))
 }
