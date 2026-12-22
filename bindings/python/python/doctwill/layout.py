@@ -714,6 +714,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from ._slide_blocks import aside
     from .structure import Lines, is_entry
 
     try:
@@ -728,6 +729,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     tables = doc._table_layout()
     table_ids = []
     blocks = doc._compat_blocks(plain=True)
+    if away := aside(meta):
+        blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)
     lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
