@@ -198,6 +198,21 @@ def xls(rows):
     return data.getvalue()
 
 
+def excel_2003(rows):
+    """The same in the XML of Excel 2003."""
+    space, words = "urn:schemas-microsoft-com:office:spreadsheet", "http://www.w3.org/TR/REC-html40"
+    lines = ""
+    for row in rows:
+        texts = [tagged(text).replace("su", "Su") if "<" in tagged(text) else text for text in row]
+        cells = [
+            f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
+            for text in texts
+        ]
+        lines += f"<Row>{''.join(cells)}</Row>"
+    sheet = f'<Worksheet ss:Name="Plan"><Table>{lines}</Table></Worksheet>'
+    return f'<?xml version="1.0"?><Workbook xmlns="{space}" xmlns:ss="{space}">{sheet}</Workbook>'.encode()
+
+
 FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
 
 
@@ -608,9 +623,9 @@ def test_a_long_cell_of_a_workbook_is_not_cut_inside_raised_text(tmp_path):
                 assert "<" not in re.sub(r"<(su[bp])>[^<]+</\1>", "", text)
 
 
-@pytest.mark.parametrize("make", [xls])
+@pytest.mark.parametrize("make", [xls, excel_2003])
 def test_raised_text_in_the_cells_of_an_old_workbook(make, tmp_path):
-    path = tmp_path / "a.xls"
+    path = tmp_path / {xls: "a.xls", excel_2003: "a.xml"}[make]
     path.write_bytes(make(ROWS))
     doc = doctwill.load(path, include_table_cells=True)
     assert doc.content.split("\n\n")[-1] == MARKDOWN
@@ -625,7 +640,7 @@ def test_raised_text_in_the_cells_of_an_old_workbook(make, tmp_path):
 
 def test_a_cell_with_a_raised_blank_is_empty():
     rows = [["Station", "Area"], ["A", "^ ^"], ["^ ^", "17"], ["B", "19"]]
-    for name, data in (("a.xlsx", xlsx(rows)), ("a.xls", xls(rows))):
+    for name, data in (("a.xlsx", xlsx(rows)), ("a.xls", xls(rows)), ("a.xml", excel_2003(rows))):
         content = doctwill.load_bytes(name, data).content
         assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name
 
