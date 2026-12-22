@@ -186,6 +186,21 @@ def test_a_stamp_above_a_title_is_none():
     assert headings(*rows) == ["# RULES FOR THE ROAD", "## Gates"]
 
 
+def test_a_heading_below_the_name_of_a_journal_stands_beside_those_of_the_file():
+    styles = '<w:style w:type="paragraph" w:styleId="H5"><w:name w:val="heading 5"/></w:style>'
+    rows = [
+        ("QUAYS", BOLD + LARGE),
+        ("A STUDY OF THE NORTHERN QUAY AND ITS PILES", BOLD, CENTRED),
+        ("Ann Doe and Bob Roe", BOLD),
+        ("ABSTRACT", BOLD, CENTRED),
+        TEXT,
+        ("INTRODUCTION", BOLD, '<w:pStyle w:val="H5"/>'),
+        MORE,
+    ]
+    found = [line for line in lines(*rows, styles=styles) if line.startswith("#")]
+    assert found == ["##### ABSTRACT", "##### INTRODUCTION"]
+
+
 def test_an_entry_of_a_list_that_names_the_text_below_it():
     numbers = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
     rows = listed("A plan of the quay") + listed(run("Piles", BOLD)) + listed(TEXT, 1) + listed(MORE, 1)
