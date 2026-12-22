@@ -5,6 +5,7 @@
 //! becomes "8.45 0.05" and "SVA ≥ 40 mm" becomes "SVA 40 mm". Put such signs
 //! back between the words they stand between on the page.
 use super::pdf_evidence::right_to_left;
+use doctwill_pdf::extractors::forms::{EMPTY, TICKED};
 use doctwill_pdf::layout::TextSpan;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -103,9 +104,10 @@ fn dash(c: char) -> bool {
     matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')
 }
 
-/// Private and invisible characters tell a reader nothing.
+/// Private and invisible characters tell a reader nothing. The conversion keeps the boxes to tick.
 fn readable(c: char) -> bool {
     !c.is_control()
+        && !matches!(c, TICKED | EMPTY)
         && !matches!(
             c,
             '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{fffd}'
@@ -348,6 +350,12 @@ fn after<'a>(text: &'a str, signs: &[Sign]) -> Option<(String, &'a str)> {
     changed.then_some((new, rest))
 }
 
+/// Whether a line has only the star of a list so far. It stands for the sign of the item, as a dash does
+/// where no amount follows.
+fn starred(text: &str) -> bool {
+    text.rsplit('\n').next().map(str::trim) == Some("*")
+}
+
 /// The text before a word with the signs that the word follows on the page,
 /// and the rest before them.
 fn before<'a>(text: &'a str, gap: &Gap, signs: &[Sign]) -> Option<(&'a str, String)> {
@@ -363,7 +371,7 @@ fn before<'a>(text: &'a str, gap: &Gap, signs: &[Sign]) -> Option<(&'a str, Stri
             let at = end.len() - c.len_utf8();
             new.insert_str(0, &rest[at..]);
             rest = &rest[..at];
-        } else if !sign.alone || marker(sign.c) || end.ends_with(dash) {
+        } else if !sign.alone || marker(sign.c) || end.ends_with(dash) || starred(end) {
             return None;
         } else {
             if space {
@@ -664,6 +672,13 @@ mod tests {
         assert_eq!(restore(&spans, &restored), None);
         let row = "| Deposits held | $ | 1250418 | — | 97310264 |";
         assert_eq!(restore(&spans, row), None);
+    }
+
+    #[test]
+    fn the_star_of_a_list_stands_for_the_sign_of_its_item() {
+        let spans = page(&[(50., 700., "❏"), (70., 700., "$10.00 for the school")]);
+        assert_eq!(restore(&spans, "Bring:\n\n* $10.00 for the school"), None);
+        assert_eq!(restore(&spans, "- $10.00 for the school"), None);
     }
 
     #[test]

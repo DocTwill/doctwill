@@ -7,7 +7,8 @@ python evaluate.py numbers FOLDER [--sample] [--out FILE]
       rows-FORMAT.csv.gz  one line for each file and reader: the block, the number of the file in its block, the half,
                           the reader, how it ended (ok: the file gave text), milliseconds, milliseconds of processor
                           time, the highest memory in MiB, characters, which attempt counts, and whether other work ran
-                          beside it. The files have no names here: the closed half is only ever seen in totals.
+                          beside it. The files have no names here, so that nobody can tell from the rows which files
+                          belong to the closed half.
       blocks.csv          one line for each block: its format, its files, the machine, begin and end, order of readers
       processes.csv       one line for each process that was started: its warm-up and its first document
 python evaluate.py merge RUN FOLDER
@@ -462,18 +463,27 @@ def numbers(folder, sample):
     for (h, _), got in zip(jobs, every(group_numbers, jobs), strict=True):
         for kind, v in got.items():
             parts[h].setdefault(kind, {}).update(v)
-    halves = {
-        f: {h: sum(int(b[f"files_{h}"]) for b in read if b["format"] == f) for h in ("open", "closed")}
+    in_blocks = {
+        f: sum(int(b["files_open"]) + int(b["files_closed"]) for b in read if b["format"] == f)
         for f in FORMATS
     }
+    # a file that no reader had finished before was given to none: it stands in a block, but it has no row
+    halves = {
+        f: {h: len(DATA[h][f]["block"]) if f in DATA[h] else 0 for h in ("open", "closed")} for f in FORMATS
+    }
     given = {f: sum(v.values()) for f, v in halves.items()}
+
+    def with_groups(count):
+        return {**count, **{g: sum(count[f] for f in GROUPS[g]) for g in ("five", "office", "all")}}
+
     whole = {
         "machines": len({b["machine"] for b in read}),
         "blocks": len(read),
         "blocks_planned": len(blocks),
         "draws": DRAWS,
         "seed": SEED,
-        "given": {**given, **{g: sum(given[f] for f in GROUPS[g]) for g in ("five", "office", "all")}},
+        "files_in_blocks": with_groups(in_blocks),
+        "given": with_groups(given),
         "given_halves": halves,
         **first_documents(folder, sample),
         **parts[None],

@@ -201,7 +201,7 @@
     <xs:attribute name="reading" type="xs:nonNegativeInteger"/>
   </xs:complexType>
 
-  <!-- number: the row of the sheet or of the delimited file. header: a header row. -->
+  <!-- number: the row of the sheet or of the delimited file. header: the row names the columns. -->
   <xs:complexType name="row">
     <xs:sequence>
       <xs:element name="cell" type="cell" minOccurs="0" maxOccurs="unbounded"/>

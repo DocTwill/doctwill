@@ -52,6 +52,38 @@ fn batch_reads_the_templates_and_flat_files_of_a_folder() {
 }
 
 #[test]
+fn a_limit_is_told_with_the_option_that_takes_a_larger_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("parts.csv");
+    fs::write(&file, "part,count\nA-7,300\nB-9,12\nC-4,8\n").unwrap();
+    let run = |arguments: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_doctwill"))
+            .arg(&file)
+            .args(arguments)
+            .output()
+            .unwrap();
+        (
+            result.status.code(),
+            String::from_utf8(result.stdout).unwrap(),
+            String::from_utf8(result.stderr).unwrap(),
+        )
+    };
+    let (code, _, said) = run(&["--max-input-bytes", "20"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        said,
+        "doctwill: exceeded max_input_bytes (20). Use --max-input-bytes to allow more.\n"
+    );
+    // A table ends at a row.
+    for (option, limit) in [("--max-blocks", "3"), ("--max-cells", "6")] {
+        let (code, out, said) = run(&[option, limit]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(out.contains("B-9") && !out.contains("C-4"), "{out}");
+        assert!(said.contains("is reached"), "{said}");
+    }
+}
+
+#[test]
 fn batch_reads_a_folder_of_more_files_than_max_entries() {
     // max_entries bounds the members of an archive. A folder the caller
     // names is not one: every file in it is read.
