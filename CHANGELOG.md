@@ -86,6 +86,35 @@ PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side 
 - More files are read as documents of their kind: Word 2003 XML and Excel 2003 XML files, and files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.ppa`, `.xltx`, `.xltm`, `.xlam`, `.xlt`, `.xla`, `.ott`, `.odm`, `.oth`, `.ots`, `.otp`, `.fodt`, `.fods` or `.fodp`. `Loader.batch()` and the command line, which go by names, passed over many of them in a folder and gave an error in an archive. `DocumentFormat` has a member for each.
 - A table in the JSON output can have the field `header_table`. In Rust, `Table` has the new field `header_table`, which code that builds a `Table` must set to `None`, and `Options` has `include_macro_source`: a struct literal must add it or end with `..Default::default()`.
 
+### Measured against 0.3.1
+
+The same files and the same programs for both versions; what fell stands first. About half of the public files, and the score on olmOCR-bench, were also used during development.
+
+**104,049 public files**
+
+- **PowerPoint:** of the words that `load()` gives, 97.3 % stand in our reference, after 98.4 %. Nearly all of the difference comes from decks whose pictures hold text, such as the preview of an embedded worksheet: 0.3.2 reads it, 0.3.1 left it out with a warning, and the reference does not count words in pictures. `ingest()`: 96.5 % after 97.8 %. Of the visible words 99.7 % are found, after 99.8 %, mostly because equations are written with their signs now (`x_{n}`, `a/b`), and the reference takes the letters of such a part for one word.
+- **Word:** 99.6 % after 99.7 % for `load()`, also from text in pictures, and 98.3 % after 99.0 % for `ingest()`, which repeats the titles of merged tables (see the known limits).
+- **Words left out without a notice, per 1,000:** `load()` 0.36 after 0.22 in PowerPoint and 0.20 after 0.17 in Word, `ingest()` 3.4 after 3.1 and 0.53 after 0.49. Most of the added ones that we looked at are not missing: in PowerPoint they are signs of symbol fonts and raised or lowered letters, where 0.3.2 gives the sign that shows and the reference holds the letter that the file stores; in Word they are words that 0.3.2 parts at the end of a link.
+- **Excel:** nothing moved in `load()`. Of the words of `ingest()` 90.6 % stand in the sheet, after 91.0 %, and with macros 84.0 % after 85.0 %, because the names of tables, groups and columns are said more often. These four were counted with the program of 0.3.1's numbers; by the corrected one, which the results page uses, 0.3.2 has 92.7 % and 84.2 %.
+- **PDF:** 96.5 % of the visible words are found, after 96.6 %, and 104 files give none of them, after 103. The reference holds the halves of words that a line end divides, which 0.3.2 joins, and some words hidden under others, which it leaves out. What rose: of the words that `load()` gives, 98.0 % stand on the page, after 96.8 %, and of those of `ingest()` 97.1 % after 96.1 %, because what a page hides stays out.
+- **Failed files, of 81,852 PDF and Office files:** `load()` fails on the same 49 as before, `ingest()` on 56 after 57.
+
+**The benchmark's own files:** in Word, 97.3 % of the words that `load()` gives stand in the reference, after 97.9 %, nearly all of it from four of the 218 files. Plain text gives 97.3 % of the words, after 100 %, on eight files, because what repeats at the head and foot of printed pages stays out now.
+
+**Page layout (olmOCR-bench, 1,403 PDF pages, without OCR):** 40.6 after 39.7. Tables 59.8 after 56.5, pages of several columns 67.6 after 64.0; no category fell.
+
+**Right answers to questions, in %** (sets A to D, 2,455 questions, mean of PDF, Word, PowerPoint, Excel and Excel with macros). These four sets were known, and partly used, while the reader was being developed:
+
+| 0.3.2 after 0.3.1 | A | B | C | D |
+|---|---:|---:|---:|---:|
+| `load()`, given the right file | 50.4 after 50.5 | 45.6 after 43.8 | 63.4 after 63.8 | 62.6 after 62.3 |
+| `ingest()`, given the right file | 47.0 after 46.2 | 43.7 after 44.5 | 61.3 after 61.5 | 58.9 after 58.8 |
+| `load()`, searching all files | 25.1 after 25.2 | 25.9 after 25.4 | 39.3 after 39.5 | 39.2 after 39.3 |
+| `ingest()`, searching all files | 23.6 after 24.3 | 30.6 after 30.0 | 45.1 after 44.7 | 40.6 after 40.4 |
+
+- Nothing moved clearly: 15 of the 16 moves are within the measuring error, and one of sixteen (`load()` in set B, given the right file, +1.7) can lie beyond it by chance. By format, one of eighty comparisons lies beyond it: `ingest()` on the workbooks with macros of set B, given the right file, 5.7 points lower.
+- **Questions about macros and formulas rose clearly** (set D, 120 questions): `ingest()` answers 31.5 % of them given the right file, after 12.1 %, and 19.4 % searching all files, after 7.2 %. `load()` did not move. On the new blind set E the same values of `ingest()` are 24.0 % and 12.1 % of 117 questions.
+
 ### Known limits
 
 - In a PDF, words under a picture and light text over a picture count as shown, because pictures are not looked at: a logo, stamp or photo laid over words does not take them out. Text that a page paints twice, as for a shadow, can come twice, and a brace that stands alone on a line of a code listing can be left out.
