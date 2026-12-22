@@ -180,3 +180,20 @@ def test_the_heading_path_of_a_section_is_measured_once():
     path = "Pumps of the river station › Maintenance"
     assert all(c.text.startswith(path + "\n") for c in chunks) and len(chunks) > 20
     assert asked.count(path + "\n") == 1
+
+
+def test_the_lines_of_a_document_are_listed_when_somebody_asks():
+    texts = ("The report names every pump of the plant and says", "when it was looked at.", "PUMPS", "Ann")
+    asked = []
+
+    def blocks():
+        asked.append(True)
+        for number, text in enumerate(texts, 1):
+            yield "text", {"type": "lines", "first": number, "last": number}, text
+
+    lines = structure.Lines(blocks())
+    assert not asked
+    told = [lines.joined(at) for at in (1, 0, 2, 3)]
+    assert asked == [True]
+    whole = structure.Lines(list(blocks()))
+    assert told == [whole.joined(at) for at in (1, 0, 2, 3)] and True in told

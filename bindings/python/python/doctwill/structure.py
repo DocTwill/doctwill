@@ -93,12 +93,15 @@ class Lines:
     """The lines of a text file as they stand below each other, from the kind, the source and the text of its blocks."""
 
     def __init__(self, blocks):
-        self._blocks, self._joined = list(blocks), {}
+        self._blocks, self._joined = blocks, {}
 
     def joined(self, at):
         """How a line goes on with the lines around it. `True` is a part of a wrapped text: it ends, or the line above
         ends, where the next word had no room. `False` stands right below a line that ends no sentence."""
         if at not in self._joined:
+            if not self._joined:
+                # Few documents have a line that somebody asks about.
+                self._blocks = list(self._blocks)
             self._read(at)
         return self._joined[at]
 
