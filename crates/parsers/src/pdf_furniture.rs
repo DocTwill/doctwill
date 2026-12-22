@@ -1057,7 +1057,7 @@ fn repeated<'a>(
                 .filter(|(j, _)| !close_by(*j))
                 .filter_map(copy),
         );
-        let runs = 5 * copies.len() >= 2 * around.len();
+        let many = 5 * copies.len() >= 2 * around.len();
         // The first page has its title there.
         let others = around.iter();
         let others = others.filter(|(j, _)| *j > 0 && copies.iter().all(|c| c.0 != *j));
@@ -1067,10 +1067,15 @@ fn repeated<'a>(
         let text = others.filter(|(_, marks)| {
             let level = marks.iter().filter(|o| (o.y - mark.y).abs() <= PLACE);
             let mut level = level.map(|o| margins.pages(o, false) < 2).peekable();
-            let mut steps = marks.iter().map(|o| inward * (mark.y - o.y));
+            // A label over the page number is no text either.
+            let lines = marks.iter().filter(|o| !FOLIO.is_match(&o.key));
+            let mut steps = lines.map(|o| inward * (mark.y - o.y));
             level.peek().is_some() && level.all(|own| own) && steps.any(|s| next.contains(&s))
         });
-        let text = !(runs && around.len() >= AROUND) && text.count() >= copies.len();
+        let text = !(many && around.len() >= AROUND) && text.count() >= copies.len();
+        // Beside an insert few pages close by have it. The name of a speaker
+        // stands at the top of many pages too, where others have text.
+        let runs = many || !text && margins.pages(mark, true) >= 2 * AROUND;
         Some(Copy {
             mark,
             before,

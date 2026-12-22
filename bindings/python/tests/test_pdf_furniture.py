@@ -1376,3 +1376,74 @@ def test_the_number_of_an_exercise_is_no_page_number(tmp_path, beside, tagged):
     page.save()
     doc = doctwill.load(path)
     assert furniture(doc) == [(n, "footer", str(n)) for n in range(1, 7)]
+
+
+def test_the_names_of_short_chapters_over_the_page_number_leave(tmp_path):
+    # Most chapters have one page, so the names there are text of their own.
+    path = tmp_path / "chapters.pdf"
+    page = canvas(path)
+    names = [
+        "Foreword",
+        "Contents",
+        "Harbour works",
+        "Harbour works",
+        "Staff",
+        "Outlook",
+        "Accounts",
+        "Accounts",
+        "Index",
+    ]
+    for n, name in enumerate(names, 1):
+        page.setFont("Helvetica", 6)
+        page.drawString(72, 764, name)
+        page.setFont("Helvetica", 12)
+        page.drawString(72, 748, str(n))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [doc.content.count(name) for name in dict.fromkeys(names)] == [1] * 7
+    assert not {str(n) for n in range(1, 10)} & set(doc.content.splitlines())
+
+
+def test_a_running_head_beside_an_insert_leaves(tmp_path):
+    # Left and right pages have other heads, and the pages of the insert none.
+    path = tmp_path / "accounts.pdf"
+    page = canvas(path)
+    for n in range(1, 37):
+        text(page, n)
+        page.setFont("Helvetica", 8)
+        if n in range(18, 26):
+            pass
+        elif n % 2:
+            for x, name, pages in (
+                (72, "Overview", "1-9"),
+                (300, "Report", "10-25"),
+                (480, "Accounts", "26-36"),
+            ):
+                page.drawString(x, 764, name)
+                page.drawString(x, 752, pages)
+        else:
+            page.drawString(72, 764, "Harbour Supplies Ltd")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("10-25") == doc.content.count("Harbour Supplies Ltd") == 1
+
+
+def test_the_name_of_a_speaker_at_the_top_of_many_pages_stays(tmp_path):
+    # The other pages begin with text of their own at its height.
+    path = tmp_path / "dialogue.pdf"
+    page = canvas(path)
+    words = ["harbour", "ferry", "bridge", "library", "budget", "school"]
+    for n in range(1, 37):
+        speaker = n % 6 in (1, 3)
+        text(page, n, top=716 if speaker else 728)
+        other = f"The {words[n % 6]} and the {words[n // 6 % 6]} were what they spoke about"
+        page.drawString(72, 740, "ALVIANO" if speaker else other)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 36, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("ALVIANO") == 12
