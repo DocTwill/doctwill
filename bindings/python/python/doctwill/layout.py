@@ -1172,6 +1172,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                 graph.warnings.append(f"Unrotated bounds: slide {number}, shape {shape.shape_id}")
             if shape.is_group:
                 group = graph.add("group", "", loc, parent)
+                outer[group] = outer[parent] if parent else graph.blocks[-1]
                 ids[shape.shape_id] = group
                 child = transform
                 if (frame := shape.child_frame) is not None:
@@ -1215,6 +1216,9 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                     and pictures.get(labels[block.shape], 0) < 2
                 ):
                     parent = group
+                    # The title of the slide heads its drawings too.
+                    if outer[group].parent is None:
+                        outer[group].parent = heading
             if block.kind == "heading":
                 parent = None
             attrs = block.attributes
@@ -1242,6 +1246,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
         positions = {}
         group_text = {}
         pictures = {}
+        outer = {}
         visit(slide.shapes, None)
         write(blocks, positions)
         for a, b in pending:

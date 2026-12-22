@@ -59,3 +59,22 @@ def test_an_excerpt_ends_neither_with_a_heading_nor_with_an_empty_line(tmp_path)
     assert ends == {"The depot"}
     starts = {unit["excerpt"].split("\n")[0][:7] for packet in item.chunks for unit in packet.units}
     assert starts == {"## Yard"}
+
+
+def test_the_title_of_a_slide_heads_the_text_of_its_groups_too(tmp_path):
+    book = Presentation()
+    slide = book.slides.add_slide(book.slide_layouts[5])
+    slide.shapes.title.text = "Yards"
+
+    def say(shapes, top, text):
+        shapes.add_textbox(0, top, 8000000, 400000).text_frame.text = text
+
+    say(slide.shapes, 1800000, COAL)
+    group = slide.shapes.add_group_shape()
+    say(group.shapes, 2600000, "Hall north")
+    say(group.shapes.add_group_shape().shapes, 3400000, "Hall south")
+    say(slide.shapes, 4200000, WOOD)
+    book.save(tmp_path / "halls.pptx")
+    (item,) = doctwill.ingest(tmp_path / "halls.pptx")
+    (packet,) = item.chunks
+    assert packet["text"].split("\n") == ["## Yards", COAL, "Hall north", "Hall south", WOOD]
