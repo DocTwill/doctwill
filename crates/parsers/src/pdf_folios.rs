@@ -1,8 +1,8 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
 use super::{
-    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, after, before, holds, label, plain,
-    repeated, squeeze, value,
+    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, Shown, holds, label, plain, repeated,
+    squeeze, value,
 };
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
@@ -85,6 +85,7 @@ impl Labels {
 pub(super) struct Printed {
     pub header: bool,
     pub text: String,
+    pub size: f32,
     rect: Rect,
     row: Option<String>,
     count: bool,
@@ -207,6 +208,7 @@ impl Printed {
                 return Some(Self {
                     header,
                     text: text.to_owned(),
+                    size: run.font_size,
                     rect: run.bbox,
                     row: split.then(|| row.text.clone()),
                     count,
@@ -216,16 +218,17 @@ impl Printed {
         None
     }
 
-    /// The number of its page at one end of a running line whose words stay.
-    /// One that counts on but is not the number of this page, and has no word
-    /// that says so, can be a value beside its label.
-    pub fn of(row: &Row, page: usize, header: bool) -> Option<Self> {
+    /// The page number of a running line whose words stay: one that is the
+    /// number of this page, that has a word that says so, or that `counts` on
+    /// from page to page. Any other can be a value beside its label.
+    pub fn of(row: &Row, page: usize, header: bool, counts: bool) -> Option<Self> {
         let folio = row.folio(page).filter(|f| f.apart)?;
         let text = row.text.get(folio.at)?.to_owned();
         let named = text.chars().filter(|c| c.is_alphabetic()).count() > 1;
-        (named || value(&text) == Some(page + 1)).then(|| Self {
+        (counts || named || value(&text) == Some(page + 1)).then(|| Self {
             header,
             text,
+            size: row.size,
             rect: folio.rect,
             row: Some(row.text.clone()),
             count: false,
@@ -241,27 +244,39 @@ impl Printed {
     /// the end of its line that closes the paragraph, or at the start of the
     /// one that opens it.
     pub fn cut(&self, text: &str, at: Rect) -> Option<String> {
-        if !holds(&at, &self.rect) {
+        // The run of a number can have a space at its end.
+        let middle = Rect {
+            x: self.rect.x + self.rect.width / 2.,
+            width: 0.,
+            ..self.rect
+        };
+        if !holds(&at, &middle) {
             return None;
         }
         let shown = plain(text);
-        let tight = |text: &str| text.split_whitespace().collect::<String>();
+        let dash = |c: char| matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FF0D}');
+        let tight = |text: &str| {
+            let text = text.split_whitespace().collect::<String>();
+            text.trim_matches(dash).to_owned()
+        };
         let number = tight(&self.text);
         let whole = |text: &str| tight(&plain(text)) == number;
         if whole(text) {
             return Some(String::new());
         }
-        let (shown, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let (said, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let shown = Shown::of(text);
         let line = |ends: fn(&str, &str) -> bool| {
-            self.count || row.as_ref().is_some_and(|row| ends(&shown, row))
+            self.count || row.as_ref().is_some_and(|row| ends(&said, row))
         };
         // Consume a whole, possibly emphasized token, with the sign beside it.
         // Do not split a reference, link, larger number, or the markup of a
         // title.
         let letters = squeeze(&number).chars().count();
-        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·');
+        let dashed = self.text.starts_with(dash);
+        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·') || dashed && dash(c);
         if line(|a, b| a.ends_with(b))
-            && let Some(cut) = before(text, letters)
+            && let Some(cut) = shown.before(letters)
             && whole(&text[cut..])
         {
             let (left, token) = (text[..cut].trim_end_matches(sign), &text[cut..]);
@@ -276,7 +291,7 @@ impl Printed {
         }
         if line(|a, b| a.starts_with(b))
             && !text.starts_with('#')
-            && let Some(cut) = after(text, letters)
+            && let Some(cut) = shown.after(letters)
             && whole(&text[..cut])
         {
             let (token, right) = (&text[..cut], text[cut..].trim_start_matches(sign));

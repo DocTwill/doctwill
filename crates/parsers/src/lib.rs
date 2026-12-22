@@ -112,6 +112,7 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_order;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
