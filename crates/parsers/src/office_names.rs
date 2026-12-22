@@ -2,7 +2,11 @@
 //! local to its declaration, even when another part uses the same spelling.
 //! Resolve each QName in its own scope. Keep the author's bindings too, e.g.
 //! for the list of prefixes in a compatibility Choice.
-use super::package::{self, Package};
+use super::{
+    joined::{Joined, View},
+    package::{self, Package},
+};
+use bytes::Bytes;
 use doctwill_core::{Error, Result, invalid};
 use office_oxide::{Document, DocumentFormat as Office, core::xml::ns, options::ParseOptions};
 use quick_xml::{
@@ -253,27 +257,26 @@ fn refused(error: office_oxide::OfficeError, name: &str) -> Error {
 /// have a visible effect only in the static text that reaches the reader,
 /// and pictures as bullets only where the body text of a slide says nothing.
 pub(super) fn open(
-    bytes: bytes::Bytes,
+    mut bytes: Joined<Bytes>,
     kind: Office,
     settings: &ParseOptions,
     name: &str,
     fixed_text: &mut Fixed,
 ) -> Result<Document> {
     if !matches!(kind, Office::Docx | Office::Pptx) {
-        return Document::from_reader_with(Cursor::new(bytes), kind, settings)
+        return Document::from_reader_with(Cursor::new(bytes.file), kind, settings)
             .map_err(|error| refused(error, name));
     }
     // The shared reader needs a static cursor and the original package can
     // also supply media slices. A Bytes clone keeps that allocation shared.
     let read =
-        |bytes| Document::from_reader_with(Cursor::new(bytes), kind, settings).map_err(invalid);
-    let mut bytes = bytes;
+        |bytes: Joined<Bytes>| Document::from_reader_with(bytes, kind, settings).map_err(invalid);
     let mut document = read(bytes.clone());
     if kind == Office::Docx
         && matches!(&document, Err(Error::Invalid(msg)) if msg.contains("integer parse error"))
-        && let Ok(Some(patched)) = repair_docx_decimals(&bytes)
+        && let Ok(Some(patched)) = repair_docx_decimals(bytes.view())
     {
-        bytes = bytes::Bytes::from(patched);
+        bytes = patched.into();
         document = read(bytes.clone());
     }
     let mut dots = false;
@@ -311,7 +314,7 @@ pub(super) fn open(
     if !hides && !styles && !dots {
         return document;
     }
-    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
+    let mut package = Package::new(ZipArchive::new(bytes.view()).map_err(invalid)?);
     // A picture bullet matters only on the layouts and masters that the slides have, not on all of them.
     let deck = document.as_ref().ok().and_then(Document::as_pptx);
     let used = deck.filter(|_| dots && !hides).and_then(used);
@@ -374,17 +377,17 @@ pub(super) fn open(
     let copy = match super::held::places(&mut package, &parts) {
         Some(places) => {
             drop(package);
-            places.put(bytes.into(), &parts)
+            places.put(bytes, &parts)
         }
         None => {
             let copy = package::replace(&mut package, &parts)?;
             drop(package);
             drop(bytes);
-            copy
+            copy.into()
         }
     };
     drop(parts);
-    let document = read(copy.into());
+    let document = read(copy);
     fixed_text.hidden = before.saturating_sub(texts(&document));
     document
 }
@@ -394,8 +397,8 @@ pub(super) fn open(
 /// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
 /// without altering any text or visibility elements.
 #[cold]
-fn repair_docx_decimals(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?);
+fn repair_docx_decimals(bytes: View<'_>) -> Result<Option<Vec<u8>>> {
+    let mut package = Package::new(ZipArchive::new(bytes).map_err(invalid)?);
     let names: Vec<String> = package
         .file_names()
         .flatten()

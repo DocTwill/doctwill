@@ -12,6 +12,7 @@ use super::{
 use crate::{
     office::{
         held::{Places, places},
+        joined::Zip,
         xml::Tags,
     },
     sheet_media::{attribute, links},
@@ -25,7 +26,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Write},
 };
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 /// The chart types of 2016 and later. The Office reader does not know them, so
@@ -137,7 +138,7 @@ fn marked(xml: &str, marks: &HashMap<String, String>) -> Result<String> {
 }
 
 /// The chart parts of a slide, and whether the author hid their frames.
-fn frames(zip: &mut ZipArchive<Cursor<&[u8]>>, slide: &str) -> Result<Vec<(String, bool)>> {
+fn frames(zip: &mut Zip<'_>, slide: &str) -> Result<Vec<(String, bool)>> {
     let mut charts = links(zip, slide, "chart")?;
     charts.extend(links(zip, slide, "chartEx")?);
     if charts.is_empty() {
@@ -162,12 +163,7 @@ pub(crate) enum Exchange {
 
 impl StandIns {
     /// Keep the original package, and so the plain listing, when a copy fails.
-    pub fn prepare(
-        &mut self,
-        out: &mut Builder,
-        zip: ZipArchive<Cursor<&[u8]>>,
-        size: usize,
-    ) -> Option<Exchange> {
+    pub fn prepare(&mut self, out: &mut Builder, zip: Zip<'_>, size: usize) -> Option<Exchange> {
         match self.exchange(out, zip, size) {
             Ok(copy) => copy,
             Err(error) => {
@@ -181,7 +177,7 @@ impl StandIns {
     fn exchange(
         &mut self,
         out: &mut Builder,
-        mut zip: ZipArchive<Cursor<&[u8]>>,
+        mut zip: Zip<'_>,
         size: usize,
     ) -> Result<Option<Exchange>> {
         let types = part_text(&mut zip, "[Content_Types].xml")?;

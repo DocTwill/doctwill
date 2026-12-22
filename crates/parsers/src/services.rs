@@ -675,7 +675,7 @@ pub(crate) struct Session<'a> {
     /// metafile gives its text.
     pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
-    pub(crate) package: Option<bytes::Bytes>,
+    pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Repairs of a package are behind this pass. It reads what there is.
