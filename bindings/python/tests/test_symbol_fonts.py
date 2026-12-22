@@ -62,7 +62,7 @@ def test_diagrams_masters_and_passages_show_the_signs(tmp_path):
     )
     assert doctwill.load(path).content.split() == ["Heat", "→", "work", "Safe", "☺"]
     (passage,) = doctwill.convert(str(path), to="chunks")
-    assert passage["text"] == passage["embed"][0]["text"] == "Heat → work\nSafe ☺"
+    assert passage["text"] == passage["embed"][0]["text"] == "Heat → work\n\nSafe ☺"
 
 
 FONTS = ("Arial", "Symbol", "Wingdings", "MT Extra")

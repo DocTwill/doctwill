@@ -240,9 +240,12 @@ def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_p
     # Each line starts at the margin, and the title alone in the middle.
     assert headings(path, "Old metal") == headings(path, "8575.87.8823") == [["TIN PLATE"]]
     (passage,) = (c["text"] for c in doctwill.convert(path, to="chunks") if "8575.87.8823" in c["text"])
-    copper, _, tin = passage.partition("\nTIN PLATE\n")
+    copper, _, tin = passage.partition("\n# TIN PLATE\n")
     assert (
-        "8575.87.8823" in tin and "Old metal" in tin and "COPPER" not in tin and copper.startswith("COPPER\n")
+        "8575.87.8823" in tin
+        and "Old metal" in tin
+        and "COPPER" not in tin
+        and copper.startswith("# COPPER\n")
     )
 
 
