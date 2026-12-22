@@ -598,6 +598,26 @@ pub struct Table {
     pub parent_cell: Option<ParentCell>,
 }
 
+impl Table {
+    /// Whether a row, counted from one, is a heading of the rows below it: it names the columns, or it is
+    /// a title as wide as the table right above such rows.
+    pub fn heads(&self, row: usize) -> bool {
+        let Some(&first) = self.header_rows.first() else {
+            return false;
+        };
+        let title = |row| {
+            let at = (self.merges).binary_search_by_key(&(row, 1), |m| (m.row, m.column));
+            at.is_ok_and(|at| {
+                self.merges[at].colspan == self.columns && self.merges[at].rowspan == 1
+            })
+        };
+        match row < first {
+            true => row > 0 && (row..first).all(title),
+            false => self.header_rows.binary_search(&row).is_ok(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ParentCell {
     /// Zero-based index in Document.tables. Cell coordinates are one-based.
