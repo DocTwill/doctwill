@@ -431,6 +431,11 @@ pub(super) fn outline(path: &[u8], matrix: &Matrix) -> Vec<Vec<Point>> {
         }
         let line = lines.last_mut().expect("a line was started");
         let steps = if op == b"l" { 1 } else { 8 };
+        if steps == 1 && last.iter().chain(&d).all(|v| v.is_finite()) {
+            line.push(on(matrix, d));
+            last = d;
+            continue;
+        }
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let u = 1.0 - t;
@@ -443,6 +448,46 @@ pub(super) fn outline(path: &[u8], matrix: &Matrix) -> Vec<Vec<Point>> {
         last = d;
     }
     lines
+}
+
+/// The ends of a path that is one straight line, which most thin lines are.
+pub(super) fn straight(path: &[u8], matrix: &Matrix) -> Option<[Point; 2]> {
+    let mut scan = Scan::new(path);
+    let (mut last, mut start) = ([0.0; 2], [0.0; 2]);
+    let (mut open, mut found) = (false, None);
+    while let Some((op, operands)) = scan.next() {
+        let operands = &path[operands];
+        let more = match op {
+            b"m" => {
+                if let Some(point) = numbers(operands) {
+                    (last, start, open) = (point, point, false);
+                }
+                false
+            }
+            b"l" => match numbers(operands) {
+                Some(point) => {
+                    let more = found.is_some();
+                    found = Some([last, point]);
+                    (last, open) = (point, true);
+                    more
+                }
+                None => false,
+            },
+            b"h" => {
+                last = start;
+                open
+            }
+            b"c" => numbers::<6>(operands).is_some(),
+            b"re" | b"v" | b"y" => numbers::<4>(operands).is_some(),
+            _ => false,
+        };
+        if more {
+            return None;
+        }
+    }
+    let sound = |ends: &[Point; 2]| ends.iter().flatten().all(|v| v.is_finite());
+    let ends = found.filter(sound)?;
+    Some(ends.map(|point| on(matrix, point)))
 }
 
 /// The areas that lines of a width cover.
@@ -466,4 +511,61 @@ pub(super) fn bands(lines: &[Vec<Point>], width: f32) -> Vec<Vec<Point>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_straight_path_has_the_ends_of_its_outline() {
+        let parts = [
+            "1 2 m",
+            "3 2 l",
+            "3 4.5 l",
+            "0 0 m",
+            "h",
+            "7 m",
+            "l",
+            "1 1 2 2 3 3 c",
+            "4 c",
+            "1 1 2 2 v",
+            "1 1 2 2 y",
+            "0 0 5 5 re",
+            "re",
+            "-1 -2 l",
+            "9 9 l h",
+        ];
+        let huge = format!("{} 0 l", "9".repeat(60));
+        let matrix = Matrix {
+            a: 1.5,
+            b: 0.25,
+            c: -0.5,
+            d: 2.0,
+            e: 10.0,
+            f: 20.0,
+        };
+        let (mut state, mut straight_ones) = (7u32, 0);
+        for _ in 0..20_000 {
+            let mut path = String::new();
+            let mut next = || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 16) as usize
+            };
+            for _ in 0..next() % 5 {
+                let part = next() % (parts.len() + 1);
+                path.push_str(parts.get(part).copied().unwrap_or(&huge));
+                path.push(' ');
+            }
+            let lines = outline(path.as_bytes(), &matrix);
+            let sound = lines.iter().flatten().flatten().all(|v| v.is_finite());
+            let expected = match &lines[..] {
+                [line] if line.len() == 2 && sound => Some([line[0], line[1]]),
+                _ => None,
+            };
+            assert_eq!(straight(path.as_bytes(), &matrix), expected, "{path}");
+            straight_ones += usize::from(expected.is_some());
+        }
+        assert!(straight_ones > 1_000);
+    }
 }

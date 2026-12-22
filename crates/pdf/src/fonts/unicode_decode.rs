@@ -231,7 +231,7 @@ pub(crate) fn decode_cid_glyphs(
         }
     } else {
         for (code, width) in TextCharIter::new(bytes, Some(font)) {
-            let text = font.text_for_width(u32::from(code), width);
+            let text = font.glyph_text(u32::from(code), width);
             visit(
                 u32::from(code),
                 width,

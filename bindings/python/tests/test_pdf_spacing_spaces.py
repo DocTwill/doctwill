@@ -245,11 +245,12 @@ def test_a_label_spread_over_the_width_of_its_cell_is_one_word(tmp_path, label, 
     assert label in doctwill.load(page(tmp_path / "label.pdf", content, label)).content
 
 
-STORY = (
+TALE = (
     "the rain fell on the quiet harbour while old boats waited for a wind that never came and men sat by their "
     "doors mending nets or telling stories about winters when ice had closed the bay for weeks so that nobody could "
     "leave before spring had opened it again"
-).split()
+)
+STORY = TALE.split()
 
 
 def newspaper(columns, wide, size=9):
