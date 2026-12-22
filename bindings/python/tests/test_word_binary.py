@@ -209,7 +209,7 @@ def test_control_characters_of_a_word_97_file_draw_nothing(tmp_path, wide):
     path.write_bytes(word_97({BODY: [(body, b"")]}, wide=wide))
     lines = [line for line in doctwill.load(path).content.split("\n") if line]
     assert lines == [
-        "# Two columns",
+        "Two columns",
         "Before the end",
         "after it",
         "A new column",
@@ -380,22 +380,26 @@ def test_the_title_of_a_word_97_file_is_a_heading(tmp_path, wide):
 
 @pytest.mark.parametrize("data", [b"", bytes(16)])
 def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
-    """A line without a style for headings can be a title, or a heading in capitals. The numbers of years, sums and
-    equations and the lines of a table of contents are none, and only the document has a title, not each section."""
+    """A line without a style for headings can be a title, or a heading in capitals, if text follows that it can name.
+    The numbers of years, sums and equations and the lines of a table of contents are none."""
     styles = [(0, "Normal"), (1, "heading 1"), (2, "heading 2"), (4094, "Heading 1,h1"), (62, "Title")]
+    measured = "The quay was measured in spring, and two piles were found broken."
     lines = [
         ("Annual report\r", 0, "# Annual report"),
-        ("OVERVIEW\r", 0, "## OVERVIEW"),
+        (f"{measured}\r", 0, measured),
+        ("OVERVIEW\r", 0, "OVERVIEW"),
         ("RESULTS\t12\r", 0, "RESULTS\t12"),
+        (f"{measured}\r", 0, measured),
         ("2,50 €\r", 0, "2,50 €"),
         ("§ 2\r", 0, "## § 2"),
+        (f"{measured}\r", 0, measured),
         ("2004\r", 0, "2004"),
         ("2005\r", 2, "## 2005"),
-        ("The quay was measured in spring.\f", 0, "The quay was measured in spring."),
+        (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
         ("NOTES\r", 0, "## NOTES"),
-        ("The harbour stayed open.\f", 0, "The harbour stayed open."),
+        (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),
         ("Drawings\r", 3, "# Drawings"),
