@@ -735,6 +735,75 @@ impl Line<'_> {
             .all(|i| found[i].is_none_or(|r| lined(i) || self.snug(r, found) && (sure || same)))
     }
 
+    /// The columns of headings that have the same names below them, one heading for each time that
+    /// the names come: only the headings tell them apart. `words` are those of a text of this row.
+    fn repeated(
+        &self,
+        name: &dyn Fn(usize) -> String,
+        words: &dyn Fn(usize) -> String,
+    ) -> Option<Vec<Option<Range>>> {
+        // The second lines of names that come again are the same too.
+        let mut heads: Vec<String> = self.texts.iter().map(|t| words(t.first)).collect();
+        heads.sort_unstable();
+        if heads.windows(2).any(|w| w[0] == w[1]) {
+            return None;
+        }
+        // The names in the row below with the columns that each of them covers.
+        let mut names: Vec<(Range, String)> = Vec::new();
+        for (k, first) in self.below.iter().enumerate() {
+            match names.last_mut() {
+                Some((range, _)) if *first == Some(range.0) => range.1 = k,
+                _ => names.push(((k, k), first.map(name).unwrap_or_default())),
+            }
+        }
+        let same = |a: usize, b: usize| match (names.get(a), names.get(b)) {
+            (Some(a), Some(b)) => !a.1.trim().is_empty() && a.1 == b.1,
+            _ => false,
+        };
+        let count = self.texts.len();
+        for period in 2..=names.len() / 2 {
+            let mut from = 0;
+            while from + 2 * period <= names.len() {
+                let run = (from..names.len())
+                    .take_while(|&k| same(k, k + period))
+                    .count();
+                let blocks = run / period + 1;
+                let whole = run >= period && run % period == 0;
+                let block = |b: usize| {
+                    let at = from + b * period;
+                    (names[at].0.0, names[at + period - 1].0.1)
+                };
+                let apart = |k: usize| (k + 1..from + period).all(|l| names[k].1 != names[l].1);
+                if whole && (from..from + period).all(apart) {
+                    let mut out: Vec<Option<Range>> = vec![None; count];
+                    let mut used = vec![0; blocks];
+                    for (t, out) in self.texts.iter().zip(&mut out) {
+                        let inside = |b: &usize| {
+                            let (first, last) = block(*b);
+                            let (x0, x1) = (self.columns[first].x0, self.columns[last].x1);
+                            (x0..=x1).contains(&t.middle())
+                                && t.x0 > x0 - t.em
+                                && t.x1 < x1 + t.em
+                                && (first..=last)
+                                    .all(|k| !self.taken[k] || (t.first..=t.last).contains(&k))
+                        };
+                        if let Some(b) = (0..blocks).find(inside) {
+                            *out = Some(block(b));
+                            used[b] += 1;
+                        }
+                    }
+                    // Only a text above the labels can stand beside them.
+                    let mut others = self.texts.iter().zip(&out).filter(|(_, r)| r.is_none());
+                    if used.iter().all(|n| *n == 1) && others.all(|(t, _)| t.last == 0) {
+                        return Some(out);
+                    }
+                }
+                from += run.max(1);
+            }
+        }
+        None
+    }
+
     /// The columns of headings that begin where their first column begins: each one goes on to the
     /// next one. `middle` is what they cover when they stand in the middle of their columns.
     fn left(
@@ -825,11 +894,19 @@ pub(super) fn across(
             let name = |k: usize| names(row + 1, k);
             let bare = line.lines.iter().all(|line| *line == Ruled::Nothing);
             found = line.middle(&name);
-            if bare
-                && line.head
-                && let Some(left) = line.left(&found, &name)
-            {
-                found = left;
+            if line.head {
+                let words = |k: usize| names(row, k);
+                let agrees = |ranges: &Vec<Option<Range>>| {
+                    let mut lines = line.lines.iter().zip(ranges);
+                    lines.all(|(line, range)| match *line {
+                        Ruled::Range(first, last) => *range == Some((first, last)),
+                        Ruled::One => range.is_none(),
+                        Ruled::Nothing => true,
+                    })
+                };
+                let sure = line.repeated(&name, &words).filter(agrees);
+                let sure = sure.or_else(|| line.left(&found, &name).filter(|_| bare));
+                found = sure.unwrap_or(found);
             }
         }
         for (i, (t, range)) in texts.iter().zip(&found).enumerate() {
@@ -1009,6 +1086,39 @@ mod tests {
         assert_eq!(boxed(head(180.), 712.), []);
         let beside = text(2, 2, 120., 20., 700.);
         assert_eq!(boxed([vec![beside], head(170.)].concat(), 712.), []);
+    }
+
+    #[test]
+    fn headings_above_names_that_come_again_cover_one_set_each() {
+        // Above the first name of each pair, not in the middle and shorter than the column.
+        let head = |k: usize, x: f32| text(k, k, x, 16., 700.);
+        let pairs = ["Name", "a", "b", "a", "b"];
+        let heads = || vec![head(1, 62.), head(3, 162.)];
+        assert_eq!(drawn(heads(), &[], pairs), [(1, 2), (3, 4)]);
+        assert_eq!(drawn(heads(), &[], NAMES), []);
+        // One heading for two sets, and a third one above a name.
+        assert_eq!(drawn(vec![head(1, 62.)], &[], pairs), []);
+        assert_eq!(
+            drawn(vec![head(1, 62.), head(2, 120.), head(3, 162.)], &[], pairs),
+            []
+        );
+        // The second line of names that come again is the same above each set.
+        let rows = [
+            vec![head(1, 62.), head(3, 162.)],
+            (0..5)
+                .map(|k| text(k, k, 50. * k as f32 + 20., 40., 685.))
+                .collect(),
+        ];
+        let name = |row: usize, k: usize| if row == 0 { "Number of" } else { pairs[k] }.to_string();
+        let covers = across(
+            &rows,
+            &columns(),
+            &|_, _| false,
+            &name,
+            1,
+            &Edges::of(&[], 0),
+        );
+        assert_eq!(covers, []);
     }
 
     #[test]
