@@ -61,7 +61,7 @@ pub(super) fn find(sections: &mut [Section]) {
 }
 
 /// Make a paragraph a heading.
-fn raise(element: &mut Element, level: u8) {
+pub(super) fn raise(element: &mut Element, level: u8) {
     if let Element::Paragraph(p) = element {
         *element = Element::Heading(Heading {
             level,

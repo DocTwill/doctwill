@@ -500,6 +500,26 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
     assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
 
 
+def test_an_ellipsis_alone_in_a_paragraph_of_a_word_97_file(tmp_path):
+    """In a text of one byte for each character, the ellipsis has the number of a control character. The headings that
+    the file states depend on the count of its paragraphs."""
+    styles = [(0, "Normal"), (1, "heading 1")]
+    lines = [
+        ("Harbour board", 0),
+        ("SURVEY", 1),
+        ("…", 0),
+        ("The quay was measured.", 0),
+        ("PILES", 1),
+        ("……", 0),
+    ]
+    text = "".join(line + "\r" for line, _ in lines)
+    path = tmp_path / "quay.doc"
+    marks = [(number, b"") for _, number in lines]
+    path.write_bytes(word_97({BODY: [(text, b"")]}, data=bytes(16), styles=styles, marks=marks))
+    shown = ["Harbour board", "# SURVEY", "…", "The quay was measured.", "# PILES", "……"]
+    assert [line for line in doctwill.load(path).content.split("\n") if line] == shown
+
+
 class Form:
     """The fields of an old form, with their data as Word stores them ([MS-DOC] 2.9.78)."""
 

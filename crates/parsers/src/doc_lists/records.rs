@@ -105,6 +105,7 @@ impl Props {
         };
         match code {
             0x02 => self.style = word(value, 0),
+            0x05 => self.place = Some(first),
             0x41 => self.deleted = Some(first != 0),
             0x47 => self.binary = Some(first != 0),
             0x50 => self.character_style = word(value, 0),
@@ -128,7 +129,7 @@ impl Props {
         result
     }
 
-    fn inherit(&mut self, base: Self) {
+    pub fn inherit(&mut self, base: Self) {
         self.ilfo = self.ilfo.or(base.ilfo);
         self.depth = self.depth.or(base.depth);
         self.outline = self.outline.or(base.outline);
@@ -711,8 +712,14 @@ fn words(text: &[u8], size: usize) -> bool {
         } else {
             u16::from_le_bytes([u[0], u[1]])
         };
-        !char::from_u32(c.into()).is_some_and(char::is_whitespace)
+        !blank(c, size)
     })
+}
+
+/// Whether a character of this size is white space. In one byte, 0x85 is an ellipsis and not the
+/// control character with the same number.
+pub(super) fn blank(unit: u16, size: usize) -> bool {
+    (size > 1 || unit != 0x85) && char::from_u32(unit.into()).is_some_and(char::is_whitespace)
 }
 
 /// Whether a `PlcfHdd` sub-story ([MS-DOC] §2.4.6.2) is inactive for the
@@ -1019,7 +1026,7 @@ pub(super) fn paragraphs(
             }
             if visible && !matches!(unit, 19..=21)
                 || matches!(unit, 1 | 2 | 5 | 8 | 31)
-                || char::from_u32(unit.into()).is_some_and(char::is_whitespace)
+                || blank(unit, width)
             {
                 continue;
             }

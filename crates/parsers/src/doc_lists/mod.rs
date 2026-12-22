@@ -45,6 +45,8 @@ pub(super) struct Labels {
     boxes: boxes::Boxes,
     /// What the file says about each paragraph of the body with text, if that is known.
     said: Option<Vec<guesses::Said>>,
+    /// The shared reader does not read the styles of the file.
+    unread: bool,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
 }
@@ -148,7 +150,7 @@ impl Labels {
             &mut notes,
             |kind, story, props, visible, hidden| {
                 if visible && kind == Part::Body {
-                    said.push(guesses::Said::of(&props));
+                    said.push(guesses::Said::of(&props, true));
                 }
                 if !numbered || *available == 0 {
                     return Some(());
@@ -220,8 +222,6 @@ impl Labels {
 
     /// The text of a file before Word 97, in the right language and without what Word hides.
     fn before_97(&mut self, mut doc: Vec<u8>) {
-        // The shared reader does not read the styles of these files.
-        self.said = Some(Vec::new());
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -229,6 +229,13 @@ impl Labels {
         let withheld = old::conceal(&mut doc);
         self.conflict = withheld.is_none() && old::may_hide(&doc);
         let withheld = withheld.unwrap_or_default();
+        self.unread = true;
+        let said = old::said(&mut doc).unwrap_or_default();
+        let said = said.iter();
+        self.said = Some(
+            said.map(|(props, first)| guesses::Said::of(props, *first))
+                .collect(),
+        );
         if language.is_some() || withheld.any {
             self.text = Some((doc, withheld));
         }
@@ -294,7 +301,7 @@ impl Labels {
         self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
-        guesses::correct(ir, || {
+        guesses::correct(ir, self.unread, || {
             self.said.take().or_else(|| {
                 let mut again = Self {
                     thorough: true,
