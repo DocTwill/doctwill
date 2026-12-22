@@ -333,7 +333,7 @@ is dated where it stands.
     | DocTwill 0.3.2 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
     | DocTwill 0.3.2 `ingest()` | 99.5 → **99.5 %** | 90.0 → **92.7 %** | 1 → **1** |
     | DocTwill 0.3.1 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
-    | DocTwill 0.3.1 `ingest()` | 99.2 → **99.2 %** | 88.7 → **91.0 %** | 1 → **1** |
+    | DocTwill 0.3.1 `ingest()`, program of 21 December | 99.2 → **99.2 %** | 88.7 → **91.0 %** | 1 → **1** |
     | Tika | 99.2 → **99.2 %** | 87.7 → **90.3 %** | 2 → **4** |
     | Xberg | 92.6 → **92.6 %** | 87.2 → **90.3 %** | 24 → **26** |
     | MarkItDown | 92.4 → **92.6 %** | 66.8 → **68.7 %** | 278 → **338** |
@@ -344,11 +344,17 @@ is dated where it stands.
     | DocTwill 0.3.2 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
     | DocTwill 0.3.2 `ingest()` | 98.5 → **98.5 %** | 80.3 → **84.2 %** | 3 → **8** |
     | DocTwill 0.3.1 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
-    | DocTwill 0.3.1 `ingest()` | 97.6 → **97.5 %** | 80.9 → **85.0 %** | 3 → **8** |
+    | DocTwill 0.3.1 `ingest()`, program of 21 December | 97.6 → **97.5 %** | 80.9 → **85.0 %** | 3 → **8** |
     | Tika | 98.2 → **98.2 %** | 62.0 → **63.4 %** | 9 → **11** |
     | Xberg | 90.4 → **89.7 %** | 62.9 → **65.7 %** | 38 → **41** |
     | MarkItDown | 89.7 → **88.7 %** | 33.9 → **35.2 %** | 231 → **346** |
     | Docling | 93.1 → **93.2 %** | 53.9 → **55.4 %** | 149 → **169** |
+
+    *The two versions of `ingest()`, added on 22 December, 23:52:* the row of 0.3.1 was counted with the program of
+    21 December, that of 0.3.2 with the corrected one of 22 December (rule 6), so these two rows cannot be compared
+    with each other. Counted with the program of 21 December for both versions, 90.6 % of the words that `ingest()`
+    gives are really there in XLSX files, after 91.0 % in 0.3.1, and 84.0 % in XLSM files, after 85.0 %: a little
+    less than before. The words found are the same in both to one decimal place (XLSX 99.2 %, XLSM 97.5 %).
 
     How often the new reference differs from the old one, and why:
 
