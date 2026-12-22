@@ -190,3 +190,20 @@ def test_each_passage_of_a_word_table_has_all_levels_of_its_names_and_the_labels
         for n in range(12)
         for row in (f"1{n} | 2{n} | 3{n} | 4{n}", f"none | none | 5{n} | 6{n}", f"7{n} | 8{n} | 9{n} | 0{n}")
     ]
+
+
+def test_amounts_in_millions_are_values_and_no_names(tmp_path):
+    lines = [["Yearly report", "", "", ""], ["Yard", "First half", "Second half", "Orders"]]
+    lines += [["Rail", "$1.2M", "€3,4 Mio.", "12k"], ["", "$1.5M", "¥120億", "1,235k"], ["Road", "$3B", "3.5萬", "9k"]]
+    path = word(tmp_path / "a.docx", lines, [(0, 0, 0, 3), (2, 0, 3, 0)])
+    (table,) = doctwill.load(path).tables
+    assert table["headers"] == ["Yard", "First half", "Second half", "Orders"]
+    (packet,) = passages(path)
+    assert shown(packet["text"]) == (
+        "| Yard | First half | Second half | Orders |",
+        [
+            "| Rail | $1.2M | €3,4 Mio. | 12k |",
+            "| Rail | $1.5M | ¥120億 | 1,235k |",
+            "| Road | $3B | 3.5萬 | 9k |",
+        ],
+    )

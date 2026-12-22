@@ -193,7 +193,7 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     counts = {}
     # One count of tokens for the units of the passage and for the excerpts that widen them: the lines beside a unit
     # were counted when its text was cut.
-    measure = counter()
+    measure = counter(getattr(packet, "_headings", ()))
     # Where the cited blocks stand in the passage, in passage order, where ingest() could place them all. They
     # neither overlap nor go back (_units.place), but a caption can stand within the place of its table.
     placed = [(e["span"], e["id"]) for e in packet.get("evidence", ()) if "span" in e and e.get("id")]

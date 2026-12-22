@@ -9,7 +9,10 @@
 //! deletions, and field instruction text.
 use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
-use doctwill_core::{Builder, Error, Kind, Merge, ParentCell, Result, Source};
+use doctwill_core::{
+    Builder, Error, Kind, Merge, ParentCell, Result, Source,
+    scripts::{self, Script},
+};
 use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
 
@@ -79,8 +82,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     strike: bool,
-    sup: bool,
-    sub: bool,
+    script: Option<Script>,
 }
 
 struct Piece {
@@ -735,7 +737,7 @@ impl WordMl {
                     self.collect_plain_para(ch, pv, None, &mut pieces, depth + 1);
                     let line = format_pieces(&pieces);
                     if !line.trim().is_empty() {
-                        lines.push(line.trim().to_owned());
+                        lines.push(scripts::tagged(line.trim()).into_owned());
                     }
                 }
                 name if matches!(name, "tbl" | "tr" | "tc") || wraps(ch) => {
@@ -785,6 +787,7 @@ impl WordMl {
         }
         let body = format_pieces(pieces);
         pieces.clear();
+        let body = scripts::tagged(&body);
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Ok(false);
@@ -1118,8 +1121,11 @@ fn parse_run_style(rpr: Node<'_, '_>) -> RunStyle {
         bold,
         italic,
         strike,
-        sup: valign == Some("superscript"),
-        sub: valign == Some("subscript"),
+        script: match valign {
+            Some("superscript") => Some(Script::Raised),
+            Some("subscript") => Some(Script::Lowered),
+            _ => None,
+        },
     }
 }
 
@@ -1239,6 +1245,7 @@ fn collect_sect_margins<'a>(
     }
 }
 
+/// Markdown for the runs of a paragraph, with the marks of [`scripts`] around raised and lowered text.
 fn format_pieces(pieces: &[Piece]) -> String {
     // Merge adjacent pieces with identical style and hyperlink before wrapping.
     let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
@@ -1246,15 +1253,23 @@ fn format_pieces(pieces: &[Piece]) -> String {
         if p.text.is_empty() {
             continue;
         }
+        let text = match p.style.script.filter(|_| !p.text.trim().is_empty()) {
+            Some(script) => script.mark(&p.text),
+            None => p.text.clone(),
+        };
+        let style = RunStyle {
+            script: None,
+            ..p.style
+        };
         if let Some(last) = merged.last_mut()
-            && last.style == p.style
+            && last.style == style
             && last.link == p.link
         {
-            last.text.push_str(&p.text);
+            last.text.push_str(&text);
         } else {
             merged.push(Piece {
-                text: p.text.clone(),
-                style: p.style,
+                text,
+                style,
                 link: p.link.clone(),
             });
         }
@@ -1272,11 +1287,6 @@ fn format_pieces(pieces: &[Piece]) -> String {
         let post = &s[trailing..];
         let core = s[leading..trailing].to_owned();
         let mut wrapped = core;
-        if p.style.sup {
-            wrapped = format!("<sup>{wrapped}</sup>");
-        } else if p.style.sub {
-            wrapped = format!("<sub>{wrapped}</sub>");
-        }
         if p.style.strike {
             wrapped = format!("~~{wrapped}~~");
         }

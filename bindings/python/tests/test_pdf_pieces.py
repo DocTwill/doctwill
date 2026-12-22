@@ -5,6 +5,8 @@ its own place, some shown as a string and some as an array of strings (ISO 32000
 places in the file are right, so the line is read from left to right whatever shows its pieces.
 """
 
+import math
+import random
 import re
 
 import doctwill
@@ -64,3 +66,81 @@ def test_pieces_of_a_line_stand_in_their_order_however_they_are_shown(tmp_path, 
     ops.append("ET")
     content = doctwill.load(pdf(tmp_path, "\n".join(ops))).content
     assert re.sub(r"[\s#]+", " ", content).strip() == " ".join(LINES)
+
+
+def words(path):
+    """The words of a file as load() and as ingest() give them, without the marks of Markdown."""
+    passages = " ".join(chunk["text"] for part in doctwill.ingest(path) for chunk in part.chunks)
+    return [re.sub(r"[\s#|]+|-{3,}", " ", text).split() for text in (doctwill.load(path).content, passages)]
+
+
+def results(tmp_path, columns, seed):
+    """A page of a database program, which draws the cells of each row in an order of its own."""
+    dice = random.Random(100 * columns + seed)
+    streets = ["Mill Road", "Old Bridge", "Station Yard", "Castle Hill", "Lower Quay", "West Gate"]
+    kinds = [
+        lambda i: f"{i + 1}/59",
+        lambda i: streets[i % 6],
+        lambda i: str(dice.randint(2000, 2490)),
+        lambda i: f"00:{20 + i // 4}:{dice.randint(10, 59)}.{dice.randint(10, 99)}",
+        lambda i: f"{4 + i // 20:02}:{dice.randint(10, 59)}",
+        lambda i: f"{6 + 5 * i}/402",
+        lambda i: f"{4 + 4 * i}/258",
+        lambda i: f"+00:{i // 3:02}:{dice.randint(10, 59)}",
+        lambda i: f"{dice.randint(1, 9)},{dice.randint(100, 999)}.{dice.randint(10, 99)}",
+        lambda i: dice.choice(["open", "closed", "waiting", "sent"]),
+        lambda i: str(dice.randint(1, 9)),
+        lambda i: f"{dice.choice('ABCDEFG')}{dice.randint(10, 99)}",
+    ]
+    kinds = dice.sample(kinds, columns)
+    rows = [[kind(i) for kind in kinds] for i in range(55)]
+    size, order = 6, dice.sample(range(columns), columns)
+    widths = [max(width(row[c], size) for row in rows) for c in range(columns)]
+    gap = min((510 - sum(widths)) / (columns - 1), dice.uniform(1, 5) * size)
+    places = [40 + sum(widths[:c]) + c * gap for c in range(columns)]
+    ops = [
+        f"q 0 0 0 rg BT /Face {size} Tf 1 0 0 1 {places[c]:.3f} {790 - 8 * i} Tm ({row[c]}) Tj ET Q"
+        for i, row in enumerate(rows)
+        for c in order
+    ]
+    return rows, pdf(tmp_path, "\n".join(ops), f"results-{columns}-{seed}.pdf")
+
+
+# Pages of which a second reading joined cells, and some that were right.
+@pytest.mark.parametrize("columns, seed", [(9, 4), (9, 49), (9, 60), (4, 7), (7, 8), (12, 3)])
+def test_cells_of_a_row_that_are_drawn_in_any_order_stay_apart(tmp_path, columns, seed):
+    rows, path = results(tmp_path, columns, seed)
+    for found in words(path):
+        text = f" {' '.join(found)} "
+        assert [row for row in rows if f" {' '.join(row)} " not in text] == []
+
+
+@pytest.mark.parametrize("size", [10, 14, 18])
+@pytest.mark.parametrize("shift", [0.03, 0.05])
+def test_words_with_a_shadow_are_said_once(tmp_path, size, shift):
+    """A slide paints its words twice, and beside a chart with many points the page is read a second time."""
+    lines = [
+        "Un deuxième bateau pour l’île : pourquoi ?",
+        "1. Plus de visiteurs chaque année",
+        "En 2024, le vieux bateau a transporté 214 000 personnes",
+        "En 2025, elles étaient déjà 263 000, dont la moitié en été",
+        "Pendant 31 jours, les derniers arrivés ont dû attendre le lendemain",
+        "2. Ce que changerait un deuxième bateau",
+        "Une traversée par heure, même en février",
+        "De la place pour les vélos, qui restent aujourd’hui à quai",
+        "Un bateau de réserve quand l’autre est au chantier",
+        "3. Ce que cela coûte",
+        "4,2 millions pour le bateau, dont un tiers payé par la région",
+        "Deux équipages de plus, avec cinq employés chacun",
+    ]
+    wave = (f"{40 + 0.1 * i:.3f} {60 + 25 * math.sin(i / 9):.3f} l" for i in range(6000))
+    ops = ["0.6 0.7 0.9 RG 0.5 w 40 60 m", *wave, "S"]
+    for i, line in enumerate(lines):
+        x, y = 40, 790 - 2 * size * i
+        for piece in re.findall(r"[ -~]+|[^ -~]", line):
+            for color, off in (("0.2 g", shift * size), ("0 0 0.6 rg", 0)):
+                place = f"{x + off:.3f} {y - off:.3f}"
+                ops.append(f"BT {color} /Face {size} Tf 1 0 0 1 {place} Tm ({piece}) Tj ET")
+            x += width(piece, size)
+    for found in words(pdf(tmp_path, "\n".join(ops))):
+        assert found == " ".join(lines).split()
