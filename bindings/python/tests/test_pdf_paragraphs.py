@@ -193,7 +193,11 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
         ["New boats and mills are what the council of the lower", "harbour asks the county for this year"],
         ["Notes on the Harbour", "and the mills that the flood of last spring took from the nine villages"],
         ["4.2 How the council of the lower harbour paid for", "the boats that nobody needed"],
-        ["The council of the lower harbour,", "the county and the owners of the", "mills that the flood took"],
+        [
+            "The council of the lower harbour,",
+            "the county and the owners of the",
+            "mills that the flood took",
+        ],
     ],
     ids=["small word at the end", "small letters", "short line first", "number", "three lines"],
 )
@@ -219,7 +223,7 @@ def test_a_long_title_is_a_heading_where_its_letters_are_much_larger(tmp_path):
     assert titled(tmp_path, title, size=14.5) == [f"## {words}"]
 
 
-@pytest.mark.parametrize("end", [".", ".\"", ":"])
+@pytest.mark.parametrize("end", [".", '."', ":"])
 def test_a_sentence_in_large_letters_is_no_heading(tmp_path, end):
     first = "The council of the lower harbour asks the county for"
     lines = [first, f"the boats and the mills of last year{end}"]
