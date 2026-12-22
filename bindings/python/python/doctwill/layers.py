@@ -51,11 +51,15 @@ class LayeredRecord(TypedDict):
 class ChunkPacket(dict):
     """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_lettering", "_limit", "_units")
+    __slots__ = ("_lettering", "_limit", "_titled", "_units")
 
-    def __init__(self, packet: dict, limit: int = 4096, units: list[tuple] | None = None):
+    def __init__(
+        self, packet: dict, limit: int = 4096, units: list[tuple] | None = None, titled: bool = False
+    ):
         super().__init__(packet)
         self._limit = limit
+        # Whether its table has titles: cells as wide as the table.
+        self._titled = titled
         # Text, start, end and citations of the search units, where the native reader has cut them.
         self._units = units
         # Each line of a drawing's lettering and its index form, where the drawing writes in capitals.

@@ -4,7 +4,7 @@ use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
 };
-use doctwill_core::{Document, Error, Kind, Result, Shown, Table, is_amount, is_number};
+use doctwill_core::{Document, Error, Kind, Merge, Result, Shown, Table, is_amount, is_number};
 use std::{collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
@@ -13,6 +13,8 @@ const LABEL: usize = 120;
 const SAMPLE: usize = 64;
 /// At most so many columns tell the rows apart.
 const LABELS: usize = 8;
+/// So many titles that follow each other can be the levels of one. More of them are a list.
+const LEVELS: usize = 3;
 /// A passage with less room than this repeats nothing.
 const LEAST: usize = 40;
 /// More bytes than a character or a token has on average in any text.
@@ -282,6 +284,9 @@ struct Grid {
     /// as a name is. Where that would take more room than the table itself, as in a form drawn on
     /// a fine grid, the columns only lay out the page.
     spread: bool,
+    /// Ends a row that holds nothing but a label. Where a title is as wide as the table, an empty
+    /// cell tells the two apart.
+    blank: &'static str,
 }
 
 impl Grid {
@@ -292,6 +297,7 @@ impl Grid {
             return Self {
                 places,
                 spread: false,
+                blank: "",
             };
         }
         let mut begins = vec![false; table.columns];
@@ -325,10 +331,20 @@ impl Grid {
             }
             places[c] = place;
         }
+        let mut first = table.merges.iter().filter(|merge| merge.column == 1);
+        let titled = |merge: &Merge| places[merge.colspan.clamp(1, table.columns) - 1] == place;
+        let titled = place > 0 && first.any(titled);
         Self {
             places,
             spread: all <= own,
+            blank: if titled { "  |" } else { "" },
         }
+    }
+
+    /// Whether a cell is as wide as the table, which has several columns.
+    fn whole(&self, cell: &Cell) -> bool {
+        let last = self.places.last().copied().unwrap_or(0);
+        cell.column == 0 && last > 0 && self.places[cell.right] == last
     }
 
     /// Whether a column has a place of its own.
@@ -357,9 +373,14 @@ struct Filler<'a> {
     titles: [Line; 2],
     /// The blocks of the titles that each passage shows in full, until one has them.
     above: Range<usize>,
-    /// The last row with nothing but a label, and the last label at the left.
+    /// What names the rows to come: the last titles as wide as the table, which belong together
+    /// where they follow each other, then the last row with nothing but a label, and the last label
+    /// at the left.
+    over: Vec<String>,
     section: Option<String>,
     label: Option<String>,
+    /// So many titles as wide as the table end with the last row.
+    run: usize,
     area: usize,
     /// How much text the table has, and how much the passages hold.
     read: usize,
@@ -424,8 +445,10 @@ impl<'a> Filler<'a> {
             groups: Vec::new(),
             titles: Default::default(),
             above: 0..0,
+            over: Vec::new(),
             section: None,
             label: None,
+            run: 0,
             area: 0,
             read: 0,
             written: 0,
@@ -758,15 +781,28 @@ impl<'a> Filler<'a> {
             open.blocks.push(row.block);
             self.groups[g].open = Some(open);
         }
-        if section.is_some() {
-            (self.section, self.label) = (section, None);
-        } else if let Some(cell) = row.cells.first().filter(|cell| cell.filled()) {
-            self.label = short(&cell.text).then(|| cell.text.to_string());
+        let run = mem::take(&mut self.run);
+        match section {
+            Some((text, true)) => {
+                if !(1..LEVELS).contains(&run) {
+                    self.over.clear();
+                }
+                self.over.push(text);
+                self.run = run + 1;
+                (self.section, self.label) = (None, None);
+            }
+            Some((text, false)) => (self.section, self.label) = (Some(text), None),
+            None => {
+                if let Some(cell) = row.cells.first().filter(|cell| cell.filled()) {
+                    self.label = short(&cell.text).then(|| cell.text.to_string());
+                }
+            }
         }
     }
 
-    /// A Markdown row with the cells of one group. A cell that is alone in its row, such as a title
-    /// as wide as the table, stands once, and so does a long text.
+    /// A Markdown row with the cells of one group. A cell that is alone in its row stands once: a
+    /// title as wide as the table, `| North |`, or the label of a row without values, `| Pump |  |`.
+    /// So does a long text.
     fn markdown(&self, cells: &[&Cell], columns: &Range<usize>) -> String {
         let places = &self.grid.places;
         let first = columns.start.max(self.labels);
@@ -800,18 +836,29 @@ impl<'a> Filler<'a> {
             next = last + 1;
         }
         out.push('|');
+        if alone && !self.grid.whole(cells[0]) {
+            out.push_str(self.grid.blank);
+        }
         out
     }
 
-    /// The text of a row that holds nothing else, a label for the rows below it.
-    fn section(&self, row: &Row) -> Option<String> {
+    /// The text of a row that holds nothing else, a label for the rows below it, and whether it is a
+    /// title as wide as the table. Only a title can be a year, and names rows whose columns have no
+    /// names. A label that reaches down names no rows but its own.
+    fn section(&self, row: &Row) -> Option<(String, bool)> {
         let mut filled = row.filled();
         let (Some(cell), None) = (filled.next(), filled.next()) else {
             return None;
         };
+        let title = self.grid.whole(cell);
         let label = self.names.len() > 1 && (cell.column == 0 || cell.right > cell.column);
+        let names = match Shown::of(&cell.text) {
+            Shown::Text => title || label && cell.bottom == cell.row,
+            Shown::Year | Shown::Date => title,
+            _ => false,
+        };
         let own = cell.row == row.number && short(&cell.text);
-        (label && own && Shown::of(&cell.text) == Shown::Text).then(|| cell.text.to_string())
+        (own && names).then(|| (cell.text.to_string(), title))
     }
 
     /// A new passage for a row of this size, with the names of the columns.
@@ -821,25 +868,31 @@ impl<'a> Filler<'a> {
         open.blocks.append(&mut group.header);
         open.add(&group.names);
         open.named = true;
-        if self.names.is_empty() || self.section(row).is_some() {
-            return open;
-        }
-        // A row of amounts without a label is a sum, and not one that belongs to the last label.
-        let words = |cell: &Cell| Shown::of(&cell.text) == Shown::Text;
-        let bare = row.cells.first().is_some_and(|cell| !cell.filled());
-        let label = self
-            .label
-            .iter()
-            .filter(|_| bare && row.filled().any(words));
-        let labels = self.section.iter().chain(label).map(|label| {
+        let own = self.section(row);
+        let line = |text: &String, end| {
             let mut index = String::new();
-            index::field(&mut index, label, true);
-            self.line(&format!("| {label} |"), index)
-        });
-        let mut labels: Vec<_> = labels.collect();
-        // The nearest one counts most.
+            index::field(&mut index, text, true);
+            self.line(&format!("| {text} |{end}"), index)
+        };
+        let mut labels: Vec<_> = match own {
+            // A title below other rows begins a group of its own.
+            Some((_, true)) if !(1..LEVELS).contains(&self.run) => Vec::new(),
+            _ => self.over.iter().map(|text| line(text, "")).collect(),
+        };
+        if own.is_none() && !self.names.is_empty() {
+            // A row of amounts without a label is a sum, and not one that belongs to the last label.
+            let words = |cell: &Cell| Shown::of(&cell.text) == Shown::Text;
+            let bare = row.cells.first().is_some_and(|cell| !cell.filled());
+            let label = (self.label.iter()).filter(|_| bare && row.filled().any(words));
+            let below = self.section.iter().chain(label);
+            labels.extend(below.map(|text| line(text, self.grid.blank)));
+        }
+        // The nearest one counts most, and all of them leave half of the passage to the rows.
         let size = |labels: &[Line]| labels.iter().map(|line| line.size).sum::<usize>();
-        while open.size + size(&labels) + row_size > self.room.size + 1 {
+        while !labels.is_empty()
+            && (open.size + size(&labels) + row_size > self.room.size + 1
+                || labels.len() > 1 && size(&labels) > self.room.size / 2)
+        {
             labels.remove(0);
         }
         labels.iter().for_each(|line| open.add(line));
@@ -954,7 +1007,7 @@ impl<'a> Filler<'a> {
         self.end();
         self.grid.spread = false;
         (self.names, self.titles, self.labels) = Default::default();
-        (self.section, self.label) = (None, None);
+        (self.over, self.section, self.label) = Default::default();
         self.groups = vec![Group {
             columns: 0..self.width,
             names: Line::default(),

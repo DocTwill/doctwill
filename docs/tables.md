@@ -77,7 +77,8 @@ Text in objects above the cells of an XLS, XLSX or XLSM worksheet belongs to tha
 
 - what stands above the table: its caption, a title in a small table directly above it, or the place in a drawing,
 - the names of the columns, in one line with ` | ` between them, as in `Region | 2024 / Net`, also where only a table further up on the sheet has them,
-- the last row above that holds nothing but a label, such as `| Europe |`, and the last label at the left for rows that leave it out. A row of numbers without a label is a sum and gets none.
+- the title of the rows, a cell as wide as the table such as `| Northern depots |`, and all titles where up to three follow each other,
+- the last row above that holds nothing but a label, such as `| Europe |`, and the last label at the left for rows that leave it out. In a table that has such titles, an empty cell behind the label tells the two apart: `| Europe |  |`. A row of numbers without a label is a sum and gets none.
 
 The names take at most half of a passage. The columns of a wider table go into several passages, each with the first columns that tell the rows apart: the key and its name, and more where rows are still the same without them. A row has no line where those columns are empty. A row that is too long for one passage is written as `name: value` lines below its label. The text of a merged cell is in each of its rows and columns, as in `| Slab | 0.5 | 0.5 | 0.3 |`, and once in the index text. A column in which no text begins is left out. A merged text of more than 120 characters stands once. So does every text over several columns in a table that would more than double by repeating them, such as a form drawn on a fine grid. A title, a label or a name of more than 120 characters is shortened where a passage repeats it. `block_ids` name the rows that a passage shows. The lines that it only repeats are not among them.
 
