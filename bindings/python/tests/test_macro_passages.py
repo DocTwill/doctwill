@@ -877,3 +877,20 @@ def test_a_macro_with_many_callers_keeps_its_steps(tmp_path):
         assert any("Shift 14 of the chosen day" in unit["text"] for unit in proc.units)
         assert any("Shift 14 of the chosen day" in unit["excerpt"] for unit in proc.units)
     assert alone
+
+
+def test_an_early_exit_adds_no_empty_words_to_the_search(tmp_path):
+    # Every step behind the exit only runs where the macro got that far. That says nothing about the step.
+    code = """Sub SendTheRota()
+    If Worksheets("Rota").Range("B2").Value = "" Then Exit Sub
+    Worksheets("Rota").Range("H2").Value = "sent"
+    MsgBox "The rota is on its way to the crew"
+End Sub"""
+    path = tmp_path / "rota.xlsm"
+    path.write_bytes(macro_book(modules(("Crew", "Module", code))))
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    assert "exits the procedure" in proc["text"] and "branch is taken" not in index
+    assert [line for line in index.split("\n") if "rota is on its way" in line] == [
+        "shows a message “The rota is on its way to the crew”"
+    ]

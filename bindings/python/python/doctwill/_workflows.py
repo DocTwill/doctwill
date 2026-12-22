@@ -23,6 +23,8 @@ _OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
 _BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
 _QUOTED = re.compile(r"(“[^”]*”)")
 _COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
+# Conditions without words of their own: the step stands behind an early exit, or nothing tells what is tested.
+_NO_WORDS = {"if this branch is taken", "if the condition holds"}
 # A step in the description of a macro, with the line of the code at its end.
 _STEP = re.compile(r" *• (.+?)(?: \(lines? \d+(?:–\d+)?\))?:?$")
 # What a called macro does stands behind the step that names it.
@@ -122,7 +124,7 @@ def _view(proc, procedures):
         if step["condition"] and action != "if":
             # A single-line `If cond Then action` stores its condition only on this step.
             lead = _COND_SPLIT.split(step["condition"], 1)[0]
-            if lead.startswith("if ") and lead not in seen_conds:
+            if lead.startswith("if ") and lead not in seen_conds and lead not in _NO_WORDS:
                 text = f"{_brief(lead, seen_sheets)}, {text}"
         lines.append(text)
         if proc["entry"] and "target" in step and step["target"] not in expanded:
