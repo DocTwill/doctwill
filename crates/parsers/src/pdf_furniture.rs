@@ -156,6 +156,16 @@ static PARTED: LazyLock<Regex> = LazyLock::new(|| {
 /// A link in Markdown, of which the data keeps the words.
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\([^)\s]*\)").unwrap());
 
+/// Words in bold or italic type. A star inside a word, as in "13984*06", is
+/// one of the text.
+static STRONG: LazyLock<Regex> = LazyLock::new(|| {
+    let words = r"([^*\s](?:[^*]*[^*\s])?)";
+    Regex::new(&format!(
+        r"\*\*\*{words}\*\*\*|\*\*{words}\*\*|\B\*{words}\*\B"
+    ))
+    .unwrap()
+});
+
 /// The value of a page number written in digits, as "12", "S7" or "3 of 9".
 fn value(number: &str) -> Option<usize> {
     let digits: String = number
@@ -1138,6 +1148,8 @@ fn before(text: &str, letters: usize) -> Option<usize> {
 /// The words of a paragraph without its Markdown.
 fn plain(text: &str) -> String {
     let text = LINK.replace_all(text, "$1");
+    let mut text = STRONG.replace_all(&text, "$1$2$3").replace("\\|", "|");
+    super::pdf_ligatures::expand(&mut text);
     let words = text.split_whitespace().map(|w| w.trim_matches('*'));
     // The signs of a heading and of a block of code.
     let words = words.filter(|w| !w.chars().all(|c| matches!(c, '#' | '`')));

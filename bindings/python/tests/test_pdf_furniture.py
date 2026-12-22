@@ -1241,3 +1241,26 @@ def test_the_page_number_leaves_a_line_that_stays(tmp_path, kind, tagged):
         said = " ".join(line for page, _, line in furniture(doc) if page == n)
         rest = said.replace(number.format(n), "", 1)
         assert rest != said and rest.strip(" |") == ("Harbour works" if n > 1 and kind != "before" else "")
+
+
+def test_the_data_about_running_lines_is_plain_text(tmp_path):
+    # Bold type begins or ends inside a word, and a bar stands beside the number.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        x = 72
+        for font, part in [("Helvetica", "Life"), ("Helvetica-Bold", "LINES"), ("Helvetica", " 2021; ")]:
+            page.setFont(font, 9)
+            page.drawString(x, 756, part)
+            x += page.stringWidth(part)
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(x, 756, "97")
+        x += page.stringWidth("97")
+        page.setFont("Helvetica", 9)
+        page.drawString(x, 756, f":201-208 | {n}")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    heads = [line for n, _, line in furniture(doc) if n > 1]
+    assert heads == [f"LifeLINES 2021; 97:201-208 | {n}" for n in (2, 3, 4)]
