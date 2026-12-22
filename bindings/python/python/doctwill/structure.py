@@ -608,6 +608,9 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             other = title_path(lookup, lookup[key])
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
+        # A table keeps all headings above it, and its own place, where the text beside it shares the passage.
+        first = [lookup[key].kind for key in c.block_ids].index("table") if c.places else 0
+        path = title_path(lookup, lookup[c.block_ids[first]]) if c.places else nodes
         refs = [
             {
                 "id": n.id,
@@ -616,14 +619,10 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 "source": n.source,
                 "signal": n.attributes.get("outline_signal", "native"),
             }
-            for n in nodes
+            for n in path
         ]
         # Keep sheet coordinates, slide numbers and physical CAD placements explicit.
-        if (
-            c.parent in lookup
-            and lookup[c.parent].kind == "grid"
-            and not any(n.id == c.parent for n in nodes)
-        ):
+        if c.parent in lookup and lookup[c.parent].kind == "grid" and not any(n.id == c.parent for n in path):
             grid = lookup[c.parent]
             refs.append(
                 {
@@ -657,11 +656,11 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
         if not refs or c.sources[0].get("layout") or c.sources[0].get("slide"):
             refs.append(
                 {
-                    "id": c.block_ids[0],
-                    "kind": lookup[c.block_ids[0]].kind,
+                    "id": c.block_ids[first],
+                    "kind": lookup[c.block_ids[first]].kind,
                     "signal": "source",
-                    "source": c.sources[0],
-                    "title": _scope_label(c.sources[0]) or graph.filename,
+                    "source": c.sources[first],
+                    "title": _scope_label(c.sources[first]) or graph.filename,
                 }
             )
         view = getattr(c, "index_text", None)
@@ -669,5 +668,9 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             view = _compose(c.text, nodes, budget, measure) if index_titles else c.text
             if furniture:
                 view = _without_furniture(view, _ancestors(original, c.block_ids), furniture)
-        result.append(GraphChunk(c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows))
+        result.append(
+            GraphChunk(
+                c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows, places=c.places
+            )
+        )
     return result

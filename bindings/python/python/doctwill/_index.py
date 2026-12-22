@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import groupby
 
 from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
 
@@ -33,6 +34,16 @@ def lettered(packet, text: str) -> str:
     return lettering if lettering is not None and text == packet.get("text") else text
 
 
+def shared(packet: dict):
+    """The place [start, end) of the table in a passage that also shows the text beside it (`_beside`), else None."""
+    if packet.get("kind") != "table":
+        return None
+    evidence = packet.get("evidence") or ()
+    if "kind" not in next(iter(evidence), {}):
+        return None
+    return next((e["span"] for e in evidence if e["kind"] == "table" and "span" in e), None)
+
+
 def projections(packet: dict):
     """What drops the marks from the prose and from the table rows of a packet's text. The lines of a text file are
     the author's own Markdown, escapes and all. Any other text stands in a packet as its file has it."""
@@ -52,6 +63,23 @@ def project(packet: dict, text: str) -> str:
     text = unlinked(text)
     if kind not in _TABLE:
         return prose(text)
+    place = shared(packet)
+    if place is None:
+        return _tabular(packet, text, rows)
+    # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.
+    told = unlinked(packet["text"][: place[0]] + packet["text"][place[1] :])
+    parts = []
+    for beside, lines in groupby(text.split("\n"), set(told.split("\n")).__contains__):
+        part = "\n".join(lines)
+        if beside:
+            parts.append(prose(part))
+        elif part.strip(" |:-\n"):
+            parts.append(_tabular(packet, part, rows))
+    return "\n".join(parts)
+
+
+def _tabular(packet, text, rows):
+    """The rows of a table without the marks between their cells."""
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
