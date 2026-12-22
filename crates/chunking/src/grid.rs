@@ -1,5 +1,6 @@
 //! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
 //! file, never other markup.
+use crate::table::short;
 use doctwill_core::{Merge, Source, Table};
 use std::borrow::Cow;
 
@@ -18,11 +19,21 @@ pub(super) struct Cell<'a> {
     pub column: usize,
     pub row: usize,
     pub text: Cow<'a, str>,
+    /// Whether the text is too long to be repeated.
+    pub long: bool,
 }
 
 impl Cell<'_> {
     pub fn filled(&self) -> bool {
         !self.text.trim().is_empty()
+    }
+
+    /// The same cell with another text.
+    pub fn with<'t>(&self, text: impl Into<Cow<'t, str>>) -> Cell<'t> {
+        Cell {
+            text: text.into(),
+            ..*self
+        }
     }
 }
 
@@ -30,11 +41,10 @@ impl<'a> Cell<'a> {
     /// The cell as the next row has it.
     fn down(&self) -> Self {
         let end = self.text.floor_char_boundary(START);
-        let text = match &self.text {
-            Cow::Borrowed(text) => Cow::Borrowed(&text[..end]),
-            Cow::Owned(text) => Cow::Owned(text[..end].to_owned()),
-        };
-        Self { text, ..*self }
+        match &self.text {
+            Cow::Borrowed(text) => self.with(&text[..end]),
+            Cow::Owned(text) => self.with(text[..end].to_owned()),
+        }
     }
 }
 
@@ -117,6 +127,7 @@ impl<'a> Rows<'a> {
                 bottom,
                 column,
                 row,
+                long: !short(&text),
                 text,
             });
             column = right + 1;

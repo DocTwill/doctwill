@@ -141,7 +141,7 @@ def test_a_long_text_over_several_columns_stands_once(tmp_path):
     path = html(tmp_path / "a.html", "!Item | !Width | !Height", f"Slab | 2*{long}", "Rod | 2*sold out")
     (packet,) = passages(path)
     assert packet["text"].count("counted by hand") == 3
-    assert shown(packet["text"])[1] == [f"| Slab | {long.strip()} |", "| Rod | sold out | sold out |"]
+    assert shown(packet["text"])[1] == [f"| Slab | {long.strip()} | ← |", "| Rod | sold out | sold out |"]
 
 
 def word(path, lines, merges, header=None):
@@ -235,3 +235,185 @@ def test_an_amount_over_many_columns_stands_in_each_group_of_columns(tmp_path):
     assert seen == one | dict.fromkeys(names[2:39], "←7,250")
     # It is an amount, so the text for a search is without it.
     assert all("7,250" not in unit["text"] for unit in packet.units)
+
+
+# Too long to be repeated in each row and column that it covers.
+LONG = "The stock was counted by hand on the last day of the year and compared with the books, line by line, before "
+LONG += "the yard was closed for the holidays"
+
+
+@pytest.mark.parametrize("wide", [3, 6])
+def test_an_empty_cell_beside_a_merged_one_is_empty(tmp_path, wide):
+    """Two labels over three columns each stand in all of them. Over six they would take more room than the table, and
+    a sign says how far they reach."""
+    rest, count = [""] * (wide - 1), 2 * wide
+    lines = [
+        ["Depot north", *rest, "Depot south", *rest],
+        [str(n + 10) for n in range(count)],
+        ["Checked by Berg", *rest, "Checked by Lund", *rest],
+        [str(n + 40) for n in range(count)],
+        ["Moved", *[""] * (count - 2), "7"],
+    ]
+    halves = [(r, c, r, c + wide - 1) for r in (0, 2) for c in (0, wide)]
+    (packet,) = passages(word(tmp_path / "a.docx", lines, halves))
+    names, body = shown(packet["text"])
+    assert names == f"| {' | '.join(['Depot north'] * wide + ['Depot south'] * wide)} |"
+    berg, lund = (
+        [name] + ([name] if wide == 3 else ["←"]) * len(rest) for name in (lines[2][0], lines[2][wide])
+    )
+    assert body == [
+        f"| {' | '.join(lines[1])} |",
+        f"| {' | '.join(berg + lund)} |",
+        f"| {' | '.join(lines[3])} |",
+        f"| Moved |{'  |' * (count - 2)} 7 |",
+    ]
+    (unit,) = packet.units
+    assert all(label in unit["text"] for label in ("Depot south", "Checked by Berg", "Checked by Lund"))
+    assert not re.search("[←↑]", unit["text"])
+
+
+def test_a_label_alone_in_its_row_says_how_far_it_reaches(tmp_path):
+    lines = [
+        ["Item", "Width", "Height", "Weight"],
+        ["Slab", "1", "2", "3"],
+        ["Yards of the north", "", "", ""],
+    ]
+    lines += [
+        ["Rod", "4", "5", "6"],
+        ["Checked by Berg", "", "", ""],
+        ["Pipe", "", "8", "9"],
+        ["Sold", "", "", ""],
+    ]
+    lines += [["Nail", "10", "11", "12"], ["", "Hours", "", ""], ["Bolt", "13", "14", "15"]]
+    path = word(tmp_path / "a.docx", lines, [(2, 0, 2, 3), (4, 0, 4, 2), (8, 1, 8, 2)])
+    (packet,) = passages(path)
+    assert shown(packet["text"])[1] == [
+        "| Slab | 1 | 2 | 3 |",
+        "| Yards of the north |",
+        "| Rod | 4 | 5 | 6 |",
+        "| Checked by Berg | ← | ← |",
+        "| Pipe |  | 8 | 9 |",
+        "| Sold |  |",
+        "| Nail | 10 | 11 | 12 |",
+        "|  | Hours | Hours |",
+        "| Bolt | 13 | 14 | 15 |",
+    ]
+
+
+@pytest.mark.parametrize("size", [4096, 200, 120])
+def test_the_rows_below_a_label_over_some_columns_have_it_in_each_passage(tmp_path, size):
+    lines = [
+        ["Item", "Width", "Height", "Weight"],
+        ["Yards of the north", "", "", ""],
+        ["Checked by Berg", "", "", ""],
+    ]
+    lines += [[f"Rod {n}", f"4{n}", f"5{n}", f"6{n}"] for n in range(40)]
+    packets = passages(word(tmp_path / "a.docx", lines, [(1, 0, 1, 3), (2, 0, 2, 1)]), size)
+    assert (len(packets) > 1) == (size < 4096)
+    for packet in packets:
+        assert shown(packet["text"])[1][:2] == ["| Yards of the north |", "| Checked by Berg | ← |"]
+        for unit in packet.units:
+            assert "\n| Yards of the north |\n| Checked by Berg | ← |\n" in unit["excerpt"]
+            assert "Checked by Berg" in unit["text"] and "←" not in unit["text"]
+
+
+@pytest.mark.parametrize("column", [0, 1, 3])
+@pytest.mark.parametrize("size", [4096, 300, 200])
+def test_a_long_text_over_many_rows_stands_once_and_its_start_in_each_passage(tmp_path, column, size):
+    lines = [["Item", "Width", "Height", "Weight"]]
+    lines += [[f"Slab {n}", f"1{n}.5", f"2{n}.5", f"3{n}.5"] for n in range(45)]
+    for line in lines[1:41]:
+        line[column] = ""
+    lines[1][column] = LONG
+    packets = passages(word(tmp_path / "a.docx", lines, [(1, column, 40, column)]), size)
+    assert (len(packets) > 1) == (size < 4096)
+    found = []
+    for n, packet in enumerate(packets):
+        body = [line.strip("| ").split(" | ") for line in shown(packet["text"])[1]]
+        above = body[0][column]
+        assert above == LONG if n == 0 else above == lines[len(found) + 1][column] or above.endswith("…")
+        if n and above.endswith("…"):
+            assert LONG.startswith(above[:-1]) and 60 < len(above) <= 120
+            body[0][column] = "↑"
+        found += body
+        assert not re.search("[←↑]", "".join(unit["text"] for unit in packet.units))
+    for line in lines[2:41]:
+        line[column] = "↑"
+    assert found == lines[1:]
+
+
+def test_a_unit_below_a_long_label_begins_with_its_start(tmp_path):
+    lines = [["Yard", "Item", "Width"], [LONG, "Slab", "1"], *[["", f"Rod {n}", f"{n}.5"] for n in range(90)]]
+    lines += [["Harbour", "Pipe", "7"], ["", "8", "9"]]
+    (packet,) = passages(word(tmp_path / "a.docx", lines, [(1, 0, 91, 0)]))
+    first, *rest = packet.units
+    assert LONG in first["excerpt"] and len(rest) > 1
+    for unit in rest:
+        assert f"| {LONG[:60]}" in unit["excerpt"] and LONG[:60] in unit["text"]
+        assert not re.search("[←↑]", unit["text"])
+
+
+def test_a_long_text_over_rows_and_columns_says_what_it_covers(tmp_path):
+    lines = [
+        ["Item", "Width", "Height", "Weight"],
+        ["Slab", LONG, "", "1"],
+        ["Rod", "", "", "2"],
+        ["Pipe", "", "", "3"],
+    ]
+    lines += [["Nail", "4", "", "5"]]
+    (packet,) = passages(word(tmp_path / "a.docx", lines, [(1, 1, 3, 2)]))
+    assert shown(packet["text"])[1] == [
+        f"| Slab | {LONG} | ← | 1 |",
+        "| Rod | ↑ | ↑ | 2 |",
+        "| Pipe | ↑ | ↑ | 3 |",
+        "| Nail | 4 |  | 5 |",
+    ]
+
+
+def test_a_sign_is_no_name(tmp_path):
+    """A name that is too long to be repeated stands above the first rows as the table has it."""
+    lines = [["Item", LONG, "", "Weight"], ["Slab", "1", "2", "3"], ["Rod", LONG, "", "4"]]
+    path = word(tmp_path / "a.docx", lines, [(0, 1, 0, 2), (2, 1, 2, 2)])
+    (packet,) = passages(path)
+    names, body = shown(packet["text"])
+    assert LONG in names and "←" not in names
+    assert body == ["| Slab | 1 | 2 | 3 |", f"| Rod | {LONG} | ← | 4 |"]
+
+
+def test_borders_at_other_places_are_no_merged_cells(tmp_path):
+    """Each row has three cells, and only their borders stand at other places. No sign says that one of them reaches
+    further, until a cell of the table is really merged."""
+    lines = [
+        ["Item", "Width", "", "Height"],
+        ["Slab", "1", "2", ""],
+        ["Rod", "", "3", "4"],
+        ["Pipe", "5", "", "6"],
+    ]
+    borders = [(0, 1, 0, 2), (1, 2, 1, 3), (2, 0, 2, 1), (3, 1, 3, 2)]
+    (packet,) = passages(word(tmp_path / "a.docx", lines, borders))
+    assert shown(packet["text"])[1] == ["| Slab | 1 | 2 |", "| Rod |  | 3 | 4 |", "| Pipe | 5 |  | 6 |"]
+    lines += [["Checked by Berg", "", "", ""], ["Nail", LONG, "", ""], ["Bolt", "", "7", "8"]]
+    (packet,) = passages(word(tmp_path / "b.docx", lines, [*borders, (4, 0, 4, 2), (5, 1, 5, 3)]))
+    assert shown(packet["text"])[1] == [
+        "| Slab | 1 | 2 | ←2 |",
+        "| Rod | Rod | 3 | 4 |",
+        "| Pipe | 5 | ←5 | 6 |",
+        "| Checked by Berg | ← | ← |",
+        f"| Nail | {LONG} | ← | ← |",
+        "| Bolt |  | 7 | 8 |",
+    ]
+
+
+def test_a_row_above_the_names_reads_in_the_search_text_like_the_others(tmp_path):
+    """Units repeat a row that is too long to be a name: an excerpt as the table has it, the search text without its
+    bars and signs."""
+    rows = (f"Rod {n} | 4{n} mm | 5{n} mm | 6{n} kg" for n in range(60))
+    path = html(tmp_path / "a.html", f"!2^Item | !3*{LONG}", "!Width | !Height | !Weight", *rows)
+    (packet,) = passages(path)
+    above = f"| Item | {LONG} | ← | ← |"
+    assert above in packet["text"]
+    assert len(packet.units) > 2
+    assert any(above in unit["excerpt"] for unit in packet.units[1:])
+    for unit in packet.units:
+        assert f"Item  {LONG}\n" in unit["text"]
+        assert not re.search("[←|]", unit["text"])
