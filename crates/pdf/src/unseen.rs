@@ -22,7 +22,7 @@
 //! Annotations are drawn over the content of the page. A black box laid over a
 //! name hides it, and the value of a field is as hidden as the glyphs of its
 //! appearance.
-use crate::content::graphics_state::Matrix;
+use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
@@ -1327,7 +1327,7 @@ impl<'d> Walk<'d> {
         let scope = Rc::clone(&self.frames[frame].scope);
         let data = &content[..];
         let mut scan = Scan::new(data);
-        let mut saved: Vec<State> = Vec::new();
+        let mut saved = Saved::default();
         let mut sequences: Vec<Sequence> = Vec::new();
         // Where the current path starts, and the rule by which it clips.
         let (mut path, mut clip) = (None, None);
@@ -1338,8 +1338,8 @@ impl<'d> Walk<'d> {
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     path.get_or_insert(operands.start);
                 }
-                b"q" => saved.push(state.clone()),
-                b"Q" => state = saved.pop().unwrap_or(state),
+                b"q" => saved.save(&state),
+                b"Q" => state = saved.restore().unwrap_or(state),
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = numbers(args) {
                         state.matrix = Matrix { a, b, c, d, e, f }.multiply(&state.matrix);

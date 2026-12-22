@@ -9,7 +9,7 @@
 use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
-    content::{Matrix, Operator, TextElement, parse_and_execute_text_only},
+    content::{Matrix, Operator, Saved, TextElement, parse_and_execute_text_only},
     extractors::forms::TURNED,
     layout::TextSpan,
     object::{Object, ObjectRef},
@@ -590,15 +590,15 @@ impl Scan<'_> {
             return;
         }
         let (mut matrix, mut leading) = (matrix, 0.);
-        let mut saved = Vec::new();
+        let mut saved = Saved::default();
         let mut line = Matrix::identity();
         // Reading stops at errors like the library does.
         let _ = parse_and_execute_text_only(&content.data, |operator| {
             let mut step = |x, y| line = Matrix::translation(x, y).multiply(&line);
             match operator {
-                Operator::SaveState => saved.push((matrix, leading)),
+                Operator::SaveState => saved.save(&(matrix, leading)),
                 Operator::RestoreState => {
-                    (matrix, leading) = saved.pop().unwrap_or((matrix, leading));
+                    (matrix, leading) = saved.restore().unwrap_or((matrix, leading));
                 }
                 Operator::Cm { a, b, c, d, e, f } => {
                     matrix = Matrix { a, b, c, d, e, f }.multiply(&matrix);
