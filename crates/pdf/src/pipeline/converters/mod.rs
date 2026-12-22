@@ -9,6 +9,7 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
 mod marks;
@@ -16,6 +17,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use contents::{brief, entry, leaders, listed, values};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;

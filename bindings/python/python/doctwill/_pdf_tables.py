@@ -137,8 +137,8 @@ _NUMBERED = re.compile(
     r"\s*(?:[a-z]{0,2}[.-]?\s?\d+(?:[.–-]\d+)*[a-z]?|[ivxl]+)\b|(?:[續续]\s*)?表\s*[a-z]?\d+(?:[.–-]\d+)*)",
     re.IGNORECASE,
 )
-# An entry in a list of tables: the title, dots and a page number.
-_LISTED = re.compile(r"(?:\.\s?){4,}\s*\d+\W*$")
+# An entry in a list of tables: the title, dots or a tab, and a page number.
+_LISTED = re.compile(r"(?:\t|(?:\.\s?){4,})\s*\d+\W*$")
 _LONGEST = 600
 # How far a caption can stand from its table, in points.
 _APART = 80

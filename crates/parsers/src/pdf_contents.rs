@@ -1,0 +1,82 @@
+//! The entries of a table of contents among the printed lines of a page.
+use super::paint::Piece;
+use doctwill_pdf::pipeline::converters as contents;
+
+/// The lines that an entry can have, the one with the number of its page included.
+const LINES: usize = 4;
+/// Lines above and below a line that show how far the entries stand from each other.
+const NEAR: usize = 12;
+
+/// Whether a line ends with leaders and the number of a page.
+pub(super) fn entry(pieces: &[&Piece]) -> bool {
+    let bits = || pieces.iter().flat_map(|p| &p.bits);
+    // Most lines end with a word.
+    let last = bits().last();
+    last.is_some_and(|b| contents::leaders(b.text.trim(), true).1)
+        && bits()
+            .fold((false, false), |row, b| {
+                contents::leaders(b.text.trim(), row.0)
+            })
+            .1
+}
+
+/// The title and the value of a line that is one entry.
+pub(super) fn parts(pieces: &[&Piece]) -> Option<(String, String)> {
+    let bits = pieces.iter().flat_map(|p| &p.bits);
+    let mut title: String = bits.map(|b| b.text).collect();
+    let mut values = contents::values(&title);
+    let at = values.next().filter(|_| values.next().is_none())?;
+    drop(values);
+    let value = title.split_off(at);
+    Some((title, value))
+}
+
+/// How many lines of a view are one entry of a table of contents each.
+pub(super) fn alone(view: &str) -> usize {
+    let one = |line: &&str| {
+        contents::entry(line.trim_end_matches([' ', '|'])) && contents::values(line).count() == 1
+    };
+    view.lines().filter(one).count()
+}
+
+/// Where a printed line stands, how its letters look, and whether it ends an entry.
+pub(super) struct Place {
+    pub x0: f32,
+    pub x1: f32,
+    pub y: f32,
+    pub em: f32,
+    pub bold: bool,
+    pub entry: bool,
+}
+
+pub(super) trait Printed {
+    fn place(&self) -> Place;
+}
+
+/// Whether a line goes on with the title of an entry that a line above it begins. The number of the
+/// page stands at the end of the last one, and the lines of a title stand closer to each other than
+/// two entries do.
+pub(super) fn goes_on(lines: &[impl Printed], at: usize) -> bool {
+    let end = lines.len().min(at + LINES - 1);
+    let Some(last) = (at..end).find(|&i| lines[i].place().entry) else {
+        return false;
+    };
+    let from = at.saturating_sub(NEAR);
+    let near: Vec<Place> = lines[from..lines.len().min(at + NEAR + 1)]
+        .iter()
+        .map(Printed::place)
+        .collect();
+    let steps = near.windows(2).filter(|w| w[0].entry);
+    let steps = steps.map(|w| w[0].y - w[1].y).filter(|&step| step > 0.);
+    let apart = steps.fold(f32::MAX, f32::min);
+    apart < f32::MAX
+        && near[at - from - 1..=last - from].windows(2).all(|w| {
+            let (a, b) = (&w[0], &w[1]);
+            let em = a.em.max(b.em);
+            !a.entry
+                && (0.45 * em..0.9 * apart).contains(&(a.y - b.y))
+                && (a.em - b.em).abs() < 0.08 * em
+                && (a.x0 - 0.5 * em..a.x1).contains(&b.x0)
+                && a.bold == b.bold
+        })
+}
