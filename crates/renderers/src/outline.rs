@@ -297,6 +297,14 @@ impl<'a> Walker<'a> {
         inline::spans(text, self.marks)
     }
 
+    /// How to read words that are no Markdown in any format.
+    fn typed(&self) -> Marks {
+        match self.marks {
+            Marks::Escapes => Marks::Escapes,
+            _ => Marks::None,
+        }
+    }
+
     /// Start a new place when the source moves to another page, sheet or layout.
     fn enter(
         &mut self,
@@ -334,7 +342,7 @@ impl<'a> Walker<'a> {
             let doc = self.doc;
             let text = &doc.content[run.start..run.end];
             let spans = match run.object {
-                Some(_) => inline::spans(text, Marks::None),
+                Some(_) => inline::spans(text, self.typed()),
                 None => self.spans(text),
             };
             self.items.push(Item::Paragraph {
@@ -360,6 +368,16 @@ impl<'a> Walker<'a> {
         };
         self.enter(Place::of(&block.source), emit)?;
         self.read_from(block.reading);
+        if self.marks != Marks::Markdown {
+            let marks = match doc.unescaped.contains_key(&index) {
+                true => Marks::Escapes,
+                false => Marks::None,
+            };
+            if marks != self.marks {
+                self.close();
+                self.marks = marks;
+            }
+        }
         if block.kind != Kind::Code {
             self.close_code();
         }
@@ -380,7 +398,7 @@ impl<'a> Walker<'a> {
                 self.close();
                 self.items.push(Item::Paragraph {
                     role: Role::Plain,
-                    spans: inline::spans(text.trim(), Marks::None),
+                    spans: inline::spans(text.trim(), self.typed()),
                     object: Object::of(&block.source),
                 });
             }
@@ -418,6 +436,13 @@ impl<'a> Walker<'a> {
                 self.close_paragraph();
                 self.close_lists();
                 self.close_pipes();
+                // Words above a listing in the same block.
+                if let Some(text) = doc.unescaped.get(&index) {
+                    self.close_code();
+                    fenced(text, None, "", &mut self.items);
+                    self.last = block.end;
+                    return Ok(());
+                }
                 self.code = Some(match self.code {
                     Some((start, _)) => (start, block.end),
                     None => (block.start, block.end),
@@ -430,6 +455,7 @@ impl<'a> Walker<'a> {
                     Source::Element { element } => Some(element),
                     _ => None,
                 };
+                let text = doc.unescaped.get(&index).map_or(text, String::as_str);
                 fenced(text, place, "json", &mut self.items);
             }
             Kind::Image => {
@@ -447,7 +473,7 @@ impl<'a> Walker<'a> {
                     Role::Caption
                 };
                 let marks = if block.kind == Kind::Ocr {
-                    Marks::None
+                    self.typed()
                 } else {
                     self.marks
                 };
@@ -655,7 +681,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(pipe_unescape(raw), self.marks),
+                    spans: cell_spans(pipe_unescape(raw, self.marks), self.marks),
                 })
                 .collect();
             rows.push(Row {
@@ -765,7 +791,8 @@ impl<'a> Walker<'a> {
                             let field = field.strip_suffix(" ⊕").unwrap_or(field);
                             let (rowspan, colspan) =
                                 merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
-                            cells.push((c + 1, rowspan, colspan, pipe_unescape(field)));
+                            let field = pipe_unescape(field, self.marks);
+                            cells.push((c + 1, rowspan, colspan, field));
                         }
                     }
                 }
@@ -927,29 +954,25 @@ fn pipe_fields(line: &str) -> Vec<&str> {
     fields
 }
 
-/// Undo what the pipe-row writer escaped: `\\`, `\|`, `&lt;`, `&amp;` and `<br>`.
-/// Other backslashes are Markdown's own and stay for the inline reader.
-fn pipe_unescape(field: &str) -> Cow<'_, str> {
-    if !field.contains(['\\', '&', '<']) {
+/// Undo what the pipe-row writer escaped: `\|` and `<br>`. The inline reader takes every other
+/// backslash, unless the text has no `marks` for it to read.
+fn pipe_unescape(field: &str, marks: Marks) -> Cow<'_, str> {
+    if !field.contains(['\\', '<']) {
         return Cow::Borrowed(field);
     }
     let mut out = String::with_capacity(field.len());
     let mut rest = field;
-    while let Some(at) = rest.find(['\\', '&', '<']) {
+    while let Some(at) = rest.find(['\\', '<']) {
         out.push_str(&rest[..at]);
         let tail = &rest[at..];
-        let (text, len) = if tail.starts_with("\\\\") {
-            ("\\", 2)
-        } else if tail.starts_with("\\|") {
-            ("|", 2)
-        } else if tail.starts_with("&lt;") {
-            ("<", 4)
-        } else if tail.starts_with("&amp;") {
-            ("&", 5)
-        } else if tail.starts_with("<br>") {
-            ("\n", 4)
-        } else {
-            (&tail[..1], 1)
+        let sign = tail.as_bytes().get(1).filter(|b| b.is_ascii_punctuation());
+        let (text, len) = match sign {
+            _ if tail.starts_with("<br>") => ("\n", 4),
+            Some(sign) if tail.starts_with('\\') => match marks {
+                Marks::Markdown if *sign != b'|' => (&tail[..2], 2),
+                _ => (&tail[1..2], 2),
+            },
+            _ => (&tail[..1], 1),
         };
         out.push_str(text);
         rest = &tail[len..];
@@ -1179,9 +1202,14 @@ mod tests {
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
         assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);
+        let field = r"a \| b &lt;c<br>e \* \\ C:\d \<br>";
         assert_eq!(
-            pipe_unescape(r"a \| b &lt;c&gt; &amp; d<br>e \*"),
-            "a | b <c&gt; & d\ne \\*"
+            pipe_unescape(field, Marks::Markdown),
+            "a | b &lt;c\ne \\* \\\\ C:\\d \\<br>"
+        );
+        assert_eq!(
+            pipe_unescape(field, Marks::None),
+            "a | b &lt;c\ne * \\ C:\\d <br>"
         );
         assert!(is_separator("| --- | :---: |"));
         assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));

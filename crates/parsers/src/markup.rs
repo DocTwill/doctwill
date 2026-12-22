@@ -13,7 +13,7 @@ mod unseen;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks};
 use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
@@ -186,6 +186,8 @@ struct Words<'a> {
     tables: Vec<Node<'a>>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
+    /// Tell the signs around raised, lowered and struck words from the words of the file.
+    marks: bool,
     /// Where the mark of the last entry of a list begins and ends
     mark: (usize, usize),
 }
@@ -194,7 +196,16 @@ impl Words<'_> {
     fn with_links() -> Self {
         Self {
             links: true,
+            marks: true,
             ..Self::default()
+        }
+    }
+
+    /// Adds a sign that says how the words beside it look.
+    fn sign(&mut self, sign: &str) {
+        match self.marks {
+            true => marks::put(&mut self.text, sign),
+            false => self.text.push_str(sign),
         }
     }
 
@@ -483,7 +494,8 @@ impl<'a> Node<'a> {
             _ if matches!(self, Self::Html(_)) => elements::signs(tag),
             _ => ("", ""),
         };
-        words.text.push_str(start);
+        words.sign(start);
+        let opened = words.text.len();
         let mut index = 0;
         // A list in the cell of a table has a mark for each line.
         let mut marks = lists::Marks::of(self).filter(|_| !words.links);
@@ -514,10 +526,10 @@ impl<'a> Node<'a> {
             words.text.push_str(close);
             index += 1;
         }
-        if !start.is_empty() && words.text.len() == begin + start.len() {
+        if !start.is_empty() && words.text.len() == opened {
             words.text.truncate(begin);
         } else {
-            words.text.push_str(end);
+            words.sign(end);
         }
         if let Self::Xml(n) = self
             && depth > 0
@@ -540,6 +552,17 @@ impl<'a> Node<'a> {
     /// The text of a cell or caption. Tables inside go to `children`.
     fn value(&self, children: &mut Vec<Self>) -> Result<String> {
         let mut words = Words::default();
+        self.text(&mut words, 0)?;
+        children.append(&mut words.tables);
+        Ok(words.finish())
+    }
+
+    /// The same for the row of a table, which escapes what Markdown would take for its own.
+    fn field(&self, children: &mut Vec<Self>) -> Result<String> {
+        let mut words = Words {
+            marks: true,
+            ..Words::default()
+        };
         self.text(&mut words, 0)?;
         children.append(&mut words.tables);
         Ok(words.finish())
@@ -656,7 +679,7 @@ impl Plan {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.value(&mut vec![])?;
+            plan.caption = label.field(&mut vec![])?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -787,7 +810,7 @@ impl Plan {
                             });
                         }
                         let mut nested = vec![];
-                        let value = cell.value(&mut nested)?;
+                        let value = cell.field(&mut nested)?;
                         for child in nested {
                             plan.nested.push((
                                 r + 1,
@@ -812,7 +835,7 @@ impl Plan {
                                 });
                             }
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.field(&mut nested)?;
                             for child in nested {
                                 plan.nested.push((
                                     r + 1,
@@ -826,7 +849,7 @@ impl Plan {
                             plan.columns = plan.columns.max(new_c + vis_w);
                         } else {
                             let mut nested = vec![];
-                            let value = cell.value(&mut nested)?;
+                            let value = cell.field(&mut nested)?;
                             if !value.is_empty() || !nested.is_empty() {
                                 for had in &mut hidden_had_data[c..(c + w).min(hidden_cols.len())] {
                                     *had = true;
@@ -856,7 +879,7 @@ impl Plan {
             element: out.doc.blocks.len() + 1,
         };
         if !self.caption.is_empty() {
-            out.block(&self.caption, Kind::Caption, source.clone(), None)?;
+            out.prose(&self.caption, Kind::Caption, source.clone(), None)?;
         }
         if self.rows.is_empty() || self.columns == 0 {
             return Ok(());

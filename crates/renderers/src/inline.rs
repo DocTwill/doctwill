@@ -4,7 +4,8 @@
 //! `*emphasis*` and `_emphasis_`, code spans, links, images, `<br>`, `<sup>`
 //! and `<sub>`, autolinks and character references. Anything else stays text, character for
 //! character, so no word is lost. The closing marks are indexed once per text,
-//! so finding a closer is a binary search whatever the input.
+//! so finding a closer is a binary search whatever the input. Stars pair by the rules of CommonMark.
+use doctwill_core::marks::flanks;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub enum Span<'a> {
 pub enum Marks {
     /// Text that was never Markdown: plain text, delimited data, code, drawings.
     None,
+    /// The same, with a backslash before each sign that Markdown would take for its own.
+    Escapes,
     /// Markdown written by a reader or by a person.
     Markdown,
 }
@@ -45,6 +48,10 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
     match marks {
         Marks::None if text.is_empty() => Vec::new(),
         Marks::None => vec![Span::Text(Cow::Borrowed(text))],
+        Marks::Escapes => match doctwill_core::plain::unescape(text) {
+            Some(text) => vec![Span::Text(Cow::Owned(text))],
+            None => spans(text, Marks::None),
+        },
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
     }
 }
@@ -107,15 +114,53 @@ struct Parser<'a> {
     targets: std::collections::HashMap<(usize, usize), Option<(&'a str, usize)>>,
 }
 
+/// A piece of a text whose emphasis is not known yet.
+enum Piece<'a> {
+    /// A span, and how many marks of emphasis lie in each other in it.
+    Span(Span<'a>, usize),
+    Row(Row),
+}
+
+/// A row of stars, or an underscore.
+struct Row {
+    /// The signs that have found no partner.
+    at: usize,
+    left: usize,
+    length: usize,
+    sign: u8,
+    open: bool,
+    close: bool,
+}
+
+impl Row {
+    fn new(text: &str, at: usize, length: usize) -> Self {
+        let sign = text.as_bytes()[at];
+        let before = text[..at].chars().next_back();
+        let after = text[at + length..].chars().next();
+        let (open, close) = flanks(sign, before, after, true);
+        Self {
+            at,
+            left: length,
+            length,
+            sign,
+            open,
+            close,
+        }
+    }
+
+    fn pairs(&self, close: &Self) -> bool {
+        // A row that could do both takes no partner with which it has a multiple of three signs.
+        let three = |n: usize| n.is_multiple_of(3);
+        !((self.close || close.open)
+            && three(self.length + close.length)
+            && !(three(self.length) && three(close.length)))
+    }
+}
+
 /// Where each closing mark of the text is, found in one pass, so that every
 /// search for a closer is a binary search and no input makes the parser slow.
 #[derive(Default)]
 struct Index {
-    /// Starts of `*` runs that can close: two or more, three or more, exactly one.
-    strong: Vec<usize>,
-    triple: Vec<usize>,
-    star: Vec<usize>,
-    underscore: Vec<usize>,
     brackets: Vec<usize>,
     parens: Vec<usize>,
     /// Starts of `</sup>` and `</sub>`.
@@ -134,30 +179,9 @@ impl Index {
         while i < bytes.len() {
             match bytes[i] {
                 b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
-                mark @ (b'*' | b'_' | b'`') => {
-                    let len = bytes[i..].iter().take_while(|&&c| c == mark).count();
-                    if mark == b'`' {
-                        index.ticks.push((i, len));
-                    } else if text[..i]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| !c.is_whitespace())
-                    {
-                        let after = text[i + len..].chars().next();
-                        match (mark, len) {
-                            (b'*', 1) => index.star.push(i),
-                            (b'*', _) => {
-                                index.strong.push(i);
-                                if len >= 3 {
-                                    index.triple.push(i);
-                                }
-                            }
-                            (_, 1) if !after.is_some_and(char::is_alphanumeric) => {
-                                index.underscore.push(i)
-                            }
-                            _ => {}
-                        }
-                    }
+                b'`' => {
+                    let len = bytes[i..].iter().take_while(|&&c| c == b'`').count();
+                    index.ticks.push((i, len));
                     i += len;
                 }
                 b']' => {
@@ -211,12 +235,13 @@ impl<'a> Parser<'a> {
     fn run(&mut self, start: usize, end: usize, depth: usize) -> Vec<Span<'a>> {
         let text = self.text;
         let bytes = text.as_bytes();
-        let mut out: Vec<Span<'a>> = Vec::new();
+        let mut out: Vec<Piece<'a>> = Vec::new();
         let mut plain_from = start;
         let mut at = start;
-        let flush = |out: &mut Vec<Span<'a>>, from: usize, to: usize| {
+        let add = |out: &mut Vec<Piece<'a>>, span: Span<'a>| out.push(Piece::Span(span, 0));
+        let flush = |out: &mut Vec<Piece<'a>>, from: usize, to: usize| {
             if from < to {
-                push_text(out, Cow::Borrowed(&text[from..to]));
+                add(out, Span::Text(Cow::Borrowed(&text[from..to])));
             }
         };
         while at < end {
@@ -224,7 +249,7 @@ impl<'a> Parser<'a> {
             match b {
                 b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
                     flush(&mut out, plain_from, at);
-                    push_text(&mut out, Cow::Borrowed(&text[at + 1..at + 2]));
+                    add(&mut out, Span::Text(Cow::Borrowed(&text[at + 1..at + 2])));
                     at += 2;
                     plain_from = at;
                 }
@@ -248,7 +273,7 @@ impl<'a> Parser<'a> {
                                     Some(trimmed) if !trimmed.trim().is_empty() => trimmed,
                                     _ => inner,
                                 };
-                            out.push(Span::Code(Cow::Borrowed(inner)));
+                            add(&mut out, Span::Code(Cow::Borrowed(inner)));
                             at = close + size;
                             plain_from = at;
                         }
@@ -258,23 +283,20 @@ impl<'a> Parser<'a> {
                 }
                 b'*' | b'_' if depth < DEPTH => {
                     let size = bytes[at..end].iter().take_while(|&&c| c == b).count();
-                    match self.emphasis(at, end, b, size, depth) {
-                        Some((span, after)) => {
-                            flush(&mut out, plain_from, at);
-                            out.push(span);
-                            at = after;
-                            plain_from = at;
-                        }
-                        None => at += size,
+                    // No reader writes `__`: a row of them is a place to fill in.
+                    if b == b'*' || size == 1 {
+                        flush(&mut out, plain_from, at);
+                        out.push(Piece::Row(Row::new(&text[start..end], at - start, size)));
+                        plain_from = at + size;
                     }
+                    at += size;
                 }
                 b'!' if at + 1 < end && bytes[at + 1] == b'[' => match self.link(at + 1, end) {
                     Some((label, href, after)) => {
                         flush(&mut out, plain_from, at);
-                        out.push(Span::Image {
-                            alt: unescape(&text[label.0..label.1]),
-                            src: Cow::Borrowed(href),
-                        });
+                        let alt = unescape(&text[label.0..label.1]);
+                        let src = Cow::Borrowed(href);
+                        add(&mut out, Span::Image { alt, src });
                         at = after;
                         plain_from = at;
                     }
@@ -283,11 +305,9 @@ impl<'a> Parser<'a> {
                 b'[' if depth < DEPTH => match self.link(at, end) {
                     Some((label, href, after)) => {
                         flush(&mut out, plain_from, at);
-                        let inner = self.run(label.0, label.1, depth + 1);
-                        out.push(Span::Link {
-                            href: Cow::Borrowed(href),
-                            text: inner,
-                        });
+                        let text = self.run(label.0, label.1, depth + 1);
+                        let href = Cow::Borrowed(href);
+                        add(&mut out, Span::Link { href, text });
                         at = after;
                         plain_from = at;
                     }
@@ -315,7 +335,7 @@ impl<'a> Parser<'a> {
                     };
                     if let Some(tag) = tag {
                         flush(&mut out, plain_from, at);
-                        out.push(Span::Break);
+                        add(&mut out, Span::Break);
                         at += tag.len();
                         // The space after a cell's `<br>` only kept words apart.
                         if at < end && bytes[at] == b' ' {
@@ -325,16 +345,14 @@ impl<'a> Parser<'a> {
                     } else if let Some((raised, close)) = closer {
                         flush(&mut out, plain_from, at);
                         let text = self.run(at + 5, close, depth + 1);
-                        out.push(Span::Script { raised, text });
+                        add(&mut out, Span::Script { raised, text });
                         at = close + 6;
                         plain_from = at;
                     } else if let Some(close) = autolink(rest) {
                         flush(&mut out, plain_from, at);
-                        let target = &rest[1..close];
-                        out.push(Span::Link {
-                            href: Cow::Borrowed(target),
-                            text: vec![Span::Text(Cow::Borrowed(target))],
-                        });
+                        let href = Cow::Borrowed(&rest[1..close]);
+                        let text = vec![Span::Text(href.clone())];
+                        add(&mut out, Span::Link { href, text });
                         at += close + 1;
                         plain_from = at;
                     } else {
@@ -344,7 +362,7 @@ impl<'a> Parser<'a> {
                 b'&' => match reference(&text[at..end]) {
                     Some((ch, len)) => {
                         flush(&mut out, plain_from, at);
-                        push_text(&mut out, Cow::Owned(ch.to_string()));
+                        add(&mut out, Span::Text(Cow::Owned(ch.to_string())));
                         at += len;
                         plain_from = at;
                     }
@@ -354,56 +372,7 @@ impl<'a> Parser<'a> {
             }
         }
         flush(&mut out, plain_from, end);
-        out
-    }
-
-    /// A pair of `*`, `**`, `***` or `_` around text, with the flanking rules of
-    /// CommonMark reduced to what matters here: no space inside the marks, and
-    /// `_` only at word edges.
-    fn emphasis(
-        &mut self,
-        at: usize,
-        end: usize,
-        mark: u8,
-        size: usize,
-        depth: usize,
-    ) -> Option<(Span<'a>, usize)> {
-        let text = self.text;
-        if mark == b'_'
-            && (size != 1
-                || text[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_alphanumeric))
-        {
-            return None;
-        }
-        let opens = |width: usize| {
-            text[at + width..end]
-                .chars()
-                .next()
-                .is_some_and(|c| !c.is_whitespace())
-        };
-        let index = self.index();
-        let closer = |list: &[usize], width: usize| {
-            first(list, at + width + 1).filter(|&c| c + width <= end)
-        };
-        let found = match (mark, size) {
-            (b'_', _) => closer(&index.underscore, 1).map(|c| (c, 1)),
-            (_, 1) => closer(&index.star, 1).map(|c| (c, 1)),
-            (_, 2) => closer(&index.strong, 2).map(|c| (c, 2)),
-            _ => closer(&index.triple, 3)
-                .map(|c| (c, 3))
-                .or_else(|| closer(&index.strong, 2).map(|c| (c, 2))),
-        };
-        let (close, width) = found.filter(|&(_, width)| opens(width))?;
-        let inner = self.run(at + width, close, depth + 1);
-        let span = match width {
-            1 => Span::Emphasis(inner),
-            2 => Span::Strong(inner),
-            _ => Span::Strong(vec![Span::Emphasis(inner)]),
-        };
-        Some((span, close + width))
+        emphasis(&text[start..end], out)
     }
 
     /// `[label](target)` starting at the bracket: the label's range, the target
@@ -441,6 +410,80 @@ impl<'a> Parser<'a> {
             .unwrap_or(target);
         Some((target, paren + 1))
     }
+}
+
+/// Pairs the rows of stars and underscores. One that finds no partner is text.
+fn emphasis<'a>(text: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Span<'a>> {
+    let mut out: Vec<Piece<'a>> = Vec::with_capacity(pieces.len());
+    // Where the rows stand that can open.
+    let mut open: [Vec<usize>; 2] = Default::default();
+    for piece in pieces {
+        let Piece::Row(mut row) = piece else {
+            out.push(piece);
+            continue;
+        };
+        let kind = usize::from(row.sign == b'_');
+        while row.close && row.left > 0 {
+            let partner = |at: &usize| matches!(&out[*at], Piece::Row(other) if other.pairs(&row));
+            let Some(back) = open[kind].iter().rev().take(64).position(partner) else {
+                break;
+            };
+            let at = open[kind][open[kind].len() - 1 - back];
+            let inside = out[at + 1..].iter().map(|piece| match piece {
+                Piece::Span(_, depth) => *depth,
+                Piece::Row(_) => 0,
+            });
+            let depth = inside.max().unwrap_or(0) + 1;
+            if depth > DEPTH {
+                open = Default::default();
+                break;
+            }
+            for open in &mut open {
+                open.truncate(open.partition_point(|other| *other < at));
+            }
+            let inner = settled(text, out.drain(at + 1..));
+            let Some(Piece::Row(other)) = out.last_mut() else {
+                break;
+            };
+            let width = match row.left.min(other.left) {
+                1 => 1,
+                n if n.is_multiple_of(2) => 2,
+                _ => 3,
+            };
+            other.left -= width;
+            row.left -= width;
+            row.at += width;
+            match other.left {
+                0 => drop(out.pop()),
+                _ => open[kind].push(at),
+            }
+            let span = match width {
+                1 => Span::Emphasis(inner),
+                2 => Span::Strong(inner),
+                _ => Span::Strong(vec![Span::Emphasis(inner)]),
+            };
+            out.push(Piece::Span(span, depth));
+        }
+        if row.left > 0 {
+            if row.open {
+                open[kind].push(out.len());
+            }
+            out.push(Piece::Row(row));
+        }
+    }
+    settled(text, out.into_iter())
+}
+
+fn settled<'a>(text: &'a str, pieces: impl Iterator<Item = Piece<'a>>) -> Vec<Span<'a>> {
+    let mut out = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Span(Span::Text(words), _) => push_text(&mut out, words),
+            Piece::Span(span, _) => out.push(span),
+            Piece::Row(row) => push_text(&mut out, text[row.at..row.at + row.left].into()),
+        }
+    }
+    out
 }
 
 fn push_text<'a>(out: &mut Vec<Span<'a>>, text: Cow<'a, str>) {
@@ -586,6 +629,28 @@ mod tests {
     }
 
     #[test]
+    fn stars_pair_as_other_readers_pair_them() {
+        for (text, shown) in [
+            // The first star stands between two brackets, and the second closes nothing.
+            (r"(12)*(*13)\*(14)*", "(12)*(13)*(14)"),
+            ("**a *b***, *a **b***", "a b, a b"),
+            ("***a** b*, ***a* b**", "a b, a b"),
+            ("5 * 3 and 4* or 5*", "5 * 3 and 4* or 5*"),
+            ("**net ** weight", "**net ** weight"),
+            ("a**(b)**c", "a**(b)**c"),
+            ("**[a](https://x.org) b**", "a (https://x.org) b"),
+            ("Name:____Date:____", "Name:____Date:____"),
+        ] {
+            assert_eq!(flat(text), shown);
+        }
+        let both = |inner| vec![Span::Text("a ".into()), Span::Emphasis(inner)];
+        assert_eq!(
+            spans("**a *b***", Marks::Markdown),
+            vec![Span::Strong(both(vec![Span::Text("b".into())]))]
+        );
+    }
+
+    #[test]
     fn structure() {
         assert_eq!(
             spans("***both*** and **a *b* c**", Marks::Markdown),
@@ -631,6 +696,9 @@ mod tests {
                 .collect::<String>(),
             "[a](".repeat(50_000) + &"](".repeat(50_000),
             "*".repeat(100_000) + "x" + &"*".repeat(100_000),
+            "*a ".repeat(50_000) + &"a* ".repeat(50_000),
+            "**a *b ".repeat(30_000) + &"b* a** ".repeat(30_000),
+            "a**b*c ".repeat(50_000),
             "<https://a ".repeat(50_000) + &"<sup>b ".repeat(50_000) + "</sub>",
             // Every opener finds the same closing bracket; its target is read once.
             "x ".to_owned() + &"[".repeat(100_000) + "](" + &"a".repeat(100_000) + " b)",

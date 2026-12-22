@@ -1,22 +1,28 @@
 //! Markdown emitted directly into the document's bounded output buffer, and the
 //! other outputs of a document read back from it: text, HTML, XML and JSON.
-use doctwill_core::{Builder, Kind, Result, Source};
+use doctwill_core::{
+    Builder, Kind, Result, Source,
+    marks::{self, Place},
+};
 
 pub mod inline;
 pub mod outline;
 mod output;
 pub use output::{Output, render};
 
+/// The words of a file in a row of pipes. Only a sign that would mean something there is written in
+/// another way, so that `R&D` and `C:\new` read as they are.
 fn cell(out: &mut Builder, text: &str) -> Result<()> {
+    if marks::fits(text) {
+        return out.append(text);
+    }
+    let text = marks::markdown(text, Place::Inside);
     let mut at = 0;
     // No byte of a longer character looks like one of these.
     let bytes = text.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         let replacement = match byte {
-            b'\\' => "\\\\",
             b'|' => "\\|",
-            b'<' => "&lt;",
-            b'&' => "&amp;",
             b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
             b'\r' | b'\n' => "<br>",
             _ => continue,
@@ -140,10 +146,17 @@ impl Grid {
             return Err(invalid("table dimensions changed"));
         }
         let header = self.row == 1;
+        // The marks of links are part of the text that a cell gives, but not what says so.
+        let bare = fields.iter().any(|field| marks::marked(field));
+        let bare: Option<Vec<String>> = bare.then(|| {
+            let parts = fields.iter().map(|field| marks::parts(field).0);
+            parts.map(Into::into).collect()
+        });
+        let words = bare.as_deref().unwrap_or(fields);
         if table.merges.is_empty() {
-            self.header.row(fields.iter().map(String::as_str));
+            self.header.row(words.iter().map(String::as_str));
             if let Some(cells) = &mut table.cells {
-                for (c, value) in fields.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                for (c, value) in words.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
                     cells.push(doctwill_core::TableCell::single(self.row, c + 1, value));
                 }
             }
@@ -185,7 +198,7 @@ impl Grid {
         // What stands below a merged cell names no column either.
         let mut shown = Vec::with_capacity(fields.len());
         for c in 0..table.columns {
-            let value = fields.get(c).map_or("", String::as_str);
+            let value = words.get(c).map_or("", String::as_str);
             let anchor = table
                 .merges
                 .get(self.next_merge)
@@ -254,7 +267,7 @@ impl Grid {
             }
             if markdown {
                 out.append(" ")?;
-                cell(out, value)?;
+                cell(out, fields.get(c).map_or("", String::as_str))?;
                 if anchor.is_some() {
                     out.append(" ⊕")?;
                 }
@@ -448,20 +461,31 @@ mod drawable_tests {
 
     #[test]
     fn a_cell_shows_every_sign_that_would_mean_something_else_in_a_table() {
-        let signs = ["\\", "|", "<", "&", "\r", "\n", "a", "é", "漢"];
+        let signs = ["\\", "|", "<br>", "&amp;", "*", "\r", "\n", "a", "é", "漢"];
         let mut texts = vec![String::new()];
-        for from in 0..820 {
+        for from in 0..1_111 {
             // All texts of up to four of these signs.
             texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
         }
-        assert_eq!(texts.last().unwrap().chars().count(), 4);
         for text in texts {
             let mut out = builder();
             cell(&mut out, &text).unwrap();
-            let shown = text.replace('\\', "\\\\").replace('|', "\\|");
-            let shown = shown.replace('&', "&amp;").replace('<', "&lt;");
-            let shown = shown.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
-            assert_eq!(out.doc.content, shown, "{text:?}");
+            let row = format!("| {} |", out.doc.content);
+            let plain = text.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
+            let plain = format!("| {} |", plain.replace('|', "\\|"));
+            assert_eq!(out.doc.plain_rows(&row), plain, "{text:?}");
+        }
+        for (text, shown) in [
+            ("R&D < 5", "R&D < 5"),
+            (r"C:\new\", r"C:\new\"),
+            (r"a\|b", r"a\\\|b"),
+            ("&lt;br> <br>", r"\&lt;br> \<br>"),
+            ("(12)*(13)*(14)", r"(12)\*(13)\*(14)"),
+            ("one\r\ntwo\rthree\nfour", "one<br>two<br>three<br>four"),
+        ] {
+            let mut out = builder();
+            cell(&mut out, text).unwrap();
+            assert_eq!(out.doc.content, shown);
         }
     }
 

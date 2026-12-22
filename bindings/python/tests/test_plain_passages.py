@@ -132,7 +132,7 @@ def _items(part):
 
 def test_only_the_markdown_has_escapes():
     doc = doctwill.load_bytes("page.html", page().encode())
-    assert r"\<Company Name>" in doc.content and "| R&amp;D |" in doc.content
+    assert r"\<Company Name>" in doc.content and "| R&D |" in doc.content
     assert doc.content == doctwill.convert(named("page.html", page().encode()))
     assert "unescaped" not in doc.to_dict()
     # Spans of the Markdown still give the Markdown.

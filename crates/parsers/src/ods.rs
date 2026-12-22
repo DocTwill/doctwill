@@ -11,7 +11,7 @@ use super::{
     unseen::Unseen,
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Kind, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Result, Source, marks};
 use roxmltree::Document;
 use std::{cell::OnceCell, collections::HashSet};
 
@@ -581,7 +581,7 @@ fn sheet<'a, 's: 'f, 'f>(
     if abbreviated {
         out.warn(format!("Sheet {name} has repetitions beyond the supported grid or block budget. Oversized runs are shown once and cells outside the grid are listed by position."));
         for (row, column, text) in overflow {
-            out.block(
+            out.prose(
                 &format!("Row {row}, column {column}: {text}"),
                 Kind::Text,
                 Source::Sheet {
@@ -606,7 +606,8 @@ fn sheet<'a, 's: 'f, 'f>(
                     sheet: name.into(),
                     row,
                 };
-                out.block(&line.replace('\n', "  \n"), Kind::Text, source, None)?;
+                let text = line.replace('\n', &marks::own("  \n"));
+                out.prose(&text, Kind::Text, source, None)?;
             }
         }
         let mut found = Vec::new();

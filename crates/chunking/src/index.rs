@@ -15,7 +15,7 @@ pub(super) const GAP: &str = "  ";
 /// Returns a passage without its layout marks and amounts, in linear time.
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
-///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
+///   escapes a table needs (`\|`, `\*`, `<br>`) are undone.
 /// - A cell that only holds an amount or a dash is dropped. The names of the columns stay, and so
 ///   do years, dates, codes such as `007` and a whole number that opens a row. A passage that has
 ///   nothing else keeps its amounts.
@@ -389,6 +389,14 @@ type Escapes = &'static [(&'static str, &'static str)];
 const CELL: Escapes = &[
     ("\\\\", "\\"),
     ("\\|", "|"),
+    ("\\*", "*"),
+    ("\\_", "_"),
+    ("\\`", "`"),
+    ("\\~", "~"),
+    ("\\[", "["),
+    ("\\]", "]"),
+    ("\\<", "<"),
+    ("\\&", "&"),
     ("&lt;", "<"),
     ("&gt;", ">"),
     ("&amp;", "&"),
@@ -438,10 +446,10 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-/// A text as a cell of a Markdown row.
+/// A text as a cell of a Markdown row. No reader of Markdown gets it: `plain` and `plain_rows` undo it.
 pub(super) fn escape(text: &str) -> String {
     let text = text.replace('\\', "\\\\").replace('|', "\\|");
-    text.replace('&', "&amp;").replace('<', "&lt;")
+    text.replace('&', "\\&").replace('<', "\\<")
 }
 
 /// A line of prose.
