@@ -9,6 +9,7 @@ use super::{
     structured::Tables,
 };
 use crate::{
+    folders,
     spreadsheet::{address, area},
     visibility::{flagged, truth},
 };
@@ -127,7 +128,14 @@ fn read(xml: &str) -> Vec<Rule> {
             }
             Event::End(tag) => {
                 match tag.local_name().as_ref() {
-                    "dataValidation" => rules.extend(open.take()),
+                    "dataValidation" => {
+                        if let Some(rule) = open.as_mut() {
+                            for text in &mut rule.text[..2] {
+                                *text = folders::formula(text).into_owned();
+                            }
+                        }
+                        rules.extend(open.take());
+                    }
                     "formula1" | "formula2" | "sqref" => field = None,
                     _ => (),
                 }

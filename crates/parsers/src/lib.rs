@@ -9,6 +9,7 @@ mod display;
 mod dxf;
 #[cfg(test)]
 mod effort;
+mod folders;
 mod legacy_cad;
 mod odf;
 mod ods;
