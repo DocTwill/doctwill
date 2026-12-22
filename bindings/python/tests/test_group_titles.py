@@ -242,7 +242,7 @@ def test_a_row_is_not_cut_for_the_titles_above_it(tmp_path):
             row[1] += " tons of coal, of which one half came by the river"
     passages, _, excerpts = texts(pdf(tmp_path / "a.pdf", groups, above))
     for item, weight, price in (row for _, body in groups for row in body):
-        line = rf"^Item R\d+C1={item} \| Weight R\d+C2={weight} \| Price R\d+C3={price}$"
+        line = rf"^\| {item} \| {weight} \| {price} \|$"
         for kind in (passages, excerpts):
             assert any(re.search(line, text, re.MULTILINE) for text in kind), (item, kind)
 

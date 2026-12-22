@@ -3,14 +3,18 @@
 //! The fonts of a print job often have no real name and no weight: Distiller
 //! and Ghostscript call them TT16o00 or TTFF5921B8t00. Their outlines still
 //! show which of them are bold.
-use super::cff_encoding::{cff_table, has_subroutines};
+use super::cff_encoding::{cff_table, glyphs_without_subroutines};
 use std::ops::Range;
-use ttf_parser::{cff, loca, Face, GlyphId, OutlineBuilder, RawFace, Tag};
+use ttf_parser::{cff, glyf, loca, Face, GlyphId, OutlineBuilder, Tag};
 
 /// How many glyphs are measured at most, and how many must have strokes. One
 /// alone can be a bullet or a sign.
 const MOST: usize = 24;
 const LEAST: usize = 4;
+
+/// How large they are at most, all together: the points of TrueType glyphs, and
+/// the bytes of CFF ones. A letter has about 30 points, or 100 bytes.
+const LARGEST: usize = 1 << 14;
 
 /// The heights at which a glyph is cut, in parts of the em. A small letter is
 /// about 0.5 high.
@@ -107,6 +111,17 @@ impl OutlineBuilder for Cuts {
     }
 }
 
+/// The glyphs that are measured. A glyph has no size if it is made of others.
+fn chosen<T>(glyphs: impl Iterator<Item = T>, size: impl Fn(&T) -> Option<usize>) -> Vec<T> {
+    let mut left = LARGEST;
+    let fits = |glyph: &T| {
+        let rest = size(glyph).and_then(|size| left.checked_sub(size));
+        left = rest.unwrap_or(left);
+        rest.is_some()
+    };
+    glyphs.filter(fits).take(MOST).collect()
+}
+
 /// The middle one of the widths of all strokes, in parts of the em.
 fn middle(
     em: f32,
@@ -115,7 +130,7 @@ fn middle(
 ) -> Option<f32> {
     let mut cuts = Cuts::new(em);
     let (mut strokes, mut widths, mut with) = (Vec::new(), Vec::new(), 0);
-    for glyph in glyphs.take(MOST) {
+    for glyph in glyphs {
         outline(glyph, &mut cuts);
         cuts.pieces(&mut widths);
         let before = strokes.len();
@@ -130,40 +145,99 @@ fn middle(
     Some(*strokes.select_nth_unstable_by(half, f32::total_cmp).1)
 }
 
+/// Whether a CFF glyph is made of two others, as an accented letter can be: at
+/// its end (14) it has four numbers more, which name them.
+fn composed(glyph: &[u8]) -> bool {
+    let (mut at, mut numbers, mut stems) = (0, 0, 0);
+    while let Some(&byte) = glyph.get(at) {
+        at += match byte {
+            12 | 247..=254 => 2,
+            28 => 3,
+            255 => 5,
+            _ => 1,
+        };
+        if matches!(byte, 28 | 32..) {
+            numbers += 1;
+            continue;
+        }
+        match byte {
+            14 => return numbers > 3,
+            // Stems have two numbers each, also right before a mask (19, 20),
+            // which has a bit for each stem.
+            1 | 3 | 18 | 19 | 20 | 23 => {
+                stems += numbers / 2;
+                if byte == 19 || byte == 20 {
+                    at += usize::div_ceil(stems, 8);
+                }
+            }
+            _ => {}
+        }
+        numbers = 0;
+    }
+    false
+}
+
+/// A CFF program that has these glyphs and nothing else.
+fn program_of(glyphs: &[&[u8]]) -> Vec<u8> {
+    let index = |items: &[&[u8]], out: &mut Vec<u8>| {
+        out.extend((items.len() as u16).to_be_bytes());
+        out.push(4);
+        let mut end = 1;
+        out.extend(u32::to_be_bytes(end));
+        for item in items {
+            end += item.len() as u32;
+            out.extend(end.to_be_bytes());
+        }
+        items.iter().for_each(|item| out.extend(*item));
+    };
+    let mut out = vec![1, 0, 4, 4];
+    index(&[b"A"], &mut out);
+    // The glyphs (17) follow behind this DICT and two empty lists.
+    let start = out.len() as i32 + 17 + 4;
+    let [a, b, c, d] = start.to_be_bytes();
+    index(&[&[29, a, b, c, d, 17]], &mut out);
+    out.extend([0; 4]);
+    index(glyphs, &mut out);
+    out
+}
+
 /// The thickness of the strokes of a TrueType or CFF program.
 ///
 /// A glyph can be made of others, and those of others again. A few bytes would
 /// then keep us busy without end, so only glyphs with an outline of their own
 /// are measured: they are simple ones in TrueType, and CFF programs without
-/// subroutines, as nearly all of those without a name are.
+/// subroutines, as nearly all of those without a name are. The library sees no
+/// other glyph, however it reads a damaged program.
 pub(super) fn thickness(program: &[u8]) -> Option<f32> {
     if let Some(data) = cff_table(program) {
-        if has_subroutines(data)? {
-            return None;
-        }
-        let table = cff::Table::parse(data)?;
-        let glyphs = (1..table.number_of_glyphs()).map(GlyphId);
-        return middle(table.matrix().sx.recip(), glyphs, |glyph, cuts| {
+        let glyphs = glyphs_without_subroutines(data)?.into_iter().skip(1);
+        let glyphs = chosen(glyphs, |glyph| (!composed(glyph)).then_some(glyph.len()));
+        let em = cff::Table::parse(data)?.matrix().sx.recip();
+        let program = program_of(&glyphs);
+        let table = cff::Table::parse(&program)?;
+        let glyphs = (0..table.number_of_glyphs()).map(GlyphId);
+        return middle(em, glyphs, |glyph, cuts| {
             let _ = table.outline(glyph, cuts); // What it drew until then counts.
         });
     }
     let face = Face::parse(program, 0).ok()?;
     let tables = face.tables();
-    let raw = RawFace::parse(program, 0).ok()?;
-    let table = |name| raw.table(Tag::from_bytes(name));
-    let (glyf, data) = (tables.glyf?, table(b"glyf")?);
+    let table = |name| face.raw_face().table(Tag::from_bytes(name));
+    let data = table(b"glyf")?;
     let format = tables.head.index_to_location_format;
     let loca = loca::Table::parse(tables.maxp.number_of_glyphs, format, table(b"loca")?)?;
+    let glyf = glyf::Table::parse(loca, data)?;
     // The number of contours comes first. It is negative for a glyph that is
-    // made of others.
-    let simple = |glyph: &GlyphId| {
-        let start = loca.glyph_range(*glyph).map(|range| range.start);
-        start
-            .and_then(|at| data.get(at))
-            .is_some_and(|high| *high < 0x80)
+    // made of others. The last point of each contour follows the box.
+    let points = |glyph: &GlyphId| {
+        let glyph = data.get(loca.glyph_range(*glyph)?)?;
+        let number = |at| Some(u16::from_be_bytes(*glyph.get(at..)?.first_chunk()?));
+        let contours = number(0).filter(|n| (1..0x8000).contains(n))?;
+        number(8 + 2 * usize::from(contours)).map(usize::from)
     };
-    let glyphs = (1..face.number_of_glyphs()).map(GlyphId).filter(simple);
-    middle(face.units_per_em().into(), glyphs, |glyph, cuts| {
+    let glyphs = chosen((1..face.number_of_glyphs()).map(GlyphId), points);
+    let em = face.units_per_em().into();
+    middle(em, glyphs.into_iter(), |glyph, cuts| {
         glyf.outline(glyph, cuts);
     })
 }

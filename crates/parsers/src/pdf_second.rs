@@ -1409,8 +1409,12 @@ pub struct Reader {
 }
 
 impl Reader {
+    #[cfg(test)]
     pub fn new(bytes: &[u8]) -> Option<Self> {
-        let mut doc = Document::load_mem(bytes).ok()?;
+        Self::of(Document::load_mem(bytes).ok()?)
+    }
+
+    pub fn of(mut doc: Document) -> Option<Self> {
         if doc.is_encrypted() {
             return None;
         }

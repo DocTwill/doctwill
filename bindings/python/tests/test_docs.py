@@ -91,7 +91,8 @@ def inputs(folder):
     for directory in ("incoming", "inbox"):
         target = folder / directory
         target.mkdir()
-        (target / "notes.md").write_text("# Visits\n\n" + "Field notes from Paris. " * 180, encoding="utf-8")
+        notes = "".join(f"Field note {n} from Paris. " for n in range(180))
+        (target / "notes.md").write_text(f"# Visits\n\n{notes}", encoding="utf-8")
 
 
 def test_guides_run_as_written(tmp_path, monkeypatch):

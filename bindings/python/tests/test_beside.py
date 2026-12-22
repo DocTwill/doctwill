@@ -138,6 +138,109 @@ def test_a_few_lines_between_two_large_tables_join_the_table_below():
     assert [c.places for c in passages(graph)] == [None, None, None]
 
 
+TITLE = "**Le valvole nel 2020**"
+
+
+def test_a_table_leaves_the_title_of_the_text_below_it():
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    graph.add("table", ENERGY, page)
+    graph.add("normal", "Fonte: contatori.", page)
+    graph.add("normal", TITLE, page)
+    after = graph.add("normal", long("Dopo"), page)
+    shared, last = passages(graph)
+    assert shared.text == f"{ENERGY}\nFonte: contatori."
+    assert last.text.startswith(f"{TITLE}\nDopo") and last.block_ids[-1] == after
+    # A title that announces a short text comes with it, and one that announces nothing stays.
+    for texts in ([TITLE, "Sono dodici."], [TITLE]):
+        graph = DocumentGraph("relazione.pdf", "d")
+        for kind, text in (("table", ENERGY), *(("normal", text) for text in texts)):
+            graph.add(kind, text, page)
+        (shared,) = passages(graph)
+        assert shared.text == "\n".join([ENERGY, *texts])
+
+
+def test_a_title_goes_to_the_table_below_it_also_where_the_table_has_little_room():
+    page = {"page": 1}
+    room = UNIT - count_tokens(ENERGY)
+    # Above a paragraph that fills what the table has left.
+    for heads in ((None, None), ("Impianti", "Consumi")):
+        graph = DocumentGraph("relazione.pdf", "d")
+        one, two = (text and graph.add("heading", text, page) for text in heads)
+        before = graph.add("normal", long("Prima"), page, one)
+        graph.add("normal", TITLE, page, one)
+        graph.add("normal", long("Qui", room - 30), page, two)
+        graph.add("table", ENERGY, page, two)
+        first, shared = passages(graph)
+        assert first.block_ids == [before]
+        assert shared.text.removeprefix("Impianti\n").startswith(TITLE)
+        assert shared.text.endswith(ENERGY)
+        assert count_tokens(shared.text) > UNIT - 30
+    # Between two tables of which the second one is nearly a unit, or more.
+    for size in (UNIT - 12, 2 * UNIT):
+        second = "| Valvola | Energia |\n| --- | --- |"
+        while count_tokens(second) < size:
+            second += f"\n| Valvola | {len(second)} |"
+        graph = DocumentGraph("relazione.pdf", "d")
+        graph.add("table", ENERGY, page)
+        graph.add("normal", "**Impianti**", page)
+        graph.add("normal", TITLE, page)
+        graph.add("table", second, page)
+        first, shared = graph.chunks(4096, measure=count_tokens, pack_neighbors=True)
+        assert first.text == ENERGY and shared.text == f"**Impianti**\n{TITLE}\n{second}"
+
+
+def large(name):
+    rows = "\n".join(f"| {name} {k} | {k * 37} | {k * 11} |" for k in range(80))
+    return f"| {name} | Energia | Acqua |\n| --- | --- | --- |\n{rows}"
+
+
+def test_the_line_right_above_a_large_table_is_its_title():
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    head = graph.add("heading", "Consumi", page)
+    graph.add("normal", long("Prima"), page, head)
+    graph.add("normal", "Le pompe", page, head)
+    graph.add("table", ENERGY, page, head)
+    graph.add("normal", "Fonte: contatori.", page, head)
+    title = graph.add("normal", "**Le valvole nel 2019**", page, head)
+    table = graph.add("table", large("Valvola"), page, head)
+    chunks = list(graph.chunks(700, measure=count_tokens, pack_neighbors=True))
+    parts = [c for c in chunks if table in c.block_ids]
+    # The small table before it has its own title and its note, and leaves the title of the next one alone.
+    assert [c.text for c in chunks if c.places] == [f"Consumi\nLe pompe\n{ENERGY}\nFonte: contatori."]
+    # Each part says what its rows are about.
+    assert len(parts) > 1
+    for part in parts:
+        assert part.text.startswith("Consumi\n**Le valvole nel 2019**\n| Valvola | Energia | Acqua |\n")
+        assert part.block_ids == [table, title]
+
+
+def test_a_line_that_is_no_title_is_not_repeated():
+    for line, where in (
+        (long("Le valvole", 60), {"page": 2}),
+        ("Le valvole\nnel 2019", {"page": 2}),
+        ("* * *", {"page": 2}),
+        ("Le valvole", {"page": 1}),
+    ):
+        graph = DocumentGraph("relazione.pdf", "d")
+        graph.add("normal", line, where)
+        graph.add("table", large("Valvola"), {"page": 2})
+        parts = list(graph.chunks(500, measure=count_tokens, pack_neighbors=True))
+        assert len(parts) > 2 and sum(line in c.text for c in parts) == (line != "* * *")
+    # The title of a section stands above its tables already, and a caption is nearer than any other line.
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    head = graph.add("heading", "Consumi", page)
+    graph.add("normal", "Tutti gli impianti", page, head)
+    caption = graph.add("caption", "Tabella 1. Le valvole", page, head)
+    table = graph.add("table", large("Valvola"), page, head)
+    graph.link(table, "caption", caption)
+    first, *parts = graph.chunks(700, measure=count_tokens, pack_neighbors=True)
+    assert first.text == "Consumi\nTutti gli impianti"
+    assert all(c.text.startswith("Consumi\nTabella 1. Le valvole\n| Valvola |") for c in parts)
+
+
 def test_text_of_another_sheet_or_layer_never_joins_a_table():
     graph = DocumentGraph("libro.ods", "d")
     graph.add("text", "Note del 2018", {"sheet": "2018"})
@@ -298,6 +401,43 @@ def test_a_caption_and_a_label_beside_a_table_keep_their_own_lines():
     assert packet.units[2]["text"].startswith("Notes\nDire il prezzo")
 
 
+def test_the_unit_of_a_table_with_a_caption_cites_both(tmp_path):
+    """The heading and the caption can stand on one line."""
+    html = (
+        f"<h1>Stock of the depot</h1><p>{long('Coal', 90)}</p>"
+        "<table><caption>Table 1: Stock at the end of May</caption><tr><th>Item</th><th>Pieces</th></tr>"
+        "<tr><td>Bolt M8</td><td>4120</td></tr><tr><td>Nut M8</td><td>3975</td></tr></table>"
+    )
+    (tmp_path / "stock.html").write_text(html)
+    (item,) = doctwill.ingest(tmp_path / "stock.html")
+    (packet,) = item.chunks
+    spans = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
+    ids = {e["kind"]: e["id"] for e in packet["evidence"]}
+    title = "Stock of the depot › Table 1: Stock at the end of May"
+    assert spans["caption"] == title and spans["table"].startswith(f"{title}\n| Item | Pieces |")
+    (unit,) = (u for u in packet.units if "Nut M8" in packet["text"][slice(*u["span"])])
+    assert set(unit["source_ids"]) == {ids["table"], ids["caption"]}
+
+
+def test_a_block_that_is_found_nowhere_leaves_the_table_its_lines():
+    before, title = long("Coal", 90), "| **Stock** |\n| --- |"
+    graph = DocumentGraph("stock.html", "d")
+    text = graph.add("normal", before, {"page": 1})
+    label = graph.add("table", title, {"page": 1})
+    table = graph.add("table", f"Stock\n{ENERGY}", {"page": 1})
+    chunks = [
+        LayoutChunk(before, [text], [{"page": 1}], None, 0),
+        LayoutChunk(f"Stock\n{ENERGY}", [table, label], [{"page": 1}] * 2, None, 1),
+    ]
+    (chunk,) = join(graph, chunks, 4096, count_tokens)
+    evidence = [
+        {"id": key, "kind": graph.blocks[int(key.split("b")[-1]) - 1].kind, "span": list(span)}
+        for key, span in chunk.places.items()
+    ]
+    packet = ChunkPacket({"text": chunk.text, "kind": "table", "category": "data", "evidence": evidence})
+    assert [u["source_ids"] for u in packet.units] == [[text], [table, label]]
+
+
 def test_a_table_keeps_the_headings_above_it_beside_text_of_another_section(tmp_path):
     path = tmp_path / "rapport.html"
     path.write_text(
@@ -330,6 +470,30 @@ def test_the_text_of_each_slide_and_speaker_notes_stay_units_of_their_own_beside
     text = "\n".join(text for _, text, *_ in texts)
     packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
     assert [u["source_ids"] for u in packet.units] == [["text"], ["table"], ["notes"]]
+
+
+def test_the_unit_of_a_small_table_begins_with_the_line_right_above_it():
+    def of_table(*above):
+        """The first line of the unit that holds the table."""
+        texts = [*above, ENERGY]
+        starts = [sum(len(t) + 1 for t in texts[:k]) for k in range(len(texts))]
+        evidence = [
+            {"id": f"b{k}", "kind": "table" if text == ENERGY else "normal", "span": [at, at + len(text)]}
+            for k, (at, text) in enumerate(zip(starts, texts, strict=True))
+        ]
+        text = "\n".join(texts)
+        packet = ChunkPacket({"text": text, "kind": "table", "category": "data", "evidence": evidence})
+        (unit,) = (u for u in packet.units if f"b{len(above)}" in u["source_ids"])
+        assert text[slice(*unit["span"])].endswith("| Sud | 388 |")
+        return text[slice(*unit["span"])].split("\n")[0]
+
+    before = long("Prima", 90)
+    # A line of its own says what the table shows.
+    assert of_table(before, "Le pompe nel 2019") == "Le pompe nel 2019"
+    # A paragraph, or the last line of one, is a unit apart.
+    names = "| Impianto | Energia |"
+    assert of_table(before) == names
+    assert of_table(f"{before}\ndi questo impianto.") == names
 
 
 def test_a_text_that_is_a_table_itself_has_no_names_of_the_table_above_it():
