@@ -19,7 +19,8 @@ pub use doctwill_core::{quietly, reading, shorter_names};
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
 pub use doctwill_parsers::{
-    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, xls_book,
+    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, workbooks,
+    xls_book,
 };
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;

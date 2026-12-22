@@ -17,6 +17,22 @@ pub(super) struct Changes {
     pub styled: bool,
 }
 
+impl Changes {
+    /// What has to be said about them
+    pub(super) fn notices(&self) -> Vec<String> {
+        let missing = self.missing.iter();
+        let mut notices: Vec<String> = missing
+            .map(|name| {
+                format!("Missing HTML closing tag </{name}>. The element may have ended early.")
+            })
+            .collect();
+        if self.flat {
+            notices.push("Deeply nested HTML was flattened to keep its text.".into());
+        }
+        notices
+    }
+}
+
 struct Open<'a> {
     name: &'a str,
     flat: bool,

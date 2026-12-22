@@ -31,6 +31,7 @@ mod xls_records;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
+pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 pub use services::Scope;

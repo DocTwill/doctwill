@@ -4,7 +4,7 @@
 //! With OCR, pictures among the parts are read where they stand.
 use super::{Node, html, html_reading, shallow, unseen};
 use crate::services::Session;
-use doctwill_core::{Builder, Kind, Result, Source};
+use doctwill_core::{Builder, Kind, Limits, Result, Source};
 use mail_parser::{
     Addr, Address, DateTime, HeaderName, Message, MessagePart, MimeHeaders, PartType,
 };
@@ -72,6 +72,32 @@ pub(crate) fn mail(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Re
         );
     }
     Ok(())
+}
+
+/// A part of a web archive that is a page or a style sheet.
+pub(super) struct Part {
+    pub address: String,
+    pub text: String,
+    /// Whether it is a style sheet
+    pub style: bool,
+}
+
+/// The pages and style sheets of a web archive in their order, and whether one ends early.
+pub(super) fn archived(bytes: &[u8], limits: Limits) -> Result<(Vec<Part>, bool)> {
+    let (message, cut, _) = mime::parse(bytes, limits)?;
+    let parts = message.parts.iter().filter_map(|part| {
+        let (text, style) = match &part.body {
+            PartType::Html(text) => (text, false),
+            PartType::Text(text) if is(part, "text", "css") => (text, true),
+            _ => return None,
+        };
+        Some(Part {
+            address: part.content_location().unwrap_or_default().to_owned(),
+            text: text.clone().into_owned(),
+            style,
+        })
+    });
+    Ok((parts.collect(), cut))
 }
 
 struct Reader<'a, 's> {

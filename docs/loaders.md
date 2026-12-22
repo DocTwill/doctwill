@@ -82,11 +82,28 @@ with read_workbook("historical.xls", xls_engine="auto") as book:
 
 LibreOffice calculates many formulas anew, rounds numbers to fifteen digits, turns a text centered across cells into a merged range and writes chart sheets as worksheets. `auto` calculates nothing. A formula whose result the file leaves out is in `uncached_formulas`, as in XLSX.
 
-The switch applies to BIFF input, including an XLS workbook named with an XLSX suffix. Native reads hold the decoded workbook in memory and serve bounded batches from it. The reader enforces a cell budget on the expanded grid. A very sparse range can reach that limit even with fewer populated cells. The CSV and XLSX row paths remain incremental.
+The switch applies to BIFF input, including an XLS workbook named with an XLSX suffix. With `libreoffice` it also applies to every other file named `.xls`. Native reads hold the decoded workbook in memory and serve bounded batches from it. The reader enforces a cell budget on the expanded grid. A very sparse range can reach that limit even with fewer populated cells. The CSV and XLSX row paths remain incremental.
 
 The native XLS reader can open supported workbooks protected with Excel’s built-in default password. For XLSX and XLSM, see the encrypted workbook limits below. If a workbook requires a password from you, supply an unlocked copy.
 
 A centered label spanning blank cells heads their columns as a merged cell does. It creates no merged range and fills no blank data cells. Check the differences from a LibreOffice conversion before replacing stored typed results. Use the same loader version and options for replay.
+
+### Files named .xls that are something else
+
+Programs on the web name pages, XML and plain text `.xls`, because Excel opens them. `read_workbook` reads such a file by its content, as `load()` does, and starts no other program. `Workbook.format` tells what the file is:
+
+| `format` | The file | What comes out |
+| --- | --- | --- |
+| `xml` | Excel 2003 XML | what an XLSX file gives: types, formulas, notes, hyperlinks, merged ranges, hidden sheets, rows and columns |
+| `html` | a web page | one sheet with the tables of the page and the text between them |
+| `eml` | a web archive (MHTML) | the same, with a sheet for each page that the workbook names |
+| `csv`, `tsv`, `txt`, `md` | text in fields | what a CSV file gives |
+
+The cells of a page get types as the fields of a CSV file do. Notes of Excel in the page come first, such as `x:num`, `x:str` and `mso-number-format`. A page does not say whether it writes `1,234.5` or `1.234,5`, but its other numbers can: beside `1.003.473`, the text `920.871` is the number 920871. If nothing on the page tells it, `1,234` is a number in a column that also has numbers below 1,000, and text in any other column. A column with codes such as `00123` stays text.
+
+What the page hides is left out, and `warnings` counts it. Formulas and comments of pages are not read. Excel can save a workbook as a page that only names its sheets, with the sheets in a folder beside it. That page has no cells and raises an error.
+
+Excel takes away the quotes around fields, so tab-separated text named `.xls` is read as `csv`, without them. A file named `.tsv` keeps them.
 
 ## Limits for Office and OpenDocument packages
 

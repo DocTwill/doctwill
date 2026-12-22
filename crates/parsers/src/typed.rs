@@ -9,10 +9,10 @@ const TOTAL: u32 = 2;
 const INTEGER: u32 = 3;
 const YEAR: u32 = 4;
 const FLOAT: u32 = 5;
-const BOOLEAN: u32 = 6;
-const DATE: u32 = 7;
-const DATETIME: u32 = 8;
-const ERROR: u32 = 11;
+pub(crate) const BOOLEAN: u32 = 6;
+pub(crate) const DATE: u32 = 7;
+pub(crate) const DATETIME: u32 = 8;
+pub(crate) const ERROR: u32 = 11;
 
 fn space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')

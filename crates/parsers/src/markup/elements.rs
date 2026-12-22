@@ -285,7 +285,7 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
 }
 
 /// Where a link leads, unless only a script or this page knows.
-fn target(href: &str) -> Option<String> {
+pub(super) fn target(href: &str) -> Option<String> {
     let href: String = href
         .trim()
         .chars()
