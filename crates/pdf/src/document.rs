@@ -10406,6 +10406,16 @@ impl PdfDocument {
                         Vec::new();
                     for &(bi, ci, wx0, wx1, has_alnum) in &words {
                         let owner = word_owner(wx0, wx1);
+                        // Modified by DocTwill: the sign that ends the clause
+                        // behind a link, or the bracket that opens before it,
+                        // is none of its words if it stands beside the area.
+                        let of_text = !has_alnum
+                            && owner.is_none()
+                            && match runs.last() {
+                                Some(prev) => prev.2.is_some() && ".,;:!?)]".contains(chars[ci].1),
+                                None => "([".contains(chars[ci].1),
+                            };
+                        let has_alnum = has_alnum || of_text;
                         if let Some(prev) = runs.last_mut() {
                             if !has_alnum {
                                 continue;

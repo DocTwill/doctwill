@@ -14,8 +14,8 @@ use doctwill_pdf::{
     pipeline::{
         HeadingMarks,
         converters::{
-            Items, Look, adorned, depth, list_sign, may_mark, numbered_title, speaks, tick_box,
-            unmarked,
+            Items, Look, adorned, depth, ends_clause, list_sign, may_mark, numbered_title, speaks,
+            tick_box, unmarked,
         },
     },
 };
@@ -378,6 +378,14 @@ impl Writer<'_> {
     }
 
     fn put(&mut self, text: &str, sep: &str, style: (bool, bool), link: Option<usize>) {
+        // No language has a blank between a link and the sign that ends the
+        // clause behind it, or the bracket that opens before it.
+        let tight = match (self.link, link) {
+            (None, Some(_)) => self.out.ends_with(['(', '[']),
+            (Some(_), None) => ends_clause(text),
+            _ => false,
+        };
+        let sep = if tight { "" } else { sep };
         if link != self.link || style != self.style {
             self.close();
             self.out.push_str(sep);

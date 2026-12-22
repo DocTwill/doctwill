@@ -1402,6 +1402,8 @@ impl MarkdownOutputConverter {
 
         let mut result = String::new();
         let mut prev_span: Option<&OrderedTextSpan> = None;
+        // Modified by DocTwill: the last words of the line are those of a link.
+        let mut after_link = false;
         let mut current_line = String::new();
         // Track open inline formatting to consolidate adjacent bold/italic spans.
         // When consecutive same-line spans share the same bold or italic style,
@@ -2478,6 +2480,28 @@ impl MarkdownOutputConverter {
                 let words = linkified.trim_start().len();
                 linkified.drain(..linkified.len() - words);
             }
+            // Modified by DocTwill: programs that write a link as a field of its
+            // own leave a blank between it and the sign that ends the clause, or
+            // the bracket that opens before it. No language has one there.
+            let tight = !blank
+                && !config.output.preserve_layout
+                && match span.link_uri {
+                    Some(_) => current_line.trim_end().ends_with(['(', '[']),
+                    None => {
+                        let line = current_line.trim_end().trim_end_matches('*');
+                        after_link
+                            && line.ends_with(')')
+                            && super::ends_clause(linkified.trim_start())
+                    }
+                };
+            if tight {
+                current_line.truncate(current_line.trim_end().len());
+                let words = linkified.trim_start().len();
+                linkified.drain(..linkified.len() - words);
+            }
+            if !blank {
+                after_link = span.link_uri.is_some();
+            }
             let has_word_char = linkified.chars().any(char::is_alphanumeric);
             let styled = |own: bool, active: bool| match blank {
                 true => active,
@@ -2546,6 +2570,7 @@ impl MarkdownOutputConverter {
                         super::is_reference_marker_boundary(&prev.span, &span.span)
                             || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
+                        && !tight
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
                     {
