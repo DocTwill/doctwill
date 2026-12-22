@@ -63,9 +63,17 @@ pub(super) struct Labels<'a> {
     concealed: Vec<Concealed>,
 }
 
+/// The words of a cell as a label. Dashes and dots are none.
+pub(crate) fn label(text: &str) -> Option<String> {
+    let words = quote(text, LABEL);
+    let words = words.trim_end_matches([':', ' ']);
+    let says = words.chars().any(char::is_alphanumeric);
+    says.then(|| words.to_owned())
+}
+
 /// The words for one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Name {
+pub(crate) struct Name {
     /// The label of its row and the name of its column.
     pub row: Option<String>,
     pub column: Option<String>,
@@ -495,12 +503,9 @@ impl<'a> Labels<'a> {
         &self.tables[sheet][table]
     }
 
-    /// The words of a cell as a label. Dashes and dots are none.
+    /// The words of a cell as a label.
     fn words(sheet: &Sheet, cell: &Cell) -> Option<String> {
-        let words = quote(sheet.shown(cell), LABEL);
-        let words = words.trim_end_matches([':', ' ']);
-        let says = words.chars().any(char::is_alphanumeric);
-        says.then(|| words.to_owned())
+        label(sheet.shown(cell))
     }
 
     /// What a remark about a cell is about: its own words, or else its name.

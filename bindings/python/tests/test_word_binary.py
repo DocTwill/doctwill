@@ -281,6 +281,14 @@ def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_p
     doc = doctwill.load(path)
     assert doc.content.lstrip("# ") == "5 μg, 6 µg, ≤ 7, “NHTSA’s” Box ◼ (❒ m)"
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+    # No font is called Wingdings2. Word takes another one, which has letters if the file does not say symbols.
+    fonts = ["Times New Roman", "Wingdings2", "SymbolMT", ("Wingdings3", 2), "wingdings 2"]
+    code = [drawn(1, "\uf052"), (" Bed, ", b"")] if wide else []
+    body = [drawn(1, "_ Chair, "), drawn(2, "300 mg/m², "), *code, drawn(3, "h"), (" ", b""), drawn(4, "R")]
+    path.write_bytes(word_97({BODY: [*body, ("\r", b"")]}, fonts, wide))
+    shown = doctwill.load(path).content.replace("\\", "")
+    assert shown == "_ Chair, 300 mg/m², " + "☑ Bed, " * wide + "🡑 ☑"
+    fonts = ["Times New Roman", "Symbol"]
     # More signs than a text with one byte a character has room for keep their letters.
     letters = "abcdefghijklmnopqrstuvwxyz"
     path.write_bytes(word_97({BODY: [drawn(1, letters), (" end\r", b"")]}, fonts, wide))
@@ -394,8 +402,7 @@ def test_notes_and_comments_of_a_word_97_file_stand_after_the_text_that_refers_t
         "[^1]: Built by the river.",
         "**Comment (Bob):** Really rye?",
         "It has two stones[^*] of granite[^i] and a wheel[^2].",
-        "[^*]: \\* One is cracked.",
-        "    It still turns.",
+        "[^*]: \\* One is cracked.  \n    It still turns.",
         "[^2]: Of oak.",
         "Nobody lives there.",
         "[^i]: After the survey.",
@@ -432,7 +439,7 @@ def test_notes_of_a_word_97_file_that_only_hidden_or_deleted_text_refers_to(tmp_
         "[^1]: SEEN two.",
         "SEEN four[^**].",
         "**Comment (Ada):** SEEN five.",
-        "[^**]: \\** SEEN six.",
+        "[^**]: ** SEEN six.",
     ]
     for texts in (passages, units):
         text = "\n".join(texts)

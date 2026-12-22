@@ -48,6 +48,16 @@ pub(super) struct Shape {
     shapes: Vec<Shape>,
 }
 
+impl Shape {
+    /// Whether it takes a part of its place from the same placeholder of a layout or master, or, if it
+    /// stands on one of these, whether the placeholder has no whole place to give.
+    pub fn placeless(&self) -> bool {
+        let (left, top, width, height) = self.place;
+        let whole = left.is_some() && top.is_some() && width.is_some() && height.is_some();
+        !whole && self.holder.is_some() && matches!(self.kind, "sp" | "pic" | "film")
+    }
+}
+
 impl<'py> IntoPyObject<'py> for Shape {
     type Target = PyTuple;
     type Output = Bound<'py, PyTuple>;

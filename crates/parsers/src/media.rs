@@ -450,7 +450,7 @@ pub(crate) fn drawn(
     };
     let written = written.and_then(|()| {
         if out.doc.blocks.len() == start && !words.lines.is_empty() {
-            out.block(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
+            out.prose(&words.lines.join("\n"), Kind::Text, source.clone(), None)?;
             return Ok(true);
         }
         Ok(false)
@@ -591,6 +591,9 @@ fn pdf_text(
             doctwill_renderers::grid(out, &crate::pdf::rows(text), Vec::new(), source.clone())?;
         } else if !text.is_empty() {
             out.block(text, block.kind, source.clone(), block.level)?;
+            if doc.unescaped.contains_key(&next) {
+                out.escaped();
+            }
         }
         next += 1;
     }

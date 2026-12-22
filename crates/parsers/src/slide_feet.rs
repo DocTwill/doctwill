@@ -73,7 +73,7 @@ impl Feet {
         text: &str,
     ) -> Result<()> {
         let start = out.doc.blocks.len();
-        out.block(text, Kind::Text, Source::Slide { slide }, None)?;
+        out.prose(text, Kind::Text, Source::Slide { slide }, None)?;
         self.wrote(slide, place, text, false, start..out.doc.blocks.len());
         Ok(())
     }

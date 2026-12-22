@@ -6,8 +6,8 @@
 //! with `"Microsoft (R) PowerPoint (R)"` and a `PersistentStorage Directory`
 //! stream. `office_oxide::ppt` only reads PowerPoint 97–2003 8-byte record
 //! headers, returning an empty document for PowerPoint 95 decks.
-use crate::services::Session;
-use doctwill_core::{Builder, Kind, Result, Source};
+use crate::services::{Beside, Session};
+use doctwill_core::{Builder, Kind, Result, Source, marks};
 use office_oxide::cfb::CfbReader;
 use std::io::{Read, Seek};
 
@@ -98,7 +98,7 @@ pub(crate) fn try_parse(
         if !note_text.is_empty() {
             notes_count += 1;
             if let Some(notes) = session.notes.as_mut() {
-                notes.push((index + 1, note_text));
+                notes.push((Beside::Slide(index + 1), note_text));
             }
         }
         if session.options.location_markers {
@@ -115,11 +115,11 @@ pub(crate) fn try_parse(
                 continue;
             }
             if matches!(text_type, Some(0 | 6)) {
-                let heading = format!("# {}", lines.join(" "));
-                out.block(&heading, Kind::Heading, source.clone(), Some(1))?;
+                let heading = marks::own("# ") + &lines.join(" ");
+                out.prose(&heading, Kind::Heading, source.clone(), Some(1))?;
             } else {
                 for line in lines {
-                    out.block(line, Kind::Text, source.clone(), None)?;
+                    out.prose(line, Kind::Text, source.clone(), None)?;
                 }
             }
         }

@@ -2991,25 +2991,6 @@ impl PdfDocument {
         hanging
     }
 
-    /// Modified by DocTwill: whether a run reaches across the fields of the row
-    /// above or below it. The label of several rows stands beside them. A line of
-    /// a paragraph whose other lines are cut into runs reaches across those, and
-    /// so does a title between the rows of a table. `rows` has the runs of the
-    /// dense column from the top down.
-    fn reaches_across(spans: &[crate::layout::TextSpan], rows: &[usize], i: usize) -> bool {
-        // The runs of one row that are looked at.
-        const FIELDS: usize = 64;
-        let (line, em) = (&spans[i].bbox, spans[i].font_size);
-        let at = rows.partition_point(|&j| spans[j].bbox.y > line.y);
-        let crossed = |row: &mut dyn Iterator<Item = &usize>| {
-            let mut row = row.take(FIELDS).map(|&j| &spans[j].bbox).peekable();
-            let y = row.peek().map_or(0.0, |b| b.y);
-            row.take_while(|b| (b.y - y).abs() <= 0.1 * em)
-                .any(|b| line.x < b.x - em && line.right() > b.x + em)
-        };
-        crossed(&mut rows[..at].iter().rev()) || crossed(&mut rows[at..].iter())
-    }
-
     pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
         use std::collections::HashMap;
 
@@ -3164,14 +3145,12 @@ impl PdfDocument {
         // it belongs to has at least two entries inside that range —
         // single-span sparse cells are almost always stray annotations,
         // not labels.
-        let (mut labels, mut across): (Vec<usize>, usize) = (Vec::new(), 0);
-        let mut rows = dense_col.clone();
-        rows.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
+        let mut labels: Vec<usize> = Vec::new();
         for col in &columns {
             if col.len() < 2 || col.len() * 2 >= max_count {
                 continue;
             }
-            let mut in_data: Vec<usize> = col
+            let in_data: Vec<usize> = col
                 .iter()
                 .copied()
                 .filter(|&i| {
@@ -3186,9 +3165,6 @@ impl PdfDocument {
                         && !numbered_excluded.contains(&i)
                 })
                 .collect();
-            let all = in_data.len();
-            in_data.retain(|&i| !Self::reaches_across(spans, &rows, i));
-            across += all - in_data.len();
             if in_data.len() < 2 {
                 continue;
             }
@@ -3198,9 +3174,7 @@ impl PdfDocument {
                 labels.extend(labelled);
             }
         }
-        // Modified by DocTwill: a page with as many lines across the fields as
-        // labels beside them is text with its headings.
-        if labels.is_empty() || across >= labels.len() {
+        if labels.is_empty() {
             return;
         }
 
@@ -10315,43 +10289,21 @@ impl PdfDocument {
         ordered: &mut Vec<crate::pipeline::OrderedTextSpan>,
         frame: Option<ReadingFrame>,
     ) {
-        use crate::annotation_types::AnnotationSubtype;
-        use crate::annotations::LinkAction;
-
-        let annots = match self.get_annotations(page_index) {
-            Ok(a) => a,
-            Err(_) => return,
-        };
-        let mut links: Vec<([f32; 4], std::sync::Arc<str>)> = Vec::new();
-        for a in &annots {
-            if a.subtype_enum != AnnotationSubtype::Link {
-                continue;
-            }
-            let uri = match &a.action {
-                Some(LinkAction::Uri(u)) if !u.is_empty() => {
-                    std::sync::Arc::<str>::from(u.as_str())
-                }
-                _ => continue,
-            };
-            if let Some(r) = a.rect {
-                let (x0, y0) = (r[0].min(r[2]) as f32, r[1].min(r[3]) as f32);
-                let (x1, y1) = (r[0].max(r[2]) as f32, r[1].max(r[3]) as f32);
-                let rect = match frame {
-                    Some(f) => {
-                        let mapped =
-                            f.map_rect(&crate::geometry::Rect::new(x0, y0, x1 - x0, y1 - y0));
-                        [
-                            mapped.x,
-                            mapped.y,
-                            mapped.x + mapped.width,
-                            mapped.y + mapped.height,
-                        ]
-                    }
-                    None => [x0, y0, x1, y1],
-                };
-                links.push((rect, uri));
-            }
-        }
+        let page = self
+            .get_page_ref(page_index)
+            .and_then(|id| self.load_object(id));
+        let page = page.ok();
+        let annots = page.as_ref().and_then(|page| page.as_dict()?.get("Annots"));
+        let links = annots.map_or_else(Vec::new, |annots| self.web_links(annots));
+        // Modified by DocTwill: one reader of the links for both ways to read a page.
+        let links: Vec<([f32; 4], std::sync::Arc<str>)> = links
+            .into_iter()
+            .map(|(area, address)| {
+                let area = frame.map_or(area, |f| f.map_rect(&area));
+                let sides = [area.x, area.y, area.x + area.width, area.y + area.height];
+                (sides, address.into())
+            })
+            .collect();
         if links.is_empty() {
             return;
         }
@@ -10367,6 +10319,12 @@ impl PdfDocument {
         let mut out: Vec<crate::pipeline::OrderedTextSpan> = Vec::with_capacity(ordered.len());
 
         for mut s in ordered.drain(..) {
+            // Modified by DocTwill: a blank has no words that lead anywhere. An
+            // area over nothing else made a link that nobody sees.
+            if s.span.text.trim().is_empty() {
+                out.push(s);
+                continue;
+            }
             let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
             // Collect all link rects overlapping this span, with vertical overlap

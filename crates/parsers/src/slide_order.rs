@@ -3,9 +3,12 @@
 //! A slide lists its shapes in the order in which they were drawn. Many authors set that order on
 //! purpose, because a screen reader follows it. It stands unless the places of two shapes contradict it:
 //! the later one is above the earlier one in its column, or left of it in its row, be it by their frames
-//! or by what one sees of them. Then the things are read by their places. Free lanes cut the slide into rows and columns. Rows with the same columns are
-//! read column by column, if the lanes between the columns are at least as wide as the gaps within
-//! them. What lies on a larger thing is read with it.
+//! or by what one sees of them. Then the things are read by their places. Free lanes cut the slide into
+//! rows and columns. Rows with the same columns are read column by column, if the lanes between the
+//! columns are at least as wide as the gaps within them. What lies on a larger thing is read with it.
+//!
+//! Places count from the side where one begins to read. Where that is the right one, they come as in a
+//! mirror.
 
 /// How many things may be looked at for a slide: twice the most that one of 45,816 slides needs.
 pub(crate) const WORK: usize = 300_000;

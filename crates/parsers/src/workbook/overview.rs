@@ -105,9 +105,20 @@ fn sources(
 ) -> BTreeSet<usize> {
     let own = &labels.book.sheets[index];
     let mut found = BTreeSet::new();
+    // The columns whose last formula has a name or a table, which can stand for something else in
+    // the next row.
+    let mut named = HashSet::new();
     for formula in &own.formulas {
         let caller = (formula.row, formula.column);
+        // A copy reads the same sheets and files as the formula above.
+        if !named.contains(&caller.1) && own.repeats(formula) {
+            continue;
+        }
+        named.remove(&caller.1);
         for (token, _) in pieces(own.expression(formula)) {
+            if matches!(token, Token::Table(..) | Token::Name { .. }) {
+                named.insert(caller.1);
+            }
             let source = match token {
                 Token::Place { sheet, .. } => sheet,
                 Token::Table(qualifier, table) => {

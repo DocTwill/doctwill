@@ -14,15 +14,17 @@ def blocks(doc):
     return [(b["kind"], doc.content[b["start"] : b["end"]]) for b in doc.blocks]
 
 
-@pytest.mark.parametrize(
-    "lines",
-    [
-        ["| Part | Weight |", "| --- | ---: |", "| Seal | 12 g |", "| Shaft | |"],
-        ["|Part|Weight|", "|:-|:-:|", "|Seal|12 g|", "|Shaft||"],
-        ["Part | Weight", "---- | ------", "Seal | 12 g", "Shaft |"],
-        ["  | Part | Weight |", "  |---|---|", "  | Seal | 12 g | extra |", "  | Shaft |"],
-    ],
-)
+TABLES = [
+    ["| Part | Weight |", "| --- | ---: |", "| Seal | 12 g |", "| Shaft | |"],
+    ["|Part|Weight|", "|:-|:-:|", "|Seal|12 g|", "|Shaft||"],
+    ["Part | Weight", "---- | ------", "Seal | 12 g", "Shaft |"],
+    ["Part | Weight |", "-|:-:|", "Seal | 12 g |", "Shaft | - |"],
+    ["| Part | Weight", "|---|---", "| Seal | 12 g", "| Shaft | -"],
+    ["  | Part | Weight |", "  |---|---|", "  | Seal | 12 g | extra |", "  | Shaft |"],
+]
+
+
+@pytest.mark.parametrize("lines", TABLES)
 def test_a_table_has_rows_and_names(lines):
     doc = load("\n".join(["Before", "", *lines, "", "After"]))
     assert blocks(doc) == [
@@ -52,6 +54,25 @@ def test_a_table_has_rows_and_names(lines):
 )
 def test_other_lines_with_bars_are_no_table(text):
     assert not load(text).tables
+
+
+@pytest.mark.parametrize("lines", TABLES)
+def test_every_way_out_has_the_rows_of_a_table(tmp_path, lines):
+    path = tmp_path / "notes.md"
+    path.write_text("\n".join(["Before", "", *lines, "", "After"]), encoding="utf-8")
+    text = doctwill.convert(path, to="text")
+    rows = [line.split("\t")[:2] for line in text.split("\n") if "\t" in line or line == "Shaft"]
+    assert [row[0] for row in rows] == ["Part", "Seal", "Shaft"]
+    assert [row[1] for row in rows[:2]] == ["Weight", "12 g"]
+    for to in ("html", "xml"):
+        page = doctwill.convert(path, to=to)
+        assert all(f">{cell}<" in page for cell in ("Part", "Weight", "Seal", "12 g", "Shaft")), page
+
+
+def test_only_the_second_line_of_a_table_is_its_rule():
+    doc = load("| Part | Weight |\n| --- | --- |\n| Seal | 12 g |\n| --- | --- |\n| - | - |\n")
+    assert doc.tables[0]["rows"] == 4
+    assert doc.render("text") == "Part\tWeight\nSeal\t12 g\n---\t---\n-\t-\n"
 
 
 def test_a_table_ends_where_another_part_begins():
