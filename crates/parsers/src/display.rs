@@ -7,7 +7,7 @@ use calamine::{CellErrorType, DataRef};
 use doctwill_core::quietly;
 use ooxml_numfmt::{
     DateSystem, FormatOptions, NumberFormat,
-    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, FormatPart},
+    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, ElapsedPart, FormatPart},
     date_serial::{serial_to_date, serial_to_time, serial_to_weekday},
 };
 use std::{borrow::Cow, sync::LazyLock};
@@ -175,6 +175,8 @@ enum Rule {
     Fraction,
     /// Literal text in place of the number, or nothing.
     Literal,
+    /// The number itself, under a format that no sheet can show.
+    Stored,
 }
 
 /// The sections of a format code with, for each, its characters outside quotes, brackets and padding.
@@ -249,8 +251,22 @@ fn slashes(code: &str) -> Cow<'_, str> {
     if !code.contains("\\/") && !code.contains("\"/\"") {
         return Cow::Borrowed(code);
     }
-    let (mut text, mut rest, mut digits) = (String::new(), code, false);
-    while let Some(c) = rest.chars().next() {
+    let (mut text, mut digits) = (String::new(), false);
+    for piece in pieces(code) {
+        if digits && matches!(piece, "\\/" | "\"/\"") {
+            text.push_str("\"\"");
+        }
+        digits |= matches!(piece, "0" | "#" | "?");
+        text.push_str(piece);
+    }
+    Cow::Owned(text)
+}
+
+/// A format code as its texts in quotes, its brackets, its escaped signs and its other signs.
+fn pieces(code: &str) -> impl Iterator<Item = &str> {
+    let mut rest = code;
+    std::iter::from_fn(move || {
+        let c = rest.chars().next()?;
         let inner = &rest[c.len_utf8()..];
         let end = match c {
             '"' | '[' => inner
@@ -259,33 +275,107 @@ fn slashes(code: &str) -> Cow<'_, str> {
             '\\' | '_' | '*' => inner.chars().next().map(char::len_utf8),
             _ => Some(0),
         };
-        let (part, after) = rest.split_at(end.map_or(rest.len(), |end| c.len_utf8() + end));
-        if digits && matches!(part, "\\/" | "\"/\"") {
-            text.push_str("\"\"");
-        }
-        digits |= matches!(c, '0' | '#' | '?');
-        text.push_str(part);
+        let (piece, after) = rest.split_at(end.map_or(rest.len(), |end| c.len_utf8() + end));
         rest = after;
+        Some(piece)
+    })
+}
+
+/// The same format code with `ddd` and `dddd` for `aaa` and `aaaa`, the weekday in the formats of
+/// Chinese, Japanese and Korean sheets, which the library takes for text.
+fn weekdays(code: &str) -> Cow<'_, str> {
+    let a = |piece: &str| piece.eq_ignore_ascii_case("a");
+    let signs: Vec<_> = match code.contains("aaa") || code.contains("AAA") {
+        true => pieces(code).collect(),
+        false => return Cow::Borrowed(code),
+    };
+    let runs = signs.chunk_by(|one, next| a(one) && a(next));
+    let text = runs.map(|run| match run.len() {
+        3 => "ddd".into(),
+        4.. => "dddd".into(),
+        _ => run.concat(),
+    });
+    Cow::Owned(text.collect())
+}
+
+/// What a format says with letters that the library takes for those of a date.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Letters {
+    /// They are the codes of a date or a time.
+    Codes,
+    /// A date, but some are no codes, as in `TT.MM.JJJJ`, or `AAAA` stands for the year, where the
+    /// sheet shows a weekday. People write formats so in scripts, in the letters of their language.
+    Foreign,
+    /// A unit, as in `0 Std` and `#,##0 USD`, or a name such as `Standard`. No sheet can show such a
+    /// format.
+    Unit,
+}
+
+fn letters(code: &str) -> Letters {
+    let bare = pieces(code).map(|piece| {
+        let inner = piece.trim_matches(['"', '\\', '[', ']']);
+        match piece.as_bytes()[0] {
+            b'"' | b'\\' if matches!(inner, "/" | "-" | ".") => inner,
+            // `[h]` counts the hours.
+            b'[' if inner.bytes().all(|c| b"hmsHMS".contains(&c)) => inner,
+            b'"' | b'\\' | b'[' | b'_' | b'*' => " ",
+            _ => piece,
+        }
+    });
+    let bare = bare.collect::<String>().to_ascii_lowercase();
+    // `yyyy-mm-ddThh:mm:ssZ` is a format of its own.
+    let bare = bare.replace("am/pm", " h ").replace("a/p", " h ");
+    let bare = bare.replace("dth", "d h");
+    let bare = bare.trim_end_matches('z');
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|word| !word.is_empty())
     }
-    Cow::Owned(text)
+    let coded = |word: &str| {
+        let mut runs = word.as_bytes().chunk_by(|one, next| one == next);
+        runs.all(|run| b"ymdhsebg".contains(&run[0]) || run[0] == b'a' && run.len() > 2)
+    };
+    let front = bare.split(['0', '#', '?']).next().unwrap_or_default();
+    if !words(front).any(coded) {
+        return Letters::Unit;
+    }
+    // A weekday follows the day or stands alone, and it does not take the place of a year.
+    let year = || {
+        let signs = ["a/", "a-", "a.", "/a", "-a", ".a"];
+        let named = |at| bare[..at].trim_end().ends_with('m');
+        !bare.contains(['y', 'e', 'b'])
+            && bare.contains('m')
+            && (signs.iter().any(|sign| bare.contains(sign))
+                || bare.find("aaaa").is_some_and(named))
+    };
+    // Neither eras can be told nor the halves of a day in words.
+    let others = ["g", "上午/下午", "午前/午後", "오전/오후"];
+    match words(bare).all(coded) && !year() && !others.iter().any(|other| bare.contains(other)) {
+        true => Letters::Codes,
+        false => Letters::Foreign,
+    }
 }
 
 /// A number format, or nothing when it cannot be read. The library cuts some codes after their first
 /// byte and panics where a longer letter stands there. Such a code is one more that it cannot read.
 pub(crate) fn read(code: &str) -> Option<NumberFormat> {
     let code = slashes(code);
+    let code = weekdays(&code);
     quietly(|| NumberFormat::parse(&code)).ok()?.ok()
 }
 
 impl Section {
-    fn new(code: &str, bare: &str) -> Option<Self> {
+    fn new(code: &str) -> Option<Self> {
         // An empty section displays nothing. The parser would call it General.
         let format = read(if code.is_empty() { "\"\"" } else { code })?;
         let section = &format.sections()[0];
         let parts = section.parts();
         let has = |f: fn(&FormatPart) -> bool| parts.iter().any(f);
         let rule = if section.has_date_parts() {
-            if bare.contains(['g', 'G']) {
+            let letters = letters(code);
+            if letters == Letters::Unit {
+                Rule::Stored
+            } else if letters == Letters::Foreign || has(|p| matches!(p, FormatPart::Digit(_))) {
                 Rule::Iso
             } else {
                 use DatePart::{Hour, Hour2, Minute, Minute2, Second, Second2, SubSecond};
@@ -380,6 +470,14 @@ impl Style {
                 return Self::new(&code.replace(name, "General"), None);
             }
         }
+        // European editions call it by one word, such as `Standard`. The letters of a word for a date,
+        // such as `yyyymmdd`, all mean something.
+        let letter = |c: char| c.is_alphabetic() && c < '\u{530}';
+        let dated = |c: char| "dmyhsegab".contains(c.to_ascii_lowercase());
+        let named = code.chars().all(letter) && !code.chars().all(dated);
+        if named && !code.eq_ignore_ascii_case("general") {
+            return Self::General;
+        }
         Self::parse(code).unwrap_or(Self::General)
     }
 
@@ -458,7 +556,7 @@ impl Style {
         };
         let numbers = sections
             .iter()
-            .map(|(code, bare)| Section::new(code, bare))
+            .map(|(code, _)| Section::new(code))
             .collect::<Option<Vec<_>>>()?;
         Some(Self::Sections { numbers, text })
     }
@@ -554,15 +652,35 @@ fn written(format: &NumberFormat, serial: f64, options: &FormatOptions) -> Strin
 }
 
 /// A day and a time in the usual fields, or nothing where a format has another one. The renderer
-/// makes a text of each field and joins them. This writes what it would, in one go.
+/// makes a text of each field and joins them. This writes what it would, in one go. Only where
+/// fractions of a second show, it does better: the renderer rounds up the seconds, minutes or hours
+/// that it counts in brackets, and drops the minute that a rounded second fills.
 fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<String> {
     use DatePart::{
         Day, Day2, DayAbbr, DayFull, Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr,
-        MonthFull, Second, Second2, Year2, Year4,
+        MonthFull, Second, Second2, SubSecond, Year2, Year4,
     };
     if !(0.0..=LAST_DAY).contains(&serial) || options.fill_count > 0 {
         return None;
     }
+    // All fields count in the smallest fraction that shows.
+    let places = parts.iter().filter_map(|part| match part {
+        FormatPart::DatePart(SubSecond(places)) => Some(u32::from(*places)),
+        _ => None,
+    });
+    let places = places.max();
+    if places.is_some_and(|places| places > 3) {
+        return None;
+    }
+    let scale = 10_u64.pow(places.unwrap_or(0));
+    // The binary value of a decimal tie can lie just below it, but not by so much.
+    let fine = (serial * 86_400e5).round() as u64;
+    let step = 100_000 / scale;
+    let ticks = (fine + step / 2) / step;
+    let serial = match places {
+        Some(_) => ticks as f64 / (86_400 * scale) as f64,
+        None => serial,
+    };
     // Below one there is a time but no day.
     let (year, month, day) = match serial >= 1.0 {
         true => serial_to_date(serial, options.date_system)?,
@@ -570,7 +688,14 @@ fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<
     };
     let whole = serial.round();
     let near = (serial - whole).abs() < 1e-10;
-    let (hour, minute, second) = serial_to_time(if near { whole } else { serial });
+    let seconds = ticks / scale;
+    let (hour, minute, second) = match places {
+        Some(_) => {
+            let of_day = (seconds % 86_400) as u32;
+            (of_day / 3600, of_day / 60 % 60, of_day % 60)
+        }
+        None => serial_to_time(if near { whole } else { serial }),
+    };
     let halves = parts.iter().any(|p| matches!(p, FormatPart::AmPm(_)));
     let shown = if halves { (hour + 11) % 12 + 1 } else { hour };
     let weekday = || serial_to_weekday(serial, options.date_system) as usize - 1;
@@ -590,6 +715,22 @@ fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<
             FormatPart::DatePart(Minute2) => (minute, 2),
             FormatPart::DatePart(Second) => (second, 1),
             FormatPart::DatePart(Second2) => (second, 2),
+            FormatPart::DatePart(SubSecond(shown)) => {
+                let shown = u32::from(*shown);
+                let dropped = places.unwrap_or(shown).saturating_sub(shown);
+                ((ticks % scale / 10_u64.pow(dropped)) as u32, shown)
+            }
+            FormatPart::Elapsed(part) if places.is_some() => {
+                let (unit, width) = match part {
+                    ElapsedPart::Hours => (3600, 1),
+                    ElapsedPart::Hours2 => (3600, 2),
+                    ElapsedPart::Minutes => (60, 1),
+                    ElapsedPart::Minutes2 => (60, 2),
+                    ElapsedPart::Seconds => (1, 1),
+                    ElapsedPart::Seconds2 => (1, 2),
+                };
+                (u32::try_from(seconds / unit).ok()?, width)
+            }
             // Between two fields they are signs like any other.
             FormatPart::DecimalPoint => {
                 text.push(locale.decimal_separator);
@@ -830,6 +971,7 @@ fn number(n: f64, sections: &[Section], options: &FormatOptions) -> String {
     let size = n.abs();
     let text = match &section.rule {
         Rule::Iso => return iso(n, options),
+        Rule::Stored => return general(n),
         Rule::Date(_) if !DAYS.contains(&n) => return general(n),
         // Where the renderer gives nothing, the stored number shows: no date format hides a value.
         Rule::Date(clock) => {
@@ -1184,8 +1326,7 @@ mod tests {
             "?,??0.0?",
             "0*-0",
         ] {
-            let (section, bare) = &split(code)[0];
-            let section = Section::new(section, bare).unwrap();
+            let section = Section::new(&split(code)[0].0).unwrap();
             let Rule::Fixed(places, power, false) = section.rule else {
                 panic!("{code}");
             };
@@ -1288,8 +1429,8 @@ mod tests {
         };
         let codes = plain.map(|code| (code, true)).into_iter();
         for (code, is_plain) in codes.chain(other.map(|code| (code, false))) {
-            let (code, bare) = split(code).remove(0);
-            let section = Section::new(&code, &bare).unwrap();
+            let code = split(code).remove(0).0;
+            let section = Section::new(&code).unwrap();
             assert_eq!(section.plain.is_some(), is_plain, "{code}");
             let Rule::Fixed(places, power, _) = section.rule else {
                 panic!("{code}");
@@ -1348,7 +1489,7 @@ mod tests {
             fill_count: 2,
             ..Default::default()
         };
-        let section = Section::new("*-0", "0").unwrap();
+        let section = Section::new("*-0").unwrap();
         assert_eq!(section.plain.unwrap().write(5.0, &filled), None);
     }
 
@@ -1380,7 +1521,6 @@ mod tests {
         ];
         let other = [
             "[h]:mm:ss",
-            "mm:ss.0",
             "h:mm A/P",
             "mmmmm-yy",
             "yyy",
@@ -1493,6 +1633,86 @@ mod tests {
         );
         assert_eq!(date("yyyy-mm-dd", 174, -5.0), "-5");
         assert_eq!(date("yyyy-mm-dd", 174, 99999999.0), "99999999");
+    }
+
+    #[test]
+    fn letters_that_are_no_codes_do_not_reach_the_text() {
+        for (code, n, expected) in [
+            ("0 Std", 5.0, "5"),
+            ("0 h", 5.0, "5"),
+            ("#,##0 USD", 1234.5, "1234.5"),
+            ("#,##0.00 USD;[Red]-#,##0.00 USD", -7.25, "-7.25"),
+            ("Standard", 1234.5, "1234.5"),
+            ("0\" h\"", 5.0, "5 h"),
+            ("[h]", 1.5, "36"),
+        ] {
+            assert_eq!(shown(code, n), expected, "{code} {n}");
+        }
+        let date = |code| shown(code, 45_306.604_166_666_664);
+        for (code, expected) in [
+            ("yyyy/m/d(aaa)", "2024/1/15(Mon)"),
+            ("yyyy/m/d\\ \\(aaa\\)", "2024/1/15 (Mon)"),
+            ("m/d aaaa", "1/15 Monday"),
+            ("[$-404]aaaa;@", "Monday"),
+            ("[$-411]m\"月\"d\"日\"(AAA)", "1月15日(Mon)"),
+            ("h:mm AM/PM", "2:30 PM"),
+            ("yyyy\" aaa \"aaa", "2024 aaa Mon"),
+            // The year in the letters of other languages
+            ("DD/MM/AAAA", "2024-01-15 14:30:00"),
+            ("dd\\-mm\\-aa", "2024-01-15 14:30:00"),
+            ("aaaa.mm.dd hh:mm", "2024-01-15 14:30:00"),
+            ("mmm-aa", "2024-01-15 14:30:00"),
+            ("TT.MM.JJJJ", "2024-01-15 14:30:00"),
+            ("dd.mm.rrrr", "2024-01-15 14:30:00"),
+            ("yyyy-mm-ddThh:mm:ssZ", "2024-01-15T14:30:00Z"),
+            ("m/d/yy h:mm a/p", "1/15/24 2:30 P"),
+            ("d\\ \\o\\f mmmm", "15 of January"),
+            ("dd-MM-yyyy h:mm a", "2024-01-15 14:30:00"),
+            ("dd \"de\" mmmm \"de\" aaaa", "2024-01-15 14:30:00"),
+            ("hh:mm:ss,000", "2024-01-15 14:30:00"),
+            ("AM/PM", "PM"),
+            ("[$-411]ggge", "2024-01-15 14:30:00"),
+            ("上午/下午 h\"時\"", "2024-01-15 14:30:00"),
+        ] {
+            assert_eq!(date(code), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn fractions_of_a_second_carry_into_all_fields() {
+        let at = |clock: [f64; 3]| (clock[0] * 3600.0 + clock[1] * 60.0 + clock[2]) / 86_400.0;
+        for (code, n, expected) in [
+            ("[ss].00", at([0.0, 0.0, 8.64]), "08.64"),
+            ("[s].0", at([12.0, 15.0, 40.9]), "44140.9"),
+            ("[mm]:ss.0", at([2.0, 15.0, 59.7]), "135:59.7"),
+            ("[m]:ss.00", at([0.0, 0.0, 59.7]), "0:59.70"),
+            ("[h]:mm:ss.0", at([35.0, 59.0, 59.7]), "35:59:59.7"),
+            // The tenth of a second that this rounds to belongs to the next hour.
+            ("[h]:mm:ss.0", at([59.0, 59.0, 59.996]), "60:00:00.0"),
+            ("hh:mm:ss.0", at([59.0, 59.0, 59.996]), "12:00:00.0"),
+            ("[h]:mm:ss.000", at([59.0, 59.0, 59.996]), "59:59:59.996"),
+            ("mm:ss.0", at([0.0, 59.0, 59.996]), "00:00.0"),
+            ("mm:ss.0", at([0.0, 0.0, 8.64]), "00:08.6"),
+            ("mm:ss.0", 0.02350983796296296, "33:51.3"),
+            ("h:mm:ss.0 AM/PM", at([13.0, 5.0, 7.25]), "1:05:07.3 PM"),
+            (
+                "yyyy-mm-dd hh:mm:ss.000",
+                45_306.604_166_666_664,
+                "2024-01-15 14:30:00.000",
+            ),
+            (
+                "yyyy-mm-dd hh:mm:ss.0",
+                45_306.999_999_9,
+                "2024-01-16 00:00:00.0",
+            ),
+            (
+                "yyyy-mm-dd hh:mm:ss.000",
+                2_958_465.5,
+                "9999-12-31 12:00:00.000",
+            ),
+        ] {
+            assert_eq!(shown(code, n), expected, "{code} {n}");
+        }
     }
 
     #[test]

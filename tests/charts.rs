@@ -276,34 +276,32 @@ fn a_sheet_chart_binds_series_category_and_value() {
         ),
     ));
     let doc = workbook(&[chart]).load("combo.xlsx");
-    let expected = "## Column and line chart: Sales & margin \\*\n\n\
+    let expected = "## Column and line chart: Sales & margin *\n\n\
         Chart 1, Data!C3:J18. Value axis of Revenue: USD million. Categories: Data!$A$2:$A$5. \
         Values: Revenue Data!$B$2:$B$5; Margin Data!$C$2:$C$5.\n\n\
-        | Quarter | Revenue | Margin | Margin (label) |\n\
-        | --- | --- | --- | --- |\n\
-        | Q1 | 10 | 0.1234 | 12.3% |\n\
-        | Q2 |  | 0.2 | 20.0% |\n\
-        | Q3 | 30.5 |  |  |\n\
-        | Q4 | 41.200000000000003 | 0.31 | 31.0% |\n\n# Plan B";
+        | Quarter | Revenue | Margin |\n\
+        | --- | --- | --- |\n\
+        | Q1 | 10 | 12.3% |\n\
+        | Q2 |  | 20.0% |\n\
+        | Q3 | 30.5 |  |\n\
+        | Q4 | 41.2 | 31.0% |\n\n# Plan B";
     assert!(doc.content.contains(expected), "{}", doc.content);
     let source = Source::Sheet {
         sheet: "Data".into(),
         row: Some(3),
     };
     let table = &doc.tables[1];
-    assert_eq!((table.rows, table.columns, &table.source), (5, 4, &source));
-    assert_eq!(
-        table.headers,
-        ["Quarter", "Revenue", "Margin", "Margin (label)"]
-    );
+    assert_eq!((table.rows, table.columns, &table.source), (5, 3, &source));
+    assert_eq!(table.headers, ["Quarter", "Revenue", "Margin"]);
     assert!(table.range.is_none() && table.parent_cell.is_none());
     let cell = |row, column| {
         let mut cells = table.cells.iter().flatten();
         cells
             .find(|c| (c.row, c.column) == (row, column))
-            .map(|c| &*c.text)
+            .map(|c| (&*c.text, c.value.as_deref()))
     };
-    assert_eq!((cell(5, 2), cell(3, 2)), (Some("41.200000000000003"), None));
+    assert_eq!((cell(5, 2), cell(3, 2)), (Some(("41.2", None)), None));
+    assert_eq!(cell(2, 3), Some(("12.3%", Some("0.1234"))));
     let chart = &doc.metadata.fields["charts"][0];
     assert_eq!(chart["kind"], "column, line");
     assert_eq!(chart["title"], "Sales & margin *");
@@ -648,7 +646,7 @@ fn labels_appear_when_they_say_more_than_the_value() {
     );
     let doc = workbook(&[linked]).load("linked.xlsx");
     let expected = "| Category | Output | Output (label) |\n| --- | --- | --- |\n\
-        | North | 0.125 | 0.125 |\n| South | 7 | 700% |";
+        | North | 0.125 | 0.125 |\n| South | 7.000 | 700% |";
     assert!(doc.content.contains(expected), "{}", doc.content);
     // Labels from chosen cells, of which the author removed the second.
     let cells = "<c:extLst><c:ext><c15:showDataLabelsRange val=\"1\"/></c:ext></c:extLst>";
@@ -669,7 +667,7 @@ fn labels_appear_when_they_say_more_than_the_value() {
         .replace("General", "0.0%")
         .replace("</c:plotArea>", "<c:dTable/></c:plotArea>");
     let doc = workbook(&[tabled]).load("tabled.xlsx");
-    let expected = "| North | 12.5 | 1250.0% |\n| South | 7 | 700.0% |";
+    let expected = "| North | 1250.0% |\n| South | 700.0% |";
     assert!(doc.content.contains(expected), "{}", doc.content);
     let doc = workbook(&[pie, same, scaled]).load("labels.xlsx");
     let expected = "## Pie chart: Share\n\nChart 1, Data!C43:J58. Categories: Data!$A$2:$A$6. \
@@ -681,6 +679,81 @@ fn labels_appear_when_they_say_more_than_the_value() {
         let table = format!("| Category | Output |\n| --- | --- |\n| North | {north} |");
         assert!(doc.content.contains(&table), "{}", doc.content);
     }
+}
+
+/// The values of a chart with one series, and the numbers behind them.
+fn numbers(format: &str, values: &[&str]) -> Vec<(String, Option<String>)> {
+    let names: Vec<_> = (0..values.len()).map(|n| format!("N{n}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let parts = [
+        cached("cat", "Data!$A$2:$A$9", "", &names),
+        cached("val", "Data!$B$2:$B$9", format, values),
+    ];
+    let chart = space(&format!(
+        "<c:plotArea><c:barChart>{}</c:barChart></c:plotArea>",
+        series("Output", &parts)
+    ));
+    let doc = workbook(&[chart]).load("numbers.xlsx");
+    let table = doc
+        .tables
+        .iter()
+        .find(|t| t.headers.contains(&"Output".into()));
+    let cells = table.unwrap().cells.as_ref().unwrap().iter();
+    let cells = cells.filter(|c| c.column == 2 && c.row > 1);
+    cells.map(|c| (c.text.clone(), c.value.clone())).collect()
+}
+
+#[test]
+fn numbers_show_as_in_office_and_keep_what_is_stored() {
+    let plain = |format: &str, values: &[&str], shown: &[&str]| {
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|text| ((*text).to_owned(), None))
+            .collect();
+        assert_eq!(numbers(format, values), shown, "{format}");
+    };
+    let behind = |format: &str, values: &[&str], shown: &[(&str, &str)]| {
+        let own = |&(text, number): &(&str, &str)| {
+            let number = Some(number.to_owned()).filter(|number| !number.is_empty());
+            (text.to_owned(), number)
+        };
+        let shown: Vec<_> = shown.iter().map(own).collect();
+        assert_eq!(numbers(format, values), shown, "{format}");
+    };
+    // Fifteen digits, and a text as it is.
+    let long = ["4.4000000000000004", "9.6491228070175433E-2", "1E3", "#N/A"];
+    plain(
+        "General",
+        &long,
+        &["4.4", "0.0964912280701754", "1000", "#N/A"],
+    );
+    behind(
+        "0.0%",
+        &["9.6491228070175433E-2", "0.5", "-0.25"],
+        &[
+            ("9.6%", "0.0964912280701754"),
+            ("50.0%", "0.5"),
+            ("-25.0%", "-0.25"),
+        ],
+    );
+    behind(
+        "#,##0;(#,##0);\"-\"",
+        &["-1234.4", "5000", "0"],
+        &[("(1,234)", "-1234.4"), ("5,000", "5000"), ("0", "")],
+    );
+    behind(
+        "h:mm",
+        &["6.25E-2", "0.5"],
+        &[("1:30", "01:30:00"), ("12:00", "12:00:00")],
+    );
+    // A format that says much less than the drawing: shares of a few percent without decimals, thousands
+    // without a word for it, other words, and years that make one of two days.
+    plain("0%", &["0.004", "0.031"], &["0.004", "0.031"]);
+    plain("#,##0,", &["1234567", "2000"], &["1234567", "2000"]);
+    plain("\"many\"", &["12", "13"], &["12", "13"]);
+    plain("yyyy", &["45292", "45323"], &["45292", "45323"]);
+    // The German name of General. Read as a format it has a second and two days in it.
+    plain("Standard", &["4", "7.5"], &["4", "7.5"]);
 }
 
 #[test]
@@ -973,8 +1046,8 @@ fn names_of_an_author_stay_text() {
             "name=\"*One*\" descr=\"Less&#10;&lt;b&gt;\"",
         )
         .load("names.xlsx");
-    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b\\>. \
-        Categories: Data!$A$2:$A$3. Values: Oil\\|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
+    let expected = "## Column chart: A \\*new\\* plan\n\n\\*One\\*, Data!C3:J18. Alt text: Less \\<b>. \
+        Categories: Data!$A$2:$A$3. Values: Oil|gas Data!$B$2:$B$3.\n\n| Category | Oil\\|gas |";
     assert!(doc.content.contains(expected), "{}", doc.content);
 }
 
@@ -1311,7 +1384,7 @@ fn a_word_chart_leaves_no_trace_in_the_text_around_it() {
         )
     };
     let expected = [
-        "**left** **right**".into(),
+        "**left right**".into(),
         chart("One"),
         chart("Two"),
         "**hidden**".into(),

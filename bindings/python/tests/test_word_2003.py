@@ -118,7 +118,7 @@ def test_text_that_a_style_hides_stays_out_unless_the_run_shows_it(name, tmp_pat
 def test_a_note_holds_all_its_paragraphs_and_the_cells_of_its_table():
     note = f"<w:r><w:footnote>{paragraph('By size:')}{table([paragraph('A'), paragraph('B')])}{paragraph('Net.')}</w:footnote></w:r>"
     doc = read(paragraph(run("Prices.") + note) + paragraph("Next."))
-    assert doc.content == "Prices.[^1]\n\n[^1]: By size:\n\n    A\n\n    B\n\n    Net.\n\nNext."
+    assert doc.content == "Prices.[^1]\n\n[^1]: By size:  \n    A  \n    B  \n    Net.\n\nNext."
 
 
 def test_labels_of_lists_and_numbered_headings():
@@ -152,6 +152,15 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
 
     body = run("5 ") + drawn("Symbol", "m") + run("g, 6 ") + drawn("WP MathA", "\uf046") + drawn("Arial", "g")
     assert read(paragraph(body)).content == "5 μg, 6 µg"
+    # No font is called Wingdings2. Word takes another one, which has letters if the file does not say symbols.
+    fonts = "".join(
+        f'<w:font w:name="{name}"><w:charset w:val="{kind}"/></w:font>'
+        for name, kind in [("Wingdings2", "00"), ("Wingdings3", "02"), ("Wingdings 2", "00")]
+    )
+    body = drawn("Wingdings2", "_ Chair, \uf052 Bed ") + drawn("Wingdings3", "h") + drawn("Wingdings 2", "R")
+    data = f"<w:wordDocument {SPACES}><w:fonts>{fonts}</w:fonts><w:body>{paragraph(body)}</w:body></w:wordDocument>"
+    shown = doctwill.load_bytes("a.xml", data.encode()).content
+    assert shown.replace("\\", "") == "_ Chair, ☑ Bed ↑☑"
 
 
 def test_signs_of_an_unknown_symbol_font_are_no_letters():

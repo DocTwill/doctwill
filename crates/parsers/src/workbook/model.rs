@@ -2,6 +2,7 @@
 //!
 //! The reader of `load()` decides what shows, where a table ends and how a value is written. This
 //! keeps its answers, so that passages never say something else than the document does.
+use super::formula::Marks;
 use crate::{
     bands::{Band, Hiding},
     folders,
@@ -50,6 +51,8 @@ pub(crate) struct Formula {
     pub array_end: Option<(u32, u32)>,
     at: u32,
     len: u32,
+    /// The same for all copies of a formula, from the time when the sheets are read.
+    pub(super) mark: [u32; 2],
 }
 
 /// What a style tells about the part a cell plays.
@@ -412,6 +415,7 @@ impl Book {
             array_end,
             at: sheet.code.len() as u32,
             len: text.len() as u32,
+            mark: [0; 2],
         });
         sheet.code.push_str(text);
     }
@@ -538,7 +542,12 @@ impl Book {
     }
 
     pub fn close(&mut self, hidden: HashMap<String, Hidden>, from_1904: bool) {
+        let marks = Marks::default();
         for sheet in &mut self.sheets {
+            for formula in &mut sheet.formulas {
+                let text = &sheet.code[formula.at as usize..][..formula.len as usize];
+                formula.mark = marks.of(text, (formula.row, formula.column));
+            }
             sheet.merged.sort_unstable_by_key(|m| (m.start, m.end));
             if hidden
                 .get(&sheet.name)

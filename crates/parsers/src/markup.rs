@@ -14,7 +14,9 @@ pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
-use doctwill_core::{Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, scripts};
+use doctwill_core::{
+    Builder, Error, Kind, Limits, Merge, ParentCell, Result, Source, marks, scripts,
+};
 use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
@@ -189,6 +191,9 @@ struct Words<'a> {
     places: Vec<usize>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
+    /// Tell the signs around words that look different from the words of the file, for a writer that
+    /// escapes these.
+    marks: bool,
     /// Where the mark of the last entry of a list begins and ends
     mark: (usize, usize),
 }
@@ -197,7 +202,16 @@ impl Words<'_> {
     fn with_links() -> Self {
         Self {
             links: true,
+            marks: true,
             ..Self::default()
+        }
+    }
+
+    /// Adds a sign that says how the words beside it look. A blank is none, and folds with others.
+    fn sign(&mut self, sign: &str) {
+        match self.marks && !sign.trim().is_empty() {
+            true => marks::put(&mut self.text, sign),
+            false => self.text.push_str(sign),
         }
     }
 
@@ -256,7 +270,10 @@ impl Words<'_> {
     }
 
     fn finish(self) -> String {
-        scripts::tagged(&self.lines()).into_owned()
+        match self.marks {
+            true => self.lines(),
+            false => scripts::tagged(&self.lines()).into_owned(),
+        }
     }
 
     /// The text with the marks of [`scripts`] around what is raised and lowered in it.
@@ -507,7 +524,8 @@ impl<'a> Node<'a> {
             _ if matches!(self, Self::Html(_)) => elements::signs(tag),
             _ => ("", ""),
         };
-        words.text.push_str(start);
+        words.sign(start);
+        let opened = words.text.len();
         let mut index = 0;
         // A list in the cell of a table has a mark for each line.
         let mut marks = lists::Marks::of(self).filter(|_| !words.links);
@@ -538,10 +556,10 @@ impl<'a> Node<'a> {
             words.text.push_str(close);
             index += 1;
         }
-        if !start.is_empty() && words.text.len() == begin + start.len() {
+        if !start.is_empty() && words.text.len() == opened {
             words.text.truncate(begin);
         } else {
-            words.text.push_str(end);
+            words.sign(end);
         }
         if let Self::Xml(n) = self
             && depth > 0
@@ -561,17 +579,24 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The text of a cell, with the marks of [`scripts`]. Tables inside go to `children`.
+    /// The text of a cell or a caption, with the marks of [`scripts`] and [`marks`]. Tables inside go to
+    /// `children`.
     fn cell(&self, children: &mut Vec<Self>) -> Result<String> {
-        let mut words = Words::default();
+        let mut words = Words {
+            marks: true,
+            ..Words::default()
+        };
         self.text(&mut words, 0)?;
         children.append(&mut words.tables);
         Ok(words.lines())
     }
 
-    /// The same for a caption or another text that is no cell.
+    /// The same as it is written, for a text that no writer escapes.
     fn value(&self, children: &mut Vec<Self>) -> Result<String> {
-        Ok(scripts::tagged(&self.cell(children)?).into_owned())
+        let mut words = Words::default();
+        self.text(&mut words, 0)?;
+        children.append(&mut words.tables);
+        Ok(words.finish())
     }
 
     /// The text of a paragraph, where links keep their targets.
@@ -932,8 +957,7 @@ impl Plan {
             element: out.doc.blocks.len() + 1,
         };
         if !self.caption.is_empty() {
-            let caption = scripts::tagged(&self.caption);
-            out.block(&caption, Kind::Caption, source.clone(), None)?;
+            out.prose(&self.caption, Kind::Caption, source.clone(), None)?;
         }
         if self.rows.is_empty() || self.columns == 0 {
             return Ok(());

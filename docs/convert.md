@@ -59,7 +59,9 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 | `"json"` | `str` | The document model of `Document.to_dict()` with its `schema_version`: content, blocks with their sources, tables, metadata, warnings. |
 | `"chunks"` or `"chunk"` | `list[dict]` | Passages of at most `size` tokens, below. |
 
-XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. The rows that name the columns of a table, its `header_rows`, have `<th>` cells in HTML and `header="true"` in XML. A title above them has neither, and so has each row of a table without names. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
+In Markdown a sign of the file that a reader would take for a mark has a backslash: `(12)\*(13)\*(14)`, `\# 5`, `\<draft>`. Every other sign stays as it is, as in `5 * 3`, `snake_case`, `R&D` and `p < 0.05`.
+
+XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
 
 ## Chunks
 
@@ -210,7 +212,7 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `list` | `ordered` | `item` elements |
 | `item` | `number` | Entry text, then nested lists |
 | `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
-| `row` | `number` (sheet or file row), `header` for a row that names the columns | `cell` elements |
+| `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
 | `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |

@@ -9,7 +9,7 @@
 use super::package::{self, Edits, Package};
 use crate::services::Session;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use doctwill_core::{Block, Builder, Error, Format, Limits, ParentCell, Result, Source};
+use doctwill_core::{Block, Builder, Error, Format, Limits, ParentCell, Result, Source, marks};
 use memchr::memmem;
 use quick_xml::escape::escape;
 use roxmltree::Node;
@@ -168,10 +168,10 @@ impl Chunks {
             }
             kept.push_str(&rest[..at]);
             found.push(idx);
-            rest = tail;
+            rest = marks::close_up(&mut kept, tail);
         }
         kept.push_str(rest);
-        if !found.is_empty() && kept.trim_matches(['#', '*', '-', ' ', '\n']).is_empty() {
+        if !found.is_empty() && marks::bare(&kept) {
             kept.clear();
         }
         (Cow::Owned(kept.trim().to_owned()), found)

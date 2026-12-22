@@ -631,16 +631,42 @@ pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
 /// The text with marks in place of the tags that DocTwill writes. Any other tag stays, and so does one
 /// without its partner on the same line.
 pub fn untagged(text: &str) -> Cow<'_, str> {
+    untag(text, false)
+}
+
+/// The same for Markdown, where a tag behind a backslash is a text of the file. The backslashes stay.
+pub fn untagged_markdown(text: &str) -> Cow<'_, str> {
+    untag(text, true)
+}
+
+/// The same without the backslashes.
+pub fn unescaped(text: &str) -> Cow<'_, str> {
+    let marked = untag(text, true);
+    match crate::plain::unescape(&marked) {
+        Some(text) => text.into(),
+        None => marked,
+    }
+}
+
+fn untag(text: &str, escapes: bool) -> Cow<'_, str> {
     if !text.contains("<su") {
         return text.into();
     }
+    // An even number of backslashes stands for signs of their own.
+    let escaped = |line: &str, at: usize| {
+        let before = line.as_bytes()[..at].iter().rev();
+        escapes && before.take_while(|b| **b == b'\\').count() % 2 == 1
+    };
     let mut out = String::with_capacity(text.len());
     let mut tags: Vec<(usize, &str, Option<&str>)> = Vec::new();
     let mut open: Vec<(usize, Script)> = Vec::new();
     for line in text.split_inclusive('\n') {
         tags.clear();
         open.clear();
-        for (at, _) in line.match_indices('<') {
+        for (at, _) in line
+            .match_indices('<')
+            .filter(|(at, _)| !escaped(line, *at))
+        {
             for script in [Script::Raised, Script::Lowered] {
                 let ([start, end], [first, last]) = (script.tags(), script.marks());
                 if line[at..].starts_with(start) {
