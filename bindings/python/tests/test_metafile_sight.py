@@ -257,7 +257,7 @@ CLIPS = {
     ],
     "own rectangle": [
         narrow(20, 20, "SEENa", 0, 0, 100, 60),
-        narrow(100, 60, "LEAKa and more", 0, 60, 160, 100),
+        narrow(100, 60, "LEAKa", 0, 60, 140, 100),
         narrow(200, 100, "LEAKb", 0, 100, 50, 140),
     ],
     "widths that are not stored": [
@@ -278,6 +278,67 @@ def test_a_line_that_the_clip_cuts_keeps_the_runs_before(tmp_path):
     doc = check(records, tmp_path)
     assert doc.content == "SEENa SEENb"
     assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+
+
+def spaced(x, y, text, *widths):
+    """A run whose letters are this wide."""
+    return run(x, y, text)[: -4 * len(text)] + pack(f"{len(text)}I", *widths)
+
+
+def wide(x, y, text):
+    """One record of a WMF with letters 10 units wide."""
+    return (
+        0x0A32,
+        pack("hhHH", y, x, len(text), 0) + text + bytes(len(text) % 2) + pack("h", 10) * len(text),
+    )
+
+
+CUT = {
+    "at the right": ("SEENa SEENb", [clip(0, 0, 155, 160), run(20, 20, "SEENa SEENb LEAKa LEAKb")]),
+    "at the left": ("SEENa", [clip(115, 0, 320, 160), run(20, 20, "LEAKa LEAKb SEENa")]),
+    "at both ends": ("SEENa", [clip(75, 0, 135, 160), run(20, 20, "LEAKa SEENa LEAKb")]),
+    "in the middle": ("SEENa SEENb", [exclude(75, 0, 135, 160), run(20, 20, "SEENa LEAKa SEENb")]),
+    "by its own rectangle": ("SEENa", [narrow(20, 20, "SEENa LEAKa", 0, 0, 100, 60)]),
+    "by two regions": (
+        "SEENa SEENb",
+        [region(COPY, (0, 0, 75, 160), (75, 0, 155, 160)), run(20, 20, "SEENa SEENb LEAKa")],
+    ),
+    # Letters of a script without spaces stand for themselves.
+    "between ideographs": ("SEENa 表示文", [clip(0, 0, 112, 160), run(20, 20, "SEENa 表示文字LEAKa")]),
+    "along its height": ("", [clip(0, 0, 320, 27), run(20, 20, "LEAKa LEAKb")]),
+    "unmeasured": ("", [clip(0, 0, 90, 160), unmeasured(10, 20, "LEAKa LEAKb LEAKc")]),
+    # The word that comes first in the record may stand at the other end.
+    "with Hebrew": ("", [clip(0, 0, 75, 160), run(20, 20, "LEAKa \u05d0\u05d1\u05d2")]),
+    "turned by a mark": ("", [clip(0, 0, 85, 160), run(20, 20, "LEAKa \u202eLEAKb")]),
+    "read from the right": ("", [clip(0, 0, 75, 160), run(20, 20, "LEAKa LEAKb", options=0x80)]),
+    "with letters on one spot": (
+        "SEENa",
+        [clip(0, 0, 90, 160), spaced(20, 20, "LEAKa SEENa LEAKb", *[0] * 6, *[10] * 11)],
+    ),
+    "and painted over": (
+        "",
+        [clip(0, 0, 155, 160), run(20, 20, "LEAKa LEAKb LEAKc"), box(75, 0, 135, 60)],
+    ),
+    "and white on white": ("", [CLEAR, clip(0, 0, 90, 160), ink(0xFFFFFF), run(20, 20, "LEAKa LEAKb")]),
+}
+
+
+@pytest.mark.parametrize("name", CUT)
+def test_the_words_inside_come_out_of_a_run_that_is_cut(name, tmp_path):
+    words, records = CUT[name]
+    doc = check(records, tmp_path)
+    assert doc.content == words
+    left = (
+        "The text of a picture is not read: parts of it"
+        if not words
+        else "Left out 1 run of text in a picture: it"
+    )
+    assert doc.warnings[0] == f"{left} may be hidden."
+
+
+def test_the_words_inside_come_out_of_a_wmf_too(tmp_path):
+    records = [(0x0416, rect(0, 0, 155, 160)), wide(20, 20, b"SEENa SEENb LEAKa LEAKb")]
+    assert check(records, tmp_path, "wmf").content == "SEENa SEENb"
 
 
 COLOURS = {

@@ -25,6 +25,13 @@ const EDGE: f32 = 0.1;
 /// where it fills a slide of ten inches. No one can read them there.
 const SMALL: f32 = 1. / 720.;
 
+/// A letter that is read from right to left, or a mark that turns the direction.
+fn turns(c: char) -> bool {
+    crate::pdf_evidence::right_to_left(c)
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+        || c >= '\u{10000}'
+}
+
 fn meet(a: Span, b: Span) -> Option<Span> {
     let both = [
         a[0].max(b[0]),
@@ -1073,6 +1080,88 @@ impl Drawing<'_> {
         }
         below
     }
+    /// Whether the clips in force surely show these letters.
+    pub(super) fn clear(&self, body: Body) -> bool {
+        let beside = self.scene.as_ref().and_then(|s| s.beside.as_ref());
+        body.span().is_some_and(|span| {
+            self.dc.shows.shows(span)
+                && self.dc.meta.shows(span)
+                && beside.is_none_or(|b| b.clip.shows(span))
+        })
+    }
+    /// The words that surely show of a run that a clip cuts, with the place of each part, and the
+    /// letters that are left. Nothing shows for sure unless the record says how far each letter
+    /// advances and the letters follow each other from left to right. An ideograph is a word.
+    pub(super) fn uncut(
+        &self,
+        letters: &str,
+        advances: &[Point],
+        body: Body,
+        fits: impl Fn(Body) -> bool,
+    ) -> (Vec<(std::ops::Range<usize>, Body)>, String) {
+        let whole: f32 = advances.iter().map(|a| a.x).sum();
+        let placed = letters.chars().count() == advances.len()
+            && advances.iter().all(|a| a.x >= 0. && a.y == 0.)
+            && whole > 0.
+            && !letters.chars().any(turns);
+        if !placed || self.tracing() {
+            return Default::default();
+        }
+        // Each word: where it begins and ends among the letters, and along the baseline.
+        let mut words: Vec<(std::ops::Range<usize>, [f32; 2])> = Vec::new();
+        let (mut at, mut open) = (0., false);
+        for ((i, c), advance) in letters.char_indices().zip(advances) {
+            let from = at;
+            at += advance.x * body.length / whole;
+            if c.is_whitespace() {
+                open = false;
+                continue;
+            }
+            let alone = c >= '\u{2e80}';
+            match words.last_mut().filter(|_| open && !alone) {
+                Some((word, along)) => (word.end, along[1]) = (i + c.len_utf8(), at),
+                None => words.push((i..i + c.len_utf8(), [from, at])),
+            }
+            open = !alone;
+        }
+        let part = |[from, to]: [f32; 2]| Body {
+            start: Point::from_xy(
+                body.start.x + body.along.x * from,
+                body.start.y + body.along.y * from,
+            ),
+            length: to - from,
+            ..body
+        };
+        let shows =
+            |along| Some(part(along)).filter(|&b| b.length > 0. && self.clear(b) && fits(b));
+        let mut parts: Vec<(std::ops::Range<usize>, Body)> = Vec::new();
+        let (mut from, mut rest, mut kept) = (None, String::new(), 0);
+        for (word, along) in words {
+            // Words that show side by side stay together.
+            let joined = from.and_then(|from| shows([from, along[1]]));
+            if let Some((body, last)) = joined.zip(parts.last_mut()) {
+                (last.0.end, last.1) = (word.end, body);
+            } else if let Some(body) = shows(along) {
+                rest.push_str(&letters[kept..word.start]);
+                from = Some(along[0]);
+                parts.push((word.clone(), body));
+            } else {
+                from = None;
+                continue;
+            }
+            kept = word.end;
+        }
+        rest.push_str(&letters[kept..]);
+        (parts, rest)
+    }
+    /// Letters of a run that no clip surely shows.
+    pub(super) fn concealed(&mut self, letters: String) {
+        if let Some(scene) = &mut self.scene
+            && !letters.trim().is_empty()
+        {
+            scene.hidden.push(letters);
+        }
+    }
     /// A run of text is drawn over so many areas and its background. `body` is as long as its
     /// letters may be, and `fits` says whether the record's own rectangle holds them.
     pub(super) fn lettered(&mut self, piece: words::Piece, body: Body, fits: bool, below: usize) {
@@ -1080,14 +1169,7 @@ impl Drawing<'_> {
         // Text paints its background unless a record says otherwise. Not every viewer keeps to
         // that, so without a record the letters have to show both ways.
         let (opaque, told) = (self.dc.opaque, self.dc.told);
-        let span = body.span();
-        let shows = |span: &Span| {
-            let beside = self.scene.as_ref().and_then(|s| s.beside.as_ref());
-            self.dc.shows.shows(*span)
-                && self.dc.meta.shows(*span)
-                && beside.is_none_or(|b| b.clip.shows(*span))
-        };
-        let shown = span.filter(shows);
+        let shown = body.span().filter(|_| self.clear(body));
         let Some(scene) = &mut self.scene else {
             return;
         };

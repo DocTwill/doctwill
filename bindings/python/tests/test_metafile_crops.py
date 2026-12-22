@@ -220,6 +220,12 @@ def test_a_crop_in_a_binary_deck_leaves_the_part_that_shows(side, words):
         assert "SEEN" not in doc.content and "LEAK" not in str(doc.to_dict()) and HIDDEN in doc.warnings
 
 
+def test_a_crop_leaves_the_whole_words_of_a_run(tmp_path):
+    drawing = emf(FONT, run(20, 20, "SEENa SEENb LEAKa LEAKb"))
+    doc = check(cropped(drawing, 'r="50000"'), tmp_path, "SEENa", "SEENb")
+    assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+
+
 def test_only_a_place_that_shows_a_picture_cuts_it():
     """A hidden slide that crops a picture takes nothing from the slide that shows all of it."""
     whole, half, none = (
