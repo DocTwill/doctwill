@@ -12,7 +12,7 @@
 //! and no other text of its size goes on beside it. The mark of a note can stand
 //! a word space behind its word. Numbers of fractions, small capitals,
 //! initials, labels, phrases and the text of scans are no such runs.
-use super::text::scripts::own_word;
+pub use super::text::scripts::own_word;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::text::rtl_detector::is_rtl_text;
@@ -553,9 +553,7 @@ pub(crate) fn find(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Sc
         let Some((base, before)) = word(&all, &rows, group) else {
             continue;
         };
-        // A label or a title that is set higher than the name before it.
-        let label = || !before && own_word(all[base].text, own.iter().map(|run| run.text));
-        if label() || goes_on(&all, &rows, group, base) {
+        if goes_on(&all, &rows, group, base) {
             continue;
         }
         for i in group.runs.clone() {

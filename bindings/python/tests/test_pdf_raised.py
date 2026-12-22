@@ -76,8 +76,11 @@ def read(tmp_path, *content):
         ),
         ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
         ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
+        ([body(b"the loss V"), down(b"out"), body(b" is")], "the loss V<sub>out</sub> is"),
+        # a word of its own keeps its blank
+        ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
     ],
-    ids=["power", "unit", "negative", "formula", "note", "amount", "authors", "before", "apart"],
+    ids="power unit negative formula note amount authors before apart index title".split(),
 )
 def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
     text = read(tmp_path, runs(72, 700, *line))
@@ -145,10 +148,8 @@ def test_a_mark_in_a_cell(tmp_path):
         [body(b"Total sum"), up(b"net", 7, 4, 6), body(b" of the year")],
         # a line of small print behind a large word
         [body(b"Total"), up(b"all sums in thousands of dollars", 7, 4)],
-        # a title behind a name
-        [body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of the works")],
     ],
-    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line", "title"],
+    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line"],
 )
 def test_other_small_runs_stay_plain(tmp_path, line):
     text = read(tmp_path, runs(72, 700, *line))

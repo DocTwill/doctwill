@@ -9,7 +9,7 @@
 //! nothing but the run stands there in the text. All other runs stay as they
 //! are: a wrong mark is worse than none.
 use doctwill_core::{Block, Document, Kind, Source};
-use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
+use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -537,9 +537,13 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         if signs(between) != signs(&run.after) || ends > 1 {
             return None;
         }
-        // The space right before the run goes, but none inside the signs.
-        let blank = between.trim_end_matches(|c| filler(c) && !unseen(c));
-        space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
+        // The space right before the run goes, but none inside the signs and
+        // none before a word: "TERT High", "Ann Smith Director".
+        let own = content[text.clone()].trim_start_matches('*');
+        if !own_word(&content[..word], std::iter::once(own)) {
+            let blank = between.trim_end_matches(|c| filler(c) && !unseen(c));
+            space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
+        }
     }
     Some(Mark {
         space,
