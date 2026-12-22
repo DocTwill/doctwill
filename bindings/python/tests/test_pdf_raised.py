@@ -9,6 +9,8 @@ that the page also shows on the line stay as they are.
 
 import doctwill
 import pytest
+import test_raised_text as common
+from test_pdf_paint import canvas
 from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
 
 BODY = 12
@@ -76,8 +78,23 @@ def read(tmp_path, *content):
         ),
         ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
         ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
+        ([body(b"the loss V"), down(b"out"), body(b" is")], "the loss V<sub>out</sub> is"),
+        # a word of its own keeps its blank
+        ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
     ],
-    ids=["power", "unit", "negative", "formula", "note", "amount", "authors", "before", "apart"],
+    ids=[
+        "power",
+        "unit",
+        "negative",
+        "formula",
+        "note",
+        "amount",
+        "authors",
+        "before",
+        "apart",
+        "index",
+        "title",
+    ],
 )
 def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
     text = read(tmp_path, runs(72, 700, *line))
@@ -126,6 +143,57 @@ def test_a_mark_in_a_cell(tmp_path):
         assert own.count("<su") == own.count("</su") and own == own.strip(), text
 
 
+def ruled(tmp_path, rows, edges=(72, 262, 432), **options):
+    """A table with lines around its cells: `^3^` stands raised and `~2~` lowered. A text that is
+    alone in its row has all columns."""
+    top, height = 700, 24
+    ys = [top - height * n for n in range(len(rows) + 1)]
+    lines = [(edges[0], y, edges[-1], y) for y in ys]
+    for y, row in zip(ys, rows, strict=False):
+        inner = edges if len(row) > 1 else (edges[0], edges[-1])
+        lines += [(x, y - height, x, y) for x in inner]
+    rules = b"".join(b"%d %d m %d %d l S\n" % line for line in lines)
+    kinds = {"sup": up, "sub": down, None: body}
+    cells = [
+        runs(x + 6, y - 16, *(kinds[kind](part.encode()) for part, kind in common.pieces(text)))
+        for y, row in zip(ys, rows, strict=False)
+        for x, text in zip(edges, row, strict=False)
+    ]
+    return load(tmp_path, rules, *cells, **options)
+
+
+def test_a_table_gives_what_it_gives_in_every_other_format(tmp_path):
+    doc = ruled(tmp_path, common.ROWS, include_table_cells=True)
+    assert common.MARKDOWN in doc.content, doc.content
+    [table] = doc.tables
+    assert table["headers"] == common.VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in common.VALUES for text in row]
+
+
+def test_the_stars_of_two_cells_are_no_emphasis(tmp_path):
+    rows = [
+        ["Factors of the model"],
+        ["Age", "1.04 [1.02-1.06]^*^", "-0.32^**^", "0.51^**^"],
+        ["Height", "2.68 [1.41-5.09]^*^", "-0.17^**^", "0.48"],
+        ["Mass", "1.75 [1.01-3.04]", "0.21", "0.06"],
+    ]
+    content = ruled(tmp_path, rows, (72, 162, 292, 362, 432)).content
+    assert (
+        "<td>1.04 [1.02-1.06]<sup>*</sup></td><td>-0.32<sup>**</sup></td><td>0.51<sup>**</sup></td>"
+        in content
+    ), content
+    assert "<td>-0.17<sup>**</sup></td><td>0.48</td>" in content, content
+
+
+def test_passages_and_search_text_of_a_table(tmp_path):
+    ruled(tmp_path, common.ROWS)
+    [result] = doctwill.ingest(str(tmp_path / "raised.pdf"))
+    text = "\n".join(packet["text"] for packet in result.chunks)
+    assert common.MARKDOWN in text, text
+    search = "\n".join(unit["text"] for packet in result.chunks for unit in packet.units)
+    assert "<" not in search and "Area, m2" in search and "CO2 in air  10^3" in search, search
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -145,14 +213,54 @@ def test_a_mark_in_a_cell(tmp_path):
         [body(b"Total sum"), up(b"net", 7, 4, 6), body(b" of the year")],
         # a line of small print behind a large word
         [body(b"Total"), up(b"all sums in thousands of dollars", 7, 4)],
-        # a title behind a name
-        [body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of the works")],
     ],
-    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line", "title"],
+    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line"],
 )
 def test_other_small_runs_stay_plain(tmp_path, line):
     text = read(tmp_path, runs(72, 700, *line))
     assert "<su" not in text, text
+
+
+def test_a_raised_sign_is_no_ornament(tmp_path):
+    """The mark of a note at the end of its line, before its note, and behind a number that bears it."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Open from 8 to 19"), up(b"*")),
+        runs(72, 640, body(b"John Miller"), up(b"1"), up(b","), up(b"*")),
+        runs(72, 580, body(b"The members of the board, all of them")),
+        runs(72, 520, body(b"The table is made of Corian"), up(b"\xae")),
+        runs(72, 120, up(b"*", 6, 3), (b"Corresponding author. Tel.: 251", 9, 0, 3)),
+        runs(72, 100, up(b"#", 6, 3), (b"Both of them did the same work", 9, 0, 0)),
+    )
+    assert "8 to 19<sup>*</sup>" in text and "John Miller<sup>1,*</sup>" in text, text
+    assert "<sup>*</sup> Corresponding author" in text and "<sup>#</sup>Both of them" in text, text
+    # The sign of a trade mark is raised by custom.
+    assert "made of Corian\xae" in text, text
+
+
+def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path):
+    path = tmp_path / "heading.pdf"
+    page = canvas(path)
+    text = page.beginText(72, 700)
+    # Two looks in one line: the second run begins with a blank.
+    for font, size, rise, part in [
+        ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
+        ("Helvetica-Bold", 20, 0, " by Ann Lee"),
+        ("Helvetica-Bold", 11, 8, "*"),
+    ]:
+        text.setFont(font, size)
+        text.setRise(rise)
+        text.textOut(part)
+    text.setRise(0)
+    page.drawText(text)
+    page.setFont("Helvetica", 11)
+    for n in range(6):
+        page.drawString(
+            72, 660 - 14 * n, f"The members of the board, all {n + 7} of them, met in the harbour."
+        )
+    page.save()
+    content = doctwill.load(path).content
+    assert content.startswith("# The Summer Book by Ann Lee<sup>*</sup>\n"), content
 
 
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
