@@ -581,6 +581,8 @@ def warmups(args, rows):
         )
     inside = {r["sha256"] for r in source_rows(args.corpus)} | {r["sha256"] for r in rows}
     every = source_rows(args.warmup_corpus)
+    if args.warm_seconds:
+        return [r for r in every if r["sha256"] not in inside]
     chosen = []
     for fmt in WARMUP_FORMATS:
         pool = [r for r in every if r["format"] == fmt]
@@ -1036,7 +1038,11 @@ def run_pass(args, plan, engine, k, rows, load):
     judged = Judged(load, journal, args.busy)
     summary_path = folder / f"pass{k}.json"
     events = args.out / "events.jsonl"
-    files = [r for r in file_order(rows, k) if engine not in PDF_ONLY or r["format"] == "pdf"]
+    files = [
+        r
+        for r in file_order(rows, k)
+        if (engine not in PDF_ONLY or r["format"] == "pdf") and engine not in r.get("skip", ())
+    ]
     done = read_jsonl(journal)
     measured = {d["file"] for d in done if d["attempt"] == 1}
     todo = [r for r in files if r["file"] not in measured]
@@ -1083,19 +1089,32 @@ def run_pass(args, plan, engine, k, rows, load):
         w = Worker(args, engine, folder / f"pass{k}.log")
         load.attach(w.proc.pid, loads)
         warm_ms = []
-        for p in warm:
+        warm_from = time.monotonic()
+        for p in list(warm):
+            if args.warm_seconds and warm_ms and time.monotonic() - warm_from >= args.warm_seconds:
+                break
             try:
                 answer = w.ask(p, args.timeout)
             except (TimeoutError, EOFError, MemoryError) as exc:
                 w.stop()
                 load.detach()
+                if args.warm_seconds and len(summary.setdefault("warm_dropped", [])) < 5:
+                    # this reader stopped on it here: a new process, without that file
+                    summary["warm_dropped"].append({"at": len(warm_ms), "why": type(exc).__name__})
+                    warm.remove(p)
+                    return start()
                 raise RuntimeError(f"{engine} failed on warm-up file {p.name}: {type(exc).__name__}") from exc
             warm_ms.append({"file": p.name, "ms": answer.get("ms"), "status": answer.get("status")})
+            if len(warm_ms) == 1:  # from the start of the process to the end of its first document, a warm-up file
+                first_doc_ms = round((time.monotonic() - w.started) * 1000, 1)
         record = {
             "time": now(),
             "setup_ms": w.ready.get("setup_ms"),
             "ready_wall_ms": w.ready["wall_ms"],
-            "warmup": warm_ms,
+            "first_doc_wall_ms": first_doc_ms if warm_ms else None,
+            "first_doc": warm_ms[0]["file"] if warm_ms else None,
+            "warmup": [x["ms"] for x in warm_ms] if args.warm_seconds else warm_ms,
+            "warmup_not_ok": sum(x["status"] != "ok" for x in warm_ms),
             "warm_wall_ms": round((time.monotonic() - w.started) * 1000, 1),
             "version": w.ready.get("version"),
             "settings": w.ready.get("settings"),
@@ -1837,6 +1856,13 @@ def main():
     p.add_argument("--busy", type=float, default=1.0, help="Cores other processes may use")
     p.add_argument("--min-free-gib", type=float, default=8.0)
     p.add_argument("--probe", type=float, default=15.0, help="Seconds of load measured before a pass")
+    p.add_argument(
+        "--warm-seconds",
+        type=float,
+        default=0,
+        help="Warm up on every file of --warmup-corpus, in its order, until this many seconds have passed; files that "
+        "are in the corpus are left out (default: one file of each common format)",
+    )
     p.add_argument("--settle", type=float, default=30.0, help="Seconds of quiet before a paused run goes on")
     p.add_argument("--wait-quiet", action="store_true", help="Wait for quiet instead of refusing to start")
     p.add_argument("--retries", type=int, default=2, help="New attempts for a file timed beside other work")

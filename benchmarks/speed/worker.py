@@ -62,8 +62,9 @@ SETTINGS = {
         "ocr": "do_ocr=False",
         "tables": "do_table_structure=True, default TableFormer mode",
         # Docling's AcceleratorOptions default to 4 threads and recommend the number of physical cores; the Macs and
-        # the Grace machine used here have no simultaneous multithreading, so that is os.cpu_count().
-        "threads": os.cpu_count(),
+        # the Grace machine used here have no simultaneous multithreading, so that is os.cpu_count() there. A machine
+        # with two hardware threads per core (an AWS m7i.2xlarge: 8 vCPU on 4 cores) gets its cores.
+        "threads": None,  # physical_cores(), set below
     },
     "markitdown": {
         "call": "MarkItDown(enable_plugins=False).convert_local(path).markdown",
@@ -91,6 +92,26 @@ PICTURE_METADATA = re.compile(
 
 def has_text(text):
     return any(ch.isalnum() for ch in PICTURE_METADATA.sub("", PLACEHOLDER.sub("", text)))
+
+
+def physical_cores():
+    """Cores, each counted once however many hardware threads it runs (SMT): on Linux the distinct sets of
+    /sys/devices/system/cpu/cpu*/topology/core_cpus_list, on macOS hw.physicalcpu, else os.cpu_count()."""
+    found = set()
+    for name in ("core_cpus_list", "thread_siblings_list"):
+        found = {p.read_text().strip() for p in Path("/sys/devices/system/cpu").glob(f"cpu[0-9]*/topology/{name}")}
+        if found:
+            return len(found)
+    if sys.platform == "darwin":
+        import subprocess
+
+        done = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.physicalcpu"], capture_output=True, text=True, check=False)
+        if done.stdout.strip().isdigit():
+            return int(done.stdout.strip())
+    return os.cpu_count()
+
+
+SETTINGS["docling"]["threads"] = physical_cores()
 
 
 class _Usage(ctypes.Structure):
@@ -393,8 +414,10 @@ def version(engine):
     return importlib.metadata.version(engine.split("-")[0])
 
 
-def batch(engine, device, folder, workers, answer):
-    """Run the engine's own interface for many files over a folder and report each document as it finishes."""
+def batch(engine, device, folder, workers, answer, concurrency=None):
+    """Run the engine's own interface for many files over a folder and report each document as it finishes.
+    `workers` is DocTwill's; `concurrency`, when given, is Xberg's documents at once (max_concurrent_extractions),
+    else its default."""
     paths = sorted(p for p in Path(folder).iterdir() if p.is_file() and not p.name.startswith("."))
     if engine in PDF_ONLY:
         paths = [p for p in paths if p.suffix.lower() == ".pdf"]
@@ -447,7 +470,12 @@ def batch(engine, device, folder, workers, answer):
 
         import xberg
 
-        config = xberg.ExtractionConfig(output_format="markdown", disable_ocr=True, use_cache=False)
+        config = xberg.ExtractionConfig(
+            output_format="markdown",
+            disable_ocr=True,
+            use_cache=False,
+            **({} if concurrency is None else {"max_concurrent_extractions": concurrency}),
+        )
         inputs = [{"kind": "uri", "uri": str(p)} for p in paths]
         result = asyncio.new_event_loop().run_until_complete(xberg.extract_batch(inputs, config=config))
         failed = {e.index: e for e in result.errors}
@@ -472,6 +500,9 @@ def main():
     p.add_argument("--device", default="auto", help="Docling accelerator: auto, cpu or mps")
     p.add_argument("--folder", help="Run the engine's own batch interface over this folder")
     p.add_argument("--workers", type=int, default=4, help="Workers for DocTwill's batch interface")
+    p.add_argument(
+        "--concurrency", type=int, help="Documents at once for Xberg's batch interface (default: Xberg's own)"
+    )
     args = p.parse_args()
     out = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)  # library prints must not reach the answer channel
@@ -484,7 +515,7 @@ def main():
     if args.folder:
         answer(event="ready", version=version(args.engine), pid=os.getpid())
         began = time.perf_counter_ns()
-        batch(args.engine, args.device, args.folder, args.workers, answer)
+        batch(args.engine, args.device, args.folder, args.workers, answer, args.concurrency)
         answer(
             event="done",
             ms=(time.perf_counter_ns() - began) / 1e6,

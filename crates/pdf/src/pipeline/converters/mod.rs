@@ -11,9 +11,11 @@
 //! - [`PlainTextConverter`]: Convert to plain text
 mod lists;
 mod markdown;
+mod sections;
 mod tagged;
 
 pub use markdown::MarkdownOutputConverter;
+pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
@@ -763,6 +765,11 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
     None
 }
 
+/// Modified by DocTwill: stands before a running head, a running foot or a page
+/// number while the text of a page is put together. It is a control character,
+/// which shows nothing, so a file that has it in its text loses no word here.
+pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
+
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.
 ///
@@ -776,6 +783,8 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// sentence continuation.  A line is considered a "label" if it ends with
 /// alphabetic text (no trailing punctuation that would indicate a complete
 /// sentence).
+///
+/// Modified by DocTwill: a line that begins with [`ASIDE_SENTINEL`] is neither.
 pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 2 {
@@ -826,7 +835,7 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
     // that are themselves value-only (to avoid merging two values).
     fn is_label_line(line: &str) -> bool {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.starts_with(ASIDE_SENTINEL) {
             return false;
         }
         // Must not itself be a value-only line
