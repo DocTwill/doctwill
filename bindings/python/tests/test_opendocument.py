@@ -970,11 +970,13 @@ def test_ods_consolidation_and_blank_runs_do_not_take_the_tree_budget():
 
     ranges = "&apos;Table A&apos;.B3:B4 " * 200_000
     setting = f'<table:consolidation table:source-cell-range-addresses="{ranges}"/>'
-    doc = doctwill.load_bytes("range.ods", packaged(setting))
+    # Packed once: a second package can have another time in it, and so another hash.
+    data = packaged(setting)
+    doc = doctwill.load_bytes("range.ods", data)
     assert "There" in doc.content and "Last" in doc.content
     assert "Table A" not in doc.content
     # Nobody reads the ranges, so they do not count.
-    short = doctwill.load_bytes("range.ods", packaged(setting), max_archive_bytes=2 << 20)
+    short = doctwill.load_bytes("range.ods", data, max_archive_bytes=2 << 20)
     assert short.to_dict() == doc.to_dict() and not doc.warnings
     with pytest.raises(doctwill.LimitError, match="xml_part_bytes"):
         doctwill.load_bytes("range.ods", packaged(setting.replace("consolidation", "other")))
