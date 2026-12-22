@@ -12,7 +12,7 @@ from test_pdf_characters import stream, write
 H = 792
 # The large signs have the widths of an extension font, by which their size is known.
 SIGNS = {"\u0338": 0, "∈": 667, "≡": 778, "⊂": 778, "∞": 1000, "=": 778}
-SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "[": 417, "]": 417, "√": 833, "−": 778}
+SIGNS |= {"∑": 1444, "∏": 1278, "⋃": 1111, "∫": 556, "[": 417, "]": 417, "√": 833, "−": 778}
 CODES = {sign: code for code, sign in enumerate(SIGNS, 1)}
 
 
@@ -89,6 +89,14 @@ def test_a_large_sign_is_read_on_the_line_of_its_formula(tmp_path, sign):
     content += t(238, 186, "n", 7) + t(235, 212, "i=1", 7)
     text = read(tmp_path, content)
     assert f"y(x) = {sign} w(i) f(x)" in text
+
+
+def test_two_integrals_with_a_kern_between_them_are_read_on_their_line(tmp_path):
+    """The kern counts to the width of the first one, which is no known width then."""
+    sign = CODES["∫"]
+    pair = b"BT /S 10 Tf 1 0 0 1 235 %.2f Tm [<%02X> -102 <%02X>] TJ ET\n" % (H - 186.4, sign, sign)
+    text = read(tmp_path, t(200, 200, "y(x) = ") + pair + t(249, 200, "w(s) f(t) ds dt"))
+    assert "y(x) = ∫∫ w(s) f(t) ds dt" in text
 
 
 def test_a_large_bracket_is_read_on_the_line_of_its_formula(tmp_path):
