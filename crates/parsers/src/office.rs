@@ -127,6 +127,7 @@ fn read(
         panic!("failed before recovery");
     }
     let format = out.doc.metadata.format;
+    let size = bytes.len();
     let mut aligned = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
@@ -211,7 +212,6 @@ fn read(
             return read(out, copy.into(), session, true);
         }
         // From here on several passes and the shared reader open the same parts.
-        let length = bytes.len();
         if office && let Some(parts) = held::find(&bytes) {
             drop(package);
             bytes = extend(bytes, session, |bytes| parts.hold(bytes));
@@ -247,7 +247,7 @@ fn read(
                     recover!();
                 } else if !parts.is_empty() {
                     let broken = package.broken
-                        && !(format == Format::Pptx && package::goes_on(&bytes[..length], &parts));
+                        && !(format == Format::Pptx && package::goes_on(&bytes[..size], &parts));
                     if let Some(places) = held::places(&mut package, &parts) {
                         drop(package);
                         // Stored media still refers to offsets in the original
@@ -481,13 +481,13 @@ fn read(
             return crate::odf::parse(out, Some(pictures), &xml, &styles, &formulas, markers);
         }
         // The chart reader needs a new directory only after a rewrite.
-        let size = aligned.as_ref().map_or(bytes.len(), Vec::len);
+        let length = aligned.as_ref().map_or(bytes.len(), Vec::len);
         let archive = if let Some(copy) = &aligned {
             ZipArchive::new(Cursor::new(copy.as_slice())).map_err(invalid)?
         } else {
             package.zip
         };
-        match (session.charts.prepare(out, archive, size), aligned.take()) {
+        match (session.charts.prepare(out, archive, length), aligned.take()) {
             (Some(Exchange::Copy(copy)), _) => aligned = Some(copy),
             (Some(Exchange::Parts(places, parts)), Some(copy)) => {
                 aligned = Some(places.put(copy, &parts));
@@ -516,9 +516,9 @@ fn read(
     settings.limits.embedded_depth = 0;
     settings.limits.package_entries = package_limit(&out.limits);
     // The budget for text grows with the file, not with the parts that are held behind it.
-    if let Some(file) = &session.file {
+    if matches!(kind, Office::Docx | Office::Pptx) {
         use office_oxide::limits::{TEXT_BUDGET_CHARS_PER_INPUT_BYTE, TEXT_BUDGET_FLOOR_CHARS};
-        let scaled = (file.len() as u64).saturating_mul(TEXT_BUDGET_CHARS_PER_INPUT_BYTE);
+        let scaled = (size as u64).saturating_mul(TEXT_BUDGET_CHARS_PER_INPUT_BYTE);
         let scaled = usize::try_from(scaled).unwrap_or(usize::MAX);
         let most = &mut settings.limits.text_chars;
         *most = (*most).min(scaled.max(TEXT_BUDGET_FLOOR_CHARS));
@@ -549,6 +549,13 @@ fn read(
     {
         bytes = padded.into();
     }
+    // Without OCR or `extract_images` nobody looks at a photo.
+    let mut whole = None;
+    if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
+        let length = bytes.len();
+        bytes = extend(bytes, session, held::thin);
+        whole = (bytes.len() > length).then(|| bytes.slice(..length));
+    }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
@@ -558,8 +565,9 @@ fn read(
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
-    let name = &out.doc.metadata.filename;
-    let document = names::open(bytes, kind, &settings, name, &mut fixed)?;
+    let name = out.doc.metadata.filename.clone();
+    let name = name.as_str();
+    let mut document = names::open(bytes, kind, &settings, name, &mut fixed)?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
     if !fixed.lost.is_empty() && !session.settled && salvage::fresh(out, session) {
         return Err(invalid(mend::SKIPPED));
@@ -580,9 +588,7 @@ fn read(
     if let Some(doc) = document.as_docx() {
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
-    // The tables of a legacy workbook are written from its cells, see `xls`. No tree of them is made.
-    let outline = document.as_xls().and_then(crate::xls_outline::read);
-    let mut ir = outline.unwrap_or_else(|| document.to_ir());
+    let mut ir = tree(&mut document, whole, kind, &settings, name)?;
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {
@@ -830,6 +836,28 @@ fn read(
         silent.backdrops(deck);
     }
     silent.report(out, session, &mut writer, slides)
+}
+
+/// The tree that the shared reader makes of a document. From a total size on it leaves pictures out,
+/// and says so. A document that may come near is read again as it was before its photos gave way.
+fn tree(
+    document: &mut office_oxide::Document,
+    whole: Option<bytes::Bytes>,
+    kind: Office,
+    settings: &office_oxide::options::ParseOptions,
+    name: &str,
+) -> Result<DocumentIR> {
+    // The tables of a legacy workbook are written from its cells, see `xls`. It gets no tree of them.
+    let outline = document.as_xls().and_then(crate::xls_outline::read);
+    let ir = outline.unwrap_or_else(|| document.to_ir());
+    // The limit is half of this memory. A picture in a header counts one time more than it is drawn.
+    match whole.filter(|_| held::drawn(&ir) > settings.limits.memory_bytes / 4) {
+        Some(whole) => {
+            *document = names::open(whole, kind, settings, name, &mut names::Fixed::default())?;
+            Ok(document.to_ir())
+        }
+        None => Ok(ir),
+    }
 }
 
 fn render(

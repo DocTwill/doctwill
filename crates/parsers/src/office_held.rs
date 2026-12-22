@@ -10,13 +10,24 @@
 //! A part moves only when its length and its checksum are right and its two headers agree about them.
 //! Any other entry stays as the file holds it. Whatever else a header says is copied, so a reader
 //! that compares the two finds what it always found.
-use std::{collections::HashMap, io::Cursor, ops::Range};
+//!
+//! Where nobody asked for the pictures, a photo gives way to a few bytes in the same manner. The
+//! shared reader inflated every one, held it and made a copy for each place that shows it.
+use libdeflater::Decompressor;
+use office_oxide::ir::{DocumentIR, Element};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Cursor,
+    ops::Range,
+};
 use zip::{CompressionMethod, ZipArchive};
 
 /// A larger part is inflated while it is read, never held whole.
 const PART: usize = 8 << 20;
 /// All parts that are held together.
 const TOTAL: usize = 32 << 20;
+/// A larger photo stays: the shared reader has rules of its own for it.
+const PHOTO: usize = 64 << 20;
 /// The lengths of a local header, of a record of the directory and of the record behind them, each
 /// without its names and comments (APPNOTE 4.3.7, 4.3.12 and 4.3.16).
 const LOCAL: usize = 30;
@@ -120,15 +131,23 @@ impl Growing {
     }
 }
 
-/// A deflated part in the file.
+/// A part in the file.
 struct Entry {
     /// Its record, counted from the start of the directory.
     record: usize,
     /// Its header, and the data right behind that.
     header: Range<usize>,
+    deflated: bool,
     packed: usize,
     size: usize,
     crc: u32,
+}
+
+impl Entry {
+    /// Its data as the file holds it.
+    fn data<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        &bytes[self.header.end..self.header.end + self.packed]
+    }
 }
 
 /// The parts of a package that are worth holding.
@@ -149,16 +168,19 @@ fn wanted(name: &[u8]) -> bool {
         && name != b"xl/calcChain.xml"
 }
 
-/// An entry that can move, by its record.
-fn entry(bytes: &[u8], directory: usize, at: usize) -> Option<Entry> {
+/// An entry of this size at most that can move, by its record.
+fn entry(bytes: &[u8], directory: usize, at: usize, most: usize) -> Option<Entry> {
     let record = bytes.get(at..at + RECORD)?;
-    let flags = u16_at(record, 8)?;
-    if u16_at(record, 10)? != 8 || flags & !KNOWN != 0 || !wanted(name(bytes, at)?) {
+    let (flags, method) = (u16_at(record, 8)?, u16_at(record, 10)?);
+    if !matches!(method, 0 | 8) || flags & !KNOWN != 0 {
         return None;
     }
     let crc = u32_at(record, 16)?;
     let (packed, size) = (u32_at(record, 20)?, u32_at(record, 24)?);
-    if size as usize > PART || u64::from(size) > crate::tree::allowed(packed.into()) {
+    if size as usize > most
+        || u64::from(size) > crate::tree::allowed(packed.into())
+        || method == 0 && packed != size
+    {
         return None;
     }
     let header = header(bytes, at)?;
@@ -174,6 +196,7 @@ fn entry(bytes: &[u8], directory: usize, at: usize) -> Option<Entry> {
     sound.then_some(Entry {
         record: at - directory,
         header,
+        deflated: method == 8,
         packed,
         size: size as usize,
         crc,
@@ -186,9 +209,10 @@ pub(super) fn find(bytes: &[u8]) -> Option<Parts> {
     let mut total = 0;
     let entries: Vec<_> = records
         .into_iter()
-        .filter_map(|at| entry(bytes, directory, at))
+        .filter(|&at| name(bytes, at).is_some_and(wanted))
+        .filter_map(|at| entry(bytes, directory, at, PART))
         .filter(|entry| {
-            let fits = total + entry.size <= TOTAL;
+            let fits = entry.deflated && total + entry.size <= TOTAL;
             total += if fits { entry.size } else { 0 };
             fits
         })
@@ -201,15 +225,14 @@ impl Parts {
     pub fn hold(&self, bytes: Vec<u8>) -> Vec<u8> {
         let room = self.entries.iter().map(|e| e.header.len() + e.size);
         let mut to = Growing::new(bytes, self.directory, room.sum());
-        let mut inflate = libdeflater::Decompressor::new();
+        let mut inflate = Decompressor::new();
         for entry in &self.entries {
             let at = to.bytes.len();
             to.bytes.extend_from_within(entry.header.clone());
             let start = to.bytes.len();
             to.bytes.resize(start + entry.size, 0);
             let (file, part) = to.bytes.split_at_mut(start);
-            let packed = &file[entry.header.end..entry.header.end + entry.packed];
-            let length = inflate.deflate_decompress(packed, part);
+            let length = inflate.deflate_decompress(entry.data(file), part);
             if length == Ok(entry.size) && crc32fast::hash(part) == entry.crc {
                 to.stored(entry.record, at, entry.crc, entry.size);
             } else {
@@ -218,6 +241,144 @@ impl Parts {
         }
         to.finish()
     }
+}
+
+/// What is left of a photo that nobody looks at: its first bytes, its checksum and its length. So two
+/// headers with the same words still differ if their photos do.
+const START: usize = 16;
+const LEFT: usize = START + 4 + 8;
+
+fn left(photo: &[u8], crc: u32) -> Option<[u8; LEFT]> {
+    let mut left = [0; LEFT];
+    left[..START].copy_from_slice(photo.get(..START)?);
+    left[START..START + 4].copy_from_slice(&crc.to_le_bytes());
+    left[START + 4..].copy_from_slice(&(photo.len() as u64).to_le_bytes());
+    Some(left)
+}
+
+/// The start of the directory, and the photos that a slide, a layout or a document links to. The
+/// shared reader opens no others. The lists of links are read where they are held as plain text.
+fn photos(bytes: &[u8]) -> Option<(usize, Vec<Entry>)> {
+    const LISTS: [&[u8]; 4] = [
+        b"ppt/slides/_rels/",
+        b"ppt/slideLayouts/_rels/",
+        b"ppt/slideMasters/_rels/",
+        b"word/_rels/",
+    ];
+    const KINDS: [&[u8]; 11] = [
+        b"png", b"jpg", b"jpeg", b"jpe", b"jfif", b"gif", b"bmp", b"tif", b"tiff", b"webp", b"svg",
+    ];
+    let (directory, records) = directory(bytes)?;
+    let mut linked = HashSet::new();
+    for &at in &records {
+        let name = name(bytes, at)?;
+        if LISTS.iter().any(|folder| name.starts_with(folder))
+            && let Some(list) = entry(bytes, directory, at, PART).filter(|list| !list.deflated)
+        {
+            let values = list.data(bytes).split(|b| matches!(b, b'"' | b'\''));
+            linked.extend(values.filter_map(|value| {
+                let slash = value.iter().rposition(|&b| b == b'/')?;
+                value[..slash]
+                    .ends_with(b"media")
+                    .then(|| &value[slash + 1..])
+            }));
+        }
+    }
+    let photo = |&at: &usize| {
+        let name = name(bytes, at).unwrap_or_default();
+        let file = [&b"ppt/media/"[..], b"word/media/"]
+            .iter()
+            .find_map(|folder| name.strip_prefix(*folder));
+        file.is_some_and(|file| {
+            let kind = file.rsplit(|&b| b == b'.').next().unwrap_or_default();
+            KINDS.iter().any(|known| kind.eq_ignore_ascii_case(known)) && linked.contains(file)
+        })
+    };
+    let photos = records.into_iter().filter(photo);
+    let photos: Vec<_> = photos
+        .filter_map(|at| entry(bytes, directory, at, PHOTO))
+        .collect();
+    (!photos.is_empty()).then_some((directory, photos))
+}
+
+/// The package with a few bytes in the place of each photo. It starts with the package as it was. A
+/// picture that may hold text of its own stays, and so does one that is not whole: the shared reader
+/// tells what is wrong with it.
+pub(super) fn thin(bytes: Vec<u8>) -> Vec<u8> {
+    let Some((directory, photos)) = photos(&bytes) else {
+        return bytes;
+    };
+    let room = photos.iter().map(|photo| photo.header.len() + LEFT).sum();
+    let mut to = Growing::new(bytes, directory, room);
+    let (mut inflate, mut inflated) = (Decompressor::new(), Vec::new());
+    for entry in &photos {
+        let mut photo = entry.data(&to.bytes);
+        if entry.deflated {
+            if inflated.len() < entry.size {
+                inflated.resize(entry.size, 0);
+            }
+            let room = &mut inflated[..entry.size];
+            if inflate.deflate_decompress(photo, room) != Ok(entry.size) {
+                continue;
+            }
+            photo = room;
+        }
+        if crc32fast::hash(photo) != entry.crc || crate::pictures::may_say(photo) {
+            continue;
+        }
+        let Some(left) = left(photo, entry.crc) else {
+            continue;
+        };
+        let at = to.bytes.len();
+        to.bytes.extend_from_within(entry.header.clone());
+        to.bytes.extend_from_slice(&left);
+        to.stored(entry.record, at, crc32fast::hash(&left), LEFT);
+    }
+    to.finish()
+}
+
+/// The size of all pictures of a document, each as often as it is drawn. What is left of a photo
+/// tells the size of that.
+pub(super) fn drawn(ir: &DocumentIR) -> u64 {
+    let mut open = Vec::new();
+    for section in &ir.sections {
+        let margins = [
+            &section.header,
+            &section.first_page_header,
+            &section.even_page_header,
+            &section.footer,
+            &section.first_page_footer,
+            &section.even_page_footer,
+        ];
+        open.push(section.elements.as_slice());
+        open.extend(margins.into_iter().flatten().map(|part| &part.content[..]));
+    }
+    let (mut total, mut lists) = (0u64, Vec::new());
+    while let Some(elements) = open.pop() {
+        for element in elements {
+            match element {
+                Element::Image(image) => {
+                    let data = image.data.as_deref().unwrap_or_default();
+                    let size = (data.get(START + 4..))
+                        .and_then(|size| Some(u64::from_le_bytes(size.try_into().ok()?)));
+                    total = total.saturating_add(size.unwrap_or(data.len() as u64));
+                }
+                Element::TextBox(text) => open.push(&text.content),
+                Element::Footnote(note) | Element::Endnote(note) => open.push(&note.content),
+                Element::Table(table) => {
+                    let cells = table.rows.iter().flat_map(|row| &row.cells);
+                    open.extend(cells.map(|cell| cell.content.as_slice()));
+                }
+                Element::List(list) => lists.push(list),
+                _ => {}
+            }
+        }
+        while let Some(list) = lists.pop() {
+            open.extend(list.items.iter().map(|item| item.content.as_slice()));
+            lists.extend(list.items.iter().filter_map(|item| item.nested.as_ref()));
+        }
+    }
+    total
 }
 
 /// Where the entries stand that changed parts take the place of.
@@ -329,7 +490,7 @@ mod tests {
             let mut data = Vec::new();
             match zip.by_index_with_options(i, options) {
                 Ok(mut part) => match part.read_to_end(&mut data) {
-                    Ok(_) => String::from_utf8(data).unwrap(),
+                    Ok(_) => String::from_utf8_lossy(&data).into_owned(),
                     Err(error) => error.to_string(),
                 },
                 Err(error) => error.to_string(),
@@ -466,6 +627,151 @@ mod tests {
             copy[at + field] = value;
             copy[u32_at(&file, at + 42).unwrap() as usize + local] = value;
             assert!(places(&mut open(&copy), &parts).is_none());
+        }
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    /// A document that draws each of these files as often as it says.
+    fn drawing(files: &[(&str, Vec<u8>, usize)]) -> Vec<u8> {
+        const MAIN: &str = "http://schemas.openxmlformats.org/";
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let packed = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut add = |name: &str, body: &[u8]| {
+            zip.start_file(name, packed).unwrap();
+            zip.write_all(body).unwrap();
+        };
+        let types = format!(
+            "<Types xmlns='{MAIN}package/2006/content-types'>\
+             <Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>\
+             <Default Extension='png' ContentType='image/png'/>\
+             <Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/>\
+             </Types>"
+        );
+        add("[Content_Types].xml", types.as_bytes());
+        let links = |links: String| {
+            format!(
+                "<Relationships xmlns='{MAIN}package/2006/relationships'>{links}</Relationships>"
+            )
+        };
+        let link = |id: &str, kind: &str, target: &str| {
+            format!(
+                "<Relationship Id='{id}' Type='{MAIN}officeDocument/2006/relationships/{kind}' Target='{target}'/>"
+            )
+        };
+        let main = links(link("a", "officeDocument", "word/document.xml"));
+        add("_rels/.rels", main.as_bytes());
+        let (mut body, mut targets) = (String::new(), String::new());
+        for (name, data, times) in files {
+            add(&format!("word/media/{name}"), data);
+            if *times > 0 {
+                targets += &link(name, "image", &format!("media/{name}"));
+            }
+            for _ in 0..*times {
+                body += &format!(
+                    "<w:p><w:r><w:drawing><wp:inline><wp:docPr id='1' name='p' descr='{name}'/>\
+                     <a:graphic><a:graphicData uri='{MAIN}drawingml/2006/picture'><pic:pic>\
+                     <pic:blipFill><a:blip r:embed='{name}'/></pic:blipFill>\
+                     </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+                );
+            }
+        }
+        add("word/_rels/document.xml.rels", links(targets).as_bytes());
+        let document = format!(
+            "<w:document xmlns:w='{MAIN}wordprocessingml/2006/main' xmlns:a='{MAIN}drawingml/2006/main' \
+             xmlns:wp='{MAIN}drawingml/2006/wordprocessingDrawing' xmlns:pic='{MAIN}drawingml/2006/picture' \
+             xmlns:r='{MAIN}officeDocument/2006/relationships'><w:body>{body}</w:body></w:document>"
+        );
+        add("word/document.xml", document.as_bytes());
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The bytes of every file in the media folder.
+    fn media(bytes: &[u8]) -> Vec<std::io::Result<Vec<u8>>> {
+        let mut zip = open(bytes);
+        let names: Vec<_> = zip
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        let names = names.iter().filter(|name| name.starts_with("word/media/"));
+        let read = names.map(|name| {
+            let mut data = Vec::new();
+            let mut file = zip.by_name(name).unwrap();
+            file.read_to_end(&mut data).map(|_| data)
+        });
+        read.collect()
+    }
+
+    #[test]
+    fn a_photo_gives_way_to_its_first_bytes() {
+        let photo = [PNG, &[7; 5000]].concat();
+        let mut metafile = vec![0; 200];
+        metafile[0] = 1;
+        metafile[40..44].copy_from_slice(b" EMF");
+        let file = drawing(&[
+            ("a.png", photo.clone(), 1),
+            ("b.JPG", photo.clone(), 2),
+            ("metafile.png", metafile.clone(), 1),
+            ("unused.png", photo.clone(), 0),
+            ("short.png", PNG.to_vec(), 1),
+            ("clip.mp4", photo.clone(), 1),
+            ("damaged.png", [PNG, &[8; 900]].concat(), 1),
+        ]);
+        // The lists of links are read where they are held.
+        assert!(photos(&file).is_none());
+        let mut file = find(&file).unwrap().hold(file);
+        let damaged = open(&file)
+            .by_name("word/media/damaged.png")
+            .unwrap()
+            .data_start();
+        file[damaged.unwrap() as usize + 12] ^= 0x55;
+        let new = thin(file.clone());
+        assert!(new.starts_with(&file));
+        let rest = left(&photo, crc32fast::hash(&photo)).unwrap();
+        assert!(rest.starts_with(PNG) && rest.ends_with(&5008u64.to_le_bytes()));
+        let (before, after) = (media(&file), media(&new));
+        assert!(before[6].is_err() && after[6].is_err());
+        let after: Vec<_> = after.into_iter().flatten().collect();
+        let short = PNG.to_vec();
+        assert_eq!(
+            after,
+            [
+                rest.to_vec(),
+                rest.to_vec(),
+                metafile,
+                photo.clone(),
+                short,
+                photo
+            ]
+        );
+        assert!(!open(&new).has_overlapping_entries().unwrap());
+        // Every other part is what it was.
+        assert_eq!(told(&new)[..2], told(&file)[..2]);
+    }
+
+    #[test]
+    fn the_shared_reader_still_says_what_it_leaves_out() {
+        use office_oxide::{Document, DocumentFormat::Docx, options::ParseOptions};
+        let photo = |byte| [PNG, &[byte; 1 << 20]].concat();
+        let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1)]);
+        let whole = find(&file).unwrap().hold(file);
+        let file = bytes::Bytes::from(thin(whole.clone()));
+        let read = |file: &bytes::Bytes, settings: &ParseOptions| {
+            Document::from_reader_with(Cursor::new(file.clone()), Docx, settings).unwrap()
+        };
+        let mut settings = ParseOptions::default();
+        for (memory, notices) in [(1 << 30, 0), (4 << 20, 1)] {
+            settings.limits.memory_bytes = memory;
+            let old = read(&whole.clone().into(), &settings).to_ir();
+            let mut document = read(&file, &settings);
+            assert_eq!(drawn(&document.to_ir()), 3 * photo(1).len() as u64);
+            let kept = Some(file.slice(..whole.len()));
+            let new = super::super::tree(&mut document, kept, Docx, &settings, "a.docx").unwrap();
+            assert_eq!(old.metadata.warnings.len(), notices);
+            assert_eq!(old.metadata, new.metadata);
+            // Within the limit only the photos differ.
+            assert_eq!(old == new, notices == 1);
+            assert_eq!(old.to_markdown(), new.to_markdown());
         }
     }
 
