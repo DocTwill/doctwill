@@ -465,6 +465,49 @@ def test_a_line_in_the_letters_of_its_page_is_no_heading(tmp_path, font, size):
     assert [line.strip("*") for line in rest] == lines
 
 
+def test_bold_words_go_on_over_the_end_of_a_line(tmp_path):
+    """The second line and the fourth one were titles or paragraphs of their own."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    lines = [
+        ["All of them had read ", "The Mill by the River and the Ice"],
+        ["That Broke in the Night of the Flood", ", as it ends in the"],
+        ["spring with the wheel and the lower floor. In ", "The Larger"],
+        ["One on the Other Bank", " the brothers come home by ship from"],
+        ["the coast, and the stones lie in the garden."],
+    ]
+    for i, line in enumerate(lines):
+        x = LEFT
+        for k, text in enumerate(line):
+            font = "Times-BoldItalic" if (k + i) % 2 and i < 4 else "Times-Italic"
+            canvas.setFont(font, 16)
+            canvas.drawString(x, 700 - 19 * i, text)
+            x += canvas.stringWidth(text, font, 16)
+    canvas.showPage()
+    canvas.setFont(FONT, SIZE)
+    for i, line in enumerate(wrap(canvas, f"{WORDS} {MORE} {LAST}")):
+        canvas.drawString(LEFT, 760 - 13.2 * i, line)
+    canvas.save()
+    first, *_ = blocks(tmp_path)
+    assert first.replace("*", "") == " ".join("".join(line) for line in lines)
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["read", "painted"])
+def test_a_line_behind_a_comma_is_no_title(tmp_path, below):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    y = table(canvas, 760) - 30 if below else 760.0
+    canvas.setFont(FONT, SIZE)
+    for line in wrap(canvas, f"{WORDS} {MORE}"):
+        canvas.drawString(LEFT, y, line)
+        y -= 13.2
+    thanks = ["We thank all who sent us stones and iron,", "Harbour Office and Ferry Owners"]
+    for i, line in enumerate(thanks):
+        canvas.setFont(*[(FONT, SIZE), ("Times-Bold", 11.7)][i])
+        canvas.drawString(LEFT, y - 20 - 13.2 * i, line)
+    canvas.save()
+    seen = [line for line in blocks(tmp_path) if any(words in line for words in thanks)]
+    assert " ".join(seen).replace("*", "") == " ".join(thanks)
+
+
 @pytest.mark.parametrize(
     "font, title",
     [("Courier", "Results of the Year"), (FONT, "RESULTS OF THE YEAR")],

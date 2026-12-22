@@ -1575,7 +1575,8 @@ impl MarkdownOutputConverter {
                     misnamed = item && named;
                     nothing =
                         named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
-                    let found = (!item && !items.contains(idx))
+                    let amid = place.amid && current_heading_level.is_none();
+                    let found = (!item && !amid && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
@@ -1594,7 +1595,7 @@ impl MarkdownOutputConverter {
                 // A line that goes on from one that is no title is none either.
                 running = place.running
                     || untitled
-                    || place.on && !parted && current_heading_level.is_none();
+                    || (place.on || place.amid) && !parted && current_heading_level.is_none();
                 turn = if rest { Turn::Sure } else { place.turn };
                 alike = place.alike;
                 second = place.second;

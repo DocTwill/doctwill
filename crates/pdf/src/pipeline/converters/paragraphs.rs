@@ -63,6 +63,9 @@ pub(super) struct Place {
     pub(super) running: bool,
     /// Whether the line above had no room for the first letter of this one.
     pub(super) full: bool,
+    /// The line above ends with a comma, so this one is part of its sentence. A title in larger
+    /// letters can stand below the end of a column.
+    pub(super) amid: bool,
 }
 
 /// A printed line. For a text that is read from the right its places are mirrored.
@@ -89,10 +92,13 @@ struct Line {
     /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
     letter: bool,
     hyphen: bool,
-    /// Whether it begins in bold letters and has no others, and whether it has a letter at all: the
-    /// sign or the number of an item can be in other type than its text.
+    /// Whether it begins in bold letters and has no others, whether its last letter is bold, and
+    /// whether it has a letter at all: the sign or the number of an item can be in other type than
+    /// its text.
     bold: (bool, bool),
+    tail: bool,
     lettered: bool,
+    comma: bool,
     /// Whether it begins and ends in a script that is written without blanks, and whether it has a
     /// comma or a full stop, in such a script one of its own.
     cjk: (bool, bool),
@@ -203,10 +209,14 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The signs that can stand behind the last sign of a sentence or behind a comma.
+fn close(c: char) -> bool {
+    c.is_whitespace() || "\"'”’»)]」』）".contains(c)
+}
+
 /// Whether a text ends a sentence, also with a quotation mark, a bracket or the number of a note
 /// behind its last sign.
 fn ends(text: &str) -> bool {
-    let close = |c: char| c.is_whitespace() || "\"'”’»)]」』）".contains(c);
     let full = |c: char| ".!?。！？؟۔।".contains(c);
     let text = text.trim_end_matches(close);
     text.ends_with(|c| full(c) || ":;…：；".contains(c))
@@ -292,7 +302,9 @@ impl Line {
             hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
                 .is_some_and(|text| text.ends_with(char::is_alphabetic)),
             bold: (run.bold, run.bold),
+            tail: run.bold,
             lettered: text.contains(char::is_alphabetic),
+            comma: (text.trim_end_matches(close)).ends_with([',', '،', '，', '、']),
             cjk,
             stops: match cjk {
                 (false, false) => marks(text),
@@ -345,8 +357,10 @@ impl Line {
         }
         if letters {
             self.bare.1 = next.bare.1;
+            self.tail = next.tail;
         }
         self.hyphen = next.hyphen;
+        self.comma = next.comma;
         self.bold.1 = next.bold.1 && (self.bold.1 || !self.lettered);
         self.lettered |= letters;
         self.cjk.1 = next.cjk.1;
@@ -577,11 +591,13 @@ impl<'a> Column<'a> {
             let turn = if i == 0 { Turn::Open } else { self.turn(i) };
             let above = i.checked_sub(1).map(|i| &self.lines[i]);
             let alike = above.is_some_and(|above| above.alike(line.em));
-            // A title above a text can fill its line, and is told by its letters then.
+            // A title above a text can fill its line, and is told by its letters then. Bold words
+            // in a text go on over the end of a line.
+            let same = |above: &Line| {
+                above.bold.1 == line.bold.0 || turn == Turn::On && above.tail && line.bold.0
+            };
             let on = turn == Turn::Sure
-                || alike
-                    && matches!(turn, Turn::On | Turn::Open)
-                    && above.is_some_and(|above| above.bold.1 == line.bold.0);
+                || alike && matches!(turn, Turn::On | Turn::Open) && above.is_some_and(same);
             let second = i > 0 && from + 1 == i;
             if !on {
                 (from, letters) = (i, 0);
@@ -595,6 +611,7 @@ impl<'a> Column<'a> {
                 second,
                 running,
                 full: turn == Turn::Sure || self.full(i),
+                amid: turn != Turn::Far && alike && above.is_some_and(|above| above.comma),
             });
             if running && letters - line.count <= TITLE {
                 for l in &self.lines[from..i] {
@@ -633,6 +650,7 @@ pub(super) fn places(
                     second: false,
                     running: false,
                     full: true,
+                    amid: false,
                 });
                 apart = true;
                 continue;
