@@ -174,8 +174,26 @@ def test_two_lines_that_share_no_column_are_no_table(tmp_path):
     assert order(text, [line for *_, line in signed]) in key(found), found
 
 
-def test_a_block_apart_below_the_columns_follows_them(tmp_path):
-    texts = prose(3, 18, 30)
+@pytest.mark.parametrize("more", [1, 2, 12])
+def test_a_column_that_ends_below_the_other_one_is_read_whole(tmp_path, more):
+    left, right = prose(2, 18, 40)
+    content = t(60, 60, TITLE, 18) + beside([left, right[: 40 - more]], 18)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], left, right[: 40 - more]) in key(text), text
+
+
+def test_the_title_of_a_text_below_the_columns_stays_with_it(tmp_path):
+    left, right = prose(2, 18, 40)
+    right, text, title = right[:38], prose(1, 0, 6)[0], "What the town will do next"
+    below = t(60, 90 + 11 * 40 + 24, title, 12) + beside([text], 0, top=90 + 11 * 40 + 42)
+    content = t(60, 60, TITLE, 18) + beside([left, right], 18) + below
+    found = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], left, right, [title], text) in key(found), found
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_a_block_apart_below_the_columns_follows_them(tmp_path, count):
+    texts = prose(count, 18, 30)
     notes = ["Notes of the editor on the text", "are kept below the columns here"]
     below = b"".join(t(60, 90 + 11 * (34 + n), line) for n, line in enumerate(notes))
     content = t(60, 60, TITLE, 18) + beside(texts, 18) + below
