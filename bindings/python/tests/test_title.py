@@ -37,6 +37,33 @@ def test_a_stated_title_counts_only_when_the_opening_text_bears_it_out():
         assert title(_doc(stated), graph) == "Water Use Report 2024"
 
 
+def test_a_title_that_is_the_name_of_a_file_says_neither_its_program_nor_its_ending():
+    graph = _graph(("heading", "Policies"), ("text", "Fund balance policy: a reserve of 900 euros."))
+    for stated, name in (
+        ("Microsoft Word - Fund_Balance_Policy_900.doc", "Fund Balance Policy 900"),
+        ("Microsoft Office Excel - Fund balance policy reserve euros.XLSX", "Fund balance policy reserve euros"),
+        ("Fund balance policy.indd", "Fund balance policy"),
+        # A dot in a word is no ending, and an underscore in a title that is no file name stays.
+        ("Fund balance policy of euros.example", "Fund balance policy of euros.example"),
+        ("Fund_balance policy", "Fund_balance policy"),
+    ):
+        assert title(_doc(stated), graph) == name
+    # A text about the program or the file has its name in the title.
+    for stated, text in (
+        ("Microsoft Word - Course for beginners", "Microsoft Word, a course for beginners"),
+        ("How to write a robots.txt", "How to write a file for robots: a robots.txt says what they may read."),
+    ):
+        assert title(_doc(stated), _graph(("text", text))) == stated
+
+
+def test_the_name_of_a_file_is_the_title_only_without_a_heading():
+    stated = _doc("Microsoft Word - Minutes April.doc")
+    assert title(stated, _graph(("text", "Minutes of 10 April"), ("text", "Present: all"))) == "Minutes April"
+    opens = _graph(("heading", "Minutes of the board of 10 April"), ("text", "Present: all"))
+    assert title(stated, opens) == "Minutes of the board of 10 April"
+    assert title(stated, _graph(("text", "Accounts of May"))) == ""
+
+
 def test_two_thirds_of_a_stated_title_may_stand_in_any_blocks(monkeypatch):
     for texts, found in (
         (["Water", "of the", "Report"], True),
