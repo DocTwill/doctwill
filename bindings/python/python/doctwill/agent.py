@@ -11,7 +11,7 @@ from pathlib import Path
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
-from ._native import Loader, cad_lettering
+from ._native import Loader, _fits_bytes, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -22,8 +22,11 @@ def _encode(payload):
 
 
 def _fits(payload, limit, measure):
+    bounded = getattr(measure, "_byte_bound", False)
+    if bounded and _fits_bytes(payload, limit):
+        return True
     text = _encode(payload)
-    if getattr(measure, "_byte_bound", False):
+    if bounded:
         if len(text.encode()) <= limit:
             return True
         counter = getattr(measure, "_counter", None)

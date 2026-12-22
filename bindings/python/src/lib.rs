@@ -1,5 +1,6 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
+mod json_size;
 mod parsed;
 mod png;
 mod stream;
@@ -1197,6 +1198,7 @@ fn _video_sample(py: Python<'_>, data: &[u8], query: &Bound<'_, PyAny>) -> PyRes
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stream::register(m)?;
+    m.add_function(wrap_pyfunction!(json_size::_fits_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(_video_sample, m)?)?;
     m.add_class::<deck::Archive>()?;
     m.add_class::<token_count::Counter>()?;

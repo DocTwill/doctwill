@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import io
 import json
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -11,6 +12,13 @@ from pathlib import Path
 import doctwill
 import pytest
 from doctwill._native import count_tokens
+
+
+def test_large_valid_size_does_not_overflow_the_packet_budget():
+    (ordinary,) = doctwill.ingest(b"plain string")
+    (largest,) = doctwill.ingest(b"plain string", chunk_size=sys.maxsize)
+    assert ordinary.status == "ok"
+    assert largest == ordinary
 
 
 def test_one_policy_for_zip_and_directory(tmp_path):

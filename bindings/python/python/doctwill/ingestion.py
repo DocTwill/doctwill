@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 import zipfile
 from collections.abc import Iterable, Iterator
 from contextlib import closing
@@ -188,7 +189,7 @@ def _packets(doc, graph, size, kinds=None):
     room = tokens(name) + 1 if name else 0
     if room > size // 4:
         name, room = "", 0
-    budget = max(4096, size * 8)
+    budget = _packet_budget(size)
     packets = [
         p
         for p in source.chunks(
@@ -213,6 +214,12 @@ def _packets(doc, graph, size, kinds=None):
                 packet["index_text"] = index.removeprefix(f"Stored data · {ref.get('sheet')}\n")
     separate_tables(packets)
     return packets
+
+
+def _packet_budget(size):
+    # A valid chunk size can be close to the platform word limit. A
+    # serialized packet cannot have more bytes than a Python bytes object.
+    return min(sys.maxsize, max(4096, size * 8))
 
 
 def _finish(packet, name, texts, measure, size, budget):
@@ -297,7 +304,7 @@ def _linked(doc, name, size, count):
     packets = _packets(doc, graph, size, frozenset({"procedure", "control", "code"}))
     # The graph budgets compact JSON. Standard serializers add spaces.
     # Keep the full procedure and citations before optional linked context.
-    budget = max(4096, size * 8)
+    budget = _packet_budget(size)
     counter = _TokenCounter() if count_tokens is _ordinary else None
     for packet in packets:
         linked = packet.get("context_nodes", [])
