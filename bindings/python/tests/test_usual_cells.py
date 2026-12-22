@@ -128,6 +128,14 @@ def test_a_sheet_that_several_threads_read(tmp_path, old, new):
     assert rows == sorted(rows)
 
 
+def test_styles_that_name_no_format(tmp_path):
+    files = made()
+    text, count = re.subn(rb'(<cellXfs [^>]*>)<xf [^>]*/>', rb"\1<xf/>", files["xl/styles.xml"])
+    assert count == 1
+    content, *_ = compared({**files, "xl/styles.xml": text}, tmp_path / "pumps.xlsx")
+    assert f"{398 * 1.25 + 4:,.2f}" in content
+
+
 @pytest.mark.parametrize("old,new", [("E300", "E299"), ("E300", "E301"), ("A300", "A12"), ("A300", "B300")])
 def test_a_cell_that_says_another_place(tmp_path, old, new):
     files = changed(made(), SHEET, f'<c r="{old}"', f'<c r="{new}"')

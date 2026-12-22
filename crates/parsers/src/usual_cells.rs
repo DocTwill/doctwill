@@ -316,40 +316,55 @@ impl<'a> Table<'a> {
 
     /// For each style whether its numbers are dates or lengths of time.
     fn clocks(&self, styles: &[Style]) -> Option<Vec<Option<ExcelDateTimeType>>> {
-        let mut own = None;
-        let clock = |style: &Style| {
-            let format = style.number_format.as_ref()?;
+        let own = OnceCell::new();
+        let own = || own.get_or_init(|| self.formats()).as_ref();
+        let clock = |(at, style): (usize, &Style)| {
+            let Some(format) = style.number_format.as_ref() else {
+                // A style that names no format shows a number as it is. Where the name of the format is
+                // no number, calamine has not told which one it takes.
+                let (_, named) = own()?;
+                return (!named.get(at)?).then_some(None);
+            };
             // These have a code of their own in each country, and calamine takes all of them for
             // dates, unless the workbook sets a code. It tells the code `General` for them, which is
             // also one that a workbook can set.
             if let Some(id @ (27..=36 | 50..=58)) = format.format_id
                 && format.format_code == "General"
             {
-                let own = own.get_or_insert_with(|| self.formats()).as_ref()?;
-                let date = !own.contains(&id.to_string());
+                let (formats, _) = own()?;
+                let date = !formats.contains(&id.to_string());
                 return Some(date.then_some(ExcelDateTimeType::DateTime));
             }
             Some(dated(&format.format_code))
         };
-        styles.iter().map(clock).collect()
+        styles.iter().enumerate().map(clock).collect()
     }
 
-    /// The numbers of the formats that the workbook sets.
-    fn formats(&self) -> Option<HashSet<String>> {
+    /// The numbers of the formats that the workbook sets, and for each style of its cells whether it
+    /// names a format.
+    fn formats(&self) -> Option<(HashSet<String>, Vec<bool>)> {
         let part = self.part("xl/styles.xml")?;
         let mut xml = Reader::from_reader(BufReader::new(part));
-        let (mut buf, mut formats) = (Vec::new(), HashSet::new());
+        let (mut buf, mut formats, mut named) = (Vec::new(), HashSet::new(), Vec::new());
+        let mut inside = false;
         loop {
             buf.clear();
             match xml.read_event_into(&mut buf).ok()? {
-                Event::Start(tag) | Event::Empty(tag) if local(tag.name().as_ref()) == "numFmt" => {
-                    let id = tag.try_get_attribute("numFmtId").ok()?;
-                    formats.extend(id.map(|id| id.value.into_owned()));
+                Event::Start(tag) | Event::Empty(tag) => match local(tag.name().as_ref()) {
+                    "numFmt" if !inside => {
+                        let id = tag.try_get_attribute("numFmtId").ok()?;
+                        formats.extend(id.map(|id| id.value.into_owned()));
+                    }
+                    "cellXfs" => inside = true,
+                    "xf" if inside => {
+                        named.push(tag.try_get_attribute("numFmtId").ok()?.is_some());
+                    }
+                    _ => (),
+                },
+                Event::End(tag) if local(tag.name().as_ref()) == "cellXfs" => {
+                    return Some((formats, named));
                 }
-                Event::Start(tag) if local(tag.name().as_ref()) == "cellXfs" => {
-                    return Some(formats);
-                }
-                Event::Eof => return Some(formats),
+                Event::Eof => return Some((formats, named)),
                 _ => (),
             }
         }
@@ -775,6 +790,9 @@ mod tests {
         package.finish().unwrap().into_inner()
     }
 
+    /// Stands for a style that names no format.
+    const NONE: u32 = u32::MAX;
+
     /// Styles for the formats with these numbers, of which some have a code.
     fn styles(numbers: &[u32], codes: &[(u32, &str)]) -> String {
         let code = |(number, code): &(u32, &str)| {
@@ -782,9 +800,16 @@ mod tests {
             format!(r#"<numFmt numFmtId="{number}" formatCode="{code}"/>"#)
         };
         let codes: String = codes.iter().map(code).collect();
-        let style = |number| format!(r#"<xf numFmtId="{number}"/>"#);
+        let style = |&number: &u32| match number {
+            NONE => "<xf/>".to_owned(),
+            number => format!(r#"<xf numFmtId="{number}"/>"#),
+        };
         let styles: String = numbers.iter().map(style).collect();
-        format!("<styleSheet><numFmts>{codes}</numFmts><cellXfs>{styles}</cellXfs></styleSheet>")
+        // Others have styles of the same name before those of the cells.
+        let others = r#"<cellStyleXfs><xf numFmtId="9"/></cellStyleXfs>"#;
+        format!(
+            "<styleSheet><numFmts>{codes}</numFmts>{others}<cellXfs>{styles}</cellXfs></styleSheet>"
+        )
     }
 
     /// Reads the sheet with both readers and compares each cell. How many there are.
@@ -918,7 +943,7 @@ mod tests {
             long.as_str(),
         ];
         let count = texts.len() + 3;
-        let numbers: Vec<_> = (0..60).chain(164..168).collect();
+        let numbers: Vec<_> = (0..60).chain(164..168).chain([NONE]).collect();
         let codes = [
             (28, "General"),
             (52, "0.0"),
