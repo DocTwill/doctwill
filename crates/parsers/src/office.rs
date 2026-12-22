@@ -528,6 +528,7 @@ fn read(
             streams = None;
         }
     }
+    let doc_bytes = (kind == Office::Doc).then(|| bytes.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
@@ -567,7 +568,7 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.as_doc()));
-        marks = labels.apply(&mut ir, out);
+        marks = labels.apply(&mut ir, out, doc_bytes.as_deref().unwrap_or_default());
     }
     if let Some(streams) = streams {
         crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir);
