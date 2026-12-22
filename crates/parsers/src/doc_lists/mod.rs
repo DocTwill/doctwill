@@ -12,6 +12,7 @@ mod notes;
 mod old;
 mod pictures;
 mod records;
+mod rows;
 mod scripts;
 mod symbols;
 
@@ -105,11 +106,7 @@ impl Labels {
             return Some(());
         }
         let numbered = long(&doc, 0x2e6).unwrap_or(0) != 0 || long(&doc, 0x2ee).unwrap_or(0) != 0;
-        let name = if word(&doc, 10)? & 0x200 != 0 {
-            "1Table"
-        } else {
-            "0Table"
-        };
+        let name = records::table_name(&doc)?;
         let boxed = [0x64, 0x68].map(|at| long(&doc, at).unwrap_or(0)) != [0, 0];
         // Until the walk below has seen all of the text.
         self.boxes.unchecked = boxed;
@@ -288,6 +285,7 @@ impl Labels {
 
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
+        rows::level(ir, bytes);
         self.boxes.apply(ir, out);
         self.symbols.show(ir);
         self.forms.show(ir);

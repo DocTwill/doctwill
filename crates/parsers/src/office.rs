@@ -4,6 +4,8 @@ mod altchunk;
 mod boxes;
 #[path = "office_bullets.rs"]
 pub(crate) mod bullets;
+#[path = "office_columns.rs"]
+mod columns;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "doc_lists/mod.rs"]
