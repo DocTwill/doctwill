@@ -1902,6 +1902,13 @@ fn write<'p>(
         session.incomplete = true;
         out.warn("An unclosed PDF operand was skipped. Some page text may be missing.".into());
     }
+    for page in pdf.unread_rest() {
+        session.incomplete = true;
+        out.warn(format!(
+            "Page {} has more text commands than the limit allows. Any text behind the limit was left out.",
+            page + 1
+        ));
+    }
     if pdf.flattened_tags() {
         out.warn(
             "Deeply nested PDF structure was flattened. Check the reading order against the page."

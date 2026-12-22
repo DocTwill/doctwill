@@ -80,15 +80,50 @@ fn push_operator_cap_warning() {
 /// Includes safety limits: bails out after `MAX_OPERATORS` operators or
 /// `MAX_CONSECUTIVE_ERRORS` consecutive parse failures.
 pub fn parse_content_stream(data: &[u8]) -> Result<Vec<Operator>> {
-    operators_with_recovery(data).map(|(operators, _)| operators)
+    let mut operators = Vec::with_capacity((data.len() / 20).min(100_000));
+    let keep = |op| {
+        operators.push(op);
+        Ok(())
+    };
+    each_operator(data, |_| true, keep)?;
+    Ok(operators)
 }
 
-pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, bool)> {
-    let estimated_capacity = data.len() / 20;
-    let mut operators = Vec::with_capacity(estimated_capacity.min(100_000));
+/// What a content stream holds and a reader did not get.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lost {
+    /// An array or a dictionary without an end.
+    pub operand: bool,
+    /// All that stands behind the last operator within the limit.
+    pub rest: bool,
+}
+
+impl std::ops::BitOrAssign for Lost {
+    fn bitor_assign(&mut self, other: Self) {
+        self.operand |= other.operand;
+        self.rest |= other.rest;
+    }
+}
+
+/// Give every operator of a content stream to `handler`, also those of its
+/// drawings. An illustration can have millions of them, which says nothing
+/// about the text of the page: only the others are held against the limit.
+pub(crate) fn execute_with_drawings<F>(data: &[u8], handler: F) -> Result<Lost>
+where
+    F: FnMut(Operator) -> Result<()>,
+{
+    each_operator(data, |op| !op.only_draws(), handler)
+}
+
+fn each_operator<F>(data: &[u8], counts: fn(&Operator) -> bool, mut handler: F) -> Result<Lost>
+where
+    F: FnMut(Operator) -> Result<()>,
+{
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
+    let mut count: usize = 0;
 
     // Parse until we consume all input
     while !input.is_empty() {
@@ -102,17 +137,23 @@ pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, boo
             break;
         }
 
+        if count >= effective_max_operators() {
+            push_operator_cap_warning();
+            lost.rest = true;
+            break;
+        }
+
         // Parse one operator with its operands
-        match literals.parse(input) {
+        let parsed = match parse_drawing_operator(input) {
+            Some(found) => Ok(found),
+            None => literals.parse(input),
+        };
+        match parsed {
             Ok((rest, op)) => {
-                operators.push(op);
+                count += usize::from(counts(&op));
+                handler(op)?;
                 input = rest;
                 consecutive_errors = 0;
-
-                if operators.len() >= effective_max_operators() {
-                    push_operator_cap_warning();
-                    break;
-                }
             }
             Err(error) => {
                 consecutive_errors += 1;
@@ -129,7 +170,77 @@ pub(crate) fn operators_with_recovery(data: &[u8]) -> Result<(Vec<Operator>, boo
         }
     }
 
-    Ok((operators, literals.incomplete))
+    lost.operand = literals.incomplete;
+    Ok(lost)
+}
+
+/// The next operator if it is one of those that drawings consist of, with
+/// all its operands and nothing else. The whole parser reads the same, only
+/// slower, and everything that is not as plain is left to it.
+fn parse_drawing_operator(input: &[u8]) -> Option<(&[u8], Operator)> {
+    let mut numbers = [0.0; 6];
+    let (mut count, mut i) = (0, 0);
+    loop {
+        match *input.get(i)? {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'0'..=b'9' | b'.' | b'-' => {
+                let (number, length) = parse_float_fast(&input[i..])?;
+                *numbers.get_mut(count)? = number;
+                count += 1;
+                i += length;
+                input.get(i).filter(|b| b.is_ascii_whitespace())?;
+            }
+            _ => break,
+        }
+    }
+    let name = input[i..].split(|b| b.is_ascii_whitespace()).next()?;
+    let [x, y, x2, y2, x3, y3] = numbers;
+    let op = match (name, count) {
+        (b"m", 2) => Operator::MoveTo { x, y },
+        (b"l", 2) => Operator::LineTo { x, y },
+        (b"c", 6) => Operator::CurveTo {
+            x1: x,
+            y1: y,
+            x2,
+            y2,
+            x3,
+            y3,
+        },
+        (b"v", 4) => Operator::CurveToV {
+            x2: x,
+            y2: y,
+            x3: x2,
+            y3: y2,
+        },
+        (b"y", 4) => Operator::CurveToY {
+            x1: x,
+            y1: y,
+            x3: x2,
+            y3: y2,
+        },
+        (b"re", 4) => Operator::Rectangle {
+            x,
+            y,
+            width: x2,
+            height: y2,
+        },
+        (b"cm", 6) => Operator::Cm {
+            a: x,
+            b: y,
+            c: x2,
+            d: y2,
+            e: x3,
+            f: y3,
+        },
+        (b"h", 0) => Operator::ClosePath,
+        (b"f", 0) => Operator::Fill,
+        (b"S", 0) => Operator::Stroke,
+        (b"n", 0) => Operator::EndPath,
+        (b"q", 0) => Operator::SaveState,
+        (b"Q", 0) => Operator::RestoreState,
+        _ => return None,
+    };
+    Some((&input[i + name.len()..], op))
 }
 
 /// Parse a content stream for path extraction, skipping BT/ET text blocks.
@@ -1428,9 +1539,9 @@ where
     execute_with_recovery(data, handler).map(|_| ())
 }
 
-/// Return whether an unclosed operand was left out, also for a nested
-/// form or one of the independently parsed text regions.
-pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<bool>
+/// Return what was left out, also in a nested form or in one of the
+/// independently parsed text regions.
+pub(crate) fn execute_with_recovery<F>(data: &[u8], mut handler: F) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
@@ -1438,15 +1549,14 @@ where
     // This avoids byte-by-byte scanning of megabytes of path/color operators.
     if data.len() > 256 * 1024 {
         if let Some(result) = prescan_text_regions(data) {
-            let mut incomplete = false;
+            let mut lost = Lost::default();
             match result {
-                PrescanResult::Empty => return Ok(false),
+                PrescanResult::Empty => return Ok(lost),
                 PrescanResult::Regions(regions) => {
                     for (start, end) in &regions {
-                        incomplete |=
-                            parse_region_text_only(&data[*start..*end], &mut handler, false)?;
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, false)?;
                     }
-                    return Ok(incomplete);
+                    return Ok(lost);
                 }
                 PrescanResult::RegionsWithCtm {
                     regions,
@@ -1472,11 +1582,10 @@ where
                         for op in state.text.operators() {
                             handler(op)?;
                         }
-                        incomplete |=
-                            parse_region_text_only(&data[*start..*end], &mut handler, true)?;
+                        lost |= parse_region_text_only(&data[*start..*end], &mut handler, true)?;
                         handler(Operator::RestoreState)?;
                     }
-                    return Ok(incomplete);
+                    return Ok(lost);
                 }
             }
         }
@@ -1486,6 +1595,7 @@ where
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
 
@@ -1502,6 +1612,7 @@ where
 
         if op_count >= effective_max_operators() {
             push_operator_cap_warning();
+            lost.rest = true;
             break;
         }
 
@@ -1604,7 +1715,8 @@ where
         }
     }
 
-    Ok(literals.incomplete)
+    lost.operand = literals.incomplete;
+    Ok(lost)
 }
 
 /// Parse a sub-region of a content stream for text operators.
@@ -1621,13 +1733,14 @@ where
 /// safer half of a full cross-region marked-content-state carry, which
 /// isn't needed for the reported failure mode: it can only ever end scopes
 /// this region opened, never fabricate a scope's original tag/properties).
-fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<bool>
+fn parse_region_text_only<F>(data: &[u8], handler: &mut F, bracketed: bool) -> Result<Lost>
 where
     F: FnMut(Operator) -> Result<()>,
 {
     let mut input = data;
     let mut consecutive_errors: usize = 0;
     let mut literals = LiteralRecovery::default();
+    let mut lost = Lost::default();
     let mut inside_text = false;
     let mut op_count: usize = 0;
     let mut mc_depth: u32 = 0;
@@ -1670,6 +1783,7 @@ where
         }
 
         if op_count >= effective_max_operators() {
+            lost.rest = true;
             break;
         }
 
@@ -1775,7 +1889,8 @@ where
         handler(Operator::RestoreState)?;
     }
 
-    Ok(literals.incomplete)
+    lost.operand = literals.incomplete;
+    Ok(lost)
 }
 
 /// Image-only content stream parser: skips BT/ET text blocks entirely.
@@ -4320,6 +4435,73 @@ fn scan_graphics_region<'a>(
 }
 
 #[cfg(test)]
+mod drawing_tests {
+    use super::*;
+
+    /// The short way for drawings must read what the whole parser reads, or
+    /// leave it to that one.
+    #[test]
+    fn drawing_operators_are_read_like_all_others() {
+        let numbers = [
+            "0",
+            "7",
+            "-7",
+            "+7",
+            "007",
+            "0.5",
+            ".5",
+            "-.5",
+            "5.",
+            "1234567.891",
+            "0.0000001",
+            "99999999999",
+            "-0",
+            ".",
+            "-",
+            "-.",
+            "--5",
+            "5-",
+            "12-5",
+            "1.2.3",
+            "1e5",
+            "#41",
+            "(a)",
+            "/N",
+            "<41>",
+            "[1]",
+        ];
+        let names = [
+            "m", "l", "c", "v", "y", "re", "cm", "h", "f", "S", "n", "q", "Q", "F", "f*", "B", "W",
+            "Tj", "mm", "m%", "m[", "m/N", "m(", "l1",
+        ];
+        let mut short = 0;
+        for name in names {
+            for count in 0..=7 {
+                for number in numbers {
+                    for blank in [" ", "\n", "\r\n", "\t ", "\0", "\x0c", ""] {
+                        let mut parts = vec!["3"; count];
+                        if let Some(last) = parts.last_mut() {
+                            *last = number;
+                        }
+                        let text =
+                            [parts.join(" "), blank.into(), name.into(), " 1 0 l".into()].concat();
+                        let input = text.as_bytes();
+                        let Some((rest, op)) = parse_drawing_operator(input) else {
+                            continue;
+                        };
+                        short += 1;
+                        let all = LiteralRecovery::default().parse(input);
+                        let (all_rest, all_op) = all.unwrap();
+                        assert_eq!((rest, op), (all_rest, all_op), "{text:?}");
+                    }
+                }
+            }
+        }
+        assert!(short > 500);
+    }
+}
+
+#[cfg(test)]
 mod literal_tests {
     use super::*;
 
@@ -4698,21 +4880,30 @@ mod literal_tests {
             matches!(op, Operator::TJ { array } if matches!(array.as_slice(),
                 [TextElement::String(text)] if text == b"later"))
         };
-        let (ops, incomplete) = operators_with_recovery(&bytes).unwrap();
-        assert!(incomplete && ops.iter().any(check));
         let mut got = false;
         let mut visit = |op| {
             got |= check(&op);
             Ok(())
         };
-        assert!(execute_with_recovery(&bytes, &mut visit).unwrap());
+        assert!(execute_with_drawings(&bytes, &mut visit).unwrap().operand);
         assert!(got);
         let mut got = false;
         let mut visit = |op| {
             got |= check(&op);
             Ok(())
         };
-        assert!(parse_region_text_only(&bytes, &mut visit, false).unwrap());
+        assert!(execute_with_recovery(&bytes, &mut visit).unwrap().operand);
+        assert!(got);
+        let mut got = false;
+        let mut visit = |op| {
+            got |= check(&op);
+            Ok(())
+        };
+        assert!(
+            parse_region_text_only(&bytes, &mut visit, false)
+                .unwrap()
+                .operand
+        );
         assert!(got);
     }
 

@@ -13,7 +13,7 @@ use super::cells::{spread, Columns, Parted};
 use super::scopes::{Key, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
-use crate::content::parser::{execute_with_recovery, operators_with_recovery};
+use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
 use crate::fonts::{FontInfo, PageFont};
@@ -5049,25 +5049,28 @@ impl<'doc> TextExtractor<'doc> {
         // lose an enclosing placement or clip, also in a nested form.
         let drawing =
             self.inside_placed_pdf || memchr::memmem::find(content_stream, b"PlacedPDF").is_some();
-        let incomplete = if self.has_emission_filter() || drawing {
-            let (operators, incomplete) = operators_with_recovery(content_stream)?;
-            for op in operators {
+        let lost = if self.has_emission_filter() || drawing {
+            execute_with_drawings(content_stream, |op| {
                 if drawing && self.clip_points(&op) {
-                    continue;
+                    return Ok(());
                 }
                 self.look_for_columns(&op, content_stream);
-                self.execute_operator(op)?;
-            }
-            incomplete
+                self.execute_operator(op)
+            })?
         } else {
             execute_with_recovery(content_stream, |op| {
                 self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)
             })?
         };
-        if incomplete {
-            if let Some(document) = self.document {
+        if let Some(document) = self.document {
+            if lost.operand {
                 document.note_incomplete_operands();
+            }
+            if let (true, Some(crate::structure::McidScope::Page(page))) =
+                (lost.rest, self.mcid_scope_stack.first())
+            {
+                document.note_unread_rest(*page as usize);
             }
         }
         Ok(())

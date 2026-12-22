@@ -966,6 +966,8 @@ pub struct PdfDocument {
     warning_sink: crate::extractors::warnings::WarningSink,
     flattened_tags: AtomicBool,
     incomplete_operands: AtomicBool,
+    /// Modified by DocTwill: the pages with more operators than are read.
+    unread_rest: Mutex<std::collections::BTreeSet<usize>>,
 }
 
 // Compile-time verification that PdfDocument is Send + Sync.
@@ -1671,6 +1673,7 @@ impl PdfDocument {
             warning_sink: crate::extractors::warnings::WarningSink::new(),
             flattened_tags: AtomicBool::new(false),
             incomplete_operands: AtomicBool::new(false),
+            unread_rest: Mutex::default(),
         };
 
         // Seed any SYNTHETIC recovery objects (a Catalog / page-tree root rebuilt
@@ -12850,6 +12853,15 @@ impl PdfDocument {
 
     pub(crate) fn note_incomplete_operands(&self) {
         self.incomplete_operands.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_unread_rest(&self, page: usize) {
+        self.unread_rest.lock_or_recover().insert(page);
+    }
+
+    /// The pages whose text was read up to the limit of operators only.
+    pub fn unread_rest(&self) -> Vec<usize> {
+        self.unread_rest.lock_or_recover().iter().copied().collect()
     }
 
     /// A text or form stream contained an unclosed array or dictionary.
