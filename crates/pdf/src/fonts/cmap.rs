@@ -180,6 +180,36 @@ impl CMap {
         self.insert(code, text);
     }
 
+    /// Some programs name a glyph by the last of its characters. In a font
+    /// with one glyph for both, as Segoe UI, the parentheses then become the
+    /// ornate ones of Arabic. Beside letters of other scripts they are plain.
+    fn plain_parentheses(&mut self) {
+        let texts = || {
+            self.chars
+                .values()
+                .chain(self.short.iter().flat_map(HashMap::values))
+        };
+        if !texts().any(|text| matches!(text.as_str(), "\u{fd3e}" | "\u{fd3f}")) {
+            return;
+        }
+        let letters = || {
+            texts()
+                .flat_map(|text| text.chars())
+                .filter(|c| c.is_alphabetic())
+        };
+        if letters().next().is_none() || letters().any(crate::text::bidi::rtl_letter) {
+            return;
+        }
+        let short = self.short.iter_mut().flat_map(HashMap::values_mut);
+        for text in self.chars.values_mut().chain(short) {
+            match text.as_str() {
+                "\u{fd3e}" => *text = "(".into(),
+                "\u{fd3f}" => *text = ")".into(),
+                _ => {}
+            }
+        }
+    }
+
     /// Collapse long contiguous runs in `chars` into `ranges`, cutting the
     /// persistent memory of large sequential bfranges (e.g. `<0000><FFFF>`
     /// expands to ~65 536 `String`s, shared via `Arc` in the global cache).
@@ -650,6 +680,7 @@ pub fn parse_tounicode_cmap(data: &[u8]) -> Result<CMap> {
         }
     }
 
+    cmap.plain_parentheses();
     cmap.compress_sequential_ranges();
     Ok(cmap)
 }

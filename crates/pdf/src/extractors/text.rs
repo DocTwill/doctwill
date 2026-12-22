@@ -2390,8 +2390,13 @@ impl TjBuffer {
         });
         if letters.next().is_none() {
             // A number or punctuation from an RTL block alone is not
-            // evidence for the new run pass. Retain the numeric path.
-            if numeric_or_mark && self.accumulated_width > 0.0 && !matches!(self.render_mode, 3 | 7)
+            // evidence for the new run pass. Retain the numeric path, but
+            // never turn the letters of another script.
+            let other = |c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::L;
+            if numeric_or_mark
+                && !text.contains(other)
+                && self.accumulated_width > 0.0
+                && !matches!(self.render_mode, 3 | 7)
             {
                 return (
                     crate::text::bidi::reverse_rtl_keep_numbers(&text),
@@ -5966,9 +5971,19 @@ impl<'doc> TextExtractor<'doc> {
                 // same baseline ⇒ right-to-left placement ⇒ logical storage.
                 // Require the same MCID so separate RTL table cells painted
                 // right-to-left across a row are never mistaken for one word.
+                // Word marks each word of a line by itself. Hebrew is turned
+                // string by string before, so there it is enough to stand
+                // beside each other.
+                let (before, after) = (&self.spans[p], &self.spans[i]);
+                let hebrew = |span: &TextSpan| {
+                    let letter = |c| crate::text::rtl_detector::is_hebrew_letter(c as u32);
+                    span.text.chars().any(letter)
+                };
+                let gap = before.bbox.x - after.bbox.x - after.bbox.width;
+                let beside = gap < 1.5 * before.font_size && (hebrew(before) || hebrew(after));
                 if same_line
-                    && self.spans[i].mcid == self.spans[p].mcid
-                    && self.spans[i].bbox.x < self.spans[p].bbox.x - 0.5
+                    && (before.mcid == after.mcid || beside)
+                    && after.bbox.x < before.bbox.x - 0.5
                 {
                     self.spans[i].rtl_draw_logical = true;
                     self.spans[p].rtl_draw_logical = true;
