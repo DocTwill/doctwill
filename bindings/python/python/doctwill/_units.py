@@ -24,6 +24,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
 from ._index import _ADDRESS, LITERAL, passage, project, table, unlinked
+from ._merged import TITLE, wide
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
@@ -173,9 +174,11 @@ def units(packet, primary=None, size=UNIT, measure=None):
     proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
     if packet.get("kind") == "table" and _ADDRESS.search(text):
-        # The line with the titles and the name of a row in a merged table stays with the values below it.
-        placed = [bool(_ADDRESS.search(text, a, b)) for a, b in lines]
-        proc_openers = {*proc_openers, *(i for i in range(len(lines) - 1) if placed[i] < placed[i + 1])}
+        # A title, and the line with the labels of a row in a merged table, stay with the values below them.
+        placed = [_ADDRESS.search(text, a, b) for a, b in lines]
+        groups, titles = _titles(packet, text, lines, placed, size // _SHARE, tokens)
+        labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
+        proc_openers = {*proc_openers, *titles, *labels}
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
         a < b
@@ -653,6 +656,50 @@ def _groups(text, lines, table_of, names):
     return found
 
 
+# A cell of a merged table that the name of its column stands in front of.
+_NAMED = re.compile(r"[^|\n] R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=")
+
+
+def _titles(packet, text, lines, placed, room, tokens):
+    """For the lines of a table with merged cells, the titles above each of them, as the passage writes them, and the
+    lines that hold titles: cells over the whole width of the table, as `_merged` reads them. Those above the names of
+    its columns name the whole table, the others the rows below them, up to the next one. A passage that begins below
+    a title repeats it, so that its text tells all titles of its rows. The nearest ones that fit in `room` count."""
+    width = max(int(m[0][m[0].rindex("C") + 1 : -1]) for m in _ADDRESS.finditer(text))
+    # Where the rows have names, titles from the first row on stand above the names. A part of a table on a later page
+    # has the names of the first part: no names stand below the titles in its first rows.
+    later = any(node.get("signal") == "continues" for node in packet.get("context_nodes") or ())
+    top = 0 if later or not _NAMED.search(text) else 1
+    whole, group, fresh = [], [], False
+    above, held = {}, set()
+    for i, (a, _) in enumerate(lines):
+        cell = wide(text, a) if placed[i] else None
+        if cell and 1 < width == cell[1]:
+            if not fresh:
+                group, fresh = [], True
+            above[i] = (*whole, *group)
+            own = group
+            if cell[0] == top:
+                own, top = whole, top + 1
+            if 0 < len(cell[2]) <= TITLE:
+                own.append(i)
+                held.add(i)
+            continue
+        fresh = fresh and not placed[i]
+        above[i] = (*whole, *group)
+    told = {}
+    for own in {*above.values()}:
+        kept, left = [], room
+        for title in reversed(own):
+            line = text[slice(*lines[title])]
+            left -= tokens(line) + 1
+            if left < 0:
+                break
+            kept.append(line)
+        told[own] = "\n".join(reversed(kept))
+    return {i: told[own] for i, own in above.items() if told[own]}, held
+
+
 def _alone(text, a, b):
     """The title of the rows below a table row that holds a short text in its first cell and nothing else."""
     pipe = _PIPE.search(text, a + 1, b)
@@ -793,6 +840,9 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
             return max(upmost, text.rfind("\n", 0, top) + 1), top
         a = text.rfind("\n", 0, top - 1) + 1
         line = text[a : top - 1]
+        if wide(text, top) and not wide(text, a):
+            # A cell over the whole width of a table begins a group of rows: those above it are of another one.
+            return None
         if line.startswith("|") and (not in_rows or _ruled(line)):
             return None
         if group and text.startswith(group[-1], top):
