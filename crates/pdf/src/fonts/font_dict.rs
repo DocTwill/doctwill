@@ -15,6 +15,34 @@ use crate::object::{Object, ObjectRef};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// What the name of a font says about its glyphs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NamedGlyphs {
+    /// It has none: text recognition puts such a font under a scan.
+    pub(crate) none: bool,
+    pub(crate) monospace: bool,
+}
+
+const MONOSPACE_NAMES: [&str; 17] = [
+    "COURIER",
+    "CONSOLAS",
+    "MONO",
+    "FIXED",
+    "FIRACODE",
+    "FIRA CODE",
+    "SOURCECODE",
+    "SOURCE CODE",
+    "INCONSOLATA",
+    "MENLO",
+    "JETBRAINS",
+    "CASCADIA",
+    "NIMBUSMON",
+    "MONACO",
+    "LUCIDA CONSOLE",
+    "LUCIDACONSOLE",
+    "COUSINE",
+];
+
 /// Name-derived Standard-14 classification of a font, resolved once and
 /// memoized (see [`FontInfo::std14_memo`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -583,6 +611,8 @@ pub struct FontInfo {
     pub weight_memo: std::sync::OnceLock<FontWeight>,
     /// Memo of [`FontInfo::is_italic`] — same per-glyph hot path as `weight_memo`.
     pub italic_memo: std::sync::OnceLock<bool>,
+    /// What the name says about the glyphs, for each run of text.
+    pub(crate) glyphs_memo: std::sync::OnceLock<NamedGlyphs>,
     /// Memo of the Standard-14 name classification. `get_standard_font_width`
     /// is called per glyph and otherwise re-strips the subset prefix and
     /// re-scans a 15-name table every time.
@@ -2171,6 +2201,7 @@ impl FontInfo {
             byte_to_width_table: std::sync::OnceLock::new(),
             weight_memo: std::sync::OnceLock::new(),
             italic_memo: std::sync::OnceLock::new(),
+            glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
@@ -5268,6 +5299,19 @@ impl FontInfo {
         *self.italic_memo.get_or_init(|| {
             let name_lower = self.base_font.to_lowercase();
             name_lower.contains("italic") || name_lower.contains("oblique")
+        })
+    }
+
+    /// Whether the name is one of a font without glyphs or of a typewriter
+    /// font.
+    pub(crate) fn named_glyphs(&self) -> NamedGlyphs {
+        *self.glyphs_memo.get_or_init(|| {
+            let name = self.base_font.to_uppercase();
+            let has = |part: &&str| name.contains(part);
+            NamedGlyphs {
+                none: has(&"GLYPHLESS"),
+                monospace: MONOSPACE_NAMES.iter().any(has),
+            }
         })
     }
 
