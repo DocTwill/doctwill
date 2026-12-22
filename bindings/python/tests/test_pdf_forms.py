@@ -823,6 +823,55 @@ def test_an_address_goes_on_in_the_next_line_of_a_note(tmp_path):
     assert "](https://example.org/reports/2024/water.html); 6 May 2024." in read, read
 
 
+def test_lines_of_a_note_closer_than_those_of_the_form_are_not_glued(tmp_path):
+    words = [HEAD, (72, 660, 11, "Name:"), (72, 640, 11, "Street:")]
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[110 600 260 672]/DA(/Helv 11 Tf 0 g)"
+        "/Contents(Marit Solheim, Peter Hagen, both of Bergen)/AP<</N 60 0 R>>>>"
+    )
+    rows = "(Marit Solheim,) Tj T* (Peter Hagen,) Tj T* (both of Bergen) Tj"
+    looks = {60: look(f"BT /F 11 Tf 13 TL 2 60 Td {rows} ET", 150, 72)}
+    read = said(form(tmp_path / "close.pdf", words, [note], more=looks))
+    assert read.startswith("Application Name: Marit Solheim, Peter Hagen,"), read
+    assert "both of Bergen" in read and "Street:" in read and "Hagen,both" not in read
+
+
+def test_a_note_says_what_its_look_paints(tmp_path):
+    """The text that it keeps besides can be an older one, or a remark that nobody is to read."""
+    own = "/Type/XObject/Subtype/Form/BBox[0 0 200 70]/Resources<</Font<</F 5 0 R>>/Properties<</L 70 0 R>>>>"
+    rows = " T* ".join(f"(SEEN row {c}) Tj" for c in "abcd")
+    looks = {
+        60: "",
+        61: "BT /F 10 Tf 2 4 Td (SEEN words) Tj ET",
+        62: "/OC /L BDC BT /F 10 Tf 2 4 Td (LEAK layer) Tj ET EMC",
+        63: f"BT /F 10 Tf 12 TL 2 54 Td {rows} ET",
+        64: "BT /F 10 Tf 2 4 Td (SEEN stamp) Tj ET",
+    }
+    more = {number: stream(draw.encode(), own.encode()) for number, draw in looks.items()}
+    layers = "/OCProperties<</OCGs[70 0 R]/D<</OFF[70 0 R]>>>>"
+    more |= {1: f"<</Type/Catalog/Pages 2 0 R{layers}>>", 70: "<</Type/OCG/Name(Notes)>>"}
+    notes = [
+        ("FreeText", "LEAK empty", 60),
+        ("FreeText", "LEAK other words", 61),
+        ("FreeText", "LEAK layer", 62),
+        ("FreeText", "SEEN row a SEEN row b SEEN row c SEEN row d LEAK row e", 63),
+        ("Stamp", "LEAK remark", 64),
+        ("FreeText", "SEEN without a look", None),
+    ]
+    fields = [
+        f"<</Type/Annot/Subtype/{kind}/F 4/Rect[72 {620 - 90 * at} 272 {690 - 90 * at}]/DA(/Helv 10 Tf 0 g)"
+        f"/Contents({kept}){f'/AP<</N {look} 0 R>>' if look else ''}>>"
+        for at, (kind, kept, look) in enumerate(notes)
+    ]
+    path = form(tmp_path / "notes.pdf", [HEAD], fields, more=more)
+    passages = (c["text"] for d in doctwill.ingest(path) for c in d.chunks)
+    found = [said(path), " ".join(" ".join(passages).split())]
+    for text in found:
+        assert "LEAK" not in text, text
+        for words in ("words", "row a", "row b", "row c", "row d", "stamp", "without a look"):
+            assert f"SEEN {words}" in text, (words, text)
+
+
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
     fields = []

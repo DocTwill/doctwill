@@ -86,6 +86,27 @@ def test_glyphs_that_go_to_the_left_by_moves(tmp_path):
     assert read(tmp_path, chars, draws)[-1] == "ספר חדש סי\"ל'."
 
 
+@pytest.mark.parametrize("blanks", [True, False], ids=["blanks", "moves"])
+@pytest.mark.parametrize("line", ["הילד הלך אל בית ספר", "ﻏﯿﺮ از رﺷﺘﻪ در ﮔﺮوه"], ids=["hebrew", "persian"])
+def test_words_that_an_array_shows_from_the_right(tmp_path, line, blanks):
+    """The letters of each word are painted from the left. Then the pen goes back over the word to the next one."""
+    chars = letters([[("R", text)] for text in [*HEBREW, line]])
+    words, parts = line.split(), []
+    for word, after in zip(words, [*words[1:], ""], strict=True):
+        parts.append(b"<%s>" % coded(chars, word[::-1]))
+        if after and blanks:
+            parts.append(b"%d <%s>" % (300 * len(word) + 300, coded(chars, " ")))
+            parts.append(b"%d" % (300 + 300 * len(after)))
+        elif after:
+            parts.append(b"%d" % (300 * len(word) + 300 + 300 * len(after)))
+    array = b"BT /S 10 Tf %d 180 Td [%s] TJ ET" % (380 - 3 * len(words[0]), b" ".join(parts))
+    narrow = (
+        b"<</Type/Font/Subtype/TrueType/BaseFont/Sage/FirstChar 65/LastChar %d/Widths[%s]/ToUnicode 8 0 R>>"
+    )
+    fonts = {7: narrow % (64 + len(chars), b"300 " * len(chars))}
+    assert normal(line) in read(tmp_path, chars, [*page(chars), array], fonts)
+
+
 def test_a_vowel_sign_drawn_by_itself_leaves_no_blank(tmp_path):
     chars = sorted({c for text in [*HEBREW, "\u05b9"] for c in text})
     glyphs = "חדש ם\u05b9ולש"

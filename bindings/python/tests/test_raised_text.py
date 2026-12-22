@@ -598,12 +598,19 @@ def test_an_exponent_stays_with_its_number_where_a_text_is_cut(tmp_path):
     assert len(texts) > 4 and len(excerpts) > 20
     for text in (*texts, *excerpts):
         assert re.sub(r"\b\d+0<sup>\d+</sup>|\ba<sub>(\d+) of \1</sub>", "", text).strip("# Powers*\n") == ""
+    # Without blanks, as in Chinese, neither the number nor a tag is cut in two.
+    for budget in range(24, 90):
+        for part in _split("合計1,234<sup>2</sup>排出量" * 9, "", budget, len):
+            assert re.sub("1,234<sup>2</sup>|[合計排出量]", "", part) == ""
     # A text that is all raised is cut where it must be.
     parts = list(_split("<sup>" + "1" * 200 + "</sup>", "", 50, len))
     assert "".join(parts) == "<sup>" + "1" * 200 + "</sup>" and len(parts) == 5
     # An excerpt does not take a part of it.
     text = "Area\n<sup>" + "as of " * 60 + "</sup>"
     assert widen(text, 0, 4, size=40) == (0, 4, "")
+    for size in range(10, 60):
+        start, end, _ = widen("Area\n" + "<sup>2</sup>" * 40, 0, 4, size=size, measure=len)
+        assert start == 0 and re.fullmatch("Area(\n(<sup>2</sup>)+)?", ("Area\n" + "<sup>2</sup>" * 40)[:end])
 
 
 @pytest.mark.parametrize("inline", [False, True])
@@ -1061,6 +1068,32 @@ def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(indented, tmp_
     assert "Area of 5 km², " in text and "<" not in text
     with doctwill.read_workbook(path) as book:
         assert book.sheets[0].comments == {"B2": SAID_PLAIN}
+
+
+@pytest.mark.parametrize("words", ["b", " ".join(f"word{n}" for n in range(400))])
+def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(words, tmp_path):
+    """With more columns than somebody can count each value has the name of its column. The tags there made a third
+    more passages than the same table without raised letters has."""
+    names = [f"Part^[{n}]^ {n}, m^2^" for n in range(30)]
+    rows = [names, *([f"a{r}", *(f"{words} {r} {c}" for c in range(29))] for r in range(8))]
+    path = tmp_path / "wide.xlsx"
+    path.write_bytes(xlsx(rows))
+    [raised] = doctwill.ingest(path)
+    path.write_bytes(xlsx([[bare(name) for name in names], *rows[1:]]))
+    [plain] = doctwill.ingest(path)
+    assert len(raised.chunks) == len(plain.chunks)
+    texts = [packet["text"] for packet in raised.chunks]
+    # A row that takes several passages has no line of names above it.
+    line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
+    assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
+    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
+    for packet in raised.chunks:
+        fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
+        assert all(f"{field}: " in packet["text"] for field in fields)
+        found = [packet["index_text"], *(unit["text"] for unit in packet.units)]
+        assert not any("<su" in text or "m²" in text for text in found)
+    assert any("Part^[7] 7, m2: " in unit["text"] for packet in raised.chunks for unit in packet.units)
 
 
 def test_a_description_that_says_the_raised_words_of_its_shape_is_not_told_twice(tmp_path):
