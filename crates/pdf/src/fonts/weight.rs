@@ -1,4 +1,5 @@
-//! Whether the letters of a font are bold, by its name and by its program.
+//! Whether the letters of a font are bold: by its name, by what its program
+//! states, and by the letters themselves.
 //!
 //! The descriptor has /StemV too, but many writers only guess it: Ghostscript
 //! gives 129 for Times-Roman, and in one file 252 for a regular font next to
@@ -75,6 +76,23 @@ fn tex(lower: &str) -> bool {
     family.len() < face.len() && TEX.contains(&family)
 }
 
+/// The strokes of bold letters are thicker than this part of the em. Of 2,400
+/// fonts whose weight nothing stated, those that look regular have strokes of
+/// up to 0.108 (Merriweather), and all but three that look bold 0.112 and more.
+const BOLD: f32 = 0.11;
+
+/// The weight that the letters show, for a font of which nothing else speaks.
+/// The discs and arrows of a symbol font have no weight.
+pub(super) fn by_strokes(name: &str, program: &[u8]) -> Option<FontWeight> {
+    const SIGNS: [&str; 4] = ["symbol", "dings", "awesome", "icon"];
+    let name = name.to_lowercase();
+    if SIGNS.iter().any(|word| name.contains(word)) {
+        return None;
+    }
+    let bold = super::strokes::thickness(program)? > BOLD;
+    bold.then_some(FontWeight::Bold)
+}
+
 /// The weight that the program itself states. The bold mark of 'head' is no
 /// proof: converters set it in regular fonts too.
 pub(super) fn by_program(program: &[u8]) -> Option<FontWeight> {
@@ -86,13 +104,19 @@ pub(super) fn by_program(program: &[u8]) -> Option<FontWeight> {
         let end = word.iter().position(|&b| b == b')')?;
         return by_name(&String::from_utf8_lossy(&word[..end]));
     }
-    let class = RawFace::parse(program, 0).ok().and_then(|face| {
-        let class = face.table(Tag::from_bytes(b"OS/2"))?.get(4..6)?;
-        Some(u16::from_be_bytes([class[0], class[1]]))
-    });
+    let face = RawFace::parse(program, 0).ok();
+    let number = |table: &[u8; 4], at: usize| {
+        let bytes = face?.table(Tag::from_bytes(table))?.get(at..at + 2)?;
+        Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    };
     // Old programs count from 1 to 9 instead, not all in the same way.
-    if let Some(class) = class.filter(|class| (100..=1000).contains(class)) {
-        return Some(FontWeight::from_pdf_value(class.into()));
+    let class = number(b"OS/2", 4).filter(|class| (100..=1000).contains(class));
+    if let Some(class) = class {
+        // Ghostscript writes 400 into every program that came without a class.
+        // If the bold mark says otherwise, the two prove nothing.
+        let marked = number(b"head", 44).is_some_and(|style| style & 1 != 0);
+        let weight = FontWeight::from_pdf_value(class.into());
+        return (class != 400 || !marked).then_some(weight);
     }
     by_name(&parse_cff_weight(program)?)
 }
