@@ -2141,7 +2141,7 @@ impl<'d> Walk<'d> {
             self.uncover(state, id);
             return self.picture(state, Source::Object(id));
         }
-        let Ok(form) = doc.load_object(id) else {
+        let Ok(form) = doc.shared_object(id) else {
             return;
         };
         let Some(dict) = form.as_dict() else {
@@ -2201,13 +2201,17 @@ impl<'d> Walk<'d> {
             (inner.fill_alpha, inner.stroke_alpha) = (1.0, 1.0);
             (inner.mixed, inner.masked) = (false, false);
         }
-        let scope = match (entry(doc, form, "Resources"), outer) {
+        // A form that was drawn before has the same resources at each place.
+        let known = self.scopes.get(&id).map(Rc::clone);
+        let scope = known.unwrap_or_else(|| match (entry(doc, form, "Resources"), outer) {
             (None, Some(outer)) => outer,
-            (own, outer) => {
-                let new = || Rc::new(Scope::new(own.unwrap_or(Object::Null), outer));
-                Rc::clone(self.scopes.entry(id).or_insert_with(new))
+            (None, None) => Rc::new(Scope::new(Object::Null, None)),
+            (Some(own), outer) => {
+                let new = Rc::new(Scope::new(own, outer));
+                self.scopes.insert(id, Rc::clone(&new));
+                new
             }
-        };
+        });
         let index = self.frames.len();
         self.frames.push(Frame {
             content,

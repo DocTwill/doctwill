@@ -13,7 +13,7 @@ use super::{
     records::{Piece, Props, Runs, Text, pages, part, take, word},
     texts,
 };
-use crate::symbol_fonts::{Font, exists, unlisted};
+use crate::symbol_fonts::{Font, exists, is_limit, unlisted};
 use office_oxide::DocumentIR;
 use std::collections::BTreeSet;
 
@@ -223,11 +223,17 @@ fn limits(doc: &[u8], text: &Text, runs: &[(u32, u32, Props)]) -> Vec<(usize, us
     };
     let alone = |(at, piece): &(usize, &Piece)| {
         let (width, end) = (piece.width, piece.at + piece.len * piece.width);
-        let mut before = (piece.at..*at).step_by(width).rev();
-        let mut behind = (at + width..end).step_by(width);
+        let before = || (piece.at..*at).step_by(width).rev();
+        let behind = || (at + width..end).step_by(width);
+        let text = |at| char::from_u32(unit(doc, at, width)?.into());
         underlined(*at)
-            && before.find_map(|at| ended(at, width)).unwrap_or(true)
-            && behind.find_map(|at| ended(at, width)).unwrap_or(true)
+            && before().find_map(|at| ended(at, width)).unwrap_or(true)
+            && behind().find_map(|at| ended(at, width)).unwrap_or(true)
+            && is_limit(
+                doc[*at].into(),
+                before().map_while(text),
+                behind().map_while(text),
+            )
     };
     let sign = |at| match doc[at] {
         b'<' => '≤',

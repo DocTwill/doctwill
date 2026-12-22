@@ -101,6 +101,13 @@ def test_a_star_of_the_page_is_not_lost(tmp_path):
     assert "Weight * price of the boats" in doctwill.load(path).content
 
 
+@pytest.mark.parametrize("size", [11, 16])
+def test_a_star_within_a_word_or_a_number_stays_in_its_title(tmp_path, size):
+    titles = ["Splitter in a mini box (45*10)", "For all Kandidat*innen", "A box of 45*10 in one of 60*20"]
+    parts = [part for words in titles for part in ([(words, size)], TEXT)]
+    assert headings(page_of(tmp_path / "stars.pdf", parts)) == titles
+
+
 def test_a_value_behind_its_label_is_no_heading(tmp_path):
     path = tmp_path / "values.pdf"
     page = canvas(path)

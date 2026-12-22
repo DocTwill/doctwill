@@ -171,6 +171,7 @@ impl DxfBuilder {
                     if attr.key.local_name().as_ref() == "formatCode"
                         && let Ok(val) = unescape(&attr.value)
                     {
+                        let val = crate::display::decoded(&val);
                         let trimmed = val.trim();
                         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("general") {
                             self.style.num_fmt = Some(trimmed.to_owned());

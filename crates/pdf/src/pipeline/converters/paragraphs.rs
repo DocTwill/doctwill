@@ -8,6 +8,7 @@ use super::contents::leaders;
 use super::is_cjk_char;
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
+use crate::text::ideographs;
 
 /// Lines above and below a line that are asked for the usual step.
 const NEAR: usize = 12;
@@ -58,6 +59,8 @@ pub(super) struct Place {
     pub(super) second: bool,
     /// It is part of a text that is longer than a title.
     pub(super) running: bool,
+    /// Whether the line above had no room for the first letter of this one.
+    pub(super) full: bool,
 }
 
 /// A printed line. For a text that is read from the right its places are mirrored.
@@ -75,6 +78,8 @@ struct Line {
     /// The width of its first word, and whether the next run can go on with that word.
     word: f32,
     open: bool,
+    /// The room that its first letter would have needed on the line above, in sizes of the letters.
+    needs: f32,
     rtl: bool,
     /// Whether it begins in small letters, and not with the letter of an item.
     small: bool,
@@ -277,6 +282,7 @@ impl Line {
             count: text.chars().count(),
             word: run.word,
             open: run.open,
+            needs: ideographs::needed(text),
             rtl: crate::text::bidi::looks_rtl(text),
             small: letter.is_some_and(char::is_lowercase) && !address && !counted(text),
             ended: ends(text),
@@ -452,6 +458,14 @@ impl<'a> Column<'a> {
         last.is_some_and(|last| (i..=last).all(goes_on))
     }
 
+    /// Whether the line above had no room for the first letter of this one.
+    fn full(&self, i: usize) -> bool {
+        i == 0 || {
+            let (a, b) = (&self.lines[i - 1], &self.lines[i]);
+            self.edges(i).0.min(self.edge(i)) - a.x1 < b.needs * b.em
+        }
+    }
+
     /// The line above is full or ends inside a word, has not ended its sentence, and this one goes
     /// on in small letters or in a script that has none. The items of a list and the signs before
     /// them can begin in small letters too, but they do not fill the column.
@@ -576,6 +590,7 @@ impl<'a> Column<'a> {
                 on,
                 second,
                 running,
+                full: turn == Turn::Sure || self.full(i),
             });
             if running && letters - line.count <= TITLE {
                 for l in &self.lines[from..i] {
@@ -613,6 +628,7 @@ pub(super) fn places(
                     on: false,
                     second: false,
                     running: false,
+                    full: true,
                 });
                 apart = true;
                 continue;
