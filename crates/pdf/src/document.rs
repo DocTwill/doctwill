@@ -14053,7 +14053,7 @@ impl PdfDocument {
                 return s.bbox.x;
             }
             if s.char_x_offsets.len() == all {
-                s.char_x_offsets[lead].clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                crate::utils::within(s.char_x_offsets[lead], s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (lead as f32 / all as f32)
             }
@@ -14067,8 +14067,8 @@ impl PdfDocument {
             let raw_right = if trimmed == all {
                 s.bbox.x + s.bbox.width
             } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
-                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
-                    .clamp(s.bbox.x, s.bbox.x + s.bbox.width)
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                crate::utils::within(end, s.bbox.x, s.bbox.x + s.bbox.width)
             } else {
                 s.bbox.x + s.bbox.width * (trimmed as f32 / all as f32)
             };

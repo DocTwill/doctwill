@@ -28,6 +28,7 @@ use crate::error::Result;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, ReadingOrderInfo};
+use crate::utils::within;
 
 /// Maximum density-array length for XY-cut projection profiles.
 ///
@@ -660,7 +661,7 @@ impl XYCutStrategy {
                 return s.bbox.left();
             }
             if s.char_x_offsets.len() == all {
-                s.char_x_offsets[lead].clamp(s.bbox.left(), s.bbox.right())
+                within(s.char_x_offsets[lead], s.bbox.left(), s.bbox.right())
             } else {
                 s.bbox.left() + s.bbox.width * (lead as f32 / all as f32)
             }
@@ -674,8 +675,8 @@ impl XYCutStrategy {
             let raw_right = if trimmed == all {
                 s.bbox.right()
             } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
-                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
-                    .clamp(s.bbox.left(), s.bbox.right())
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                within(end, s.bbox.left(), s.bbox.right())
             } else {
                 s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
             };
@@ -1920,8 +1921,8 @@ impl XYCutStrategy {
             let raw_right = if trimmed == all {
                 s.bbox.right()
             } else if s.char_x_offsets.len() == all && s.char_widths.len() == all {
-                (s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1])
-                    .clamp(s.bbox.left(), s.bbox.right())
+                let end = s.char_x_offsets[trimmed - 1] + s.char_widths[trimmed - 1];
+                within(end, s.bbox.left(), s.bbox.right())
             } else {
                 s.bbox.left() + s.bbox.width * (trimmed as f32 / all as f32)
             };
