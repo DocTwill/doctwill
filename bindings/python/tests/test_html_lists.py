@@ -226,7 +226,10 @@ def test_a_list_or_a_table_ends_the_heading_around_it(page, text):
         ("<p><b>one</b><b><i>two</i></b></p>", "**one*two***"),
         # Raised and lowered letters are parts as well.
         ("<p><b>the 28</b><b><sup>th</sup></b><b> May</b></p>", "**the 28th May**"),
-        ("<p><i>H</i><i><sub>2</sub></i><i>O</i> <b>x</b><sup><b>2</b></sup></p>", "*H<sub>2</sub>O* **x**<sup>**2**</sup>"),
+        (
+            "<p><i>H</i><i><sub>2</sub></i><i>O</i> <b>x</b><sup><b>2</b></sup></p>",
+            "*H<sub>2</sub>O* **x**<sup>**2**</sup>",
+        ),
     ],
 )
 def test_no_signs_stand_between_the_parts_of_a_bold_text(page, text):

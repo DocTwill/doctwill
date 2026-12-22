@@ -397,7 +397,7 @@ struct PageSpans {
 }
 
 /// What a page has beside its spans.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct PageRest {
     pub drawings: Arc<Vec<Vec<TextSpan>>>,
     /// The raised and lowered runs, which the spans no longer tell: they stand
@@ -413,6 +413,7 @@ pub struct HeaderPage(Option<(RawPage, bool)>);
 /// a page may have many fewer spans than the buffer originally held.
 struct PendingPage {
     spans: Box<[TextSpan]>,
+    drawings: Vec<Vec<TextSpan>>,
     glyphs: Option<PendingGlyphs>,
     raised: Option<Scripts>,
 }
@@ -421,7 +422,7 @@ impl PendingPage {
     fn into_raw(self) -> RawPage {
         RawPage {
             spans: self.spans.into_vec(),
-            drawings: Vec::new(),
+            drawings: self.drawings,
             glyphs: self.glyphs.map(PendingGlyphs::into_chars),
             raised: self.raised,
         }
@@ -563,14 +564,14 @@ impl PendingSpans {
         }
     }
 
-    fn keep(
-        &mut self,
-        page: usize,
-        spans: Vec<TextSpan>,
-        glyphs: Option<Vec<TextChar>>,
-        raised: Option<Scripts>,
-    ) {
-        if spans.is_empty() {
+    fn keep(&mut self, page: usize, raw: RawPage) {
+        let RawPage {
+            spans,
+            drawings,
+            glyphs,
+            raised,
+        } = raw;
+        if spans.is_empty() && drawings.is_empty() {
             return;
         }
         // Budget the backing store and each owned buffer, not just the glyphs.
@@ -578,7 +579,11 @@ impl PendingSpans {
         let mut bytes = 4 * std::mem::size_of::<(usize, PendingPage)>()
             + spans.len() * std::mem::size_of::<TextSpan>()
             + raised.as_ref().map_or(0, Scripts::bytes);
-        for span in &spans {
+        for drawing in &drawings {
+            bytes += drawing.capacity() * std::mem::size_of::<TextSpan>()
+                + 4 * std::mem::size_of::<Vec<TextSpan>>();
+        }
+        for span in spans.iter().chain(drawings.iter().flatten()) {
             bytes += span.text.capacity()
                 + span.font_name.capacity()
                 + (span.char_widths.capacity() + span.char_x_offsets.capacity())
@@ -604,10 +609,26 @@ impl PendingSpans {
             page,
             PendingPage {
                 spans: spans.into_boxed_slice(),
+                drawings,
                 glyphs,
                 raised,
             },
         );
+    }
+}
+
+/// Sort the letters of a page by their height, the lowest first, letters of one
+/// height in the order that they have. They come line by line from the top, so
+/// mostly the lines only have to change places.
+fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
+    let compare = |a: u32, b: u32| crate::utils::safe_float_cmp(y(a), y(b));
+    if letters.is_sorted_by(|&a, &b| compare(a, b).is_ge()) {
+        letters.reverse();
+        letters
+            .chunk_by_mut(|&a, &b| compare(a, b).is_eq())
+            .for_each(<[u32]>::reverse);
+    } else {
+        letters.sort_by(|&a, &b| compare(a, b));
     }
 }
 
@@ -6134,6 +6155,7 @@ impl PdfDocument {
             }
 
             // RTL correction
+            Self::order_placed_lines(&mut spans);
             Self::reverse_rtl_visual_order_runs(&mut spans);
 
             // Filter out invalid spans
@@ -6247,7 +6269,9 @@ impl PdfDocument {
                     }
                 }
 
-                if let Some(prev) = &prev_span {
+                if (prev_span.as_ref()).is_some_and(|prev| Self::follows_in_line(prev, span)) {
+                    // Nothing stands between them.
+                } else if let Some(prev) = &prev_span {
                     let prev_end_x = prev.bbox.x + prev.bbox.width;
                     let span_end_x = span.bbox.x + span.bbox.width;
                     // Containment check: skip a span only if it is geometrically
@@ -6746,6 +6770,29 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Put the runs of each line that the extractor has read as a whole, with
+    /// its numbers, signs and Latin words, one after the other as they are read.
+    fn order_placed_lines(spans: &mut [TextSpan]) {
+        let same_line = |a: &TextSpan, b: &TextSpan| {
+            let em = a.font_size.max(b.font_size).max(1.0);
+            a.rtl_place.is_some() == b.rtl_place.is_some()
+                && (a.bbox.y - b.bbox.y).abs() <= 0.5 * em
+        };
+        for line in spans.chunk_by_mut(same_line) {
+            if line[0].rtl_place.is_some() {
+                line.sort_by_key(|s| s.rtl_place);
+            }
+        }
+    }
+
+    /// Whether `next` goes on in the stretch of a right-to-left line where
+    /// `prev` ends. The two hold the blank between them, if there is one.
+    fn follows_in_line(prev: &TextSpan, next: &TextSpan) -> bool {
+        (prev.rtl_place.zip(next.rtl_place)).is_some_and(|((line, at), (other, start))| {
+            line == other && at as usize + prev.text.chars().count() == start as usize
+        })
+    }
+
     /// Reverse visual-order RTL character runs to logical reading order.
     ///
     /// Some PDFs position Arabic/Hebrew characters individually left-to-right
@@ -6786,6 +6833,7 @@ impl PdfDocument {
             // whitespace so per-word logical spans are left untouched.
             let has_internal_whitespace = span.text.trim().chars().any(|c| c.is_whitespace());
             if !span.rtl_draw_logical
+                && span.rtl_place.is_none()
                 && has_presentation_form
                 && has_internal_whitespace
                 && total >= 4
@@ -6806,7 +6854,7 @@ impl PdfDocument {
         let is_rtl_word = |s: &TextSpan| {
             let mut has_rtl = false;
             for c in s.text.chars() {
-                if c.is_ascii_alphabetic() {
+                if c.is_ascii_alphabetic() || s.rtl_place.is_some() {
                     return false; // Latin letter → not a pure-RTL word
                 }
                 if is_rtl_text(c as u32) {
@@ -6850,6 +6898,7 @@ impl PdfDocument {
         while i < spans.len() {
             // Check if this span starts an RTL single-char run
             let is_short_rtl = !spans[i].rtl_draw_logical
+                && spans[i].rtl_place.is_none()
                 && spans[i].text.chars().count() <= 2
                 && spans[i].text.chars().any(|c| is_rtl_text(c as u32));
 
@@ -8278,7 +8327,7 @@ impl PdfDocument {
         // the same document, so a blanket word reversal would corrupt the
         // logical ones.) A visual string that has already been put into
         // reading order also has its first character at the right.
-        if span.rtl_draw_logical || Self::has_rtl_origins(span) {
+        if span.rtl_draw_logical || span.rtl_place.is_some() || Self::has_rtl_origins(span) {
             Self::push_span_text(out, span);
             return;
         }
@@ -9023,6 +9072,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -9196,6 +9248,9 @@ impl PdfDocument {
                 text_rise: 0.0,
                 rtl_draw_logical,
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: None,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -10002,7 +10057,9 @@ impl PdfDocument {
         let has_latin = spans
             .iter()
             .any(|s| s.text.chars().any(|c| c.is_ascii_alphabetic()));
-        if !has_rtl {
+        if spans.iter().all(|s| s.rtl_place.is_some()) {
+            ordered.sort_by_key(|s| s.rtl_place);
+        } else if !has_rtl {
             // LTR multi-span MCID: left-to-right row-aware reading order.
             ordered.sort_by(|a, b| {
                 crate::utils::row_aware_span_cmp(a.bbox.y, a.bbox.x, b.bbox.y, b.bbox.x)
@@ -10136,7 +10193,8 @@ impl PdfDocument {
         let mut any_gated = false;
         let mut out: Vec<crate::layout::TextSpan> = Vec::with_capacity(spans.len());
         for line in &lines {
-            if Self::rtl_line_needs_glyph_reorder(line) {
+            let ordered = line.iter().all(|s| s.rtl_place.is_some());
+            if !ordered && Self::rtl_line_needs_glyph_reorder(line) {
                 any_gated = true;
                 out.push(Self::merge_positioned_rtl_line(line));
             } else {
@@ -10217,6 +10275,7 @@ impl PdfDocument {
             let span_chars: Vec<char> = if (s.rtl_draw_logical
                 || crate::text::bidi::plain_hebrew(&s.text))
                 && !Self::has_rtl_origins(s)
+                && s.glyphs_as_read().is_none()
             {
                 Self::reverse_rtl_keeping_marks(&s.text).chars().collect()
             } else {
@@ -10442,6 +10501,16 @@ impl PdfDocument {
             let line = &mut spans[i..j];
 
             let has_rtl = line.iter().any(has_any_rtl);
+            if has_rtl && line.iter().all(|s| s.span.rtl_place.is_some()) {
+                // The extractor has read the whole line, with its numbers,
+                // signs and Latin words, from the places of its glyphs.
+                line.sort_by_key(|s| s.span.rtl_place);
+                for s in line.iter_mut() {
+                    s.span.bbox.y = anchor_y;
+                }
+                i = j;
+                continue;
+            }
             let has_latin = line
                 .iter()
                 .any(|s| s.span.text.chars().any(|c| c.is_ascii_alphabetic()));
@@ -11127,8 +11196,8 @@ impl PdfDocument {
     /// after the pages have been read.
     pub fn tags_name_headings(&self) -> bool {
         let pages = self.structure_content_cache.get().into_iter();
-        let mut content = pages.flat_map(|pages| pages.values()).flatten();
-        content.any(|item| item.heading_level.is_some())
+        let mut parts = pages.flat_map(HashMap::values).flatten();
+        parts.any(|part| part.heading_level.is_some())
     }
 
     /// Page's MCID reading order from the all-pages traversal cache
@@ -12427,7 +12496,12 @@ impl PdfDocument {
             }
             *count -= 1;
         }
-        span.text = run.iter().rev().map(|c| c.char).collect();
+        let turned: String = run.iter().rev().map(|c| c.char).collect();
+        if span.rtl_place.is_some() && turned != span.text {
+            // Its line is in order, with what stands beside this run in view.
+            return false;
+        }
+        span.text = turned;
         span.char_x_offsets = run.iter().rev().map(|c| c.origin_x).collect();
         span.char_widths = run.iter().rev().map(|c| c.advance_width).collect();
         true
@@ -12499,12 +12573,7 @@ impl PdfDocument {
         if slanted {
             by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
         }
-        by_y.sort_by(|&a, &b| {
-            crate::utils::safe_float_cmp(
-                accurate[a as usize].origin_y,
-                accurate[b as usize].origin_y,
-            )
-        });
+        from_the_lowest(&mut by_y, |i| accurate[i as usize].origin_y);
         let ys: Vec<f32> = by_y
             .iter()
             .map(|&i| accurate[i as usize].origin_y)
@@ -16328,22 +16397,17 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let Some((raw, reusable)) = read(pi).0 else {
+            let Some((page, reusable)) = read(pi).0 else {
                 continue;
             };
-            let RawPage {
-                spans,
-                glyphs,
-                raised,
-                ..
-            } = raw;
+            let spans = &page.spans;
             let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
             let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
             // The header pass uses raw runs, before postprocess_spans.
-            let body = &spans[..body_len(&spans)];
+            let body = &spans[..body_len(spans)];
             let vertical = Self::page_is_vertical(body);
             // Require that the page has CONTENT outside the chrome band(s)
             // before counting band spans as candidate artifacts. Otherwise, a
@@ -16414,7 +16478,7 @@ impl PdfDocument {
             }
             if self.reuse_header_spans && reusable && current != Some(pi) {
                 let mut pending = self.pending_spans.lock_or_recover();
-                pending.keep(pi, spans, glyphs, raised);
+                pending.keep(pi, page);
             }
             if !has_body_content {
                 continue;
@@ -16684,18 +16748,10 @@ impl PdfDocument {
             }
         }
 
-        // The marked-content replacement path uses a separate character
-        // cursor. Skip speculative work before the first such operator.
-        // A false match can only force the normal character reading.
-        if reusable
-            && self.reuse_header_spans
-            && glyph_bytes > 0
-            && memchr::memmem::find(&content_data, b"/ActualText").is_none()
-        {
+        if reusable && self.reuse_header_spans && glyph_bytes > 0 {
             extractor.collect_glyphs(glyph_bytes);
         }
         let (spans, drawings) = extractor.read_spans(&content_data, true)?;
-        // A partially captured form cannot supply the character layer.
         let reusable = reusable && extractor.can_reuse_spans();
         let glyphs = if reusable {
             extractor.take_glyphs()
@@ -16712,8 +16768,6 @@ impl PdfDocument {
         } else {
             guard.insert(page_index, mc_set);
         }
-        // The pending header cache only budgets ordinary page spans.
-        let reusable = reusable && drawings.is_empty();
         Ok((
             RawPage {
                 spans,
@@ -17002,9 +17056,13 @@ impl PdfDocument {
         use crate::layout::{clustering, Word};
         // Keep the ordered body in place. Moving each span into another
         // buffer would copy the page just to discard its order metadata.
-        let spans = crate::pipeline::page_order::body_order(self, page_index)?;
+        let mut spans = crate::pipeline::page_order::body_order(self, page_index)?;
         if spans.is_empty() {
             return Ok(Default::default());
+        }
+        let stretch = |s: &crate::pipeline::OrderedTextSpan| s.span.rtl_place.map(|p| p.0);
+        for runs in spans.chunk_by_mut(|a, b| stretch(a).is_some() && stretch(a) == stretch(b)) {
+            runs.sort_by_key(|run| run.span.rtl_place);
         }
 
         // Materialize each span's chars ONCE (to_chars allocates + decodes); the
@@ -17073,7 +17131,18 @@ impl PdfDocument {
             // follows the first's highest — a dropped whitespace char (or a
             // glyph of another word) in between would occupy that index.
             let mut word_src_ranges: Vec<(usize, usize)> = Vec::new();
-            if clustering::ordered_line(span_chars) {
+            let place = span.rtl_place.filter(|_| span.glyphs_as_read().is_some());
+            if let Some((stretch, before)) = place {
+                // The text of such a run holds its blanks, and its words stand
+                // in it as they are read.
+                for range in clustering::word_ranges(span_chars, f32::INFINITY) {
+                    word_src_ranges.push((range.start, range.end - 1));
+                    let mut word = Word::from_span(span, &span_chars[range.clone()]);
+                    word.rtl_place = Some((stretch, before + range.start as u32));
+                    words.push(word);
+                    continues_prev.push(false);
+                }
+            } else if clustering::ordered_line(span_chars) {
                 for range in clustering::word_ranges(span_chars, word_gap) {
                     word_src_ranges.push((range.start, range.end - 1));
                     words.push(Word::from_span(span, &span_chars[range]));
@@ -17176,7 +17245,14 @@ impl PdfDocument {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                if let Some(prev) = merged.last_mut() {
+                let both = merged.last().and_then(|w| w.rtl_place).zip(word.rtl_place);
+                if both.is_some() {
+                    let prev = merged.last_mut().unwrap();
+                    if prev.goes_on_in(&word) {
+                        prev.absorb(word);
+                        continue;
+                    }
+                } else if let Some(prev) = merged.last_mut() {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;
@@ -17808,8 +17884,11 @@ impl PdfDocument {
                 rotation_degrees: 0.0,
                 wmode: 0,
                 text_rise: 0.0,
-                rtl_draw_logical: false,
+                rtl_draw_logical: w.rtl_place.is_some(),
                 rtl_keep_order: false,
+                rtl_painted: None,
+                rtl_place: w.rtl_place,
+                rtl_glyphs: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -22594,58 +22673,113 @@ mod header_pass_tests {
         assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
     }
 
+    /// The first pass keeps `page` with its letters, and what it kept is what a
+    /// document without that pass reads.
+    fn is_read_once(open: &dyn Fn() -> PdfDocument, page: usize, what: &str) {
+        let (mut doc, control) = (open(), open());
+        doc.reuse_header_spans();
+        for pdf in [&doc, &control] {
+            pdf.extract_spans(1 - page).unwrap();
+        }
+        let kept = |doc: &PdfDocument| {
+            let pending = doc.pending_spans.lock_or_recover();
+            pending.pages.get(&page).map(|p| p.glyphs.is_some())
+        };
+        assert_eq!(kept(&doc), Some(true), "{what}");
+        assert_eq!(kept(&control), None, "{what}");
+        let drawings = |doc: &PdfDocument| format!("{:?}", doc.page_layout(page).unwrap());
+        assert_eq!(drawings(&doc), drawings(&control), "{what}");
+        assert_eq!(kept(&doc), None, "{what}");
+        assert_eq!(read(&doc, page), read(&control, page), "{what}");
+        assert_eq!(
+            doc.extract_chars(page).unwrap(),
+            control.extract_chars(page).unwrap(),
+            "{what}"
+        );
+    }
+
     #[test]
-    fn a_parent_tag_can_be_shared_unless_its_text_changes_during_the_form() {
+    fn a_form_in_a_tag_is_read_once_also_if_the_tag_replaces_its_text() {
         let form = "BT /F 12 Tf 12 80 Td (inside) Tj ET";
-        for (call, reusable) in [
-            ("/Artifact BMC /X Do EMC ", true),
-            ("/Span <</MCID 2>> BDC /X Do EMC ", true),
-            ("/Span <</ActualText (caption)>> BDC /X Do EMC ", false),
+        for call in [
+            "/Artifact BMC /X Do EMC ",
+            "/Span <</MCID 2>> BDC /X Do EMC ",
+            "/Span <</ActualText (caption)>> BDC /X Do EMC ",
         ] {
-            let mut doc = invocation(form, call);
-            doc.reuse_header_spans();
-            let control = invocation(form, call);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert_eq!(
-                doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                reusable,
-                "{call}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1), "{call}");
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap(),
-                "{call}"
-            );
+            is_read_once(&|| invocation(form, call), 1, call);
         }
     }
 
     #[test]
-    fn forms_that_change_page_state_are_read_again() {
+    fn forms_that_change_page_state_are_read_once() {
         for form in [
             "BT /F 10 Tf [(first) -800 (second)] TJ ET",
             "/Artifact BMC BT /F 8 Tf (footer) Tj ET EMC",
             "/Missing Do BT /F 8 Tf (tail) Tj ET",
             "BT /F 8 Tf 30 90 Td (item) Tj ET 1 2 3 4 re",
+            "/Span <</ActualText (other)>> BDC BT /F 8 Tf (words) Tj ( here) Tj ET EMC BT /F 8 Tf (tail) Tj ET",
         ] {
-            let mut doc = with_form(form);
-            doc.reuse_header_spans();
-            let control = with_form(form);
-            for pdf in [&doc, &control] {
-                pdf.extract_spans(0).unwrap();
-            }
-            assert!(
-                !doc.pending_spans.lock_or_recover().pages.contains_key(&1),
-                "{form}"
-            );
-            assert_eq!(read(&doc, 1), read(&control, 1));
-            assert_eq!(
-                doc.extract_chars(1).unwrap(),
-                control.extract_chars(1).unwrap()
-            );
+            is_read_once(&|| with_form(form), 1, form);
         }
+    }
+
+    #[test]
+    fn nested_forms_and_placed_drawings_are_read_once() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "BT /F 12 Tf 65 300 Td (row one) Tj 0 -40 Td (row two) Tj ET";
+        // The inner form shows a part of its text, the outer one twice the form.
+        for page in [
+            "/X Do ".to_owned(),
+            "/X Do q 1 0 0 1 0 -90 cm /X Do Q ".to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q BT /F 9 Tf 200 200 Td (Pump and) Tj 0 -12 Td (valve) Tj ET Q EMC "
+                .to_owned(),
+            "/PlacedPDF <</MCID 0>> BDC q 0 0 300 260 re W n /X Do Q EMC ".to_owned(),
+        ] {
+            let objects = [
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 7 0 R>>/XObject<</X 8 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>".into(),
+                stream("", text),
+                stream("", &format!("{page}{text}")),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 300 250]/Resources<</Font<</F 7 0 R>>/XObject<</Y 9 0 R>>>>",
+                    "BT /F 9 Tf 20 200 Td (outer) Tj ET q 1 0 0 1 30 20 cm /Y Do Q /Y Do",
+                ),
+                stream(
+                    "/Type/XObject/Subtype/Form/BBox[0 0 90 60]/Resources<</Font<</F 7 0 R>>>>",
+                    "BT /F 9 Tf 10 20 Td (inner) Tj 200 200 Td (cut off) Tj ET",
+                ),
+            ];
+            is_read_once(&|| from_objects(&objects), 1, &page);
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_form_that_cannot_be_read_is_read_again() {
+        use super::tree_tests::from_objects;
+        let text = "/X Do BT /F 12 Tf 65 300 Td (row) Tj ET";
+        let page = "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>";
+        let mut doc = from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Count 2/Kids[3 0 R 7 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+            page.into(),
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Filter/Unknown/Length 3>>\nstream\nabc\nendstream".into(),
+            page.into(),
+        ]);
+        doc.reuse_header_spans();
+        doc.extract_spans(0).unwrap();
+        assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+        assert_eq!(read(&doc, 1), read(&doc, 0));
     }
 
     #[test]
@@ -22692,6 +22826,36 @@ mod header_pass_tests {
     }
 
     #[test]
+    fn letters_from_the_top_down_only_swap_their_lines() {
+        use std::cell::Cell;
+        let sorted = |ys: &[f32]| {
+            let looks = Cell::new(0);
+            let mut found: Vec<u32> = (0..ys.len() as u32).collect();
+            from_the_lowest(&mut found, |i| {
+                looks.set(looks.get() + 1);
+                ys[i as usize]
+            });
+            let mut expected: Vec<u32> = (0..ys.len() as u32).collect();
+            expected.sort_by(|&a, &b| crate::utils::safe_float_cmp(ys[a as usize], ys[b as usize]));
+            assert_eq!(found, expected, "{ys:?}");
+            looks.get()
+        };
+        // Sixty lines of eighty letters: two looks at each pair of neighbours.
+        let lines: Vec<f32> = (0..4800).map(|i| 700.0 - (i / 80) as f32 * 11.5).collect();
+        assert!(sorted(&lines) <= 4 * lines.len());
+        for ys in [
+            &[][..],
+            &[1.0],
+            &[2.0, 2.0, 2.0],
+            &[f32::NAN, f32::INFINITY, 3.0, 0.0, -0.0, 0.0, -1.0, -1.0],
+            &[3.0, 1.0, 2.0, 2.0, f32::NAN, 1.0],
+            &[1.0, 2.0, 3.0],
+        ] {
+            sorted(ys);
+        }
+    }
+
+    #[test]
     fn a_coalesced_run_does_not_hold_its_input_buffer() {
         let mut spans = Vec::with_capacity(4096);
         spans.push(TextSpan::default());
@@ -22699,7 +22863,13 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, spans, None, None);
+        pending.keep(
+            0,
+            RawPage {
+                spans,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             pending
                 .pages
@@ -22719,22 +22889,39 @@ mod header_pass_tests {
             remaining: 4096,
             ..Default::default()
         };
-        pending.keep(0, Vec::new(), None, None);
-        pending.keep(
-            1,
+        pending.keep(0, RawPage::default());
+        let large = || {
             vec![TextSpan {
                 char_widths: Vec::with_capacity(1024),
                 ..Default::default()
-            }],
-            None,
-            None,
+            }]
+        };
+        pending.keep(
+            1,
+            RawPage {
+                spans: large(),
+                ..Default::default()
+            },
+        );
+        pending.keep(
+            1,
+            RawPage {
+                drawings: vec![large()],
+                ..Default::default()
+            },
         );
         assert_eq!(pending.remaining, 4096);
         // Keep collecting small span-only pages after a larger one no
         // longer fits, without repeatedly filling a doomed glyph buffer.
         assert_eq!(pending.glyph_room(), 0);
         for page in 2..100 {
-            pending.keep(page, vec![TextSpan::default()], None, None);
+            pending.keep(
+                page,
+                RawPage {
+                    spans: vec![TextSpan::default()],
+                    ..Default::default()
+                },
+            );
         }
         assert!(pending.pages.contains_key(&2));
         assert!(!pending.pages.contains_key(&99));

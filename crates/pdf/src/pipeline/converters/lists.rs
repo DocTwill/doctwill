@@ -273,6 +273,19 @@ pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
     near(spans, at).any(|other| text_at(other).is_some_and(|y| (x - y).abs() < close))
 }
 
+/// Whether a run stands on the line of the run before it, which is the sign of an item.
+pub(super) fn behind_sign(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let run = &spans[at].span;
+    let before = spans[..at].iter().rev().map(|other| &other.span);
+    let mut before = before.take(3).filter(|other| !other.text.trim().is_empty());
+    before.next().is_some_and(|sign| {
+        super::marks::signed(&sign.text)
+            && sign.text.trim().chars().count() == 1
+            && sign.bbox.x < run.bbox.x
+            && (sign.bbox.y - run.bbox.y).abs() < 0.5 * sign.font_size.max(run.font_size)
+    })
+}
+
 /// The characters of the marker at the start of a text, with its blanks, and its columns.
 fn marker(text: &str) -> Option<(usize, usize)> {
     if let Some(skip) = super::marks::sign(text) {
