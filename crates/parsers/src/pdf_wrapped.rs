@@ -57,13 +57,22 @@ const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{ad}'];
 /// Words that join two words which share their end: "left- and right-hand",
 /// "Vor- und Nachteile". Each stands behind such a hyphen inside a line in
 /// several of 5,000 files.
-const JOINTS: [&str; 21] = [
-    "and", "or", "to", "und", "oder", "bis", "sowie", "als", "et", "ou", "y", "o", "e", "en", "of",
-    "og", "och", "eller", "ja", "tai", "és",
+const JOINTS: [&str; 24] = [
+    "and", "or", "to", "und", "oder", "bis", "sowie", "als", "et", "ou", "y", "o", "e", "i", "en",
+    "of", "og", "och", "eller", "ja", "tai", "või", "és", "и",
 ];
-/// A longer text in the language of such a word has it by itself too: "en"
-/// joins words in Dutch, and ends them in Hungarian.
+/// Those of them that no divided word ends with, unless the file has that word in
+/// one piece too: "Ferdin-and".
+const SURE: [&str; 3] = ["and", "und", "sowie"];
+/// Those that end divided words of another language only: "industri-eller".
+const FOREIGN: [&str; 5] = ["oder", "og", "och", "eller", "és"];
+/// The others are among so many words at least once in their language. In a file
+/// with fewer of them they end divided words, as "en" in German: 70 of 71 places.
+const FREQUENT: u32 = 500;
+/// A shorter text need not have such a word by itself.
 const SHORT_TEXT: u32 = 100;
+/// These also stand behind the hyphen of a verb: "parlons-en", "fazendo-o".
+const HUNG: [&str; 5] = ["en", "y", "o", "e", "i"];
 
 /// Parts that take a hyphen before or after a word of four letters or more.
 /// Where nothing else in 1,700 files decided, 117 of 124 words with them had one.
@@ -149,6 +158,11 @@ fn end(text: &str) -> Option<(&str, bool)> {
     let before = rest.trim_end_matches(letter);
     let left = &rest[before.len()..];
     (!left.is_empty() && fits(left)).then_some((left, before.ends_with(HYPHENS)))
+}
+
+/// Two words of which the first one ends as another word behind the second one.
+fn shared(left: &str, right: &str) -> String {
+    format!("{left}- {right}").to_lowercase()
 }
 
 /// The letters that begin a line, and whether a hyphen follows them.
@@ -241,6 +255,19 @@ fn in_address(text: &str, at: Range<usize>) -> bool {
             .is_some_and(|(host, _)| host.contains('.'))
 }
 
+/// What a hyphen at the end of a line stands for.
+#[derive(Clone, Copy)]
+enum Fate {
+    /// It divides a word and goes.
+    Divided,
+    /// It belongs to the word.
+    Compound,
+    /// It stands for the end that the word shares with a later one: "Vor- und".
+    Pair,
+    /// Either of the two last ones. The text stays as it is.
+    Open,
+}
+
 /// A hyphen of the text that stands at the end of a line on the page.
 struct Place<'a> {
     left: &'a str,
@@ -269,14 +296,15 @@ impl Place<'_> {
         self.around != ("", "")
     }
 
-    /// What is taken out of the text: the hyphen with the space behind it, or
-    /// the space alone if the hyphen stays. "Vor- und" keeps both.
-    fn cut(&self, stays: bool) -> Range<usize> {
-        let joint = JOINTS.contains(&self.right.to_lowercase().as_str());
-        match stays {
-            false => self.at.clone(),
-            true if self.below && !joint => self.space..self.at.end,
-            true => self.at.end..self.at.end,
+    /// What changes in the text: the hyphen goes with the space behind it, or that
+    /// space alone if the hyphen stays. A pair as "Vor- und" has both.
+    fn edit(&self, fate: Fate) -> Option<(Range<usize>, &'static str)> {
+        let space = self.space..self.at.end;
+        match fate {
+            Fate::Divided => Some((self.at.clone(), "")),
+            Fate::Compound => (self.below && !space.is_empty()).then_some((space, "")),
+            Fate::Pair => space.is_empty().then_some((space, " ")),
+            Fate::Open => None,
         }
     }
 
@@ -480,6 +508,9 @@ pub(super) struct Wrapped {
     starts: HashSet<String>,
     /// Words with hyphens inside a line, in lower case, and how often.
     compounds: BTreeMap<String, u32>,
+    /// Pairs as "vor- und" inside a line, in lower case, and how often. The end of
+    /// a line can stand behind the same hyphen, which divides no word there either.
+    shared: HashMap<String, u32>,
     /// Hyphens inside lines, the soft ones and the others.
     inside: [u32; 2],
     /// Hyphens at the ends of lines.
@@ -497,6 +528,7 @@ impl Wrapped {
             self.compounds.len(),
             self.starts.len(),
             self.open.len(),
+            self.shared.len(),
         ];
         if known.iter().sum::<usize>() > MAX_WORDS {
             return;
@@ -517,6 +549,14 @@ impl Wrapped {
                 }
                 if word.split(HYPHENS).all(fits) {
                     *self.compounds.entry(plain(word)).or_default() += 1;
+                }
+            }
+            for (at, _) in p.text.match_indices("- ") {
+                if let Some((left, _)) = end(&p.text[..=at])
+                    && let Some((right, _)) = start(&p.text[at + 2..])
+                    && JOINTS.contains(&right.to_lowercase().as_str())
+                {
+                    *self.shared.entry(shared(left, right)).or_default() += 1;
                 }
             }
             if let Some((word, _)) = start(&p.text) {
@@ -678,29 +718,75 @@ impl Wrapped {
         out
     }
 
+    /// This word joins two others, and it stands by itself at least as often as other
+    /// divided words end with it. The place in question proves neither.
+    fn joins(&self, left: &str, right: &str, alone: &Alone, habits: &Habits) -> bool {
+        let ends = habits.endings.get(right).copied().unwrap_or(0);
+        let own = self.divided.get(&(left.into(), right.into())).copied();
+        let known = alone.of(right);
+        JOINTS.contains(&right)
+            && known >= ends - own.unwrap_or(0).min(ends)
+            && (known > 0 || self.words < SHORT_TEXT)
+    }
+
+    /// Two words that share their end, as "left- and right-hand". The word that
+    /// joins them can end divided words too, as in "quan-to".
+    fn pair(&self, place: &Place, alone: &Alone, habits: &Habits) -> Option<Fate> {
+        let (left, right) = (place.left.to_lowercase(), place.right.to_lowercase());
+        let joins = JOINTS.contains(&right.as_str()) && place.around.1.is_empty();
+        if !joins || !place.small() {
+            return None;
+        }
+        let whole = alone.of(&format!("{left}{right}"));
+        let inside = self.shared.get(&shared(&left, &right)).copied();
+        if inside.is_some_and(|n| n >= whole) {
+            return Some(Fate::Pair);
+        }
+        // "leftand" can be a slip where "left" stands alone more often.
+        let slip = whole == 0 || alone.of(&left) >= whole;
+        if slip && SURE.contains(&right.as_str()) {
+            return Some(Fate::Pair);
+        }
+        if whole > 0 || self.forms(&left, &right) > 0 {
+            return None;
+        }
+        let known = alone.of(&right);
+        let frequent = known == 0
+            || FOREIGN.contains(&right.as_str())
+            || known.saturating_mul(FREQUENT) >= self.words;
+        let pair = match HUNG.contains(&right.as_str()) {
+            true => Fate::Open,
+            false => Fate::Pair,
+        };
+        (frequent && self.joins(&left, &right, alone, habits)).then_some(pair)
+    }
+
+    fn fate(&self, place: &Place, alone: &Alone, habits: &Habits) -> Fate {
+        let soft = place.soft && self.inside[0] < self.inside[1];
+        let compound = || match self.stays(place, alone, habits) {
+            true => Fate::Compound,
+            false => Fate::Divided,
+        };
+        // No word is divided behind a number: "17th- to 19th-century".
+        let joins = JOINTS.contains(&place.right.to_lowercase().as_str());
+        match place.number {
+            true if joins && place.around.1.is_empty() => Fate::Open,
+            true => Fate::Compound,
+            false if soft => Fate::Divided,
+            false => self.pair(place, alone, habits).unwrap_or_else(compound),
+        }
+    }
+
     /// The hyphen belongs to the word.
     fn stays(&self, place: &Place, alone: &Alone, habits: &Habits) -> bool {
-        if place.number {
-            return true;
-        }
-        if place.soft && self.inside[0] < self.inside[1] {
-            return false;
-        }
         let (left, right) = (place.left.to_lowercase(), place.right.to_lowercase());
         let forms = self.forms(&left, &right);
         let whole = alone.of(&format!("{left}{right}"));
         let parts = alone.parts(&left, &right);
-        // "left- and right-hand". The word that joins the two can end divided
-        // words too, as in "quan-to". This place itself proves neither.
-        let ends = habits.endings.get(right.as_str()).copied().unwrap_or(0);
-        let own = self.divided.get(&(left.clone(), right.clone()));
-        let others = ends - own.copied().unwrap_or(0).min(ends);
         let known = alone.of(&right);
-        let joint = JOINTS.contains(&right.as_str())
-            && known >= others
-            && (known > 0 || self.words < SHORT_TEXT);
         if place.chain() {
-            if joint {
+            // "up-to-date"
+            if self.joins(&left, &right, alone, habits) {
                 return true;
             }
             let inside = |word: &str| self.compounds.get(word).copied().unwrap_or(0);
@@ -716,9 +802,6 @@ impl Wrapped {
         if !place.small() {
             let word = [place.left, place.right].concat();
             return alone.exact.get(&word).is_none_or(|n| *n == 0);
-        }
-        if joint && alone.of(&left) >= whole {
-            return true;
         }
         if whole > 0 {
             return false;
@@ -793,24 +876,23 @@ impl Wrapped {
         alone.count(&doc.content);
         let habits = self.habits(&alone);
         let mut words = HashMap::new();
-        let mut cuts = Vec::new();
+        let mut edits = Vec::new();
         for (from, place) in &places {
-            let stays = self.stays(place, &alone, &habits);
-            let at = place.cut(stays);
-            if !at.is_empty() {
-                cuts.push(from + at.start..from + at.end);
+            let fate = self.fate(place, &alone, &habits);
+            if let Some((at, new)) = place.edit(fate) {
+                edits.push((from + at.start..from + at.end, new));
             }
-            words.insert(place.key(), stays);
+            words.insert(place.key(), fate);
         }
-        super::pdf_divided::cut(doc, cuts);
+        super::pdf_divided::replace(doc, edits);
         // A table holds the words of its cells a second time.
         for table in &mut doc.tables {
             let cells = table.cells.iter_mut().flatten().map(|cell| &mut cell.text);
             for text in table.headers.iter_mut().chain(cells) {
                 let places = self.places(text).into_iter();
-                let cuts = places.filter_map(|p| Some(p.cut(*words.get(&p.key())?)));
-                for at in cuts.collect::<Vec<_>>().into_iter().rev() {
-                    text.replace_range(at, "");
+                let edits = places.filter_map(|p| p.edit(*words.get(&p.key())?));
+                for (at, new) in edits.collect::<Vec<_>>().into_iter().rev() {
+                    text.replace_range(at, new);
                 }
             }
         }

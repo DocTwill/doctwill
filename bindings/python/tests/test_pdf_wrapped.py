@@ -59,6 +59,34 @@ def test_the_word_in_one_piece_decides(tmp_path):
     assert "and overall it is high" in doc.content
 
 
+def test_two_words_that_share_their_end_keep_the_first_hyphen(tmp_path):
+    """The pair inside a line proves it, whatever a slip has written elsewhere."""
+    doc = page(
+        tmp_path / "pair.pdf",
+        [
+            "Im Lehr- und Forschungsbereich stehen die Pressen, und der Lehrund",
+            "Forschungsbereich hat eigene Mittel. Jeder Lehr-",
+            "und Forschungsbereich berichtet einmal im Jahr.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert text.startswith("Im Lehr- und Forschungsbereich stehen")
+    assert "Jeder Lehr- und Forschungsbereich berichtet" in text
+
+
+def test_a_word_that_only_ends_as_a_joining_word_is_joined(tmp_path):
+    doc = page(
+        tmp_path / "name.pdf",
+        [
+            "Ferdinand Wagenseil and Richard Koch spoke in May, and later Ferdin-",
+            "and Sauerbruch did so too, as the under-",
+            "and overground lines were open.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "later Ferdinand Sauerbruch" in text and "the under- and overground" in text
+
+
 def test_names_and_addresses_keep_their_hyphens(tmp_path):
     doc = page(
         tmp_path / "names.pdf",
@@ -127,6 +155,19 @@ def test_a_file_that_divides_its_words_divides_those_of_two_words_too(tmp_path):
     assert "the carefully of it" in text, text
     assert "the throughout of it" in text, text
     assert "the equilibrium of it" in text, text
+
+
+def test_a_word_that_joins_others_is_a_frequent_one(tmp_path):
+    # In Dutch "en" joins two words. Here it stands once, in a title.
+    filler = "Die Sterne stehen am Himmel und der Mond scheint hell in der Nacht."
+    lines = [*paragraph(MANY), *[filler] * 42, "Das Buch En route liegt auf dem Tisch,"]
+    lines += ["und dazu eine Geschichte der Observatori-", "en und ihrer alten Uhren."]
+    text = page(tmp_path / "rare.pdf", lines, top=740, lead=11, size=8).content
+    assert "der Observatorien und ihrer" in " ".join(text.split()), text
+    lines = ["They went to the town and to the sea, and to the hills", "for a short-"]
+    lines += ["to medium-term stay, and then back to the farm and to work."]
+    text = page(tmp_path / "frequent.pdf", lines).content
+    assert "a short- to medium-term stay" in " ".join(text.split()), text
 
 
 def test_the_file_shows_elsewhere_what_the_parts_of_a_word_are(tmp_path):
