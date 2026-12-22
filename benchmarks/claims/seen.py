@@ -5,7 +5,9 @@
 
 One rule for every format: everything the program shows on the page, slide or sheet, once, as it shows it. The old
 reference (comparison/references.py) stays as it is. Files are read as XML and never run; LibreOffice, which is not
-under test, gives the shown values of the cells of a workbook, with macros, links and recalculation on loading off.
+under test, gives the shown values of the cells of a workbook, with macros, links and recalculation on loading off. It
+runs in the locale en_US.UTF-8, and a run stops where that is not installed; a workbook with a visible sheet for which
+LibreOffice wrote no file has no reference (the status MissingSheet).
 
 A file's reference is a set of kinds. A main kind counts for every text measure. A kind of its own gets rows of its
 own and is never charged. A neutral kind, text shown only on request or whose visibility the file does not settle, is
@@ -75,9 +77,11 @@ from __future__ import annotations
 import argparse
 import calendar
 import csv
+import functools
 import hashlib
 import importlib.util
 import json
+import locale
 import os
 import posixpath
 import re
@@ -164,6 +168,7 @@ PIES = ("pieChart", "pie3DChart", "ofPieChart")  # a pie draws its first series 
 MONTHS = tuple(calendar.month_name[1:])
 DAYS = tuple(calendar.day_name)  # Monday first, as datetime.weekday counts
 SOFFICE = os.environ.get("SOFFICE", "soffice")
+LOCALE = "en_US.UTF-8"  # LibreOffice's: it decides which letters of a sheet's name can be written
 TIMEOUT = 600
 # LibreOffice's CSV export of every sheet (token 12: -1), in UTF-8, each cell as shown (token 9: true)
 CSV_FILTER = "csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,true,true,false,false,-1"
@@ -1430,8 +1435,30 @@ def areas(sqref):
     return found
 
 
+class MissingSheet(Exception):
+    """A visible sheet of a workbook for which LibreOffice wrote no file: the workbook has no reference (the status
+    MissingSheet), for an empty sheet has a file too."""
+
+
+@functools.lru_cache(maxsize=1)
+def need_locale():
+    """Stops the run where the locale that LibreOffice is given is not installed. LibreOffice then takes the ASCII
+    locale "C" without a word: it prints "?" for every other letter of a sheet's name and writes no file for such a
+    sheet, so the words of that sheet would be missing from the reference (CONDITIONS-032.md, 22 December 2026)."""
+    held = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, LOCALE)
+    except locale.Error:
+        raise SystemExit(
+            f"The locale {LOCALE} is not installed. LibreOffice needs it to write sheets whose names are not ASCII: "
+            f"install it (Debian and Ubuntu: apt-get install locales, then locale-gen {LOCALE}) and start again."
+        ) from None
+    locale.setlocale(locale.LC_ALL, held)
+
+
 def shown_values(path, scratch):
     """{sheet name: rows of shown values} of every sheet of a workbook, as LibreOffice exports them."""
+    need_locale()
     profile = scratch / f"profile-{os.getpid()}"
     settings = profile / "user/registrymodifications.xcu"
     if not settings.exists():
@@ -1442,8 +1469,8 @@ def shown_values(path, scratch):
     home.mkdir(exist_ok=True)
     env = {
         **os.environ,
-        "LANG": "en_US.UTF-8",
-        "LC_ALL": "en_US.UTF-8",
+        "LANG": LOCALE,
+        "LC_ALL": LOCALE,
         "HOME": str(home),
         "TMPDIR": str(work),
     }
@@ -1460,7 +1487,8 @@ def shown_values(path, scratch):
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",  # as LOCALE says, whatever the locale of this process
+            errors="replace",
             env=env,
             start_new_session=True,  # so that a file that takes too long stops with every process it started
         )
@@ -1614,15 +1642,17 @@ def workbook(z, path, scratch):
             continue
         kind, part = links[r]
         sheet_links = rels(z, part)
+        if kind in ("worksheet", "xlMacrosheet", "dialogsheet") and sheet.get("name") not in shown:
+            raise MissingSheet(kind)
         if kind in ("xlMacrosheet", "dialogsheet"):
-            rows = shown.get(sheet.get("name"), [])
+            rows = shown[sheet.get("name")]
             left["macro_sheet"] += sum(1 for row in rows for v in row if v.strip())
             kinds["left"].extend(
                 "\t".join(v for v in row if v.strip()) for row in rows if any(v.strip() for v in row)
             )
             continue
         if kind == "worksheet":
-            sheet_cells(z, part, shown.get(sheet.get("name"), []), styles, date1904, kinds, left, dxf_codes)
+            sheet_cells(z, part, shown[sheet.get("name")], styles, date1904, kinds, left, dxf_codes)
         for k2, t2 in sheet_links.values():
             if t2 not in z.namelist():
                 continue
@@ -2174,6 +2204,8 @@ def main():
         help="score PDF against the old reference as it stands, the first version",
     )
     a = p.parse_args()
+    if a.command == "refs" and {"xlsx", "xlsm"} & set(a.formats):
+        need_locale()
     sys.path[:0] = [str(BASE)]
     from local_data import root
 

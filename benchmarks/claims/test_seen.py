@@ -3,6 +3,8 @@ reader was scored against it (CONDITIONS.md, 16 December 2026)."""
 
 import hashlib
 import importlib.util
+import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -464,6 +466,61 @@ def test_a_workbook_shows_its_cells_as_libreoffice_shows_them_and_counts_what_it
     assert stored == sorted(["123456789012345", "0.1234567890123", "45000", "#SPILL!", "", "123", "10"])
     assert "Err:502" in kinds["left"]
     assert set(kinds) == {"cells", "white", "left"}
+
+
+def three_languages(path):
+    """A workbook of an English, a Russian and a Chinese sheet name, each sheet with one text of its own."""
+    return workbook_file(
+        path,
+        [
+            (name, "", sheet(f'<sheetData><row r="1"><c r="A1" {sst(text)}</c></row></sheetData>'))
+            for name, text in (
+                ("Data", "Alpha"),
+                ("\u041b\u0438\u0441\u04422", "Far"),
+                ("\u5de5\u4f5c\u88683", "Offset"),
+            )
+        ],
+    )
+
+
+def test_a_workbook_keeps_the_sheets_whose_names_are_not_ascii(tmp_path):
+    kinds, left = build(three_languages(tmp_path / "three.xlsx"), "xlsx", tmp_path)
+    assert kinds["cells"].split("\n") == ["Alpha", "Far", "Offset"] and left == {}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LOCPATH is of the GNU C library")
+def test_the_run_stops_where_the_locale_of_libreoffice_is_not_installed(tmp_path):
+    # As on the machine of the public files' first references. LibreOffice then named two of the three sheets "?" and
+    # wrote no file for them, and the workbook had a reference of the English sheet's words alone.
+    (tmp_path / "none").mkdir()
+    (tmp_path / "scratch").mkdir()
+    path = three_languages(tmp_path / "three.xlsx")
+    code = (
+        "import runpy, sys\nfrom pathlib import Path\nbuild = runpy.run_path(sys.argv[1])['build']\n"
+        "print(build((Path(sys.argv[2]), 'xlsx', Path(sys.argv[3])))[2:4])"
+    )
+    command = [sys.executable, "-c", code, str(HERE / "seen.py"), str(path), str(tmp_path / "scratch")]
+    env = {**os.environ, "LOCPATH": str(tmp_path / "none")}  # no locale is found there
+    run = subprocess.run(command, capture_output=True, text=True, env=env)
+    assert (run.returncode, run.stdout) == (1, "")
+    assert "The locale en_US.UTF-8 is not installed." in run.stderr
+
+
+def test_a_workbook_with_a_visible_sheet_that_libreoffice_does_not_write_has_no_reference(tmp_path):
+    (tmp_path / "scratch").mkdir()
+    one, two = (
+        sheet(f'<sheetData><row r="1"><c r="A1" {sst(text)}</c></row></sheetData>')
+        for text in ("Alpha", "Far")
+    )
+    # LibreOffice leaves out a sheet whose name has a sign that Excel forbids. An empty sheet has a file.
+    empty = sheet("<sheetData/>")
+    for state, want in (("", "MissingSheet"), ("hidden", "ok")):
+        path = workbook_file(
+            tmp_path / f"sheets{state}.xlsx", [("Data", "", one), ("a/b", state, two), ("None", "", empty)]
+        )
+        name, fmt, status, kinds, _ = seen.build((path, "xlsx", tmp_path / "scratch"))
+        assert (name, fmt, status) == (path.name, "xlsx", want)
+        assert kinds == ({"cells": "Alpha"} if want == "ok" else {})
 
 
 def test_a_workbook_gives_shapes_charts_controls_comments_and_print_headers_as_kinds_of_their_own(tmp_path):
