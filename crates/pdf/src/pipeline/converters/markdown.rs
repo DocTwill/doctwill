@@ -1092,7 +1092,7 @@ impl MarkdownOutputConverter {
         let title = most > 0
             && !sections::stops(&text)
             && Self::can_be_heading(words, most)
-            && (level == 4 || !own());
+            && (bold || !own());
         // A title above a text in large letters has its own size.
         (title || size <= LIKE * least).then(|| (text, title.then_some(level)))
     }

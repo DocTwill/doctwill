@@ -284,6 +284,28 @@ def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
 
 
+def test_the_titles_of_a_cover_are_headings(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    titles = [
+        ["Order of the County 2020/666", "for the Works at the River"],
+        ["Repair of the Bridges and the Mills", "in the Nine Villages of the Lower Valley"],
+        ["Rules for All Who Bring Stone, Wood", "or Iron to the Harbour (HM-79)"],
+        ["Second Part of the Letter to the Smiths", "and Carpenters of the Town"],
+    ]
+    canvas.setFont("Helvetica-Bold", 16)
+    for i, lines in enumerate(titles):
+        for k, line in enumerate(lines):
+            canvas.drawCentredString(306, 640 - 70 * i - 19 * k, line)
+    for _ in range(2):
+        canvas.showPage()
+        canvas.setFont(FONT, SIZE)
+        for i, line in enumerate(wrap(canvas, f"{WORDS} {MORE} {LAST}")):
+            canvas.drawString(LEFT, 760 - 13.2 * i, line)
+    canvas.save()
+    assert [line.lstrip("# ") for line in blocks(tmp_path)[:4]] == [" ".join(lines) for lines in titles]
+    assert all(line.startswith("#") for line in blocks(tmp_path)[:4])
+
+
 @pytest.mark.parametrize("sign, kept", [("f095", True), ("f0b7", False)], ids=["telephone", "dot"])
 def test_a_picture_before_a_title_is_no_sign_of_an_item(tmp_path, sign, kept):
     font = composite(extra=b"/ToUnicode 7 0 R")
