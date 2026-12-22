@@ -689,7 +689,7 @@ def printed_again(path, names, corner=False, last=()):
     holds them all, page after page. `corner` puts an empty cell before each row, `last` are cells for the last row."""
     first, objects, parts, rows = 3, {}, [], []
     number, head = 40, []
-    blank = "<</Type/StructElem/S/TD/P 12 0 R>>".encode()
+    blank = b"<</Type/StructElem/S/TD/P 12 0 R>>"
     for n, depots in enumerate(names):
         page, content = first + 2 * n, []
         table = [("Depot", "Coal"), *((name, f"{n}{i}.5") for i, name in enumerate(depots, 1))]
