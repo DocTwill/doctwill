@@ -376,6 +376,8 @@ pub(super) struct Band {
     /// What the rows above the head hold, which have a single text or number each.
     lone: u8,
     head: Option<Head>,
+    /// How many rows of the header below the head have a single text or number.
+    alone: usize,
     /// The next row with several cells, and whether it holds only text.
     second: Option<(u32, bool)>,
     /// What all columns hold below the head.
@@ -932,6 +934,7 @@ impl Band {
         if !self.body {
             if let [title] = &cells[..] {
                 self.titles.push(title.words);
+                self.alone += 1;
             }
             self.names.push(std::mem::take(cells));
         }
@@ -1162,6 +1165,7 @@ impl Band {
             self.leaps.entry(place).or_default().add(&leap);
         }
         self.below |= below.below;
+        self.alone += below.alone;
         if self.head.is_none() {
             self.head = below.head;
             self.second = below.second;
@@ -1210,7 +1214,7 @@ impl Band {
             let merged = self.spans.iter().any(|span| span.end.1 > span.start.1);
             return merged && (before > 0 && to < right || before > 2 && to == right);
         };
-        if first.repeats(header) || self.said(first) {
+        if first.repeats(header) || self.said(first) || self.is_front(below) {
             return false;
         }
         // The outer names of its columns, or no names at all
@@ -1360,6 +1364,15 @@ impl Band {
             let above = self.rows.partition_point(|&row| row < head.row);
             self.rows.len() - above <= HEADER_ROWS && (head.kinds | self.below) & !LABELS == 0
         })
+    }
+
+    /// Whether these are the lines of a title or a form in front of the table below: only words, some
+    /// of them alone in their row, and nothing above most columns of that table.
+    fn is_front(&self, below: &Self) -> bool {
+        let known = |column: &&u32| self.columns.contains_key(column);
+        self.alone > 0
+            && self.names_only()
+            && below.columns.keys().filter(known).count() * 2 < below.columns.len()
     }
 
     /// Whether this is nothing but the names of the columns below, which some blank rows part from

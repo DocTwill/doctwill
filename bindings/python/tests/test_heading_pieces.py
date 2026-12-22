@@ -98,3 +98,24 @@ def test_headings_reach_over_empty_rows_to_their_numbers(above, tmp_path):
     pieces = "\n\n".join(passages(workbook(tmp_path, fill))).split("\n\n")
     [table] = [piece for piece in pieces if "619" in piece]
     assert "Medicine and food" in table and "Rooms and beds" in table
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["above a hidden row", "above a thin row"])
+def test_the_lines_of_a_form_are_no_names_of_the_table_below(hidden, tmp_path):
+    def fill(sheet, look):
+        sheet.write_row(0, 2, ["Ward plan", "Second draft"], look)
+        for row, line in enumerate(["House of the north", "Printed in May"], 1):
+            sheet.write(row, 3, line, look)
+        sheet.set_row(3, 3, None, {"hidden": hidden})
+        sheet.merge_range(4, 2, 4, 4, "Findings", look)
+        sheet.write_row(5, 0, NAMES, look)
+        for row, values in visits(6):
+            sheet.write_row(row, 0, values)
+        sheet.freeze_panes(6, 1)
+
+    texts = passages(workbook(tmp_path, fill))
+    [names] = [line for text in texts for line in text.splitlines() if "Hours" in line]
+    assert "Findings Nurse" in names and "Findings Fever" in names
+    assert not any(
+        line in names for line in ["Ward plan", "Second draft", "House of the north", "Printed in May"]
+    )
