@@ -1,11 +1,18 @@
-//! Tables of values, as in a statement of accounts: dotted leaders tie the label of a row to its
-//! values, and notes stand below them.
+//! Tables that a reading of a page has only in part, or not at all.
+//!
+//! In a statement of accounts, dotted leaders tie the label of a row to its values. A page has two
+//! readings, its first view and the one composed of what was painted together, and only one of them
+//! is kept. A table of values that this one shows as lines of text, and the other one as a table,
+//! goes to the place of these lines.
 use super::{
     columns::enumerator,
+    compose::{Body, Part, displayed},
+    merged::fields,
     paint::{Cell, Piece, Row, cell_text},
 };
-use doctwill_core::{Shown, is_currency};
-use std::ops::Range;
+use doctwill_core::{Merge, Shown, is_currency};
+use doctwill_pdf::{geometry::Rect, structure::TableShape};
+use std::{collections::HashMap, ops::Range};
 
 /// Dots, points or strokes in a row from here on are a leader.
 const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
@@ -13,6 +20,8 @@ const LEADERS: [&str; 4] = ["....", ". . .", "……", "____"];
 const LONG: usize = 8;
 /// Letters of a field from which on its row can be a line of a text.
 const PROSE: usize = 60;
+/// How often a table is looked for in a reading: lines that begin like it.
+const MAX_PLACES: usize = 32;
 
 /// Whether dots or strokes lead from one field to the next one.
 pub(super) fn leads(c: &Cell) -> bool {
@@ -260,6 +269,273 @@ fn holds(rows: &[Vec<String>]) -> bool {
         && (named * 2 >= with.len() || without.into_iter().chain(with).any(names))
 }
 
+/// The tables of values among the parts of a page.
+pub(super) fn tables(parts: Vec<Part>) -> Vec<Part> {
+    let holds = |p: &Part| matches!(&p.body, Body::Table(rows, _) if holds(rows));
+    parts.into_iter().filter(holds).collect()
+}
+
+/// The tables of values in a view.
+fn shown(view: &str) -> Vec<Vec<Vec<String>>> {
+    // A formula can begin with a bar too.
+    let tables = view.split("\n\n").map(str::trim);
+    let tables = tables.filter(|t| t.starts_with('|') && t.contains("---"));
+    let row = |row: Vec<String>| row.iter().map(|f| plain(f)).collect();
+    tables
+        .map(|t| fields(t).into_iter().map(row).collect::<Vec<_>>())
+        .filter(|rows| holds(rows))
+        .collect()
+}
+
+/// A field of a view as plain text, without the stars around bold and slanted words. A star that
+/// the page prints has no other one, or stands behind a letter or a figure.
+fn plain(field: &str) -> String {
+    let mut marks: Vec<Range<usize>> = Vec::new();
+    let mut open: Option<Range<usize>> = None;
+    let mut at = 0;
+    while let Some(n) = field[at..].find('*') {
+        let from = at + n;
+        at = from + field[from..].bytes().take_while(|b| *b == b'*').count();
+        let before = field[..from].chars().next_back();
+        let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        match open.take_if(|open| open.len() <= at - from && !blank(before)) {
+            Some(open) => marks.extend([open.clone(), at - open.len()..at]),
+            None if open.is_none()
+                && at - from <= 3
+                && !before.is_some_and(char::is_alphanumeric)
+                && !blank(field[at..].chars().next()) =>
+            {
+                open = Some(from..at);
+            }
+            None => (),
+        }
+    }
+    let mut out = String::with_capacity(field.len());
+    let mut at = 0;
+    for mark in marks {
+        out.push_str(&field[at..mark.start]);
+        at = mark.end;
+    }
+    out.push_str(&field[at..]);
+    out.replace("\\\\", "\\")
+}
+
+/// The words of a text as it is displayed: runs of letters and digits.
+fn words(text: &str) -> Vec<String> {
+    let shown = displayed(text);
+    let words = shown.split(|c: char| !c.is_alphanumeric());
+    words
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// A line of a view, or a part of a page.
+struct Line<'a> {
+    text: &'a str,
+    words: Vec<String>,
+    /// Whether it belongs to a table already.
+    taken: bool,
+}
+
+/// The lines of a page in one of its readings, and which of them begin with a word.
+struct Reading<'a> {
+    lines: Vec<Line<'a>>,
+    begin: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> Reading<'a> {
+    fn of(lines: Vec<Line<'a>>) -> Self {
+        let mut begin: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, line) in lines.iter().enumerate() {
+            if let Some(word) = line.words.first() {
+                begin.entry(word.clone()).or_default().push(n);
+            }
+        }
+        Self { lines, begin }
+    }
+
+    /// The lines that hold the words of a table, all of them and no others.
+    fn find(&self, table: &[Vec<String>]) -> Option<Range<usize>> {
+        let all: Vec<String> = table.iter().flatten().flat_map(|f| words(f)).collect();
+        let places = self.begin.get(all.first()?)?;
+        places.iter().take(MAX_PLACES).find_map(|&from| {
+            let mut left: HashMap<&str, usize> = HashMap::new();
+            for word in &all {
+                *left.entry(word).or_default() += 1;
+            }
+            let mut count = all.len();
+            for (n, line) in self.lines.iter().enumerate().skip(from) {
+                for word in &line.words {
+                    let left = left.get_mut(word.as_str()).filter(|n| **n > 0)?;
+                    *left -= 1;
+                    count -= 1;
+                }
+                if count == 0 {
+                    return Some(from..n + 1);
+                }
+            }
+            None
+        })
+    }
+
+    /// These lines for one table alone. There are none if the reading has it as a table, or if
+    /// other words stand between them.
+    fn take(&mut self, table: &[Vec<String>]) -> Option<Range<usize>> {
+        let range = self.find(table)?;
+        let own = &mut self.lines[range.clone()];
+        if own.iter().any(|line| line.taken) {
+            return None;
+        }
+        own.iter_mut().for_each(|line| line.taken = true);
+        Some(range)
+    }
+}
+
+/// A table in the lines of a view.
+fn pipes(rows: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    for (n, row) in rows.iter().enumerate() {
+        for field in row {
+            out.push_str("| ");
+            for (n, word) in field.split_whitespace().enumerate() {
+                out.push_str(if n > 0 { " " } else { "" });
+                out.push_str(&word.replace('\\', "\\\\").replace('|', "\\|"));
+            }
+            out.push(' ');
+        }
+        out.push_str("|\n");
+        if n == 0 {
+            out.push_str(&"|---".repeat(row.len()));
+            out.push_str("|\n");
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+/// Puts the tables of values that only a view has in the place of the parts that hold their words.
+pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
+    let tables = shown(view);
+    if tables.is_empty() {
+        return parts;
+    }
+    let line = |p: &Part| match &p.body {
+        Body::Text(text) | Body::Heading(text, _) => (words(text), false),
+        Body::Table(rows, _) => (rows.iter().flatten().flat_map(|f| words(f)).collect(), true),
+        Body::Region(_) => (Vec::new(), true),
+    };
+    let lines = (parts.iter().map(line)).map(|(words, taken)| Line {
+        text: "",
+        words,
+        taken,
+    });
+    let mut reading = Reading::of(lines.collect());
+    let mut found: Vec<_> = (tables.into_iter())
+        .filter_map(|rows| Some((reading.take(&rows)?, rows)))
+        .collect();
+    found.sort_by_key(|(range, _)| range.start);
+    let mut found = found.into_iter().peekable();
+    let mut out: Vec<Part> = Vec::with_capacity(parts.len());
+    for (n, part) in parts.into_iter().enumerate() {
+        let Some((range, _)) = found.peek().filter(|(range, _)| range.contains(&n)) else {
+            out.push(part);
+            continue;
+        };
+        let (first, last) = (range.start == n, range.end == n + 1);
+        if first {
+            out.push(Part {
+                rect: part.rect,
+                body: Body::Table(Vec::new(), Vec::new()),
+            });
+        }
+        let table = out.last_mut().unwrap();
+        table.rect = around(table.rect, part.rect);
+        if last {
+            let (_, rows) = found.next().unwrap();
+            table.body = Body::Table(rows, Vec::new());
+        }
+    }
+    out
+}
+
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let top = (a.y + a.height).max(b.y + b.height);
+    Rect::new(x, y, right - x, top - y)
+}
+
+/// A view with tables in the place of the lines that hold their words, and the shapes of these
+/// tables.
+pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
+    if tables.is_empty() {
+        return None;
+    }
+    let mut code = false;
+    let lines = view.lines().map(|text| {
+        let line = text.trim_start();
+        let fence = line.starts_with("```");
+        code ^= fence;
+        Line {
+            text,
+            words: words(text),
+            taken: code || fence || line.starts_with(['|', '<']),
+        }
+    });
+    let mut reading = Reading::of(lines.collect());
+    let mut found: Vec<(Range<usize>, String)> = Vec::new();
+    let mut shapes = Vec::new();
+    for table in tables {
+        let Body::Table(rows, merges) = &table.body else {
+            continue;
+        };
+        let Some(range) = reading.take(rows) else {
+            continue;
+        };
+        shapes.push(shape(rows, merges));
+        found.push((range, pipes(rows)));
+    }
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by_key(|(range, _)| range.start);
+    let mut out = String::with_capacity(view.len() + 256);
+    let mut at = 0;
+    for (range, table) in found {
+        for line in &reading.lines[at..range.start] {
+            out.push_str(line.text);
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&table);
+        out.push_str("\n\n");
+        at = range.end;
+    }
+    for line in &reading.lines[at..] {
+        out.push_str(line.text);
+        out.push('\n');
+    }
+    Some((out, shapes))
+}
+
+fn shape(rows: &[Vec<String>], merges: &[Merge]) -> TableShape {
+    let from = |m: &Merge| {
+        Some([
+            m.row.checked_sub(1)?,
+            m.column.checked_sub(1)?,
+            m.rowspan,
+            m.colspan,
+        ])
+    };
+    TableShape {
+        rows: rows.len(),
+        columns: rows.first().map_or(0, Vec::len),
+        header_rows: 0,
+        merges: merges.iter().filter_map(from).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,11 +545,55 @@ mod tests {
         rows.iter().map(row).collect()
     }
 
+    fn table(rows: &[&[&str]]) -> Part {
+        Part {
+            rect: Rect::new(0., 0., 10., 10.),
+            body: Body::Table(owned(rows), Vec::new()),
+        }
+    }
+
     const FLEET: [&[&str]; 3] = [
         &["", "2019", "2018"],
         &["Boats ........", "1,204", "988"],
         &["Crews ........", "77", "—"],
     ];
+
+    #[test]
+    fn a_table_takes_the_place_of_its_own_lines() {
+        let view = "The fleet grew.\n\n2019 2018\nBoats ........ 1,204 988\n**Crews ........** 77 —\n\nAll boats are blue.";
+        let (text, shapes) = place(view, &[table(&FLEET)]).unwrap();
+        assert_eq!(
+            text,
+            "The fleet grew.\n\n\n|  | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n\
+             | Crews ........ | 77 | — |\n\n\nAll boats are blue.\n"
+        );
+        assert_eq!((shapes[0].rows, shapes[0].columns), (3, 3));
+    }
+
+    #[test]
+    fn a_table_stays_away_if_other_words_stand_between_its_rows() {
+        let torn = "2019 2018\nBoats ........ 1,204 988\nAll boats are blue.\nCrews ........ 77 —";
+        assert!(place(torn, &[table(&FLEET)]).is_none());
+        let has = "| | 2019 | 2018 |\n|---|---|---|\n| Boats ........ | 1,204 | 988 |\n| Crews ........ | 77 | — |";
+        assert!(place(has, &[table(&FLEET)]).is_none());
+    }
+
+    #[test]
+    fn a_field_of_a_view_loses_its_marks_but_no_star_of_the_page() {
+        for (field, text) in [
+            ("**Total** *of* ***all***", "Total of all"),
+            ("**0.82****", "0.82**"),
+            (".82** .83*", ".82** .83*"),
+            ("* p < 0.05", "* p < 0.05"),
+            ("*p < 0.05", "*p < 0.05"),
+            ("5*3*2", "5*3*2"),
+            (r"a \\ b", r"a \ b"),
+            ("", ""),
+            ("**", "**"),
+        ] {
+            assert_eq!(plain(field), text);
+        }
+    }
 
     #[test]
     fn a_table_of_words_holds_no_values() {

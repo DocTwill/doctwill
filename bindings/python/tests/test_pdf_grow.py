@@ -1,7 +1,7 @@
 """Tables of values that a page shows without lines, and what stands close to them."""
 
 import doctwill
-from test_pdf_paint import canvas, rows, width
+from test_pdf_paint import canvas, lines, rows, width
 
 ACCOUNT = [
     ("Harbour dues", "1,204", "988"),
@@ -127,3 +127,35 @@ def test_dots_that_lead_to_a_page_make_no_table(tmp_path):
                 right(page, left + 225, 700 - 15 * i, str(3 + 4 * i + 40 * side))
         page.save()
         assert doctwill.load(path).tables == [], sides
+
+
+def test_a_page_keeps_both_tables_if_each_reading_of_it_finds_one(tmp_path):
+    prose = [
+        "The harbour keeps its accounts in crowns. All amounts are rounded to full crowns, and the",
+        "amounts of the year before stand beside them, so that the two years can be compared line by",
+        "line. Boats of members pay no dues in the first week of a stay, and half of them after it.",
+    ]
+    boats = [
+        ("Boat", "Home", "Length", "Crew"),
+        ("Anna", "Husum", "12.5", "3"),
+        ("Berta", "Esbjerg", "14.0", "4"),
+        ("Clara", "Ystad and Visby, by season", "9.5", "2"),
+        ("Dora", "Visby", "11.2", "3"),
+    ]
+    path = tmp_path / "account.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    top = lines(page, 72, 740, prose) - 13
+    for i, boat in enumerate(boats):
+        for x, field in zip([72, 200, 330, 450], boat):
+            page.drawString(x, top - 15 * i, field)
+    top = lines(page, 72, top - 15 * len(boats) - 13, prose[:2]) - 13
+    right(page, 430, top, "2019")
+    right(page, 500, top, "2018")
+    top = values(page, top - 15) - 13
+    lines(page, 72, top, prose[:1])
+    page.save()
+    text = doctwill.load(path).content
+    account = [("", "2019", "2018"), *ACCOUNT]
+    assert [tuple(row) for row in rows(text)] == [*boats, *account]
+    assert text.count(prose[0]) == 3

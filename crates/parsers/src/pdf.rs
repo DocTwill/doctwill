@@ -1575,10 +1575,10 @@ fn write<'p>(
                     row_pages.push(page);
                 }
                 let view = text.as_deref().unwrap_or(&md);
-                let (painted, led) = match painted {
-                    Some(compose::Better::Page(parts)) => (Some(parts), None),
-                    Some(compose::Better::View(led)) => (None, Some(led)),
-                    None => (None, None),
+                let (painted, led, tables) = match painted {
+                    Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
+                    Some(compose::Better::View(led, tables)) => (None, led, tables),
+                    None => (None, None, vec![]),
                 };
                 // The first view of the page stays, or only the page as it was
                 // painted is better. The columns are read again only now, so
@@ -1596,11 +1596,16 @@ fn write<'p>(
                     .then(|| side_by_side::recover(pdf, i, &spans, view, plain.as_deref()))
                     .flatten();
                 let painted = painted.filter(|_| columns.is_none());
-                if (painted.is_some() || led.is_some()) && reflowed.last() != Some(&page) {
+                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
+                let (grown, shapes) = grow::place(view, &tables).unzip();
+                let better = painted.is_some() || led.is_some() || grown.is_some();
+                if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
-                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
-                if let Some(parts) = painted {
+                let view = grown.as_deref().unwrap_or(view);
+                let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
+                if let Some(mut parts) = painted {
+                    merged.give(&mut parts);
                     painted_page(
                         out,
                         parts,
@@ -1621,7 +1626,7 @@ fn write<'p>(
                         out,
                         &spans,
                         text,
-                        (ordered, merged::Tables::of(pdf, i)),
+                        (ordered, merged),
                         (page, height),
                         &mut desk,
                         &mut boxes,
@@ -2385,7 +2390,7 @@ mod tests {
             compose::Better::Page(parts) => {
                 Some(parts.into_iter().map(|p| (p.rect, body(p.body))).collect())
             }
-            compose::Better::View(text) => Some(vec![(Rect::new(0., 0., 0., 0.), text)]),
+            compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
         }
     }
 

@@ -1413,8 +1413,9 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
 pub(super) enum Better {
     /// The page as it was painted.
     Page(Vec<Part>),
-    /// The view with each title before its text.
-    View(String),
+    /// The view with each title before its text, if that changes it, and tables of values that the
+    /// view may show as lines.
+    View(Option<String>, Vec<Part>),
 }
 
 impl Better {
@@ -1554,6 +1555,7 @@ pub(super) fn recover(
     if kept.broken() {
         return None;
     }
+    let parts = grow::add(parts, view);
     let whole = || {
         let tables = parts.iter().filter(|p| matches!(p.body, Body::Table(..)));
         tables.count() >= tables_of(view)
@@ -1563,7 +1565,10 @@ pub(super) fn recover(
     let torn = kept.mended + evidence.text.broken(&before, false).0;
     let lists = evidence.unlisted(view, torn) || evidence.glued(view);
     if !evidence.against(view) && !(lists && whole()) {
-        return titles_first(view, &parts).map(Better::View);
+        let titled = titles_first(view, &parts);
+        let tables = grow::tables(parts);
+        let better = titled.is_some() || !tables.is_empty();
+        return better.then_some(Better::View(titled, tables));
     }
     let text = text_of(&parts);
     let after = displayed(&text);
