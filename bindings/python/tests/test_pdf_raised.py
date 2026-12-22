@@ -40,21 +40,27 @@ def down(text, size=7, rise=-2, gap=0):
     return (text, size, rise, gap)
 
 
-def load(tmp_path, *content, **options):
+LINK = b"<</Type/Annot/Subtype/Link/Rect[%g %g %g %g]/Border[0 0 0]/A<</S/URI/URI(%s)>>>>"
+
+
+def load(tmp_path, *content, links=(), **options):
+    """A page with these runs. Each link is (x0, y0, x1, y1, address)."""
+    notes = {7 + k: LINK % link for k, link in enumerate(links)}
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
-        b"/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"/Resources<</Font<</F1 5 0 R>>>>/Annots[%s]>>" % b" ".join(b"%d 0 R" % n for n in notes),
         4: stream(b"\n".join(content)),
         5: FONT,
         6: DESCRIPTOR,
+        **notes,
     }
     return doctwill.load(str(write(tmp_path / "raised.pdf", objects)), **options)
 
 
-def read(tmp_path, *content):
-    return " ".join(load(tmp_path, *content).content.split())
+def read(tmp_path, *content, **options):
+    return " ".join(load(tmp_path, *content, **options).content.split())
 
 
 @pytest.mark.parametrize(
@@ -124,6 +130,24 @@ def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
         b"0 Ts /F1 12 Tf ( was found) Tj ET",
     )
     assert "SO<sub>4</sub><sup>2-</sup> was" in text, text
+
+
+@pytest.mark.parametrize(
+    "part, wanted",
+    [
+        (0, "[Anna One](https://example.org/a)<sup>1</sup>, Berta Two<sup>2</sup> and more"),
+        (1, "Anna One[<sup>1</sup>](https://example.org/a), Berta Two<sup>2</sup> and more"),
+        (2, "Anna One<sup>1</sup>[, Berta Two](https://example.org/a)<sup>2</sup> and more"),
+    ],
+)
+def test_a_run_beside_or_in_a_link(tmp_path, part, wanted):
+    """The address of a link stands between a name and its number in the text, and not
+    on the page."""
+    line = [body(b"Anna One"), up(b"1"), body(b", Berta Two"), up(b"2"), body(b" and more")]
+    start = [72 + sum(w(text, size) for text, size, *_ in line[:n]) for n in (part, part + 1)]
+    link = (start[0] + 0.5, 717, start[1] - 0.5, 731, b"https://example.org/a")
+    text = read(tmp_path, runs(72, 720, *line), links=[link])
+    assert wanted in text, text
 
 
 def test_a_mark_in_a_cell(tmp_path):

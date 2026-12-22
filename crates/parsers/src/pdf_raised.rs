@@ -11,6 +11,7 @@
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
 use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
@@ -579,8 +580,8 @@ fn stars(content: &str, gap: &Range<usize>) -> Option<Vec<usize>> {
 fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<Mark> {
     let mut between = &content[word..text.start];
     let mut space = text.start..text.start;
-    // In a link the marks stand around its text.
-    if content[text.end..].starts_with("](") {
+    // In a link the marks stand around its text, or around the first part of it.
+    if opens_link(content, text.end) {
         between = between.strip_suffix('[').unwrap_or(between);
     }
     if run.before {
@@ -595,7 +596,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
             let signs = text.chars().filter(|c| !filler(*c)).map(same);
             signs.collect::<String>()
         };
-        let (blank, between, after) = (between, signs(between), signs(&run.after));
+        let (blank, between, after) = (between, signs(&unlinked(between)), signs(&run.after));
         // Of two signs above each other either can be read first, as a mark
         // above a comma. Of two that are alike nobody can tell which is raised.
         // And before the signs of its own line stand those that end the last one.
@@ -612,7 +613,10 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         }
         // The space right before the run goes, but none inside the signs and
         // none before a title.
-        if !title(&content[..word], content[text.clone()].trim_start_matches('*')) {
+        if !title(
+            &content[..word],
+            content[text.clone()].trim_start_matches('*'),
+        ) {
             let blank = blank.trim_end_matches(|c| filler(c) && !unseen(c));
             space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
         }
@@ -623,6 +627,44 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         raised: run.raised,
         cut: (0, 0),
     })
+}
+
+/// The text right before a place, and before the address of a link that ends there.
+fn word_before(content: &str, at: usize) -> &str {
+    let from = content.floor_char_boundary(at.saturating_sub(MAX_LINE));
+    let text = content[from..at].trim_end_matches('*');
+    let link = text
+        .strip_suffix(')')
+        .and_then(|link| link.rsplit_once("]("));
+    match link.filter(|(_, address)| !address.contains([')', '\n'])) {
+        Some((words, _)) => words.trim_end_matches('*'),
+        None => text,
+    }
+}
+
+/// Whether the words of a link end at this place or behind it, and none begins
+/// before that.
+fn opens_link(content: &str, at: usize) -> bool {
+    let rest = &content[at..content.floor_char_boundary(at + MAX_GAP)];
+    rest.find(['[', ']', '\n'])
+        .is_some_and(|end| rest[end..].starts_with("]("))
+}
+
+/// What the page shows of a text that has links or the end of one: no address, and
+/// no bracket around the words that lead there.
+fn unlinked(text: &str) -> Cow<'_, str> {
+    let mut rest = text;
+    let mut out = String::new();
+    while let Some((words, address)) = rest.split_once("](") {
+        let first = words.rfind('[').unwrap_or(words.len());
+        out.push_str(&words[..first]);
+        out.push_str(words.get(first + 1..).unwrap_or_default());
+        rest = address.split_once([')', '\n']).map_or("", |(_, rest)| rest);
+    }
+    match rest.len() == text.len() {
+        true => Cow::Borrowed(text),
+        false => Cow::Owned(out + rest),
+    }
 }
 
 /// Whether a small word is one of its own beside the word before it, as the
@@ -675,7 +717,7 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         let text = text.chars().map(|c| if high(c) { same(c) } else { c });
         let text: String = text.collect();
         // `7th`, `No` and the sign of a trade mark are raised by custom alone.
-        let word = content[..first.space.start].trim_end_matches('*');
+        let word = word_before(&content, first.space.start);
         let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
         let next = content[end..].chars().next();
         if scripts::customary(script, word, bare.unwrap_or(&text), next) {
@@ -942,6 +984,36 @@ mod tests {
                 "Karen Lu^1^ and",
                 "Karen Lu[1](http://a.org/1) and",
                 "Karen Lu[<sup>1</sup>](http://a.org/1) and",
+            ),
+            (
+                "Karen Lu^1,2^, Bo Yi",
+                "Karen Lu [1,2 ,](http://a.org/1) Bo Yi",
+                "Karen Lu[<sup>1,2</sup> ,](http://a.org/1) Bo Yi",
+            ),
+            (
+                "Karen Lu^1^ and",
+                "[Karen Lu](http://a.org/1)1 and",
+                "[Karen Lu](http://a.org/1)<sup>1</sup> and",
+            ),
+            (
+                "Karen Lu^1^ and",
+                "**[Karen *Lu*](http://a.org/1) 1 and**",
+                "**[Karen *Lu*](http://a.org/1)<sup>1</sup> and**",
+            ),
+            (
+                "Karen Lu,^1^ Bo Yi",
+                "[Karen Lu](http://a.org/1)[,](http://a.org/2)1 Bo Yi",
+                "[Karen Lu](http://a.org/1)[,](http://a.org/2)<sup>1</sup> Bo Yi",
+            ),
+            (
+                "the 19^th^ day",
+                "the [19](http://a.org/1)th day",
+                "the [19](http://a.org/1)th day",
+            ),
+            (
+                "Karen Lu^1^ and",
+                "[Karen Lu](http://a.org/1), 1 and",
+                "[Karen Lu](http://a.org/1), 1 and",
             ),
             (
                 "each x~i−1~ of the sum",
