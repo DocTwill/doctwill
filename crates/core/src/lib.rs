@@ -10,6 +10,8 @@ mod names;
 pub mod plain;
 mod quiet;
 mod shown;
+#[doc(hidden)]
+pub mod signs;
 pub use agent::AgentView;
 #[doc(hidden)]
 pub use names::shorter_names;

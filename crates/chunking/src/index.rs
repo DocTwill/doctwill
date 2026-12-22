@@ -481,8 +481,8 @@ fn frame(line: &str) -> bool {
 }
 
 /// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
-/// Returns false for any other markup. Cell text is escaped, so a bare `<` or `>` can only
-/// belong to a tag. A row whose cells are all left out adds nothing.
+/// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
+/// can only belong to a tag. A row whose cells are all left out adds nothing.
 fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
@@ -501,18 +501,25 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
     let mut at = 0;
     let mut from = 0;
     while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        let after = line.as_bytes().get(open + 1);
+        if after.is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'/') {
+            // `p < 0.05`
+            at = open + 1;
+            continue;
+        }
         let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
             // The end of the passage cuts this tag.
             cell(out, start, &line[from..open], HTML, keep(filled));
             return last;
         };
-        if &line[open..close] != "<br>" {
+        if !INSIDE.contains(&&line[open..close]) {
             if !tag(&line[open + 1..close - 1]) {
                 return false;
             }
             let mut text = &line[from..open];
             if from == 0
-                && let Some((_, rest)) = text.split_once('>')
+                && let Some((tag, rest)) = text.split_once('>')
+                && ends_tag(tag)
             {
                 // The passage begins inside a tag.
                 text = rest;
@@ -523,6 +530,16 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
         at = close;
     }
     filled | cell(out, start, &line[from..], HTML, keep(filled))
+}
+
+/// The tags inside a cell: a line break, and those of raised and lowered text.
+const INSIDE: [&str; 5] = ["<br>", "<sup>", "</sup>", "<sub>", "</sub>"];
+
+/// Whether a text can be what a cut leaves of the tag of a cell: `d`, `2"`, `colspan="3"`.
+fn ends_tag(text: &str) -> bool {
+    let name = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =\"".contains(&b);
+    matches!(text, "d" | "h" | "r" | "td" | "th" | "tr" | "/td" | "/th" | "/tr")
+        || text.ends_with('"') && text.bytes().all(name)
 }
 
 fn tag(name: &str) -> bool {

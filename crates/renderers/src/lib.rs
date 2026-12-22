@@ -1,31 +1,59 @@
 //! Markdown emitted directly into the document's bounded output buffer, and the
 //! other outputs of a document read back from it: text, HTML, XML and JSON.
-use doctwill_core::{Builder, Kind, Result, Source};
+use doctwill_core::{Builder, Kind, Result, Source, signs};
 
 pub mod inline;
 pub mod outline;
 mod output;
 pub use output::{Output, render};
 
-fn cell(out: &mut Builder, text: &str) -> Result<()> {
+/// Stand in the text of a cell for the tags around raised and lowered text: `<sup>`, `</sup>`,
+/// `<sub>` and `</sub>`. Only [`scripted_grid`] reads them so. They are noncharacters, which no text
+/// is meant to hold.
+pub const SCRIPTS: [char; 4] = ['\u{fdd2}', '\u{fdd3}', '\u{fdd4}', '\u{fdd5}'];
+const TAGS: [&str; 4] = ["<sup>", "</sup>", "<sub>", "</sub>"];
+
+/// How a cell is written.
+#[derive(Clone, Copy)]
+struct Form {
+    /// In an HTML row, not between bars.
+    html: bool,
+    /// Whether [`SCRIPTS`] stand for tags.
+    scripts: bool,
+}
+
+/// Writes a text so that it stays the text of one cell. A sign that no reader can take for markup
+/// stays as it is.
+fn cell(out: &mut Builder, text: &str, form: Form) -> Result<()> {
     let mut at = 0;
     // No byte of a longer character looks like one of these.
     let bytes = text.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
-        let replacement = match byte {
-            b'\\' => "\\\\",
-            b'|' => "\\|",
-            b'<' => "&lt;",
-            b'&' => "&amp;",
-            b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
-            b'\r' | b'\n' => "<br>",
+        let (replacement, length) = match byte {
+            b'\\' if !form.html => ("\\\\", 1),
+            b'|' if !form.html => ("\\|", 1),
+            b'<' if signs::opens_tag(&bytes[i + 1..]) => ("&lt;", 1),
+            b'&' if signs::opens_reference(&bytes[i + 1..]) => ("&amp;", 1),
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => ("", 1),
+            // The space keeps words apart for readers that only drop the tags.
+            b'\r' | b'\n' if form.html => ("<br> ", 1),
+            b'\r' | b'\n' => ("<br>", 1),
+            0xef if form.scripts => match SCRIPTS.iter().position(|c| text[i..].starts_with(*c)) {
+                Some(tag) => (TAGS[tag], SCRIPTS[tag].len_utf8()),
+                None => continue,
+            },
             _ => continue,
         };
         out.append(&text[at..i])?;
         out.append(replacement)?;
-        at = i + 1;
+        at = i + length;
     }
     out.append(&text[at..])
+}
+
+/// The text of a cell without the marks of raised and lowered text.
+fn bare(text: &str) -> String {
+    text.replace(SCRIPTS, "")
 }
 
 /// Emit one record at a time. The separator belongs to the header's span.
@@ -36,15 +64,30 @@ pub fn table_row<'a>(
     header: bool,
     source: Source,
 ) -> Result<()> {
+    bar_row(out, fields, width, header, source, false)
+}
+
+fn bar_row<'a>(
+    out: &mut Builder,
+    fields: impl Iterator<Item = &'a str>,
+    width: usize,
+    header: bool,
+    source: Source,
+    scripts: bool,
+) -> Result<()> {
     if !out.doc.content.is_empty() {
         out.append(if header { "\n\n" } else { "\n" })?;
     }
     let start = out.start_block()?;
+    let form = Form {
+        html: false,
+        scripts,
+    };
     out.append("|")?;
     let mut n = 0;
     for text in fields {
         out.append(" ")?;
-        cell(out, text)?;
+        cell(out, text, form)?;
         out.append(" |")?;
         n += 1;
     }
@@ -85,6 +128,7 @@ pub struct Grid {
     header: Header,
     header_rows: usize,
     declared: usize,
+    scripts: bool,
 }
 impl Grid {
     pub fn new(
@@ -125,6 +169,7 @@ impl Grid {
             header: Header::default(),
             header_rows: 1,
             declared: 0,
+            scripts: false,
         })
     }
     /// Preserve explicitly declared header bands in span-bearing markup.
@@ -140,19 +185,25 @@ impl Grid {
             return Err(invalid("table dimensions changed"));
         }
         let header = self.row == 1;
+        // The names and values of a table are text without tags.
+        let bare = self
+            .scripts
+            .then(|| fields.iter().map(|text| bare(text)).collect::<Vec<_>>());
+        let texts = bare.as_deref().unwrap_or(fields);
         if table.merges.is_empty() {
-            self.header.row(fields.iter().map(String::as_str));
+            self.header.row(texts.iter().map(String::as_str));
             if let Some(cells) = &mut table.cells {
-                for (c, value) in fields.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                for (c, value) in texts.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
                     cells.push(doctwill_core::TableCell::single(self.row, c + 1, value));
                 }
             }
-            return table_row(
+            return bar_row(
                 out,
                 fields.iter().map(String::as_str),
                 table.columns,
                 header,
                 source,
+                self.scripts,
             );
         }
         if !out.doc.content.is_empty() {
@@ -160,6 +211,10 @@ impl Grid {
         }
         let start = out.start_block()?;
         let markdown = out.table_style == TableStyle::MarkdownGrid;
+        let form = Form {
+            html: !markdown,
+            scripts: self.scripts,
+        };
         if header {
             match out.table_style {
                 TableStyle::MinimalHtml => out.append("<table>\n")?,
@@ -211,7 +266,8 @@ impl Grid {
                 shown.push("");
                 continue;
             }
-            shown.push(value);
+            let text = texts.get(c).map_or("", String::as_str);
+            shown.push(text);
             if !markdown {
                 out.append(if self.row <= self.header_rows {
                     "<th"
@@ -248,13 +304,13 @@ impl Grid {
                     column: c + 1,
                     rowspan: anchor.map_or(1, |m| m.rowspan),
                     colspan: anchor.map_or(1, |m| m.colspan),
-                    text: value.to_owned(),
+                    text: text.to_owned(),
                     value: None,
                 });
             }
             if markdown {
                 out.append(" ")?;
-                cell(out, value)?;
+                cell(out, value, form)?;
                 if anchor.is_some() {
                     out.append(" ⊕")?;
                 }
@@ -262,14 +318,7 @@ impl Grid {
                 continue;
             }
             out.append(">")?;
-            let escaped = value
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace("\r\n", "\n")
-                // The space keeps words apart for readers that only drop the tags.
-                .replace(['\n', '\r'], "<br> ");
-            out.append(&escaped)?;
+            cell(out, value, form)?;
             out.append(if self.row <= self.header_rows {
                 "</th>"
             } else {
@@ -321,6 +370,16 @@ pub fn grid(
     headed_grid(out, fields, merges, source, 0)
 }
 
+/// A grid with [`SCRIPTS`] around the raised and lowered text of its cells.
+pub fn scripted_grid(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    merges: Vec<Merge>,
+    source: Source,
+) -> Result<()> {
+    whole_grid(out, fields, merges, source, 0, true)
+}
+
 /// A grid of which the file itself calls the first rows a header, or none (0).
 pub fn headed_grid(
     out: &mut Builder,
@@ -328,6 +387,17 @@ pub fn headed_grid(
     merges: Vec<Merge>,
     source: Source,
     header: usize,
+) -> Result<()> {
+    whole_grid(out, fields, merges, source, header, false)
+}
+
+fn whole_grid(
+    out: &mut Builder,
+    fields: &[Vec<String>],
+    merges: Vec<Merge>,
+    source: Source,
+    header: usize,
+    scripts: bool,
 ) -> Result<()> {
     let width = fields.iter().map(Vec::len).max().unwrap_or_default();
     if width == 0 {
@@ -339,6 +409,7 @@ pub fn headed_grid(
         drawable(out, fields, width, merges)
     };
     let mut grid = Grid::new(out, source.clone(), fields.len(), width, merges, None)?;
+    grid.scripts = scripts;
     if header > 0 {
         grid.set_header_rows(header);
     } else if out.doc.metadata.format == doctwill_core::Format::Pdf && !grid.table.merges.is_empty()
@@ -446,22 +517,79 @@ mod drawable_tests {
         Builder::new(path, Format::Pdf, b"x", Limits::default()).unwrap()
     }
 
+    fn written(text: &str, html: bool, scripts: bool) -> String {
+        let mut out = builder();
+        cell(&mut out, text, Form { html, scripts }).unwrap();
+        out.doc.content
+    }
+
     #[test]
     fn a_cell_shows_every_sign_that_would_mean_something_else_in_a_table() {
-        let signs = ["\\", "|", "<", "&", "\r", "\n", "a", "é", "漢"];
+        let signs = [
+            "\\", "|", "<", "&", ">", "\r", "\n", "a", "lt;", "/", " ", "5", "é", "漢",
+        ];
         let mut texts = vec![String::new()];
-        for from in 0..820 {
+        for from in 0..2955 {
             // All texts of up to four of these signs.
             texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
         }
-        assert_eq!(texts.last().unwrap().chars().count(), 4);
         for text in texts {
+            let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+            // A sign that can be markup is written as a reference, and no other sign is.
+            let mut shown = String::new();
+            for (i, c) in lines.char_indices() {
+                let next = lines[i + c.len_utf8()..].chars().next();
+                match c {
+                    '<' if next.is_some_and(|c| c.is_ascii_alphabetic() || c == '/') => {
+                        shown.push_str("&lt;");
+                    }
+                    '&' if lines[i + 1..]
+                        .trim_start_matches(|c: char| c.is_ascii_alphanumeric())
+                        .starts_with(';')
+                        && next != Some(';')
+                        || c == '&' && lines[i + 1..].starts_with("lt") =>
+                    {
+                        shown.push_str("&amp;");
+                    }
+                    _ => shown.push(c),
+                }
+            }
+            assert_eq!(
+                written(&text, true, false),
+                shown.replace('\n', "<br> "),
+                "{text:?}"
+            );
+            let bars = shown.replace('\\', "\\\\").replace('|', "\\|");
+            assert_eq!(
+                written(&text, false, false),
+                bars.replace('\n', "<br>"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn marks_of_raised_text_become_tags_in_the_cell_and_are_no_part_of_its_value() {
+        let [up, end, down, last] = SCRIPTS;
+        let text = format!("10{up}3{end}/µL, H{down}2{last}O < 5 & <b>");
+        let tags = "10<sup>3</sup>/µL, H<sub>2</sub>O < 5 & &lt;b>";
+        assert_eq!(written(&text, true, true), tags);
+        assert_eq!(written(&text, false, true), tags);
+        // Elsewhere they are signs like any other.
+        assert_eq!(written(&text, false, false), text.replace("<b>", "&lt;b>"));
+
+        let fields = [vec![format!("m{up}2{end}"), "b".into()], vec!["1".into(); 2]];
+        for merges in [vec![], vec![merge(1, 2, 2, 1)]] {
             let mut out = builder();
-            cell(&mut out, &text).unwrap();
-            let shown = text.replace('\\', "\\\\").replace('|', "\\|");
-            let shown = shown.replace('&', "&amp;").replace('<', "&lt;");
-            let shown = shown.replace("\r\n", "\n").replace(['\r', '\n'], "<br>");
-            assert_eq!(out.doc.content, shown, "{text:?}");
+            out.include_table_cells = true;
+            let fields = match merges.is_empty() {
+                true => fields.to_vec(),
+                false => vec![fields[0].clone(), vec!["1".into()]],
+            };
+            scripted_grid(&mut out, &fields, merges, Source::Page { page: 1 }).unwrap();
+            assert!(out.doc.content.contains("m<sup>2</sup>"));
+            assert_eq!(out.doc.tables[0].headers, ["m2", "b"]);
+            assert_eq!(out.doc.tables[0].cells.as_ref().unwrap()[0].text, "m2");
         }
     }
 

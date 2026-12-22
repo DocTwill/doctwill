@@ -13,8 +13,10 @@ from ._index import _ADDRESS
 # Deliberately accept only the flat, escaped HTML emitted by the Rust grid.
 # Arbitrary input HTML belongs to the caller's normal text path.
 STARTS = {"<table>", '<table border="1" style="border-collapse: collapse; width: 100%;">'}
+# The text of a cell: its line breaks, its raised and lowered text, and each `<` that begins no tag, as in `p < 0.05`.
+_TEXT = r"(?:[^<]|<br>|</?su[bp]>|<(?![A-Za-z/!?]))*"
 _CELL = re.compile(
-    r'<(th|td)(?: rowspan="([1-9][0-9]{0,6})")?(?: colspan="([1-9][0-9]{0,4})")?>((?:[^<]|<br>)*)</\1>'
+    rf'<(th|td)(?: rowspan="([1-9][0-9]{{0,6}})")?(?: colspan="([1-9][0-9]{{0,4}})")?>({_TEXT})</\1>'
 )
 
 
@@ -374,7 +376,7 @@ def _first_row(row):
 def _titled(rows, texts, width):
     """Whether the only merged cells of a table below a row that names every column are titles over its whole width."""
     named = len(texts) == width > 1 and all(any(map(str.isalpha, text)) for text in texts[1:])
-    title = re.compile(rf'<tr><(t[dh]) colspan="{width}">(?:[^<]|<br>)*</\1></tr>')
+    title = re.compile(rf'<tr><(t[dh]) colspan="{width}">{_TEXT}</\1></tr>')
     merged = [row for row in rows[1:] if 'span="' in row] if named else []
     return bool(merged) and all(map(title.fullmatch, merged))
 
