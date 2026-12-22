@@ -1,9 +1,16 @@
 //! Reads the rows that DocTwill writes for a table, in each of its styles, and those of a Markdown
 //! file, never other markup.
+use crate::table::short;
 use doctwill_core::{Merge, Source, Table};
 use std::borrow::Cow;
 
-/// A cell, with its text escaped as in a Markdown row and on one line.
+/// So many bytes of a text go down with a merged cell into the rows below its first one. Passages
+/// repeat less of a long text, and a copy of all of it for each row would take the square of the
+/// size of the file.
+const START: usize = 2048;
+
+/// A cell, with its text escaped as in a Markdown row and on one line. In the rows below its first
+/// one a long text is only its start.
 #[derive(Clone, Debug)]
 pub(super) struct Cell<'a> {
     /// Columns and rows are counted from zero. The last ones that it covers:
@@ -12,11 +19,32 @@ pub(super) struct Cell<'a> {
     pub column: usize,
     pub row: usize,
     pub text: Cow<'a, str>,
+    /// Whether the text is too long to be repeated.
+    pub long: bool,
 }
 
 impl Cell<'_> {
     pub fn filled(&self) -> bool {
         !self.text.trim().is_empty()
+    }
+
+    /// The same cell with another text.
+    pub fn with<'t>(&self, text: impl Into<Cow<'t, str>>) -> Cell<'t> {
+        Cell {
+            text: text.into(),
+            ..*self
+        }
+    }
+}
+
+impl<'a> Cell<'a> {
+    /// The cell as the next row has it.
+    fn down(&self) -> Self {
+        let end = self.text.floor_char_boundary(START);
+        match &self.text {
+            Cow::Borrowed(text) => self.with(&text[..end]),
+            Cow::Owned(text) => self.with(text[..end].to_owned()),
+        }
     }
 }
 
@@ -99,12 +127,14 @@ impl<'a> Rows<'a> {
                 bottom,
                 column,
                 row,
+                long: !short(&text),
                 text,
             });
             column = right + 1;
         }
         cells.extend(above);
-        self.tall = (cells.iter().filter(|cell| cell.bottom > row).cloned()).collect();
+        let tall = cells.iter().filter(|cell| cell.bottom > row);
+        self.tall = tall.map(Cell::down).collect();
         cells
     }
 }
@@ -157,4 +187,46 @@ fn markdown(text: &str) -> Cow<'_, str> {
         .replace("&gt;", ">")
         .replace(control, " ");
     text.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rows_below_a_long_text_get_only_its_start() {
+        let merge = Merge {
+            row: 1,
+            column: 1,
+            rowspan: 3,
+            colspan: 1,
+        };
+        let table = Table {
+            source: Source::Element { element: 1 },
+            start_block: 0,
+            end_block: 4,
+            rows: 4,
+            columns: 2,
+            headers: Vec::new(),
+            header_rows: Vec::new(),
+            header_table: None,
+            merges: vec![merge],
+            range: None,
+            cells: None,
+            parent_cell: None,
+        };
+        // A line break makes it a text of its own, not a part of the document.
+        let long = "Zähler von Hand<br>".repeat(9999);
+        let first = format!("| {long} ⊕ | 1 |");
+        let mut rows = Rows::new(&table);
+        let [whole, second, third, other] =
+            [first.as_str(), "|  | 2 |", "|  | 3 |", "| Rod | 4 |"].map(|row| rows.read(row));
+        assert_eq!(whole[0].text.len(), "Zähler von Hand ".len() * 9999);
+        for row in [&second, &third] {
+            assert!((START - 1..=START).contains(&row[0].text.len()));
+            assert!(whole[0].text.starts_with(row[0].text.as_ref()));
+        }
+        assert_eq!(second[1].text, "2");
+        assert_eq!((other[0].text.as_ref(), other[0].row), ("Rod", 3));
+    }
 }

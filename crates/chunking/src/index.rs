@@ -5,7 +5,7 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::{is_amount, scripts, signs};
+use doctwill_core::{is_amount, is_covered, scripts, signs};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -16,9 +16,9 @@ pub(super) const GAP: &str = "  ";
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
 ///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
-/// - A cell that only holds an amount or a dash is dropped. The names of the columns stay, and so
-///   do years, dates, codes such as `007` and a whole number that opens a row. A passage that has
-///   nothing else keeps its amounts.
+/// - A cell that only holds an amount or a dash is dropped, and so is `←` or `↑`, the sign that a
+///   merged cell covers it. The names of the columns stay, and so do years, dates, codes such as
+///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
 /// - The flat `<tr>` rows DocTwill writes for merged tables are treated the same way.
 /// - Paired `**strong**` marks are dropped where no formula or path could use them.
 /// - Raised and lowered text stands as people type it: `m2`, `CO2`, but `10^3` and `1,234^2`, as a
@@ -457,10 +457,10 @@ pub(super) fn line(text: &str) -> String {
     out
 }
 
-/// Appends a cell, and tells whether it is filled.
+/// Appends a cell, and tells whether it is filled. The sign that a merged cell covers it is no text.
 fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], keep: Keep) -> bool {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || is_covered(text) {
         return false;
     }
     let end = out.len();

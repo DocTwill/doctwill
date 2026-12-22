@@ -510,7 +510,7 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
-        ("NOTES\r", 0, "## NOTES"),
+        ("NOTES\r", 0, "### NOTES"),
         (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),

@@ -7,7 +7,10 @@ use super::{
     numbering::{CLOSE, OPEN, next, reader, setting, typed},
     package::{self, Edits},
 };
-use crate::word_pictures::Styles;
+use crate::{
+    looks::{self, sentence_inside, stops},
+    word_pictures::Styles,
+};
 use office_oxide::ir::{Element, Heading, InlineContent, Paragraph, Section, inline_to_text};
 use quick_xml::events::Event;
 use std::collections::HashMap;
@@ -18,8 +21,6 @@ const WORDS: usize = 40;
 /// A stated heading with more words than this is text if it ends as a sentence does. Below it, one
 /// in three with a stop at its end still is a title.
 const SENTENCE: usize = 16;
-/// The letters of a text that a line above it can name, and of one that ends as a sentence does.
-const TEXT: (usize, usize) = (80, 40);
 
 /// Turn headings that are text by their length, their end or their place into paragraphs.
 pub(super) fn correct(sections: &mut [Section]) {
@@ -81,7 +82,7 @@ impl Head {
         let mark = text.trim_start().strip_prefix(OPEN);
         let mark = mark.and_then(|rest| Some(rest.split_once(CLOSE)?.0.trim()));
         let typed = typed(&text);
-        let words = words(&typed);
+        let words = looks::count(&typed);
         if words == 0 {
             return None;
         }
@@ -92,7 +93,7 @@ impl Head {
             || numbered
                 && words <= SENTENCE * 3 / 2
                 && !matches!(first(below), None | Some(Element::Heading(_)));
-        let sentence = words > SENTENCE && (stops || goes_on(&typed));
+        let sentence = words > SENTENCE && (stops || sentence_inside(&typed));
         Some(Self {
             place,
             level: heading.level,
@@ -133,64 +134,6 @@ fn first(elements: &[Element]) -> Option<&Element> {
         Element::Heading(h) => !inline_to_text(&h.content).trim().is_empty(),
         Element::List(_) | Element::Table(_) => true,
         _ => false,
-    })
-}
-
-/// Whether a line without a style of its own names the text that stands `below` it. `NAME: value`,
-/// lines of numbers and entries of contents do not, nor does a line above another short one.
-pub(super) fn names_text(line: &str, below: &[Element]) -> bool {
-    let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
-    let digits = |text: &str| text.chars().filter(|c| c.is_numeric()).count();
-    let value = line.split_once(':').map(|(_, value)| value);
-    let section = line.trim_start().starts_with('§');
-    let page = line.rsplit_once('\t').map(|(_, page)| page.trim());
-    if stops(line)
-        || page.is_some_and(|page| page.bytes().all(|b| b.is_ascii_digit()))
-        || !section && (letters(line) < 4 || digits(line) > letters(line))
-        || value.is_some_and(|value| value.contains(|c: char| c.is_numeric() || c == '_'))
-    {
-        return false;
-    }
-    let content = match first(below) {
-        Some(Element::Paragraph(p)) => &p.content,
-        Some(Element::List(list)) => {
-            let first = list.items.first().and_then(|item| item.content.first());
-            let Some(Element::Paragraph(p)) = first else {
-                return false;
-            };
-            &p.content
-        }
-        _ => return false,
-    };
-    let text = typed(&inline_to_text(content));
-    let shown = letters(&text);
-    !capitals(content) && (shown >= TEXT.0 || shown >= TEXT.1 && stops(&text))
-}
-
-/// The words of a text. Scripts without spaces have about one in two letters.
-fn words(text: &str) -> usize {
-    let unspaced = |c: &char| {
-        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
-            | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-            | '\u{20000}'..='\u{3ffff}')
-    };
-    text.split_whitespace().count() + text.chars().filter(unspaced).count() / 2
-}
-
-/// Whether a text ends as a sentence or a part of one does.
-fn stops(text: &str) -> bool {
-    text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'”’»".contains(c))
-        .ends_with(['.', ';', ':', ',', '。', '；', '：', '，', '،', '؛', '।'])
-}
-
-/// Whether a sentence ends inside a text: a word of four letters or more, a stop, and a beginning.
-fn goes_on(text: &str) -> bool {
-    text.match_indices(['.', '。']).any(|(at, stop)| {
-        let rest = &text[at + stop.len()..];
-        let begins = rest.trim_start().starts_with(|c: char| !c.is_lowercase());
-        let word = text[..at].trim_end_matches([')', ']', '”', '"', '»']);
-        let word = word.chars().rev().take(4).filter(|c| c.is_alphabetic());
-        begins && (stop == "。" || rest.starts_with(char::is_whitespace) && word.count() == 4)
     })
 }
 
