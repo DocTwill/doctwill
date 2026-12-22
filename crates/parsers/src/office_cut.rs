@@ -8,7 +8,7 @@ use std::io::Cursor;
 use roxmltree::Node;
 use zip::ZipArchive;
 
-/// The digests of the pictures that some place of the package crops or draws at no
+/// The digests of the metafiles that some place of the package crops or draws at no
 /// size. `None` when a part that shows pictures, or such a picture, cannot be read:
 /// then the file cannot say, and no metafile of it gives its text.
 pub(crate) fn cut(package: &[u8]) -> Option<HashSet<String>> {
@@ -45,7 +45,9 @@ pub(crate) fn cut(package: &[u8]) -> Option<HashSet<String>> {
     let mut found = HashSet::new();
     for part in pictures {
         let bytes = crate::tree::bytes(&mut zip, &part).ok()?;
-        found.insert(doctwill_core::sha256(&bytes));
+        if crate::pictures::may_say(&bytes) {
+            found.insert(doctwill_core::sha256(&bytes));
+        }
     }
     Some(found)
 }

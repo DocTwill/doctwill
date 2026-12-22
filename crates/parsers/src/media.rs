@@ -372,7 +372,11 @@ pub(crate) fn drawn(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
-    if session.ocr() || out.doc.readings.len() >= out.limits.max_entries {
+    // Photos and screenshots hold no text of their own. They are not hashed either.
+    if session.ocr()
+        || out.doc.readings.len() >= out.limits.max_entries
+        || !pictures::may_say(bytes)
+    {
         return Ok(());
     }
     let key = doctwill_core::sha256(bytes);

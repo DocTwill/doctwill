@@ -90,7 +90,7 @@ impl Shapes {
         }
     }
 
-    /// Digests of pictures that some shape crops or draws at zero/sub-point size, or that no
+    /// Digests of metafiles that some shape crops or draws at zero/sub-point size, or that no
     /// live visible slide/active master shape shows. `None` when drawing or persist structures
     /// were truncated so visibility/cropping cannot be ruled out.
     pub(crate) fn cut(&self, deck: Option<&PptDocument>) -> Option<HashSet<String>> {
@@ -117,7 +117,9 @@ impl Shapes {
             (self.shown.clone(), self.cropped.clone())
         };
         for image in deck.images() {
-            if cropped_slots.contains(&image.index) || !shown_slots.contains(&image.index) {
+            let unsafe_slot =
+                cropped_slots.contains(&image.index) || !shown_slots.contains(&image.index);
+            if unsafe_slot && crate::pictures::may_say(&image.data) {
                 digests.insert(doctwill_core::sha256(&image.data));
             }
         }
