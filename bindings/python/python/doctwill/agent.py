@@ -273,7 +273,13 @@ class AgentDocument:
             ):
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
-        self._tables = doc._table_layout()
+        self._tables = graph._tables or doc._table_layout()
+        # The later parts of tables over pages, and the tables that name their columns.
+        self._naming = {}
+        if graph._tables:
+            from .structure import naming_tables
+
+            self._naming = naming_tables(graph, self._nodes)
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }
@@ -545,6 +551,11 @@ class AgentDocument:
                 table = self._tables[table_index]
                 data = item["data"]
                 data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
+                names = self._naming.get(b.id, table["header_table"])
+                if names is not None:
+                    data.update(header_rows=[], header_table=f"table:{names + 1}")
+                elif not table["repeats"]:
+                    data["header_rows"] = table["header_rows"]
                 if chunk.rows:
                     first, last = data["rows"] = list(chunk.rows)
                     if table["merges"] or last - first + 1 == table["rows"]:

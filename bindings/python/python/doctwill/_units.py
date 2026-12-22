@@ -193,6 +193,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
             return [(primary, 0, len(text), ids, "")]
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
     table_of, headers = _tables(lettering, lines, borders)
+    if _unnamed(packet):
+        # Markdown puts a row above every rule line. Here it is one like all others, and names nothing.
+        rows = (top <= i < below and text.startswith("|", *line) for i, line in enumerate(lines))
+        table_of, headers = [0 if row else None for row in rows], {}
     # The column names of a table repeat on every unit of its rows, in at most half of it.
     columns = {r: _shorter(header, size // 2, tokens) for r, header in headers.items()}
     # An excerpt gives them as the passage writes them, also where a drawing is searched in lower case.
@@ -500,7 +504,12 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if i in proc_headers:
             above = proc_headers[i]
         elif context[i] and i not in marks:
-            above = text[a:b]
+            # The lines between the start of a table and its names, such as its heading, its caption and its titles,
+            # stand above its rows together. The nearest ones count most.
+            joined = above and rule is not None and top < i < rule
+            above = f"{above}\n{text[a:b]}" if joined else text[a:b]
+            while "\n" in above and tokens(above) > size // 4:
+                above = above.split("\n", 1)[1]
     flush()
     if len(result) > 1 and (headers or packet.get("kind") == "table"):
         _distinguish(result, primary, lettering, size, tokens)
@@ -662,6 +671,12 @@ def _shorter(header, room, measure):
     return f"| {' | '.join(names)} |" if names else ""
 
 
+def _unnamed(packet):
+    """Whether no row names the columns of the table of a passage, nor another table that it goes on with."""
+    data = packet.get("data")
+    return isinstance(data, dict) and data.get("header_rows") == [] and "header_table" not in data
+
+
 def _tables(text, lines, borders=()):
     """The Markdown tables of a passage: for each line, the rule line of the table that it is a row of, or None;
     and for each rule line, the column names on the line above it. A table's rows follow its rule line, each
@@ -684,7 +699,7 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
     """For the rows of the Markdown tables of a passage, the rows that name their group, as a passage repeats them
     where it goes on with a table: the titles above them, the label that stands alone in its row, and the label of
     the rows above that a row with an empty first cell goes on with. Also gives the lines of the titles. A table
-    without `names` of its columns has none.
+    without `names` of its columns has titles only.
 
     A title is as wide as its table, which is `titled` then: nothing follows it, not even the empty cell behind a
     label. Titles that follow each other are the levels of one, unless they are so many that they make a list. The
@@ -694,7 +709,8 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
     blank = "  |" if titled else ""
     table = None
     for i, (a, b) in enumerate(lines):
-        if table_of[i] not in known:
+        named = table_of[i] in known
+        if not named and not (titled and table_of[i] is not None):
             continue
         if table_of[i] != table:
             table, titles, run, group, label, above = table_of[i], [], 0, "", None, ""
@@ -712,7 +728,9 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
             held.add(i)
             continue
         run, last = 0, ""
-        if alone:
+        if not named:
+            alone = ""
+        elif alone:
             group, label, above = "", None, ""
         elif text.startswith("|  |", a, b):
             if label is not None:
@@ -723,8 +741,8 @@ def _groups(text, lines, table_of, names, titled, room, tokens):
                 last = above
         else:
             label = i
-        if named := [line for line in (*titles, group, last) if line]:
-            found[i] = "\n".join(named)
+        if over := [line for line in (*titles, group, last) if line]:
+            found[i] = "\n".join(over)
         group = alone and alone + blank or group
     return found, held
 

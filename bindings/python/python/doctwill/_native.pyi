@@ -75,6 +75,10 @@ class Document:
         lead: str,
         measure: Callable[[str], int] | None = None,
         counter: _TokenCounter | None = None,
+        *,
+        caption: int | None = None,
+        names: int | None = None,
+        lines: bool = False,
     ) -> list[tuple[str, list[int], tuple[int, int] | None, tuple[int, int] | None]]: ...
     def passages(
         self, max_chars: int = 1200, *, context_chars: int = 2400, window: int = 1
