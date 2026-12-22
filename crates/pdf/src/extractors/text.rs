@@ -2508,14 +2508,17 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, resolved, true);
             }
-            if !resolved
-                && !self.replacement
-                && !self.mirrored
-                && self.wmode == 0
-                && !matches!(self.render_mode, 3 | 7)
-            {
-                // One letter has no order, but the signs beside it have one.
-                self.unturned = Painted::of(&text, &self.clusters);
+            if !self.mirrored && self.wmode == 0 && !matches!(self.render_mode, 3 | 7) {
+                if self.replacement {
+                    // The file says what these glyphs mean, often a lam-alef alone. That
+                    // is in reading order, and stands as one word at the place of the glyphs.
+                    self.unturned = Painted::of(&text, std::slice::from_ref(&(0..text.len())));
+                    return (text, resolved, false);
+                }
+                if !resolved {
+                    // One letter has no order, but the signs beside it have one.
+                    self.unturned = Painted::of(&text, &self.clusters);
+                }
             }
             self.keep_order = resolved;
             return (text, resolved, false);

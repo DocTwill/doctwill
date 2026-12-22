@@ -180,6 +180,22 @@ def test_a_sign_of_its_own_waits_with_its_letter(tmp_path):
     assert " ".join(doctwill.load(path).content.split()) == LINE + " كتَب"
 
 
+@pytest.mark.parametrize("sign", ["", "\u064e"], ids=["plain", "vowel sign"])
+def test_a_lam_alef_that_the_file_spells_out_does_not_hold_back_its_line(tmp_path, sign):
+    """InDesign gives the text of such a glyph beside it, inside the painted line."""
+    face = Face()
+    line = "درَس الطالب السلام في المكتبة".replace("\u064e", sign)
+    codes = face.visual(line)
+    ligature = codes.index(face.code(("ا", True, False)))
+    before, after = codes[:ligature], codes[ligature + 2 :]
+    shown = kerned(face.visual(LINE)) + b" 0 -20 Td " + kerned(before)
+    shown += b" /Span<</ActualText<FEFF06440627>>> BDC " + hexed([face.code("ﻼ")]) + b" Tj EMC "
+    shown += kerned(after)
+    font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/W[%d[0]]" % face.code("\u064e"))
+    path = page(tmp_path / "span.pdf", font, shown, {7: face.cmap()})
+    assert " ".join(doctwill.load(path).content.split()) == LINE + " " + line
+
+
 def test_pieces_cut_at_kashidas_are_read_in_order(tmp_path):
     # InDesign paints the stretched joint of a word as a show of its own and
     # places each piece with Td from the start of the line.

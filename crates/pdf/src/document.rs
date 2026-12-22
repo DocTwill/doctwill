@@ -21935,11 +21935,12 @@ mod header_pass_tests {
     #[test]
     fn a_logical_rtl_replacement_has_the_same_glyphs_after_a_header_scan() {
         let stream = |s: &str| format!("<</Length {}>>\nstream\n{s}\nendstream", s.len());
-        for (show, expected_text) in [
-            ("<00010002> Tj <0004> Tj", "AשלוםB"),
-            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB"),
-            ("[<0004>] TJ <00010002> Tj", "ABשלום"),
-            ("[<0004>] TJ [<00010002>] TJ", "ABשלום"),
+        // The line has twice as many letters that are read from the right.
+        for (show, painted, in_order) in [
+            ("<00010002> Tj <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0004>] TJ <00010002> Tj", "ABשלום", "שלוםAB"),
+            ("[<0004>] TJ [<00010002>] TJ", "ABשלום", "שלוםAB"),
         ] {
             let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</Font<</F 6 0 R>>>>/Contents 5 0 R>>";
             let objects = [
@@ -21958,15 +21959,12 @@ mod header_pass_tests {
             let actual = read(&warmed, 1);
             let expected = read(&fresh, 1);
             let glyphs = fresh.extract_chars(1).unwrap();
-            assert_eq!(
-                glyphs.iter().map(|g| g.char).collect::<String>(),
-                expected_text
-            );
+            assert_eq!(glyphs.iter().map(|g| g.char).collect::<String>(), painted);
             assert_eq!(warmed.extract_chars(1).unwrap(), glyphs, "{show}");
             assert_eq!(actual, expected, "{show}");
             assert_eq!(
                 actual.iter().map(|s| s.0.as_str()).collect::<String>(),
-                expected_text,
+                in_order,
                 "{show}"
             );
         }
