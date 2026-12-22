@@ -11,7 +11,7 @@ use super::{
     unseen::Unseen,
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Kind, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Result, Source, scripts};
 use roxmltree::Document;
 use std::cell::OnceCell;
 
@@ -610,6 +610,7 @@ fn sheet<'a, 's: 'f, 'f>(
     if abbreviated {
         out.warn(format!("Sheet {name} has repetitions beyond the supported grid or block budget. Oversized runs are shown once and cells outside the grid are listed by position."));
         for (row, column, text) in overflow {
+            let text = scripts::tagged(&text);
             out.block(
                 &format!("Row {row}, column {column}: {text}"),
                 Kind::Text,
@@ -629,7 +630,9 @@ fn sheet<'a, 's: 'f, 'f>(
     for (row, shape) in shapes {
         let mut lines = Vec::new();
         collect(styles, &[shape], &mut lines, 0)?;
-        for line in lines.iter().map(|line| line.trim()) {
+        for line in &lines {
+            let line = scripts::tagged(line);
+            let line = line.trim();
             if !line.is_empty() {
                 let source = Source::Sheet {
                     sheet: name.into(),

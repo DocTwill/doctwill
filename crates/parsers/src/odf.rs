@@ -5,7 +5,10 @@ use super::{
     media::Pictures,
     slide_feet::Feet,
 };
-use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
+use doctwill_core::{
+    Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid,
+    scripts::{self, Script},
+};
 use doctwill_renderers::Grid;
 use roxmltree::{Node, NodeId};
 use std::borrow::Cow;
@@ -176,9 +179,21 @@ struct Line {
     counter: Option<usize>,
     /// The marks of the notes in a link, which stand after it
     marks: Option<String>,
+    /// Whether the text at this place is raised or lowered, and the mark that stands open in `text`.
+    script: Option<Script>,
+    opened: Option<Script>,
 }
 
 impl Line {
+    /// Closes the open mark of raised or lowered text and opens the one that the next text needs.
+    fn turn(&mut self, script: Option<Script>) {
+        let last = std::mem::replace(&mut self.opened, script);
+        if last != script {
+            self.text.extend(last.map(|script| script.marks()[1]));
+            self.text.extend(script.map(|script| script.marks()[0]));
+        }
+    }
+
     fn push(&mut self, c: char, times: usize) {
         self.text.extend(std::iter::repeat_n(c, times));
         self.open = true;
@@ -190,6 +205,7 @@ impl Line {
         while !data.is_empty() {
             let end = data.bytes().position(blank).unwrap_or(data.len());
             if end > 0 {
+                self.turn(self.script);
                 self.text.push_str(&data[..end]);
                 self.open = true;
                 self.concealing = false;
@@ -267,6 +283,8 @@ fn meets(condition: &str, n: f64) -> Option<bool> {
 pub(super) struct Styles<'a> {
     hidden: HashSet<(&'a str, &'a str)>,
     bold: HashSet<(&'a str, &'a str)>,
+    /// Text styles that say where their text stands: raised, lowered, or on the line.
+    scripts: HashMap<&'a str, Option<Script>>,
     /// Cell styles that show nothing at all on a protected sheet.
     secret: HashSet<&'a str>,
     /// The heights of rows and the widths of columns below `bands::LINE`, in points.
@@ -353,6 +371,66 @@ fn parse_leading_number(s: &str) -> Option<f64> {
         }
     }
     s.trim()[..i].parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// What a `style:text-position` such as `super 58%`, `-33% 58%` or `0% 100%` makes of a text. One
+/// that is moved by less than a sixth of its size stands on its line, as in Word files.
+fn script(position: &str) -> Option<Script> {
+    let place = position.split_whitespace().next().unwrap_or_default();
+    match (place, parse_leading_number(place)) {
+        ("super", _) => Some(Script::Raised),
+        ("sub", _) => Some(Script::Lowered),
+        (_, Some(percent)) if percent * 6.0 >= 100.0 => Some(Script::Raised),
+        (_, Some(percent)) if percent * -6.0 >= 100.0 => Some(Script::Lowered),
+        _ => None,
+    }
+}
+
+/// The value of an attribute in a tag that begins `xml`, or in one that follows it.
+fn value<'x>(xml: &'x [u8], key: &str) -> Option<&'x [u8]> {
+    let rest = &xml[memchr::memmem::find(xml, key.as_bytes())? + key.len()..];
+    let quote = *rest.first().filter(|quote| b"\"'".contains(quote))?;
+    rest[1..].split(|&b| b == quote).next()
+}
+
+/// Whether the text needs one of the common styles that raise or lower it. Most files only have
+/// those for the marks of notes, which stand around a note and nothing else.
+fn raises(styles: &str, content: &str) -> bool {
+    let styles = styles.as_bytes();
+    let mut searches = 8;
+    memchr::memmem::find_iter(styles, "text-position=").any(|at| {
+        let place = value(&styles[at..], "text-position=");
+        let place = place.and_then(|place| std::str::from_utf8(place).ok());
+        place.and_then(script).is_some()
+            && memchr::memmem::rfind(&styles[..at], b"<style:style ")
+                .and_then(|start| value(&styles[start..at], "style:name="))
+                .is_some_and(|name| {
+                    let parent = [b"parent-style-name=\"", name, b"\""].concat();
+                    words_in(content.as_bytes(), name, &mut searches)
+                        || memchr::memmem::find(styles, &parent).is_some()
+                })
+    })
+}
+
+/// Whether words stand in a style, or in one that has it as its parent. After some `searches` the
+/// answer is yes.
+fn words_in(content: &[u8], style: &[u8], searches: &mut u8) -> bool {
+    if *searches == 0 || style.is_empty() {
+        return *searches == 0;
+    }
+    *searches -= 1;
+    memchr::memmem::find_iter(content, style).any(|at| {
+        let (before, after) = (&content[..at], &content[at + style.len()..]);
+        if !before.ends_with(b"style-name=\"") || !after.starts_with(b"\"") {
+            return false;
+        }
+        if !before.ends_with(b"parent-style-name=\"") {
+            return !after[1..].starts_with(b"><text:note ");
+        }
+        memchr::memmem::rfind(before, b"<style:style ")
+            .and_then(|start| value(&content[start..], "style:name="))
+            .is_none_or(|own| words_in(content, own, searches))
+    })
 }
 
 /// Whether an ODF `fo:clip` attribute crops a picture (any non-zero inset in `rect(...)`,
@@ -562,6 +640,7 @@ impl<'a> Styles<'a> {
             parent: Option<&'a str>,
             hidden: Option<bool>,
             bold: Option<bool>,
+            script: Option<Option<Script>>,
             secret: Option<bool>,
             size: Option<f32>,
             cropped: Option<bool>,
@@ -630,6 +709,7 @@ impl<'a> Styles<'a> {
                             let weight = attr(set, "font-weight");
                             own.bold = weight
                                 .map(|v| v == "bold" || v.parse().is_ok_and(|n: u16| n >= 600));
+                            own.script = attr(set, "text-position").map(script);
                             attr(set, "display").map(|v| v == "none")
                         }
                         "graphic-properties" => {
@@ -664,6 +744,7 @@ impl<'a> Styles<'a> {
         }
         for &(family, name) in all.keys() {
             let (mut hidden, mut bold, mut next) = (None, None, Some(name));
+            let mut script = None;
             let (mut secret, mut cropped, mut data, mut list) = (None, None, None, None);
             let mut size = None;
             // A chain of parents can be a circle in a damaged file.
@@ -673,6 +754,7 @@ impl<'a> Styles<'a> {
                 };
                 hidden = hidden.or(style.hidden);
                 bold = bold.or(style.bold);
+                script = script.or(style.script);
                 secret = secret.or(style.secret);
                 size = size.or(style.size);
                 cropped = cropped.or(style.cropped);
@@ -703,6 +785,10 @@ impl<'a> Styles<'a> {
             }
             if bold == Some(true) {
                 styles.bold.insert((family, name));
+            }
+            // A paragraph or a cell that is moved as a whole stands beside nothing.
+            if family == "text" {
+                styles.scripts.extend(script.map(|script| (name, script)));
             }
         }
         styles
@@ -820,6 +906,7 @@ impl<'a> Styles<'a> {
                 "line-break" => line.push('\n', 1),
                 "note" if worded(child) => {
                     let mark = format!("[^{}]", self.notes.borrow_mut().label(child));
+                    line.turn(None);
                     line.marks
                         .as_mut()
                         .unwrap_or(&mut line.text)
@@ -832,6 +919,13 @@ impl<'a> Styles<'a> {
                 "span" if self.hides("text", child) => {
                     self.hide(line);
                     self.unseen(child);
+                }
+                "span" => {
+                    let own = attr(child, "style-name").and_then(|name| self.scripts.get(name));
+                    let around = line.script;
+                    line.script = own.copied().unwrap_or(around);
+                    self.inline(child, line, aside, depth + 1, links)?;
+                    line.script = around;
                 }
                 "object" => {
                     if let Some(formula) = object_formula(child, self.formulas) {
@@ -866,9 +960,13 @@ impl<'a> Styles<'a> {
                             open: line.open,
                             concealing: line.concealing,
                             marks: Some(String::new()),
+                            script: line.script,
                             ..Line::default()
                         };
                         self.inline(child, &mut inner, aside, depth + 1, false)?;
+                        // The marks of its text stand inside the link.
+                        inner.turn(None);
+                        line.turn(None);
                         line.hidden |= inner.hidden;
                         line.concealing = inner.concealing;
                         line.open = inner.open;
@@ -927,6 +1025,7 @@ impl<'a> Styles<'a> {
             });
         }
         line.text.truncate(line.text.trim_end().len());
+        line.turn(None);
         Ok(line)
     }
 
@@ -1376,7 +1475,8 @@ pub(super) fn parse(
         || format == Format::Odt && has_margins(common)
         || can_hide(common)
         || outline().is_some() && lists::unlisted(common)
-        || format == Format::Ods && common.contains("hidden-and-protected");
+        || format == Format::Ods && common.contains("hidden-and-protected")
+        || raises(common, content);
     let mut common = common;
     let mut shared = None;
     let mut styles_broken = false;
@@ -1914,7 +2014,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             .collect();
         if !words.is_empty() {
             let source = self.source(out);
-            let text = format!("## {}", words.join(" "));
+            let text = format!("## {}", scripts::tagged(&words.join(" ")));
             out.block(&text, Kind::Heading, source, Some(2))?;
         }
         for node in aside {
@@ -1989,7 +2089,8 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let label = (!line.hidden)
             .then(|| self.styles.label(node, place))
             .flatten();
-        let text = line.text.trim();
+        let text = scripts::tagged(&line.text);
+        let text = text.trim();
         let heading = tag(node) == "h" && self.margin.is_none();
         match place {
             _ if text.is_empty() => (),
@@ -2106,6 +2207,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 .lines(child, &mut lines, &mut aside, depth + 1)?;
         }
         let text = lines.join("\n\n");
+        let text = scripts::tagged(&text);
         if !text.trim().is_empty() {
             let name = node
                 .children()
@@ -2141,6 +2243,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 }
                 if matches!(tag(node), "p" | "h") {
                     let text = self.styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
+                    let text = scripts::tagged(&text);
                     let text = text.trim();
                     if !text.is_empty() {
                         self.feet.write(out, self.slide, place, text)?;
@@ -2213,6 +2316,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                         continue;
                     }
                     let text = styles.paragraph(node, &mut Vec::new(), 0, true)?.text;
+                    let text = scripts::tagged(&text);
                     let trimmed = text.trim();
                     let is_field_stub = trimmed.starts_with('<')
                         && trimmed.ends_with('>')
