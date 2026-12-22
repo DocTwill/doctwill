@@ -7,6 +7,7 @@
 //! everything unrecognized come back unchanged.
 use doctwill_core::{is_amount, is_covered, scripts, signs};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// Between two cells. A boundary for encoders that read spacing, free for those that do not.
@@ -584,30 +585,50 @@ fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
     }
 }
 
-/// The text with marks around its raised and lowered figures. In code a tag is text.
+/// The text with marks around its raised and lowered figures. In code a tag is text. Backticks that
+/// never close open none: people write Oahu with one.
 fn scripted(text: &str) -> Cow<'_, str> {
     if !text.contains("<su") || !text.contains('`') {
         return scripts::untagged(text);
     }
+    // Where the last backticks of each length stand, so that none looks through the rest in vain.
+    let mut last = HashMap::new();
+    let mut end = 0;
+    while let Some(at) = text[end..].find('`').map(|at| end + at) {
+        let size = backticks(text, at);
+        last.insert(size, at);
+        end = at + size;
+    }
     let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    while let Some(at) = text[done..].find('`').map(|at| done + at) {
-        out.push_str(&scripts::untagged(&text[done..at]));
-        done = code(text, at).unwrap_or(text.len());
-        out.push_str(&text[at..done]);
+    // Everything before `done` is written.
+    let (mut done, mut at) = (0, 0);
+    while let Some(next) = text[at..].find('`').map(|next| at + next) {
+        let size = backticks(text, next);
+        at = next + size;
+        if last.get(&size).is_some_and(|&last| last > next)
+            && let Some(end) = code(text, next)
+        {
+            out.push_str(&scripts::untagged(&text[done..next]));
+            out.push_str(&text[next..end]);
+            (done, at) = (end, end);
+        }
     }
     out.push_str(&scripts::untagged(&text[done..]));
     out.into()
 }
 
+/// How many backticks stand at `at`.
+fn backticks(text: &str, at: usize) -> usize {
+    text[at..].bytes().take_while(|b| *b == b'`').count()
+}
+
 /// The end of the code that the backticks at `at` open, if as many close it.
 fn code(text: &str, at: usize) -> Option<usize> {
-    let run = |at: usize| text[at..].bytes().take_while(|b| *b == b'`').count();
-    let size = run(at);
+    let size = backticks(text, at);
     let mut end = at + size;
     loop {
         let next = end + text[end..].find('`')?;
-        let n = run(next);
+        let n = backticks(text, next);
         end = next + n;
         if n == size {
             return Some(end);
