@@ -29,6 +29,7 @@ mod xls_outline;
 mod xls_package;
 mod xls_pages;
 mod xls_records;
+mod xls_texts;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]

@@ -2,6 +2,7 @@
 
 The files are made up here. `^3^` stands for a raised and `~2~` for a lowered text."""
 
+import io
 import json
 import re
 
@@ -176,6 +177,25 @@ def xlsx(rows, inline=False, **more):
         space = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         files["xl/sharedStrings.xml"] = f'<sst xmlns="{space}">{items}</sst>'
     return pack(files)
+
+
+def xls(rows):
+    """The same as an old workbook."""
+    xlwt = pytest.importorskip("xlwt")
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Plan")
+    fonts = {kind: xlwt.Font() for kind in (None, "sup", "sub")}
+    fonts["sup"].escapement = xlwt.Font.ESCAPEMENT_SUPERSCRIPT
+    fonts["sub"].escapement = xlwt.Font.ESCAPEMENT_SUBSCRIPT
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            if text.isdigit():
+                sheet.write(r, c, int(text))
+            else:
+                sheet.write_rich_text(r, c, [(part, fonts[kind]) for part, kind in pieces(text)])
+    data = io.BytesIO()
+    book.save(data)
+    return data.getvalue()
 
 
 FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
@@ -588,8 +608,34 @@ def test_a_long_cell_of_a_workbook_is_not_cut_inside_raised_text(tmp_path):
                 assert "<" not in re.sub(r"<(su[bp])>[^<]+</\1>", "", text)
 
 
+@pytest.mark.parametrize("make", [xls])
+def test_raised_text_in_the_cells_of_an_old_workbook(make, tmp_path):
+    path = tmp_path / "a.xls"
+    path.write_bytes(make(ROWS))
+    doc = doctwill.load(path, include_table_cells=True)
+    assert doc.content.split("\n\n")[-1] == MARKDOWN
+    [table] = doc.tables
+    assert table["headers"] == VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in VALUES for text in row]
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert MARKDOWN in packet["text"] and "<" not in packet["index_text"]
+    assert "10^3" in packet["index_text"] and "CO2 in air" in packet["index_text"]
+
+
 def test_a_cell_with_a_raised_blank_is_empty():
     rows = [["Station", "Area"], ["A", "^ ^"], ["^ ^", "17"], ["B", "19"]]
-    for name, data in [("a.xlsx", xlsx(rows))]:
+    for name, data in (("a.xlsx", xlsx(rows)), ("a.xls", xls(rows))):
         content = doctwill.load_bytes(name, data).content
         assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name
+
+
+@pytest.mark.parametrize("make", [xls])
+def test_raised_text_in_the_typed_cells_of_a_workbook(make):
+    names = ["Station", "Area, m^2^", "Output^1^"]
+    rows = [["A^1^", "17", "1,234^2^"], ["B", "19", "10^-6^"], ["CO~2~", "23", "7^th^ day"]]
+    with doctwill.read_workbook(make([names, *rows])) as book:
+        [table] = book.sheets[0].tables
+        assert [column.name for column in table.columns] == ["Station", "Area, m²", "Output¹"]
+        values = [row.values for row in table.iter_rows()]
+    assert values == [("A¹", 17, "1,234²"), ("B", 19, "10⁻⁶"), ("CO₂", 23, "7th day")]
