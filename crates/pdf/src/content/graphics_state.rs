@@ -385,13 +385,21 @@ impl Default for GraphicsState {
 #[derive(Debug, Clone)]
 pub struct GraphicsStateStack {
     stack: Vec<GraphicsState>,
+    /// Modified by DocTwill: how many levels stand above [`DEEPEST`].
+    above: usize,
 }
+
+/// Modified by DocTwill: how many states are kept. Pages nest a few dozen,
+/// and one state takes half a kilobyte: a small file that holds nothing but
+/// `q` could fill the memory. All levels above share the last state.
+const DEEPEST: usize = 10_000;
 
 impl GraphicsStateStack {
     /// Create a new graphics state stack with an initial state.
     pub fn new() -> Self {
         Self {
             stack: vec![GraphicsState::new()],
+            above: 0,
         }
     }
 
@@ -409,6 +417,10 @@ impl GraphicsStateStack {
     ///
     /// Pushes a copy of the current state onto the stack.
     pub fn save(&mut self) {
+        if self.stack.len() >= DEEPEST {
+            self.above += 1;
+            return;
+        }
         let state = self.current().clone();
         self.stack.push(state);
     }
@@ -418,7 +430,9 @@ impl GraphicsStateStack {
     /// Pops the current state from the stack. If only one state remains
     /// (the initial state), this operation has no effect.
     pub fn restore(&mut self) {
-        if self.stack.len() > 1 {
+        if self.above > 0 {
+            self.above -= 1;
+        } else if self.stack.len() > 1 {
             self.stack.pop();
         }
     }
@@ -427,12 +441,36 @@ impl GraphicsStateStack {
     ///
     /// The depth is always at least 1 (the initial state).
     pub fn depth(&self) -> usize {
-        self.stack.len()
+        self.stack.len() + self.above
     }
 }
 
 impl Default for GraphicsStateStack {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_of_nothing_but_q_keeps_few_states() {
+        let mut states = GraphicsStateStack::new();
+        states.current_mut().font_size = 7.0;
+        states.save();
+        states.current_mut().font_size = 9.0;
+        for _ in 0..1_000_000 {
+            states.save();
+        }
+        assert!(states.stack.len() <= DEEPEST);
+        assert_eq!(states.depth(), 1_000_002);
+        for _ in 0..1_000_000 {
+            states.restore();
+        }
+        assert_eq!(states.current().font_size, 9.0);
+        states.restore();
+        assert_eq!(states.current().font_size, 7.0);
     }
 }
