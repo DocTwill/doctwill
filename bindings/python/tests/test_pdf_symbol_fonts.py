@@ -1,0 +1,86 @@
+"""Signs of the symbol fonts of Office in PDF files, which name only the code of a sign in its font."""
+
+from pathlib import Path
+
+import doctwill
+import pytest
+from test_pdf_characters import stream, write
+
+BEFORE = "The kitchen of the lodge keeps these goods in store all year:"
+GOODS = ["Flour from the mill by the river", "Butter from the farm on the hill", "Honey from the garden"]
+
+
+def document(path, lines, font, codes, *, two=False):
+    """One page. The words of `lines` stand in Helvetica, and a number there is the place of a sign in
+    `codes`, its codes as the file names them. `two` writes the signs with codes of two bytes."""
+    content = []
+    for n, line in enumerate(lines):
+        content.append(b"BT 72 %d Td" % (720 - 16 * n))
+        for part in line:
+            if isinstance(part, int):
+                content.append(b"/S 11 Tf <%s> Tj" % (b"%04X" if two else b"%02X") % (part + 1))
+            else:
+                content.append(b"/F 11 Tf (%s) Tj" % part.encode())
+        content.append(b"ET")
+    size = 4 if two else 2
+    pairs = b"".join(b"<%0*X> <%04X>\n" % (size, n, ord(c)) for n, c in enumerate(codes, 1))
+    cmap = b"begincmap\n1 begincodespacerange\n<%s> <%s>\nendcodespacerange\n" % (b"0" * size, b"F" * size)
+    cmap += b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(codes), pairs)
+    name = font.replace(" ", "#20").encode()
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R/S 6 0 R>>>>>>",
+        4: stream(b"\n".join(content)),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: b"<</Type/Font/Subtype/TrueType/BaseFont/%s/FirstChar 1/LastChar %d/Widths[%s]/ToUnicode 7 0 R>>"
+        % (name, len(codes), b" ".join([b"460"] * len(codes))),
+        7: stream(cmap),
+    }
+    if two:
+        objects[6] = (
+            b"<</Type/Font/Subtype/Type0/BaseFont/%s/Encoding/Identity-H/ToUnicode 7 0 R/DescendantFonts"
+            b"[<</Type/Font/Subtype/CIDFontType2/BaseFont/%s/DW 460/CIDSystemInfo"
+            b"<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>]>>" % (name, name)
+        )
+    return doctwill.load(write(path / "a.pdf", objects)).content
+
+
+@pytest.mark.parametrize("two", [False, True], ids=["one byte", "two bytes"])
+@pytest.mark.parametrize(
+    ("font", "code"),
+    [
+        ("SymbolMT", "\uf0b7"),
+        ("ABCDEF+Wingdings-Regular", "\uf0a7"),
+        ("ABCDEF+Wingdings-Regular", "\uf0d8"),
+        ("ABCDEF+Wingdings", "\uf0fc"),
+        # The key of the sign in place of its code
+        ("Wingdings-Regular", "l"),
+        ("ABCDEF+ZapfDingbats", "n"),
+    ],
+)
+def test_the_signs_of_a_symbol_font_mark_a_list(tmp_path: Path, font, code, two):
+    lines = [[BEFORE], *([0, f"  {words}"] for words in GOODS)]
+    text = document(tmp_path, lines, font, code, two=two)
+    assert "\n".join(f"- {words}" for words in GOODS) in text
+
+
+@pytest.mark.parametrize(
+    ("font", "code", "sign"),
+    [
+        ("Symbol", "\uf0b3", "≥"),
+        ("ABCDEF+SymbolMT", "\uf061", "α"),
+        ("Wingdings-Regular", "\uf0e0", "→"),
+        ("Wingdings-Regular", "à", "→"),
+        ("Wingdings-Regular", "\uf0fe", "☑"),
+        # Neither a font of signs that names a letter of Greek or a point,
+        ("Symbol", "μ", "μ"),
+        ("Wingdings-Regular", "·", "·"),
+        # nor a letter of a font for letters.
+        ("ABCDEF+Garamond", "à", "à"),
+    ],
+)
+def test_a_sign_between_words_is_the_one_that_the_page_shows(tmp_path: Path, font, code, sign):
+    text = document(tmp_path, [[BEFORE], ["the first shelf ", 0, " the second shelf"], [BEFORE]], font, code)
+    assert f"the first shelf {sign} the second shelf" in text

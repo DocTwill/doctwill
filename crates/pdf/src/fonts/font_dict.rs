@@ -22,6 +22,8 @@ pub(crate) struct NamedGlyphs {
     /// It has none: text recognition puts such a font under a scan.
     pub(crate) none: bool,
     pub(crate) monospace: bool,
+    /// They are the signs of this font of Office.
+    pub(crate) signs: Option<super::symbol_fonts::Font>,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -4933,7 +4935,8 @@ impl FontInfo {
         let result = self
             .char_to_unicode_uncached(char_code, width)
             .or_else(|| self.blank_for_width(char_code, width))
-            .map(|s| normalize_cjk_radical_forms(&s));
+            .map(|s| normalize_cjk_radical_forms(&s))
+            .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }
@@ -4949,6 +4952,41 @@ impl FontInfo {
     ) -> Option<super::known_texts::GlyphText> {
         let ask = || self.text_for_width(char_code, width);
         self.known_texts.text(char_code, width, ask)
+    }
+
+    /// Added by DocTwill: the sign that a symbol font draws where the file names only its
+    /// code in the font, U+F0B7 for the bullet of Symbol. A font without letters draws none
+    /// where the file has a letter either: an "o" of Wingdings is the key of an empty box.
+    fn sign_drawn(&self, code: u32, text: String) -> String {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return text;
+        };
+        let private = super::symbol_fonts::is_code(c);
+        if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
+            return text;
+        }
+        let Some(font) = self.named_glyphs().signs else {
+            return text;
+        };
+        let key = if private {
+            Some(u32::from(c) - 0xF000)
+        } else if font.signs_only() {
+            // The letter is the one that an encoding for letters has for the byte.
+            let byte = u8::try_from(code).ok().filter(|_| self.subtype != "Type0");
+            let letters = ["WinAnsiEncoding", "MacRomanEncoding", "StandardEncoding"];
+            let own = |byte: &u8| {
+                let of = |name| standard_encoding_lookup(name, *byte);
+                letters.into_iter().filter_map(of).any(|own| own == text)
+            };
+            // A point and a cross are also what such a font can draw.
+            let key = (!matches!(c, '·' | '×' | '+')).then_some(u32::from(c));
+            byte.filter(own).map(u32::from).or(key)
+        } else {
+            None
+        };
+        let sign = key.and_then(|key| font.sign(key));
+        sign.map_or(text, String::from)
     }
 
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
@@ -5302,6 +5340,7 @@ impl FontInfo {
             NamedGlyphs {
                 none: has(&"GLYPHLESS"),
                 monospace: MONOSPACE_NAMES.iter().any(has),
+                signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
             }
         })
     }
@@ -5898,7 +5937,7 @@ fn symbol_encoding_lookup(code: u8) -> Option<char> {
 /// # References
 ///
 /// - PDF 32000-1:2008, Appendix D.5 - ZapfDingbats Encoding
-fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
+pub(super) fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
     match code {
         0x20 => Some(' '), // space
         0x21 => Some('✁'), // scissors
