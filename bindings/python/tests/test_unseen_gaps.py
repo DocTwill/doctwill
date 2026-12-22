@@ -152,7 +152,7 @@ def ranges(folder, rows, pixels=3, hidden=False, thin=(), merged=()):
             if not values:
                 sheet.set_row_pixels(row, pixels, None, {"hidden": hidden})
         for area in merged:
-            first, last = re.findall(r"([A-Z])(\d+)", area)
+            first, _ = re.findall(r"([A-Z])(\d+)", area)
             sheet.merge_range(area, rows[int(first[1]) - 1][ord(first[0]) - 65])
         for column in thin:
             sheet.set_column_pixels(column, column, pixels, None, {"hidden": hidden})
