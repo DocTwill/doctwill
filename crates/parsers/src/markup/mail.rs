@@ -623,27 +623,17 @@ fn calendar(raw: &str) -> String {
         };
         match name.to_ascii_uppercase().as_str() {
             "SUMMARY" => fields.push(format!("Summary: {}", unescape_ics(val))),
-            "DTSTART" => {
-                if let Some(tz) = param("TZID") {
-                    fields.push(format!("Start: {val} ({tz})"));
-                } else {
-                    fields.push(format!("Start: {val}"));
-                }
+            key @ ("DTSTART" | "DTEND" | "DUE") => {
+                let label = match key {
+                    "DTSTART" => "Start",
+                    "DTEND" => "End",
+                    _ => "Due",
+                };
+                let zone = param("TZID").map_or(String::new(), |tz| format!(" ({tz})"));
+                fields.push(format!("{label}: {}{zone}", ics_date(val)));
             }
-            "DTEND" => {
-                if let Some(tz) = param("TZID") {
-                    fields.push(format!("End: {val} ({tz})"));
-                } else {
-                    fields.push(format!("End: {val}"));
-                }
-            }
-            "DUE" => {
-                if let Some(tz) = param("TZID") {
-                    fields.push(format!("Due: {val} ({tz})"));
-                } else {
-                    fields.push(format!("Due: {val}"));
-                }
-            }
+            "DURATION" => fields.push(format!("Duration: {}", ics_duration(val))),
+            "RRULE" => fields.push(format!("Repeats: {}", ics_repeats(val))),
             "LOCATION" => fields.push(format!("Location: {}", unescape_ics(val))),
             "STATUS" => fields.push(format!("Status: {}", unescape_ics(val))),
             "ORGANIZER" => fields.push(format!("Organizer: {}", ics_person(val, param("CN")))),
@@ -706,6 +696,128 @@ fn ics_person(value: &str, cn: Option<&str>) -> String {
         }
         Some(name) => name.to_owned(),
         None => addr.to_owned(),
+    }
+}
+
+/// `20240307T090000Z` as `2024-03-07 09:00 UTC` (RFC 5545 §3.3.4 and §3.3.5). Any other text stays.
+fn ics_date(value: &str) -> String {
+    let (moment, zone) = match value.strip_suffix(['Z', 'z']) {
+        Some(moment) => (moment, " UTC"),
+        None => (value, ""),
+    };
+    let (date, time) = match moment.split_once(['T', 't']) {
+        Some((date, time)) => (date, Some(time)),
+        None => (moment, None),
+    };
+    let digits = |text: &str, n| text.len() == n && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(date, 8) || !time.is_none_or(|time| digits(time, 6)) {
+        return value.to_owned();
+    }
+    let mut out = format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]);
+    if let Some(time) = time {
+        out += &format!(" {}:{}", &time[..2], &time[2..4]);
+        if &time[4..] != "00" {
+            out += &format!(":{}", &time[4..]);
+        }
+        out += zone;
+    }
+    out
+}
+
+/// `P1DT2H30M` as `1 d 2 h 30 min` (RFC 5545 §3.3.6). Any other text stays.
+fn ics_duration(value: &str) -> String {
+    let mut parts = vec![];
+    let mut number = String::new();
+    let mut time = false;
+    for c in value.trim_start_matches('+').chars() {
+        let unit = match c.to_ascii_uppercase() {
+            'P' if parts.is_empty() && number.is_empty() => continue,
+            'T' if number.is_empty() => {
+                time = true;
+                continue;
+            }
+            '0'..='9' => {
+                number.push(c);
+                continue;
+            }
+            'W' => "weeks",
+            'D' => "d",
+            'H' => "h",
+            'M' if time => "min",
+            'S' => "s",
+            _ => return value.to_owned(),
+        };
+        if number.is_empty() {
+            return value.to_owned();
+        }
+        if number.bytes().any(|b| b != b'0') {
+            parts.push(format!("{number} {unit}"));
+        }
+        number.clear();
+    }
+    match parts.is_empty() || !number.is_empty() {
+        true => value.to_owned(),
+        false => parts.join(" "),
+    }
+}
+
+/// `FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=5` as `every 2 weeks, on Monday, 5 times` (RFC 5545
+/// §3.3.10). Parts that a calendar seldom has stay as they are.
+fn ics_repeats(value: &str) -> String {
+    let parts = value.split(';').filter_map(|part| part.split_once('='));
+    let parts: Vec<_> = parts
+        .map(|(key, value)| (key.trim().to_ascii_uppercase(), value.trim()))
+        .collect();
+    let find = |name: &str| parts.iter().find(|(key, _)| key == name).map(|part| part.1);
+    let every = find("INTERVAL").filter(|n| *n != "1");
+    let often = |word: &str, unit: &str| match every {
+        Some(n) => format!("every {n} {unit}"),
+        None => word.to_owned(),
+    };
+    let mut out = vec![];
+    for (key, value) in &parts {
+        out.push(match (&**key, value.to_ascii_uppercase().as_str()) {
+            ("FREQ", "DAILY") => often("daily", "days"),
+            ("FREQ", "WEEKLY") => often("weekly", "weeks"),
+            ("FREQ", "MONTHLY") => often("monthly", "months"),
+            ("FREQ", "YEARLY") => often("yearly", "years"),
+            // Which day begins a week says nothing on its own.
+            ("INTERVAL" | "WKST", _) => continue,
+            ("BYDAY", days) => {
+                let days = days.split(',').map(|day| {
+                    let at = day.len().saturating_sub(2);
+                    let (place, day) = day.split_at_checked(at).unwrap_or(("", day));
+                    let names = [
+                        ("MO", "Monday"),
+                        ("TU", "Tuesday"),
+                        ("WE", "Wednesday"),
+                        ("TH", "Thursday"),
+                        ("FR", "Friday"),
+                        ("SA", "Saturday"),
+                        ("SU", "Sunday"),
+                    ];
+                    let name = names.iter().find(|(short, _)| *short == day);
+                    let name = name.map_or(day, |name| name.1);
+                    match place.trim_start_matches('+') {
+                        "" => name.to_owned(),
+                        "1" => format!("first {name}"),
+                        "2" => format!("second {name}"),
+                        "3" => format!("third {name}"),
+                        "4" => format!("fourth {name}"),
+                        "-1" => format!("last {name}"),
+                        place => format!("{name} number {place}"),
+                    }
+                });
+                format!("on {}", days.collect::<Vec<_>>().join(", "))
+            }
+            ("COUNT", n) => format!("{n} times"),
+            ("UNTIL", _) => format!("until {}", ics_date(value)),
+            _ => format!("{key}={value}"),
+        });
+    }
+    match out.is_empty() {
+        true => value.to_owned(),
+        false => out.join(", "),
     }
 }
 
@@ -1324,5 +1436,44 @@ mod tests {
         );
         assert_eq!(unflow("日本 \n語", true), "日本語");
         assert_eq!(unflow(" From here", false), "From here");
+    }
+
+    #[test]
+    fn calendars_write_dates_as_people_do() {
+        for (value, text) in [
+            ("20240307T090000Z", "2024-03-07 09:00 UTC"),
+            ("20240307T090015", "2024-03-07 09:00:15"),
+            ("20240307", "2024-03-07"),
+            ("7 March", "7 March"),
+            ("2024é307", "2024é307"),
+            ("20240307T09é0", "20240307T09é0"),
+        ] {
+            assert_eq!(ics_date(value), text);
+        }
+        for (value, text) in [
+            ("PT1H", "1 h"),
+            ("P1DT2H30M0S", "1 d 2 h 30 min"),
+            ("P2W", "2 weeks"),
+            ("P1M", "P1M"),
+            ("PT", "PT"),
+            ("-PT5M", "-PT5M"),
+        ] {
+            assert_eq!(ics_duration(value), text);
+        }
+        for (value, text) in [
+            ("FREQ=DAILY;WKST=SU;COUNT=3;INTERVAL=1", "daily, 3 times"),
+            (
+                "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20240401T220000Z",
+                "every 2 weeks, on Monday, Wednesday, until 2024-04-01 22:00 UTC",
+            ),
+            (
+                "FREQ=MONTHLY;BYDAY=-1FR,2TU,é",
+                "monthly, on last Friday, second Tuesday, é",
+            ),
+            ("FREQ=YEARLY;BYMONTH=5", "yearly, BYMONTH=5"),
+            ("often", "often"),
+        ] {
+            assert_eq!(ics_repeats(value), text);
+        }
     }
 }
