@@ -1,13 +1,16 @@
 //! Character-budgeted spans of rendered text. Each chunk can be located in the original document.
 use doctwill_core::{Document, Error, Format, Kind, Result, Source};
 use serde::Serialize;
+use std::collections::HashSet;
 mod grid;
 mod index;
 mod table;
+mod titles;
 #[doc(hidden)]
 pub use index::table_values;
 pub use index::{index_rows, index_text, plain_index_rows, plain_index_text};
-pub use table::{Piece, Room, Style, pieces as table_pieces};
+pub use table::{Piece, Room, Style, pieces as table_pieces, titled_pieces};
+pub use titles::{Pair, Titles};
 
 #[derive(Debug, Serialize)]
 pub struct Chunk<'a> {
@@ -70,9 +73,6 @@ pub struct Passage<'a> {
     pub block_ids: Vec<String>,
     pub sources: Vec<&'a Source>,
     pub headings: Vec<&'a str>,
-    /// Its first block.
-    #[serde(skip)]
-    first: usize,
     #[serde(skip)]
     boundary: usize,
     #[serde(skip)]
@@ -157,6 +157,8 @@ pub fn passages(
     let id = |block: usize| format!("{}:b{}", doc.metadata.sha256, block + 1);
     let mut tables = doc.tables.iter().enumerate().peekable();
     let aside = doc.aside();
+    let titles = Titles::read(doc);
+    let mut below: HashSet<usize> = HashSet::new();
     let mut next = 0;
     while let Some(block) = doc.blocks.get(next) {
         let i = next;
@@ -181,12 +183,27 @@ pub fn passages(
                 measure: &|text| text.chars().count(),
                 bytes: true,
             };
-            let pieces = table::pieces(doc, at, &room, Style::default())?;
-            // The first one shows a title above the table, which needs no passage of its own then.
-            let first = pieces.first().and_then(|piece| piece.blocks.first());
-            while first.is_some_and(|first| result.last().is_some_and(|p| p.first >= *first)) {
+            let style = Style {
+                caption: titles.of(at),
+                ..Style::default()
+            };
+            let pieces = titled_pieces(doc, at, &room, style)?;
+            next = table.end_block;
+            // A table without text divides nothing, and its title stays in the text.
+            let Some(first) = pieces.first() else {
+                continue;
+            };
+            // What the first piece shows from above the table needs no passage of its own then, and
+            // a title below the table none later.
+            let beside = first.blocks.iter().copied();
+            let beside: Vec<_> = beside.filter(|block| !(i..next).contains(block)).collect();
+            let shown: Vec<_> = beside.iter().map(|&block| id(block)).collect();
+            while (result.last())
+                .is_some_and(|last| last.block_ids.iter().all(|block| shown.contains(block)))
+            {
                 result.pop();
             }
+            below.extend(beside.into_iter().filter(|&block| block > i));
             boundary += 1;
             let mut area = 0;
             for piece in pieces {
@@ -201,7 +218,6 @@ pub fn passages(
                     block_ids: piece.blocks.iter().map(|&block| id(block)).collect(),
                     sources: (piece.blocks.iter().map(|&b| &doc.blocks[b].source)).collect(),
                     headings: headings.iter().map(|h| h.1).collect(),
-                    first: piece.blocks[0],
                     boundary: boundary + area,
                     parts,
                 });
@@ -210,7 +226,9 @@ pub fn passages(
             if area > 0 {
                 headings.clear();
             }
-            next = table.end_block;
+            continue;
+        }
+        if below.contains(&i) {
             continue;
         }
         if let Some(level) = block.level {
@@ -275,7 +293,6 @@ pub fn passages(
                 block_ids: vec![id(i)],
                 sources: vec![&block.source],
                 headings: headings.iter().map(|h| h.1).collect(),
-                first: i,
                 boundary,
                 parts,
             });
