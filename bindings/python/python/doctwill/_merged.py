@@ -175,15 +175,20 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
     labels = {} if labels is None else labels
     head = []
     groups = {}
-    titles, fresh = [], False
+    # Titles over the whole width: those of the table, in its header, and the last ones among its rows.
+    caption, titles, fresh = [], [], False
     compact = False
     line_room = min(limit, UNIT) if tiered else limit
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
     for number, batch in groupby(cells, key=lambda c: c[0]):
         row = list(batch)
+        title = len(row) == 1 and row[0][1] == 1 and row[0][2] == 1 < width == row[0][3]
         if number <= depth:
             head.extend(row)
-            _name(labels, row)
+            if not title:
+                _name(labels, row)
+            elif len(row[0][4]) <= 100:
+                caption.append(row[0][4])
             continue
         if not body:
             yield from _pack_cells(head, heading, limit, measure)
@@ -194,10 +199,9 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
                 tiered and limit > UNIT and sum(measure(" / ".join(path)) for path in labels.values()) > NAMES
             )
             body = True
-        if len(row) == 1 and row[0][1] == 1 and row[0][2] == 1 < width == row[0][3]:
+        if title:
             # Titles that follow each other belong together. A long text is a note, and ends the last title.
-            title = row[0][4] if len(row[0][4]) <= 100 else ""
-            titles = [*(titles if fresh else []), title]
+            titles = [*(titles if fresh else []), row[0][4] if len(row[0][4]) <= 100 else ""]
             fresh = True
             yield from _pack_cells(row, heading, limit, measure)
             continue
@@ -214,7 +218,7 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
             line = " · ".join(dict.fromkeys(v for v in parts if v))
             return line + "\n" if line else ""
 
-        keys = [*titles, *keys]
+        keys = [*caption, *titles, *keys]
         group = context(keys)
         identity = context([*keys, key])
         pending = ""

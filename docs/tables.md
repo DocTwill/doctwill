@@ -99,6 +99,8 @@ In a tagged PDF the tags give the rows and cells of a table:
 - Columns without any text are left out when the whole table stands on one page.
 - A table of one column is a frame around text. Its text reads as paragraphs, and a table inside the frame is a table of its own.
 
+A title that a page prints in the first rows of a table, right above the names of its columns, stands above the table as its caption. The table then begins with the names. In a table with merged cells, titles over the whole width stay in the table, and the names below them are `<th>` cells too. Each passage and search unit of such a table has both, the title and the names.
+
 A page that is stored turned, with `/Rotate` for the viewer, is read like any other. Words that run up or down the page do not form rows and columns with the others, unless lines around them draw the cells.
 
 ## Tables over several PDF pages

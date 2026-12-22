@@ -97,6 +97,27 @@ pub(super) fn group_depth(rows: &[Vec<String>], merges: &[Merge], width: usize) 
     divides.into_iter().all(|v| v).then_some(depth)
 }
 
+/// The rows of a header that begins with titles as wide as the table: the titles and one or two rows
+/// of names. Only names above two columns of values count, as no form with labels and answers has.
+pub(super) fn titled_depth(rows: &[Vec<String>], merges: &[Merge], width: usize) -> Option<usize> {
+    let lines = Lines::new(&rows[..rows.len().min(SAMPLE)], merges);
+    let first = lines.cells.iter().position(|line| line.len() > 1)?;
+    let title = |line: &Vec<Cell>| match line[..] {
+        [cell] => cell.column == 0 && cell.right + 1 == width && cell.bottom == cell.top,
+        _ => false,
+    };
+    if width < 3 || !(1..=3).contains(&first) || !lines.cells[..first].iter().all(title) {
+        return None;
+    }
+    let names = lines.header(first);
+    if names.start != first || names.len() > 2 || names.end + 1 >= lines.cells.len() {
+        return None;
+    }
+    let above = lines.above(names.end - 1, names.end);
+    let named = above.filter(|(_, what)| *what == Above::Name).count();
+    (named >= 2).then_some(names.end)
+}
+
 #[derive(Clone, Copy)]
 struct Cell {
     column: usize,

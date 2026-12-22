@@ -537,6 +537,24 @@ def test_a_title_in_the_first_rows_of_a_table_does_not_take_the_place_of_the_nam
         assert "ALBANIA in tonnes of coal" in text and "1996" in text, text
 
 
+@pytest.mark.parametrize("titles", [["Stocks of the north"], ["Stocks of the north", "in tonnes of coal"]])
+def test_a_title_over_all_columns_does_not_take_the_place_of_the_names(tmp_path, titles):
+    names = [("TD", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    towns = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
+    rows = values(
+        [f"{town} {yard} yard of the northern coast" for yard in ("upper", "lower") for town in towns]
+    )
+    pages = [[*([("TD", 0, title, "/ColSpan 5")] for title in titles), names, *rows]]
+    path = tagged(tmp_path / "a.pdf", pages)
+    content = doctwill.load(path).content
+    assert "<th>Coal</th><th>Gas</th>" in content, content[:400]
+    texts = [text for text in excerpts(path) if ".5" in text]
+    assert len(texts) > 1
+    for text in texts:
+        assert all(title in text for title in titles), text
+        assert re.search(r"\bCoal R\d+C2=\d+1\.5", text), text
+
+
 def test_the_label_of_a_group_of_rows_is_no_title(tmp_path):
     header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
     group = [("TD", 0, "Northern depots", "")]
