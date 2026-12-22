@@ -76,6 +76,7 @@ pub use powerbi::{
     ArchiveProjects, ModelRows, is_model_dir, project_input, referenced_sibling, standalone_model,
 };
 mod ppt95;
+mod ppt_hidden;
 mod ppt_lists;
 mod ppt_outline;
 mod ppt_pictures;

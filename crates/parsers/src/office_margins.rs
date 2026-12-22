@@ -35,8 +35,7 @@ type Parts = Vec<(String, Option<String>)>;
 pub(super) fn prepare(
     package: &mut Package<'_>,
     document: &str,
-    hidden: &mut usize,
-    pictures: &mut usize,
+    found: &mut super::word::Found,
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
     content: &mut super::containers::Content,
@@ -65,15 +64,21 @@ pub(super) fn prepare(
         let xml = normal.unwrap_or(xml);
         let prepared = content.rewrite(package, &xml, super::nesting::candidate(&xml))?;
         edited |= prepared.is_some();
-        let xml = prepared.unwrap_or(xml);
-        let joined = marks::join(&xml, hidden);
-        edited |= joined.is_some();
-        let mut xml = joined.unwrap_or(xml);
-        let cut = crate::word_pictures::hidden(package, &xml, pictures);
+        let mut xml = prepared.unwrap_or(xml);
+        let cut =
+            crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
         if !cut.is_empty() {
             xml = package::splice(&xml, cut);
             edited = true;
         }
+        let ff_cuts = super::word::form_fields(&xml);
+        if !ff_cuts.is_empty() {
+            xml = package::splice(&xml, ff_cuts);
+            edited = true;
+        }
+        let joined = marks::join(&xml, &mut found.hidden);
+        edited |= joined.is_some();
+        let mut xml = joined.unwrap_or(xml);
         let lines = page_lines(&xml);
         if !lines.is_empty() {
             xml = package::splice(&xml, lines);

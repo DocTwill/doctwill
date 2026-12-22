@@ -285,6 +285,7 @@ fn read(
             even = found.even;
             crate::visibility::left_out(out, "text", found.hidden);
             crate::visibility::left_out(out, "pictures", found.pictures);
+            crate::visibility::left_out(out, "shapes", found.shapes);
             let nested = found.nested;
             if nested > 0 {
                 out.warn(format!("Tables nested more than {} levels deep: {nested}. Their text was read as paragraphs of the cell around them.", nesting::DEPTH));
@@ -513,6 +514,20 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
+    if streams.is_some() {
+        let outcome = crate::ppt_hidden::conceal(&bytes, out);
+        if outcome.withhold_all {
+            return Ok(());
+        }
+        if let Some(clean) = outcome.bytes {
+            bytes = clean.into();
+            streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
+                .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
+        }
+        if outcome.had_unreadable {
+            streams = None;
+        }
+    }
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
