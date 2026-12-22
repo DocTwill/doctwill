@@ -1,0 +1,425 @@
+block,format,sample,files_open,files_closed,machine,began,ended,order
+b-doc-001,doc,0,124,121,M070,2026-12-22T16:04:45Z,2026-12-22T16:22:02Z,doctwill-ingest tika xberg docling doctwill
+b-doc-002,doc,0,119,126,M098,2026-12-22T16:03:33Z,2026-12-22T16:19:48Z,tika xberg docling doctwill doctwill-ingest
+b-doc-003,doc,0,110,135,M061,2026-12-22T16:06:15Z,2026-12-22T16:23:00Z,xberg docling doctwill doctwill-ingest tika
+b-doc-004,doc,0,109,136,M059,2026-12-22T16:03:26Z,2026-12-22T16:17:25Z,docling doctwill doctwill-ingest tika xberg
+b-doc-005,doc,0,130,116,M062,2026-12-22T16:02:59Z,2026-12-22T16:16:38Z,docling xberg tika doctwill-ingest doctwill
+b-doc-006,doc,0,126,119,M031,2026-12-22T16:03:07Z,2026-12-22T16:14:33Z,doctwill docling xberg tika doctwill-ingest
+b-doc-007,doc,0,117,128,M092,2026-12-22T16:02:43Z,2026-12-22T16:17:10Z,doctwill-ingest doctwill docling xberg tika
+b-doc-008,doc,0,108,137,M044,2026-12-22T16:05:40Z,2026-12-22T16:21:56Z,tika doctwill-ingest doctwill docling xberg
+b-doc-009,doc,0,128,117,M066,2026-12-22T16:05:02Z,2026-12-22T16:21:49Z,xberg tika doctwill-ingest doctwill docling
+b-doc-010,doc,0,125,121,M099,2026-12-22T16:03:46Z,2026-12-22T16:19:08Z,doctwill doctwill-ingest tika xberg docling
+b-doc-011,doc,0,119,126,M033,2026-12-22T16:05:11Z,2026-12-22T16:22:53Z,doctwill-ingest tika xberg docling doctwill
+b-doc-012,doc,0,124,121,M086,2026-12-22T16:05:53Z,2026-12-22T16:22:23Z,tika xberg docling doctwill doctwill-ingest
+b-doc-013,doc,0,119,126,M029,2026-12-22T16:01:58Z,2026-12-22T16:20:00Z,xberg docling doctwill doctwill-ingest tika
+b-doc-014,doc,0,121,124,M078,2026-12-22T16:02:24Z,2026-12-22T16:18:30Z,docling doctwill doctwill-ingest tika xberg
+b-doc-015,doc,0,122,124,M034,2026-12-22T16:02:47Z,2026-12-22T16:16:11Z,docling xberg tika doctwill-ingest doctwill
+b-doc-016,doc,0,140,105,M084,2026-12-22T16:02:08Z,2026-12-22T16:18:47Z,doctwill docling xberg tika doctwill-ingest
+b-doc-017,doc,0,123,122,M038,2026-12-22T16:05:12Z,2026-12-22T16:22:16Z,doctwill-ingest doctwill docling xberg tika
+b-doc-018,doc,0,117,128,M042,2026-12-22T16:03:24Z,2026-12-22T16:19:59Z,tika doctwill-ingest doctwill docling xberg
+b-doc-019,doc,0,120,125,M080,2026-12-22T16:02:53Z,2026-12-22T16:17:19Z,xberg tika doctwill-ingest doctwill docling
+b-doc-020,doc,0,115,131,M063,2026-12-22T16:02:00Z,2026-12-22T16:18:07Z,doctwill doctwill-ingest tika xberg docling
+b-docx-002,docx,0,114,137,M096,2026-12-22T16:27:21Z,2026-12-22T16:34:46Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-003,docx,0,118,133,M035,2026-12-22T16:28:08Z,2026-12-22T16:36:27Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-004,docx,0,127,125,M088,2026-12-22T16:28:13Z,2026-12-22T16:38:04Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-005,docx,0,117,134,M088,2026-12-22T16:21:27Z,2026-12-22T16:28:13Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-006,docx,0,130,122,M058,2026-12-22T16:31:37Z,2026-12-22T16:41:58Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-007,docx,0,118,133,M085,2026-12-22T16:25:49Z,2026-12-22T16:36:54Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-008,docx,0,128,124,M094,2026-12-22T16:30:05Z,2026-12-22T16:41:14Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-009,docx,0,136,115,M082,2026-12-22T16:23:13Z,2026-12-22T16:30:49Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-010,docx,0,116,136,M075,2026-12-22T16:30:14Z,2026-12-22T16:37:02Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-011,docx,0,119,132,M005,2026-12-22T16:30:06Z,2026-12-22T16:37:22Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-012,docx,0,118,134,M033,2026-12-22T16:30:50Z,2026-12-22T16:37:15Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-013,docx,0,112,139,M044,2026-12-22T16:21:56Z,2026-12-22T16:29:07Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-014,docx,0,134,118,M041,2026-12-22T16:28:16Z,2026-12-22T16:35:42Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-015,docx,0,121,130,M069,2026-12-22T16:29:21Z,2026-12-22T16:37:49Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-016,docx,0,127,125,M050,2026-12-22T16:27:41Z,2026-12-22T16:36:04Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-017,docx,0,130,121,M032,2026-12-22T16:22:08Z,2026-12-22T16:29:25Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-018,docx,0,125,127,M070,2026-12-22T16:29:48Z,2026-12-22T16:39:29Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-019,docx,0,128,123,M013,2026-12-22T16:28:19Z,2026-12-22T16:37:24Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-020,docx,0,131,121,M066,2026-12-22T16:21:49Z,2026-12-22T16:29:27Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-021,docx,0,121,130,M080,2026-12-22T16:30:14Z,2026-12-22T16:40:13Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-022,docx,0,119,133,M045,2026-12-22T16:31:17Z,2026-12-22T16:39:28Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-023,docx,0,132,119,M038,2026-12-22T16:32:13Z,2026-12-22T16:43:41Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-024,docx,0,121,131,M019,2026-12-22T16:29:47Z,2026-12-22T16:41:00Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-025,docx,0,117,134,M075,2026-12-22T16:22:15Z,2026-12-22T16:30:14Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-026,docx,0,107,145,M082,2026-12-22T16:30:49Z,2026-12-22T16:39:10Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-027,docx,0,124,127,M032,2026-12-22T16:29:25Z,2026-12-22T16:36:51Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-028,docx,0,141,111,M038,2026-12-22T16:22:16Z,2026-12-22T16:32:13Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-029,docx,0,126,125,M012,2026-12-22T16:31:31Z,2026-12-22T16:39:13Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-030,docx,0,127,125,M005,2026-12-22T16:24:08Z,2026-12-22T16:30:06Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-031,docx,0,121,130,M071,2026-12-22T16:29:39Z,2026-12-22T16:36:38Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-032,docx,0,117,135,M063,2026-12-22T16:29:05Z,2026-12-22T16:38:15Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-033,docx,0,116,135,M061,2026-12-22T16:23:00Z,2026-12-22T16:32:39Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-034,docx,0,121,131,M036,2026-12-22T16:31:48Z,2026-12-22T16:39:18Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-035,docx,0,120,131,M047,2026-12-22T16:22:50Z,2026-12-22T16:30:09Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-036,docx,0,138,114,M064,2026-12-22T16:25:01Z,2026-12-22T16:32:34Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-037,docx,0,119,132,M037,2026-12-22T16:22:59Z,2026-12-22T16:30:35Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-038,docx,0,125,127,M003,2026-12-22T16:27:29Z,2026-12-22T16:35:08Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-039,docx,0,136,115,M086,2026-12-22T16:22:23Z,2026-12-22T16:30:38Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-040,docx,0,120,132,M001,2026-12-22T16:31:10Z,2026-12-22T16:39:48Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-041,docx,0,121,130,M086,2026-12-22T16:30:38Z,2026-12-22T16:37:35Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-042,docx,0,119,132,M066,2026-12-22T16:29:27Z,2026-12-22T16:37:37Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-043,docx,0,134,118,M012,2026-12-22T16:21:38Z,2026-12-22T16:31:31Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-044,docx,0,113,138,M037,2026-12-22T16:30:35Z,2026-12-22T16:41:47Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-045,docx,0,127,125,M093,2026-12-22T16:27:02Z,2026-12-22T16:36:12Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-046,docx,0,114,137,M018,2026-12-22T16:25:13Z,2026-12-22T16:33:48Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-047,docx,0,119,133,M006,2026-12-22T16:26:19Z,2026-12-22T16:33:03Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-048,docx,0,123,128,M078,2026-12-22T16:30:52Z,2026-12-22T16:38:23Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-049,docx,0,127,125,M059,2026-12-22T16:32:02Z,2026-12-22T16:41:24Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-050,docx,0,133,118,M070,2026-12-22T16:22:02Z,2026-12-22T16:29:47Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-051,docx,0,120,132,M004,2026-12-22T16:31:07Z,2026-12-22T16:38:15Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-052,docx,0,118,133,M047,2026-12-22T16:30:09Z,2026-12-22T16:40:09Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-053,docx,0,120,132,M033,2026-12-22T16:22:53Z,2026-12-22T16:30:50Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-054,docx,0,117,134,M100,2026-12-22T16:31:59Z,2026-12-22T16:39:59Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-055,docx,0,125,127,M056,2026-12-22T16:22:43Z,2026-12-22T16:30:46Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-056,docx,0,141,110,M017,2026-12-22T16:29:31Z,2026-12-22T16:36:32Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-057,docx,0,126,126,M031,2026-12-22T16:27:47Z,2026-12-22T16:35:19Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-058,docx,0,121,130,M028,2026-12-22T16:25:30Z,2026-12-22T16:33:05Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-059,docx,0,126,126,M083,2026-12-22T16:29:11Z,2026-12-22T16:37:35Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-060,docx,0,115,136,M053,2026-12-22T16:29:45Z,2026-12-22T16:38:24Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-061,docx,0,132,120,M034,2026-12-22T16:26:07Z,2026-12-22T16:32:22Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-062,docx,0,131,120,M068,2026-12-22T16:31:11Z,2026-12-22T16:39:20Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-063,docx,0,123,129,M035,2026-12-22T16:21:28Z,2026-12-22T16:28:08Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-064,docx,0,121,130,M039,2026-12-22T16:23:45Z,2026-12-22T16:30:26Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-065,docx,0,116,136,M009,2026-12-22T16:29:49Z,2026-12-22T16:40:24Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-066,docx,0,120,131,M044,2026-12-22T16:29:07Z,2026-12-22T16:38:39Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-067,docx,0,132,120,M077,2026-12-22T16:26:33Z,2026-12-22T16:33:27Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-docx-068,docx,0,139,112,M014,2026-12-22T16:28:40Z,2026-12-22T16:39:16Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-docx-069,docx,0,127,125,M095,2026-12-22T16:26:26Z,2026-12-22T16:35:48Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-docx-070,docx,0,115,136,M056,2026-12-22T16:30:46Z,2026-12-22T16:39:20Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-docx-071,docx,0,137,115,M065,2026-12-22T16:29:10Z,2026-12-22T16:37:03Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-docx-072,docx,0,128,123,M039,2026-12-22T16:30:27Z,2026-12-22T16:39:00Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-docx-073,docx,0,121,131,M073,2026-12-22T16:32:10Z,2026-12-22T16:40:15Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-docx-074,docx,0,117,134,M092,2026-12-22T16:31:14Z,2026-12-22T16:41:00Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-docx-075,docx,0,129,123,M052,2026-12-22T16:30:57Z,2026-12-22T16:40:09Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-docx-076,docx,0,126,125,M099,2026-12-22T16:30:02Z,2026-12-22T16:39:20Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-docx-077,docx,0,132,120,M026,2026-12-22T16:27:32Z,2026-12-22T16:37:38Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-docx-078,docx,0,119,132,M062,2026-12-22T16:27:25Z,2026-12-22T16:40:16Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-docx-079,docx,0,125,127,M055,2026-12-22T16:32:01Z,2026-12-22T16:41:08Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-dwg-001,dwg,0,117,127,M022,2026-12-22T16:41:08Z,2026-12-22T16:42:32Z,doctwill-ingest tika doctwill
+b-dwg-002,dwg,0,124,120,M034,2026-12-22T16:41:09Z,2026-12-22T16:42:52Z,tika doctwill doctwill-ingest
+b-dwg-003,dwg,0,112,131,M070,2026-12-22T16:41:42Z,2026-12-22T16:43:27Z,tika doctwill-ingest doctwill
+b-dwg-004,dwg,0,107,136,M045,2026-12-22T16:41:31Z,2026-12-22T16:43:19Z,doctwill tika doctwill-ingest
+b-dwg-005,dwg,0,112,132,M054,2026-12-22T16:42:11Z,2026-12-22T16:43:39Z,doctwill-ingest doctwill tika
+b-dwg-006,dwg,0,123,119,M076,2026-12-22T16:42:02Z,2026-12-22T16:44:36Z,doctwill doctwill-ingest tika
+b-dwg-007,dwg,0,100,144,M024,2026-12-22T16:41:46Z,2026-12-22T16:43:25Z,doctwill-ingest tika doctwill
+b-dwg-008,dwg,0,124,121,M001,2026-12-22T16:41:56Z,2026-12-22T16:43:31Z,tika doctwill doctwill-ingest
+b-dwg-009,dwg,0,114,130,M094,2026-12-22T16:41:14Z,2026-12-22T16:42:49Z,tika doctwill-ingest doctwill
+b-dwg-010,dwg,0,100,144,M058,2026-12-22T16:41:58Z,2026-12-22T16:43:32Z,doctwill tika doctwill-ingest
+b-dwg-011,dwg,0,125,119,M037,2026-12-22T16:41:47Z,2026-12-22T16:43:27Z,doctwill-ingest doctwill tika
+b-dwg-012,dwg,0,114,130,M007,2026-12-22T16:42:07Z,2026-12-22T16:43:42Z,doctwill doctwill-ingest tika
+b-dwg-013,dwg,0,121,123,M074,2026-12-22T16:41:22Z,2026-12-22T16:42:55Z,doctwill-ingest tika doctwill
+b-dwg-014,dwg,0,124,120,M059,2026-12-22T16:41:24Z,2026-12-22T16:42:59Z,tika doctwill doctwill-ingest
+b-dwg-015,dwg,0,129,114,M010,2026-12-22T16:42:00Z,2026-12-22T16:43:35Z,tika doctwill-ingest doctwill
+b-dwg-016,dwg,0,108,137,M055,2026-12-22T16:41:08Z,2026-12-22T16:42:45Z,doctwill tika doctwill-ingest
+b-dwg-017,dwg,0,118,125,M052,2026-12-22T16:42:12Z,2026-12-22T16:43:57Z,doctwill-ingest doctwill tika
+b-dwg-018,dwg,0,112,131,M061,2026-12-22T16:41:15Z,2026-12-22T16:42:55Z,doctwill doctwill-ingest tika
+b-dxf-001,dxf,0,123,125,M009,2026-12-22T16:40:24Z,2026-12-22T16:42:23Z,doctwill-ingest tika xberg markitdown doctwill
+b-dxf-002,dxf,0,127,122,M060,2026-12-22T16:40:15Z,2026-12-22T16:42:26Z,tika xberg markitdown doctwill doctwill-ingest
+b-dxf-003,dxf,0,108,140,M070,2026-12-22T16:39:29Z,2026-12-22T16:41:42Z,xberg markitdown doctwill doctwill-ingest tika
+b-dxf-004,dxf,0,123,123,M073,2026-12-22T16:40:16Z,2026-12-22T16:42:36Z,markitdown doctwill doctwill-ingest tika xberg
+b-dxf-005,dxf,0,127,120,M062,2026-12-22T16:40:16Z,2026-12-22T16:42:17Z,markitdown xberg tika doctwill-ingest doctwill
+b-dxf-006,dxf,0,122,125,M052,2026-12-22T16:40:09Z,2026-12-22T16:42:11Z,doctwill markitdown xberg tika doctwill-ingest
+b-dxf-007,dxf,0,120,127,M029,2026-12-22T16:40:28Z,2026-12-22T16:42:48Z,doctwill-ingest doctwill markitdown xberg tika
+b-dxf-008,dxf,0,131,116,M002,2026-12-22T16:40:28Z,2026-12-22T16:42:49Z,tika doctwill-ingest doctwill markitdown xberg
+b-dxf-009,dxf,0,121,127,M019,2026-12-22T16:41:00Z,2026-12-22T16:43:10Z,xberg tika doctwill-ingest doctwill markitdown
+b-dxf-010,dxf,0,124,124,M001,2026-12-22T16:39:48Z,2026-12-22T16:41:56Z,doctwill doctwill-ingest tika xberg markitdown
+b-dxf-011,dxf,0,115,134,M047,2026-12-22T16:40:09Z,2026-12-22T16:42:33Z,doctwill-ingest tika xberg markitdown doctwill
+b-dxf-012,dxf,0,113,135,M025,2026-12-22T16:40:06Z,2026-12-22T16:42:29Z,tika xberg markitdown doctwill doctwill-ingest
+b-dxf-013,dxf,0,126,123,M092,2026-12-22T16:41:00Z,2026-12-22T16:43:06Z,xberg markitdown doctwill doctwill-ingest tika
+b-dxf-014,dxf,0,118,131,M045,2026-12-22T16:39:28Z,2026-12-22T16:41:31Z,markitdown doctwill doctwill-ingest tika xberg
+b-dxf-015,dxf,0,126,118,M100,2026-12-22T16:39:59Z,2026-12-22T16:42:15Z,markitdown xberg tika doctwill-ingest doctwill
+b-dxf-016,dxf,0,116,129,M080,2026-12-22T16:40:13Z,2026-12-22T16:42:28Z,doctwill markitdown xberg tika doctwill-ingest
+b-dxf-017,dxf,0,126,123,M077,2026-12-22T16:40:23Z,2026-12-22T16:42:35Z,doctwill-ingest doctwill markitdown xberg tika
+b-dxf-018,dxf,0,120,127,M054,2026-12-22T16:39:59Z,2026-12-22T16:42:11Z,tika doctwill-ingest doctwill markitdown xberg
+b-dxf-019,dxf,0,113,136,M043,2026-12-22T16:40:02Z,2026-12-22T16:42:40Z,xberg tika doctwill-ingest doctwill markitdown
+b-pdf-002,pdf,0,134,115,M061,2026-12-22T14:42:10Z,2026-12-22T16:06:15Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-003,pdf,0,140,109,M015,2026-12-22T14:36:11Z,2026-12-22T15:45:57Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-004,pdf,0,136,114,M032,2026-12-22T14:41:15Z,2026-12-22T16:00:28Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-005,pdf,0,154,95,M084,2026-12-22T14:42:37Z,2026-12-22T16:02:08Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-006,pdf,0,138,111,M020,2026-12-22T15:37:57Z,2026-12-22T16:44:42Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-007,pdf,0,139,111,M036,2026-12-22T14:41:20Z,2026-12-22T16:19:14Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-008,pdf,0,146,103,M071,2026-12-22T14:42:17Z,2026-12-22T15:49:25Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-009,pdf,0,152,97,M066,2026-12-22T14:42:13Z,2026-12-22T15:49:03Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-010,pdf,0,133,117,M038,2026-12-22T14:41:28Z,2026-12-22T16:05:12Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-011,pdf,0,144,105,M067,2026-12-22T14:42:14Z,2026-12-22T15:39:36Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-012,pdf,0,152,97,M022,2026-12-22T14:36:24Z,2026-12-22T16:01:40Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-013,pdf,0,147,103,M010,2026-12-22T15:34:53Z,2026-12-22T16:42:00Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-014,pdf,0,138,111,M095,2026-12-22T14:42:44Z,2026-12-22T16:15:04Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-015,pdf,0,139,110,M048,2026-12-22T14:41:48Z,2026-12-22T15:54:36Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-016,pdf,0,134,116,M008,2026-12-22T14:41:38Z,2026-12-22T15:47:53Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-017,pdf,0,146,103,M021,2026-12-22T15:39:06Z,2026-12-22T16:53:24Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-018,pdf,0,141,108,M089,2026-12-22T14:42:41Z,2026-12-22T15:43:28Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-019,pdf,0,142,108,M072,2026-12-22T14:42:19Z,2026-12-22T15:42:00Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-020,pdf,0,144,105,M073,2026-12-22T14:42:19Z,2026-12-22T15:57:09Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-021,pdf,0,140,109,M100,2026-12-22T14:53:50Z,2026-12-22T16:08:51Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-022,pdf,0,145,105,M043,2026-12-22T14:41:46Z,2026-12-22T15:58:24Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-023,pdf,0,139,110,M053,2026-12-22T14:42:01Z,2026-12-22T16:29:45Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-024,pdf,0,136,113,M040,2026-12-22T14:41:34Z,2026-12-22T15:48:09Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-025,pdf,0,138,112,M055,2026-12-22T14:42:03Z,2026-12-22T16:20:19Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-026,pdf,0,141,108,M077,2026-12-22T14:42:36Z,2026-12-22T15:54:29Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-027,pdf,0,133,117,M093,2026-12-22T14:42:43Z,2026-12-22T16:27:02Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-028,pdf,0,144,105,M052,2026-12-22T14:42:01Z,2026-12-22T16:00:06Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-029,pdf,0,149,100,M076,2026-12-22T14:42:33Z,2026-12-22T16:00:51Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-030,pdf,0,132,118,M041,2026-12-22T14:41:39Z,2026-12-22T15:56:28Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-031,pdf,0,140,109,M034,2026-12-22T14:41:17Z,2026-12-22T16:02:47Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-032,pdf,0,130,119,M080,2026-12-22T14:42:37Z,2026-12-22T16:02:53Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-033,pdf,0,132,118,M062,2026-12-22T14:42:10Z,2026-12-22T16:02:59Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-034,pdf,0,130,119,M051,2026-12-22T14:42:00Z,2026-12-22T15:41:42Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-035,pdf,0,140,109,M067,2026-12-22T15:39:36Z,2026-12-22T16:49:35Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-036,pdf,0,140,110,M018,2026-12-22T14:36:16Z,2026-12-22T15:52:44Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-037,pdf,0,132,117,M014,2026-12-22T14:36:09Z,2026-12-22T16:19:02Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-038,pdf,0,122,127,M012,2026-12-22T14:36:08Z,2026-12-22T16:21:38Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-039,pdf,0,143,107,M091,2026-12-22T15:46:21Z,2026-12-22T17:09:06Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-040,pdf,0,136,113,M088,2026-12-22T14:42:38Z,2026-12-22T16:21:27Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-041,pdf,0,146,103,M075,2026-12-22T14:42:28Z,2026-12-22T16:09:53Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-042,pdf,0,149,101,M006,2026-12-22T14:59:22Z,2026-12-22T16:15:38Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-043,pdf,0,137,112,M040,2026-12-22T15:48:09Z,2026-12-22T16:51:11Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-044,pdf,0,134,115,M045,2026-12-22T14:41:46Z,2026-12-22T15:59:36Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-045,pdf,0,143,107,M030,2026-12-22T14:41:01Z,2026-12-22T15:45:58Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-046,pdf,0,135,114,M016,2026-12-22T15:48:15Z,2026-12-22T17:16:21Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-047,pdf,0,149,100,M065,2026-12-22T14:42:12Z,2026-12-22T16:29:10Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-048,pdf,0,144,106,M031,2026-12-22T14:41:10Z,2026-12-22T16:03:07Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-049,pdf,0,148,101,M026,2026-12-22T14:36:29Z,2026-12-22T16:13:33Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-050,pdf,0,132,118,M058,2026-12-22T14:42:03Z,2026-12-22T15:49:06Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-051,pdf,0,131,118,M086,2026-12-22T14:42:38Z,2026-12-22T16:05:53Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-052,pdf,0,130,119,M068,2026-12-22T14:42:15Z,2026-12-22T16:07:10Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-053,pdf,0,128,122,M047,2026-12-22T14:41:47Z,2026-12-22T16:10:37Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-054,pdf,0,149,100,M069,2026-12-22T14:42:15Z,2026-12-22T16:29:21Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-055,pdf,0,136,113,M009,2026-12-22T14:42:35Z,2026-12-22T16:15:34Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-056,pdf,0,141,109,M017,2026-12-22T14:36:16Z,2026-12-22T15:53:35Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-057,pdf,0,139,110,M089,2026-12-22T15:43:28Z,2026-12-22T17:02:53Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-058,pdf,0,144,105,M003,2026-12-22T14:49:22Z,2026-12-22T15:55:00Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-059,pdf,0,147,103,M059,2026-12-22T14:42:06Z,2026-12-22T16:03:26Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-060,pdf,0,143,106,M079,2026-12-22T14:42:36Z,2026-12-22T15:49:17Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-061,pdf,0,146,103,M060,2026-12-22T14:42:07Z,2026-12-22T15:48:21Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-062,pdf,0,137,113,M090,2026-12-22T14:42:43Z,2026-12-22T15:40:17Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-063,pdf,0,135,114,M057,2026-12-22T14:42:03Z,2026-12-22T15:36:32Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-064,pdf,0,141,108,M092,2026-12-22T14:42:43Z,2026-12-22T16:02:43Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-065,pdf,0,133,117,M007,2026-12-22T14:42:13Z,2026-12-22T16:33:44Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-066,pdf,0,142,107,M029,2026-12-22T14:36:30Z,2026-12-22T16:01:58Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-067,pdf,0,142,107,M021,2026-12-22T14:36:18Z,2026-12-22T15:39:06Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-068,pdf,0,136,114,M050,2026-12-22T14:41:56Z,2026-12-22T15:53:22Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-069,pdf,0,149,100,M015,2026-12-22T15:45:57Z,2026-12-22T16:48:07Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-070,pdf,0,142,107,M049,2026-12-22T14:41:56Z,2026-12-22T15:41:04Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-071,pdf,0,122,128,M027,2026-12-22T15:35:17Z,2026-12-22T16:53:19Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-072,pdf,0,137,112,M028,2026-12-22T14:36:30Z,2026-12-22T15:54:55Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-073,pdf,0,136,114,M011,2026-12-22T14:37:11Z,2026-12-22T15:40:33Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-074,pdf,0,139,110,M027,2026-12-22T14:36:29Z,2026-12-22T15:35:17Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-075,pdf,0,130,119,M023,2026-12-22T15:41:06Z,2026-12-22T16:45:54Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-076,pdf,0,145,105,M042,2026-12-22T14:41:45Z,2026-12-22T16:03:24Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-077,pdf,0,132,117,M011,2026-12-22T15:40:33Z,2026-12-22T16:50:59Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-078,pdf,0,133,116,M008,2026-12-22T15:47:53Z,2026-12-22T16:58:10Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-079,pdf,0,144,106,M051,2026-12-22T15:41:42Z,2026-12-22T16:56:52Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-080,pdf,0,130,119,M037,2026-12-22T14:41:20Z,2026-12-22T15:52:50Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-081,pdf,0,149,100,M056,2026-12-22T14:42:03Z,2026-12-22T16:10:51Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-082,pdf,0,152,98,M054,2026-12-22T14:42:03Z,2026-12-22T16:39:59Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-083,pdf,0,129,120,M039,2026-12-22T14:41:28Z,2026-12-22T16:13:02Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-084,pdf,0,138,111,M081,2026-12-22T14:42:37Z,2026-12-22T15:36:04Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-085,pdf,0,129,121,M030,2026-12-22T15:45:58Z,2026-12-22T16:49:04Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-086,pdf,0,141,108,M090,2026-12-22T15:40:17Z,2026-12-22T16:45:19Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-087,pdf,0,137,112,M044,2026-12-22T14:41:46Z,2026-12-22T16:05:40Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-088,pdf,0,151,99,M087,2026-12-22T14:42:38Z,2026-12-22T15:59:32Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-089,pdf,0,147,102,M024,2026-12-22T14:36:28Z,2026-12-22T16:01:40Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-090,pdf,0,140,109,M023,2026-12-22T14:36:26Z,2026-12-22T15:41:05Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-091,pdf,0,144,106,M097,2026-12-22T14:42:44Z,2026-12-22T16:44:30Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-092,pdf,0,141,108,M016,2026-12-22T14:36:13Z,2026-12-22T15:48:15Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-093,pdf,0,150,99,M005,2026-12-22T14:39:56Z,2026-12-22T15:54:24Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-094,pdf,0,135,115,M096,2026-12-22T14:42:44Z,2026-12-22T16:14:45Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-095,pdf,0,129,120,M046,2026-12-22T14:41:46Z,2026-12-22T15:59:51Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-096,pdf,0,148,102,M083,2026-12-22T14:42:37Z,2026-12-22T15:51:54Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-097,pdf,0,122,127,M020,2026-12-22T14:36:17Z,2026-12-22T15:37:57Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-098,pdf,0,144,105,M078,2026-12-22T14:42:36Z,2026-12-22T16:02:24Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-099,pdf,0,137,113,M081,2026-12-22T15:36:04Z,2026-12-22T16:52:16Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-100,pdf,0,145,104,M010,2026-12-22T14:37:41Z,2026-12-22T15:34:53Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-101,pdf,0,153,96,M033,2026-12-22T14:41:17Z,2026-12-22T16:05:11Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-102,pdf,0,145,105,M004,2026-12-22T14:42:24Z,2026-12-22T16:19:29Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-103,pdf,0,131,118,M085,2026-12-22T14:42:37Z,2026-12-22T16:11:10Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-104,pdf,0,139,110,M098,2026-12-22T14:42:44Z,2026-12-22T16:03:33Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-105,pdf,0,152,98,M025,2026-12-22T14:36:29Z,2026-12-22T16:40:06Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-pdf-106,pdf,0,124,125,M072,2026-12-22T15:42:00Z,2026-12-22T16:56:02Z,doctwill pymupdf4llm docling markitdown xberg tika doctwill-ingest
+b-pdf-107,pdf,0,129,120,M074,2026-12-22T14:42:23Z,2026-12-22T16:08:24Z,doctwill-ingest doctwill pymupdf4llm docling markitdown xberg tika
+b-pdf-108,pdf,0,131,119,M019,2026-12-22T14:36:16Z,2026-12-22T15:55:59Z,tika doctwill-ingest doctwill pymupdf4llm docling markitdown xberg
+b-pdf-109,pdf,0,136,113,M064,2026-12-22T14:42:11Z,2026-12-22T16:12:57Z,xberg tika doctwill-ingest doctwill pymupdf4llm docling markitdown
+b-pdf-110,pdf,0,139,110,M070,2026-12-22T14:42:16Z,2026-12-22T16:04:45Z,markitdown xberg tika doctwill-ingest doctwill pymupdf4llm docling
+b-pdf-111,pdf,0,130,120,M099,2026-12-22T14:42:44Z,2026-12-22T16:03:45Z,docling markitdown xberg tika doctwill-ingest doctwill pymupdf4llm
+b-pdf-112,pdf,0,140,109,M072,2026-12-22T16:56:02Z,2026-12-22T18:11:17Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+b-pdf-113,pdf,0,126,123,M094,2026-12-22T14:42:43Z,2026-12-22T16:17:58Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+b-pdf-114,pdf,0,154,96,M082,2026-12-22T14:42:37Z,2026-12-22T15:50:10Z,tika xberg markitdown docling pymupdf4llm doctwill doctwill-ingest
+b-pdf-115,pdf,0,135,114,M049,2026-12-22T15:41:04Z,2026-12-22T16:51:33Z,xberg markitdown docling pymupdf4llm doctwill doctwill-ingest tika
+b-pdf-116,pdf,0,141,108,M063,2026-12-22T14:42:11Z,2026-12-22T16:02:00Z,markitdown docling pymupdf4llm doctwill doctwill-ingest tika xberg
+b-pdf-117,pdf,0,135,115,M035,2026-12-22T14:41:20Z,2026-12-22T16:10:54Z,docling pymupdf4llm doctwill doctwill-ingest tika xberg markitdown
+b-pdf-118,pdf,0,150,99,M091,2026-12-22T14:42:43Z,2026-12-22T15:46:21Z,pymupdf4llm doctwill doctwill-ingest tika xberg markitdown docling
+b-pdf-119,pdf,0,129,121,M013,2026-12-22T14:36:09Z,2026-12-22T15:58:15Z,pymupdf4llm docling markitdown xberg tika doctwill-ingest doctwill
+b-ppt-001,ppt,0,120,125,M075,2026-12-22T16:09:53Z,2026-12-22T16:22:15Z,doctwill-ingest tika xberg docling doctwill
+b-ppt-002,ppt,0,114,131,M058,2026-12-22T16:08:49Z,2026-12-22T16:20:39Z,tika xberg docling doctwill doctwill-ingest
+b-ppt-003,ppt,0,117,128,M037,2026-12-22T16:10:46Z,2026-12-22T16:22:59Z,xberg docling doctwill doctwill-ingest tika
+b-ppt-004,ppt,0,116,129,M071,2026-12-22T16:06:54Z,2026-12-22T16:19:16Z,docling doctwill doctwill-ingest tika xberg
+b-ppt-005,ppt,0,124,121,M074,2026-12-22T16:08:24Z,2026-12-22T16:20:57Z,docling xberg tika doctwill-ingest doctwill
+b-ppt-006,ppt,0,115,131,M079,2026-12-22T16:07:27Z,2026-12-22T16:19:33Z,doctwill docling xberg tika doctwill-ingest
+b-ppt-007,ppt,0,118,127,M060,2026-12-22T16:10:36Z,2026-12-22T16:21:21Z,doctwill-ingest doctwill docling xberg tika
+b-ppt-008,ppt,0,129,116,M100,2026-12-22T16:08:51Z,2026-12-22T16:18:59Z,tika doctwill-ingest doctwill docling xberg
+b-ppt-009,ppt,0,112,133,M068,2026-12-22T16:07:10Z,2026-12-22T16:19:22Z,xberg tika doctwill-ingest doctwill docling
+b-ppt-010,ppt,0,132,113,M002,2026-12-22T16:09:33Z,2026-12-22T16:20:44Z,doctwill doctwill-ingest tika xberg docling
+b-ppt-011,ppt,0,133,112,M047,2026-12-22T16:10:37Z,2026-12-22T16:22:50Z,doctwill-ingest tika xberg docling doctwill
+b-ppt-012,ppt,0,128,118,M082,2026-12-22T16:10:01Z,2026-12-22T16:23:13Z,tika xberg docling doctwill doctwill-ingest
+b-pptx-001,pptx,0,123,124,M083,2026-12-22T16:15:13Z,2026-12-22T16:29:11Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-pptx-002,pptx,0,115,129,M048,2026-12-22T16:17:20Z,2026-12-22T16:32:13Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-pptx-003,pptx,0,120,128,M035,2026-12-22T16:10:54Z,2026-12-22T16:21:28Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-pptx-004,pptx,0,117,127,M026,2026-12-22T16:13:33Z,2026-12-22T16:27:32Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-pptx-005,pptx,0,118,125,M013,2026-12-22T16:16:50Z,2026-12-22T16:28:19Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-pptx-006,pptx,0,117,127,M094,2026-12-22T16:17:58Z,2026-12-22T16:30:05Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-pptx-007,pptx,0,117,128,M077,2026-12-22T16:16:06Z,2026-12-22T16:26:33Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-pptx-008,pptx,0,120,123,M041,2026-12-22T16:15:59Z,2026-12-22T16:28:16Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-pptx-009,pptx,0,114,128,M009,2026-12-22T16:15:35Z,2026-12-22T16:29:49Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-pptx-010,pptx,0,103,136,M006,2026-12-22T16:15:38Z,2026-12-22T16:26:19Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-pptx-011,pptx,0,113,131,M059,2026-12-22T16:17:25Z,2026-12-22T16:32:02Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-pptx-012,pptx,0,121,124,M031,2026-12-22T16:14:33Z,2026-12-22T16:27:47Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-pptx-013,pptx,0,123,119,M018,2026-12-22T16:11:04Z,2026-12-22T16:25:13Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-pptx-014,pptx,0,130,113,M017,2026-12-22T16:14:45Z,2026-12-22T16:29:31Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-pptx-015,pptx,0,122,118,M034,2026-12-22T16:16:11Z,2026-12-22T16:26:07Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-pptx-016,pptx,0,118,124,M039,2026-12-22T16:13:02Z,2026-12-22T16:23:45Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-pptx-017,pptx,0,130,115,M099,2026-12-22T16:19:08Z,2026-12-22T16:30:02Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-pptx-018,pptx,0,123,122,M100,2026-12-22T16:19:00Z,2026-12-22T16:31:59Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-pptx-019,pptx,0,126,116,M078,2026-12-22T16:18:30Z,2026-12-22T16:30:52Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-pptx-020,pptx,0,128,118,M062,2026-12-22T16:16:38Z,2026-12-22T16:27:25Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-pptx-021,pptx,0,114,132,M095,2026-12-22T16:15:04Z,2026-12-22T16:26:26Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-pptx-022,pptx,0,122,121,M092,2026-12-22T16:17:10Z,2026-12-22T16:31:14Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-pptx-023,pptx,0,135,110,M019,2026-12-22T16:18:59Z,2026-12-22T16:29:47Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-pptx-024,pptx,0,129,117,M096,2026-12-22T16:14:45Z,2026-12-22T16:27:21Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-pptx-025,pptx,0,131,114,M085,2026-12-22T16:11:10Z,2026-12-22T16:25:49Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-pptx-026,pptx,0,139,102,M063,2026-12-22T16:18:07Z,2026-12-22T16:29:05Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-pptx-027,pptx,0,123,124,M005,2026-12-22T16:13:57Z,2026-12-22T16:24:08Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-pptx-028,pptx,0,132,115,M014,2026-12-22T16:19:02Z,2026-12-22T16:28:40Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-pptx-029,pptx,0,130,118,M071,2026-12-22T16:19:16Z,2026-12-22T16:29:39Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-pptx-030,pptx,0,118,126,M028,2026-12-22T16:14:26Z,2026-12-22T16:25:30Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-pptx-031,pptx,0,133,110,M084,2026-12-22T16:18:47Z,2026-12-22T16:34:55Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-pptx-032,pptx,0,117,123,M064,2026-12-22T16:12:57Z,2026-12-22T16:25:01Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-pptx-033,pptx,0,127,113,M073,2026-12-22T16:18:09Z,2026-12-22T16:32:09Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-pptx-034,pptx,0,107,142,M036,2026-12-22T16:19:14Z,2026-12-22T16:31:48Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-pptx-035,pptx,0,123,119,M056,2026-12-22T16:10:51Z,2026-12-22T16:22:43Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-pptx-036,pptx,0,124,118,M080,2026-12-22T16:17:19Z,2026-12-22T16:30:14Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-pptx-037,pptx,0,131,116,M050,2026-12-22T16:17:21Z,2026-12-22T16:27:41Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-pptx-038,pptx,0,116,126,M003,2026-12-22T16:15:43Z,2026-12-22T16:27:29Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xls-001,xls,0,122,121,M068,2026-12-22T16:19:22Z,2026-12-22T16:31:11Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xls-002,xls,0,108,132,M058,2026-12-22T16:20:39Z,2026-12-22T16:31:37Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xls-003,xls,0,128,114,M001,2026-12-22T16:19:58Z,2026-12-22T16:31:10Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xls-004,xls,0,110,131,M002,2026-12-22T16:20:44Z,2026-12-22T16:33:32Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xls-005,xls,0,122,117,M076,2026-12-22T16:19:42Z,2026-12-22T16:35:04Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xls-006,xls,0,134,109,M045,2026-12-22T16:19:48Z,2026-12-22T16:31:17Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xls-007,xls,0,144,97,M087,2026-12-22T16:19:57Z,2026-12-22T16:33:35Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xls-008,xls,0,121,120,M042,2026-12-22T16:19:59Z,2026-12-22T16:36:13Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xls-009,xls,0,121,122,M055,2026-12-22T16:20:20Z,2026-12-22T16:32:01Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xls-010,xls,0,110,131,M098,2026-12-22T16:19:48Z,2026-12-22T16:33:04Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xls-011,xls,0,125,117,M074,2026-12-22T16:20:58Z,2026-12-22T16:34:11Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xls-012,xls,0,138,105,M022,2026-12-22T16:20:06Z,2026-12-22T16:34:05Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xls-013,xls,0,127,116,M004,2026-12-22T16:19:29Z,2026-12-22T16:31:07Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xls-014,xls,0,126,117,M060,2026-12-22T16:21:21Z,2026-12-22T16:33:10Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xls-015,xls,0,106,138,M046,2026-12-22T16:20:06Z,2026-12-22T16:34:19Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xls-016,xls,0,104,135,M043,2026-12-22T16:19:25Z,2026-12-22T16:32:40Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xls-017,xls,0,121,121,M052,2026-12-22T16:20:29Z,2026-12-22T16:30:57Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xls-018,xls,0,122,121,M029,2026-12-22T16:20:00Z,2026-12-22T16:33:08Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xls-019,xls,0,108,131,M079,2026-12-22T16:19:33Z,2026-12-22T16:35:26Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xls-020,xls,0,113,128,M024,2026-12-22T16:19:50Z,2026-12-22T16:33:15Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsm-001,xlsm,0,114,131,M076,2026-12-22T16:00:51Z,2026-12-22T16:19:42Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsm-002,xlsm,0,110,134,M050,2026-12-22T15:53:22Z,2026-12-22T16:17:21Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsm-003,xlsm,0,119,124,M043,2026-12-22T15:58:24Z,2026-12-22T16:19:25Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsm-004,xlsm,0,111,131,M028,2026-12-22T15:54:55Z,2026-12-22T16:14:26Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsm-005,xlsm,0,130,113,M041,2026-12-22T15:56:28Z,2026-12-22T16:15:59Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsm-006,xlsm,0,116,125,M087,2026-12-22T15:59:32Z,2026-12-22T16:19:57Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsm-007,xlsm,0,105,136,M058,2026-12-22T15:49:06Z,2026-12-22T16:08:49Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsm-008,xlsm,0,121,120,M046,2026-12-22T15:59:51Z,2026-12-22T16:20:06Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsm-009,xlsm,0,129,109,M048,2026-12-22T15:54:36Z,2026-12-22T16:17:20Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsm-010,xlsm,0,111,129,M019,2026-12-22T15:55:59Z,2026-12-22T16:18:59Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsm-011,xlsm,0,114,128,M079,2026-12-22T15:49:17Z,2026-12-22T16:07:27Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsm-012,xlsm,0,129,111,M017,2026-12-22T15:53:35Z,2026-12-22T16:14:45Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsm-013,xlsm,0,115,128,M037,2026-12-22T15:52:50Z,2026-12-22T16:10:45Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsm-014,xlsm,0,114,130,M060,2026-12-22T15:48:22Z,2026-12-22T16:10:35Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsm-015,xlsm,0,114,125,M003,2026-12-22T15:55:00Z,2026-12-22T16:15:43Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsm-016,xlsm,0,110,128,M066,2026-12-22T15:49:03Z,2026-12-22T16:05:02Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsm-017,xlsm,0,131,106,M022,2026-12-22T16:01:41Z,2026-12-22T16:20:06Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsm-018,xlsm,0,113,130,M018,2026-12-22T15:52:44Z,2026-12-22T16:11:04Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsm-019,xlsm,0,132,110,M082,2026-12-22T15:50:10Z,2026-12-22T16:10:01Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsm-020,xlsm,0,116,126,M032,2026-12-22T16:00:28Z,2026-12-22T16:22:08Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsm-021,xlsm,0,112,133,M024,2026-12-22T16:01:40Z,2026-12-22T16:19:50Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsm-022,xlsm,0,118,128,M077,2026-12-22T15:54:29Z,2026-12-22T16:16:06Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsm-023,xlsm,0,108,136,M005,2026-12-22T15:54:24Z,2026-12-22T16:13:57Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsm-024,xlsm,0,114,128,M083,2026-12-22T15:51:54Z,2026-12-22T16:15:13Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsm-025,xlsm,0,110,132,M052,2026-12-22T16:00:06Z,2026-12-22T16:20:29Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsm-026,xlsm,0,105,139,M002,2026-12-22T15:52:00Z,2026-12-22T16:09:33Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsm-027,xlsm,0,122,121,M013,2026-12-22T15:58:15Z,2026-12-22T16:16:50Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsm-028,xlsm,0,115,129,M071,2026-12-22T15:49:25Z,2026-12-22T16:06:54Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsm-029,xlsm,0,109,130,M073,2026-12-22T15:57:09Z,2026-12-22T16:18:09Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsm-030,xlsm,0,111,130,M045,2026-12-22T15:59:36Z,2026-12-22T16:19:48Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-001,xlsx,0,122,127,M093,2026-12-22T16:36:12Z,2026-12-22T16:46:47Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsx-002,xlsx,0,124,125,M041,2026-12-22T16:35:42Z,2026-12-22T16:42:56Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsx-003,xlsx,0,124,126,M002,2026-12-22T16:33:32Z,2026-12-22T16:40:28Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsx-004,xlsx,0,121,128,M076,2026-12-22T16:35:04Z,2026-12-22T16:42:02Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsx-005,xlsx,0,116,133,M066,2026-12-22T16:37:37Z,2026-12-22T16:48:40Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsx-006,xlsx,0,130,120,M022,2026-12-22T16:34:06Z,2026-12-22T16:41:08Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-007,xlsx,0,126,123,M095,2026-12-22T16:35:48Z,2026-12-22T16:42:51Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsx-008,xlsx,0,119,130,M043,2026-12-22T16:32:40Z,2026-12-22T16:40:02Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsx-009,xlsx,0,122,128,M078,2026-12-22T16:38:23Z,2026-12-22T16:50:36Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsx-010,xlsx,0,115,134,M026,2026-12-22T16:37:38Z,2026-12-22T16:49:18Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsx-011,xlsx,0,120,129,M048,2026-12-22T16:32:13Z,2026-12-22T16:44:25Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsx-012,xlsx,0,104,146,M029,2026-12-22T16:33:08Z,2026-12-22T16:40:28Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsx-013,xlsx,0,124,125,M096,2026-12-22T16:34:46Z,2026-12-22T16:43:43Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsx-014,xlsx,0,117,132,M005,2026-12-22T16:37:22Z,2026-12-22T16:46:11Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsx-015,xlsx,0,117,133,M039,2026-12-22T16:39:00Z,2026-12-22T16:51:50Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsx-016,xlsx,0,126,123,M056,2026-12-22T16:39:20Z,2026-12-22T16:49:51Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsx-017,xlsx,0,125,125,M086,2026-12-22T16:37:35Z,2026-12-22T16:49:24Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsx-018,xlsx,0,135,114,M065,2026-12-22T16:37:03Z,2026-12-22T16:47:58Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-019,xlsx,0,132,117,M053,2026-12-22T16:38:24Z,2026-12-22T16:48:15Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsx-020,xlsx,0,111,139,M063,2026-12-22T16:38:15Z,2026-12-22T16:47:08Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsx-021,xlsx,0,120,129,M082,2026-12-22T16:39:10Z,2026-12-22T16:47:03Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsx-022,xlsx,0,114,135,M061,2026-12-22T16:32:40Z,2026-12-22T16:41:15Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsx-023,xlsx,0,119,131,M028,2026-12-22T16:33:05Z,2026-12-22T16:44:04Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsx-024,xlsx,0,122,127,M046,2026-12-22T16:34:19Z,2026-12-22T16:43:57Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsx-025,xlsx,0,113,136,M044,2026-12-22T16:38:39Z,2026-12-22T16:45:48Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsx-026,xlsx,0,115,135,M064,2026-12-22T16:32:34Z,2026-12-22T16:44:30Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsx-027,xlsx,0,132,117,M033,2026-12-22T16:37:15Z,2026-12-22T16:48:07Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsx-028,xlsx,0,125,124,M032,2026-12-22T16:36:51Z,2026-12-22T16:43:15Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsx-029,xlsx,0,118,132,M098,2026-12-22T16:33:04Z,2026-12-22T16:43:29Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsx-030,xlsx,0,118,131,M017,2026-12-22T16:36:32Z,2026-12-22T16:46:42Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-031,xlsx,0,125,125,M006,2026-12-22T16:33:03Z,2026-12-22T16:44:56Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsx-032,xlsx,0,131,118,M024,2026-12-22T16:33:15Z,2026-12-22T16:41:46Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsx-033,xlsx,0,121,128,M036,2026-12-22T16:39:18Z,2026-12-22T16:49:02Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsx-034,xlsx,0,113,137,M075,2026-12-22T16:37:03Z,2026-12-22T16:48:05Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsx-035,xlsx,0,126,123,M034,2026-12-22T16:32:22Z,2026-12-22T16:41:09Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsx-036,xlsx,0,143,106,M079,2026-12-22T16:35:26Z,2026-12-22T16:46:19Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsx-037,xlsx,0,127,123,M014,2026-12-22T16:39:16Z,2026-12-22T16:49:15Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsx-038,xlsx,0,125,124,M088,2026-12-22T16:38:04Z,2026-12-22T16:49:17Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsx-039,xlsx,0,134,115,M018,2026-12-22T16:33:48Z,2026-12-22T16:45:24Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsx-040,xlsx,0,118,132,M012,2026-12-22T16:39:13Z,2026-12-22T16:51:13Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsx-041,xlsx,0,125,124,M087,2026-12-22T16:33:35Z,2026-12-22T16:43:04Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsx-042,xlsx,0,117,132,M013,2026-12-22T16:37:25Z,2026-12-22T16:43:21Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-043,xlsx,0,124,126,M077,2026-12-22T16:33:27Z,2026-12-22T16:40:23Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsx-044,xlsx,0,129,120,M035,2026-12-22T16:36:27Z,2026-12-22T16:44:38Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsx-045,xlsx,0,120,130,M099,2026-12-22T16:39:20Z,2026-12-22T16:52:00Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsx-046,xlsx,0,126,123,M050,2026-12-22T16:36:04Z,2026-12-22T16:47:12Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsx-047,xlsx,0,126,123,M031,2026-12-22T16:35:19Z,2026-12-22T16:46:57Z,markitdown xberg tika doctwill-ingest doctwill docling
+b-xlsx-048,xlsx,0,117,133,M085,2026-12-22T16:36:54Z,2026-12-22T16:51:27Z,doctwill doctwill-ingest tika xberg markitdown docling
+b-xlsx-049,xlsx,0,135,114,M069,2026-12-22T16:37:49Z,2026-12-22T16:49:21Z,doctwill-ingest tika xberg markitdown docling doctwill
+b-xlsx-050,xlsx,0,126,123,M007,2026-12-22T16:33:44Z,2026-12-22T16:42:07Z,tika xberg markitdown docling doctwill doctwill-ingest
+b-xlsx-051,xlsx,0,128,122,M071,2026-12-22T16:36:38Z,2026-12-22T16:44:07Z,xberg markitdown docling doctwill doctwill-ingest tika
+b-xlsx-052,xlsx,0,125,124,M042,2026-12-22T16:36:13Z,2026-12-22T16:45:44Z,markitdown docling doctwill doctwill-ingest tika xberg
+b-xlsx-053,xlsx,0,125,124,M074,2026-12-22T16:34:11Z,2026-12-22T16:41:22Z,docling doctwill doctwill-ingest tika xberg markitdown
+b-xlsx-054,xlsx,0,127,123,M083,2026-12-22T16:37:35Z,2026-12-22T16:45:25Z,docling markitdown xberg tika doctwill-ingest doctwill
+b-xlsx-055,xlsx,0,118,131,M068,2026-12-22T16:39:20Z,2026-12-22T16:53:57Z,doctwill docling markitdown xberg tika doctwill-ingest
+b-xlsx-056,xlsx,0,118,131,M084,2026-12-22T16:34:55Z,2026-12-22T16:51:27Z,doctwill-ingest doctwill docling markitdown xberg tika
+b-xlsx-057,xlsx,0,117,133,M060,2026-12-22T16:33:10Z,2026-12-22T16:40:15Z,tika doctwill-ingest doctwill docling markitdown xberg
+b-xlsx-058,xlsx,0,126,123,M003,2026-12-22T16:35:08Z,2026-12-22T16:42:29Z,xberg tika doctwill-ingest doctwill docling markitdown
+b-xlsx-059,xlsx,0,131,119,M004,2026-12-22T16:38:15Z,2026-12-22T16:45:24Z,markitdown xberg tika doctwill-ingest doctwill docling
+s-doc-000,doc,1,96,0,M004,2026-12-22T14:35:45Z,2026-12-22T14:42:24Z,doctwill doctwill-ingest tika xberg docling
+s-docx-000,docx,1,192,0,M009,2026-12-22T14:36:04Z,2026-12-22T14:42:35Z,doctwill doctwill-ingest tika xberg markitdown docling
+s-docx-001,docx,1,192,0,M008,2026-12-22T14:36:04Z,2026-12-22T14:41:38Z,doctwill-ingest tika xberg markitdown docling doctwill
+s-dwg-000,dwg,1,86,0,M011,2026-12-22T14:36:08Z,2026-12-22T14:37:11Z,doctwill doctwill-ingest tika
+s-dxf-000,dxf,1,92,0,M010,2026-12-22T14:36:08Z,2026-12-22T14:37:41Z,doctwill doctwill-ingest tika xberg markitdown
+s-pdf-000,pdf,1,288,0,M002,2026-12-22T14:35:40Z,2026-12-22T15:52:00Z,doctwill doctwill-ingest tika xberg markitdown docling pymupdf4llm
+s-pdf-001,pdf,1,289,0,M001,2026-12-22T14:35:36Z,2026-12-22T16:19:58Z,doctwill-ingest tika xberg markitdown docling pymupdf4llm doctwill
+s-ppt-000,ppt,1,58,0,M005,2026-12-22T14:35:55Z,2026-12-22T14:39:56Z,doctwill doctwill-ingest tika xberg docling
+s-pptx-000,pptx,1,182,0,M006,2026-12-22T14:35:57Z,2026-12-22T14:47:49Z,doctwill doctwill-ingest tika xberg markitdown docling
+s-xls-000,xls,1,95,0,M007,2026-12-22T14:36:00Z,2026-12-22T14:42:13Z,doctwill doctwill-ingest tika xberg markitdown docling
+s-xlsm-000,xlsm,1,142,0,M003,2026-12-22T14:35:41Z,2026-12-22T14:49:22Z,doctwill doctwill-ingest tika xberg markitdown docling
+s-xlsx-000,xlsx,1,288,0,M006,2026-12-22T14:47:49Z,2026-12-22T14:59:22Z,doctwill doctwill-ingest tika xberg markitdown docling

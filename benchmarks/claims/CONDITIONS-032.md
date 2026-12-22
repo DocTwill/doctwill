@@ -280,6 +280,20 @@ is dated where it stands.
       on 22 December, 22:23:* these 555 were left out on 18 December, right after the fetch and four days before 0.3.2,
       509 of them so that no maker has more than 1 % of the files of a format, and 46 because the file or its maker
       already stands in our own sets.
+    - **The result.** *Added on 23 December, 02:18, after the run:* every block was read, 104,022 files, by 100
+      machines between 22:35 on 22 December and 02:11 on 23 December, for 93 USD. The other 27 of the 104,049 files
+      had been finished by no reader before, so they were given to none. 2 blocks were broken off because AWS took the
+      machine back, and read again whole on another. No fault of the set-up was found, so no time was thrown away.
+      **The check:** on the 2,000 files `load()` was 2.30 times as fast as Tika (2.36 before) and 1.81 times as fast
+      as Xberg (1.80 before) on the five formats. Files over 300 seconds: Docling 238 (0.8 % of the PDFs that it was
+      given). The numbers of this run now replace those of the 2,000 files in every text. The changelog's comparison
+      of 0.3.2 with 0.3.1 on the 2,000 files stays, because the new run did not read 0.3.1. The timer, the programs
+      that cut the blocks and count the numbers, and one row for each file and reader, without the names of the files,
+      are in [benchmarks/speed](../speed/README.md).
+    - **The first document of a process.** *Added on 23 December, 03:04:* the rule did not say which file that is. At
+      22:29 on 22 December, before any public file was timed, the first file of middling size in each warm-up list
+      (from the 40th to the 60th percentile) was put at its head. For PDF it has 137 KB and 7 pages. One of the 120
+      PDF blocks holds this file itself; there the next file of the list came first.
 
 14. **The reference for Excel files is made again.** *Added on 22 December, 22:30, after the scores of 0.3.2 and before
     any total with the new reference:* what a person sees in a workbook is taken from LibreOffice, which writes each
