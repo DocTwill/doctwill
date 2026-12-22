@@ -87,6 +87,22 @@ def test_a_word_that_only_ends_as_a_joining_word_is_joined(tmp_path):
     assert "later Ferdinand Sauerbruch" in text and "the under- and overground" in text
 
 
+def test_an_adverb_before_a_participle_keeps_its_hyphen(tmp_path):
+    doc = page(
+        tmp_path / "adverb.pdf",
+        [
+            "The commit-",
+            "tee saw children with an impair-",
+            "ment and compared them with typically-",
+            "developing children of the same district, ana-",
+            "lyzed by the same per-",
+            "sons over two years.",
+        ],
+    )
+    text = " ".join(doc.content.split())
+    assert "The committee saw" in text and "typically-developing children" in text
+
+
 def test_the_name_of_a_class_is_not_the_word_in_one_piece(tmp_path):
     doc = page(
         tmp_path / "class.pdf",
