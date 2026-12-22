@@ -16,9 +16,16 @@ pub mod cmap;
 
 pub mod font_dict; // Private module - only used internally by font_dict
 
+mod character_order;
+mod cyrillic_run;
+mod far_glyphs;
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
+mod glyph_forms;
+mod glyph_likeness;
+mod glyph_order;
 pub(crate) mod known_texts;
+mod outline_edges;
 mod page_font;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
 /// references one of the Adobe-Japan1 / Adobe-GB1 / Adobe-CNS1 / Adobe-Korea1
@@ -27,6 +34,7 @@ mod page_font;
 pub mod predefined_cidfont;
 mod program_names;
 pub mod provenance;
+mod shown_glyphs;
 mod strokes;
 pub mod symbol_fonts;
 mod tex;
