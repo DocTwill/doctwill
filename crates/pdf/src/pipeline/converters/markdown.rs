@@ -1525,7 +1525,7 @@ impl MarkdownOutputConverter {
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
         let own = |line: &str, run: &TextSpan| {
-            let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
+            let sizes = sizes.get_or_init(|| Sizes::of(&sorted, &places));
             sizes.of_the_text(line, run)
         };
 
@@ -3667,67 +3667,120 @@ fn heavy(span: &TextSpan) -> bool {
     matches!(span.font_weight, Bold | Black | ExtraBold | SemiBold)
 }
 
-/// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
-/// letters up to it and of the small ones among them, first of those that are not bold and then of
-/// those that are, and the number of the letters in each font.
+/// How many letters stand in some paragraphs, and how many of them are small ones and capitals.
+#[derive(Clone, Copy, Default)]
+struct Letters {
+    all: usize,
+    small: usize,
+    large: usize,
+    /// The squares of the letters of each paragraph, added up. They tell whether one of them has
+    /// most of the letters.
+    squares: u64,
+}
+
+impl std::ops::Add for Letters {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            all: self.all + other.all,
+            small: self.small + other.small,
+            large: self.large + other.large,
+            squares: self.squares + other.squares,
+        }
+    }
+}
+
+impl std::ops::Sub for Letters {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            all: self.all - other.all,
+            small: self.small - other.small,
+            large: self.large - other.large,
+            squares: self.squares - other.squares,
+        }
+    }
+}
+
+/// Modified by DocTwill: the sizes of the paragraphs of a page in order, each with the letters of
+/// all up to it, first of those that are not bold and then of those that are, and the number of the
+/// letters in each font. A paragraph with letters of several looks has a part for each.
 struct Sizes<'a> {
-    sizes: [Vec<(f32, usize, usize)>; 2],
+    sizes: [Vec<(f32, Letters)>; 2],
     fonts: HashMap<&'a str, usize>,
 }
 
 impl<'a> Sizes<'a> {
-    fn of(spans: &[&'a OrderedTextSpan]) -> Self {
-        let mut sizes = [Vec::new(), Vec::new()];
+    fn of(spans: &[&'a OrderedTextSpan], places: &[Option<Place>]) -> Self {
+        let mut sizes = [Vec::<(f32, Letters)>::new(), Vec::new()];
         let mut fonts = HashMap::new();
-        for run in spans {
+        // The weight of the letters before a run in its paragraph.
+        let mut before = None;
+        for (run, place) in spans.iter().zip(places) {
             let run = &run.span;
-            let letters = run.text.chars().filter(|c| c.is_alphabetic());
-            let (count, small) = letters.fold((0, 0), |(count, small), c| {
-                (count + 1, small + usize::from(c.is_lowercase()))
-            });
-            sizes[usize::from(heavy(run))].push((run.font_size, count, small));
-            *fonts.entry(font(run)).or_default() += count;
+            if place.is_some_and(|place| !place.on) {
+                before = None;
+            }
+            let mut own = Letters::default();
+            for c in run.text.chars().filter(|c| c.is_alphabetic()) {
+                own.all += 1;
+                own.small += usize::from(c.is_lowercase());
+                own.large += usize::from(c.is_uppercase());
+            }
+            if own.all == 0 {
+                continue;
+            }
+            *fonts.entry(font(run)).or_default() += own.all;
+            let sizes = &mut sizes[usize::from(heavy(run))];
+            let same = before.replace(heavy(run)) == Some(heavy(run));
+            let size = run.font_size;
+            let alike = |last: f32| size <= LIKE * last && last <= LIKE * size;
+            match sizes.last_mut().filter(|(last, _)| same && alike(*last)) {
+                Some((_, part)) => *part = *part + own,
+                None => sizes.push((size, own)),
+            }
         }
         for sizes in &mut sizes {
             sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let (mut all, mut small) = (0, 0);
-            for (_, count, few) in sizes {
-                (all, small) = (all + *count, small + *few);
-                (*count, *few) = (all, small);
+            let mut sum = Letters::default();
+            for (_, part) in sizes {
+                part.squares = (part.all as u64).pow(2);
+                sum = sum + *part;
+                *part = sum;
             }
         }
         Self { sizes, fonts }
     }
 
     /// Whether a line has the letters of the text of its page: most of the page is as large and as
-    /// bold, and most of that stands in other lines. The text of a slide or of a page of a newspaper
-    /// can be larger than that of the other pages, and bold. `run` is one of the line. A font that few
-    /// letters have sets it apart, unless it is an italic one, as that of a caption, and so do
-    /// capitals where the text has small letters.
+    /// bold, and no paragraph has nearly all of that. So the lines of one look are titles all or
+    /// none. The text of a slide or of a page of a newspaper can be larger than that of the other
+    /// pages, and bold. `run` is one of the line. A font that few letters have sets it apart, unless
+    /// it is an italic one, as that of a caption, and so do capitals where the text has small letters.
     fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
-        let up_to = |sizes: &[(f32, usize, usize)], size: f32| {
+        let up_to = |sizes: &[(f32, Letters)], size: f32| {
             let last = sizes.partition_point(|s| s.0 < size).checked_sub(1);
-            last.map_or((0, 0), |last| (sizes[last].1, sizes[last].2))
+            last.map_or(Letters::default(), |last| sizes[last].1)
         };
         let [all, least] = [f32::INFINITY, LIKE * run.font_size]
-            .map(|size| self.sizes.iter().map(|s| up_to(s, size).0).sum::<usize>());
+            .map(|size| self.sizes.iter().map(|s| up_to(s, size).all).sum::<usize>());
         let same = &self.sizes[usize::from(heavy(run))];
-        let (to, from) = (
-            up_to(same, LIKE * run.font_size),
-            up_to(same, run.font_size / LIKE),
-        );
-        let (alike, small) = (to.0 - from.0, to.1 - from.1);
-        let letters = alphabetic(line);
-        let rest = alike - alike.min(letters);
-        // The few lines of a cover are its title, in the same letters or not.
-        let more = all > least || rest > paragraphs::TITLE;
+        let alike = up_to(same, LIKE * run.font_size) - up_to(same, run.font_size / LIKE);
+        // The longest of two has less than four fifths of the letters.
+        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares;
+        // Where nothing is larger, the page is a cover if it has few letters or only capitals.
+        let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
+        let more = all > least || !cover;
         // A short form in capitals is a word as any other.
-        let capitals =
-            letters > 3 && line.contains(char::is_uppercase) && !line.contains(char::is_lowercase);
+        let capitals = alphabetic(line) > 3
+            && line.contains(char::is_uppercase)
+            && !line.contains(char::is_lowercase);
         let font = self.fonts.get(font(run)).copied().unwrap_or(0);
-        let other = 4 * font < alike && alphabetic(&run.text) > 0 && !run.is_italic;
-        let apart = other || capitals && 2 * small > alike;
-        2 * alike > all && 2 * rest >= alike && more && !apart
+        let other = 4 * font < alike.all && alphabetic(&run.text) > 0 && !run.is_italic;
+        let apart = other || capitals && 2 * alike.small > alike.all;
+        2 * alike.all > all && several && more && !apart
     }
 }
 
