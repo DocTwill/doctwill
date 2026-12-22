@@ -376,7 +376,8 @@ mod tests {
                 0 => in_turn(count, false, read, then, work),
                 _ => with(helpers, count, read, then, work),
             }
-            assert_eq!(elsewhere > 0, helpers > 0 && count > 1);
+            // Whoever is first does the only page of a document.
+            assert!(count == 1 || (elsewhere > 0) == (helpers > 0));
         }
     }
 
