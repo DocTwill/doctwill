@@ -419,6 +419,86 @@ _NOT_GIVEN = re.compile(
             r"មិនអាច(?:កំណត់|បញ្ជាក់|ឆ្លើយ|ដឹង)បាន|មិន(?:បាន)?(?:បញ្ជាក់|លើកឡើង|មានព័ត៌មាន)|ព័ត៌មានមិនគ្រប់គ្រាន់",
             r"(?:निर्धारित|निश्चित|सांगता)\s+(?:करता\s+येत\s+नाही|येत\s+नाही)|(?:उल्लेख|नमूद|माहिती)\s+(?:नाही|केलेला\s+नाही|अपुरी\s+आहे)",
             r"(?:შეუძლებელია|ვერ\s+დადგინდება|არ\s+არის\s+(?:მითითებული|ნახსენები|მოცემული|საკმარისი\s+ინფორმაცია)|ინფორმაცია\s+(?:არ\s+არის|არასაკმარისია))",
+            # E3 (22 December 2026): the languages of set E that the patterns above miss or know in one common form
+            # only, each written from the language: Bengali, Icelandic, Macedonian and Afrikaans; and a second common
+            # form of German, French, Italian, Romanian, Polish, Slovak, Croatian/Serbian, Bulgarian, Mongolian, Greek,
+            # Turkish, Danish, Norwegian and Hebrew. As above, a verb of saying needs no subject; no verb of giving or
+            # containing is added without its source ("the price does not include VAT" is an answer).
+            (
+                r"\b(?:lässt|laesst|lassen)\s+sich\b[^.;!?]{0,60}?\bnicht\s+(?:\w+\s+)?(?:bestimmen|feststellen|ermitteln"
+                r"|sagen|entnehmen|beantworten|erkennen)\b"
+                r"|\bkann\b[^.;!?]{0,60}?\bnicht\s+(?:\w+\s+)?(?:bestimmt|festgestellt|ermittelt|entnommen|beantwortet"
+                r"|erkannt)\s+werden\b"
+                r"|\bnicht\s+(?:möglich|moeglich)\b[^.;!?]{0,60}?\bzu\s+(?:bestimmen|ermitteln|feststellen|sagen|beantworten)\b"
+            ),
+            (
+                r"\b(?:impossible|pas\s+possible)\s+(?:de|d['’])\s*(?:(?:le|la|les|l['’]|en|y)\s*)(?:déterminer|determiner"
+                r"|savoir|dire|préciser|preciser|répondre|repondre|trouver|établir|etablir|connaître|connaitre)\b"
+            ),
+            (
+                r"\b(?:non\s+(?:è|e['’]?)\s+possibile|impossibile|non\s+si\s+(?:può|puo['’]?))\s+(?:determinar|stabilir"
+                r"|accertar|ricavar|desumer|dedurr|capir|risponder|identificar|saper)(?:lo|la|li|le|ne)\b"
+            ),
+            (
+                r"\bnu\s+(?:se\s+)?(?:menționează|menţionează|mentioneaza|precizează|precizeaza|specifică|specifica"
+                r"|indică|indica|menționat|menţionat|mentionat|precizat|specificat|indicat)\b"
+            ),
+            (
+                r"\bnie\s+(?:można|mozna|da\s+się|da\s+sie)\s+(?:tego|to|jej|go|ich|tej)\s+(?:\w+\s+)?(?:ustalić|ustalic"
+                r"|określić|okreslic|stwierdzić|stwierdzic|wywnioskować|wywnioskowac|odpowiedzieć|odpowiedziec)\b"
+            ),
+            r"\bnemožno\s+(?:\w+\s+)?(?:určiť|zistiť|stanoviť|odpovedať|povedať)\b",
+            r"\bne\s+može\s+(?:se\s+)?(?:\w+\s+)?(?:utvrditi|odrediti|zaključiti|saznati|ustanoviti)\b",
+            (
+                r"\bне\s+(?:наводи|наводе|помиње|помињу|прецизира|прецизирају)\b"
+                r"|\bне\s+може\s+(?:се\s+)?(?:утврдити|одредити|закључити|сазнати)\b"
+            ),
+            r"\bне\s+(?:посочва|посочват|споменава|споменават|уточнява|уточняват)\b",
+            (
+                r"\bне\s+(?:го\s+|ја\s+|ги\s+)?(?:наведува|наведуваат|споменува|споменуваат|прецизира|прецизираат)\b"
+                r"|\bне\s+може\s+да\s+се\s+(?:утврди|одреди|заклучи|каже|дознае)\b"
+                r"|\bне\s+е\s+(?:наведен|наведена|наведено|спомнат|спомната|спомнато)\b"
+                r"|\bнема\s+(?:информации|податоци)\b"
+            ),
+            r"(?:заагаагүй|дурдаагүй|тусгаагүй|тэмдэглээгүй|тодорхойлоогүй)|\bмэдээлэл\s+(?:байхгүй|алга|хангалтгүй)\b",
+            (
+                r"\bδεν\s+(?:αναφέρ\w*|αναφερ\w*|προσδιορίζ\w*|προσδιοριζ\w*|διευκρινίζ\w*|διευκρινιζ\w*|καθορίζ\w*"
+                r"|καθοριζ\w*|αναγράφ\w*|αναγραφ\w*|δηλώνει|δηλωνει)"
+            ),
+            (
+                r"\b(?:belirlenemi(?:yor|yorum|yoruz)|belirlenemez|tespit\s+edilemi(?:yor|yorum)|tespit\s+edilemez"
+                r"|anlaşılamı(?:yor)|anlaşılamaz|söylenemez|cevaplanamaz|yanıtlanamaz)\w*"
+            ),
+            (
+                r"\b(?:angiver|nævner|naevner|oplyser|specificerer|anfører|anforer)\s+ikke\b"
+                r"|\b(?:fremgår|fremgar|nævnes|naevnes|angives|oplyses)\s+ikke\b"
+            ),
+            (
+                r"\b(?:oppgir|nevner|angir|opplyser|spesifiserer|sier)\s+ikke\b"
+                r"|\b(?:fremgår|nevnes|oppgis|angis|opplyses)\s+ikke\b"
+            ),
+            r"(?:אינו|אינה|אינם|לא)\s+(?:מציין|מציינת|מציינים|מזכיר|מזכירה|מזכירים|מפרט|מפרטת|מפורט|מפורטת|מוזכר|מוזכרת|מצוין|מצוינת)",
+            (
+                r"\b(?:tilgreinir|nefnir|segir)\s+(?:\w+\s+)?ekki\b|\bkemur\s+ekki\s+fram\b"
+                r"|\bekki\s+(?:er\s+)?(?:hægt|unnt|mögulegt)\s+að\s+(?:ákvarða|segja|finna|fullyrða|svara|greina|álykta"
+                r"|staðfesta)\b"
+                r"|\b(?:ekki|hvergi)\s+(?:tilgreint|tilgreindur|tilgreind|getið|nefnt|nefndur|nefnd)\b"
+                r"|\b(?:engar|ófullnægjandi|ónógar)\s+upplýsingar\b"
+            ),
+            (
+                r"\b(?:noem|vermeld|spesifiseer|sê)\s+(?:dit\s+)?nie\b"
+                r"|\b(?:word|is)\s+(?:dit\s+)?nie\s+(?:\w+\s+){0,3}?(?:genoem|vermeld|gespesifiseer|aangedui)\s+nie\b"
+                r"|\bnie\s+(?:genoem|vermeld|gespesifiseer|aangedui)\s+nie\b"
+                r"|\bkan\s+nie\b[^.;!?]{0,60}?\b(?:bepaal|vasgestel|afgelei|gesê|beantwoord)\s+word\s+nie\b"
+                r"|\bgeen\s+(?:inligting|gegewens|data)\b"
+            ),
+            # Bengali: the letter ya with a dot below is written as one code point or two (NFKC makes it two)
+            (
+                "(?:উল্লেখ|উল্লিখিত)\\s+(?:করা\\s+)?(?:নেই|নাই|হ(?:\u09df|\u09af\u09bc)\\s*নি)"
+                "|বলা\\s+(?:নেই|হ(?:\u09df|\u09af\u09bc)\\s*নি)"
+                "|(?:নির্ধারণ|নিশ্চিত|নির্ণ(?:\u09df|\u09af\u09bc))\\s+করা\\s+(?:সম্ভব\\s+ন(?:\u09df|\u09af\u09bc)|সম্ভব\\s+না|যা(?:\u09df|\u09af\u09bc)\\s+না)"
+                "|(?:তথ্য|উত্তর)\\s+(?:নেই|পাও(?:\u09df|\u09af\u09bc)া\\s+যা(?:\u09df|\u09af\u09bc)\\s+না)"
+            ),
         ]
     ),
     re.IGNORECASE,
