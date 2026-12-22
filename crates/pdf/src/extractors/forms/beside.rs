@@ -283,11 +283,15 @@ impl Beside {
             }
             let edges = letters(&run);
             let (mut from, mut last) = (0, None::<usize>);
-            // One stroke to write on can be longer than its field.
+            // One stroke to write on can be longer than its field, and dots or cells go on behind the
+            // letters that somebody typed onto them.
             let signs: Vec<char> = run.text.chars().collect();
-            let stroke = |at: &usize| matches!(signs[*at], '_' | '.' | '…');
             while let Some((part, n)) = cuts.next_if(|(part, _)| part.run == i) {
-                let over = signs[part.from..part.to].contains(&'_');
+                let typed = marks[n].typed;
+                let stroke = |at: &usize| {
+                    matches!(signs[*at], '_' | '.' | '…') || typed && signs[*at] == '|'
+                };
+                let over = typed || signs[part.from..part.to].contains(&'_');
                 let before = (from..part.from)
                     .rev()
                     .take_while(|at| over && stroke(at))

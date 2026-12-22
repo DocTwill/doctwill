@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
@@ -752,7 +750,6 @@ def test_words_typed_onto_a_form_stand_behind_their_labels(tmp_path):
         )
         looks[number] = look(f"BT /F 10 Tf 2 4 Td ({typed}) Tj ET", 90, 14)
     read = said(form(tmp_path / "typed.pdf", words, notes, more=looks))
-    read = " ".join(re.sub(r"[.]{3,}", " ", read).split())
     assert read == "Application Address: 12 Mill Lane Postcode: 3 3 7 0 Town: Oslo Remarks of the office"
 
 
