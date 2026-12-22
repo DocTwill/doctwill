@@ -848,3 +848,5 @@ The rule was widened after the first counts.
   - DocTwill itself calls no model.
 - **The measurement of 0.3.0 and 0.3.1** (rules of 21 December 2026, with a fourth question set, blind, and its block on
   macros): [CONDITIONS-030.md](CONDITIONS-030.md).
+- **The measurement of 0.3.2** (rules of 21 and 22 December 2026, with a fifth question set, blind, and its block on
+  macros): [CONDITIONS-032.md](CONDITIONS-032.md).

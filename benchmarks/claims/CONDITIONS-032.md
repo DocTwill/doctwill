@@ -1,0 +1,107 @@
+# The measurement of 0.3.2: rules written before the first score
+
+Written on 21 December 2026 at 15:06 Taipei time, before any score of 0.3.2 and before its code was final, when the
+owner asked for the public report to be measured on the next release. Completed on 22 December 2026 at 11:50, before the
+answering model is asked the first question. [CONDITIONS.md](CONDITIONS.md) and [CONDITIONS-030.md](CONDITIONS-030.md)
+stay in force where this page does not change them; this page adds what is new. What was added after 21 December, 15:06,
+is dated where it stands.
+
+1. **The reader** is DocTwill 0.3.2 as people install it: the wheel on PyPI, tag v0.3.2 = ⟨the commit of the tag⟩. The
+   commit is entered here when the tag is made, before the first score. Nothing in the reader, the questions, the
+   prompt, the answering model, the grader or the scoring changes after the first score, whatever it says.
+2. **One version.** Every number of the README, the results page, the report and the web page is 0.3.2's, measured in
+   one way, in the runs that these rules name. No number of an earlier version stands beside it; how numbers moved
+   between versions is said only in the [changelog](../../CHANGELOG.md) and the release notes.
+   *Added on 22 December:* from the tag until the pages are made from 0.3.2's numbers, the README and the results page
+   keep the numbers of 0.3.1 and say so in one sentence.
+3. **The other readers** keep their versions (Apache Tika 3.3.1, Xberg 1.5.5, MarkItDown 0.1.10, Docling 2.159.0,
+   PyMuPDF4LLM 2.2) and their settings, except where rule 6 names a change. Each run below measures every reader that it
+   names in the same way as DocTwill.
+4. **Five question sets, each with one label.** Each set has its own mean and interval and is never pooled in that main
+   number; the README's tables put all five together and say so. Only set E is called blind.
+   - **A, benchmark files, held out:** "not blind: held out from development by their hash, but its scores were known
+     and chose part of the work".
+   - **B, newly collected documents:** "seen during development: files of it were opened, faults found in them were
+     repaired, and its scores chose part of the work".
+   - **C, new public files, first draw:** "not blind: its scores were known while later work was done".
+   - **D, new public files, second draw:** "not blind: its scores were known while later work was done". It was the
+     blind set of 0.3.1, and the answers of 0.3.1 to it were graded on 21 December, before the code of 0.3.2 was final.
+   - **E, new public files, third draw:** "blind: written by two AI sessions that have not worked on the reader; frozen
+     before the code was final, and graded only after the release". The files are the next ranks in the fixed order of
+     benchmarks/harvest/draw.py, from the closed half: 181 to 270 of PDF, DOCX, PPTX, XLSX and XLSM and 61 to 90 of DOC,
+     XLS, PPT, DWG and DXF, none of them a file of the first four sets (checked by hash). Two sessions that have never
+     worked on the reader wrote parts a and b, each checked the other's blind, and a block on the program of macro
+     workbooks stands beside them. Nobody who changes DocTwill's code sees a question, an answer, a file name or a score
+     of it before its first grading. *Entered on 21 December, 20:19:* it was frozen on 21 December 2026 at 19:27
+     (Taipei), before 0.3.2's code was final, as one tarball of 1,120 questions, SHA-256
+     86317cafd6c1debc07da0b43458c338d60e57057508a08dd907cf9067689f3a9; its source list (600 files) has SHA-256
+     deb2fd0dfa78bed2388ce7fc2627df5136ab8d907622631c4b64e271c51c452d; the hashes of its ten files were published in
+     [FROZEN-032.md](FROZEN-032.md) (commit 06e653ef). If a rule of this page about set E is not kept, set E is not
+     called blind, and every text that names it says so.
+
+   *Added on 22 December:* The answering model may be asked the questions of sets A to D with the passages of the five
+   other readers before 0.3.2 is released, because those readers do not change. It is asked no question of set E, with
+   any reader, before the tag v0.3.2 exists. No answer of any set is graded before the tag.
+5. **The main number** of each set is the mean of the five formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text,
+   tables and charts), each format once and by its makers where one maker made more than a fifth of its files, given the
+   right file and searching all files, for `ingest()` and `load()`, with its 95 % interval, **on the questions whose
+   answer is in the file**. The questions without an answer in their file are reported apart, per set and reader:
+   rightly declined (the reader gave passages, and its answer says that the file does not hold the answer) and answered
+   all the same; a reader whose search found no passage gets neither. The blocks on formulas and macros stand on their
+   own, never in the mean.
+6. **The corrected pipeline** (the benchmark audit of 21 December, recorded in [CONDITIONS.md](CONDITIONS.md); the code
+   of neon/bench-review up to ad2ef554):
+   - **The search index.** Every reader cut into windows of 256 words (DocTwill `load()`, Tika, Xberg, Docling,
+     MarkItDown, PyMuPDF4LLM) is searched through benchmarks/chunking/rag/projection.py: the marks that are not words
+     (the rules of a table and the bars between its cells, the asterisks of bold text, quotation marks, brackets, braces
+     and backticks) are left out of what the search sees. The windows and the passages handed to the answering model are
+     unchanged, and so is `ingest()`. The pin of panel.py is
+     `999ef1f933a7d2c91e719f634809d214a3dd9dbeb0ba3fd9c14d61a05bf4a49b`.
+   - **The grader** is that of ad2ef554, hash `926ac8c386d1c4fd64343ac37a504d3a73210d49247c52929de99bbc099496bb`: the
+     main numbers count the answerable questions only (rule 5), and it knows the refusals of every language of the sets.
+   - **Speed.** All seven ways of reading in one run on rented AWS m7i.2xlarge machines (8 vCPU on 4 cores, 32 GiB). A
+     ratio between two readers is computed only from times measured on the same machines; times from different machines
+     are never mixed.
+   - **Memory in the reading of the 104,049 public files:** the same limit of 8 GiB for every reader; Tika's Java heap
+     is no longer set below it.
+   - **What `ingest()` is scored on** in the reading of the 104,049 files: the text that it reads from the file, not
+     what it writes itself. The text is that of each passage of `Document.records()` of `doctwill.ingest(path)`, once,
+     with the parts below left out; speaker notes stay in, as for `load()`, and ingest()'s statuses are load()'s:
+     - passages that tell in words a workbook's overview, its formulas, its procedures and controls (macros), and its
+       input rules;
+     - the heading and context lines that open a passage: each stands once a document, where it first comes;
+     - in worksheet passages: the first line (sheet, cell range and titles) only in the first passage of a table,
+       without the cell range; the column headings that every passage of one table repeats only in the first one; a cell
+       written `Name: value` whose name is one of the passage's own column names keeps its value, and the names stand
+       once a table;
+     - in table passages: a cell written with its address, in A1 form (`A3:A4=value`) or R1C1 form (`Heading
+       R2C1:R2C4=value`), keeps its value; a name written before the address stands once a document; the head lines that
+       a part of a split table shares with the part before it stand once.
+
+     *Added on 22 December:* the reading of `ingest()` records its own count of what it leaves out on purpose (hidden
+     sheets, rows and columns), as that of `load()` does, so that the count of words lost without a notice takes those
+     words as told.
+7. **Measured with 0.3.2:** every measure that the texts show, and nothing else is shown:
+   - the answers of sets A to E, with their blocks on macros;
+   - the text measures of the 6,605 benchmark files;
+   - olmOCR-bench;
+   - the reading of the 104,049 public files: failures, files that give none of the visible words, words found and words
+     that are really there, for `load()` and `ingest()`;
+   - time and memory, in the one run on rented AWS machines (rule 6);
+   - the proofs of the Power BI reader.
+
+   *Added on 22 December:* the folder calls are not measured, because no text shows them. The trial with Gemini
+   Embedding 2 is not run.
+8. **Rented machines.** Held-out and closed files appear in totals only. Rented machines get only public files, never
+   the benchmark's own files, and never questions, with one exception: the answering servers may be rented from vast.ai.
+   Each request (one question and the passages found for it) goes to them; nothing is written to their disks, no file of
+   the benchmark is copied there, and the machines are destroyed after the run (CONDITIONS-030, entry under rule 8).
+   *Added on 22 December:* before it is used, every answering server must answer a set of recorded requests exactly as
+   the reference server answered them. No text goes to any other outside service.
+9. **Left for later,** not in 0.3.2's numbers, and named so in the report: a second judge of the answers (until then the
+   rules allow no claim on answers); a second encoder measured the same way as the main answers; each library's own
+   chunker against `ingest()`; Tika's Markdown output; Docling on a graphics card.
+10. **Everything is published, better or worse.** "Blind" stands only for set E. A lead of DocTwill's on answers is said
+    with "we claim no advantage from that lead", as no second judge graded them. *Added on 22 December:* the results
+    page says how often the answers of each set have been graded, counted from the graded files, earlier versions
+    included.
