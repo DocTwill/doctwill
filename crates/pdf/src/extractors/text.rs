@@ -4582,6 +4582,9 @@ impl<'doc> TextExtractor<'doc> {
         // The heights are lost with the snap.
         self.raised = super::raised::find(&self.spans, &self.spacing_after);
         self.snap_superscript_baselines();
+        if let Some(raised) = &mut self.raised {
+            raised.settle(&mut self.spans);
+        }
 
         self.sort_spans_by_reading_order();
 

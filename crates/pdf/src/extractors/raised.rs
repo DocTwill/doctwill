@@ -90,9 +90,32 @@ pub struct Scripts {
     pub parts: Vec<usize>,
     /// In the order of the text.
     pub runs: Vec<Script>,
+    /// The spans of the runs that are signs only: the number of each, the line
+    /// of its word, and its height above that line in em of its own.
+    signs: Vec<(usize, f32, f32)>,
 }
 
 impl Scripts {
+    /// Put the signs on the line of their word and note their rise there, as a
+    /// file can do it itself (`Ts`). A sign alone on a height of its own is an
+    /// ornament to the readers of the page, and they leave it out.
+    pub(crate) fn settle(&mut self, spans: &mut [TextSpan]) {
+        let mut signs = std::mem::take(&mut self.signs);
+        if signs.is_empty() {
+            return;
+        }
+        signs.sort_by_key(|sign| sign.0);
+        for span in spans {
+            let Ok(at) = signs.binary_search_by_key(&span.sequence, |sign| sign.0) else {
+                continue;
+            };
+            let (_, line, rise) = signs[at];
+            if span.text_rise == 0.0 && !span.text.contains(char::is_alphanumeric) {
+                (span.bbox.y, span.text_rise) = (line, rise);
+            }
+        }
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         let shown = |run: &Script| run.shown.len() + run.after.len();
         self.text.len()
@@ -227,6 +250,8 @@ struct Run<'a> {
     size: f32,
     /// The file raises or lowers it itself.
     set: bool,
+    /// The number of its span.
+    sequence: usize,
     row: usize,
     /// The run it belongs to, and on which side of it that one stands.
     base: Option<(usize, bool)>,
@@ -273,6 +298,7 @@ fn runs<'a>(spans: &'a [TextSpan], after: &HashMap<usize, f32>) -> Vec<Run<'a>> 
             y: b.y + rise,
             size,
             set: span.text_rise.abs() >= RAISED[0],
+            sequence: span.sequence,
             row: 0,
             base: None,
         });
@@ -717,6 +743,18 @@ impl Scripts {
                     last.at.end = self.text.len();
                 }
                 continue;
+            }
+            // Before a word, only the mark of a note is no ornament.
+            let note = |c: char| "*∗†‡§¶#".contains(c) || c.is_whitespace();
+            for run in &runs[group.runs.clone()] {
+                let sign = match before {
+                    true => run.text.chars().all(note),
+                    false => !run.text.contains(char::is_alphanumeric),
+                };
+                if sign {
+                    let rise = (run.y - word.y) / run.size;
+                    self.signs.push((run.sequence, word.y, rise));
+                }
             }
             self.runs.push(Script {
                 raised: own.y > word.y,
