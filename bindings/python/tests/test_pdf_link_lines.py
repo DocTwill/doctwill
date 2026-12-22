@@ -144,3 +144,23 @@ def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
         f"[Read the report of the year]({report})",
         "Boats need a permit from April to June.",
     ]
+
+
+def test_an_address_with_brackets_is_a_link(tmp_path):
+    """An open bracket without its partner ends the address for a reader of Markdown. The lines of the link stay one link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+
+    path = tmp_path / "doi.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    address = "https://example.org/JHEP11(2017)188"
+    for y, words in (
+        (700, "Light in the harbour, part one of the"),
+        (686, "study of all lamps and their colours."),
+    ):
+        canvas.drawString(72, y, words)
+        canvas.linkURL(address, (72, y - 2, 260, y + 9), relative=0, thickness=0)
+    canvas.save()
+    text = doctwill.load(path).content.strip()
+    words = "Light in the harbour, part one of the study of all lamps and their colours."
+    assert text == f"[{words}](https://example.org/JHEP11%282017%29188)"
