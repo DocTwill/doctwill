@@ -1,5 +1,6 @@
 //! How the titles of tables and pictures begin, in many languages: "Table 3", "Abb. 2-1", "表 1",
 //! "1. Taulukko".
+use std::{collections::HashMap, sync::LazyLock};
 
 /// What a title numbers, as its first words say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,9 +13,9 @@ pub enum Named {
     Text,
 }
 
-// All words stand here in small letters, and each in one list only.
+// All words stand here in small letters, and each in one list only, by the first language that has it.
 const TABLES: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
+    // English, German, French, Spanish, Portuguese, Italian, Galician
     "tab",
     "table",
     "tabelle",
@@ -24,23 +25,44 @@ const TABLES: &[&str] = &[
     "tabela",
     "quadro",
     "tabella",
-    // Swedish, Danish, Norwegian, Czech, Slovak, Turkish, Vietnamese
+    "táboa",
+    // Swedish and Norwegian, Icelandic, Welsh and as a short form
     "tabell",
+    "tafla",
+    "tabl",
+    // Czech, Slovak, Croatian and Polish, Slovenian, Romanian
     "tabulka",
     "tabuľka",
+    "tablica",
+    "preglednica",
+    "razpredelnica",
+    "tabelul",
+    // Turkish, Azerbaijani, Vietnamese, Malay
     "tablo",
+    "çizelge",
+    "cədvəl",
     "bảng",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
+    "jadual",
+    // Russian and Bulgarian, Ukrainian, Belarusian, Serbian and Macedonian, Greek
     "табл",
     "таблица",
     "таблиця",
+    "табліца",
+    "табела",
     "πίνακας",
+    "πινακας",
+    // Arabic and Persian, Hebrew, Hindi, Bengali, Korean
     "جدول",
     "الجدول",
+    "טבלה",
+    "לוח",
+    "सारणी",
+    "तालिका",
+    "সারণি",
     "표",
 ];
 const PICTURES: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
+    // English
     "fig",
     "figs",
     "figure",
@@ -51,65 +73,182 @@ const PICTURES: &[&str] = &[
     "video",
     "map",
     "photo",
+    "photograph",
+    "picture",
     "image",
     "illustration",
     "diagram",
     "graph",
+    // German
     "abb",
     "abbildung",
     "grafik",
     "schaubild",
+    "darstellung",
+    "diagramm",
+    "schema",
+    "karte",
+    "skizze",
     "foto",
     "bild",
+    // French
     "graphique",
     "schéma",
+    "diagramme",
+    "carte",
+    "planche",
+    // Spanish, Portuguese, Italian, Catalan
     "figura",
     "gráfico",
     "gráfica",
     "ilustración",
     "imagen",
+    "esquema",
+    "diagrama",
+    "mapa",
+    "lámina",
+    "fotografía",
     "imagem",
     "ilustração",
+    "fotografia",
     "grafico",
-    // Dutch, Swedish, Danish, Norwegian, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
+    "immagine",
+    "mappa",
+    "gràfic",
+    "imatge",
+    // Dutch, Swedish, Danish, Norwegian, Icelandic, Welsh
     "figuur",
     "afbeelding",
     "grafiek",
+    "kaart",
     "figur",
+    "karta",
+    "billede",
+    "bilde",
+    "mynd",
+    "ffigur",
+    // Polish, Czech, Slovak
     "rys",
     "rysunek",
+    "ryc",
+    "rycina",
     "wykres",
+    "schemat",
+    "ilustracja",
+    "fot",
+    "zdjęcie",
     "obr",
     "obrázek",
     "obrázok",
     "graf",
+    // Croatian, Bosnian, Serbian and Slovenian, Romanian, Hungarian
+    "slika",
+    "grafikon",
+    "shema",
+    "crtež",
+    "grafic",
+    "graficul",
+    "imaginea",
+    "harta",
+    "térkép",
+    // Finnish, Estonian, Latvian, Lithuanian
+    "kaavio",
+    "kartta",
+    "skeem",
+    "graafik",
+    "pilt",
+    "diagramma",
+    "grafiks",
+    "shēma",
+    "grafikas",
+    // Turkish, Azerbaijani, Indonesian and Malay, Vietnamese
     "şekil",
+    "şema",
+    "resim",
+    "fotoğraf",
+    "harita",
+    "şəkil",
+    "qrafik",
+    "sxem",
     "gambar",
+    "bagan",
+    "peta",
+    "rajah",
     "hình",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
+    // Russian and Bulgarian
     "рис",
     "рисунок",
     "схема",
     "диаграмма",
     "график",
     "фото",
+    "иллюстрация",
+    "карта",
+    "чертеж",
     "фиг",
     "фигура",
+    "графика",
+    "диаграма",
+    "снимка",
+    // Ukrainian, Belarusian, Serbian and Macedonian
+    "мал",
+    "малюнок",
+    "графік",
+    "діаграма",
+    "малюнак",
+    "рысунак",
+    "рыс",
+    "слика",
+    "графикон",
+    "шема",
+    // Greek, whose capitals have no accents
     "σχήμα",
+    "σχημα",
+    "σχ",
     "εικόνα",
+    "εικονα",
+    "εικ",
     "διάγραμμα",
+    "διαγραμμα",
+    "γράφημα",
+    "γραφημα",
+    "χάρτης",
+    "χαρτης",
+    // Arabic, Persian, Hebrew, Korean
     "شكل",
     "الشكل",
     "صورة",
+    "رسم",
+    "مخطط",
+    "خريطة",
+    "شکل",
+    "نمودار",
+    "تصویر",
+    "איור",
+    "תרשים",
+    "תמונה",
+    "גרף",
     "그림",
     "도표",
     "사진",
 ];
-const EITHER: &[&str] = &["exhibit", "box", "encadré"];
+const EITHER: &[&str] = &[
+    // English, German, French, Spanish, Italian, Croatian, Vietnamese
+    "exhibit",
+    "box",
+    "übersicht",
+    "encadré",
+    "recuadro",
+    "riquadro",
+    "tavola",
+    "prikaz",
+    "biểu",
+];
 const TEXTS: &[&str] = &["algorithm", "listing"];
 
 // Languages that number them as they number a section: "1. Taulukko" is Finnish for "Table 1".
 const COUNTED_TABLES: &[&str] = &[
+    // Finnish, Hungarian, Estonian, Latvian, Lithuanian, Basque and Catalan
     "taulukko",
     "taulu",
     "táblázat",
@@ -117,6 +256,10 @@ const COUNTED_TABLES: &[&str] = &[
     "tabula",
     "lentelė",
     "taula",
+    // Uzbek in both scripts, Kazakh
+    "jadval",
+    "жадвал",
+    "кесте",
 ];
 const COUNTED_PICTURES: &[&str] = &[
     "kuvio",
@@ -128,6 +271,11 @@ const COUNTED_PICTURES: &[&str] = &[
     "pav",
     "paveikslas",
     "irudia",
+    // Uzbek in both scripts, Kazakh, Kyrgyz
+    "rasm",
+    "расм",
+    "сурет",
+    "сүрөт",
 ];
 
 /// These number a line that stands by itself in the text.
@@ -163,19 +311,24 @@ const BEFORE: &[&str] = &[
     "si",
 ];
 
+static NAMES: LazyLock<HashMap<&str, Named>> = LazyLock::new(|| {
+    let lists = [
+        (TABLES, Named::Table),
+        (COUNTED_TABLES, Named::Table),
+        (PICTURES, Named::Picture),
+        (COUNTED_PICTURES, Named::Picture),
+        (EITHER, Named::Either),
+        (TEXTS, Named::Text),
+    ];
+    let words = |(words, named): (&'static [&str], _)| words.iter().map(move |word| (*word, named));
+    lists.into_iter().flat_map(words).collect()
+});
+
 /// What a word numbers.
 fn names(word: &str) -> Option<Named> {
-    let word = word.to_lowercase();
-    let has = |words: &[&str]| words.contains(&word.as_str());
-    if has(TABLES) || has(COUNTED_TABLES) {
-        Some(Named::Table)
-    } else if has(PICTURES) || has(COUNTED_PICTURES) {
-        Some(Named::Picture)
-    } else if has(EITHER) {
-        Some(Named::Either)
-    } else {
-        has(TEXTS).then_some(Named::Text)
-    }
+    // The capital of the Turkish i leaves a dot of its own.
+    let word = word.to_lowercase().replace('\u{307}', "");
+    NAMES.get(word.as_str()).copied()
 }
 
 /// Whether a word names a table or a picture in a language that numbers them as it numbers a
@@ -519,6 +672,56 @@ mod tests {
         assert_eq!(numbers("Exhibit 4 – Boats"), Some(Named::Either));
         assert_eq!(numbers("Equation 1: Boats"), Some(Named::Text));
         assert_eq!(title("**Table 2.**").map(|t| t.1), Some(".**"));
+    }
+
+    #[test]
+    fn titles_are_known_in_many_languages() {
+        for text in [
+            "Tablica 1.: Brodovi",
+            "Preglednica 2: Ladje",
+            "Tabelul 3. Bărci",
+            "ÇİZELGE 1. Tekneler",
+            "Cədvəl 1. Qayıqlar",
+            "1-jadval. Qayiqlar",
+            "Jadval 2",
+            "2-кесте. Қайықтар",
+            "Табела 1. Бродови",
+            "ΠΙΝΑΚΑΣ 1. Βάρκες",
+            "Tabel 5.",
+            "Tafla 1. Bátar",
+            "Jadual 4: Bot",
+            "טבלה 1: סירות",
+            "तालिका 1: नाव",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+            assert!(caption(text) || counted(word(&text[2..]).0), "{text}");
+        }
+        for text in [
+            "**Slika 3** Luka",
+            "Grafikon 1.: Brodovi",
+            "Мал. 2. Човни",
+            "Малюнок 1 – Човни",
+            "ŞEKİL 1. Liman",
+            "Şəkil 1. Liman",
+            "2-rasm. Bandargoh",
+            "ΕΙΚΟΝΑ 2: Λιμάνι",
+            "Ryc. 4. Port",
+            "شکل 1: بندر",
+            "Picture 2: The harbour",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Picture), "{text}");
+        }
+        assert_eq!(numbers("Übersicht 3: Boote"), Some(Named::Either));
+        for text in [
+            "Slika prikazuje 3 broda",
+            "Tablica 3 prikazuje brodove.",
+            "1. Slika grada",
+            "3. Tablica brodova",
+            "1. Графік прийому громадян",
+            "Карта 2012 года",
+        ] {
+            assert_eq!(title(text), None, "{text}");
+        }
     }
 
     #[test]
