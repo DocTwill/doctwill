@@ -509,7 +509,7 @@ def _read(
     notes = _notes(doc.warnings, hint)
     incomplete = [m for m, kind in notes if kind is IncompleteWarning]
     status: Status = "ok"
-    if any(_PICTURE.search(m) for m in incomplete) and all(b["kind"] == "image" for b in doc.blocks):
+    if any(_PICTURE.search(m) for m in incomplete) and doc._only_pictures():
         status = "needs_ocr"
     elif doc._blank():
         status = "empty"

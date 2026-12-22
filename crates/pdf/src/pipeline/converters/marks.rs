@@ -94,6 +94,16 @@ pub(super) fn sign(text: &str) -> Option<usize> {
     own.then_some(lead + signs + blanks)
 }
 
+/// Whether a text begins with a bullet, or with a dash or a star and a blank. No title does, also
+/// where the page shows no list. A sign that nobody knows can be a picture before a title, as that of
+/// a telephone.
+pub(super) fn signed(text: &str) -> bool {
+    let first = text.trim_start().chars().next();
+    let dash = |c| kind(c) == Some(Kind::Dash) || "-−*∗".contains(c);
+    let known = |c| super::starts_with_bullet(text) || DOTS.contains(&c) || dash(c);
+    first.is_some_and(known) && sign(text).is_some()
+}
+
 /// A sign that begins an item.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {

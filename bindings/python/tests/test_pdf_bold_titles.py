@@ -298,12 +298,12 @@ def test_a_bold_title_is_one_step_below_the_title_above_it(tmp_path):
         for title in ("Study population", "Method of work"):
             parts += [[(title, True)], TEXT]
     assert levels(page_of(tmp_path / "levels.pdf", parts)) == [
-        ("The Harbour", 2),
-        ("Study population", 3),
-        ("Method of work", 3),
-        ("The Town", 2),
-        ("Study population", 3),
-        ("Method of work", 3),
+        ("The Harbour", 1),
+        ("Study population", 2),
+        ("Method of work", 2),
+        ("The Town", 1),
+        ("Study population", 2),
+        ("Method of work", 2),
     ]
 
 
@@ -311,14 +311,115 @@ def test_the_number_of_a_bold_title_gives_its_level(tmp_path):
     titles = ["1. Introduction", "1.1 Background", "1.2 Aims", "2. Methods", "2.1 Boats", "3. Results"]
     parts = [part for title in titles for part in ([(title, True)], TEXT)]
     found = levels(page_of(tmp_path / "numbers.pdf", parts))
-    assert found == [(title, 2 if title[1:3] == ". " else 3) for title in titles]
+    assert found == [(title, 1 if title[1:3] == ". " else 2) for title in titles]
 
 
 def test_capitals_stand_above_small_letters(tmp_path):
     titles = ["WHAT WE DID", "Study population", "Method of work", "WHAT WE FOUND", "Boats", "Letters"]
     parts = [part for title in titles for part in ([(title, True)], TEXT)]
     found = levels(page_of(tmp_path / "capitals.pdf", parts))
-    assert found == [(title, 2 if title.isupper() else 3) for title in titles]
+    assert found == [(title, 1 if title.isupper() else 2) for title in titles]
+
+
+def test_the_same_look_has_the_same_level_through_the_file(tmp_path):
+    """Its level says what stands above it, not how large its letters are."""
+    parts = [[("Letters of the Harbour", 24)]]
+    want = [("Letters of the Harbour", 1)]
+    for part in ("The boats", "The people"):
+        parts.append([(part, 14)])
+        want.append((part, 2))
+        for title in ("How they came", "How they left"):
+            parts += [[(title, 12)], TEXT]
+            want.append((title, 3))
+    assert levels(page_of(tmp_path / "sizes.pdf", parts)) == want
+    # The first part has one step less.
+    parts, want = [*parts[:1], parts[2], TEXT, *parts[1:]], [want[0], want[2], *want[1:]]
+    assert levels(page_of(tmp_path / "steps.pdf", parts)) == want
+
+
+def test_a_single_line_in_large_letters_heads_no_others(tmp_path):
+    titles = ["The boats", "The people", "The nets"]
+    parts = [[("Letters of the Harbour", 24)]]
+    parts += [part for title in titles for part in ([(title, 14)], TEXT)]
+    parts[3:3] = [[("Order now", 18)], TEXT]
+    found = dict(levels(page_of(tmp_path / "single.pdf", parts)))
+    assert found == {"Letters of the Harbour": 1, "Order now": 2} | dict.fromkeys(titles, 2)
+
+
+def test_a_small_line_above_the_title_of_the_file_is_one_step_below_it(tmp_path):
+    parts = [[("Original Article", 12)], [("Letters of the Harbour", 24)]]
+    for title in ("The boats", "The people"):
+        parts += [[(title, 14)], TEXT]
+    found = dict(levels(page_of(tmp_path / "kind.pdf", parts)))
+    assert found == {"Original Article": 2, "Letters of the Harbour": 1, "The boats": 2, "The people": 2}
+
+
+@pytest.mark.parametrize("kind", ["in one place", "in several places", "numbered"])
+def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
+    """In one place its copies leave the text. With a number it is the title of a part."""
+    path = tmp_path / "article.pdf"
+    page = canvas(path)
+    want = []
+    for titles in (["The boats"], ["Nets", "Crews"], ["Quays", "Fees"], ["The people"], ["Letters", "Songs"]):
+        n = page.getPageNumber()
+        head = f"Part {n}" if kind == "numbered" else "Article"
+        page.setFont("Helvetica-Bold", 28)
+        page.drawString(72 + 40 * n * (kind == "in several places"), 735, head)
+        if n == 1 or kind != "in one place":
+            want.append((head, 1))
+        y = 690
+        for words in titles:
+            size = 18 if words.startswith("The") else 12
+            want.append((words, 2 if kind == "numbered" or size == 12 else 1))
+            page.setFont("Helvetica-Bold", size)
+            page.drawString(72, y, words)
+            page.setFont("Helvetica", 10)
+            for line in BODY * 2:
+                y -= 14
+                page.drawString(72, y, line)
+            y -= 40
+        page.showPage()
+    page.save()
+    assert levels(path) == want
+
+
+def test_a_heading_in_turned_type_heads_no_others(tmp_path):
+    path = tmp_path / "turned.pdf"
+    page = canvas(path)
+    for part, sections in (("The Boats", ("Nets", "Crews")), ("The People", ("Letters", "Fees"))):
+        page.saveState()
+        page.translate(40, 300)
+        page.rotate(90)
+        page.setFont("Helvetica-Bold", 20)
+        page.drawString(0, 0, "Research")
+        page.restoreState()
+        y = 740
+        for words, size in [(part, 14), *((f"{part[4:]} and {title}", 12) for title in sections)]:
+            page.setFont("Helvetica-Bold", size)
+            page.drawString(72, y, words)
+            page.setFont("Helvetica", 10)
+            for line in BODY * 2:
+                y -= 14
+                page.drawString(72, y, line)
+            y -= 40
+        page.showPage()
+    page.save()
+    found = [(words, level) for words, level in levels(path) if words != "Research"]
+    assert ("Research" in dict(levels(path))) and found == [
+        ("The Boats", 1),
+        ("Boats and Nets", 2),
+        ("Boats and Crews", 2),
+        ("The People", 1),
+        ("People and Letters", 2),
+        ("People and Fees", 2),
+    ]
+
+
+def test_the_number_of_a_part_names_its_sections(tmp_path):
+    titles = ["Section 1: Boats", "1.1 Nets", "1.2 Crews", "Section 2: Harbours", "2.1 Quays", "2.2 Fees"]
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    found = levels(page_of(tmp_path / "sections.pdf", parts))
+    assert found == [(title, 1 if title.startswith("Section") else 2) for title in titles]
 
 
 def test_each_passage_knows_the_bold_title_above_it(tmp_path):

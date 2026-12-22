@@ -5,11 +5,13 @@
 //! heads of a table. A bold line is a title where it stands by itself right above running text or a
 //! list. Above a few words, a table or other bold words it is one if titles of the file look so.
 //!
-//! The level comes from the file as well: the same look has the same level, one step below the
-//! headings that such titles stand under.
+//! The levels of the headings come from the file as well: the same look has the same level, one step
+//! below the headings that such titles stand under. The levels that the tags of the author give stay.
 use super::pdf_caption::letters;
+use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
-use doctwill_core::{Document, Kind};
+use doctwill_core::{Document, Kind, Source};
+use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{caption, caption_number, depth, numbered_title};
 use serde_json::{Map, Value};
 use std::{
@@ -18,10 +20,8 @@ use std::{
     ops::Range,
 };
 
-/// Titles to remember from one file. Past them no more are found.
+/// Titles to remember from one file, and headings. Past them no more are found.
 const MAX_TITLES: usize = 50_000;
-/// Looks of titles that get a level of their own. The others share the last one.
-const MAX_LOOKS: usize = 12;
 /// The most words, signs and lines of a title.
 const WORDS: usize = 20;
 const SIGNS: usize = 160;
@@ -73,6 +73,8 @@ struct Title {
     block: usize,
     page: usize,
     look: Look,
+    /// How many numbers its number has.
+    parts: usize,
     /// Running text stands below it.
     sure: bool,
     /// Its letters, and how far below the top of its page it stands, in points.
@@ -80,17 +82,25 @@ struct Title {
     top: i32,
 }
 
-/// How a title looks. The first in this order stands above the others.
+/// How a heading looks. The first in this order stands above the others.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Look {
     /// Its size in half points.
     size: Reverse<u32>,
+    /// Whether it is not in bold type.
+    light: bool,
     /// Whether it has small letters.
     small: bool,
-    /// How many numbers its number has. A title without one comes last.
-    parts: usize,
 }
 
+/// The look of a heading whose print is not found, such as one in turned type: it heads no other look.
+const UNSEEN: Look = Look {
+    size: Reverse(0),
+    light: true,
+    small: true,
+};
+
+/// How many numbers a title without a number has.
 const PLAIN: usize = usize::MAX;
 
 /// Where a block stands on its page, in points from its left and top edges.
@@ -113,26 +123,49 @@ impl Place {
             y1: side(3)?,
         })
     }
+
+    /// The same place, measured from the bottom of a page of this height.
+    fn rect(self, height: f32) -> Rect {
+        Rect::from_points(self.x0, height - self.y1, self.x1, height - self.y0)
+    }
 }
 
 /// The titles of a file, gathered page by page.
 #[derive(Default)]
 pub struct Titles {
     found: Vec<Title>,
+    /// How the headings look that are known without this pass.
+    heads: HashMap<usize, Look>,
+    /// Those that are the first copy of a running line.
+    running: HashSet<usize>,
 }
 
 impl Titles {
-    /// Look for titles among the blocks of a page. `boxes` are measured like those of its sheet.
+    /// Look at the headings of a page, and for titles among its other blocks. `boxes` are measured like
+    /// those of its sheet.
     pub fn read(
         &mut self,
         doc: &Document,
         boxes: &Map<String, Value>,
-        (sheet, height): (&Sheet, f32),
+        (sheet, height, desk): (&Sheet, f32, &Desk),
         blocks: Range<usize>,
     ) {
         let Some(frame) = sheet.frames.iter().find(|frame| frame.turn == 0) else {
             return;
         };
+        for block in blocks.clone() {
+            let words = heading(doc, block).filter(|_| self.heads.len() < MAX_TITLES);
+            let place = words.and_then(|_| Place::of(boxes, block));
+            let Some((words, place)) = words.zip(place) else {
+                continue;
+            };
+            if let Some(look) = printed(&frame.lines, place, height, words) {
+                self.heads.insert(block, look);
+            }
+            if desk.first_copy(&place.rect(height)) {
+                self.running.insert(block);
+            }
+        }
         let (mut all, mut heavy) = (0, 0);
         for cell in frame.lines.iter().flat_map(|line| &line.cells) {
             let n = letters(&cell.text);
@@ -160,6 +193,9 @@ impl Titles {
             else {
                 continue;
             };
+            if desk.first_copy(&place.rect(height)) {
+                continue;
+            }
             let Some(print) = alone(&frame.lines, place, height, (marked, look(&words).1)) else {
                 continue;
             };
@@ -183,10 +219,11 @@ impl Titles {
                 block,
                 page: sheet.page,
                 look: Look {
-                    size: Reverse((print.size * 2.).round() as u32),
+                    size: half_points(print.size),
+                    light: false,
                     small,
-                    parts,
                 },
+                parts,
                 sure,
                 key: words.chars().filter(|c| c.is_alphabetic()).collect(),
                 top: place.y0.round() as i32,
@@ -194,30 +231,176 @@ impl Titles {
         }
     }
 
-    /// Make headings of them.
-    pub fn settle(self, doc: &mut Document) {
-        let mut looks: HashMap<Look, usize> = HashMap::new();
+    /// Make headings of the titles, and give all headings their levels. Where the tags of the author name
+    /// headings, only the titles get one.
+    pub fn settle(self, doc: &mut Document, tagged: bool) {
+        let mut looks: HashMap<(Look, usize), usize> = HashMap::new();
         let mut places: HashMap<(&str, i32), HashSet<usize>> = HashMap::new();
         for title in &self.found {
-            *looks.entry(title.look).or_default() += usize::from(title.sure);
+            *looks.entry((title.look, title.parts)).or_default() += usize::from(title.sure);
             // The height can differ by a point from page to page.
             for top in title.top - 1..=title.top + 1 {
                 let pages = places.entry((title.key.as_str(), top)).or_default();
                 pages.insert(title.page);
             }
         }
-        let mut titles: BTreeMap<Look, Vec<usize>> = BTreeMap::new();
+        let mut titles = HashMap::new();
         for title in &self.found {
-            let known = title.sure || looks.get(&title.look).is_some_and(|n| *n >= LIKE);
+            let like = looks.get(&(title.look, title.parts));
+            let known = title.sure || like.is_some_and(|n| *n >= LIKE);
             let pages = places.get(&(title.key.as_str(), title.top));
             if known && pages.is_none_or(|pages| pages.len() < PAGES) {
-                titles.entry(title.look).or_default().push(title.block);
+                titles.insert(title.block, title.look);
             }
         }
-        if !titles.is_empty() {
-            write(doc, &levels(doc, titles));
+        let mut heads = Heads {
+            running: self.running,
+            ..Heads::default()
+        };
+        // On how many pages the same words are a heading, and the last of them.
+        let mut again: HashMap<String, (usize, usize)> = HashMap::new();
+        for (i, block) in doc.blocks.iter().enumerate() {
+            let title = titles.get(&i);
+            let given = block.level.filter(|_| block.kind == Kind::Heading);
+            let known = || self.heads.get(&i).copied().unwrap_or(UNSEEN);
+            match (title, given) {
+                (Some(look), _) => heads.looks.entry(*look).or_default().push(i),
+                (None, Some(level)) if tagged => drop(heads.given.insert(i, level)),
+                (None, Some(_)) => heads.looks.entry(known()).or_default().push(i),
+                (None, None) => continue,
+            }
+            let text = doc.block_text(block).unwrap_or_default().replace('*', "");
+            if let Some(parts) = rank(text.trim_start_matches(['#', ' '])) {
+                heads.parts.insert(i, parts);
+            }
+            if let Source::Page { page } = block.source {
+                heads.pages.insert(i, page);
+                let (pages, last) = again.entry(signs(&text)).or_default();
+                *pages += usize::from(*last != page);
+                *last = page;
+            }
+        }
+        // What stands above every page says nothing of the headings below it.
+        for i in heads.looks.values().flatten() {
+            let text = doc.block_text(&doc.blocks[*i]).unwrap_or_default();
+            let known = again.get(&signs(text));
+            if known.is_some_and(|(pages, _)| *pages >= PAGES) {
+                heads.running.insert(*i);
+            }
+        }
+        let mut levels = heads.levels();
+        levels.retain(|i, level| doc.blocks[*i].level != Some(*level));
+        if !levels.is_empty() {
+            write(doc, &levels);
         }
     }
+}
+
+/// The headings of a file, by their blocks.
+#[derive(Default)]
+struct Heads {
+    looks: BTreeMap<Look, Vec<usize>>,
+    /// Those that keep their level.
+    given: BTreeMap<usize, u8>,
+    /// How many numbers their numbers have.
+    parts: BTreeMap<usize, usize>,
+    pages: HashMap<usize, usize>,
+    /// Those whose words are a heading on several pages, or stand above them.
+    running: HashSet<usize>,
+}
+
+impl Heads {
+    /// One level for each look: one step below the level that half of its headings stand under. A
+    /// heading with a number is one step below the one whose section its number names.
+    fn levels(&self) -> BTreeMap<usize, u8> {
+        let mut above = self.given.clone();
+        let mut out = BTreeMap::new();
+        for blocks in self.looks.values() {
+            let mut under = [0usize; 7];
+            for block in blocks {
+                let last = above.range(..block).next_back().map(|(_, level)| *level);
+                // The kind of an article that stands above its title is no title of the file.
+                let page = |block| self.pages.get(block);
+                let below = || (above.keys().next()).filter(|first| page(first) == page(block));
+                let level = last.or_else(|| below().map(|_| 1)).unwrap_or(0);
+                under[usize::from(level).min(6)] += 1;
+            }
+            let mut sum = 0;
+            let deepest = (0..7).rev().find(|level| {
+                sum += under[*level];
+                sum * 2 >= blocks.len()
+            });
+            let level = (deepest.unwrap_or(0) + 1).min(6) as u8;
+            // A look of one heading heads no other look, unless it is the title of the file.
+            if blocks.len() > 1 || above.is_empty() {
+                let blocks = blocks.iter().filter(|block| !self.running.contains(block));
+                above.extend(blocks.map(|block| (*block, level)));
+            }
+            out.extend(blocks.iter().map(|block| (*block, level)));
+        }
+        // The levels of the last headings by how many numbers they have.
+        let mut chain = [0u8; 8];
+        for (block, &parts) in self.parts.iter().filter(|(_, parts)| **parts < 8) {
+            let section = chain[..parts].iter().rev().find(|level| **level > 0);
+            if let Some(level) = out.get_mut(block) {
+                *level = section.map_or(*level, |section| (section + 1).min(6));
+            }
+            let level = out.get(block).or_else(|| self.given.get(block));
+            chain[parts] = level.copied().unwrap_or(0);
+            chain[parts + 1..].fill(0);
+        }
+        out
+    }
+}
+
+/// The letters and digits of a heading.
+fn signs(words: &str) -> String {
+    words.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn half_points(size: f32) -> Reverse<u32> {
+    Reverse((size * 2.).round() as u32)
+}
+
+/// How many numbers the number of a heading has: "2.1 Method" has two, "Section 2: Method" has one.
+fn rank(words: &str) -> Option<usize> {
+    depth(words).or_else(|| {
+        let mut words = words.split_whitespace();
+        let part = words.next().filter(|word| names_part(word))?;
+        let number = words
+            .next()?
+            .trim_end_matches(['.', ':', ')', '-', '–', '—']);
+        let digits = number.bytes().all(|b| b.is_ascii_digit());
+        (digits && !part.is_empty() && (1..=3).contains(&number.len())).then_some(1)
+    })
+}
+
+/// The words of a heading.
+fn heading(doc: &Document, block: usize) -> Option<&str> {
+    let found = (doc.blocks.get(block)).filter(|b| b.kind == Kind::Heading)?;
+    Some(doc.block_text(found)?.trim_start_matches(['#', ' ']))
+}
+
+/// How the printed words of a heading look.
+fn printed(lines: &[Line], place: Place, height: f32, words: &str) -> Option<Look> {
+    let (top, bottom) = (height - place.y0, height - place.y1);
+    let from = lines.partition_point(|line| line.y > top);
+    let lines = lines[from..].iter().take(AROUND);
+    let lines = lines.take_while(|line| line.y >= bottom - 1.);
+    let (mut size, mut light) = (0f32, false);
+    for cell in lines.flat_map(|line| line.cells.iter().take(CELLS)) {
+        let inside = (place.x0 - 1.5..=place.x1 + 1.5).contains(&((cell.x0 + cell.x1) / 2.));
+        let count = letters(&cell.text);
+        if inside && count > 0 {
+            size = size.max(cell.size);
+            light |= count > 1 && !cell.bold;
+        }
+    }
+    (size > 0.).then(|| Look {
+        size: half_points(size),
+        light,
+        small: look(words).0,
+    })
 }
 
 /// Whether a title has small letters, and how many numbers its number has.
@@ -297,11 +480,16 @@ fn person(text: &str) -> bool {
         signs.next().is_some_and(char::is_uppercase) && signs.as_str() == "."
     };
     let whole = |word: &str| capital(word) && word.ends_with(char::is_alphabetic);
-    let part = |word: &str| PARTS.split(' ').any(|name| name == word.to_lowercase());
     let words: Vec<_> = text.split_whitespace().take(4).collect();
-    words
-        .windows(3)
-        .any(|w| (whole(w[0]) && !part(w[0]) || initial(w[0])) && initial(w[1]) && capital(w[2]))
+    words.windows(3).any(|w| {
+        (whole(w[0]) && !names_part(w[0]) || initial(w[0])) && initial(w[1]) && capital(w[2])
+    })
+}
+
+/// Whether a word names a part of a text, as "Chapter" does.
+fn names_part(word: &str) -> bool {
+    let word = word.to_lowercase();
+    PARTS.split(' ').any(|name| name == word)
 }
 
 /// The words behind the number of an article or a part, which is none of a section: "§ 3 Scope",
@@ -701,71 +889,6 @@ fn ended((words, title, size): (&str, Place, f32), text: &str, column: (f32, f32
     room > (word + 0.5) * size
 }
 
-/// The level of each title: one step below the headings that stand above the titles of its look. A
-/// numbered one is one step below the title of the section that its number names.
-fn levels(doc: &Document, titles: BTreeMap<Look, Vec<usize>>) -> BTreeMap<usize, u8> {
-    // The headings whose level is known: how many numbers they have, and their level.
-    let mut known: BTreeMap<usize, (usize, u8)> = BTreeMap::new();
-    let mut out = BTreeMap::new();
-    let own: HashSet<usize> = titles.values().flatten().copied().collect();
-    for (i, block) in doc.blocks.iter().enumerate() {
-        if own.contains(&i) {
-            continue;
-        }
-        if let (Kind::Heading, Some(level)) = (block.kind, block.level) {
-            let text = doc.block_text(block).unwrap_or_default();
-            let parts = depth(text.trim_start_matches(['#', ' '])).unwrap_or(PLAIN);
-            known.insert(i, (parts, level));
-        }
-    }
-    let mut looks: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (look, blocks) in titles {
-        if looks.len() < MAX_LOOKS {
-            looks.push((look.parts, blocks));
-        } else if let Some(last) = looks.last_mut() {
-            last.0 = PLAIN;
-            last.1.extend(blocks);
-        }
-    }
-    for (parts, mut blocks) in looks {
-        blocks.sort_unstable();
-        let mut above = [0usize; 7];
-        let mut from = known.iter().peekable();
-        // The last heading, the last one without a number, and the last ones by their numbers.
-        let (mut last, mut bare, mut chain) = (0, 0, [0u8; 8]);
-        for block in &blocks {
-            while let Some((_, &(parts, level))) = from.next_if(|(i, _)| *i < block) {
-                last = level;
-                if parts < chain.len() {
-                    chain[parts..].fill(0);
-                    chain[parts] = level;
-                } else {
-                    bare = level;
-                }
-            }
-            let higher = &chain[..parts.min(chain.len())];
-            let section = higher.iter().rev().find(|level| **level > 0);
-            let level = match parts {
-                PLAIN => last,
-                _ => *section.unwrap_or(&bare),
-            };
-            above[usize::from(level.min(6))] += 1;
-        }
-        // The deepest level that is above a quarter of them. Fewer stand there by chance.
-        let mut sum = 0;
-        let deepest = (0..7).rev().find(|level| {
-            sum += above[*level];
-            sum * 4 >= blocks.len()
-        });
-        let level = (deepest.unwrap_or(0) + 1).clamp(2, 6) as u8;
-        for block in blocks {
-            known.insert(block, (parts, level));
-            out.insert(block, level);
-        }
-    }
-    out
-}
-
 /// Write some blocks as headings and move all blocks to match.
 fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>) {
     let old = std::mem::take(&mut doc.content);
@@ -780,13 +903,13 @@ fn write(doc: &mut Document, titles: &BTreeMap<usize, u8>) {
         };
         doc.content.push_str(before);
         doc.content.push_str(&"#".repeat(level.into()));
-        let words = match block.kind {
-            Kind::Heading => words.trim_start_matches('#'),
-            _ => words,
-        };
-        for word in words.replace('*', "").split_whitespace() {
-            doc.content.push(' ');
-            doc.content.push_str(word);
+        if block.kind == Kind::Heading {
+            doc.content.push_str(words.trim_start_matches('#'));
+        } else {
+            for word in words.replace('*', "").split_whitespace() {
+                doc.content.push(' ');
+                doc.content.push_str(word);
+            }
         }
         at = block.end;
         (block.kind, block.level) = (Kind::Heading, Some(level));

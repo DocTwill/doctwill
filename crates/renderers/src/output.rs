@@ -665,9 +665,13 @@ fn html_item(w: &mut Writer, item: &Item<'_>) {
             w.raw("</code></pre>\n");
         }
         Item::Figure { spans, .. } => {
-            w.raw("<figure><figcaption>");
-            html_spans(w, spans, false);
-            w.raw("</figcaption></figure>\n");
+            w.raw("<figure>");
+            if !spans.is_empty() {
+                w.raw("<figcaption>");
+                html_spans(w, spans, false);
+                w.raw("</figcaption>");
+            }
+            w.raw("</figure>\n");
         }
     }
 }
@@ -768,6 +772,8 @@ fn text_part(w: &mut Writer, part: &Part<'_>) -> Result<()> {
 
 fn text_item(w: &mut Writer, item: &Item<'_>, depth: usize) {
     match item {
+        // A picture that nobody described has no words.
+        Item::Figure { spans, .. } if spans.is_empty() => (),
         Item::Heading { spans, .. }
         | Item::Paragraph { spans, .. }
         | Item::Figure { spans, .. } => {

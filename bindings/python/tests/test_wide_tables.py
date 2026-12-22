@@ -125,3 +125,24 @@ def test_the_line_below_a_long_first_row_is_no_unit(tmp_path):
         (item,) = doctwill.ingest(tmp_path / "a.html")
         parts = [p["text"][slice(*unit["span"])] for p in item.chunks for unit in p.units]
         assert len(parts) > 2 and all(any(c.isalpha() for c in part) for part in parts), length
+
+
+@pytest.mark.parametrize("size", [60, 70, 90])
+def test_a_group_of_columns_does_not_repeat_a_row(tmp_path, size):
+    # Each group of columns has passages of its own here. The cells of a group can cover several rows, and then a row
+    # that begins in another group says nothing new in this one.
+    def words(name):
+        return " ".join(f"{name}{i}" for i in range(9))
+
+    names = ["Aid", "Programme", words("period"), words("amount"), words("office")]
+    path = tmp_path / "a.html"
+    path.write_text(
+        f"<table><tr>{''.join(f'<th>{n}</th>' for n in names)}</tr>"
+        "<tr><td rowspan=4>Restaurants</td><td rowspan=4>Closing money</td><td>spring</td>"
+        "<td rowspan=2>north</td><td rowspan=4>nine to five</td></tr><tr><td>summer</td></tr>"
+        "<tr><td>autumn</td><td rowspan=2>south</td></tr><tr><td>winter</td></tr></table>"
+    )
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    lines = [line for packet in item.chunks for line in packet["text"].split("\n") if "Restaurants |" in line]
+    ends = [line.strip("| ").split(" | ")[-1] for line in lines]
+    assert sorted(ends) == sorted(["spring", "summer", "autumn", "winter", "north", "south", "nine to five"])

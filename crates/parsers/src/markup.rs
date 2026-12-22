@@ -320,6 +320,21 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// Whether the page gives the element no place at all. One that is only invisible leaves its
+    /// place empty (CSS 2.2 §9.2.4 and §11.2).
+    fn absent(&self) -> bool {
+        match self {
+            Self::Html(n) => unseen::undisplayed(n),
+            Self::Xml(n) => {
+                n.tag_name().namespace() == Some(xhtml::NAMESPACE)
+                    && unseen::hiding(
+                        self.attr("hidden").as_deref(),
+                        self.attr("style").as_deref(),
+                    ) == Some(unseen::Hiding::Displayed)
+            }
+        }
+    }
+
     /// The copy of a formula for the eye. `aria-hidden` keeps an element from
     /// screen readers only; a person sees it. But KaTeX, MathJax and MediaWiki
     /// write each formula twice, as MathML and as signs or a picture so marked,
@@ -721,9 +736,14 @@ impl Plan {
             let end = plan.rows.len() + rows.len();
             for row in rows {
                 let r = plan.rows.len();
+                // Scripts that merge the cells of a table hide those that others cover.
+                let cells: Vec<Node> = row
+                    .children()
+                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry") && !n.absent())
+                    .collect();
                 if r == plan.headers
-                    && (row.children().any(|cell| cell.tag() == "th")
-                        && !row.children().any(|cell| cell.tag() == "td")
+                    && (cells.iter().any(|cell| cell.tag() == "th")
+                        && !cells.iter().any(|cell| cell.tag() == "td")
                         || match &row {
                             Node::Html(node) => {
                                 node.parent().is_some_and(|p| p.tag_name() == Some("thead"))
@@ -737,10 +757,7 @@ impl Plan {
                 }
                 let mut c = 0;
                 let mut values = vec![];
-                for cell in row
-                    .children()
-                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry"))
-                {
+                for cell in cells {
                     let mut w = cell.number("colspan").unwrap_or(1).max(1);
                     let mut h = cell.number("rowspan").unwrap_or(1);
                     if cals {
