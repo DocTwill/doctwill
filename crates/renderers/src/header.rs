@@ -9,6 +9,8 @@ use std::ops::Range;
 const SAMPLE: usize = 64;
 /// A header has at most this many rows.
 const DEPTH: usize = 8;
+/// Rows of sums or codes above the names, at most.
+const SUMS: usize = 3;
 
 /// Only mark lower tiers when a named span divides into named children
 /// at every step. A title, a merged body row or an empty group cannot do so.
@@ -311,6 +313,13 @@ impl<'a> Lines<'a> {
         {
             body = Some(next);
         }
+        // Sums can stand above the names, and so can codes or the numbers of the columns.
+        if let Some(row) = body.filter(|&row| row < first + SUMS && !named(first..row))
+            && let Some(names) =
+                (row + 1..=row + SUMS).find(|&row| self.stands_out(row) && full(row))
+        {
+            body = values(names + 1);
+        }
         let last = body.unwrap_or(lines.len());
         let rows = || (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
         let score = |row: usize| {
@@ -354,6 +363,35 @@ impl<'a> Lines<'a> {
             end = next + 1;
         }
         top..end
+    }
+
+    /// Whether a row names columns although values stand above it: its words differ, and three of
+    /// them or more stand above most values. In a form, words in brackets explain what stands above.
+    fn stands_out(&self, row: usize) -> bool {
+        if row + 1 >= self.cells.len() || !self.can_name(row) || self.notes(row) {
+            return false;
+        }
+        let line = self.own(row);
+        let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
+        let remarks =
+            (words.iter()).filter(|w| w.starts_with(['(', '（']) && w.ends_with([')', '）']));
+        let remarks = remarks.count();
+        words.sort_unstable();
+        words.dedup();
+        // A merged name counts once, however many columns it covers.
+        let (mut names, mut without) = (Vec::new(), 0);
+        for (column, what) in self.above(row, row + 1) {
+            match over(&self.cells[row], column) {
+                Some(cell) if matches!(what, Above::Name | Above::Group) => names.push(cell.column),
+                _ => without += 1,
+            }
+        }
+        names.dedup();
+        names.len() > 2
+            && names.len() >= without * 3
+            && remarks * 2 < line.len()
+            && words.len() * 8 >= line.len() * 7
+            && !line.iter().any(|cell| cell.letter)
     }
 
     /// Whether a row says the same in two columns.
