@@ -213,6 +213,14 @@ TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
         ),
         (["File reference: V1.0\t29 March 2022", "Pump Care"], ""),
         (["To: all staff of the mill", "Pump Care"], ""),
+        # Nor is an entry of a list or the number of the first part, but a date can begin with a number.
+        (["- Oil the shaft", "- Look at the seals"], ""),
+        (["1. Care of Pumps", "Pump Care"], ""),
+        (["Care of Pumps", "a) Seals and shafts", "3 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "1. Introduction", "3 May 2023"], "Care of Pumps"),
+        (["Care of Pumps", "2 Scope and aim", "3 May 2023"], "Care of Pumps"),
+        (["Pflege der Pumpen", "3. Mai 2023", "Wir sind da."], "Pflege der Pumpen 3. Mai 2023"),
+        (["25 years of pumps", "Oil it."], "25 years of pumps"),
         # The remark of a reader is none of the title.
         (
             ["Pump Care Forum", "**Comment (Ann Lee):** Still true in 2023", "3 May 2023"],

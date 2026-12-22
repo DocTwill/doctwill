@@ -34,6 +34,8 @@ _ENDS = (".", ",", ";", ":", "!", "?", "。", "，", "；", "：", "！", "？")
 _LABEL = re.compile(r"(?:\S+\s+){0,2}\S*[:：](?:\s|$)")
 # A title and its second part: `Taking Part: England's survey of sport`, but not `File reference: V1.0 of 29 March`
 _PARTS = re.compile(r"\S+\s+[^:：]*[:：]\s*(?:[^\s\d]+\s+){2}[^\s\d]")
+# An entry of a list, or the number of the first part
+_ENTRY = re.compile(r"(?:[-–•]|\(?(?:\d{1,3}(?:\.\d+)*|[A-Za-z]|[ivx]+)[.)])\s")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 _COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 # A title takes at most this share of the text that an encoder averages, so that it cannot outweigh a
@@ -61,26 +63,29 @@ def title(doc, graph) -> str:
 
 
 def _typed(opening):
-    """The short lines at the top of a document without a heading, up to the first text, table, label or heading
-    of a part, which is often one word, such as "Contents"."""
+    """The short lines at the top of a document without a heading, up to the first text, table, list, label or
+    heading of a part, which is often one word, such as "Contents"."""
     lines = []
     for b in opening:
         text = _plain(b.text)
         # The remark of a reader beside the title is no part of it.
         if not any(map(str.isalnum, text)) or _COMMENT.match(b.text.strip()):
             continue
+        dated = _YEAR.search(text)
+        entry = not dated and (_ENTRY.match(text) or lines and text[0].isdigit())
         part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
             b.kind != "text"
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
+            or entry
             or part
         ):
             break
         label = _LABEL.match(text) and not (not lines and _PARTS.match(text))
         # The date tells the minutes of one meeting from those of the next.
-        if not label or lines and _YEAR.search(text):
+        if not label or lines and dated:
             lines.append(text)
         if label or len(lines) == _LINES:
             break
