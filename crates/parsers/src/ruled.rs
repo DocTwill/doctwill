@@ -272,6 +272,9 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
         width: xs[nc] - xs[0],
         height: ys[0] - ys[nr],
     };
+    if squared_paper(v, &xs, texts, &bbox) {
+        return None;
+    }
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
     for r in 0..nr {
@@ -415,6 +418,43 @@ fn build(h: &[Edge], v: &[Edge], texts: &[Text], limit: usize, page: &[Edge]) ->
         fields: values,
         merges,
     })
+}
+
+// Text is written on squared paper without regard to its lines, so they pass
+// through the letters of its words. A rule of a table stands between the words
+// of its cells, and one of a form with a box for each letter between letters.
+// The invisible text of a scan does not count: its places are not exact.
+fn squared_paper(v: &[Edge], xs: &[f32], texts: &[Text], bbox: &Rect) -> bool {
+    let (mut words, mut crossed) = (0, 0);
+    let inside = texts.iter().filter(|(p, _)| bbox.contains_point(p));
+    for s in inside
+        .map(|t| t.1)
+        .filter(|s| s.rotation_degrees == 0. && !s.is_invisible)
+    {
+        let (em, y) = (s.font_size, s.bbox.y + 0.25 * s.font_size);
+        let widths = (s.char_widths.len() == s.text.chars().count()).then_some(&s.char_widths);
+        let even = s.bbox.width / s.text.chars().count().max(1) as f32;
+        let (mut x, mut word, mut cut) = (s.bbox.x, false, false);
+        for (i, c) in s.text.chars().chain([' ']).enumerate() {
+            let width = widths.map_or(even, |w| w.get(i).copied().unwrap_or(0.));
+            if c.is_whitespace() {
+                words += usize::from(word);
+                crossed += usize::from(cut);
+                (word, cut) = (false, false);
+            } else {
+                word = true;
+                // Behind a letter can stand the blank to the next box.
+                let (from, to) = (x + 0.1 * em, x + width.min(0.6 * em) - 0.1 * em);
+                let first = xs.partition_point(|a| *a <= from);
+                cut |= xs[first..]
+                    .iter()
+                    .take_while(|a| **a < to)
+                    .any(|a| drawn(v, *a, y));
+            }
+            x += width;
+        }
+    }
+    crossed * 2 > words
 }
 
 // A rule can be missing between the rows of one column. The lines there are
