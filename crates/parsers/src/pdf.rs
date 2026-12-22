@@ -533,7 +533,7 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
 }
 
 /// What the library reads of a page before anything is decided about it.
-struct View {
+struct View<'p> {
     assumed_size: bool,
     media: (f32, f32, f32, f32),
     spans: Vec<TextSpan>,
@@ -547,16 +547,19 @@ struct View {
     plain: bool,
     /// A text of the page and its last steps, if they were done ahead.
     finish: Option<(String, Finish)>,
+    /// The pictures of the page, if they are asked for.
+    pictures: Option<doctwill_pdf::Result<Vec<PdfImageHandle<'p>>>>,
 }
 
-impl View {
+impl<'p> View<'p> {
     /// With `notes` the page is also written as far as it needs no other one.
     fn of(
-        pdf: &PdfDocument,
+        pdf: &'p PdfDocument,
         i: usize,
         ruled: bool,
         cells: usize,
         notes: Option<&links::Annotations>,
+        pictures: bool,
     ) -> Result<Self> {
         let declared = pdf.page_media_box(i).map_err(invalid)?;
         let media = declared.unwrap_or(PdfDocument::LETTER);
@@ -599,6 +602,7 @@ impl View {
             text,
             plain,
             finish,
+            pictures: pictures.then(|| pdf.page_image_handles(i)),
         })
     }
 }
@@ -837,17 +841,16 @@ fn prepare(pdf: PdfDocument, pages: usize, actual: bool, limits: &Limits) -> Pre
 }
 
 fn visible_pictures<'a>(
-    pdf: &'a PdfDocument,
+    mut images: Vec<PdfImageHandle<'a>>,
     layers: &super::pdf_layers::Layers<'_>,
     page: usize,
-) -> doctwill_pdf::Result<Vec<PdfImageHandle<'a>>> {
-    let mut images = pdf.page_image_handles(page)?;
+) -> Vec<PdfImageHandle<'a>> {
     // A hidden picture cannot set the resolution of the visible page.
     if let Some(hidden) = layers.hidden(page, &images) {
         let mut gone = hidden.into_iter();
         images.retain(|_| !gone.next().unwrap_or(false));
     }
-    Ok(images)
+    images
 }
 
 /// Draw the same full pages as OCR. PNG export has no place for partial
@@ -887,7 +890,8 @@ pub(super) fn render_pages(
             None => {
                 let (x, y, x2, y2) = pdf.get_page_media_box(i).map_err(invalid)?;
                 let (spans, _) = pdf.layout_spans(i).map_err(invalid)?;
-                let images = visible_pictures(pdf, &layers, i).unwrap_or_default();
+                let images = pdf.page_image_handles(i).unwrap_or_default();
+                let images = visible_pictures(images, &layers, i);
                 page_dpi(&spans, &images, (x2 - x, y2 - y), limits.max_pixels)
             }
         };
@@ -964,7 +968,8 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let cells = out.limits.max_cells;
     let notes = links::Annotations::of(pdf);
     let ahead = Some(&notes).filter(|_| steady && pages >= super::pdf_ahead::MIN_PAGES);
-    let view = |i: usize| View::of(pdf, i, ruled, cells, ahead);
+    let pictures = session.media() || session.options.image_references || estimate;
+    let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
     super::pdf_ahead::in_order(pages, steady, view, |view| {
         write(
             out,
@@ -978,14 +983,14 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     })
 }
 
-fn write(
+fn write<'p>(
     out: &mut Builder,
     session: &mut Session,
-    document: &super::pdf_upright::Upright,
+    document: &'p super::pdf_upright::Upright,
     pages: usize,
     (corners, notes): (&[(f32, f32)], &links::Annotations),
     bounded: super::pdf_budget::Reduced<'_>,
-    view: &mut dyn FnMut(usize) -> Result<View>,
+    view: &mut dyn FnMut(usize) -> Result<View<'p>>,
 ) -> Result<()> {
     let super::pdf_upright::Upright {
         pdf,
@@ -1071,6 +1076,7 @@ fn write(
             text: md,
             plain,
             finish,
+            pictures: handles,
         } = view(i)?;
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
@@ -1122,8 +1128,8 @@ fn write(
         let shows = empty.then(|| super::without_text::page(pdf, i));
         let blank = shows == Some(Shows::Nothing);
         let mut pictures = Vec::new();
-        if session.media() || session.options.image_references || estimate {
-            match visible_pictures(pdf, &layers, i) {
+        if let Some(handles) = handles {
+            match handles.map(|all| visible_pictures(all, &layers, i)) {
                 Ok(images) => pictures = images,
                 Err(_) => {
                     session.incomplete = true;
@@ -2183,6 +2189,17 @@ mod tests {
 
     /// Two columns of lines, and a page with a ruled table.
     #[test]
+    fn the_pictures_of_a_page_are_found_by_the_thread_that_reads_it() {
+        let picture = "q 40 0 0 30 100 200 cm BI /W 1/H 1/CS/G/BPC 8 ID x EI Q";
+        let pdf = super::super::pdf_update::sample::pages(&[(String::new(), picture.into())], &[]);
+        let view = |asked| View::of(&pdf, 0, true, 1000, None, asked).unwrap().pictures;
+        assert!(view(false).is_none());
+        let found = view(true).unwrap().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bbox, Rect::new(100., 200., 40., 30.));
+    }
+
+    #[test]
     fn a_page_is_finished_by_the_thread_that_reads_it() {
         let show = |x: f32, y: f32, text: &str| format!("BT /F 10 Tf {x} {y} Td ({text}) Tj ET ");
         let column = |x, name| {
@@ -2214,7 +2231,7 @@ mod tests {
             &[font],
         );
         let notes = links::Annotations::of(&pdf);
-        let view = |i, notes| View::of(&pdf, i, true, 1000, notes).unwrap();
+        let view = |i, notes| View::of(&pdf, i, true, 1000, notes, false).unwrap();
         assert!(view(0, None).finish.is_none());
         let View {
             spans,
