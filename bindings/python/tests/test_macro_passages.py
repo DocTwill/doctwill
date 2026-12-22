@@ -894,3 +894,26 @@ End Sub"""
     assert [line for line in index.split("\n") if "rota is on its way" in line] == [
         "shows a message “The rota is on its way to the crew”"
     ]
+
+
+def test_the_names_in_the_steps_can_be_found_by_their_words(tmp_path):
+    # People ask for the unit price, while the code says `unitPrice`. Who knows the name finds it as well.
+    steps = [
+        "Sub Prices()",
+        "    Dim unitPrice As Double, stock_level As Long, i As Long",
+        '    unitPrice = Worksheets("Raw_Data").Range("B2").Value',
+        '    stock_level = Worksheets("Raw_Data").Range("C2").Value',
+        '    Worksheets("Offer").Range("B4").Value = unitPrice * stock_level',
+        '    Worksheets("Offer").PageSetup.Orientation = xlLandscape',
+        '    MsgBox "Written by priceList"',
+    ]
+    for name, more in (("short", []), ("long", [f'    MsgBox "Offer {n} is on its way"' for n in range(90)])):
+        path = tmp_path / f"{name}.xlsm"
+        path.write_bytes(macro_book(modules(("Offers", "Module", "\n".join([*steps, *more, "End Sub"])))))
+        (doc,) = doctwill.ingest(path)
+        ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+        assert (len(proc.units) > 1) == bool(more)
+        for text in (index, proc.units[0]["text"]):
+            assert "sets unitPrice to " in text
+            (said,) = [line for line in text.split("\n") if "unit price" in line]
+            assert set(said.split(", ")) == {"unit price", "stock level", "raw data", "page setup"}

@@ -23,6 +23,9 @@ _OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
 _BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
 _QUOTED = re.compile(r"(“[^”]*”)")
 _COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
+# A name that code writes as one word, and a constant of Excel or Office, which is no name of the author's.
+_CODE = re.compile(r"(?<!\w)(?:[A-Za-z]\w*[a-z0-9][A-Z]\w*|[A-Za-z]+\d*_\w+)(?!\w)")
+_CONSTANT = re.compile(r"(?:xl|mso|wd|ol|vb|pp|ad)[A-Z]")
 # Conditions without words of their own: the step stands behind an early exit, or nothing tells what is tested.
 _NO_WORDS = {"if this branch is taken", "if the condition holds"}
 # A step in the description of a macro, with the line of the code at its end.
@@ -48,6 +51,14 @@ def _spoken(name):
     mixed = not name.isupper()
     words = [word if mixed and len(word) > 1 and word.isupper() else word.lower() for word in words if word]
     return " ".join(words) if len(words) > 1 else ""
+
+
+def _told_names(lines):
+    """The names in these lines in words, each once: `last row, unit price` for `lastRow` and `unit_price`. Texts in
+    quotes are words already. The lines keep the names as the code writes them, for a search with the exact name."""
+    plain = " ".join(part for line in lines for part in _QUOTED.split(line)[::2])
+    said = [_spoken(name) for name in dict.fromkeys(_CODE.findall(plain)) if not _CONSTANT.match(name)]
+    return ", ".join(dict.fromkeys(filter(None, said)))
 
 
 def _brief(text, seen_sheets=None):
@@ -132,11 +143,12 @@ def _view(proc, procedures):
             if helper is not proc and helper["steps"]:
                 lines.append(_brief(helper["summary"], seen_sheets))
             expanded.add(step["target"])
+    told = _told_names(lines)
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
             lines.append(_ANCHOR.sub(" on sheet ", start))
-    lines += _names(proc["module"], proc["name"])
-    return "\n".join(dict.fromkeys(lines))
+    lines += [*_names(proc["module"], proc["name"]), told]
+    return "\n".join(dict.fromkeys(filter(None, lines)))
 
 
 def _names(module, name):
@@ -160,7 +172,8 @@ def stretch_view(text):
             names = _names(module, name)
         elif line.startswith("Starts ") and line != "Starts from Excel’s Macros dialog":
             starts.append(_ANCHOR.sub(" on sheet ", line[len("Starts ") :]))
-    return "\n".join(dict.fromkeys([*steps, *starts, *names])) if steps else ""
+    lines = [*steps, *starts, *names, _told_names(steps)]
+    return "\n".join(dict.fromkeys(filter(None, lines))) if steps else ""
 
 
 def macro_index(chunks, lookup, measure, budget):
