@@ -2987,6 +2987,9 @@ const MAX_SIGNS_BESIDE_WORD: usize = 8;
 /// A sign and the next run of its line stand at most this many ems apart, as
 /// the dash and the text of an item do.
 const SIGN_REACH: f32 = 3.0;
+/// Between a bar and a word that it belongs to lies a blank at most, also the wide
+/// one of a font whose letters are all alike.
+const BAR_REACH: f32 = 0.7;
 
 /// The size of the smaller letters. A speck that a reader of scans takes for a
 /// sign can be nine times as large as the words, and it reaches no word of theirs.
@@ -3138,8 +3141,26 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         (None, Some(at)) => (at, 1),
         (None, None) => return false,
     };
-    if matches!(text, "|" | "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
+    if matches!(text, "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
         return false;
+    }
+    // A bar at the end of a line parts its last word from the first one of the next
+    // line, or ends a value as in "|x|". The edge of a box stands farther from words.
+    if text.starts_with('|') {
+        let Some(next) = beside(sorted, sign, idx, step).map(|n| &sorted[n].span) else {
+            return false;
+        };
+        let gap = (sign.bbox.x - next.bbox.right()).max(next.bbox.x - sign.bbox.right());
+        let (before, after) = if step < 0 { (next, sign) } else { (sign, next) };
+        let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
+            - after.text.trim_start_matches(' ').len();
+        let gap = gap / small_em(sign, next) + 0.25 * blanks as f32;
+        if gap > BAR_REACH {
+            return false;
+        }
+        if gap <= 0.12 {
+            return true;
+        }
     }
     // The same sign at the other end of the line.
     for _ in 0..2 * MAX_SIGNS_BESIDE_WORD {
