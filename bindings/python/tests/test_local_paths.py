@@ -670,9 +670,11 @@ def test_a_name_of_a_file_stays_whatever_else_happens_to_its_variable(tmp_path):
     )
     code = (
         'Sub Run()\n  Workbooks.Open Below("Maria Zebra") & "a.xlsm"\n  Kill Below("Plan 2026.xlsm")\n'
-        '  n = "Plan " & Range("B1") & ".xlsm"\n  Kill Below(n)\nEnd Sub'
+        '  n = "Plan " & Range("B1") & ".xlsm"\n  Kill Below(n)\n'
+        '  who = "zebra.old"\n  Workbooks.Open Environ("USERPROFILE") & "\\" & who & "\\b.xlsm"\nEnd Sub'
     )
     text = told(with_macros(tmp_path, ("Places", below), code))
+    assert "sets who to “[folder]”" in text, text
     assert "opens the file Below(“[folder]”) & “a.xlsm”" in text, text
     assert "deletes the file Below(“Plan 2026.xlsm”)" in text, text
     assert "sets n to “Plan ” & B1 in the active workbook & “.xlsm”" in text, text

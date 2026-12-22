@@ -6,7 +6,9 @@
 //! with a path says whether it names a file or a folder. Who reads the code collects the texts that
 //! it joins and where they go. Then `solve` finds out first what each name holds, and after that
 //! where it stands in a path.
-use super::{Change, FOLDER, Last, Piece, Value, ended, is_ending, joined, local, opens, root};
+use super::{
+    Change, FOLDER, Last, Piece, Value, document, ended, is_ending, joined, local, opens, root,
+};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -254,15 +256,20 @@ pub(crate) fn begins(parts: &[Part]) -> bool {
 }
 /// Whether they end like the name of a file.
 fn ends(parts: &[Part]) -> bool {
-    let mut end = String::new();
-    for part in parts.iter().rev() {
-        match part {
-            Part::Text(text) => end.insert_str(0, text),
-            Part::Value(value) if end.is_empty() => return value.named,
-            _ => break,
-        }
+    match parts.last() {
+        Some(Part::Value(value)) => value.named,
+        _ => ended(&end(parts)),
     }
-    ended(&end)
+}
+/// The text behind the last value of joined ones.
+fn end(parts: &[Part]) -> String {
+    let texts = parts.iter().rev().map_while(|part| match part {
+        Part::Text(text) => Some(&**text),
+        Part::Value(_) => None,
+    });
+    let mut texts: Vec<_> = texts.collect();
+    texts.reverse();
+    texts.concat()
 }
 
 /// Whether a text says something besides folders.
@@ -326,10 +333,11 @@ pub(crate) fn place(facts: Facts, parts: &[Part]) -> Option<(Stands, Last)> {
     if own || !begins(parts) && parts.iter().any(no_name) {
         return Some((Stands::Alone, Last::Unknown));
     }
-    // The name of a file is one, whatever else happens to its variable.
-    let named = ends(parts);
+    // The name of a file is one, whatever else happens to its variable. Between folders only that
+    // of a document is, since `maria.old` can be one of them.
+    let named = facts.has(Among) && document(&end(parts));
     let last = match (facts.has(Folder), facts.has(File)) {
-        (true, false) if !named => Last::Folder,
+        (true, false) if !ends(parts) => Last::Folder,
         (false, true) => Last::File,
         _ => Last::Unknown,
     };

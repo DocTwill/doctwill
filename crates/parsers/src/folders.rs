@@ -898,8 +898,9 @@ pub(crate) fn is_ending(s: &str) -> bool {
     let short = |s: &str| s.len() < 9 && s.chars().all(|c| c.is_ascii_alphanumeric());
     ending(s) || s.strip_prefix('.').is_some_and(short)
 }
-fn document(name: &str) -> bool {
-    let end = name.rsplit('.').next().unwrap_or_default();
+/// Whether it ends like that of a document. Folders have other endings: `maria.old`.
+pub(crate) fn document(name: &str) -> bool {
+    let end = name.rsplit_once('.').map_or("", |(_, end)| end);
     let known = DOCUMENTS
         .iter()
         .any(|known| known.eq_ignore_ascii_case(end));
