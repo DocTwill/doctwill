@@ -67,6 +67,26 @@ def test_the_first_group_of_several_is_no_header(tmp_path):
         assert f"{label} | {task} | {name}" in lines
 
 
+def test_a_row_below_a_blank_one_keeps_its_label_and_its_names(tmp_path):
+    names = "Area|Task|Who|Since|Until|Hours|Cost|Note"
+    rows = [
+        names,
+        "Yard|Sweep the gate|Dahl|May|June|12|140|",
+        "|Oil the hinges|Berg|May|July|3|45|twice",
+        "",
+        "|Paint the fence|Holm",
+        "",
+        "Mill|Grind the rye|Lind|June|July|30|310|",
+    ]
+    lines = passages(tmp_path / "a.xlsx", rows, [(1, 0, 4, 0)], bold=[0])
+    [line] = [line for line in lines if "Paint the fence" in line]
+    assert "Yard" in line
+    # Without the label, nothing says that the names speak about a line that stands apart.
+    lines = passages(tmp_path / "b.xlsx", rows, [(1, 0, 2, 0)], bold=[0])
+    [line] = [line for line in lines if "Paint the fence" in line]
+    assert "Yard" not in line
+
+
 def test_names_beside_a_label_stay_names(tmp_path):
     rows = ["Sites|Region|Net|Gross", "|North|5|6", "|South|7.5|8", "|West|9|10"]
     lines = passages(tmp_path / "a.xlsx", rows, [(0, 0, 3, 0)], bold=[0])
