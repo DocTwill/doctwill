@@ -817,15 +817,19 @@ mod tests {
         prepare(&prepared, 1);
         let spans = read(&prepared);
         assert_eq!(spans, read(&wide()));
-        // The library takes the second font for the first, unless somebody
-        // else has loaded it before.
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans[0].1.width, spans[1].1.width);
-        let other = wide();
-        for id in [5, 8] {
-            let font = Object::Reference(ObjectRef::new(id, 0));
-            other.get_or_load_font_for_rendering(&font).unwrap();
+        // Each font keeps its own widths, whichever is loaded first.
+        let widths: Vec<_> = spans.iter().map(|(_, area)| area.width).collect();
+        assert!(
+            matches!(widths[..], [a, b] if (a - 18.).abs() < 0.01 && (b - 32.4).abs() < 0.01),
+            "{widths:?}"
+        );
+        for order in [[5, 8], [8, 5]] {
+            let other = wide();
+            for id in order {
+                let font = Object::Reference(ObjectRef::new(id, 0));
+                other.get_or_load_font_for_rendering(&font).unwrap();
+            }
+            assert_eq!(read(&other), spans);
         }
-        assert_ne!(read(&other), spans);
     }
 }
