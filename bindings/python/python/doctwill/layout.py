@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -822,6 +823,37 @@ def _parallel_sections(items):
     return ordered
 
 
+# The blocks before a heading that can stand beside it. A page can have any number of them.
+_BESIDE = 64
+
+
+@dataclass
+class _Heading:
+    """A heading in force. In the right column of a page it does not head what stands below both columns."""
+
+    level: int
+    id: str
+    page: int | None = None
+    box: list | None = None
+    # The right edge of the column on its left.
+    column: float | None = None
+    # A paragraph below both columns has ended it for the rest of its page.
+    ended: bool = False
+
+    def look(self, near):
+        """Find text of more lines than the heading beside it. A title above the whole page has none, though
+        the text below is wider than the title too."""
+        left, top, _, bottom = self.box
+        for _, t, right, b in near:
+            if right <= left and t <= (top + bottom) / 2 <= b and b - t > 1.5 * (bottom - top):
+                self.column = right
+
+    def over(self, box):
+        """Whether a paragraph below the heading stands below the column on its left too."""
+        left, top, right, _ = box
+        return self.column is not None and left < self.column and right > self.box[2] and top >= self.box[3]
+
+
 def _pages(graph, path, ocr, native=None):
     from doctwill import Loader
     from doctwill.compat import UnifiedDocumentLoader, as_document
@@ -838,6 +870,8 @@ def _pages(graph, path, ocr, native=None):
     result = {"content": doc.json_content}
     stack = []
     last = None
+    # The places of the last texts of a PDF page.
+    place, near = None, deque(maxlen=_BESIDE)
     items = result["content"]
     if pdf:
         items = _parallel_sections(items)
@@ -850,24 +884,30 @@ def _pages(graph, path, ocr, native=None):
             loc["bbox_pt"] = item["bbox"]
         if item.get("marker"):
             text = f"{item['marker']} {text}"
+        if stack and stack[-1].ended and stack[-1].page != item["page"]:
+            # The text of the column goes on.
+            stack[-1].ended = False
         if kind in {"title", "section"}:
             level = int(item.get("level") or (1 if kind == "title" else 2))
-            while stack and stack[-1][0] >= level:
+            while stack and (stack[-1].level >= level or stack[-1].ended):
                 stack.pop()
             kind = "heading"
+        box = loc.get("bbox_pt") if pdf else None
+        if box and place != item["page"]:
+            place = item["page"]
+            near.clear()
+        if kind == "normal" and box and len(stack) > 1 and stack[-1].page == place and stack[-1].over(box):
+            stack[-1].ended = True
         # A Word header or footer stands in the flow of its section, under the heading in force
         # there; it is never a heading itself.
-        parent = stack[-1][1] if stack else None
-        if pdf and kind == "normal" and len(stack) > 1 and loc.get("bbox_pt"):
-            # A full-width paragraph below two columns closes the column heading.
-            left, _, right, _ = loc["bbox_pt"]
-            box = stack[-1][2]
-            if box and left < box[0] - 20 and right > box[2]:
-                stack.pop()
-                parent = stack[-1][1]
-        block = graph.add(kind, text, loc, parent)
+        above = stack[-2:-1] if stack and stack[-1].ended else stack[-1:]
+        block = graph.add(kind, text, loc, above[0].id if above else None)
         if kind == "heading":
-            stack.append((level, block, loc.get("bbox_pt")))
+            stack.append(_Heading(level, block, item["page"], box))
+            if box:
+                stack[-1].look(near)
+        if box and kind != "image":
+            near.append(box)
         if last and last.source.get("page", last.source.get("page_hint")) == item["page"]:
             if kind == "caption" and last.kind in {"image", "table", "image_description"}:
                 graph.link(last.id, "caption", block)
