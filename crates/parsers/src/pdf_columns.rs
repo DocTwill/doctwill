@@ -5,7 +5,8 @@
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
 use super::paint::{Cell, Group, Piece, Row, cell_text};
-use doctwill_core::Merge;
+use doctwill_core::{Merge, Shown};
+use std::ops::Range;
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
@@ -126,6 +127,124 @@ fn place(c: &Cell, cols: &[Column]) -> (usize, usize) {
     (near, near)
 }
 
+/// The spaces between fields that stand next to each other in a row.
+pub(super) struct Gaps(Vec<(f32, f32)>);
+
+impl Gaps {
+    /// Of these pairs, each the end of a field and the beginning of the next one.
+    pub fn new(pairs: impl Iterator<Item = (f32, f32)>) -> Self {
+        let mut gaps: Vec<_> = pairs.collect();
+        gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // From right to left, the first beginning so far.
+        let mut first = f32::MAX;
+        for gap in &mut gaps {
+            first = first.min(gap.1);
+            gap.1 = first;
+        }
+        Self(gaps)
+    }
+
+    /// Whether a field covers one of them and more than `least` on both sides.
+    pub fn under(&self, x0: f32, x1: f32, least: f32) -> bool {
+        let n = self.0.partition_point(|gap| gap.0 - x0 > least);
+        n > 0 && x1 - self.0[n - 1].1 > least
+    }
+}
+
+/// The parts of a run which holds the values of several columns: the column and the words of
+/// each. A producer can paint all values of a row in one run, with blanks between them. Every
+/// word comes with the only column that it stands over. A title has words over the columns, and a
+/// number with a blank in it two over one.
+pub(super) fn parted(words: &[(&str, Option<usize>)]) -> Option<Vec<(usize, Range<usize>)>> {
+    let mut parts: Vec<(usize, Range<usize>)> = Vec::new();
+    for (i, &(_, column)) in words.iter().enumerate() {
+        let at = column?;
+        match parts.last_mut() {
+            Some((last, _)) if *last > at => return None,
+            Some((last, part)) if *last == at => part.end = i + 1,
+            _ => parts.push((at, i..i + 1)),
+        }
+    }
+    let shown = |text: &str| Shown::of(text.trim_end_matches('*'));
+    let mut values = 0;
+    for (_, part) in &parts {
+        let part: Vec<&str> = words[part.clone()].iter().map(|word| word.0).collect();
+        let one = match shown(&part.join(" ")) {
+            Shown::Text => false,
+            // "31.1.2024 12:30" is one date, and "9.1 12.4" is two numbers.
+            Shown::Date => part.iter().any(|word| shown(word) == Shown::Date),
+            _ => true,
+        };
+        if one {
+            values += 1;
+        } else if part
+            .iter()
+            .filter(|word| shown(word) != Shown::Text)
+            .nth(1)
+            .is_some()
+        {
+            return None;
+        }
+    }
+    (values >= 2 && values * 3 >= parts.len() * 2).then_some(parts)
+}
+
+/// The rows with each value of a run over several columns in a field of its own, if there is such
+/// a run. The other rows show where the columns are.
+pub(super) fn divided<'a>(rows: &[Row<'a>]) -> Option<Vec<Row<'a>>> {
+    let run = |c: &Cell| matches!(&c.lines[..], [line] if line.counts());
+    if !rows.iter().flat_map(|r| &r.cells).any(run) {
+        return None;
+    }
+    let pairs = rows.iter().flat_map(|r| r.cells.windows(2));
+    let gaps = Gaps::new(pairs.map(|pair| (pair[0].x1, pair[1].x0)));
+    let least = |c: &Cell| 0.15 * c.em();
+    let over = |c: &Cell| run(c) && gaps.under(c.x0, c.x1, least(c));
+    let others = rows.iter().map(|r| Row {
+        cells: r.cells.iter().filter(|c| !over(c)).cloned().collect(),
+    });
+    let columns = columns(&others.collect::<Vec<_>>())?;
+    let parts = |c: &Cell<'a>| {
+        let words = c.lines[0].words()?;
+        let texts: Vec<String> = words.iter().map(Piece::text).collect();
+        let only = |word: &Piece| {
+            let under = |k: &Column| word.x1.min(k.x1) - word.x0.max(k.x0) > least(c);
+            let mut under = (0..columns.len()).filter(|&k| under(&columns[k]));
+            under.next().filter(|_| under.next().is_none())
+        };
+        let places = texts.iter().map(|t| t.as_str()).zip(words.iter().map(only));
+        let parts = parted(&places.collect::<Vec<_>>())?;
+        let field = |(at, part): (usize, Range<usize>)| {
+            let bits = words[part].iter().flat_map(|word| word.bits.clone());
+            (at, Cell::of(vec![c.lines[0].with(bits.collect())]))
+        };
+        Some(parts.into_iter().map(field).collect::<Vec<_>>())
+    };
+    let mut any = false;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let mut cells = Vec::with_capacity(r.cells.len());
+        for (i, c) in r.cells.iter().enumerate() {
+            // No other field of the row stands over one of the columns.
+            let free = |parts: &Vec<(usize, Cell)>| {
+                let before = i.checked_sub(1).map(|i| place(&r.cells[i], &columns).1);
+                let after = r.cells.get(i + 1).map(|next| place(next, &columns).0);
+                before.is_none_or(|k| k < parts[0].0)
+                    && after.is_none_or(|k| k > parts[parts.len() - 1].0)
+            };
+            match over(c).then(|| parts(c)).flatten().filter(free) {
+                Some(parts) => {
+                    any = true;
+                    cells.extend(parts.into_iter().map(|part| part.1));
+                }
+                None => cells.push(c.clone()),
+            }
+        }
+        out.push(Row { cells });
+    }
+    any.then_some(out)
+}
+
 /// What the rows of a band are.
 pub(super) enum Grid {
     /// A table.
@@ -235,11 +354,15 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
     // The checks of a page are limited, so that work stays linear.
     let mut checks = 64;
     for g in groups {
-        if let Some(head) = out.last().filter(|head| checks > 0 && heads(head, &g)) {
+        let head = out.last().filter(|head| checks > 0 && above(head, &g));
+        // Values of one run are not under one name.
+        let parted = head.and_then(|_| divided(&g.rows));
+        let body = parted.as_deref().unwrap_or(&g.rows);
+        if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
-            let rows: Vec<Row> = head.rows.iter().chain(&g.rows).cloned().collect();
+            let rows: Vec<Row> = head.rows.iter().chain(body).cloned().collect();
             // The rows are a table without the header, and still one with it.
-            if table(&g.rows).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
+            if table(body).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
                 out.pop();
                 out.push(Group::of(g.axis, rows));
                 continue;
@@ -259,20 +382,21 @@ fn table(rows: &[Row]) -> Option<usize> {
     (whole && matches!(grid, Some(Grid::Table(_)))).then_some(from)
 }
 
-/// Whether the last row of a group names the columns of the group painted next:
-/// it stands just above, and each of its fields over a column of its own, none
-/// of them over the first one.
-fn heads(head: &Group, body: &Group) -> bool {
+/// Whether the last row of a group has several fields and stands just above the group painted next.
+fn above(head: &Group, body: &Group) -> bool {
     let (Some(row), Some(next)) = (head.rows.last(), body.rows.first()) else {
         return false;
     };
     let em = row.em().max(next.em());
     let drop = row.low() - next.top();
-    if head.axis != body.axis || row.cells.len() < 2 || !(0.45 * em..4.5 * em).contains(&drop) {
-        return false;
-    }
+    head.axis == body.axis && row.cells.len() > 1 && (0.45 * em..4.5 * em).contains(&drop)
+}
+
+/// Whether a row names the columns of the rows below: each of its fields stands over a column of
+/// its own, none of them over the first one.
+fn names(row: &Row, body: &[Row]) -> bool {
     // The nearest rows show the columns, so that work stays linear.
-    let Some(columns) = columns(&body.rows[..body.rows.len().min(40)]) else {
+    let Some(columns) = columns(&body[..body.len().min(40)]) else {
         return false;
     };
     let mut free = 1;
@@ -590,4 +714,51 @@ pub(super) fn stacked(groups: &[Group]) -> bool {
         }
         shared >= 3 && shared * 10 >= a.rows.len().min(b.rows.len()) * 6
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_parted_only_between_values_over_columns_of_their_own() {
+        let parts = |text: &str, columns: &[Option<usize>]| {
+            let words: Vec<&str> = text.split(' ').collect();
+            let places: Vec<_> = words.iter().copied().zip(columns.iter().copied()).collect();
+            let part = |(at, part): (usize, Range<usize>)| (at, words[part].join(" "));
+            let parts = parted(&places)?;
+            Some(parts.into_iter().map(part).collect::<Vec<_>>())
+        };
+        let own = |parts: &[(usize, &str)]| {
+            let part = |(at, text): &(usize, &str)| (*at, text.to_string());
+            Some(parts.iter().map(part).collect::<Vec<_>>())
+        };
+        let at = |columns: &[usize]| columns.iter().copied().map(Some).collect::<Vec<_>>();
+        assert_eq!(
+            parts("9.1 – (12.4)", &at(&[1, 2, 4])),
+            own(&[(1, "9.1"), (2, "–"), (4, "(12.4)")])
+        );
+        assert_eq!(
+            parts("Owned houses 1.1 1.6", &at(&[0, 0, 1, 2])),
+            own(&[(0, "Owned houses"), (1, "1.1"), (2, "1.6")])
+        );
+        // A blank between the thousands.
+        assert_eq!(
+            parts("1 200 1 300", &at(&[1, 1, 2, 2])),
+            own(&[(1, "1 200"), (2, "1 300")])
+        );
+        // Two values over one column, a word over none, a title, one value, and columns that go
+        // back.
+        assert_eq!(parts("9.1 12.4 7.5", &at(&[1, 1, 2])), None);
+        assert_eq!(parts("154 1650 7.5", &at(&[1, 1, 2])), None);
+        let date = "31.1.2024 12:30 7.5";
+        assert_eq!(
+            parts(date, &at(&[1, 1, 2])),
+            own(&[(1, "31.1.2024 12:30"), (2, "7.5")])
+        );
+        assert_eq!(parts("9.1 12.4", &[Some(1), None]), None);
+        assert_eq!(parts("Loans of 1990 and 1994", &at(&[1, 2, 3, 4, 5])), None);
+        assert_eq!(parts("Total 12.4", &at(&[0, 1])), None);
+        assert_eq!(parts("9.1 12.4", &at(&[2, 1])), None);
+    }
 }
