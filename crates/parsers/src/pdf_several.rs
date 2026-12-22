@@ -65,7 +65,7 @@ pub(super) fn values(rows: &[Row]) -> Option<usize> {
     rows.iter().take(DEEP + 1).position(filled)
 }
 
-/// The rows from each head to the last values below it.
+/// The rows from each head to the last values below it, and the rows of words that go on below these.
 fn parts(rows: &[Row]) -> Vec<Range<usize>> {
     let texts: Vec<Vec<String>> = (rows.iter())
         .map(|r| r.cells.iter().map(cell_text).collect())
@@ -100,6 +100,12 @@ fn parts(rows: &[Row]) -> Vec<Range<usize>> {
         }
         Some(top)
     };
+    // A row with as many fields as the last values, each below its own, is of the same table.
+    let follows = |n: usize, last: usize| {
+        let (own, values) = (&rows[n].cells, &rows[last].cells);
+        let below = |(c, v): (&Cell, &Cell)| v.x0 < c.x1 && c.x0 < v.x1;
+        own.len() == values.len() && own.iter().zip(values).all(below)
+    };
     let mut out = Vec::new();
     let (mut from, mut last, mut count) = (0, 0, 0);
     for n in 0..rows.len() {
@@ -109,7 +115,8 @@ fn parts(rows: &[Row]) -> Vec<Range<usize>> {
             && named(n)
             && let Some(top) = head(n, last)
         {
-            out.push(from..last + 1);
+            let end = (last + 1..top).find(|&n| !follows(n, last));
+            out.push(from..end.unwrap_or(top));
             (from, count) = (top, 0);
         }
     }

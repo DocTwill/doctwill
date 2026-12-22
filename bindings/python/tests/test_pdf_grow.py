@@ -319,6 +319,29 @@ def test_a_row_of_words_begins_no_other_table(tmp_path):
     assert [tuple(row) for row in rows(content.content)] == runs
     assert len(content.tables) == 1
 
+def test_rows_of_words_at_its_end_stay_in_a_table_that_another_one_follows(tmp_path):
+    catch = [
+        ("Catch", "With ice", "Without ice"),
+        ("Herring", "–", "yes"),
+        ("Cod", "yes", "–"),
+        ("Eel", "yes", "no"),
+        ("Crab", "yes", "yes"),
+        ("Perch", "no", "yes"),
+    ]
+    account = [("", "2021", "2020", "2019"), *((*row, row[-1]) for row in ACCOUNT)]
+    path = tmp_path / "catch.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, row in enumerate(catch):
+        for x, field in zip([72, 250, 370], row):
+            page.drawString(x, 700 - 15 * i, field)
+    for i, row in enumerate(account):
+        fields(page, 600 - 15 * i, row, [330, 430, 520])
+    page.save()
+    content = doctwill.load(path)
+    assert [tuple(row) for row in rows(content.content)] == [*catch, *account]
+    assert len(content.tables) == 2
+
 
 def test_names_over_groups_of_columns_stand_in_a_short_table(tmp_path):
     names = [(72, "Place"), (148, "Town"), (225, "Place on the map"), (320, "Height")]
