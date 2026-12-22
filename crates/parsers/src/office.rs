@@ -12,6 +12,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_heads.rs"]
+mod heads;
 #[path = "office_held.rs"]
 pub(crate) mod held;
 #[path = "office_links.rs"]
@@ -62,7 +64,7 @@ mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
 use crate::{charts::Exchange, services::Session};
-use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
@@ -752,10 +754,11 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
-    if matches!(kind, Office::Doc | Office::Docx)
-        && let Some(last) = ir.sections.last_mut()
-    {
-        writer.set_aside(&mut last.elements);
+    if matches!(kind, Office::Doc | Office::Docx) {
+        if let Some(last) = ir.sections.last_mut() {
+            writer.set_aside(&mut last.elements);
+        }
+        heads::correct(&mut ir.sections);
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
@@ -806,7 +809,7 @@ fn read(
         }
         pictures::describe(&mut section.elements, slides);
         if count.is_some_and(|count| index < count) {
-            feet.part(index + 1, &mut section.elements, origins.get_mut(index));
+            feet.part(&mut section.elements, origins.get_mut(index));
         }
         let location = if count.is_some_and(|count| index >= count) {
             // Fixed text of the layouts and masters is on every slide.
@@ -829,7 +832,7 @@ fn read(
         } else {
             None
         };
-        let before = out.doc.blocks.len();
+        let (before, aside) = (out.doc.blocks.len(), feet.blocks);
         let mut ids = origins.get(index).into_iter().flatten();
         let holds = if writer.waits() {
             text::holds(&section.elements)
@@ -868,6 +871,7 @@ fn read(
             }
             let start = out.doc.blocks.len();
             render(out, session, &mut writer, item, source)?;
+            feet.element(index + 1, at, start..out.doc.blocks.len());
             if let Some(&Some(id)) = ids.next()
                 && out.doc.blocks.len() > start
             {
@@ -889,7 +893,9 @@ fn read(
         if kind == Office::Pptx {
             session.read_media(out, index + 1)?;
         }
-        if count.is_some_and(|count| index < count) && before == out.doc.blocks.len() {
+        // A slide that says only what the feet of others say has no text of its own.
+        let own = out.doc.blocks.len() - before - (feet.blocks - aside);
+        if count.is_some_and(|count| index < count) && own == 0 {
             silent.slide(index + 1, shows);
         }
     }
@@ -897,10 +903,7 @@ fn read(
     if kind == Office::Docx {
         session.read_media(out, 0)?;
     }
-    let feet = feet.into_values();
-    if !feet.is_empty() {
-        out.field("page_furniture", feet);
-    }
+    feet.report(out);
     if !shape_ids.is_empty() {
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
@@ -1112,6 +1115,7 @@ fn render_table(
             drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
+            text::mark_scripts(&mut cell.content);
             let section = Section {
                 elements: std::mem::take(&mut cell.content)
                     .into_iter()
@@ -1162,13 +1166,13 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), plain.into_owned());
+                    literals.insert((r + 1, column + 1), scripts::plain(&plain).into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
                     literals.insert(
                         (r + 1, column + 1),
-                        numbering::shown(&plain).trim().to_owned(),
+                        scripts::plain(numbering::shown(&plain).trim()).into_owned(),
                     );
                 }
             }

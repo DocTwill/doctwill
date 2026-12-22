@@ -517,10 +517,11 @@ impl PyDocument {
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
-    /// those of the table, and those of the sheet or file. `caption` holds the blocks of the caption
-    /// and `names` the names of the columns, where the caller knows them. With `lines`, each title
-    /// above the rows has a line of its own.
-    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, caption=None, names=None, lines=false))]
+    /// those of the table, and those of the sheet or file. With `unit`, the groups of columns of a
+    /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
+    /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
+    /// the rows has a line of its own.
+    #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, unit=0, caption=None, names=None, lines=false))]
     #[allow(clippy::too_many_arguments)]
     fn _table_passages(
         &self,
@@ -530,6 +531,7 @@ impl PyDocument {
         lead: &str,
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
+        unit: usize,
         caption: Option<Vec<usize>>,
         names: Option<Vec<String>>,
         lines: bool,
@@ -561,6 +563,7 @@ impl PyDocument {
             let style = doctwill::Style {
                 lead,
                 rule: true,
+                unit,
                 lines,
                 caption,
                 names: names.as_deref(),
@@ -1147,6 +1150,24 @@ fn _value_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString
     project(text, doctwill::workbook::value_text)
 }
 
+/// Raised and lowered figures without tags, `10³` for `10<sup>3</sup>`: the form of a title.
+#[pyfunction]
+fn _plain_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::plain_scripts)
+}
+
+/// The same as people type them, `10^3` and `m2`: the form of the text for a search.
+#[pyfunction]
+fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_scripts)
+}
+
+/// The same for a title, where the figures are `³` and `²` already, or for a text that may show it.
+#[pyfunction]
+fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::typed_title)
+}
+
 /// Use the Office reader's alternative text rule on worksheet drawings.
 #[pyfunction]
 fn written_description(text: &str) -> bool {
@@ -1295,6 +1316,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_before_ocr, m)?)?;
     m.add_function(wrap_pyfunction!(_formula_text, m)?)?;
     m.add_function(wrap_pyfunction!(_value_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_plain_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;

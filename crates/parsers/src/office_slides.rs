@@ -151,7 +151,7 @@ pub(super) fn arrange(
             let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
             let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
-            scene.part.clone_from(&name);
+            scene.enter(&name);
             let mut stage = Some((&mut scene, &mut *package));
             if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
                 let mut changed = drawn || updated.is_some();

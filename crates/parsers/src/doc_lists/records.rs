@@ -40,6 +40,8 @@ pub(super) struct Props {
     location: Option<u32>,
     character_style: Option<u16>,
     deleted: Option<bool>,
+    /// 1 for raised text, 2 for lowered text.
+    script: Option<u8>,
     huge: Option<u32>,
     /// The font and the code of a character inserted from a symbol font.
     pub symbol: Option<(u16, u16)>,
@@ -47,6 +49,10 @@ pub(super) struct Props {
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
     pub title: bool,
+    /// The style is Word's own for the names of tables and pictures.
+    pub caption: bool,
+    /// Where the lines stand: 1 is the middle.
+    pub place: Option<u8>,
     pub removed: bool,
     pub title_page: bool,
 }
@@ -65,6 +71,17 @@ impl Props {
             Some(true) => State::Deleted,
             _ if self.veiled() => State::Hidden,
             _ => State::Shown,
+        }
+    }
+
+    /// Whether a style raises its text or lowers it. None where it does neither, and where it also
+    /// says whether the text is shown.
+    pub fn script(self) -> Option<bool> {
+        match self.script {
+            _ if self.vanish.is_some() || self.deleted.is_some() => None,
+            Some(1) => Some(true),
+            Some(2) => Some(false),
+            _ => None,
         }
     }
 
@@ -108,6 +125,8 @@ impl Props {
         self.depth = self.depth.or(base.depth);
         self.outline = self.outline.or(base.outline);
         self.title |= base.title;
+        self.caption |= base.caption;
+        self.place = self.place.or(base.place);
         self.vanish = match self.vanish {
             None | Some(0x80) => base.vanish,
             Some(0x81) if base.vanish.is_none() => Some(0x81),
@@ -119,51 +138,70 @@ impl Props {
         self.binary = self.binary.or(base.binary);
         self.character_style = self.character_style.or(base.character_style);
         self.deleted = self.deleted.or(base.deleted);
+        self.script = self.script.or(base.script);
     }
 }
 
-/// [MS-DOC] §2.6. Each sprm gives its own operand size in spra. Do not
-/// search for opcodes in the bytes of another property's operand.
-pub(super) fn properties(mut data: &[u8]) -> Option<Props> {
-    let mut props = Props::default();
-    while data.len() >= 2 {
-        let code = word(take(&mut data, 2)?, 0)?;
+/// Calls `f` with the code of each property in `data` and the place of its operand. [MS-DOC] §2.6.
+/// Each sprm gives its own operand size in spra. Do not search for opcodes in the bytes of another
+/// property's operand.
+pub(super) fn each(data: &[u8], mut f: impl FnMut(u16, Range<usize>)) -> Option<()> {
+    let mut at = 0;
+    while data.len() - at >= 2 {
+        let code = word(data, at)?;
+        at += 2;
         let size = match code >> 13 {
             0 | 1 => 1,
             2 | 4 | 5 => 2,
             3 => 4,
-            6 if code == 0xd608 => usize::from(word(take(&mut data, 2)?, 0)?).checked_sub(1)?,
+            6 if code == 0xd608 => {
+                at += 2;
+                usize::from(word(data, at - 2)?).checked_sub(1)?
+            }
             6 => {
-                let n = take(&mut data, 1)?[0] as usize;
+                let n = usize::from(*data.get(at)?);
+                at += 1;
                 if code == 0xc615 && n == 255 {
                     // PChgTabsOperand with an extended tab-stop array.
-                    let add = 1 + 4 * usize::from(*data.first()?);
-                    add + 1 + 3 * usize::from(*data.get(add)?)
+                    let add = 1 + 4 * usize::from(*data.get(at)?);
+                    add + 1 + 3 * usize::from(*data.get(at + add)?)
                 } else {
                     n
                 }
             }
             _ => 3,
         };
-        let value = take(&mut data, size)?;
+        data.get(at..at + size)?;
+        f(code, at..at + size);
+        at += size;
+    }
+    Some(())
+}
+
+pub(super) fn properties(data: &[u8]) -> Option<Props> {
+    let mut props = Props::default();
+    each(data, |code, place| {
+        let value = &data[place];
         match code {
-            0x4600 => props.style = Some(word(value, 0)?),
-            0x460b => props.ilfo = Some(word(value, 0)? as i16),
+            0x4600 => props.style = word(value, 0),
+            0x460b => props.ilfo = word(value, 0).map(|id| id as i16),
             0x260a => props.depth = Some(value[0]),
             0x2640 => props.outline = Some(value[0]),
+            0x2403 | 0x2461 => props.place = Some(value[0]),
             0x2416 | 0x2417 => props.table |= value[0] != 0,
-            0x6645 | 0x6646 => props.huge = Some(long(value, 0)?),
+            0x6645 | 0x6646 => props.huge = long(value, 0),
             0x0800 => props.deleted = Some(value[0] != 0),
             0x083c => props.vanish = Some(value[0]),
             0x0855 => props.special = Some(matches!(value[0], 1 | 0x81)),
             0x0806 => props.binary = Some(value[0] != 0),
             0x6a03 => props.location = long(value, 0),
             0x4a30 => props.character_style = word(value, 0),
-            0x6a09 => props.symbol = Some((word(value, 0)?, word(value, 2)?)),
+            0x2a48 => props.script = Some(value[0]),
+            0x6a09 => props.symbol = word(value, 0).zip(word(value, 2)),
             0x300a => props.title_page = value[0] != 0,
             _ => {}
         }
-    }
+    })?;
     Some(props)
 }
 
@@ -405,6 +443,7 @@ pub(super) fn styles(
                 };
                 props.outline = props.outline.or(level);
                 props.title = sti == 62;
+                props.caption = sti == 34;
                 start += 2 + n.next_multiple_of(2);
             }
             if (kind & 15 == 2 || word(style, 4)? & 15 > 1)
@@ -414,6 +453,7 @@ pub(super) fn styles(
             {
                 props.vanish = chars.vanish;
                 props.deleted = chars.deleted;
+                props.script = chars.script;
             }
         }
         styles.push(props);

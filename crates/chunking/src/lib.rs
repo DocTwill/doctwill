@@ -156,12 +156,16 @@ pub fn passages(
     let mut used = 0;
     let id = |block: usize| format!("{}:b{}", doc.metadata.sha256, block + 1);
     let mut tables = doc.tables.iter().enumerate().peekable();
+    let aside = doc.aside();
     let titles = Titles::read(doc);
     let mut below: HashSet<usize> = HashSet::new();
     let mut next = 0;
     while let Some(block) = doc.blocks.get(next) {
         let i = next;
         next += 1;
+        if aside.contains(&i) {
+            continue;
+        }
         let plain = doc
             .plain_text(i)
             .ok_or_else(|| Error::Invalid("invalid block offsets".into()))?;

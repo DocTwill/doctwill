@@ -11,12 +11,15 @@
 //! - [`PlainTextConverter`]: Convert to plain text
 mod lists;
 mod markdown;
+mod marks;
 mod paragraphs;
 mod sections;
 mod tagged;
 
-pub use doctwill_core::titles::caption;
+pub use doctwill_core::titles::{caption, caption_number};
+pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
+pub use marks::{list_sign, may_mark, tick_box};
 pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
@@ -24,16 +27,11 @@ use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
 
-/// Bullet glyphs commonly used as list markers in PDFs.
-const BULLET_CHARS: &[char] = &[
-    '►', '•', '▪', '▸', '‣', '◦', '●', '■', '◆', '○', '□', '❍', '❖', '✓', '✔', '➢', '➤', '\x7f',
-];
-
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
     let t = text.trim();
     let mut chars = t.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if BULLET_CHARS.contains(&c))
+    matches!((chars.next(), chars.next()), (Some(c), None) if c == '\x7f' || list_sign(c))
 }
 
 /// Whether `text` begins with a bullet glyph (inline bullet + body).
@@ -41,7 +39,7 @@ pub(crate) fn starts_with_bullet(text: &str) -> bool {
     text.trim_start()
         .chars()
         .next()
-        .is_some_and(|c| BULLET_CHARS.contains(&c))
+        .is_some_and(|c| c == '\x7f' || list_sign(c))
 }
 
 /// Parse an ordered-list marker (`1.`, `a)`, `iv.`) at the start of `text`,
