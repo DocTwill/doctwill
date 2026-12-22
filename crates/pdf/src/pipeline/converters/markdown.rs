@@ -2351,9 +2351,12 @@ impl MarkdownOutputConverter {
             // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
-            // Modified by DocTwill: the star of a note is no mark of emphasis.
+            // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
+            // letters or digits, "45*10".
             if span.span.text_rise.abs() >= 0.1 {
                 text_str = text_str.replace('*', super::STAR_SENTINEL);
+            } else if text_str.contains('*') {
+                text_str = super::inner_stars(&text_str, super::STAR_SENTINEL);
             }
 
             // Confirmed inline footnote marker: replace the raw superscript
