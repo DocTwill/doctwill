@@ -387,16 +387,18 @@ impl<'a> Lines<'a> {
     }
 
     /// Whether a row names columns although values stand above it: its words differ, and three of
-    /// them or more stand above most values. In a form, words in brackets explain what stands above.
+    /// them or more stand above most values. In a form, words in brackets explain what stands above,
+    /// and a cell can list several amounts.
     fn stands_out(&self, row: usize) -> bool {
         if row + 1 >= self.cells.len() || !self.can_name(row) || self.notes(row) {
             return false;
         }
         let line = self.own(row);
         let mut words: Vec<_> = line.iter().map(|cell| self.text(cell)).collect();
-        let remarks =
-            (words.iter()).filter(|w| w.starts_with(['(', '（']) && w.ends_with([')', '）']));
-        let remarks = remarks.count();
+        let brackets = |w: &str| w.starts_with(['(', '（']) && w.ends_with([')', '）']);
+        let amounts = |w: &str| w.split_whitespace().all(|n| Shown::of(n) == Shown::Number);
+        let others = (words.iter()).filter(|w| brackets(w) || amounts(w));
+        let others = others.count();
         words.sort_unstable();
         words.dedup();
         // A merged name counts once, however many columns it covers.
@@ -410,7 +412,7 @@ impl<'a> Lines<'a> {
         names.dedup();
         names.len() > 2
             && names.len() >= without * 3
-            && remarks * 2 < line.len()
+            && others * 2 < line.len()
             && words.len() * 8 >= line.len() * 7
             && !line.iter().any(|cell| cell.letter)
     }
