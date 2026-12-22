@@ -366,3 +366,20 @@ def test_a_blank_of_a_japanese_font_parts_no_fields(tmp_path):
     found = rows(doctwill.load(path).content)
     assert [row[0].replace(" ", "") for row in found] == ["八月" + day for day in days]
     assert {len(row) for row in found} == {3}
+
+
+def test_a_heading_over_two_columns_wraps_in_its_drawn_cell(tmp_path):
+    # The name beside it has one line, at the height of its second one.
+    values = [["400", "2 l", "4 l", "1 l"], ["100", "2 dl", "4 dl", "1 dl"], ["50", "1 dl", "2 dl", "5 cl"]]
+    lines = [
+        [(175, "Share of the mixture")],
+        [(93, "Volume"), (175, "that is asked for"), (265, "Rest")],
+        [(150, "0.5 %"), (190, "1.0 %"), (265, "0.25 %")],
+        *[list(zip([93, 150, 190, 265], row, strict=True)) for row in values],
+    ]
+    level = [(0, *SIDES), (2, 130, 310), (3, *SIDES), (6, *SIDES)]
+    upright = [(x, 0, 6) for x in [*SIDES, 130, 220]] + [(170, 2, 6)]
+    found = cells(load(draw(tmp_path / "wrap.pdf", lines, level, upright)))
+    assert (1, 2, 1, 2, "Share of the mixture that is asked for") in found
+    assert (1, 1, 2, 1, "Volume") in found
+    assert (1, 4, 1, 1, "Rest") in found

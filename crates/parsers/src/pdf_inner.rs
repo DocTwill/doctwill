@@ -13,7 +13,10 @@ use super::{
 };
 use crate::ruled::subrows::amount;
 use doctwill_core::{Merge, Shown};
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+};
 
 type Fields = Vec<Vec<String>>;
 
@@ -414,25 +417,35 @@ fn table(rows: &[Row], walls: &[f32], rules: &Rules) -> Option<(Fields, Vec<Merg
 }
 
 /// A table whose head has the lines of its names in one row. `drawn` are the drawn rows around the
-/// rows of the table. Names that wrap stand in one drawn row, none of them over several columns,
-/// and the first of them has fewer lines than others: rows would each begin with a label.
+/// rows of the table. Names that wrap stand in one drawn row, those over several columns with all
+/// their lines, and the first of them has fewer lines than others: rows would each begin with a
+/// label.
 fn wrapped(mut fields: Fields, mut merges: Vec<Merge>, drawn: &[usize]) -> (Fields, Vec<Merge>) {
     let value = |v: &String| Shown::of(v) == Shown::Number;
     let body = fields.iter().position(|row| row.iter().any(value));
+    let wide = merges.iter().filter(|m| m.colspan > 1);
+    let wide: HashSet<_> = wide.map(|m| (m.row, m.column, m.colspan)).collect();
     let (mut from, mut headed) = (0, false);
     let mut runs = Vec::new();
     for run in drawn.chunk_by(|a, b| a == b) {
         let rows = from..from + run.len();
         from = rows.end;
-        let wide = |m: &Merge| m.colspan > 1 && rows.contains(&(m.row - 1));
+        let mut names = wide.iter().filter(|n| rows.contains(&(n.0 - 1)));
         // The first drawn row, or the next one below headings over several columns.
         let head = rows.start == 0 || headed;
-        headed = head && merges.iter().any(wide);
+        headed = head && names.clone().next().is_some();
+        // Whether the other rows have the next line of a wide name there, or nothing.
+        let alone = |&(_, column, count): &(usize, usize, usize)| {
+            rows.clone().all(|row| {
+                let mut places = fields[row][column - 1..][..count].iter();
+                wide.contains(&(row + 1, column, count)) || places.all(String::is_empty)
+            })
+        };
         if (2..=4).contains(&run.len())
             && head
             && rows.end < fields.len()
             && body.is_none_or(|body| rows.end <= body)
-            && !merges.iter().any(wide)
+            && names.all(alone)
             && rows.clone().any(|row| fields[row][0].is_empty())
         {
             runs.push(rows);
@@ -465,6 +478,8 @@ fn wrapped(mut fields: Fields, mut merges: Vec<Merge>, drawn: &[usize]) -> (Fiel
             m.rowspan = end - moved(first);
         }
         merges.retain(|m| m.rowspan > 1 || m.colspan > 1);
+        let mut seen = HashSet::new();
+        merges.retain(|m| seen.insert((m.row, m.column)));
     }
     (fields, merges)
 }
