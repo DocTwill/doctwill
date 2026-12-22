@@ -369,8 +369,8 @@ is dated where it stands.
     - **The control, workbooks with plain names only:** of the 15,907 that counted before, 15,732 (98.9 %) count now
       with the same words. The others are among the cases above.
     - **Without a count, for every reader:** 551 workbooks (108 XLSX, 443 XLSM). LibreOffice ran over 600 seconds on
-      347 of them, wrote no sheet for 16 and not every visible sheet under its name for 9; 6 files are damaged; in
-      173 a person sees no word.
+      347 of them (346 of these already on 18 December), wrote no sheet for 16 and not every visible sheet under its
+      name for 9; 6 files are damaged; in 173 a person sees no word.
 
 15. **Merged cells.** *Added on 22 December, 23:10, at the owner's word, after the scores of 0.3.2 and before any total
     of any reader in this test:* a heading can span several columns of a table, and a label several rows. The share of
