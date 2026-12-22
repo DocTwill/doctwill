@@ -917,3 +917,20 @@ def test_the_names_in_the_steps_can_be_found_by_their_words(tmp_path):
             assert "sets unitPrice to " in text
             (said,) = [line for line in text.split("\n") if "unit price" in line]
             assert set(said.split(", ")) == {"unit price", "stock level", "raw data", "page setup"}
+
+
+def test_the_search_knows_by_what_a_macro_filters(tmp_path):
+    # A field with nothing but its number says little. What the rows must have says more, also without a quoted text.
+    code = """Sub ShowMine()
+    Dim chosen As String
+    chosen = InputBox("Whose orders?")
+    Worksheets("Orders").UsedRange.AutoFilter Field:=2
+    Worksheets("Orders").UsedRange.AutoFilter Field:=3, Criteria1:=chosen
+End Sub"""
+    path = tmp_path / "mine.xlsm"
+    path.write_bytes(macro_book(modules(("Lists", "Module", code))))
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    filters = [line for line in index.split("\n") if line.startswith("filters ")]
+    assert "by field 2 for all values (line 4)" in proc["text"]
+    assert len(filters) == 2 and " by " not in filters[0] and filters[1].endswith(" by field 3 for chosen")
