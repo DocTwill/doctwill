@@ -2,7 +2,8 @@
 
 import doctwill
 import pytest
-from doctwill._units import place, units
+from doctwill._native import count_tokens
+from doctwill._units import UNIT, place, units
 from doctwill.layers import ChunkPacket
 from pptx import Presentation
 
@@ -112,3 +113,14 @@ def test_the_signs_of_headings_take_no_room_of_a_unit():
     # Two sections share a unit as long as there is room.
     assert {len(parts) for parts in found} == {3, 6}
     assert [stretches("## ", words) for words in range(265, 285)] == found
+
+
+@pytest.mark.parametrize("words", range(29, 36))
+def test_a_unit_of_headings_alone_has_the_size_of_all_others(tmp_path, words):
+    # A book of songs whose reader takes each verse for a heading: the last one has text below it.
+    verses = [f"## {n}" + " cart" * words for n in range(12)]
+    path = tmp_path / "songs.md"
+    path.write_text("# Songs\n\n" + "\n\n".join(verses) + f"\n\n{COAL}\n")
+    (item,) = doctwill.ingest(path)
+    found = [unit["text"] for packet in item.chunks for unit in packet.units]
+    assert len(found) > 1 and max(count_tokens(text) for text in found) <= UNIT

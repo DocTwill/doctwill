@@ -517,7 +517,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if context[i] and current and not current[-1][4] and 2 * used >= size:
             if current[-1][5] in titles:
                 carry_heading()
-            else:
+            # Titles alone can fill a unit too.
+            if 2 * used >= size or used + n + 1 > room:
                 flush()
         elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
             # The rule below names that are longer than a unit has no text.
