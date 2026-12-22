@@ -39,9 +39,9 @@ def form(path, words, fields, acro="", pages=1, more=None):
     return write(path, ready)
 
 
-def box(x, y, more, name="Yes", kind="/FT/Btn"):
+def box(x, y, more, name="Yes", kind="/FT/Btn", height=10):
     looks = f"/AP<</N<</{name} 7 0 R/Off 8 0 R>>>>"
-    return f"<</Type/Annot/Subtype/Widget{kind}/F 4/Rect[{x} {y} {x + 10} {y + 10}]{looks}{more}>>"
+    return f"<</Type/Annot/Subtype/Widget{kind}/F 4/Rect[{x} {y} {x + 10} {y + height}]{looks}{more}>>"
 
 
 def text(x, y, width, value, more="", look=None, height=16):
@@ -334,3 +334,13 @@ def test_a_signature_beside_a_page_number_stays(tmp_path):
     found = doctwill.load(form(tmp_path / "signed.pdf", [], [field], pages=4, more=more))
     assert "MARIT SOLHEIM MINISTRY OF WORKS 13.08.2020 10:46:08 UTC" in found.content
     assert "MARIT" not in str(found.metadata.get("page_furniture"))
+
+
+def test_a_high_box_belongs_to_the_line_that_is_nearer(tmp_path):
+    words = [HEAD, (85, 641, 8, "Sequencing"), (85, 630.5, 8, "Staining"), (85, 620, 8, "Culture")]
+    fields = [
+        box(72, 638.4, "/AS/Off", height=17.3),
+        box(72, 628, "/AS/Yes", height=17.3),
+        box(72, 617.5, "/AS/Off", height=17.3),
+    ]
+    assert lines(form(tmp_path / "high.pdf", words, fields))[1:] == ["☐ Sequencing", "☒ Staining", "☐ Culture"]

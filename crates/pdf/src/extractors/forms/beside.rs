@@ -311,21 +311,23 @@ impl Beside {
             });
             return on_line.max_by(|&a, &b| safe_float_cmp(spans[a].bbox.x, spans[b].bbox.x));
         }
-        // The label of a box can have two lines beside it: it follows the box from its first one
-        // on, or ends before it with its last one.
+        // The label of a box can have two lines beside it, one as far from its middle as the other:
+        // it follows the box from its first one on, or ends before it with its last one. Else the
+        // farther one is the label of the box above or below.
         let near: Vec<_> = near.collect();
-        let close = |gap: f32, i: usize| gap <= LABEL * spans[i].font_size;
-        let behind = near
-            .iter()
-            .filter(|(i, _, before, after)| after > before && close(*after, *i));
-        let ahead = near
-            .iter()
-            .filter(|(i, _, before, after)| after <= before && close(*before, *i));
+        let level = |before: bool| {
+            let side = near.iter().filter(move |&&(i, _, ahead, after)| {
+                (after <= ahead) == before && ahead.max(after) <= LABEL * spans[i].font_size
+            });
+            let off = |n: &(usize, f32, f32, f32)| n.1.abs();
+            let least = side.clone().map(off).fold(f32::INFINITY, f32::min);
+            side.filter(move |n| off(n) <= least + 0.25 * spans[n.0].font_size)
+        };
         let nearest = |a: &&(usize, f32, f32, f32), b: &&(usize, f32, f32, f32)| {
             safe_float_cmp(a.1.abs(), b.1.abs())
         };
-        let first = behind.clone().max_by(|a, b| safe_float_cmp(a.1, b.1));
-        let last = ahead.clone().min_by(|a, b| safe_float_cmp(a.1, b.1));
+        let first = level(false).max_by(|a, b| safe_float_cmp(a.1, b.1));
+        let last = level(true).min_by(|a, b| safe_float_cmp(a.1, b.1));
         let label = match (first, last) {
             (Some(first), Some(last)) if first.3 > last.2 => Some(last),
             (Some(first), _) => Some(first),
