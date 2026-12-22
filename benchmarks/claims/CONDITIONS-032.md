@@ -1,7 +1,7 @@
 # The measurement of 0.3.2: rules written before the first score
 
 Written on 21 December 2026 at 15:06 Taipei time, before any score of 0.3.2 and before its code was final, when the
-owner asked for the public report to be measured on the next release. Completed on 22 December 2026 at 11:50, before the
+owner asked for the public report to be measured on the next release. Completed on 22 December 2026 at 11:56, before the
 answering model is asked the first question. [CONDITIONS.md](CONDITIONS.md) and [CONDITIONS-030.md](CONDITIONS-030.md)
 stay in force where this page does not change them; this page adds what is new. What was added after 21 December, 15:06,
 is dated where it stands.
@@ -38,6 +38,11 @@ is dated where it stands.
      deb2fd0dfa78bed2388ce7fc2627df5136ab8d907622631c4b64e271c51c452d; the hashes of its ten files were published in
      [FROZEN-032.md](FROZEN-032.md) (commit 06e653ef). If a rule of this page about set E is not kept, set E is not
      called blind, and every text that names it says so.
+
+   *Added on 22 December:* We searched the logs of every session that changed the reader after the writing of set E had
+   begun for its questions and answers, in pieces of 24 characters: none of them holds a question or an answer. The
+   coordinating session, which merges their branches, saw the name of one source file by mistake on 21 December, after
+   the set was frozen, and passed it to nobody.
 
    *Added on 22 December:* The answering model may be asked the questions of sets A to D with the passages of the five
    other readers before 0.3.2 is released, because those readers do not change. It is asked no question of set E, with
