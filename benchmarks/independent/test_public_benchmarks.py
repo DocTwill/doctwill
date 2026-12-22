@@ -213,3 +213,9 @@ def test_every_page_with_a_table_has_one_kind_of_fault():
     assert kind(0.4, reference) == "other fault"
     assert kind(0.8, reference) == "small fault"
     assert kind(1.0, reference) == "right"
+
+
+def test_excel_is_counted_again_as_workbooks_and_csv_files():
+    kinds = [office.part_of("Excel", name) for name in ("a.xlsx", "b/c.XLSM", "d.CSV")]
+    assert kinds == ["Excel workbooks", "Excel workbooks", "Excel, CSV files"]
+    assert office.part_of("Word", "a.docx") is None

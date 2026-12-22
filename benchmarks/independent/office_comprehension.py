@@ -25,8 +25,6 @@ PUBLIC-BENCHMARKS-RULES.md.
 
 from __future__ import annotations
 
-import __future__
-
 import argparse
 import ast
 import concurrent.futures
@@ -52,6 +50,7 @@ TOKENS = 100_000  # of one document's text, for every reader
 ANSWER = 2048  # tokens of an answer and of a verdict, the makers' own limits
 OMITTED = "\n[... remainder of the document omitted ...]"  # the makers' words for a text that Tika broke off
 SEED = 20261222
+PARTS = ("Excel workbooks", "Excel, CSV files")
 
 
 def makers(path, *names, **given):
@@ -65,9 +64,7 @@ def makers(path, *names, **given):
         or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets))
     ]
     space = {"__file__": str(path.resolve()), "__name__": __name__} | given
-    code = compile(
-        ast.Module(body, type_ignores=[]), str(path), "exec", __future__.annotations.compiler_flag, True
-    )
+    code = compile(ast.Module(body, type_ignores=[]), str(path), "exec", annotations.compiler_flag, True)
     exec(code, space)  # noqa: S102 - the makers' own code, which this benchmark is about
     return SimpleNamespace(**{n: space[n] for n in names})
 
@@ -571,6 +568,9 @@ def score(a):
     )
     asked, met, used = results(a)
     engines = [e for e in READERS if any(k[0] == e for k in met)]
+    excel = {
+        k: r | {"format": part_of("Excel", r["file"])} for k, r in asked.items() if r["format"] == "Excel"
+    }
     found = {}
     for engine in engines:
         rated = [
@@ -590,14 +590,21 @@ def score(a):
             for k, r in asked.items()
         ]
         found[engine] = formula.calculate_categorized_accuracy_metrics(rated, about)["by_category"]
-    spread = intervals(asked, met, engines)
+        some = [x for x in rated if x.id in excel]
+        if some:  # Excel in two parts, by the same formula
+            about = [{"id": x.id, "format": excel[x.id]["format"]} for x in some]
+            parts = formula.calculate_categorized_accuracy_metrics(some, about)["by_category"]
+            found[engine]["format"] |= parts["format"]
+    spread = intervals(asked, met, engines) | intervals(excel, met, engines)
     (a.out / "scores.json").write_text(json.dumps({"scores": found, "intervals": spread}, indent=1))
     texts = read_table(a.out / "texts.csv")
-    for fmt in ("Word", "Excel", "PowerPoint"):
+    for fmt in ("Word", "Excel", *PARTS, "PowerPoint"):
         some = found[engines[0]]["format"].get(fmt)
         if not some:
             continue
-        files = len({r["file"] for r in asked.values() if r["format"] == fmt})
+        files = len(
+            {r["file"] for r in asked.values() if fmt in (r["format"], part_of(r["format"], r["file"]))}
+        )
         print(
             f"\n### {fmt}: {some['total_evaluated']} questions, {some['total_assertions']} claims, {files} files\n"
         )
@@ -612,7 +619,11 @@ def score(a):
                 if engine == "doctwill"
                 else f"{s['gap'][0]:+.1f} ({s['gap'][1]:+.1f} to {s['gap'][2]:+.1f})"
             )
-            own = [t for t in texts if t["engine"] == engine and t["format"] == fmt]
+            own = [
+                t
+                for t in texts
+                if t["engine"] == engine and fmt in (t["format"], part_of(t["format"], t["name"]))
+            ]
             print(
                 f"| {engine} | {100 * m['accuracy']:.1f} | {s['own'][0]:.1f} to {s['own'][1]:.1f} | {gap}"
                 f" | {m['passed_evaluations']} | {m['passed_assertions']} | {sum(t['cut'] == '1' for t in own)}"
@@ -627,6 +638,11 @@ def score(a):
         "\nanswers at the limit of tokens:",
         dict(Counter(e for (e, _), u in used.items() if u["answer"]["finish"] == "length")),
     )
+
+
+def part_of(fmt, file):
+    """The part of the Excel files that a file belongs to, a workbook or a CSV file. Nothing for the other formats."""
+    return PARTS[Path(file).suffix.lower() == ".csv"] if fmt == "Excel" else None
 
 
 def intervals(asked, met, engines, draws=10_000):
