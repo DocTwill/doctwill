@@ -778,6 +778,13 @@ impl MarkdownOutputConverter {
         ) {
             return false;
         }
+        // Modified by DocTwill: a title says something in a longer word or begins with a capital.
+        // Words of up to three small letters alone are syllables of a song, notes in a font of
+        // music or a part of a formula.
+        let small = |word: &str| word.chars().count() < 4 && word.chars().all(char::is_lowercase);
+        if trimmed.split_whitespace().all(small) {
+            return false;
+        }
         // Sentence-length guards: a heading rarely exceeds 20 words and
         // almost never contains a full stop followed by more text (that's
         // a paragraph, even if it happens to be set in a larger font).

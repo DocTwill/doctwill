@@ -299,6 +299,13 @@ def test_a_stop_ends_no_title_in_capitals_and_no_short_form(tmp_path, lines, hea
     assert title.startswith("#") == head
 
 
+@pytest.mark.parametrize("words, head", [("ou", False), ("me e", False), ("Ou", True), ("mill", True)])
+def test_syllables_are_no_headings(tmp_path, words, head):
+    (title,) = titled(tmp_path, [words], size=16, font="Helvetica-Bold")
+    assert title.strip("#* ") == words
+    assert title.startswith("#") == head
+
+
 def test_the_titles_of_a_cover_are_headings(tmp_path):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     titles = [
