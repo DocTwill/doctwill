@@ -11,6 +11,12 @@ ACCOUNT = [
     ("Total income", "14,231", "10,524"),
 ]
 
+PROSE = [
+    "The harbour keeps its accounts in crowns. All amounts are rounded to full crowns, and the",
+    "amounts of the year before stand beside them, so that the two years can be compared line by",
+    "line. Boats of members pay no dues in the first week of a stay, and half of them after it.",
+]
+
 
 def right(page, x, y, text, size=10):
     page.drawString(x - width(text, size), y, text)
@@ -130,11 +136,6 @@ def test_dots_that_lead_to_a_page_make_no_table(tmp_path):
 
 
 def test_a_page_keeps_both_tables_if_each_reading_of_it_finds_one(tmp_path):
-    prose = [
-        "The harbour keeps its accounts in crowns. All amounts are rounded to full crowns, and the",
-        "amounts of the year before stand beside them, so that the two years can be compared line by",
-        "line. Boats of members pay no dues in the first week of a stay, and half of them after it.",
-    ]
     boats = [
         ("Boat", "Home", "Length", "Crew"),
         ("Anna", "Husum", "12.5", "3"),
@@ -145,17 +146,39 @@ def test_a_page_keeps_both_tables_if_each_reading_of_it_finds_one(tmp_path):
     path = tmp_path / "account.pdf"
     page = canvas(path)
     page.setFont("Helvetica", 10)
-    top = lines(page, 72, 740, prose) - 13
+    top = lines(page, 72, 740, PROSE) - 13
     for i, boat in enumerate(boats):
         for x, field in zip([72, 200, 330, 450], boat):
             page.drawString(x, top - 15 * i, field)
-    top = lines(page, 72, top - 15 * len(boats) - 13, prose[:2]) - 13
+    top = lines(page, 72, top - 15 * len(boats) - 13, PROSE[:2]) - 13
     right(page, 430, top, "2019")
     right(page, 500, top, "2018")
     top = values(page, top - 15) - 13
-    lines(page, 72, top, prose[:1])
+    lines(page, 72, top, PROSE[:1])
     page.save()
     text = doctwill.load(path).content
     account = [("", "2019", "2018"), *ACCOUNT]
     assert [tuple(row) for row in rows(text)] == [*boats, *account]
-    assert text.count(prose[0]) == 3
+    assert text.count(PROSE[0]) == 3
+
+
+def test_a_table_of_words_above_the_prose_before_the_values_is_one(tmp_path):
+    boats = [
+        ("Boat", "Home", "Colour", "Drive"),
+        ("Anna", "Husum", "blue", "sail"),
+        ("Berta", "Esbjerg", "red", "oars"),
+        ("Clara", "Ystad", "green", "sail"),
+    ]
+    path = tmp_path / "account.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    top = lines(page, 72, 740, PROSE) - 13
+    for i, boat in enumerate(boats):
+        for x, field in zip([72, 200, 330, 450], boat):
+            page.drawString(x, top - 15 * i, field)
+    top = lines(page, 72, top - 15 * len(boats) - 13, PROSE[:1]) - 13
+    values(page, top)
+    page.save()
+    content = doctwill.load(path)
+    assert [tuple(row) for row in rows(content.content)] == [*boats, *ACCOUNT]
+    assert len(content.tables) == 2

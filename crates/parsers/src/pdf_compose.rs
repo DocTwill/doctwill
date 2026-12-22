@@ -938,21 +938,28 @@ impl Composer<'_> {
             };
             if let Some((from, end)) = band {
                 let core = grow::core(&rows[from..end]);
-                let (from, end) = (from + core.start, from + core.end);
-                let limit = match at.checked_sub(1) {
-                    Some(last) => rows[last].low(),
-                    None => self.low(&rows[at], axis),
-                };
-                let head = match &rows[at..from] {
-                    [] => 0,
-                    above if known == above.len() => known,
-                    above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
-                };
-                if from - head > at {
-                    self.text(&rows[at..from - head]);
+                let (begin, stop) = (from + core.start, from + core.end);
+                // The prose around the values can part them from a table of words.
+                let above = columns::band(&rows[from..begin]).map(|(f, t)| (from + f, from + t));
+                for (from, end) in above.into_iter().chain([(begin, stop)]) {
+                    let limit = match at.checked_sub(1) {
+                        Some(last) => rows[last].low(),
+                        None => self.low(&rows[at], axis),
+                    };
+                    let head = match &rows[at..from] {
+                        [] => 0,
+                        above if known == above.len() => known,
+                        above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
+                    };
+                    if from - head > at {
+                        self.text(&rows[at..from - head]);
+                    }
+                    self.band(&rows[from - head..end], head, limit, axis);
+                    (at, known) = (end, 0);
                 }
-                self.band(&rows[from - head..end], head, limit, axis);
-                at = end;
+                if stop < end {
+                    continue;
+                }
             }
             if at < to {
                 self.text(&rows[at..to]);
