@@ -120,6 +120,54 @@ def test_names_and_rules_name_files_without_their_folders(tmp_path):
         assert shown in text, shown
 
 
+@pytest.mark.filterwarnings("ignore:Unknown worksheet reference")
+def test_a_chart_names_the_workbook_of_its_values_without_folders(tmp_path):
+    """The values of a chart can stand in another workbook. The passage and the metadata name it."""
+    path = tmp_path / "chart.xlsx"
+    with xlsxwriter.Workbook(path) as wb:
+        sheet = wb.add_worksheet("Plan")
+        sheet.write_row("A1", ["Part", "Price"])
+        chart = wb.add_chart({"type": "column"})
+        for column in "BC":
+            chart.add_series(
+                {
+                    "categories": f"='{HOME}\\[prices 2026.xlsx]All''s'!$A$2:$A$4",
+                    "values": f"='{HOME}\\[prices 2026.xlsx]All''s'!${column}$2:${column}$4",
+                }
+            )
+        sheet.insert_chart("E2", chart)
+    where = "'[folder]\\[prices 2026.xlsx]All''s'"
+    shown = f"Categories: {where}!$A$2:$A$4. Values: Series1 {where}!$B$2:$B$4; Series2 {where}!$C$2:$C$4."
+    assert shown in told(path)
+    doc = doctwill.load(path)
+    assert shown.replace("\\", "\\\\") in doc.content
+    (chart,) = doc.metadata["charts"]
+    assert chart["series"][0]["values"] == f"{where}!$B$2:$B$4"
+    assert "zebra" not in json.dumps([doc.content, doc.metadata]).lower()
+
+
+def test_the_chart_of_a_slide_names_its_workbook_without_folders(tmp_path):
+    pptx = pytest.importorskip("pptx")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    deck, data = pptx.Presentation(), CategoryChartData()
+    data.categories = ["North", "South"]
+    data.add_series("Sales", (10, 20))
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    frame = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 5_000_000, 3_000_000, data)
+    # A linked chart: PowerPoint writes the workbook in brackets, with or without its folders.
+    tag = "{http://schemas.openxmlformats.org/drawingml/2006/chart}f"
+    for f in frame.chart._chartSpace.iter(tag):
+        f.text = f"[{HOME}\\prices.xlsx]" + f.text if "A" in f.text else f"'{HOME}\\[prices.xlsx]Sheet1'!$B$2"
+    deck.save(tmp_path / "deck.pptx")
+    doc = doctwill.load(tmp_path / "deck.pptx")
+    assert "| North | 10 |" in doc.content
+    (series,) = doc.metadata["charts"][0]["series"]
+    assert series["categories"] == "[[folder]\\prices.xlsx]Sheet1!$A$2:$A$3"
+    assert series["values"] == "'[folder]\\[prices.xlsx]Sheet1'!$B$2"
+
+
 def test_what_a_sheet_shows_stays_as_it_is(tmp_path):
     path = tmp_path / "content.xlsx"
     file = "C:\\Users\\maria\\prices.xlsx"
@@ -414,13 +462,17 @@ def test_a_step_names_a_file_without_its_folders(tmp_path, line, shown):
             "calls fso.CreateFolder with “[folder]”",
         ),
         (
-            'Set o = CreateObject("Outlook.Application")\nSet m = o.CreateItem(0)\n'
-            f'm.Attachments.Add "{FILE}"\nm.Display',
+            (
+                'Set o = CreateObject("Outlook.Application")\nSet m = o.CreateItem(0)\n'
+                f'm.Attachments.Add "{FILE}"\nm.Display'
+            ),
             "attaches to the email [folder]\\prices 2026.xlsx",
         ),
         (
-            'Set c = CreateObject("ADODB.Connection")\n'
-            f'c.Open "Driver={{Microsoft Access Driver (*.mdb, *.accdb)}};DBQ={HOME}\\shop.accdb"',
+            (
+                'Set c = CreateObject("ADODB.Connection")\n'
+                f'c.Open "Driver={{Microsoft Access Driver (*.mdb, *.accdb)}};DBQ={HOME}\\shop.accdb"'
+            ),
             "opens database file [folder]\\shop.accdb",
         ),
         # In variables, constants and pieces.

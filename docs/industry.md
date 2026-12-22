@@ -72,12 +72,12 @@ The passage of a macro tells its steps in the order of the code: what each condi
 
 #### Paths of local files
 
-The folders of a path often hold the name of a person. What is written about macros, queries, SQL text, connections, formulas, defined names, rules and controls names a local file without them: `[folder]\prices.xlsx`, or `[folder]` alone where no file is named. The overview of a workbook does the same, and so do the words that a formula or a macro takes from cells, such as the name of a row, a result or an input.
+The folders of a path often hold the name of a person. What is written about macros, queries, SQL text, connections, formulas, defined names, rules, controls and the source ranges of charts names a local file without them: `[folder]\prices.xlsx`, or `[folder]` alone where no file is named. The overview of a workbook does the same, and so do the words that a formula or a macro takes from cells, such as the name of a row, a result or an input.
 
 - Local are paths with a drive letter, on a server (`\\server\share`), below `/Users`, `/home` or `~`, addresses that begin with `file:`, the folders of a person on OneDrive and SharePoint, and what stands behind a variable that names a folder of the system, such as `%USERPROFILE%` or `Environ("TEMP")`.
 - A path that is joined from pieces is followed through constants, variables, parameters and other queries, as far as the file says what they hold.
 - Folders stay that a macro names from the one of its workbook, or from one that only the run knows: `ThisWorkbook.Path & “\Slips\2026\”`.
-- What a sheet shows stays as written in the passages of its rows, notes and text boxes, and so does the source with `include_macro_source=True`.
+- What a sheet shows stays as written in the passages of its rows, notes and text boxes, and so does the source with `include_macro_source=True`. The text of documents stays too: a link to a local file in a DOCX, a deck, a web page or a mail keeps its whole address.
 
 > **Look at the passages before you share an index of files that you do not know.** The reader goes by how a path is written. Some names can remain: one in front of a piece that only the run knows (`“D:\Plan ” & year`), a last folder that is named like a file (`plan.old`), and pieces that a macro, a query or a formula joins from a list (`Join`, `Text.Combine`, `TEXTJOIN`).
 
