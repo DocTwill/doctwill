@@ -16,6 +16,8 @@ const MOST: usize = 1024;
 /// Where the number of a glyph comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Numbering {
+    /// Its place in the font program, which a CID-keyed one tells as the CID.
+    Place,
     /// The code by which the page shows it.
     Code,
     /// Its name, with a decimal number.
@@ -24,7 +26,8 @@ pub(super) enum Numbering {
     Hexadecimal,
 }
 
-pub(super) const NUMBERINGS: [Numbering; 3] = [
+pub(super) const NUMBERINGS: [Numbering; 4] = [
+    Numbering::Place,
     Numbering::Decimal,
     Numbering::Hexadecimal,
     Numbering::Code,
@@ -36,7 +39,7 @@ pub(super) struct Shown {
     pub form: Form,
     /// The character that the file itself tells.
     pub known: Option<char>,
-    pub numbers: [Option<u32>; 3],
+    pub numbers: [Option<u32>; 4],
 }
 
 /// The number in the name of a glyph, such as 84 in C84, and the letters before
@@ -138,6 +141,7 @@ pub(super) fn drawn_forms(
 /// A glyph before its numbers are known.
 struct Found {
     key: u16,
+    place: Option<u16>,
     form: Form,
     name: Option<String>,
 }
@@ -153,13 +157,21 @@ pub(super) fn shown_glyphs(font: &FontInfo) -> Option<Vec<Shown>> {
     let names: Vec<Option<&str>> = found.iter().map(|glyph| glyph.name.as_deref()).collect();
     let decimal = common_numbers(&names, 10);
     let hexadecimal = common_numbers(&names, 16);
+    // In a CID-keyed program the CID is the number that the glyph had before.
+    let is_keyed = font.cid_font_type.as_deref() == Some("CIDFontType0");
     let numbers = decimal.into_iter().zip(hexadecimal);
     let shown = found.iter().zip(numbers).map(|(glyph, (dec, hex))| {
+        let code = Some(u32::from(glyph.key));
+        let place = if is_keyed {
+            code
+        } else {
+            glyph.place.map(u32::from)
+        };
         Shown {
             key: glyph.key,
             form: glyph.form,
             known: font.told_character(glyph.key),
-            numbers: [Some(glyph.key.into()), dec, hex],
+            numbers: [place, code, dec, hex],
         }
     });
     Some(shown.collect())
@@ -179,6 +191,7 @@ fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
                 let form = *font.drawn_glyphs.get(&byte)?;
                 return Some(Found {
                     key,
+                    place: None,
                     form,
                     name,
                 });
@@ -196,6 +209,7 @@ fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
             let name = name.or_else(|| of_program().map(str::to_owned));
             Some(Found {
                 key,
+                place: Some(place),
                 form,
                 name,
             })
@@ -222,6 +236,7 @@ fn of_cids(font: &FontInfo, mut outlines: Outlines) -> Vec<Found> {
         let form = Form::new(&ink, width);
         Some(Found {
             key: cid,
+            place: Some(place),
             form,
             name: None,
         })

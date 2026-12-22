@@ -3,7 +3,7 @@
 //!
 //! Many programs put a font into a file without saying which glyph is which
 //! character. There is no ToUnicode, and a glyph has a number instead of a name:
-//! the code that shows it, or a name such as C84. The number is rarely
+//! its place in the font program, or a name such as C84. The number is rarely
 //! arbitrary. In nearly every font the glyphs stand in the order of the
 //! characters, so that one shift leads from the number to the character. It is 0
 //! where the number is the code of the character, and 29 in the fonts of Windows.
@@ -126,7 +126,7 @@ impl GlyphOrder {
         if glyphs.len() < LEAST {
             return None;
         }
-        let mut proven = proven(&glyphs).into_iter();
+        let mut proven = proven(&glyphs, font.subtype == "Type0").into_iter();
         let (numbering, shift, best) = proven.next()?;
         let mut latin: HashMap<u16, char> = best.text.iter().copied().collect();
         // Two guesses that both hold and differ prove nothing.
@@ -150,7 +150,7 @@ impl GlyphOrder {
         let is_key = |glyph: &Shown| glyph.numbers[numbering as usize] == Some(glyph.key.into());
         let blank = u16::try_from(32 - shift).ok();
         let blank = blank.filter(|_| glyphs.iter().all(is_key));
-        let is_code = numbering == Numbering::Code && font.subtype == "Type0";
+        let is_code = numbering == Numbering::Code && shift == 0 && font.subtype == "Type0";
         Some(Self {
             text: latin,
             blank,
@@ -161,12 +161,12 @@ impl GlyphOrder {
 
 /// The guesses for the characters from `!` to `~` that the glyphs prove, the best
 /// one first.
-fn proven(glyphs: &[Shown]) -> Vec<(Numbering, i32, Reading)> {
+fn proven(glyphs: &[Shown], is_composite: bool) -> Vec<(Numbering, i32, Reading)> {
     let mut proven = Vec::new();
     for numbering in NUMBERINGS {
         for shift in SHIFTS {
-            // A name can count from anywhere. A code is the one of the character.
-            if numbering == Numbering::Code && shift != 0 {
+            // The codes of a font with 256 of them are not places of glyphs.
+            if numbering == Numbering::Code && shift != 0 && !is_composite {
                 continue;
             }
             let guess = |number: u32| ascii(number, shift);

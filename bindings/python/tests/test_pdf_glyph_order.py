@@ -22,7 +22,7 @@ LETTERS = measures("""
 T 611 0 688 a 556 -10 538 b 556 -10 725 c 500 -10 538 d 556 -10 725 e 556 -10 538 f 278 0 724 g 556 -208 537
 h 556 0 725 i 222 0 725 j 222 -208 725 k 500 0 725 l 222 0 725 m 833 0 538 n 556 0 538 o 556 -10 538 p 556 -208 538
 q 556 -208 538 r 333 0 538 s 500 -10 537 t 278 -8 646 u 556 -10 528 v 500 0 528 w 722 0 528 x 500 0 528
-y 500 -208 528 z 500 0 528 ’ 222 465 688
+y 500 -208 528 z 500 0 528
 """)
 
 
@@ -200,5 +200,24 @@ def test_a_cid_with_the_form_of_another_letter(tmp_path):
     cids = {c: ord(c) for c in letters}
     draws = dict(zip(letters, random.Random(3).sample(letters, len(letters)), strict=True))
     found, warnings = by_cid(tmp_path / "other.pdf", TEXT, cids, places=mixed(cids.values()), draws=draws)
+    assert not found
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+@pytest.mark.parametrize("shift", [29, 31])
+def test_the_place_in_the_order_of_a_common_font(tmp_path, shift):
+    # In the order of Windows A stands at 36, in the one of Adobe at 34.
+    cids = {c: ord(c) - shift for c in set(TEXT)}
+    found, warnings = by_cid(tmp_path / "place.pdf", TEXT, cids)
+    assert found == TEXT
+    assert not warnings
+
+
+def test_a_place_with_the_form_of_another_letter(tmp_path):
+    # One letter in ten at the place of another one can be a glyph of its own kind.
+    # With more of them the order is another one.
+    cids = {c: ord(c) - 29 for c in set(TEXT)}
+    draws = {"a": "j", "e": "l", "o": "g", "u": "h"}
+    found, warnings = by_cid(tmp_path / "other.pdf", TEXT, cids, draws=draws)
     assert not found
     assert any("Page 1" in w and "Orchid" in w for w in warnings)
