@@ -1826,3 +1826,19 @@ def test_running_lines_right_beside_the_text_leave(tmp_path):
     assert all(line in doc.content for line in lines)
     kept = {n: [t for p, _, t in furniture(doc) if p == n] for n in range(1, 7)}
     assert all(kept[n] == [head, foot, terms] for n in range(2, 7))
+
+
+@pytest.mark.parametrize("number", ["§ {}", "{} %"])
+def test_a_number_that_is_not_the_page_s_stays_at_its_edge(tmp_path, number):
+    # The law has a section on each page, by chance.
+    path = tmp_path / "law.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica-Bold", 10)
+        page.drawCentredString(306, 745, number.format(n + 12))
+        text(page, n, top=715)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [doc.content.count(number.format(n + 12)) for n in range(1, 6)] == [1] * 5
+    assert furniture(doc) == []

@@ -338,7 +338,8 @@ impl<'a> Row<'a> {
             cue.leaves = self.shared(margins, page, only);
             return Some(cue);
         }
-        if label(text).is_some() {
+        // Sections and shares can count on by chance: "§ 17", "10 %".
+        if label(text).is_some() || self.bare() && text.contains(['§', '%', '‰']) {
             return None;
         }
         if cue.again {
