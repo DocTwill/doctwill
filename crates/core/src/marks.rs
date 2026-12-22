@@ -321,7 +321,11 @@ impl Page<'_> {
             b'|' | b':' => !first && columns_of_a_table(text),
             b'<' => block(text),
             b'`' | b'~' if run > 2 && !(sign == b'`' && rest.contains('`')) => {
-                (at..at + run).for_each(|sign| self.put(sign));
+                for sign in at..at + run {
+                    if self.owned(sign).is_none() {
+                        self.put(sign);
+                    }
+                }
                 self.fences.push(at);
                 false
             }
@@ -1374,6 +1378,8 @@ mod tests {
             ),
             ("{`a*b`} c*d*", r"`a*b` c\*d\*"),
             ("one ` and {`a`}", r"one \` and `a`"),
+            ("~{~~}~~x{~~}", r"\~~~\~\~x~~"),
+            ("{~~}~x{~~} y", r"~~\~x~~ y"),
             ("one ` and {`` a`b ``}", r"one \` and `` a`b ``"),
             ("{- }5 °C", "- 5 °C"),
             ("{- }- 5 °C", r"- \- 5 °C"),
