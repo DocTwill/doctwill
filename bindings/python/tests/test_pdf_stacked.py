@@ -93,3 +93,14 @@ def test_a_heading_between_two_tables_is_no_title(tmp_path, x, room, walls, side
     doc = load(draw(tmp_path / "heading.pdf", first, level, upright, before=rest))
     assert len(doc.tables) == 2
     assert "What the second round gave" in doc.content.splitlines()
+
+
+def test_thick_bars_are_no_columns(tmp_path):
+    # Two rules around each bar between the columns and between the rows. The last column has no text.
+    fields = [("Karl Lauer", "1952 - 1965"), ("Guido Kern", "1965 - 1981"), ("Ernst Rabe", "1981 - 2001")]
+    lines = [row for a, b in fields for row in ([(96, a), (180, b)], [])]
+    level = [(n, *SIDES) for n in (0, 1.6, 2, 3.6, 4, 5.6, 6)]
+    upright = [(x, 0, 6) for x in (SIDES[0], 62, 130, 136, 220, 226, SIDES[1])]
+    doc = load(draw(tmp_path / "bars.pdf", lines, level, upright))
+    assert {(2 * n + 1, 2, 1, 1, a) for n, (a, _) in enumerate(fields)} <= cells(doc)
+    assert {(2 * n + 1, 4, 1, 1, b) for n, (_, b) in enumerate(fields)} <= cells(doc)

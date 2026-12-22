@@ -421,8 +421,8 @@ fn build(
     let drawn = inner::Drawn::new(&fields, &xs, &ys, &merges);
     // A table has a label in most of its rows or a name for most of its columns. Pictures, charts
     // and music are drawn with lines as well.
-    let (rows, columns) = drawn.filled();
-    if rows * 2 <= nr && columns * 2 <= nc {
+    let [(rows, columns), all] = drawn.filled();
+    if rows * 2 <= all.0 && columns * 2 <= all.1 {
         return None;
     }
     let crowded = drawn.crowded();

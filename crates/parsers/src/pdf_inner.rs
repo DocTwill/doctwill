@@ -114,8 +114,11 @@ impl<'a, 'b> Drawn<'a, 'b> {
         row.iter().filter(tall).nth(1).is_some()
     }
 
-    /// How many of the drawn rows and columns have a text.
-    pub fn filled(&self) -> (usize, usize) {
+    /// How many of the drawn rows and columns have a text, and how many of them have room for one.
+    pub fn filled(&self) -> [(usize, usize); 2] {
+        let em = self.fields.iter().flatten().map(|l| l.em);
+        let em = em.fold(f32::MAX, f32::min);
+        let room = |at: &[f32]| at.windows(2).filter(|w| (w[0] - w[1]).abs() > em).count();
         let own = |lines: &Vec<Piece>| lines.iter().any(|l| !l.text().trim().is_empty());
         let rows = self
             .fields
@@ -123,7 +126,8 @@ impl<'a, 'b> Drawn<'a, 'b> {
             .filter(|row| row.iter().any(own))
             .count();
         let texts = |k: &usize| self.fields.iter().skip(*k).step_by(self.width()).any(own);
-        (rows, (0..self.width()).filter(texts).count())
+        let columns = (0..self.width()).filter(texts).count();
+        [(rows, columns), (room(self.ys), room(self.xs))]
     }
 
     /// The drawn row at a height, and the drawn cell of a field.
