@@ -453,6 +453,35 @@ def excerpts(path):
     return [unit["excerpt"] or unit["text"] for packet in packets for unit in packet.units]
 
 
+def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
+    """Below a title the name of a row stands on a line of its own, above the values."""
+    names = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    title = [("TD", 0, "Stocks of the north", "/ColSpan 5")]
+    towns = [
+        "Aldby",
+        "Barrow",
+        "Corley",
+        "Denham",
+        "Elsdon",
+        "Formby",
+        "Garton",
+        "Hexham",
+        "Ilkley",
+        "Jarrow",
+    ]
+    several = 0
+    for wide in range(8):
+        yard = " and the smaller yard" * (wide % 4) + " in the north" * (wide // 4)
+        rows = values([f"{town} yard number {n}{yard}" for n in range(3) for town in towns], 20)
+        path = tagged(tmp_path / "a.pdf", [[names, title, *rows]])
+        packets = next(iter(doctwill.ingest(path))).chunks
+        texts = [unit["text"] for packet in packets for unit in packet.units]
+        several += len(texts) > 2
+        for text in texts:
+            assert "R" in text.split("\n")[-1] and "=" in text.split("\n")[-1], (wide, text)
+    assert several
+
+
 def test_every_unit_of_a_group_of_rows_has_its_title(tmp_path):
     """A title over the whole width names the rows below it, up to the next one."""
     names = [[("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]]
