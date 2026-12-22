@@ -103,6 +103,39 @@ def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
     assert f"| {ruler} |" in packet["text"]
 
 
+def test_rows_with_the_same_number_of_cells_have_no_value_under_two_names(tmp_path):
+    """The borders of the values stand further to the right than those of the names. No cell is merged."""
+    names = "!2*Term | !2*Low | !2*High | !3*Placebo"
+    rows = ["3*Ache | 2*11 | 2*12 | 2*13", "3*Rash | 2*21 | 2*22 | 2*23"]
+    (packet,) = passages(html(tmp_path / "a.html", "9*Counts by group", names, *rows))
+    named, body = shown(packet["text"])
+    for line, values in zip(body, (("Ache", "11", "12", "13"), ("Rash", "21", "22", "23")), strict=True):
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        above = [cell.strip() for cell in named.strip("|").split("|")]
+        assert tuple(cell for cell in cells if cell) == values
+        assert [above[cells.index(value)] for value in values] == ["Term", "Low", "High", "Placebo"]
+
+
+def test_the_columns_of_a_worksheet_are_its_own(tmp_path):
+    """Its rows can have the same number of cells and still have merged ones."""
+    rows = ""
+    for line in ("2*North | East | 2*South", "4 | 3*none | 6", "3*open | 8 | 9"):
+        cells = [cell.strip().rpartition("*") for cell in line.split("|")]
+        cells = [
+            f'<Cell ss:MergeAcross="{int(across or 1) - 1}"><Data ss:Type="String">{text}</Data></Cell>'
+            for across, _, text in cells
+        ]
+        rows += f"<Row>{''.join(cells)}</Row>"
+    space = "urn:schemas-microsoft-com:office:spreadsheet"
+    path = tmp_path / "a.xml"
+    path.write_text(
+        f'<?xml version="1.0"?><Workbook xmlns="{space}" xmlns:ss="{space}"><Worksheet ss:Name="Yards">'
+        f"<Table>{rows}</Table></Worksheet></Workbook>"
+    )
+    (packet,) = passages(path)
+    assert "| 4 | none | none | none | 6 |\n| open | open | open | 8 | 9 |" in packet["text"]
+
+
 def test_a_long_text_over_several_columns_stands_once(tmp_path):
     long = "The stock was counted by hand and compared with the books of the year before. " * 3
     path = html(tmp_path / "a.html", "!Item | !Width | !Height", f"Slab | 2*{long}", "Rod | 2*sold out")

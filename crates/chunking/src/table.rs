@@ -4,7 +4,9 @@ use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
 };
-use doctwill_core::{Document, Error, Kind, Merge, Result, Shown, Table, is_amount, is_number};
+use doctwill_core::{
+    Document, Error, Kind, Merge, Result, Shown, Source, Table, is_amount, is_number,
+};
 use std::{collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
@@ -282,7 +284,9 @@ struct Grid {
     places: Vec<usize>,
     /// Whether a cell over several columns stands in each of them. What it holds is said of each,
     /// as a name is. Where that would take more room than the table itself, as in a form drawn on
-    /// a fine grid, the columns only lay out the page.
+    /// a fine grid, the columns only lay out the page. Where all rows have the same number of
+    /// cells, their borders only stand at different places, and each cell belongs to one name. The
+    /// columns of a worksheet are its own, not made of borders.
     spread: bool,
     /// Ends a row that holds nothing but a label. Where a title is as wide as the table, an empty
     /// cell tells the two apart.
@@ -290,8 +294,8 @@ struct Grid {
 }
 
 impl Grid {
-    /// `head` is the number of rows up to the names.
-    fn read(table: &Table, texts: &[&str], head: usize) -> Self {
+    /// `head` is the number of rows up to the names. `sheet` is true for a table of a worksheet.
+    fn read(table: &Table, texts: &[&str], head: usize, sheet: bool) -> Self {
         let mut places: Vec<_> = (0..table.columns).collect();
         if places.len() < 2 || !table.merges.iter().any(|merge| merge.colspan > 1) {
             return Self {
@@ -304,9 +308,14 @@ impl Grid {
         // What stands in the rows once, and what each column would get from cells that begin
         // before it, as differences from the column before.
         let (mut own, mut more) = (0, vec![0_isize; table.columns + 1]);
+        let mut even = !sheet && table.merges.iter().all(|merge| merge.rowspan < 2);
+        let mut count = None;
         let mut rows = Rows::new(table);
         for (i, text) in texts.iter().enumerate() {
             let cells = rows.read(text);
+            if cells.len() > 1 {
+                even &= *count.get_or_insert(cells.len()) == cells.len();
+            }
             let filled = || cells.iter().filter(|cell| cell.filled());
             let several = filled().nth(1).is_some();
             for cell in filled() {
@@ -336,7 +345,7 @@ impl Grid {
         let titled = place > 0 && first.any(titled);
         Self {
             places,
-            spread: all <= own,
+            spread: all <= own && !even,
             blank: if titled { "  |" } else { "" },
         }
     }
@@ -398,7 +407,9 @@ impl<'a> Filler<'a> {
         Style { lead, rule }: Style,
     ) -> Self {
         let table = &doc.tables[at];
-        let grid = Grid::read(table, texts, head.end);
+        let first = doc.blocks.get(table.start_block);
+        let sheet = first.is_some_and(|block| matches!(block.source, Source::Sheet { .. }));
+        let grid = Grid::read(table, texts, head.end, sheet);
         let mut sample = Sample {
             columns: vec![Column::default(); table.columns],
             keys: Vec::new(),
