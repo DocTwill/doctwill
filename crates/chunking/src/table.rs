@@ -934,6 +934,11 @@ impl<'a> Filler<'a> {
             if g > 0 && cells.is_empty() && !(group.open.is_some() && section.is_some()) {
                 continue;
             }
+            // Without a cell of its own it says again what the row above it says.
+            let mut all = labels.iter().chain(cells.iter().copied());
+            if !brief.is_empty() && !self.stacked && !all.any(|cell| cell.row == row.number) {
+                continue;
+            }
             cells.splice(..0, if g == 0 { &labels } else { &brief });
             if cells.is_empty() {
                 continue;
