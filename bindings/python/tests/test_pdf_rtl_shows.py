@@ -196,3 +196,20 @@ def test_a_blank_far_behind_an_item_is_no_item(tmp_path):
         tree[15 + row] = b"<</Type/StructElem/S/LBody/P %d 0 R/Pg 3 0 R/K %d>>" % (12 + row, row)
     found = [line.removeprefix("- ") for line in read(tmp_path, chars, draws, tree)]
     assert found == ["".join(text) for text in items]
+
+
+@pytest.mark.parametrize(
+    "base, line",
+    [
+        ("rtl", [("R", "שלום של "), ("L", "Rose PC"), ("R", " לילדים")]),
+        ("ltr", [("L", "The name of it is "), ("R", "דוח חדש"), ("L", " in Hebrew.")]),
+    ],
+    ids=["rtl", "ltr"],
+)
+def test_no_invisible_signs_around_the_words_of_the_other_direction(tmp_path, base, line):
+    """A search for the words as they are written finds them in the text and in the passages."""
+    draw(tmp_path, [line, [("R", HEBREW[0])] if base == "rtl" else [("L", LATIN[0])]], base=base)
+    path = tmp_path / "page.pdf"
+    (document,) = doctwill.ingest(path)
+    for text in (doctwill.load(path).content, "\n".join(chunk["text"] for chunk in document.chunks)):
+        assert "".join(words for _, words in line) in text

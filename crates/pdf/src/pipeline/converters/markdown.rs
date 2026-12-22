@@ -2612,33 +2612,9 @@ impl MarkdownOutputConverter {
             }
         }
 
-        // Bidi-isolation markers (UAX #9 §2.4 — #537 follow-up).
-        //
-        // The v0.3.54 #537 detector landed the geometric visual-vs-
-        // logical RTL classifier in `text::bidi::detect_visual_order_run`
-        // and the extractor now reverses content-stream visual-order
-        // runs into logical order. That fixed the *codepoint sequence*
-        // (Hebrew letters appear in correct reading order).
-        //
-        // What it did not fix: bidi-rendering contamination at run
-        // boundaries. When a markdown viewer (Pandoc, GitHub, VS Code
-        // preview, Obsidian) reads a paragraph with mixed LTR + RTL
-        // content and applies the Unicode Bidirectional Algorithm, the
-        // *neutral* characters at run boundaries (parens, commas,
-        // periods, spaces) migrate visually across the boundary
-        // because they inherit direction from surrounding strong
-        // characters. UAX #9 §2.4 fixes this with explicit isolation
-        // markers: U+2067 RLI / U+2069 PDI around an RTL run inside an
-        // LTR paragraph, U+2066 LRI / U+2069 PDI around an LTR run
-        // inside an RTL paragraph.
-        //
-        // Markdown ONLY — `extract_text` and `PlainTextConverter` skip
-        // this step. Plain-text consumers do not honour UAX #9 and
-        // would render the markers as literal garbage. Per the v0.3.55
-        // plan `docs/releases/plans/v0.3.55/fix-537-followup-bidi-isolation-markers.md`.
-        if crate::text::bidi::looks_rtl(&final_result) {
-            final_result = wrap_bidi_isolates_per_line(&final_result);
-        }
+        // Modified by DocTwill: no isolates (U+2066 to U+2069) are written around runs of
+        // the other direction. The text is what the file says, and these signs would part a
+        // name from the word beside it in every search.
 
         // Append confirmed footnote definitions as a trailing block of
         // `[^N]: text` lines, separated from the body by a blank line.
@@ -3027,47 +3003,6 @@ fn detect_footnotes(spans: &[&OrderedTextSpan], base_font_size: f32) -> Footnote
     ordered_defs.sort_by_key(|(o, _)| *o);
     plan.definitions = ordered_defs.into_iter().map(|(_, s)| s).collect();
     plan
-}
-
-/// Walk `text` line by line and wrap each line's RTL runs (or LTR
-/// runs inside RTL-dominant lines) with Unicode bidi-isolation
-/// markers per UAX #9 §2.4. Pure-LTR lines (no RTL chars) are
-/// returned unchanged byte-for-byte.
-///
-/// Block direction is decided per *line* because markdown line
-/// breaks (`\n`) implicitly start a new bidi paragraph in every
-/// viewer that honours UAX #9. We use
-/// [`crate::text::bidi::paragraph_is_rtl`] which follows §3.3.1
-/// (first-strong-character rule).
-///
-/// Trailing newlines are preserved (`str::lines()` would otherwise
-/// drop them) so the document-level newline shape stays intact.
-fn wrap_bidi_isolates_per_line(text: &str) -> String {
-    let trailing_newlines: String = text
-        .chars()
-        .rev()
-        .take_while(|&c| c == '\n')
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = String::with_capacity(text.len() + 16);
-    for (i, line) in lines.iter().enumerate() {
-        if crate::text::bidi::looks_rtl(line) {
-            let block_is_rtl = crate::text::bidi::paragraph_is_rtl(line);
-            out.push_str(&crate::text::bidi::wrap_rtl_isolates(line, block_is_rtl));
-        } else {
-            out.push_str(line);
-        }
-        if i + 1 < lines.len() {
-            out.push('\n');
-        }
-    }
-    if !trailing_newlines.is_empty() {
-        out.push_str(&trailing_newlines);
-    }
-    out
 }
 
 /// Remove markdown `**` and `*` emphasis pairs that surround RTL

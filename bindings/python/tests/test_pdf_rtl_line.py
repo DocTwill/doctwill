@@ -59,7 +59,6 @@ def read(tmp_path, chars, draws, more=()):
         objects[number] = font % (name, 64 + len(chars)) + b"]/ToUnicode 8 0 R>>"
     objects.update(more)
     text = doctwill.load(write(tmp_path / "page.pdf", objects)).content
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
     return [
         " ".join(line.split()) for line in unicodedata.normalize("NFKC", text).splitlines() if line.strip()
     ]
