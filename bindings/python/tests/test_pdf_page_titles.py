@@ -252,7 +252,8 @@ def test_an_item_with_a_plain_sign_and_a_bold_text_is_one_item(tmp_path):
         [(60, 725, True, "bread that the mills send")],
         [(45, 703, False, "\\225"), (60, 703, True, "Letters for the ships")],
     ]
-    page = [("H1", [(x, y, 18, bold, words) for x, y, bold, words in sum(lines, [])]), paragraph(660, 6)]
+    runs = [(x, y, 18, bold, words) for line in lines for x, y, bold, words in line]
+    page = [("H1", runs), paragraph(660, 6)]
     content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
     first, on, second = (line[-1][-1] for line in lines)
     assert content.startswith(f"- **{first} {on}**\n- **{second}**\n")

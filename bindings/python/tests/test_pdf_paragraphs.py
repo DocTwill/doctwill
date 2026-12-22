@@ -223,10 +223,11 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     """The blocks of some lines in larger letters above a text, set in unless they are blank."""
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
     y = 760.0
-    for size, line in zip(size if isinstance(size, list) else [size] * len(lines), lines, strict=True):
-        canvas.setFont(font, size)
+    sizes = size if isinstance(size, list) else [size] * len(lines)
+    for em, line in zip(sizes, lines, strict=True):
+        canvas.setFont(font, em)
         canvas.drawString(LEFT + middle * bool(line.strip()), y, line)
-        y -= step * size
+        y -= step * em
     canvas.setFont(FONT, 10)
     text = [line for words in (WORDS, MORE) for line in wrap(canvas, words, size=10)]
     for i, line in enumerate(text):
