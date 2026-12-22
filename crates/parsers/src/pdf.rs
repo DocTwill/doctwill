@@ -1782,7 +1782,7 @@ fn write<'p>(
     }
     words.join(&mut out.doc);
     wrapped.join(&mut out.doc);
-    titles.settle(&mut out.doc);
+    titles.settle(&mut out.doc, pdf.tags_name_headings());
     if estimate {
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
