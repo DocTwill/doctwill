@@ -1,0 +1,92 @@
+"""Old Office files under the names of others, and the files that stand under an old Office name. All are made here."""
+
+import struct
+
+import doctwill
+import pytest
+from test_word_6 import style, word_2, word_6
+
+ROWS = [["Part", "Count"], ["Bolt", 12], ["Nut", 3.5]]
+ENDINGS = ["xls", "xlt", "xla", "doc", "dot", "ppt", "pot", "pps", "xlsx", "docx", "txt", "bin"]
+
+
+def record(tag, *parts):
+    data = b"".join(parts)
+    return struct.pack("<HH", tag, len(data)) + data
+
+
+def cells(rows, version=5, page=None):
+    """The cells of a sheet as Excel 2 (one form) and Excel 3 to 95 (another) store them."""
+    out = b""
+    for row, values in enumerate(rows):
+        for column, value in enumerate(values):
+            place = struct.pack("<HH", row, column) + bytes(3 if version == 2 else 2)
+            if isinstance(value, str):
+                text = value.encode(page or "ascii")
+                size = struct.pack("<B" if version == 2 else "<H", len(text))
+                out += record(0x0004 if version == 2 else 0x0204, place, size, text)
+            else:
+                out += record(0x0003 if version == 2 else 0x0203, place, struct.pack("<d", value))
+    return out
+
+
+BEGIN = {
+    # What a page prints that writes the first record by itself: no version.
+    "printed": record(0x0809, struct.pack("<4H", 0, 0x10, 0, 0)),
+    "excel 5": record(0x0809, struct.pack("<4H", 0x0500, 0x10, 0, 0)),
+    "excel 4": record(0x0409, struct.pack("<3H", 0, 0x10, 0)),
+    "excel 3": record(0x0209, struct.pack("<3H", 0, 0x10, 0)),
+    "excel 2": record(0x0009, struct.pack("<2H", 2, 0x10)),
+}
+END = record(0x000A)
+
+
+def bare(kind, rows=ROWS, page=None):
+    """The records of one sheet, without a compound file around them."""
+    return BEGIN[kind] + cells(rows, 2 if kind == "excel 2" else 5, page) + END
+
+
+def grid(doc):
+    """The rows of the only table."""
+    (table,) = doc.tables
+    rows = [[None] * table["columns"] for _ in range(table["rows"])]
+    for cell in table["cells"]:
+        rows[cell["row"] - 1][cell["column"] - 1] = cell["text"]
+    return rows
+
+
+def texts(path):
+    """What `load()` gives, after a look that a path and its bytes give the same passages, with the same words."""
+    doc = doctwill.load(path, include_table_cells=True)
+    (by_path,), (by_bytes,) = doctwill.ingest(path), doctwill.ingest(path.read_bytes())
+    words = [" ".join(chunk["text"].split()) for chunk in by_path.chunks]
+    assert words == [" ".join(chunk["text"].split()) for chunk in by_bytes.chunks]
+    return doc, " ".join(words)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("kind", BEGIN)
+def test_a_sheet_without_a_container_is_read_under_every_name(tmp_path, kind, ending):
+    path = tmp_path / f"stock.{ending}"
+    path.write_bytes(bare(kind))
+    doc, passages = texts(path)
+    assert doc.metadata["format"] == "xls"
+    assert grid(doc) == [["Part", "Count"], ["Bolt", "12"], ["Nut", "3.5"]]
+    for word in ["Part", "Bolt", "12", "Nut", "3.5"]:
+        assert word in passages
+    told = any("is an Excel 97-2003 workbook" in warning for warning in doc.warnings)
+    assert told == (ending not in ("xls", "xlt", "xla", "bin"))
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_a_document_is_read_under_every_name(tmp_path, ending):
+    path = tmp_path / f"report.{ending}"
+    for data in (
+        word_2([("The bolts are in the shed.\r", [])]),
+        word_6([(0, [("The bolts are in the shed.", b"")])], [style("Normal")]),
+    ):
+        path.write_bytes(data)
+        doc, passages = texts(path)
+        assert doc.metadata["format"] == "doc"
+        assert doc.content.strip() == "The bolts are in the shed."
+        assert "The bolts are in the shed." in passages

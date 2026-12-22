@@ -455,3 +455,38 @@ fn office_part_names_decide_routing_before_archive_expansion() {
     let data = package(&[("Word/Docüment.xml", b"<x/>")]);
     assert_eq!(archive(&data), Some("ZIP"));
 }
+
+/// Files from before the compound file, under old and new Office names and without one. They have the
+/// first record of Excel or the header of Word, and are told by it.
+#[test]
+fn old_office_files_without_a_container_are_told_by_their_content() {
+    let sheet = |first: &[u8]| {
+        let label = b"\x04\x02\x0c\0\0\0\0\0\0\0\x04\0Bolt";
+        [first, label, b"\x0a\0\0\0"].concat()
+    };
+    let mut word = vec![0; 0x400];
+    word[..4].copy_from_slice(b"\xdb\xa5\x2d\0");
+    word[0x18..0x20].copy_from_slice(b"\0\x03\0\0\x05\x03\0\0");
+    let names = [
+        "a.xls", "a.xlt", "a.doc", "a.ppt", "a.xlsx", "a.csv", "a.txt", "a.bak", "",
+    ];
+    for (data, format) in [
+        (sheet(b"\x09\0\x04\0\x02\0\x10\0"), Format::Xls),
+        (sheet(b"\x09\x02\x06\0\0\0\x10\0\0\0"), Format::Xls),
+        (sheet(b"\x09\x04\x06\0\0\0\x10\0\0\0"), Format::Xls),
+        // What the pages of countless programs print: version 0.
+        (sheet(b"\x09\x08\x08\0\0\0\x10\0\0\0\0\0"), Format::Xls),
+        (word, Format::Doc),
+    ] {
+        for name in names {
+            let read = route(Path::new(name), &data).unwrap();
+            assert_eq!(read.format, format, "{name}");
+            let own = matches!(
+                (name, format),
+                ("a.xls", Format::Xls) | ("a.doc", Format::Doc)
+            );
+            let unknown = matches!(name, "a.xlt" | "a.bak" | "");
+            assert_eq!(read.notice.is_none(), own || unknown, "{name}");
+        }
+    }
+}

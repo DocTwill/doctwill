@@ -98,6 +98,12 @@ fn identify(
             Some(format) => Content::Proven(format),
             None => Content::Binary,
         },
+        Content::Proven(Format::Xls) => {
+            // A web page can print the records of a workbook without the file around them.
+            package = crate::xls_flat::settle(data)
+                .filter(|file| file.len() + 16 <= limits.max_archive_bytes);
+            Content::Proven(Format::Xls)
+        }
         other => other,
     };
     let route = match content {
@@ -320,6 +326,12 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     if data.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
         return compound(data);
     }
+    if crate::xls_flat::begins(data) {
+        return Content::Proven(Xls);
+    }
+    if early_word(data) {
+        return Content::Proven(Doc);
+    }
     // A download can stop in the signature. When the name agrees,
     // the surviving prefix alone is no evidence of a plain text file.
     if data.len() < 8 && named.is_some_and(|format| fragment(format, data)) {
@@ -390,6 +402,16 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
         return Content::Text;
     }
     Content::Binary
+}
+
+/// Word 1 and 2 for Windows wrote their header without a compound file around it: a number of its own,
+/// the version of the format, and where in the file the text begins and ends.
+fn early_word(data: &[u8]) -> bool {
+    let place = |at| u32_at(data, at).map(|place| place as usize);
+    matches!(u16_at(data, 0), Some(0xa59b | 0xa5db))
+        && matches!(u16_at(data, 2), Some(0x10..0x60))
+        && matches!((place(0x18), place(0x1c)), (Some(start), Some(end))
+            if (0x100..=end).contains(&start) && end <= data.len())
 }
 
 fn fragment(format: Format, data: &[u8]) -> bool {
