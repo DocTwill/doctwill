@@ -94,3 +94,23 @@ def test_an_index_under_an_exponent_that_begins_with_the_same_letter_stays(tmp_p
     )
     kept = text.replace("<sub>", "").replace("</sub>", " ").replace("<sup>", "").replace("</sup>", " ")
     assert sorted("".join(kept.split())) == sorted("noiseZ" + index + exponent + "ofagene")
+
+
+def test_a_word_on_the_end_of_one_that_is_set_too_wide_stays(tmp_path):
+    """The widths of the font of a scanned page are too large, and "arthritis" ends over "is"."""
+    at = 72 + width("believes that ")
+    words = [(at, "arthritis "), (at + width("arthrit"), "is "), (at + width("arthritis"), "painful ")]
+    text, _ = read(
+        tmp_path / "wide.pdf",
+        t(72, 200, "believes that ") + b"".join(t(x, 200, word) for x, word in words),
+    )
+    assert text.split() == ["believes", "that", "arthritis", "is", "painful"]
+
+
+def test_the_end_of_a_line_that_is_drawn_again_from_the_middle_of_a_word_is_read_once(tmp_path):
+    at = 72 + width("What is their mis")
+    text, _ = read(
+        tmp_path / "part.pdf",
+        t(72, 200, "What is their mission today") + t(at, 200, "sion today"),
+    )
+    assert text.split() == "What is their mission today".split()

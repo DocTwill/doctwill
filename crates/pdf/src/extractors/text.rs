@@ -3686,6 +3686,9 @@ pub struct TextExtractor<'doc> {
     /// `span_fonts`: the character spacing (`Tc`), where it is wide enough to
     /// part a sign from its letter.
     spacing_after: HashMap<usize, f32>,
+    /// Modified by DocTwill: the runs that begin with a letter which the page
+    /// paints again at its own place, by number.
+    painted_again: Vec<usize>,
     /// The raised and lowered runs of the body, found before the snap.
     raised: Option<super::raised::Scripts>,
     /// Simple Arabic runs with increasing origins, by original span number.
@@ -3797,6 +3800,7 @@ impl<'doc> TextExtractor<'doc> {
             tj_span_buffer: None, // No buffer initially
             span_fonts: Vec::new(),
             spacing_after: HashMap::new(),
+            painted_again: Vec::new(),
             raised: None,
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
@@ -4663,6 +4667,7 @@ impl<'doc> TextExtractor<'doc> {
         self.spans.clear();
         self.span_fonts.clear();
         self.spacing_after.clear();
+        self.painted_again.clear();
         self.arabic_runs.clear();
         self.arabic_proofs.clear();
         self.reversed_chars_runs.clear();
@@ -4688,7 +4693,7 @@ impl<'doc> TextExtractor<'doc> {
             if self.spans.len() != before && self.placements.is_empty() {
                 // A form can bind the same resource name as its caller.
                 // Keep each surviving span paired with the actual font.
-                let mut after = HashMap::new();
+                let (mut after, mut again) = (HashMap::new(), Vec::new());
                 self.span_fonts = self
                     .spans
                     .iter_mut()
@@ -4696,10 +4701,11 @@ impl<'doc> TextExtractor<'doc> {
                     .map(|(n, span)| {
                         let old = std::mem::replace(&mut span.sequence, n);
                         after.extend(self.spacing_after.get(&old).map(|&after| (n, after)));
+                        again.extend(self.painted_again.binary_search(&old).ok().map(|_| n));
                         self.span_fonts[old].clone()
                     })
                     .collect();
-                self.spacing_after = after;
+                (self.spacing_after, self.painted_again) = (after, again);
             }
         }
 
@@ -4771,7 +4777,7 @@ impl<'doc> TextExtractor<'doc> {
         self.sort_spans_by_reading_order();
 
         // Deduplicate overlapping spans
-        traced::drop_copies(&mut self.spans, &heights);
+        traced::drop_copies(&mut self.spans, &heights, &self.painted_again);
         self.deduplicate_overlapping_spans(&heights);
 
         // Merge adjacent spans on the same line to reconstruct complete words
@@ -10348,6 +10354,7 @@ impl<'doc> TextExtractor<'doc> {
                         || wide() && !moves_for_mark(&array[idx..], font.as_deref(), threshold);
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);
                     // Before the first word of cells the place tells.
+                    let again;
                     if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
                         // Note: #365 split-word symptoms ("diffe rent", "cha nge",
                         // "equivalen t") are handled at the higher level by the
@@ -10430,15 +10437,18 @@ impl<'doc> TextExtractor<'doc> {
                         };
                         let adv = -*offset / 1000.0 * em;
                         let last_w = buffer.char_widths.last().copied().unwrap_or(0.0);
-                        last_w + adv < -em
-                            // Modified by DocTwill: the letter is painted again.
-                            || (last_w + adv).abs() <= 0.05 * em
-                                && last_w > 0.1 * em
-                                && buffer.wmode == 0
-                                && same_letter_again(&array[..idx], &array[idx + 1..], &buffer)
+                        // Modified by DocTwill: the letter is painted again.
+                        again = (last_w + adv).abs() <= 0.05 * em
+                            && last_w > 0.1 * em
+                            && buffer.wmode == 0
+                            && same_letter_again(&array[..idx], &array[idx + 1..], &buffer);
+                        again || last_w + adv < -em
                     } {
                         gaps.push(idx);
                         self.flush_tj_buffer(buffer)?;
+                        if again {
+                            self.painted_again.push(self.span_fonts.len());
+                        }
                         self.advance_position_for_offset(*offset)?;
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else {
@@ -11862,6 +11872,7 @@ impl<'doc> TextExtractor<'doc> {
             buffer.accumulated_width = width;
             (buffer.pen_offset, buffer.pending_space) = (0.0, None);
             self.flush_tj_span_buffer()?;
+            self.painted_again.push(self.span_fonts.len());
         }
         Ok(())
     }
