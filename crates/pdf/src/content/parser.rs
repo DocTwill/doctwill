@@ -13,6 +13,7 @@ use crate::error::Result;
 use crate::lexer::name_text;
 use crate::object::Object;
 use crate::parser::parse_object;
+use crate::unseen::scan::Scan;
 use nom::bytes::complete::take_while1;
 use nom::character::complete::multispace0;
 use nom::IResult;
@@ -1001,7 +1002,7 @@ enum PrescanResult {
 
 /// SIMD-accelerated pre-scan to identify text-bearing regions in a content stream.
 ///
-/// Finds BT/Do operators via memchr, then for each one determines the region
+/// Finds the BT/Do operators, then for each one determines the region
 /// boundaries and required graphics state. When the backward scan can capture
 /// all enclosing `q`/`cm` context within 4KB, returns [`PrescanResult::Regions`].
 /// Otherwise, runs a lightweight forward CTM scan to capture the full graphics
@@ -1016,48 +1017,7 @@ enum PrescanResult {
 /// Returns `None` if the forward scan fails, signaling the caller to fall back
 /// to full stream parsing.
 fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
-    fn is_boundary(b: u8) -> bool {
-        b.is_ascii_whitespace()
-            || matches!(
-                b,
-                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-            )
-    }
-
-    let len = data.len();
-    // Collect positions of BT and Do operators (text-bearing operators)
-    let mut text_positions: Vec<usize> = Vec::new();
-    let mut offset = 0;
-
-    // Use memchr to find 'B' and 'D' candidates (SIMD-accelerated)
-    loop {
-        match memchr::memchr2(b'B', b'D', &data[offset..]) {
-            None => break,
-            Some(rel_pos) => {
-                let pos = offset + rel_pos;
-                offset = pos + 1;
-
-                // Check for "BT" at boundary
-                #[allow(clippy::if_same_then_else)]
-                if data[pos] == b'B' && pos + 1 < len && data[pos + 1] == b'T' {
-                    let before_ok = pos == 0 || is_boundary(data[pos - 1]);
-                    let after_ok = pos + 2 >= len || is_boundary(data[pos + 2]);
-                    if before_ok && after_ok {
-                        text_positions.push(pos);
-                    }
-                }
-                // Check for "Do" at boundary
-                else if data[pos] == b'D' && pos + 1 < len && data[pos + 1] == b'o' {
-                    let before_ok = pos == 0 || is_boundary(data[pos - 1]);
-                    let after_ok = pos + 2 >= len || is_boundary(data[pos + 2]);
-                    if before_ok && after_ok {
-                        text_positions.push(pos);
-                    }
-                }
-            }
-        }
-    }
-
+    let (text_positions, ends) = text_objects(data)?;
     if text_positions.is_empty() {
         return Some(PrescanResult::Empty);
     }
@@ -1069,10 +1029,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
     // producer draws through re-used blocks — a CAD sheet keeps its schedules,
     // notes and title block there, and discarding those positions reports the
     // page as having no text regions at all.
-    let bt_count = text_positions
-        .iter()
-        .filter(|&&p| p + 1 < len && data[p] == b'B')
-        .count();
+    let bt_count = text_positions.iter().filter(|&&p| data[p] == b'B').count();
     let do_count = text_positions.len() - bt_count;
     if do_count > 50 && do_count > bt_count * 10 {
         return None;
@@ -1087,7 +1044,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
     const BACKTRACK: usize = 4096;
     let mut needs_forward_ctm = text_positions.last().is_some_and(|&p| p > BACKTRACK);
 
-    for &tp in &text_positions {
+    for (&tp, &region_end) in text_positions.iter().zip(&ends) {
         if needs_forward_ctm {
             break;
         }
@@ -1098,17 +1055,7 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
             needs_forward_ctm = true;
         }
 
-        // Find region end: for BT, find matching ET; for Do, end after "Do"
-        let region_end = if data[tp] == b'B' {
-            // Find matching ET
-            find_matching_et(data, tp + 2).unwrap_or(len)
-        } else {
-            // Do operator: include operands before and the operator itself
-            tp + 2
-        };
-
-        let end = region_end.min(len);
-        regions.push((region_start, end));
+        regions.push((region_start, region_end));
     }
 
     // Merge overlapping/adjacent regions
@@ -1171,14 +1118,13 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         let states = forward_scan_ctm(data, &region_starts)?;
 
         let mut ctm_regions: Vec<(usize, usize)> = Vec::new();
-        for (&tp, &region_start) in text_positions.iter().zip(&region_starts) {
+        for ((&tp, &region_start), &end) in text_positions.iter().zip(&region_starts).zip(&ends) {
             let region_end = if data[tp] == b'B' {
-                let et_end = find_matching_et(data, tp + 2).unwrap_or(len);
-                find_following_emc(data, et_end)
+                find_following_emc(data, end)
             } else {
-                tp + 2
+                end
             };
-            ctm_regions.push((region_start, region_end.min(len)));
+            ctm_regions.push((region_start, region_end));
         }
 
         // Merge overlapping regions and track which state goes with each.
@@ -1436,28 +1382,28 @@ fn find_following_emc(data: &[u8], pos: usize) -> usize {
     pos
 }
 
-/// Find the position after matching "ET" for a BT starting at `start`.
-fn find_matching_et(data: &[u8], start: usize) -> Option<usize> {
-    let mut offset = start;
-    let len = data.len();
-    // Use memchr to find 'E' candidates
-    loop {
-        let rel = memchr::memchr(b'E', &data[offset..])?;
-        let pos = offset + rel;
-        offset = pos + 1;
-        if pos + 1 < len && data[pos + 1] == b'T' {
-            let before_ok = pos == 0
-                || data[pos - 1].is_ascii_whitespace()
-                || matches!(data[pos - 1], b')' | b'>' | b']' | b'}' | b'/' | b'%');
-            let after_ok = pos + 2 >= len || {
-                let next = data[pos + 2];
-                next.is_ascii_whitespace() || matches!(next, b'(' | b'<' | b'[' | b'/' | b'%')
-            };
-            if before_ok && after_ok {
-                return Some(pos + 2);
+/// Where the text objects of a stream begin and end, from each `BT` to behind
+/// its `ET`, and the operators that draw a form. The same letters in a string,
+/// a name, a comment or a picture are no operators. `None` if a string or a
+/// picture has no end, so that the page is read in full, as a short one is.
+fn text_objects(data: &[u8]) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    let mut scan = Scan::new(data);
+    while let Some((operator, operands)) = scan.next() {
+        // Text objects do not nest: each has an end before the next begins.
+        let inside = starts.len() > ends.len();
+        match operator {
+            b"BT" if !inside => starts.push(operands.end),
+            b"ET" if inside => ends.push(scan.at),
+            b"Do" if !inside => {
+                starts.push(operands.end);
+                ends.push(scan.at);
             }
+            _ => {}
         }
     }
+    ends.resize(starts.len(), data.len());
+    (!scan.is_broken()).then_some((starts, ends))
 }
 
 /// Streaming text-only parser: parse operators and call handler immediately.
@@ -4436,6 +4382,61 @@ mod literal_tests {
         let data = b"q\n/X BMC BT ET EMC Q";
         assert_eq!(find_preceding_marked_content(data, 9), 2);
         assert_eq!(find_following_emc(data, 14), 18);
+    }
+
+    #[test]
+    fn a_long_page_ends_its_text_objects_where_a_short_one_does() {
+        let shown = |data: &[u8]| {
+            let mut shown = Vec::new();
+            let mut visit = |op| {
+                match op {
+                    Operator::Tj { text } => shown.push(text),
+                    Operator::TJ { array } => {
+                        shown.extend(array.into_iter().filter_map(|t| match t {
+                            TextElement::String(text) => Some(text),
+                            TextElement::Offset(_) => None,
+                        }))
+                    }
+                    _ => (),
+                }
+                Ok(())
+            };
+            execute_with_recovery(data, &mut visit).unwrap();
+            shown
+        };
+        let drawing = b"1 2 m 3 4 l S\n".repeat(20_000);
+        let picture = "ET BI /W 1 /H 1 /F /A85 ID\n5sdq\nBT]x(y~>\nEI BT (a) Tj";
+        for text in [
+            picture,
+            "(at 5:30 p.m. ET on Friday) Tj",
+            "[(QUATRE DOMAINES ET ) -20 (DES MISSIONS)] TJ",
+            r"(a \) ET b) Tj",
+            "((a) ET (b)) Tj",
+            "/ET gs (a) Tj",
+            "% ET is a comment\n(a) Tj",
+            "/P <</ActualText (x ET y)>> BDC (a) Tj EMC",
+            "(BT and Do and ET are commands) Tj",
+            // Two strings and a picture without an end.
+            "(open ET (a) Tj",
+            "<41 ET (a) Tj",
+            "ET BI /W 9 /H 9 /BPC 8 /CS /G ID xEIx BT (a) Tj",
+        ] {
+            let objects = format!("q BT /F 9 Tf {text} (last) Tj ET Q\nBT (next) Tj ET\n");
+            let short = shown(objects.as_bytes());
+            assert!(short.len() > 2, "{text}");
+            assert!(
+                short.ends_with(&[b"last".to_vec(), b"next".to_vec()]),
+                "{text}"
+            );
+            for (before, after) in [(&drawing[..], &b""[..]), (b"", &drawing)] {
+                let long = [before, objects.as_bytes(), after].concat();
+                assert_eq!(shown(&long), short, "{text}");
+            }
+        }
+        // Without any end the page is not read to its own end for each of them.
+        let start = std::time::Instant::now();
+        assert_eq!(shown(&b"BT (a) Tj ".repeat(50_000)).len(), 50_000);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]
