@@ -84,6 +84,14 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
     }
 }
 
+/// The spans of a cell in a row of HTML, as the readers write it. No reader of Markdown looks for marks
+/// there, so only links are written like that. Every other sign is a word of the file.
+pub fn cell(body: &str) -> Vec<Span<'_>> {
+    let mut parser = Parser::new(body);
+    parser.cell = true;
+    parser.run(0, body.len(), 0)
+}
+
 /// The spans of a text with [marks](scripts) around raised and lowered text and no other signs.
 pub fn scripted(text: &str) -> Vec<Span<'_>> {
     let parts = scripts::parts(text).filter(|(_, text)| !text.is_empty());
@@ -170,6 +178,8 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
 
 struct Parser<'a> {
     text: &'a str,
+    /// Whether it is a [cell].
+    cell: bool,
     index: Option<Index>,
     /// The target after a closing bracket, for the end of the run that looked:
     /// every opener before the same bracket finds the same one, so it is read once.
@@ -224,6 +234,8 @@ impl Row {
 #[derive(Default)]
 struct Index {
     brackets: Vec<usize>,
+    /// The bracket that opens and the one that closes, in a [cell].
+    pairs: Vec<(usize, usize)>,
     parens: Vec<usize>,
     /// Starts of `</sup>` and `</sub>`.
     raised: Vec<usize>,
@@ -234,13 +246,18 @@ struct Index {
 }
 
 impl Index {
-    fn new(text: &str) -> Self {
+    fn new(text: &str, cell: bool) -> Self {
         let bytes = text.as_bytes();
         let mut index = Self::default();
+        let mut open = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
             match bytes[i] {
-                b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+                b'\\' if !cell && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+                b'[' if cell => {
+                    open.push(i);
+                    i += 1;
+                }
                 b'`' => {
                     let len = bytes[i..].iter().take_while(|&&c| c == b'`').count();
                     index.ticks.push((i, len));
@@ -248,6 +265,7 @@ impl Index {
                 }
                 b']' => {
                     index.brackets.push(i);
+                    index.pairs.extend(open.pop().map(|open| (open, i)));
                     i += 1;
                 }
                 b')' => {
@@ -265,6 +283,7 @@ impl Index {
                 _ => i += 1,
             }
         }
+        index.pairs.sort_unstable();
         let mut last = std::collections::HashMap::new();
         index.next_tick = vec![None; index.ticks.len()];
         for k in (0..index.ticks.len()).rev() {
@@ -284,14 +303,15 @@ impl<'a> Parser<'a> {
     fn new(text: &'a str) -> Self {
         Self {
             text,
+            cell: false,
             index: None,
             targets: Default::default(),
         }
     }
 
     fn index(&mut self) -> &Index {
-        let text = self.text;
-        self.index.get_or_insert_with(|| Index::new(text))
+        let (text, cell) = (self.text, self.cell);
+        self.index.get_or_insert_with(|| Index::new(text, cell))
     }
 
     fn run(&mut self, start: usize, end: usize, depth: usize) -> Vec<Span<'a>> {
@@ -309,6 +329,7 @@ impl<'a> Parser<'a> {
         while at < end {
             let b = bytes[at];
             match b {
+                b'\\' | b'`' | b'*' | b'_' | b'!' if self.cell => at += 1,
                 b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
                     flush(&mut out, plain_from, at);
                     add(&mut out, Span::Text(Cow::Borrowed(&text[at + 1..at + 2])));
@@ -368,7 +389,10 @@ impl<'a> Parser<'a> {
                     Some((label, href, after)) => {
                         flush(&mut out, plain_from, at);
                         let text = self.run(label.0, label.1, depth + 1);
-                        let href = Cow::Borrowed(href);
+                        let href = match self.cell {
+                            true => unescape(href),
+                            false => Cow::Borrowed(href),
+                        };
                         add(&mut out, Span::Link { href, text });
                         at = after;
                         plain_from = at;
@@ -397,7 +421,13 @@ impl<'a> Parser<'a> {
                     };
                     if let Some(tag) = tag {
                         flush(&mut out, plain_from, at);
-                        add(&mut out, Span::Break);
+                        add(
+                            &mut out,
+                            match self.cell {
+                                true => Span::Text("\n".into()),
+                                false => Span::Break,
+                            },
+                        );
                         at += tag.len();
                         // The space after a cell's `<br>` only kept words apart.
                         if at < end && bytes[at] == b' ' {
@@ -440,7 +470,19 @@ impl<'a> Parser<'a> {
     /// `[label](target)` starting at the bracket: the label's range, the target
     /// and the position after the closing parenthesis.
     fn link(&mut self, at: usize, end: usize) -> Option<((usize, usize), &'a str, usize)> {
-        let close = first(&self.index().brackets, at + 1).filter(|&c| c < end)?;
+        let cell = self.cell;
+        let index = self.index();
+        let close = match cell {
+            // Brackets in the words of the link have no backslash there.
+            true => {
+                let pair = index.pairs.binary_search_by_key(&at, |pair| pair.0);
+                index.pairs[pair.ok()?].1
+            }
+            false => first(&index.brackets, at + 1)?,
+        };
+        if close >= end {
+            return None;
+        }
         let found = match self.targets.get(&(close, end)) {
             Some(&found) => found,
             None => {
@@ -470,7 +512,10 @@ impl<'a> Parser<'a> {
             .strip_prefix('<')
             .and_then(|t| t.strip_suffix('>'))
             .unwrap_or(target);
-        Some((target, paren + 1))
+        // `f[i](x)` in a cell is no link.
+        let leads =
+            || target.contains([':', '/', '#', '.']) && target.contains(char::is_alphabetic);
+        (!self.cell || leads()).then_some((target, paren + 1))
     }
 }
 
@@ -690,6 +735,40 @@ mod tests {
             "10³, the 7th"
         );
         assert_eq!(flat("<sup>a</sup> Note, <sup>open"), "^(a) Note, <sup>open");
+    }
+
+    #[test]
+    fn in_a_cell_of_html_only_links_are_marks() {
+        for text in [
+            r"C:\_new\#1 \\server\.git",
+            "(12)*(13)*(14) **a** _b_ ~~c~~",
+            "`code` f[i](x) [note] a](b.c)",
+        ] {
+            assert_eq!(plain(&cell(text)), text);
+        }
+        assert_eq!(
+            plain(&cell("&amp;amp; &lt;sup>3&lt;/sup> 5 < 6 R&D<br> x")),
+            "&amp; <sup>3</sup> 5 < 6 R&D\nx"
+        );
+        let link = |href: &'static str, text: Vec<Span<'static>>| Span::Link {
+            href: href.into(),
+            text,
+        };
+        let raised = |text| Span::Script { raised: true, text };
+        assert_eq!(
+            cell("see [a *b* [1] m<sup>2</sup>](https://x.org/?a&amp;lt;b)<sup>[2](#n)</sup>"),
+            vec![
+                Span::Text("see ".into()),
+                link(
+                    "https://x.org/?a&lt;b",
+                    vec![
+                        Span::Text("a *b* [1] m".into()),
+                        raised(vec![Span::Text("2".into())]),
+                    ]
+                ),
+                raised(vec![link("#n", vec![Span::Text("2".into())])]),
+            ]
+        );
     }
 
     #[test]
