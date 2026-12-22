@@ -1162,10 +1162,20 @@ fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStr
     project(text, doctwill::typed_scripts)
 }
 
-/// The same for a title, where the figures are `³` and `²` already, or for a text that may show it.
+/// The same for a title, where the figures are `³` and `²` already. With `brackets` also for `x^(a)`, to
+/// compare it with a text that may show it.
 #[pyfunction]
-fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
-    project(text, doctwill::typed_title)
+fn _typed_title<'py>(
+    text: &Bound<'py, PyString>,
+    brackets: bool,
+) -> PyResult<Bound<'py, PyString>> {
+    project(
+        text,
+        match brackets {
+            true => |text| doctwill::typed_title(text, true),
+            false => |text| doctwill::typed_title(text, false),
+        },
+    )
 }
 
 /// Use the Office reader's alternative text rule on worksheet drawings.
