@@ -14,6 +14,8 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 const KEY: usize = 96;
 /// A register of companies or places has some twenty thousand different words.
 const ENTRIES: usize = 1 << 16;
+/// The JSON of a longer packet is not kept.
+const ROOM: usize = 1 << 20;
 
 /// Made for short texts, and seeded anew in each process.
 type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
@@ -24,8 +26,57 @@ pub(super) struct Counter {
     counts: HashMap<Box<str>, u32>,
     rows: HashMap<Box<str>, usize>,
     retained: usize,
-    /// Room for the JSON of a packet.
+    /// The JSON of a packet that was measured. The next one is often the same with a few more words.
+    last: Measured,
+    /// Room for the JSON of the next one.
     json: String,
+    /// Whether the last packet was so long that the bytes of the next one will hardly prove that it fits.
+    long: bool,
+}
+
+/// A text, and places between two pieces of it with the number of tokens before them.
+#[derive(Default)]
+struct Measured {
+    text: String,
+    marks: Vec<(usize, usize)>,
+}
+
+/// So many bytes at least lie between two of those places.
+const APART: usize = 64;
+
+impl Measured {
+    /// The places in the start that this text has in common with another one, as far as both have the same
+    /// pieces before them.
+    fn start(&self, text: &str) -> &[(usize, usize)] {
+        let (ours, theirs) = (self.text.as_bytes(), text.as_bytes());
+        let (parts, _) = ours.as_chunks::<32>();
+        let both = parts.iter().zip(theirs.as_chunks::<32>().0);
+        let mut until = 32 * both.take_while(|(a, b)| a == b).count();
+        let both = ours[until..].iter().zip(&theirs[until..]);
+        until += both.take_while(|(a, b)| a == b).count();
+        let settled = |mark: &(usize, usize)| settled(text, mark.0, until);
+        let kept = self.marks.iter().rposition(settled);
+        &self.marks[..kept.map_or(0, |last| last + 1)]
+    }
+
+    /// The places in the end that this text has in common with another one, where they stand in that one.
+    /// How a text goes on from such a place depends on nothing before it.
+    fn end(&self, text: &str) -> impl Iterator<Item = (usize, usize)> {
+        let (ours, theirs) = (self.text.as_bytes(), text.as_bytes());
+        let (_, parts) = ours.as_rchunks::<32>();
+        let both = parts
+            .iter()
+            .rev()
+            .zip(theirs.as_rchunks::<32>().1.iter().rev());
+        let mut same = 32 * both.take_while(|(a, b)| a == b).count();
+        let both = ours[..ours.len() - same].iter().rev();
+        let both = both.zip(theirs[..theirs.len() - same].iter().rev());
+        same += both.take_while(|(a, b)| a == b).count();
+        let (old, new) = (ours.len(), theirs.len());
+        let first = self.marks.partition_point(|mark| old - mark.0 > same);
+        let marks = self.marks[first..].iter();
+        marks.map(move |&(at, tokens)| (at + new - old, tokens))
+    }
 }
 
 #[pymethods]
@@ -52,20 +103,18 @@ impl Counter {
 
     /// Whether the JSON of a packet fits. Nothing where only the Python encoder can write it.
     fn fits_json(&mut self, packet: &Bound<'_, PyDict>, limit: usize) -> PyResult<Option<bool>> {
-        if json_size::_fits_bytes(packet, limit) {
+        if !self.long && json_size::_fits_bytes(packet, limit) {
             return Ok(Some(true));
         }
         let mut text = std::mem::take(&mut self.json);
-        text.clear();
         if json_size::write(packet, &mut text, 0).is_none() {
+            self.keep(text);
             return Ok(None);
         }
-        let found = self.fits(packet.py(), &text, limit)?;
-        // Keep the room for the next packet, but not that of a huge one.
-        if text.capacity() <= 1 << 20 {
-            self.json = text;
-        }
-        Ok(Some(found))
+        let found = packet.py().detach(|| self.json_within(text, limit));
+        found
+            .map(Some)
+            .ok_or_else(|| PyValueError::new_err("Cannot tokenize this input"))
     }
 
     /// The tokens of each line of a text, and one for each line break.
@@ -98,6 +147,47 @@ impl Counter {
             (at, total) = (end, total + count);
         }
         Some(total <= limit)
+    }
+
+    /// The same for the JSON of a packet. What it has in common with the last one is not counted again.
+    fn json_within(&mut self, text: String, limit: usize) -> Option<bool> {
+        let short = text.len() <= limit;
+        self.long = text.len() > limit / 2;
+        if short || refused(&text) {
+            self.keep(text);
+            return short.then_some(true);
+        }
+        let last = std::mem::take(&mut self.last);
+        let mut marks = last.start(&text).to_vec();
+        let mut ends = last.end(&text).peekable();
+        let (mut at, mut total) = marks.last().copied().unwrap_or_default();
+        while total <= limit && total + (text.len() - at) > limit {
+            while ends.next_if(|mark| mark.0 < at).is_some() {}
+            if let Some((_, before)) = ends.next_if(|mark| mark.0 == at) {
+                marks.extend(ends.by_ref().map(|(at, n)| (at, total + n - before)));
+                (at, total) = marks.last().copied().unwrap_or_default().max((at, total));
+                continue;
+            }
+            let (end, count) = self.next(&text, at);
+            (at, total) = (end, total + count);
+            if at >= marks.last().map_or(0, |mark| mark.0) + APART {
+                marks.push((at, total));
+            }
+        }
+        drop(ends);
+        self.keep(last.text);
+        if text.capacity() <= ROOM {
+            self.last = Measured { text, marks };
+        }
+        Some(total <= limit)
+    }
+
+    /// Keep the room for the next packet, but not that of a huge one.
+    fn keep(&mut self, mut room: String) {
+        if room.capacity() <= ROOM {
+            room.clear();
+            self.json = room;
+        }
     }
 
     /// A row measured while cutting a table will be measured again when
@@ -347,6 +437,14 @@ fn boundary(text: &str, at: usize) -> usize {
     }
 }
 
+/// Whether the pieces before a place between two of them are the same in any other text that goes the same
+/// way until the second place. In white space and in letters, where a piece ends can depend on all of
+/// them that follow, up to the next sign or number, and there on three more characters for `'re`.
+fn settled(text: &str, at: usize, until: usize) -> bool {
+    let sign = |b: &u8| b.is_ascii_graphic() && !b.is_ascii_alphabetic();
+    at + 4 < until && text.as_bytes()[at..until - 4].iter().any(sign)
+}
+
 /// Length of `'s`, `'t`, `'re`, `'ve`, `'m`, `'ll` or `'d` in any case at the start of a text.
 fn suffix(text: &[u8]) -> usize {
     let Some(rest) = text.strip_prefix(b"'") else {
@@ -390,6 +488,60 @@ mod tests {
             state ^= state >> 7;
             state ^= state << 17;
             (state >> 33) as usize % below
+        }
+    }
+
+    #[test]
+    fn what_a_text_has_in_common_with_the_last_one_changes_no_count() {
+        // Letters of both cases around one without case: only what follows all of them says where the
+        // first piece ends.
+        let mut counter = Counter::default();
+        let long = "ABC\u{4e2d}DEFGHIJKLMNOPQRSTUVWXYZ".repeat(3);
+        for text in [format!("{long} 1, 2, 3"), format!("{long}q 1, 2, 3")] {
+            let tokens = ordinary(&text).unwrap();
+            assert_eq!(counter.json_within(text.clone(), tokens - 1), Some(false));
+            assert_eq!(counter.json_within(text, tokens), Some(true));
+        }
+        let parts = [
+            "ABC\u{4e2d}",
+            "DEFGHIJKLMNOP",
+            "q",
+            " ",
+            "  ",
+            "\n",
+            "'re",
+            "'",
+            "l",
+            "\u{17f}",
+            "1234",
+            "\u{ff17}",
+            "!",
+            "/",
+            "\u{301}",
+            "\u{2028}",
+            "word",
+            "\":\"",
+            "\u{e9}",
+            "\u{a9}",
+            "unbelievable",
+            "................................",
+        ];
+        let mut number = numbers(29);
+        let mut chosen: Vec<&str> = Vec::new();
+        for _ in 0..30_000 {
+            // Some words are taken out of the last text, and others put in their place.
+            let a = number(chosen.len() + 1);
+            let b = a + number(3.min(chosen.len() - a) + 1);
+            let more =
+                (0..number(if chosen.len() > 40 { 2 } else { 5 })).map(|_| parts[number(22)]);
+            let more: Vec<_> = more.collect();
+            chosen.splice(a..b, more);
+            let text = chosen.concat();
+            let tokens = ordinary(&text).unwrap();
+            for limit in [tokens / 2, tokens.saturating_sub(1), tokens] {
+                let found = counter.json_within(text.clone(), limit);
+                assert_eq!(found, Some(tokens <= limit), "{text:?} {limit}");
+            }
         }
     }
 

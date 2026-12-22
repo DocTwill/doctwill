@@ -50,7 +50,7 @@ pub(super) fn write(value: &Bound<'_, PyAny>, out: &mut String, depth: usize) ->
     } else if let Ok(flag) = value.cast_exact::<PyBool>() {
         out.push_str(if flag.is_true() { "true" } else { "false" });
     } else if value.is_exact_instance_of::<PyInt>() {
-        write!(out, "{}", value.extract::<i64>().ok()?).ok()?;
+        integer(value.extract().ok()?, out);
     } else if let Ok(number) = value.cast_exact::<PyFloat>() {
         number.value().is_finite().then_some(())?;
         out.push_str(number.repr().ok()?.to_str().ok()?);
@@ -60,15 +60,48 @@ pub(super) fn write(value: &Bound<'_, PyAny>, out: &mut String, depth: usize) ->
     Some(())
 }
 
+/// Most of the numbers in a packet are rows, columns and lines.
+fn integer(number: i64, out: &mut String) {
+    let mut digits = [0; 20];
+    let (mut at, mut left) = (digits.len(), number.unsigned_abs());
+    while left > 0 || at == digits.len() {
+        at -= 1;
+        digits[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+    }
+    out.push_str(if number < 0 { "-" } else { "" });
+    out.push_str(std::str::from_utf8(&digits[at..]).unwrap_or_default());
+}
+
+/// How many bytes from here on JSON holds as they are: no quotation mark, backslash or control character.
+fn plain(text: &[u8]) -> usize {
+    const EACH: u64 = u64::MAX / 255;
+    const TOP: u64 = EACH << 7;
+    // Eight bytes at a time, as long as none of them is below a number or the same as another.
+    let below = |word: u64, number: u64| word.wrapping_sub(EACH * number) & !word & TOP;
+    let same = |word: u64, byte: u8| below(word ^ (EACH * u64::from(byte)), 1);
+    let odd = |part: &[u8; 8]| {
+        let word = u64::from_le_bytes(*part);
+        below(word, 32) | same(word, b'"') | same(word, b'\\') != 0
+    };
+    let (parts, _) = text.as_chunks();
+    let at = 8 * parts.iter().take_while(|part| !odd(part)).count();
+    let rest = text[at..].iter();
+    at + rest
+        .take_while(|b| !matches!(b, 0..32 | b'"' | b'\\'))
+        .count()
+}
+
 fn quote(text: &Bound<'_, PyString>, out: &mut String) -> Option<()> {
     let text = text.to_str().ok()?;
     out.push('"');
     let mut from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        if byte >= 32 && byte != b'"' && byte != b'\\' {
-            continue;
-        }
+    loop {
+        let at = from + plain(&text.as_bytes()[from..]);
         out.push_str(&text[from..at]);
+        let Some(byte) = text.as_bytes().get(at) else {
+            break;
+        };
         from = at + 1;
         match byte {
             b'"' => out.push_str("\\\""),
@@ -81,7 +114,6 @@ fn quote(text: &Bound<'_, PyString>, out: &mut String) -> Option<()> {
             _ => write!(out, "\\u{byte:04x}").ok()?,
         }
     }
-    out.push_str(&text[from..]);
     out.push('"');
     Some(())
 }
@@ -97,14 +129,12 @@ fn object(dict: &Bound<'_, PyDict>, mut left: usize, depth: usize) -> Option<usi
 }
 
 fn string(text: &Bound<'_, PyString>, left: usize) -> Option<usize> {
-    let text = text.to_str().ok()?;
+    let mut text = text.to_str().ok()?.as_bytes();
     let mut left = left.checked_sub(text.len() + 2)?;
-    for b in text.bytes() {
-        if b < 32 {
-            left = left.checked_sub(5)?; // at most \u00xx
-        } else if matches!(b, b'"' | b'\\') {
-            left = left.checked_sub(1)?;
-        }
+    while let Some((byte, rest)) = text[plain(text)..].split_first() {
+        // At most \u00xx.
+        left = left.checked_sub(if *byte < 32 { 5 } else { 1 })?;
+        text = rest;
     }
     Some(left)
 }
@@ -129,8 +159,9 @@ fn charge(value: &Bound<'_, PyAny>, mut left: usize, depth: usize) -> Option<usi
     if value.is_none() || value.is_exact_instance_of::<PyBool>() {
         left.checked_sub(5)
     } else if value.is_exact_instance_of::<PyInt>() {
-        value.extract::<i64>().ok()?;
-        left.checked_sub(20)
+        let number: i64 = value.extract().ok()?;
+        let digits = number.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+        left.checked_sub(digits + usize::from(number < 0))
     } else if let Ok(number) = value.cast_exact::<PyFloat>() {
         // A finite binary64 needs at most 17 significant digits plus sign,
         // decimal point, leading zeros or a signed three-digit exponent.
