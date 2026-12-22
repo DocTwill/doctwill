@@ -490,6 +490,35 @@ def test_no_row_is_lost_where_spaces_of_another_kind_stand_around_the_values(tmp
     assert not any(packet.get("limitations") for packet in packets)
 
 
+@pytest.mark.parametrize("count", [6, 30])
+@pytest.mark.parametrize("last", ["", " in the year before the report"])
+def test_long_names_that_begin_alike_keep_what_tells_them_apart(tmp_path, count, last):
+    # A table with many columns has the name of its column beside each value, another a line of names.
+    f = tmp_path / "report.xlsx"
+    group = "Cases that were put on hold by the office since the law asks for it, "
+    group += "with those that a court took back and those that came from another region of the land, "
+    group += "in all of the months of the year that this report is about"
+    own = [f"{word}{n}{last}" for n in range(10) for word in ("absent", "ill", "abroad")][:count]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Cases"), book.add_format({"bold": True})
+        sheet.merge_range(0, 0, 1, 0, "Region", bold)
+        sheet.merge_range(0, 1, 0, count, group, bold)
+        sheet.write_row(1, 1, own, bold)
+        for r in range(60):
+            sheet.write_row(2 + r, 0, [f"Region {r}", *(1000 * (r + 1) + c for c in range(count))])
+    (doc,) = doctwill.ingest(f)
+    text = "\n".join(packet["text"] for packet in rows(doc))
+    lines = [line.split(" | ") for line in text.split("\n")]
+    named = [cells for cells in lines if (": " in cells[-1] if count > 24 else cells[0] == "Region")]
+    assert len(named) >= (60 if count > 24 else 1)
+    for cells in named:
+        names = [cell.rsplit(": ", 1)[0] for cell in cells[1:]]
+        assert all(any(word.split(" ")[0] in name for word in own) for name in names), names
+        assert all(name.startswith("Cases that were put on") for name in names)
+        assert len(set(names)) == len(names) > 2
+    assert all(str(1000 * (r + 1) + c) in text for r in range(60) for c in range(count))
+
+
 def test_status_says_what_is_missing(tmp_path):
     openpyxl = pytest.importorskip("openpyxl")
     book = openpyxl.Workbook()
