@@ -141,18 +141,27 @@ fn clean_key(text: &str) -> String {
 // Locate the rendered paragraphs in the original spans. Match each occurrence
 // only once. Font decoration and line wrapping change the rendered spelling.
 struct Positions<'a> {
-    spans: &'a [TextSpan],
-    key: fn(&str) -> String,
+    // The spans with letters or digits, and those of each.
+    spans: Vec<&'a TextSpan>,
     keys: Vec<String>,
-    // Earliest unconsumed occurrence of each distinct span. A page of
-    // labels with the same initial must not rescan every previous label.
+    key: fn(&str) -> String,
+    // The occurrences of each distinct span from the first unconsumed one. A
+    // page of labels with the same initial must not rescan every previous label.
     prefixes: HashMap<String, std::collections::VecDeque<usize>>,
     lengths: HashMap<char, Vec<usize>>,
+    used: Vec<bool>,
     matched: Vec<usize>,
+    // The span behind the last one that was matched.
+    next: usize,
 }
+/// Occurrences of one span that are compared with each other.
+const MAX_PLACES: usize = 64;
 impl<'a> Positions<'a> {
     fn new(spans: &'a [TextSpan], key: fn(&str) -> String) -> Self {
-        let keys: Vec<_> = spans.iter().map(|s| key(&s.text)).collect();
+        let (spans, keys): (Vec<_>, Vec<_>) = (spans.iter())
+            .map(|s| (s, key(&s.text)))
+            .filter(|(_, key)| !key.is_empty())
+            .unzip();
         let mut prefixes: HashMap<String, std::collections::VecDeque<usize>> = HashMap::new();
         let mut lengths: HashMap<char, Vec<usize>> = HashMap::new();
         for (i, key) in keys.iter().enumerate() {
@@ -166,38 +175,77 @@ impl<'a> Positions<'a> {
             sizes.dedup();
         }
         Self {
+            used: vec![false; keys.len()],
+            spans,
             keys,
             key,
-            spans,
             prefixes,
             lengths,
             matched: Vec::new(),
+            next: 0,
         }
     }
+
+    /// The unconsumed spans from `first` on that a text goes on with, one
+    /// behind the other, and how much of the text they are.
+    fn row(&self, first: usize, text: &str) -> (std::ops::Range<usize>, usize) {
+        let (mut i, mut end) = (first, 0);
+        while i < self.keys.len() && !self.used[i] && text[end..].starts_with(&self.keys[i]) {
+            end += self.keys[i].len();
+            i += 1;
+        }
+        (first..i, end)
+    }
+
+    /// The spans that a text goes on with. A short one, as the "5" of
+    /// "Page 5", stands at many places of a page, but the spans of a paragraph
+    /// follow each other: its own place is the one where most of the text
+    /// stands in a row, first of all behind the last paragraph.
+    fn best(&self, text: &str) -> (std::ops::Range<usize>, usize) {
+        let mut best = self.row(self.next, text);
+        let first = text.chars().next();
+        let Some(sizes) = first.and_then(|c| self.lengths.get(&c)) else {
+            return best;
+        };
+        let sizes = sizes.iter().take_while(|&&n| n <= text.len());
+        for places in sizes.filter_map(|&n| self.prefixes.get(text.get(..n)?)) {
+            for &i in places.iter().take(MAX_PLACES) {
+                if best.1 == text.len() {
+                    return best;
+                }
+                let row = self.row(i, text);
+                if row.1 > best.1 {
+                    best = row;
+                }
+            }
+        }
+        best
+    }
+
     fn locate(&mut self, text: &str) -> Option<Rect> {
         self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
-        let mut bounds: Option<Rect> = None;
-        while let Some(c) = rest.chars().next() {
-            let Some(sizes) = self.lengths.get(&c) else {
+        while !rest.is_empty() {
+            let (row, end) = self.best(rest);
+            if row.is_empty() {
                 break;
-            };
-            let Some(i) = sizes
-                .iter()
-                .take_while(|&&n| n <= rest.len())
-                .filter_map(|&n| self.prefixes.get(rest.get(..n)?)?.front().copied())
-                .min()
-            else {
-                break;
-            };
-            self.prefixes.get_mut(&self.keys[i])?.pop_front();
-            self.matched.push(i);
-            let rect = self.spans[i].bbox;
-            bounds = Some(bounds.map_or(rect, |b| b.union(&rect)));
-            rest = &rest[self.keys[i].len()..];
+            }
+            self.next = row.end;
+            for i in row {
+                self.used[i] = true;
+                self.matched.push(i);
+                if let Some(places) = self.prefixes.get_mut(&self.keys[i]) {
+                    while places.front().is_some_and(|&i| self.used[i]) {
+                        places.pop_front();
+                    }
+                }
+            }
+            rest = &rest[end..];
         }
-        bounds
+        (self.matched.iter())
+            .map(|&i| self.spans[i].bbox)
+            .reduce(|a, b| a.union(&b))
     }
 
     /// After taking a counter from one end, the other runs can locate

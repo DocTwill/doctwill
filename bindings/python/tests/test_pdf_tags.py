@@ -5,6 +5,7 @@ from pathlib import Path
 import doctwill
 import pytest
 from test_pdf_characters import stream, write
+from test_pdf_page_titles import paragraph, tagged
 
 LINES = [
     "The board reviews the annual plan in spring",
@@ -316,3 +317,44 @@ def test_stale_struct_tree_nodes_for_deleted_pages_do_not_alias_onto_page_one(tm
     assert doc.content.count("North") == 1, doc.content
     assert doc.content.count("420") == 1, doc.content
     assert "Quarterly Summary" in doc.content, doc.content
+
+
+def lines_of(x, y, words, size=9, font="F"):
+    return "".join(
+        f"BT /{font} {size} Tf {x} {y - 12 * n} Td ({line}) Tj ET\n" for n, line in enumerate(words)
+    )
+
+
+def test_a_letterhead_without_a_place_in_the_tree_is_read_first(tmp_path):
+    # The tree names no headers and footers (ISO 32000-1, 14.8.2.2), but the page begins with one.
+    header, footer = (f"/Artifact <</Type/Pagination/Subtype/{kind}>>BDC\n" for kind in ("Header", "Footer"))
+    head = header + lines_of(45, 752, ["Harbour Supplies Ltd", "4 Quay Street, Port Town"]) + "EMC\n"
+    foot = footer + lines_of(45, 60, ["Registered in Port Town, number 20931"]) + "EMC\n"
+    body = [paragraph(690, 6), paragraph(600, 8, start=40)]
+    text = doctwill.load(tagged(tmp_path / "letter.pdf", [(foot + head, body)])).content
+    parts = ["Harbour Supplies Ltd", "4 Quay Street, Port Town", "the mine at the river", "Registered in"]
+    assert [text.count(parts[k]) for k in (0, 1, 3)] == [1, 1, 1]
+    assert sorted(parts, key=text.index) == parts
+
+
+def test_a_box_beside_the_tagged_text_is_read_after_it(tmp_path):
+    # It begins above the text and goes on beside it.
+    box = [f"Fact {n} of the box at the side" for n in range(9)]
+    body = [paragraph(690, 6, room=300), paragraph(600, 8, room=300, start=40)]
+    text = doctwill.load(tagged(tmp_path / "box.pdf", [(lines_of(400, 730, box), body)])).content
+    assert text.index("the mine at the river") < text.index(box[0])
+    assert sorted(box, key=text.index) == box
+
+
+def test_text_without_a_tag_does_not_go_on_in_tagged_text(tmp_path):
+    # The title of the slide, which the file calls a header, stands close above a title of the same size.
+    title = "/Artifact <</Type/Pagination/Subtype/Header>>BDC\n" + lines_of(
+        45, 752, ["Work is easier to find"], 20
+    )
+    body = [
+        ("P", [[45, 728, 20, False, "Share of people without work"]]),
+        ("P", [[45, 690, 10, False, "In all, 242"]]),
+    ]
+    text = doctwill.load(tagged(tmp_path / "slide.pdf", [(title + "EMC", body)])).content
+    lines = [line.strip("# ") for line in text.split("\n") if line.strip()]
+    assert lines == ["Work is easier to find", "Share of people without work", "In all, 242"]
