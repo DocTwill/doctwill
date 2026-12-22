@@ -47,6 +47,10 @@ pub(super) struct Props {
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
     pub title: bool,
+    /// The style is Word's own for the names of tables and pictures.
+    pub caption: bool,
+    /// Where the lines stand: 1 is the middle.
+    pub place: Option<u8>,
     pub removed: bool,
     pub title_page: bool,
 }
@@ -108,6 +112,8 @@ impl Props {
         self.depth = self.depth.or(base.depth);
         self.outline = self.outline.or(base.outline);
         self.title |= base.title;
+        self.caption |= base.caption;
+        self.place = self.place.or(base.place);
         self.vanish = match self.vanish {
             None | Some(0x80) => base.vanish,
             Some(0x81) if base.vanish.is_none() => Some(0x81),
@@ -151,6 +157,7 @@ pub(super) fn properties(mut data: &[u8]) -> Option<Props> {
             0x460b => props.ilfo = Some(word(value, 0)? as i16),
             0x260a => props.depth = Some(value[0]),
             0x2640 => props.outline = Some(value[0]),
+            0x2403 | 0x2461 => props.place = Some(value[0]),
             0x2416 | 0x2417 => props.table |= value[0] != 0,
             0x6645 | 0x6646 => props.huge = Some(long(value, 0)?),
             0x0800 => props.deleted = Some(value[0] != 0),
@@ -405,6 +412,7 @@ pub(super) fn styles(
                 };
                 props.outline = props.outline.or(level);
                 props.title = sti == 62;
+                props.caption = sti == 34;
                 start += 2 + n.next_multiple_of(2);
             }
             if (kind & 15 == 2 || word(style, 4)? & 15 > 1)
