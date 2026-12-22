@@ -15,7 +15,7 @@ mod links;
 #[path = "office_main.rs"]
 pub(crate) mod main;
 #[path = "office_margins.rs"]
-mod margins;
+pub(crate) mod margins;
 #[path = "office_marks.rs"]
 mod marks;
 #[path = "office_math.rs"]
