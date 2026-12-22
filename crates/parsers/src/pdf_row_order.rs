@@ -613,12 +613,13 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
         /// The feet of its first and its last line, and the size of its type.
         feet: (f32, f32),
         em: f32,
-        /// Whether its middle stands over the gap between two columns.
+        /// Whether it is a line with a piece in its middle, and that over the gap of two columns.
         wide: bool,
     }
     let mut blocks: Vec<Block> = vec![];
     for (i, row) in rows.iter().enumerate() {
         let sides = (row.cells.first()?.start, row.cells.last()?.end);
+        let middle = (sides.0 + sides.1) / 2.;
         match blocks.last_mut() {
             Some(last)
                 if table[i].is_some() && table[i] == table[i - 1] && last.axis == row.axis =>
@@ -627,6 +628,7 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
                 last.sides = (last.sides.0.min(sides.0), last.sides.1.max(sides.1));
                 last.feet = (last.feet.0.max(row.y), last.feet.1.min(row.y));
                 last.em = last.em.max(row.em);
+                last.wide = false;
             }
             _ => blocks.push(Block {
                 rows: i..i + 1,
@@ -634,14 +636,16 @@ fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
                 sides,
                 feet: (row.y, row.y),
                 em: row.em,
-                wide: false,
+                wide: blocks.len() < WIDE_LINES
+                    && row.cells.iter().any(|c| c.start < middle && middle < c.end),
             }),
         }
     }
     let higher =
         |a: &Block, b: &Block| a.axis == b.axis && a.feet.1 > b.feet.0 + 0.5 * a.em.max(b.em);
     let below = |a: &Block, b: &Block| higher(a, b) && overlap(a.sides, b.sides) >= a.em;
-    for i in 0..blocks.len().min(WIDE_LINES) {
+    let wide = (0..blocks.len()).filter(|&i| blocks[i].wide);
+    for i in wide.collect::<Vec<_>>() {
         // The highest feet on the two sides of its middle, and of what stands right below that.
         let middle = (blocks[i].sides.0 + blocks[i].sides.1) / 2.;
         let [mut left, mut right, mut between] = [f32::NEG_INFINITY; 3];
@@ -980,6 +984,28 @@ fn preserves_runs(before: &str, after: &str, lines: &[(String, String)]) -> bool
 mod tests {
     use super::*;
 
+    /// A line of the page with these pieces.
+    fn printed(cells: &[(f32, f32, &str)], y: f32, em: f32) -> Line<'static> {
+        let cell = |&(start, end, text): &(f32, f32, &str)| Cell {
+            start,
+            end,
+            ink: (start, end),
+            runs: vec![],
+            text: text.to_owned(),
+        };
+        Line {
+            axis: 0,
+            y,
+            em,
+            cells: cells.iter().map(cell).collect(),
+            at: 0,
+            digits: cells
+                .iter()
+                .any(|c| c.2.contains(|c: char| c.is_ascii_digit())),
+            entry: false,
+        }
+    }
+
     #[test]
     fn a_title_that_one_view_has_whole_is_found_by_its_lines() {
         let line = |text: &str| (bare(text), text.to_owned());
@@ -1036,21 +1062,7 @@ mod tests {
 
     #[test]
     fn a_title_above_the_gap_of_two_columns_stands_before_both() {
-        let line = |(x0, x1): (f32, f32), y: f32, em: f32| Line {
-            axis: 0,
-            y,
-            em,
-            cells: vec![Cell {
-                start: x0,
-                end: x1,
-                ink: (x0, x1),
-                runs: vec![],
-                text: String::new(),
-            }],
-            at: 0,
-            digits: false,
-            entry: false,
-        };
+        let line = |(x0, x1): (f32, f32), y: f32, em: f32| printed(&[(x0, x1, "")], y, em);
         let (left, right) = ((50., 280.), (330., 560.));
         // The left column, the title in the middle of the page, the right column.
         let mut rows: Vec<_> = (0..4)
@@ -1062,6 +1074,9 @@ mod tests {
         let first = vec![4, 0, 1, 2, 3, 5, 6, 7, 8];
         assert_eq!(downward(&rows, &tables), Some(first.clone()));
         assert_eq!(downward(&rows, &[None; 9]), Some(first));
+        // Two short pieces over the columns with nothing between them are no title of both.
+        rows[4] = printed(&[(225., 255., ""), (355., 385., "")], 700., 9.);
+        assert_eq!(downward(&rows, &tables), None);
         // A short line at the foot of the left column that reaches into the gap stays there.
         rows[4] = line((205., 300.), 580., 9.);
         assert_eq!(downward(&rows, &tables), None);
