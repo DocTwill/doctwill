@@ -54,6 +54,9 @@ struct Mark {
     space: Range<usize>,
     text: Range<usize>,
     raised: bool,
+    /// Marks of emphasis that are open before the text and end in it, and that
+    /// begin in it and are open behind it.
+    cut: (usize, usize),
 }
 
 fn end_of(content: &str, at: usize) -> usize {
@@ -459,16 +462,19 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
     if inner.contains(foreign) {
         return None;
     }
+    let mut cut = (0, 0);
     if inner.contains('*') && !run.shown.chars().any(|c| same(c) == '*') {
-        // Bold signs in it: the marks go around all of the emphasis.
-        start = gap.start + content[gap.start..start].trim_end_matches('*').len();
-        end = content.len() - content[end..].trim_start_matches('*').len();
-        let stars = content[start..end].split(|c| c != '*');
-        let mut widths = stars.map(str::len).filter(|width| *width > 0);
-        let first = widths.next();
-        if !widths.clone().all(|width| Some(width) == first) || widths.count() % 2 == 0 {
-            return None;
-        }
+        // Slanted or bold signs in it: the marks go around all of an emphasis
+        // where they can. One that goes on beside them is cut there.
+        let first = gap.start + content[gap.start..start].trim_end_matches('*').len();
+        let last = content.len() - content[end..].trim_start_matches('*').len();
+        let unit = unit(content, start).filter(|unit| last <= unit.end)?;
+        let ranges = [start..end, first..last, first..end, start..last].map(|range| {
+            let own = range.start - unit.start..range.end - unit.start;
+            (Stars::of(&content[unit.clone()]).cut(own), range)
+        });
+        let least = ranges.into_iter().min_by_key(|(cut, _)| cut.0 + cut.1)?;
+        (cut, Range { start, end }) = least;
     } else {
         // The emphasis of the run alone goes between its marks: right behind a
         // letter, stars open none before a tag.
@@ -479,7 +485,8 @@ fn place(content: &str, found: &Letters, run: &Script, at: Range<usize>) -> Opti
             (start, end) = (start - before, end + after);
         }
     }
-    mark(content, run, gap.start, start..end)
+    let mark = mark(content, run, gap.start, start..end)?;
+    Some(Mark { cut, ..mark })
 }
 
 /// The place of a run without letters, as `*` or `+`, in what stands between
@@ -570,8 +577,12 @@ fn stars(content: &str, gap: &Range<usize>) -> Option<Vec<usize>> {
 /// The mark for this text, if nothing but Markdown, a space and the signs that
 /// the page shows there part it from the letter before it.
 fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<Mark> {
-    let between = &content[word..text.start];
+    let mut between = &content[word..text.start];
     let mut space = text.start..text.start;
+    // In a link the marks stand around its text.
+    if content[text.end..].starts_with("](") {
+        between = between.strip_suffix('[').unwrap_or(between);
+    }
     if run.before {
         // The mark of a note that the converter found, `[^1]`, stays.
         if between.ends_with("[^") {
@@ -584,7 +595,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
             let signs = text.chars().filter(|c| !filler(*c)).map(same);
             signs.collect::<String>()
         };
-        let (between, after) = (signs(between), signs(&run.after));
+        let (blank, between, after) = (between, signs(between), signs(&run.after));
         // Of two signs above each other either can be read first, as a mark
         // above a comma. Of two that are alike nobody can tell which is raised.
         // And before the signs of its own line stand those that end the last one.
@@ -603,7 +614,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         // none before a word: "TERT High", "Ann Smith Director".
         let own = content[text.clone()].trim_start_matches('*');
         if !own_word(&content[..word], std::iter::once(own)) {
-            let blank = content[word..text.start].trim_end_matches(|c| filler(c) && !unseen(c));
+            let blank = blank.trim_end_matches(|c| filler(c) && !unseen(c));
             space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
         }
     }
@@ -611,6 +622,7 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         space,
         text,
         raised: run.raised,
+        cut: (0, 0),
     })
 }
 
@@ -623,10 +635,15 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
     let mut out = String::with_capacity(content.len() + marks.len() * 11);
     // Where each mark ends, before and now.
     let mut ends: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
+    let (mut at, mut added) = (0, 0);
+    // The marks of the emphasis that was opened again right before this place.
+    let mut again = 0;
     let mut marks = marks.into_values().peekable();
     while let Some(first) = marks.next() {
-        if first.space.start < at || content.len() + (ends.len() + 1) * 11 > limit {
+        let (before, after) = first.cut;
+        let more = added + 11 + 2 * (before + after);
+        let beside = first.space.start == at && again > 0;
+        if first.space.start < at || content.len() + more > limit || beside && before != again {
             continue;
         }
         let mut text = content[first.text.clone()].to_owned();
@@ -634,6 +651,8 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         // Runs of one height side by side have one pair of marks.
         while let Some(next) = marks.next_if(|next| {
             next.raised == first.raised
+                && first.cut == (0, 0)
+                && next.cut == (0, 0)
                 && next.space.start == end
                 && next.space.end == next.text.start
         }) {
@@ -647,17 +666,36 @@ fn write(doc: &mut Document, marks: BTreeMap<usize, Mark>, limit: usize) {
         let text = text.chars().map(|c| if high(c) { same(c) } else { c });
         let text: String = text.collect();
         // `7th`, `No` and the sign of a trade mark are raised by custom alone.
-        let before = content[..first.space.start].trim_end_matches('*');
+        let word = content[..first.space.start].trim_end_matches('*');
         let bare = Some(text.trim_matches('*')).filter(|bare| !bare.is_empty());
-        let after = content[end..].chars().next();
-        if scripts::customary(script, before, bare.unwrap_or(&text), after) {
+        let next = content[end..].chars().next();
+        if scripts::customary(script, word, bare.unwrap_or(&text), next) {
             continue;
         }
+        let stars = |count: usize| std::iter::repeat_n('*', count);
         let [open, close] = script.tags();
-        out.push_str(&content[at..first.space.start]);
+        // An emphasis that the tags would cut ends before them and begins again.
+        let words = content[at..first.space.start].trim_end();
+        match beside {
+            true => out.truncate(out.len() - again),
+            false => out.push_str(words),
+        }
+        out.extend(stars(if beside { 0 } else { before }));
+        out.push_str(&content[at + words.len()..first.space.start]);
         out.push_str(&content[first.space.end..first.text.start]);
-        out.extend([open, &text, close]);
-        at = end;
+        out.push_str(open);
+        out.extend(stars(before));
+        out.push_str(&text);
+        out.extend(stars(after));
+        out.push_str(close);
+        if after > 0 {
+            let blank = content[end..].trim_start_matches(' ');
+            let blank = content.len() - blank.len();
+            out.push_str(&content[end..blank]);
+            end = blank;
+        }
+        out.extend(stars(after));
+        (at, added, again) = (end, more, after);
         ends.push((end, out.len()));
     }
     out.push_str(&content[at..]);
@@ -892,6 +930,26 @@ mod tests {
                 "<sup>*</sup>Corresponding author. E-mail",
             ),
             (
+                "Karen Lu^1^ and",
+                "Karen Lu[1](http://a.org/1) and",
+                "Karen Lu[<sup>1</sup>](http://a.org/1) and",
+            ),
+            (
+                "each x~i−1~ of the sum",
+                "each *xi*−1 of the sum",
+                "each *x*<sub>*i*−1</sub> of the sum",
+            ),
+            (
+                "the Fe~1−x~S and",
+                "the Fe1−*xS* and",
+                "the Fe<sub>1−*x*</sub>*S* and",
+            ),
+            (
+                "each x~i−j~ y of the sum",
+                "**each *xi*−*j y* of the sum**",
+                "**each *x*<sub>*i*−*j*</sub> *y* of the sum**",
+            ),
+            (
                 "for x in R+^∗^ and",
                 "for x in **R∗**+ and",
                 "for x in **R<sup>∗</sup>**+ and",
@@ -958,10 +1016,6 @@ mod tests {
             ),
             // A star that ends an emphasis.
             (&["the value^*^ here"], "the *value* here"),
-            (
-                &["the end of it.^2–4^ The"],
-                "the **end of it.**2**–4** The",
-            ),
             (&["about 10^3^ cells"], "```\nabout 103 cells\n```"),
         ] {
             assert_eq!(text(lines, plain), plain);
