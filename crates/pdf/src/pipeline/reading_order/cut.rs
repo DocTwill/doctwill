@@ -145,6 +145,17 @@ impl<'a> Lines<'a> {
         let usual = region.usual(0..end)?;
         let apart = |k: usize| region.lines[k - 1].y - region.lines[k].y > APART * usual;
         let titles = |part: Range<usize>| region.sides[part].contains(&Side::Over);
+        // Text over the gutter that has white above and below it and nothing beside it ends the columns above it, and
+        // others begin below. A line that runs over a narrow gutter has the lines of its column close by.
+        let bands = (columns.windows(2).map(|pair| pair[0].end..pair[1].start)).filter(|band| {
+            let beside = |k: usize, j: usize| j != k && region.lines[k].beside(&region.lines[j]);
+            let clear = |k: usize| !region.near[k].clone().any(|j| beside(k, j));
+            titles(band.clone())
+                && region.of(band, Side::Over).all(clear)
+                && apart(band.start)
+                && apart(band.end)
+        });
+        let bands: Vec<Range<usize>> = bands.collect();
         let first = if first > 0 && titles(0..first) && apart(first) {
             first
         } else {
@@ -155,16 +166,18 @@ impl<'a> Lines<'a> {
         } else {
             end
         };
-        let parts = vec![
-            Part::Plain(0..first),
-            Part::Columns(first..last),
-            Part::Plain(last..end),
-        ];
         let right = |&run: &usize| self.all[run].bbox.left() >= x;
         let torn = |l: &Line| l.x0 < x && l.runs.iter().any(right);
-        if first == 0 && last == end && !region.lines.iter().any(torn) {
+        if first == 0 && last == end && bands.is_empty() && !region.lines.iter().any(torn) {
             return None;
         }
+        let mut parts = vec![Part::Plain(0..first)];
+        let mut from = first;
+        for band in bands {
+            parts.extend([Part::Columns(from..band.start), Part::Plain(band.clone())]);
+            from = band.end;
+        }
+        parts.extend([Part::Columns(from..last), Part::Plain(last..end)]);
         region.read(self.indices, parts)
     }
 }
