@@ -26,7 +26,7 @@ impl Fonts {
     }
 
     /// A text with marks around its raised and lowered letters, or nothing if it has none.
-    fn marked(&self, text: &str, runs: &[Run]) -> Option<String> {
+    pub fn marked(&self, text: &str, runs: &[Run]) -> Option<String> {
         // A cell with raised blanks and nothing else stays empty.
         if runs.iter().all(|&[_, font]| self.of(font).is_none()) || text.trim().is_empty() {
             return None;

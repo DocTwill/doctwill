@@ -854,6 +854,8 @@ def test_raised_text_in_the_titles_of_a_chart_on_a_sheet(tmp_path):
     assert "<" not in packet["index_text"] and all("<" not in unit["text"] for unit in packet.units)
     text = doctwill.convert(path, to="text")
     assert "Line chart: Flow, 10³ m³/s" in text and "Area, m²\tYield" in text and "<" not in text
+    with doctwill.read_workbook(path) as book:
+        assert [chart.title for chart in book.sheets[0].charts] == ["Flow, 10³ m³/s"]
 
 
 def test_raised_text_in_a_chart_on_a_slide(tmp_path):
@@ -897,3 +899,132 @@ def test_raised_text_in_a_chart_on_a_slide(tmp_path):
     assert "Emissions, 10<sup>3</sup> t" in text and "Three<sup>2</sup>" in text
     for packet in result.chunks:
         assert "<" not in (packet["index_text"] or packet["text"])
+
+
+SAID = "Dose of 10^3^ mg/m^2^\nAt 56^(a)^ of CO~2~\nOn the 7^th^ day"
+SAID_PLAIN = "Dose of 10³ mg/m²\nAt 56^(a) of CO₂\nOn the 7th day"
+
+
+def commented(**texts):
+    """A workbook with a comment on a cell and a text box."""
+    xlsxwriter = pytest.importorskip("xlsxwriter")
+    data = io.BytesIO()
+    with xlsxwriter.Workbook(data) as made:
+        sheet = made.add_worksheet("Wells")
+        sheet.write_row(0, 0, ["Dose", "Yield"])
+        sheet.write_row(1, 0, [5, 1200])
+        sheet.write_comment("B2", "Commented")
+        sheet.insert_textbox("D2", "Boxed")
+
+    def change(xml):
+        [(whole, before, after)] = re.findall(r"(<r>((?:(?!<r>).)*?)<t[^>]*>Commented</t>(.*?)</r>)", xml)
+        assert before.startswith("<rPr>") and not after
+        looks = {"sup": '<vertAlign val="superscript"/>', "sub": '<vertAlign val="subscript"/>', None: ""}
+        words = (
+            f'<r><rPr>{looks[kind]}<sz val="8"/></rPr><t xml:space="preserve">{part}</t></r>'
+            for part, kind in pieces(texts["note"])
+        )
+        return xml.replace(whole, "".join(words))
+
+    def box(xml):
+        lines = "".join(f"<a:p>{drawn(line)}</a:p>" for line in texts["box"].split("\n"))
+        xml, count = re.subn(r"<a:p>(?:(?!<a:p>).)*Boxed</a:t></a:r></a:p>", lambda _: lines, xml)
+        assert count == 1
+        return xml
+
+    return rewritten(
+        rewritten(data.getvalue(), r"xl/comments\d*\.xml", change), r"xl/drawings/drawing1\.xml", box
+    )
+
+
+def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(tmp_path):
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(commented(note=SAID, box="Area of 5 km^2^, *net*\n^Source: own work^"))
+    doc = doctwill.load(path)
+    assert doc.content.endswith("\n\nArea of 5 km<sup>2</sup>, \\*net\\*\n\nSource: own work")
+    [result] = doctwill.ingest(path)
+    texts = {packet["kind"]: packet for packet in result.chunks}
+    note, box = texts["note"], texts["text"]
+    assert note["text"] == (
+        "Wells › Notes\nB2: Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\n"
+        "On the 7th day"
+    )
+    assert "Dose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day" in note["index_text"]
+    assert box["text"] == "Wells\nArea of 5 km<sup>2</sup>, *net*\nSource: own work"
+    assert "Area of 5 km2, *net*" in box["index_text"]
+    assert all("<" not in unit["text"] for packet in (note, box) for unit in packet.units)
+    text = doctwill.convert(path, to="text")
+    assert "Area of 5 km², " in text and "<" not in text
+    with doctwill.read_workbook(path) as book:
+        assert book.sheets[0].comments == {"B2": SAID_PLAIN}
+
+
+def test_a_description_that_says_the_raised_words_of_its_shape_is_not_told_twice(tmp_path):
+    def described(xml):
+        return re.sub(r'(<xdr:cNvPr id="\d+" name="TextBox[^"]*")', r'\1 descr="Area of 5 km2"', xml)
+
+    path = tmp_path / "a.xlsx"
+    made = commented(note="As of May", box="Area of 5 km^2^")
+    path.write_bytes(rewritten(made, r"xl/drawings/drawing1\.xml", described))
+    assert doctwill.load(path).content.endswith("|\n\nArea of 5 km<sup>2</sup>")
+
+
+def lifted(records, text):
+    """The records of a note or a box of an old workbook, where the runs of a text have the fonts 5 and 6."""
+    at, looks = 0, b""
+    for part, kind in pieces(text):
+        looks += struct.pack("<HH4x", at, {"sup": 5, "sub": 6, None: 0}[kind])
+        at += len(part)
+    # The last run says where the text ends.
+    looks += struct.pack("<H6x", at)
+    [n] = [n for n, (kind, _) in enumerate(records) if kind == 0x01B6]
+    data = records[n][1]
+    records[n] = 0x01B6, data[:12] + struct.pack("<H", len(looks)) + data[14:]
+    records[n + 2] = records[n + 2][0], looks
+    return records
+
+
+def test_raised_text_in_the_notes_and_boxes_of_an_old_workbook(tmp_path):
+    pytest.importorskip("xlwt")
+    import test_old_workbooks as old
+    from test_xls_shapes import box
+
+    def bare(text):
+        return "".join(part for part, _ in pieces(text))
+
+    boxed = "Area of 5 km^2^, net\r^Source: own work^"
+    lines = [
+        *old.rows([["Dose", "Yield"], [5, 1200]]),
+        *lifted(old.note(1, 1, 7, bare(SAID)), SAID),
+        *lifted(box(8, bare(boxed), row=3, props=[(0x381, bare(boxed))]), boxed),
+    ]
+    # No font has the number 4.
+    fonts = [
+        (0x0031, struct.pack("<5H4xBB", 200, 0, 0x7FFF, 400, look, 5, 0) + b"Arial")
+        for look in (0, 0, 0, 0, 1, 2)
+    ]
+    path = tmp_path / "a.xls"
+    path.write_bytes(old.book(("Wells", 0, lines), more=fonts))
+    note = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
+    shape = "Area of 5 km<sup>2</sup>, net  \nSource: own work"
+    doc = doctwill.load(path)
+    assert doc.content.endswith(f"| 5 | 1200 |\n\n**B2 (Ann):** {note}\n\n{shape}")
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    assert packet["text"].endswith(f"**B2 (Ann):** {note}\n{shape}")
+    assert "Dose of 10^3 mg/m2\nAt 56^a of CO2\nOn the 7th day\nArea of 5 km2, net" in packet["index_text"]
+    assert all("<" not in unit["text"] for unit in packet.units)
+    text = doctwill.convert(path, to="text")
+    assert SAID_PLAIN in text and "Area of 5 km², net" in text and "<" not in text
+    with doctwill.read_workbook(path) as book:
+        assert book.sheets[0].comments == {"B2": SAID_PLAIN}
+
+
+def test_raised_text_in_the_comments_of_an_excel_2003_file():
+    words = "http://www.w3.org/TR/REC-html40"
+    said = tagged(SAID).replace("su", "Su")
+    note = f'<Comment ss:Author="Ann"><ss:Data xmlns="{words}"><Font>{said}</Font></ss:Data></Comment></Cell>'
+    data = excel_2003([["Dose", "Yield"], ["5", "1200"]]).decode()
+    head, tail = data.rsplit("</Cell>", 1)
+    with doctwill.read_workbook((head + note + tail).encode(), filename="a.xml") as book:
+        assert book.sheets[0].comments == {"B2": SAID_PLAIN}

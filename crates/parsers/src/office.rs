@@ -71,7 +71,7 @@ mod text;
 mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
-pub(crate) use text::{comment_marker, note};
+pub(crate) use text::{comment_marker, note, scripted};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]

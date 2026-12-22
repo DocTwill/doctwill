@@ -8,13 +8,19 @@ use super::{
     rows::clip,
 };
 use crate::spreadsheet::{address, area};
+use doctwill_core::scripts::{self, Script};
 use roxmltree::Node;
 use serde_json::json;
 use std::collections::BTreeMap;
 
 type Place = (u32, u32);
 
-/// The lines of one note, without the reading aids that East Asian text can have.
+fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|n| n.tag_name().name() == name)
+}
+
+/// The lines of one note, with tags around raised and lowered text and without the reading aids that
+/// East Asian text can have.
 fn lines(note: Node<'_, '_>) -> Vec<String> {
     let body = note.children().find(|n| n.tag_name().name() == "text");
     let mut text = String::new();
@@ -23,10 +29,19 @@ fn lines(note: Node<'_, '_>) -> Vec<String> {
         let parent = parent.filter(|parent| matches!(parent.tag_name().name(), "t" | "text"));
         let aid = |n: &Node<'_, '_>| n.tag_name().name() == "rPh";
         if parent.is_some_and(|parent| !parent.ancestors().take(3).any(|n| aid(&n))) {
-            text.push_str(node.text().unwrap_or_default());
+            let words = node.text().unwrap_or_default();
+            let run = parent.and_then(|text| text.parent());
+            let look = run.and_then(|run| child(run, "rPr"));
+            let look = look.and_then(|look| child(look, "vertAlign")?.attribute("val"));
+            match look.and_then(Script::named) {
+                Some(script) => text.push_str(&script.mark(words)),
+                None => text.push_str(words),
+            }
         }
     }
-    let lines = text.split(['\n', '\r']).map(str::trim);
+    let text = text.replace('\r', "\n");
+    let text = scripts::tagged(&text);
+    let lines = text.split('\n').map(str::trim);
     let lines = lines.filter(|line| !line.is_empty());
     lines.map(str::to_owned).collect()
 }
@@ -94,6 +109,7 @@ pub(super) fn passages(
             None => format!("{cell}: "),
         };
         lines[0].insert_str(0, &place);
+        lines.iter().for_each(|line| maker.saw(line));
         for (n, (text, _)) in maker.pack(&head, &lines).into_iter().enumerate() {
             let mut evidence = json!({"id": maker.id(), "sheet": sheet.name, "cell": cell});
             if n > 0 {

@@ -1,7 +1,11 @@
 //! Worksheet drawing text. BIFF interleaves Obj and TxO with the OfficeArt stream. The two
 //! empty client records identify where to attach them (MS-XLS 2.4.170, 2.5.194–195).
 use super::{Biff, CONTINUE, Drawing, Object, Records, Shown, long, record, whole, word};
-use crate::sheet_shapes::{Shape, alternative, paragraph};
+use crate::{
+    sheet_shapes::{Shape, alternative, paragraph},
+    xls_texts::{Fonts, Run},
+};
+use doctwill_core::scripts;
 use std::collections::{HashMap, HashSet};
 
 pub(super) const TXO: u16 = 0x01b6;
@@ -26,8 +30,10 @@ fn more<'a>(stream: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
 
 /// TxO (MS-XLS 2.4.329). The first set of continuations supplies exactly cchText UTF-16 units,
 /// with a fresh compression flag in each. The second set holds only formatting, even if it
-/// looks like text. Never reserve or iterate over bytes that the file only claims to have.
-fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
+/// looks like text: eight bytes for each run, which begin with the place of its first letter and
+/// the number of its font. Never reserve or iterate over bytes that the file only claims to have.
+/// The text has marks around raised and lowered letters.
+fn textbox(data: &[u8], stream: &[u8], at: &mut usize, fonts: &Fonts) -> Option<String> {
     let count = usize::from(word(data, 10)?);
     let runs = usize::from(word(data, 12)?);
     let formula = usize::from(word(data, 16)?);
@@ -61,11 +67,20 @@ fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
     if units.len() != count {
         return None;
     }
-    let mut left = runs;
-    while left > 0 {
-        left = left.checked_sub(more(stream, at)?.len())?;
+    let mut looks = Vec::new();
+    while looks.len() < runs {
+        looks.extend_from_slice(more(stream, at)?);
     }
-    String::from_utf16(&units).ok()
+    if looks.len() != runs {
+        return None;
+    }
+    let text = String::from_utf16(&units).ok()?;
+    // The last one only says where the text ends.
+    let looks = looks.as_chunks::<8>().0.split_last()?.1.iter();
+    let looks: Vec<Run> = looks
+        .map(|run| [0, 2].map(|at| u16::from_le_bytes([run[at], run[at + 1]])))
+        .collect();
+    Some(fonts.marked(&text, &looks).unwrap_or(text))
 }
 
 /// One OfficeArt stream and its client records. Each worksheet and each chart has its own
@@ -74,6 +89,7 @@ fn textbox(data: &[u8], stream: &[u8], at: &mut usize) -> Option<String> {
 pub(super) struct Art {
     drawing: Drawing,
     chart: bool,
+    wide: bool,
     pub current: Object,
     drawn: Object,
     /// Where the last drawing record ended. Only an adjacent record can continue it.
@@ -90,9 +106,11 @@ pub(super) struct Art {
 }
 
 impl Art {
-    pub fn new(chart: bool) -> Self {
+    pub fn new(chart: bool, biff: Biff) -> Self {
         Self {
             chart,
+            // Only the workbooks since Excel 97 have the records that are read here.
+            wide: biff == Biff::Unicode,
             ..Self::default()
         }
     }
@@ -127,7 +145,7 @@ impl Art {
         stream: &[u8],
         start: usize,
         at: &mut usize,
-        biff: Biff,
+        fonts: &Fonts,
     ) {
         let previous = if start == self.next { self.previous } else { 0 };
         match tag {
@@ -142,7 +160,7 @@ impl Art {
             0x005d => {
                 self.keep();
                 self.current = std::mem::take(&mut self.drawn);
-                if biff != Biff::Unicode {
+                if !self.wide {
                     return;
                 }
                 let caption = &mut self.current.caption;
@@ -154,11 +172,12 @@ impl Art {
                     self.duplicates.insert(id);
                 }
             }
-            TXO if biff == Biff::Unicode => {
+            TXO if self.wide => {
                 let linked = self.linked && matches!(previous, 0x00ec | CONTINUE);
-                self.current.caption.read(data, stream, at, linked);
+                let text = textbox(data, stream, at, fonts);
+                self.current.caption.read(data, text, linked);
             }
-            0x001c if biff == Biff::Unicode => {
+            0x001c if self.wide => {
                 if let (Some(id), Some(cell)) = (word(data, 6), word(data, 0).zip(word(data, 2))) {
                     self.notes.push((id, cell));
                 }
@@ -251,11 +270,10 @@ impl Caption {
         self.broken |= data.len() < 22 || word(data, 0) != Some(0x15) || word(data, 2) != Some(18);
     }
 
-    fn read(&mut self, data: &[u8], stream: &[u8], at: &mut usize, linked: bool) {
+    fn read(&mut self, data: &[u8], text: Option<String>, linked: bool) {
         self.secret = word(data, 0).is_some_and(|flags| flags & 0x8000 != 0);
         self.broken |= !linked || !self.expects_text || self.text.is_some();
         self.expects_text = false;
-        let text = textbox(data, stream, at);
         self.broken |= text.is_none();
         self.text = Some(text.unwrap_or_default());
     }
@@ -277,7 +295,7 @@ impl Caption {
             lines.extend(paragraph(self.word_art.as_deref()?));
         }
         if let Some(text) = self.text.as_deref().and_then(paragraph)
-            && !lines.contains(&text)
+            && lines.iter().all(|line| *line != scripts::bare(&text))
         {
             lines.push(text);
         }

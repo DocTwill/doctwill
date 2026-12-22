@@ -9,7 +9,7 @@ use super::{
     visibility::{Folds, Hidden, hider, left_out},
     workbook::Book,
 };
-use doctwill_core::{Builder, Kind, Result, Source, invalid};
+use doctwill_core::{Builder, Kind, Result, Source, invalid, scripts};
 use office_oxide::core::markdown::escape_text;
 use quick_xml::{Reader, events::Event};
 use roxmltree::{Node, NodeId};
@@ -24,7 +24,8 @@ use zip::ZipArchive;
 pub(crate) struct Shape {
     /// The row and the column of the cell under its upper left corner, counted from zero.
     pub at: Option<(u32, u32)>,
-    /// Its paragraphs. A line break inside of one is `\n`.
+    /// Its paragraphs. A line break inside of one is `\n`, and raised and lowered text has marks
+    /// around it.
     pub lines: Vec<String>,
     /// The macro that a click starts.
     pub action: Option<String>,
@@ -48,7 +49,7 @@ impl Shape {
     /// All its text on one line.
     pub fn label(&self) -> String {
         let words = self.lines.iter().flat_map(|line| line.split_whitespace());
-        words.collect::<Vec<_>>().join(" ")
+        scripts::plain(&words.collect::<Vec<_>>().join(" ")).into_owned()
     }
 }
 
@@ -118,7 +119,9 @@ fn filled(text: Option<&str>) -> Option<&str> {
 
 /// The lines of one paragraph without the empty ones.
 pub(super) fn paragraph(text: &str) -> Option<String> {
-    let lines = text.split(['\n', '\r', '\u{b}']).map(str::trim);
+    let text = text.replace(['\r', '\u{b}'], "\n");
+    let text = scripts::settled(&text);
+    let lines = text.split('\n').map(str::trim);
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -130,7 +133,9 @@ pub(super) fn alternative(description: &str, lines: &[String]) -> Option<String>
         return None;
     }
     let description = paragraph(description)?;
-    let words = lines.iter().flat_map(|line| line.split_whitespace());
+    let lines = lines.join("\n");
+    let shown = scripts::bare(&lines);
+    let words = shown.split_whitespace();
     (!words.eq(description.split_whitespace())).then(|| format!("Alt text: {description}"))
 }
 
@@ -141,11 +146,15 @@ fn paragraphs(body: Node<'_, '_>) -> Vec<String> {
         let mut text = String::new();
         for part in Once::below(node) {
             match part.tag_name().name() {
-                "t" => text.extend(
-                    part.children()
-                        .filter(|n| n.is_text())
-                        .filter_map(|n| n.text()),
-                ),
+                "t" => {
+                    let words = part.children().filter(|n| n.is_text());
+                    let words: String = words.filter_map(|n| n.text()).collect();
+                    let look = part.parent().and_then(|run| child(run, "rPr"));
+                    match look.and_then(crate::charts::raised) {
+                        Some(script) => text.push_str(&script.mark(&words)),
+                        None => text.push_str(&words),
+                    }
+                }
                 "br" => text.push('\n'),
                 _ => (),
             }
@@ -689,7 +698,8 @@ pub(super) fn emit(
         };
         let limit = crate::room::whole(out, |out| {
             for line in &shape.lines {
-                let text = escape_text(line).replace('\n', "  \n");
+                let text = escape_text(line);
+                let text = scripts::tagged(&text).replace('\n', "  \n");
                 out.block(&text, Kind::Text, source.clone(), None)?;
                 out.escaped();
             }

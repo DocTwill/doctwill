@@ -304,6 +304,14 @@ pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
     })
 }
 
+/// The text without its marks, to compare it with one that has none.
+pub fn bare(text: &str) -> Cow<'_, str> {
+    if !marked(text) {
+        return text.into();
+    }
+    parts(text).map(|(_, text)| text).collect()
+}
+
 /// The mark that opens (`true`) or closes a raised or lowered text.
 fn mark(c: char) -> Option<(Script, bool)> {
     let at = MARKS.iter().position(|mark| *mark == c)?;

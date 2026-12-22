@@ -9,6 +9,7 @@ use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     merged_start::{Moved, put_back, uncover},
+    office::scripted,
     room::{self, Budget, End, Gauge},
     unseen::Unseen,
     visibility::left_out,
@@ -18,7 +19,7 @@ use super::{
 use calamine::{DataRef, Dimensions};
 use doctwill_core::{Builder, Result, scripts};
 use office_oxide::{
-    ir::{Element, InlineContent, Paragraph, Section},
+    ir::{Element, InlineContent, Note, Paragraph, Section, TextSpan},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -397,6 +398,23 @@ fn pictures(records: &Records, sections: &mut [Section]) {
     }
 }
 
+/// Raises and lowers the letters of a note that stand so in the file, by its text with marks.
+/// office_oxide gives it without any look.
+fn raise(note: &mut Note, text: &str) {
+    let words = |text: &str| -> String { text.split_whitespace().collect() };
+    if let [Element::Paragraph(paragraph)] = &mut note.content[..]
+        && let [InlineContent::Text(span)] = &mut paragraph.content[..]
+        && words(&span.text) == words(&scripts::bare(text))
+    {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let span = TextSpan {
+            text,
+            ..span.clone()
+        };
+        paragraph.content = scripted(span);
+    }
+}
+
 /// The sections that office_oxide makes of a workbook: one for each sheet, in their order, and
 /// behind them one with the texts of all charts.
 pub(super) struct Sheets<'a> {
@@ -488,17 +506,22 @@ impl<'a> Sheets<'a> {
                 ),
             );
         }
-        section.elements.retain(|element| match element {
+        let raised = shown.notes.iter().filter(|(_, text)| scripts::marked(text));
+        let raised: HashMap<_, _> = raised.map(|(cell, text)| (*cell, text)).collect();
+        section.elements.retain_mut(|element| match element {
             Element::Table(_) => shown.unclear.is_none(),
             // The notes of a sheet are numbered in its order.
             Element::Endnote(note) => {
-                let note = sheet.comments.get(note.id as usize);
+                let Some(own) = sheet.comments.get(note.id as usize) else {
+                    return false;
+                };
+                if let Some(text) = raised.get(&(own.row, own.col)) {
+                    raise(note, text);
+                }
                 shown.unclear.is_none()
-                    && note.is_some_and(|note| {
-                        !shown.disputed.contains(&(note.row, note.col))
-                            && !shown.row(note.row.into())
-                            && !shown.column(note.col.into())
-                    })
+                    && !shown.disputed.contains(&(own.row, own.col))
+                    && !shown.row(own.row.into())
+                    && !shown.column(own.col.into())
             }
             // office_oxide says where it cut a table short. The one that is written here is whole.
             Element::Paragraph(paragraph) => !plain(paragraph).is_some_and(|text| {

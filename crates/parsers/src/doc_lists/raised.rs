@@ -7,11 +7,12 @@ use super::{
     records::{Part, Piece, Text, each, ends, long, pages, part, record, word},
     scripts::{SCRIPT, SHIFT},
 };
+use crate::office::scripted;
 use doctwill_core::scripts::{self, Script};
 use memchr::memmem::Finder;
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, TextSpan, VerticalAlign},
+    ir::{Element, InlineContent, List},
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -190,21 +191,10 @@ impl Raised {
                 return;
             }
             for item in std::mem::take(content) {
-                let InlineContent::Text(mut span) = item else {
-                    content.push(item);
-                    continue;
-                };
-                let text = std::mem::take(&mut span.text);
-                content.extend(scripts::parts(&text).map(|(script, text)| {
-                    InlineContent::Text(TextSpan {
-                        text: text.into(),
-                        vertical_align: script.map(|script| match script {
-                            Script::Raised => VerticalAlign::Superscript,
-                            Script::Lowered => VerticalAlign::Subscript,
-                        }),
-                        ..span.clone()
-                    })
-                }));
+                match item {
+                    InlineContent::Text(span) => content.extend(scripted(span)),
+                    item => content.push(item),
+                }
             }
         });
     }

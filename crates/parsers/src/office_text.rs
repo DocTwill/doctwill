@@ -81,6 +81,20 @@ fn drop_controls_of_list(list: &mut List) {
     }
 }
 
+/// The text of a span with marks around raised and lowered letters, each piece as a span of its own.
+pub(crate) fn scripted(mut span: TextSpan) -> Vec<InlineContent> {
+    let text = std::mem::take(&mut span.text);
+    let spans = scripts::parts(&text).map(|(script, text)| TextSpan {
+        text: text.into(),
+        vertical_align: script.map(|script| match script {
+            Script::Raised => VerticalAlign::Superscript,
+            Script::Lowered => VerticalAlign::Subscript,
+        }),
+        ..span.clone()
+    });
+    spans.map(InlineContent::Text).collect()
+}
+
 /// A longer row of letters is not a word that emphasis could cut in two.
 const WORD: usize = 64;
 
