@@ -18,7 +18,7 @@ use super::{
 use calamine::{DataRef, Dimensions};
 use doctwill_core::{Builder, Result};
 use office_oxide::{
-    ir::{Element, InlineContent, Paragraph, Section},
+    ir::{Element, Image, InlineContent, Paragraph, Section},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -350,6 +350,7 @@ fn plain(paragraph: &Paragraph) -> Option<&str> {
 }
 
 /// Moves the pictures, which office_oxide puts behind the last sheet, to the sheets that show them.
+/// It does not know those of the workbooks before Excel 97.
 fn pictures(records: &Records, sections: &mut [Section]) {
     let mut images = Vec::new();
     for section in sections.iter_mut() {
@@ -359,7 +360,7 @@ fn pictures(records: &Records, sections: &mut [Section]) {
         images.extend(found);
     }
     let places = match images.is_empty() {
-        true => return,
+        true => HashMap::new(),
         false => records.pictures(),
     };
     for element in images {
@@ -368,6 +369,14 @@ fn pictures(records: &Records, sections: &mut [Section]) {
             && let Some(section) = sections.get_mut(sheet)
         {
             section.elements.push(element);
+        }
+    }
+    for (sheet, data) in records.own_pictures() {
+        if let Some(section) = sections.get_mut(sheet) {
+            section.elements.push(Element::Image(Image {
+                data: Some(data.to_vec()),
+                ..Image::default()
+            }));
         }
     }
 }
