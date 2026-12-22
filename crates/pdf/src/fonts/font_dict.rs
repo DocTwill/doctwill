@@ -5236,6 +5236,7 @@ impl FontInfo {
     /// 3. its ForceBold flag, bit 19 (table 123)
     /// 4. the name, where it says another weight
     /// 5. the embedded font program
+    /// 6. the strokes of its letters
     pub fn get_font_weight(&self) -> FontWeight {
         *self.weight_memo.get_or_init(|| self.compute_font_weight())
     }
@@ -5250,7 +5251,11 @@ impl FontInfo {
             .or(self.font_weight.map(FontWeight::from_pdf_value))
             .or(forced.then_some(FontWeight::Bold))
             .or(name)
-            .or_else(|| super::weight::by_program(self.embedded_font_data.as_deref()?))
+            .or_else(|| {
+                let program = self.embedded_font_data.as_deref()?;
+                super::weight::by_program(program)
+                    .or_else(|| super::weight::by_strokes(&self.base_font, program))
+            })
             .unwrap_or_default()
     }
 

@@ -105,6 +105,61 @@ def test_words_divided_in_the_cells_of_a_table(tmp_path):
     assert "decompo-" not in text and "tempera-" not in text, text
 
 
+MANY = ["tempera-ture", "hydro-gen", "nitro-gen", "pres-sure", "mole-cule", "satu-rated"]
+MANY += ["conden-sation", "evapo-rates", "labora-tory", "thermo-meter", "equi-librium"]
+
+
+def paragraph(words):
+    """Lines that end with the first part of each word and go on with the other."""
+    lines, rest = [], ""
+    for word in words:
+        left, right = word.split("-")
+        lines.append(f"{rest}and then they wrote down the {left}-")
+        rest = f"{right} of it, "
+    return [*lines, f"{rest}and went home."]
+
+
+def test_a_file_that_divides_its_words_divides_those_of_two_words_too(tmp_path):
+    # "care" and "fully" stand alone in the text, and so do "through" and "out".
+    lines = paragraph([*MANY[:6], "care-fully", *MANY[6:], "through-out"])
+    lines += ["They took care, fully awake, and went through the gate and out."]
+    text = page(tmp_path / "many.pdf", lines).content
+    assert "the carefully of it" in text, text
+    assert "the throughout of it" in text, text
+    assert "the equilibrium of it" in text, text
+
+
+def test_a_file_with_many_compounds_keeps_those_at_the_end_of_a_line(tmp_path):
+    lines = [
+        "A low-cost pump, a two-stage valve, a gas-tight seal and a cast-iron frame",
+        "stand in the well-lit hall beside a water-cooled motor and a belt-driven",
+        "fan. The heat-resistant pipe leads to an air-",
+        "cooled tank with a rust-free lid and a hand-made wheel of a first-rate",
+        "firm, a full-time guard and a part-time nurse.",
+    ]
+    text = page(tmp_path / "compounds.pdf", lines).content
+    assert "to an air-cooled tank" in text, text
+    lines = paragraph([*MANY, "self-contained", "home-based"])
+    text = page(tmp_path / "parts.pdf", lines).content
+    assert "the self-contained of it" in text, text
+    assert "the home-based of it" in text, text
+    assert "the equilibrium of it" in text, text
+
+
+def test_a_title_in_capitals_and_a_part_of_a_longer_word(tmp_path):
+    lines = ["THE RULES OF THE HOUSE ON THE DECOMPO-", "SITION OF GASES IN THE VESSELS OF THE TOWN"]
+    text = page(tmp_path / "capitals.pdf", lines).content
+    assert "THE DECOMPOSITION OF GASES" in text, text
+    lines = [
+        "The first analysis was made in the spring, and then the meta-analy-",
+        "sis of all the papers on the state-of-",
+        "the-art pumps followed in the autumn of the year.",
+    ]
+    text = page(tmp_path / "longer.pdf", lines).content
+    assert "the meta-analysis of all" in text, text
+    assert "the state-of-the-art pumps" in text, text
+
+
 def bold(path, lines, top=700, lead=13, size=11):
     """Lines of runs, each a text in bold or not."""
     canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(

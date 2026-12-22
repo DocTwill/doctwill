@@ -2,9 +2,10 @@
 //! connections (`xl/connections.xml`, `xl/queryTables/*.xml`).
 //!
 //! Queries are never refreshed or executed. Credentials, private parameters, inline entered
-//! datasets, local user/server folder prefixes, and queries touching hidden sheets, hidden tables,
+//! datasets, the folders of local paths, and queries touching hidden sheets, hidden tables,
 //! or hidden defined names are redacted or withheld.
 use super::{
+    commands,
     labels::Labels,
     overview::concealed_expr,
     package::Package,
@@ -14,6 +15,7 @@ use super::{
     structured::Tables,
 };
 use crate::{
+    folders::{self, Last},
     powerbi::model::{parameter, private_parameter, redact, sensitive},
     sheet_media::attribute,
     visibility::away,
@@ -22,6 +24,7 @@ use base64::Engine;
 use regex::Regex;
 use serde_json::json;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::Cursor,
     sync::LazyLock,
@@ -48,6 +51,7 @@ const INLINE_OMITTED: &str =
 const UNSAFE_SECTION: &str = "The Power Query section could not be separated safely.";
 const CONN_OMITTED: &str =
     "A workbook data connection was withheld because it may contain credentials.";
+const VALUE_OMITTED: &str = "A value in the command of a workbook data connection was withheld because it may be a password.";
 
 /// Summary of an emitted Power Query or data connection for the workbook overview.
 #[derive(Clone, Debug)]
@@ -74,7 +78,8 @@ impl Destination {
     fn label(&self) -> String {
         match &self.table {
             Some(table) if !table.is_empty() && !table.eq_ignore_ascii_case(&self.sheet) => {
-                format!("{} › {}", clip(&self.sheet, 60), clip(table, 60))
+                let table = folders::text(table);
+                format!("{} › {}", clip(&self.sheet, 60), clip(&table, 60))
             }
             _ => clip(&self.sheet, 60),
         }
@@ -88,6 +93,8 @@ struct StandaloneConnection {
     description: Option<String>,
     command: Option<String>,
     url: Option<String>,
+    /// How the program connects. It can hold a password, so that nothing of it is ever told.
+    source: String,
 }
 
 #[derive(Default)]
@@ -178,8 +185,11 @@ pub(super) fn passages(
         propagate_hidden_queries(labels, parts, structured, &bindings, &connections, &mashups);
     let mut summaries = Vec::new();
     let mut emitted = 0usize;
+    let all = mashups.iter().flat_map(|(_, queries)| queries);
+    let all: Vec<_> = all.map(|q| (q.name.as_str(), q.body.as_str())).collect();
+    let names = folders::queries(&all);
 
-    for (part, queries) in mashups {
+    for (part, queries) in &mashups {
         for query in queries {
             if emitted >= MAX_QUERIES {
                 push_once(
@@ -212,7 +222,8 @@ pub(super) fn passages(
             let Some(clean_body) = sanitize_m(&query.name, &query.body, lost, &mut warned) else {
                 continue;
             };
-            let clean_body = clip_body(&clean_body);
+            let clean_body = clip_body(&folders::query(&query.name, &clean_body, &names));
+            let name = folders::text(&query.name);
 
             let desc = query
                 .description
@@ -221,7 +232,7 @@ pub(super) fn passages(
                 .and_then(|d| {
                     let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
                     (!d.is_empty() && !sensitive(&d) && !is_boilerplate_desc(&d, &query.name))
-                        .then(|| clip(&d, DESC_CLIP))
+                        .then(|| clip(&folders::text(&d), DESC_CLIP))
                 });
 
             let target_str = (!dests.is_empty()).then(|| {
@@ -233,11 +244,13 @@ pub(super) fn passages(
                     .join(", ")
             });
             let head = match &target_str {
-                Some(target) => format!(
-                    "Power Query “{}” (loaded to {target})",
-                    clip(&query.name, NAME_CLIP)
-                ),
-                None => format!("Power Query “{}”", clip(&query.name, NAME_CLIP)),
+                Some(target) => {
+                    format!(
+                        "Power Query “{}” (loaded to {target})",
+                        clip(&name, NAME_CLIP)
+                    )
+                }
+                None => format!("Power Query “{}”", clip(&name, NAME_CLIP)),
             };
 
             let mut lines = Vec::new();
@@ -270,7 +283,7 @@ pub(super) fn passages(
                 let mut evidence = json!({
                     "id": maker.id(),
                     "part": part,
-                    "query": query.name,
+                    "query": name,
                 });
                 if let Some(sheet) = single_sheet {
                     evidence["sheet"] = json!(sheet);
@@ -296,7 +309,7 @@ pub(super) fn passages(
             }
 
             summaries.push(Summary {
-                name: clip(&query.name, NAME_CLIP),
+                name: clip(&name, NAME_CLIP),
                 target: target_str,
                 part: part.clone(),
             });
@@ -321,19 +334,23 @@ pub(super) fn passages(
         if let Some(desc) = &conn.description {
             let clean = desc.split_whitespace().collect::<Vec<_>>().join(" ");
             if !clean.is_empty() && !sensitive(&clean) {
-                lines.push(clip(&clean, DESC_CLIP));
+                lines.push(clip(&folders::text(&clean), DESC_CLIP));
             }
         }
         let mut had_sensitive = false;
         if let Some(cmd) = &conn.command {
             let trimmed = cmd.trim();
             if !trimmed.is_empty() {
-                if sensitive(trimmed) {
-                    had_sensitive = true;
-                } else {
-                    let body = clip_body(trimmed);
+                let command = commands::command(trimmed).filter(|_| !sensitive(trimmed));
+                if let Some(command) = command {
+                    if command != trimmed {
+                        push_once(lost, &mut warned, VALUE_OMITTED.to_owned());
+                    }
+                    let body = clip_body(&folders::statement(&command, &conn.source));
                     lines.push("Query command:".to_owned());
                     lines.extend(body.lines().map(|l| l.trim_end_matches('\r').to_owned()));
+                } else {
+                    had_sensitive = true;
                 }
             }
         }
@@ -343,7 +360,8 @@ pub(super) fn passages(
                 if sensitive(trimmed) {
                     had_sensitive = true;
                 } else {
-                    lines.push(format!("Web source: {}", clip(trimmed, 512)));
+                    let source = folders::path(trimmed, Last::File);
+                    lines.push(format!("Web source: {}", clip(&source, 512)));
                 }
             }
         }
@@ -362,12 +380,15 @@ pub(super) fn passages(
                 .collect::<Vec<_>>()
                 .join(", ")
         });
+        let name = folders::text(&conn.name);
         let head = match &target_str {
-            Some(target) => format!(
-                "Data connection “{}” (loaded to {target})",
-                clip(&conn.name, NAME_CLIP)
-            ),
-            None => format!("Data connection “{}”", clip(&conn.name, NAME_CLIP)),
+            Some(target) => {
+                format!(
+                    "Data connection “{}” (loaded to {target})",
+                    clip(&name, NAME_CLIP)
+                )
+            }
+            None => format!("Data connection “{}”", clip(&name, NAME_CLIP)),
         };
         let single_sheet = (dests.len() == 1).then(|| dests[0].sheet.as_str());
         let context = match single_sheet {
@@ -383,7 +404,7 @@ pub(super) fn passages(
             let mut evidence = json!({
                 "id": maker.id(),
                 "part": "xl/connections.xml",
-                "connection": conn.name,
+                "connection": name,
             });
             if let Some(sheet) = single_sheet {
                 evidence["sheet"] = json!(sheet);
@@ -408,7 +429,7 @@ pub(super) fn passages(
             });
         }
         summaries.push(Summary {
-            name: clip(&conn.name, NAME_CLIP),
+            name: clip(&name, NAME_CLIP),
             target: target_str,
             part: "xl/connections.xml".to_owned(),
         });
@@ -743,6 +764,7 @@ fn read_connections(package: &mut Package<'_>) -> Connections {
                 description,
                 command: command.filter(|s| !s.is_empty()).map(str::to_owned),
                 url: url.filter(|s| !s.is_empty()).map(str::to_owned),
+                source: conn_str.to_owned(),
             });
         }
     }
@@ -946,8 +968,7 @@ fn references_hidden(
     false
 }
 
-/// Apply the same credential redaction and inline-dataset discipline as Power BI M queries, plus
-/// strip OS directory prefixes from `File.Contents` / `Folder.Files`.
+/// Apply the same credential redaction and inline-dataset discipline as Power BI M queries.
 fn sanitize_m(
     name: &str,
     body: &str,
@@ -958,7 +979,8 @@ fn sanitize_m(
         push_once(lost, warned, OMITTED.to_owned());
         return None;
     }
-    if parameter(body) && private_parameter(name, body) {
+    let value = body.starts_with(|c: char| c == '"' || c.is_ascii_digit());
+    if parameter(body) && private_parameter(name, body) || value && commands::secret(name) {
         push_once(lost, warned, PARAM_OMITTED.to_owned());
         return None;
     }
@@ -972,6 +994,13 @@ fn sanitize_m(
     } else {
         body.to_owned()
     };
+    let body = match commands::query(&body) {
+        Cow::Borrowed(_) => body,
+        Cow::Owned(safe) => {
+            push_once(lost, warned, LITERAL_REDACTED.to_owned());
+            safe
+        }
+    };
     let lower = body.to_ascii_lowercase();
     for op in [
         "Table.FromRecords",
@@ -984,32 +1013,7 @@ fn sanitize_m(
             return Some(op.to_owned());
         }
     }
-    Some(strip_local_paths(&body))
-}
-
-/// Strip local user/server directory prefixes from `File.Contents(...)` and `Folder.Files(...)`
-/// while preserving the file name itself.
-fn strip_local_paths(body: &str) -> String {
-    static CALL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)\b(File\.Contents|Folder\.Files)\s*\(\s*"((?:[^"]|"")*)"\s*\)"#).unwrap()
-    });
-    CALL.replace_all(body, |caps: &regex::Captures<'_>| {
-        let func = &caps[1];
-        let literal = &caps[2];
-        let is_path = literal.contains('\\')
-            || literal.starts_with('/')
-            || literal.to_ascii_lowercase().starts_with("file://");
-        if !is_path {
-            return caps[0].to_owned();
-        }
-        if func.eq_ignore_ascii_case("Folder.Files") {
-            format!(r#"{func}("[folder]")"#)
-        } else {
-            let file = literal.rsplit(['/', '\\']).next().unwrap_or(literal);
-            format!(r#"{func}("{file}")"#)
-        }
-    })
-    .into_owned()
+    Some(body)
 }
 
 fn is_boilerplate_desc(desc: &str, name: &str) -> bool {
@@ -1160,19 +1164,6 @@ mod tests {
     fn rejects_block_comments_and_duplicate_names() {
         assert!(parse_section("section Section1; /* comment */ shared A = 1;").is_none());
         assert!(parse_section("section Section1; shared A = 1; shared A = 2;").is_none());
-    }
-
-    #[test]
-    fn strips_os_paths_in_file_and_folder_calls() {
-        let m = r#"Excel.Workbook(File.Contents("C:\Users\alice\secret\orders.xlsx"))"#;
-        assert_eq!(
-            strip_local_paths(m),
-            r#"Excel.Workbook(File.Contents("orders.xlsx"))"#
-        );
-        let f = r#"Folder.Files("\\corp-srv\finance\payroll")"#;
-        assert_eq!(strip_local_paths(f), r#"Folder.Files("[folder]")"#);
-        let plain = r#"Csv.Document(File.Contents("sales.csv"))"#;
-        assert_eq!(strip_local_paths(plain), plain);
     }
 
     #[test]
