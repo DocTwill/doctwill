@@ -3,6 +3,90 @@
 import doctwill
 from test_pdf_characters import stream, write
 
+PAGES = (3, 4)
+X = (60, 190, 270, 350, 430, 510)
+
+
+def tagged(path, pages, attributes="/A<</O/Table{}>>", extra=None, head=0, after=(), outer=12):
+    """A tagged table. Each page is a list of rows, and a row a list of (tag, column, text, spans).
+
+    A row of artifacts is printed, but the tags do not hold it. The first `head` rows stand in a THead.
+    `after` has paragraphs of the first page that the tags put behind the table, wherever they stand: each
+    is a list of runs (x, y, text) in one marked-content sequence, with a font size that is not 9 behind them.
+    `outer` is the element of the document that holds the table.
+    """
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 10 0 R/MarkInfo<</Marked true>>>>",
+        2: b"<</Type/Pages/Count %d/Kids[%s]>>"
+        % (len(pages), b" ".join(b"%d 0 R" % n for n in PAGES[: len(pages)])),
+        7: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        10: b"<</Type/StructTreeRoot/K 11 0 R>>",
+        **(extra or {}),
+    }
+    number, table, body = 20, [], [f"{outer} 0 R"]
+    for page, rows in zip(PAGES, pages, strict=False):
+        content, mark = [], 0
+        for r, row in enumerate(rows):
+            at, number, cells = number, number + 1, []
+            for tag, column, text, spans in row:
+                lines = [
+                    f"BT /F 9 Tf {X[column]} {700 - 18 * r - 10 * n} Td ({line}) Tj ET"
+                    for n, line in enumerate(text.split("\n"))
+                ]
+                if tag.startswith("Artifact"):
+                    content.append(f"/{tag} {' '.join(lines)} EMC")
+                    continue
+                content.append(f"/{tag}<</MCID {mark}>>BDC {' '.join(lines)} EMC")
+                stated = attributes.format(spans) if spans else ""
+                objects[number] = (
+                    f"<</Type/StructElem/S/{tag}/P {at} 0 R/Pg {page} 0 R/K {mark}{stated}>>".encode()
+                )
+                cells.append(f"{number} 0 R")
+                number, mark = number + 1, mark + 1
+            if cells or not row:
+                objects[at] = f"<</Type/StructElem/S/TR/P 12 0 R/K[{' '.join(cells)}]>>".encode()
+                table.append(f"{at} 0 R")
+        for runs in after if page == PAGES[0] else ():
+            lines = [f"BT /F {(*size, 9)[0]} Tf {x} {y} Td ({text}) Tj ET" for x, y, text, *size in runs]
+            content.append(f"/P<</MCID {mark}>>BDC {' '.join(lines)} EMC")
+            objects[number] = f"<</Type/StructElem/S/P/P 11 0 R/Pg {page} 0 R/K {mark}>>".encode()
+            body.append(f"{number} 0 R")
+            number, mark = number + 1, mark + 1
+        objects[page] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R"
+            b"/Resources<</Font<</F 7 0 R>>>>/StructParents %d>>" % (page + 2, page - 3)
+        )
+        objects[page + 2] = stream("\n".join(content).encode())
+    if head:
+        objects[13] = f"<</Type/StructElem/S/THead/P 12 0 R/K[{' '.join(table[:head])}]>>".encode()
+        objects[14] = f"<</Type/StructElem/S/TBody/P 12 0 R/K[{' '.join(table[head:])}]>>".encode()
+        table = ["13 0 R", "14 0 R"]
+    objects[12] = f"<</Type/StructElem/S/Table/P 11 0 R/K[{' '.join(table)}]>>".encode()
+    objects[11] = f"<</Type/StructElem/S/Document/P 10 0 R/K[{' '.join(body)}]>>".encode()
+    return write(path, dict(sorted(objects.items())))
+
+
+def rows_of(doc):
+    lines = [line for line in doc.content.split("\n") if line.startswith("|") and "---" not in line]
+    return [[cell.strip(" *") for cell in line.strip("|").split("|")] for line in lines]
+
+
+def test_a_cell_keeps_every_line_of_its_text(tmp_path):
+    """One marked-content sequence can hold several lines."""
+    table = [
+        [("TH", 0, "Depot", ""), ("TH", 1, "Coal\nin tonnes\nper week", ""), ("TH", 2, "Gas\nin litres", "")],
+        [("TD", 0, "Aldby\nby the river", ""), ("TD", 1, "21.5", ""), ("TD", 2, "22.5", "")],
+        [("TD", 0, "Barrow", ""), ("TD", 1, "31.5", ""), ("TD", 2, "32.5", "")],
+    ]
+    # The rows of the helper stand 18 points apart: an empty row makes room for the third line.
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[table[0], [], table[1], [], table[2]]]))
+    assert [row for row in rows_of(doc) if any(row)] == [
+        ["Depot", "Coal in tonnes per week", "Gas in litres"],
+        ["Aldby by the river", "21.5", "22.5"],
+        ["Barrow", "31.5", "32.5"],
+    ]
+    assert doc.content.count("tonnes") == 1 and doc.content.count("river") == 1
+
 
 def test_a_chinese_mark_in_a_run_of_its_own_stays(tmp_path):
     """Marks are often set closer than their boxes are wide, so the runs overlap a little."""
@@ -30,3 +114,22 @@ def test_a_chinese_mark_in_a_run_of_its_own_stays(tmp_path):
     }
     doc = doctwill.load(write(tmp_path / "a.pdf", objects))
     assert doc.content.strip() == "".join(runs)
+
+
+def test_a_word_divided_at_the_end_of_a_line_stays_one_word(tmp_path):
+    header = [
+        ("TH", 0, "Depot", ""),
+        ("TH", 2, "Un-\nemployment", ""),
+        ("TH", 4, "Left-\nand right-hand", ""),
+    ]
+    rows = [[("TD", 0, "Aldby", ""), ("TD", 2, "21.5", ""), ("TD", 4, "22.5", "")] for _ in range(2)]
+    text = doctwill.load(tagged(tmp_path / "a.pdf", [[header, [], *rows]])).content
+    assert "Un-employment" in text and "Left- and right-hand" in text, text
+
+
+def test_lines_that_end_with_a_blank_are_joined_by_one(tmp_path):
+    """Word writes the blank at the end of a line."""
+    header = [("TH", 0, "Depot", ""), ("TH", 2, "Coal \nin tonnes", ""), ("TH", 4, "Gas", "")]
+    rows = [[("TD", 0, "Aldby", ""), ("TD", 2, "21.5", ""), ("TD", 4, "22.5", "")] for _ in range(2)]
+    text = doctwill.load(tagged(tmp_path / "a.pdf", [[header, [], *rows]])).content
+    assert "Coal in tonnes" in text, text

@@ -602,6 +602,20 @@ pub(crate) fn spans_are_stacked(prev: &TextSpan, current: &TextSpan) -> bool {
     baseline_distance(prev, current) >= font_size * 0.5
 }
 
+/// Whether a line of a table cell ends inside a word, at a hyphen. In "left- and
+/// right-hand" the hyphen stands for a word that follows.
+pub(crate) fn divided(line: &str, next: &str) -> bool {
+    let word = next.split(|c: char| !c.is_alphabetic()).next();
+    let joint = matches!(
+        word,
+        Some("and" | "or" | "to" | "und" | "oder" | "bis" | "et" | "ou")
+    );
+    line.strip_suffix(['-', '\u{2010}', '\u{ad}'])
+        .is_some_and(|line| line.ends_with(char::is_alphabetic))
+        && next.starts_with(char::is_lowercase)
+        && !joint
+}
+
 /// Return the index of the table whose bounding box contains the span's
 /// origin AND that has a cell whose bbox also contains the span — i.e.
 /// the table is actually going to render this span as part of a cell.
