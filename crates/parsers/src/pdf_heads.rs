@@ -525,6 +525,16 @@ mod tests {
     }
 
     #[test]
+    fn the_line_that_underlines_a_title_is_no_rule_below_a_heading() {
+        // The title goes from 290 to 430, over two columns. The line has a blank more at its end,
+        // or goes on.
+        let title = "The big results of this year";
+        let line = |x1: f32| [rule(290., x1, 698.)];
+        assert_eq!(under(title, 290., &line(433.)).1, title);
+        assert_eq!(under(title, 290., &line(445.)).1, "");
+    }
+
+    #[test]
     fn a_line_of_a_picture_beside_a_table_is_no_rule_of_it() {
         // It goes on through the first rows, and through all of them.
         let line = |y0: f32| Area {

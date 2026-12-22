@@ -179,9 +179,9 @@ pub(super) fn ruled(t: &Text, below: Below, columns: &[Column]) -> Ruled {
     };
     let whole = (0, columns.len() - 1);
     for ends in [piece, line] {
-        // A line exactly as long as the text underlines it.
-        let near = |a: f32, b: f32| (a - b).abs() < 0.2 * t.em;
-        if near(ends.0, t.x0) && near(ends.1, t.x1) {
+        // A line as long as the text underlines it, sometimes with a blank before or after it.
+        let (left, right) = ((ends.0 - t.x0).abs(), (ends.1 - t.x1).abs());
+        if left.min(right) < 0.2 * t.em && left.max(right) < 0.35 * t.em {
             continue;
         }
         let range = under(ends, columns).filter(|r| *r != whole);
