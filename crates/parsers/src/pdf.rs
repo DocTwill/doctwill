@@ -1693,6 +1693,7 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
+                converted.push(page);
                 let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
@@ -1715,7 +1716,6 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
-                    converted.push(page);
                     page_text(
                         out,
                         &spans,
@@ -1969,7 +1969,8 @@ fn write<'p>(
 }
 
 // The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table. `pages` are those it wrote.
+// no reader takes the line for a row of a table, and before a number sign, so
+// that none takes it for a title. `pages` are those it wrote.
 fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
     for (i, block) in doc.blocks.iter().enumerate() {
         let Source::Page { page } = block.source else {
@@ -1978,7 +1979,10 @@ fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
         let Some(text) = doc.content.get(block.start..block.end) else {
             continue;
         };
-        let bar = |line: &str| line.trim_start().starts_with("\\|");
+        let bar = |line: &str| {
+            let line = line.trim_start();
+            line.starts_with("\\|") || line.starts_with("\\#")
+        };
         if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
         {
             continue;

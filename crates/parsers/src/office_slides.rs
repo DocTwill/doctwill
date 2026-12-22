@@ -8,7 +8,7 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Look, Order, Scene, Shared};
+use super::scene::{Cover, Family, Look, Order, Scene, Shared, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
 use crate::symbol_fonts::{self, Font};
@@ -1885,6 +1885,8 @@ pub(super) struct Slide {
     /// What neither the shared reader nor a later pass looks at: colours, outlines, fonts, and what
     /// follows the shapes. It makes up a third of the slides of most decks.
     idle: Edits,
+    /// Whether some of its letters may run from the right to the left, or its lines down.
+    backward: bool,
 }
 
 impl Slide {
@@ -1900,6 +1902,7 @@ impl Slide {
             blips: _,
             frames: _,
             idle,
+            backward: _,
         } = self;
         [
             edits.len(),
@@ -2013,11 +2016,12 @@ fn slide(
         hidden: mut concealed,
         mut pictures,
         mut idle,
+        backward,
         ..
     } = found;
     let mut order = None;
     if let Some((scene, package)) = stage {
-        let look: Look = scene.look(package, xml, &shapes);
+        let look: Look = scene.look(package, xml, &shapes, backward);
         order = look.order;
         for at in look.filled {
             // The shared reader passes over a box without words, but not one that somebody described and
@@ -2177,7 +2181,11 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
                     tree = Some(false);
                 }
             }
-            Event::Text(text) => shown(&mut open, !text.trim().is_empty()),
+            Event::Text(text) => {
+                // The letters of Hebrew, Arabic and their relatives begin with one of ten bytes.
+                found.backward |= text.bytes().any(|byte| (0xD6..=0xDF).contains(&byte));
+                shown(&mut open, !text.trim().is_empty());
+            }
             Event::CData(text) => shown(&mut open, !text.trim().is_empty()),
             Event::GeneralRef(name) => {
                 let character = name.resolve_char_ref()?;
@@ -2285,6 +2293,14 @@ fn begin(
             }
         }
         "txBody" => Role::Body(matches!(open[parent].role, Role::Shape { .. })),
+        "bodyPr" => {
+            found.backward |= tag.attributes_raw().contains(UPRIGHT);
+            Role::Other
+        }
+        "pPr" => {
+            found.backward |= from_right(tag.attributes_raw());
+            Role::Other
+        }
         "p" if matches!(open[parent].role, Role::Body(_)) => Role::Paragraph,
         "r" if matches!(open[parent].role, Role::Paragraph) => Role::Run,
         "br" if matches!(open[parent].role, Role::Paragraph) => Role::Look(end, false, found.blips),
