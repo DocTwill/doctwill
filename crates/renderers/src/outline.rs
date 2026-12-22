@@ -109,9 +109,12 @@ pub enum Item<'a> {
     },
 }
 
+/// The number of an entry, also as the file writes it: `12)`.
+type Number<'a> = (u64, &'a str);
+
 #[derive(Debug)]
 pub struct Entry<'a> {
-    pub number: Option<u64>,
+    pub number: Option<Number<'a>>,
     pub spans: Vec<Span<'a>>,
     /// Lists nested in this entry.
     pub lists: Vec<Item<'a>>,
@@ -234,7 +237,7 @@ struct Level<'a> {
     ordered: bool,
     entries: Vec<Entry<'a>>,
     /// The entry still growing: its number and text range.
-    open: Option<(Option<u64>, usize, usize)>,
+    open: Option<(Option<Number<'a>>, usize, usize)>,
 }
 
 impl<'a> Walker<'a> {
@@ -529,10 +532,10 @@ impl<'a> Walker<'a> {
         }
         self.close_pipes();
         if object.is_none()
-            && let Some((ordered, number, offset)) = list_marker(trimmed, markdown)
+            && let Some((number, offset)) = list_marker(trimmed, markdown)
         {
             self.close_paragraph();
-            self.entry(indent, ordered, number, start + indent + offset, end);
+            self.entry(indent, number, start + indent + offset, end);
             return;
         }
         if markdown && object.is_none() {
@@ -577,14 +580,8 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn entry(
-        &mut self,
-        indent: usize,
-        ordered: bool,
-        number: Option<u64>,
-        start: usize,
-        end: usize,
-    ) {
+    fn entry(&mut self, indent: usize, number: Option<Number<'a>>, start: usize, end: usize) {
+        let ordered = number.is_some();
         while self.lists.len() > 1 && self.lists.last().is_some_and(|l| indent < l.indent) {
             self.pop_list();
         }
@@ -614,7 +611,7 @@ impl<'a> Walker<'a> {
             // The other kind of list at this depth ends this one.
             Some(_) => {
                 self.pop_list();
-                self.entry(indent, ordered, number, start, end);
+                self.entry(indent, number, start, end);
             }
         }
     }
@@ -889,8 +886,8 @@ fn heading_text(text: &str) -> &str {
     }
 }
 
-/// A list marker at the start of a line: ordered or not, its number, and where the text starts.
-fn list_marker(line: &str, markdown: bool) -> Option<(bool, Option<u64>, usize)> {
+/// A list marker at the start of a line: its number, if it has one, and where the text starts.
+fn list_marker(line: &str, markdown: bool) -> Option<(Option<Number<'_>>, usize)> {
     let bytes = line.as_bytes();
     let gap = |at: usize| -> Option<usize> {
         if !matches!(bytes.get(at), Some(b' ' | b'\t')) {
@@ -904,11 +901,13 @@ fn list_marker(line: &str, markdown: bool) -> Option<(bool, Option<u64>, usize)>
         if markdown && rule(line) {
             return None;
         }
-        return gap(1).map(|at| (false, None, at));
+        return gap(1).map(|at| (None, at));
     }
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
-        return gap(digits + 1).map(|at| (true, line[..digits].parse().ok(), at));
+        let at = gap(digits + 1)?;
+        let number = (line[..digits].parse().ok()?, &line[..=digits]);
+        return Some((Some(number), at));
     }
     None
 }
@@ -1233,8 +1232,8 @@ mod tests {
         assert_eq!(range("$A$1"), Some((1, 1, 1, 1)));
         assert_eq!(heading_text("## Costs ##"), "Costs");
         assert_eq!(heading_text("# C#"), "C#");
-        assert_eq!(list_marker("- item", true), Some((false, None, 2)));
-        assert_eq!(list_marker("12) item", true), Some((true, Some(12), 4)));
+        assert_eq!(list_marker("- item", true), Some((None, 2)));
+        assert_eq!(list_marker("12) item", true), Some((Some((12, "12)")), 4)));
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
         assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);

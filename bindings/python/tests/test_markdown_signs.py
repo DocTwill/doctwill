@@ -208,3 +208,10 @@ def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
         cells = re.findall("<td[^>]*>(.*?)</td>", doc.render("html"))
         assert cells[0] == "*Signs* 10<sup>3</sup>"
         assert [html.unescape(cell) for cell in cells[1::2]] == texts
+
+
+def test_plain_text_has_the_numbers_as_they_were_typed():
+    lines = ["12) twelve", "13) thirteen", "007. seven", "- - -x"]
+    data = word("".join(map(paragraph, lines)))
+    text = doctwill.convert(named("numbers.docx", data), to="text")
+    assert [line for line in text.split("\n") if line] == lines
