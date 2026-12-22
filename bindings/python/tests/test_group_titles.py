@@ -5,6 +5,7 @@ import re
 
 import doctwill
 import pytest
+from doctwill._native import count_tokens
 from test_pdf_table_spans import tagged
 
 NAMES = ["Item", "Weight", "Price"]
@@ -205,6 +206,33 @@ def test_a_long_value_keeps_the_label_of_its_row_where_the_title_has_no_room():
         "\n".join(table), max_size=260, measure=len, split_text=lambda text: [text]
     )
     assert any(f"Pump\nNote R4C3={note.strip()}" in text for text in passages), passages
+
+
+def test_the_title_of_the_document_does_not_take_a_search_unit_beyond_its_size(tmp_path):
+    """The index text has the title of the document, which the passage lacks, and no addresses, which the passage has."""
+    docx = pytest.importorskip("docx")
+    title = " ".join(f"harbour{n}" for n in range(26))
+    sizes = []
+    for many in range(150, 180, 6):
+        document = docx.Document()
+        document.add_heading(title, 0)
+        document.add_paragraph("The book of the harbour office, kept by hand since the year 1931. " * 4)
+        document.add_heading("Stocks", 1)
+        document.add_paragraph("What lies in the yards. " * 30)
+        table = document.add_table(rows=4, cols=2)
+        table.cell(1, 0).merge(table.cell(1, 1)).text = "Northern depots"
+        for r, row in (
+            (0, NAMES[:2]),
+            (2, ["Pump", " ".join(["fair weather"] * many)]),
+            (3, ["Valve", "dry"]),
+        ):
+            for c, text in enumerate(row):
+                table.cell(r, c).text = text
+        document.save(tmp_path / "a.docx")
+        _, index, _ = texts(tmp_path / "a.docx")
+        assert any(title in text and "Pump" in text for text in index)
+        sizes += map(count_tokens, index)
+    assert max(sizes) <= 384
 
 
 def test_a_title_right_below_the_names_names_its_own_group_only():
