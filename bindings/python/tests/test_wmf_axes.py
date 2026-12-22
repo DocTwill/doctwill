@@ -111,3 +111,15 @@ def test_mirrored_letters_of_an_emf_stay_out(right, down, mode, tmp_path):
     doc, texts, _ = everything(deck(("emf", enhanced(right, down, mode, *words))), tmp_path)
     assert not any("LEAK" in text for text in texts)
     assert ("SEENa" in doc.content) != mirrored
+
+
+@pytest.mark.parametrize(("right", "down"), AXES)
+def test_a_wmf_without_a_file_header_shows_what_it_shows_with_one(right, down, tmp_path):
+    """Binary decks, old Word files and RTF keep no header. The window alone tells how large the picture is."""
+    for origin in ((0, 0), (-700, 4000)):
+        image = shown("wmf", drawing(right, down, origin, turned=True))
+        assert same(image, shown("wmf", HEADER + drawing(1, 1, turned=True)))
+        doc, texts, passages = everything(deck(("wmf", drawing(right, down, origin))), tmp_path)
+        assert not any("LEAK" in text for text in texts)
+        assert "SEENa" in doc.content and any("SEENa" in passage for passage in passages)
+        assert HIDDEN in doc.warnings
