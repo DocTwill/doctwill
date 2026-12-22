@@ -264,6 +264,26 @@ thread_local! {
     static RECURSION_DEPTH: RefCell<u32> = const { RefCell::new(0) };
 }
 
+/// Modified by DocTwill: an object that this thread is resolving, marked as
+/// long as this lives. A panic inside is caught further out, and the thread
+/// goes on with the next file, where the same number is another object.
+struct Resolving(ObjectRef);
+
+impl Resolving {
+    fn enter(id: ObjectRef) -> Self {
+        RESOLVING_STACK.with(|s| s.borrow_mut().insert(id));
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        Self(id)
+    }
+}
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
+        RESOLVING_STACK.with(|s| s.borrow_mut().remove(&self.0));
+    }
+}
+
 /// Modified by DocTwill: the runs in the top and bottom bands of each page,
 /// with their boxes, indexed by page. See [`PdfDocument::band_runs`].
 pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
@@ -2173,20 +2193,8 @@ impl PdfDocument {
                         );
 
                         // Mark as being resolved (per-thread cycle detection)
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().insert(obj_ref);
-                        });
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-
-                        // Load the object
-                        let result = self.load_uncompressed_object(obj_ref, offset);
-
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().remove(&obj_ref);
-                        });
-
-                        return result;
+                        let _resolving = Resolving::enter(obj_ref);
+                        return self.load_uncompressed_object(obj_ref, offset);
                     }
                     Err(_) => {
                         // PDF Spec §7.3.10: missing object reference "shall be treated as null"
@@ -2235,16 +2243,8 @@ impl PdfDocument {
                     obj_ref.id,
                     scanned_offset
                 );
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().insert(obj_ref);
-                });
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-                let result = self.load_uncompressed_object(obj_ref, scanned_offset);
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().remove(&obj_ref);
-                });
-                return result;
+                let _resolving = Resolving::enter(obj_ref);
+                return self.load_uncompressed_object(obj_ref, scanned_offset);
             }
 
             // Recovery path 2 — the object may be compressed inside a
@@ -2272,17 +2272,14 @@ impl PdfDocument {
         }
 
         // Mark as being resolved (per-thread cycle detection)
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().insert(obj_ref);
-        });
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        let _resolving = Resolving::enter(obj_ref);
 
         // Handle different entry types
         use crate::xref::XRefEntryType;
         let entry_type = entry.entry_type;
         let entry_offset = entry.offset;
         let entry_gen = entry.generation;
-        let result = match entry_type {
+        match entry_type {
             XRefEntryType::Compressed => {
                 // Type 2 entry: object is in an object stream
                 // entry.offset = stream object number
@@ -2311,14 +2308,7 @@ impl PdfDocument {
                     .insert(obj_ref, Object::Null);
                 Ok(Object::Null)
             }
-        };
-
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().remove(&obj_ref);
-        });
-
-        result
+        }
     }
 
     /// Follow the chain of indirect references only, without expanding names
@@ -17928,6 +17918,16 @@ impl PdfDocument {
         base.hash(&mut hasher);
 
         if let Some(d) = font_obj.as_dict() {
+            // Modified by DocTwill: two fonts may share only if they agree in all
+            // that `FontInfo::from_dict` reads. The glyphs of a Type 3 font are
+            // drawings of its own, under a matrix of its own (§9.6.5).
+            if d.get("Subtype").and_then(Object::as_name) == Some("Type3") {
+                font_ref.hash(&mut hasher);
+            }
+            if let Some(name @ Object::Name(_)) = d.get("ToUnicode") {
+                Self::hash_pdf_object_deterministic(name, &mut hasher);
+            }
+
             // /ToUnicode stream BYTES — the decisive discriminator. The cheap
             // hash folds only this stream's reference; folding its content is
             // what stops same-named, differently-mapped fonts from colliding
@@ -17954,10 +17954,15 @@ impl PdfDocument {
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
                 if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                    // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
+                    if matches!(enc_obj, Object::Stream { .. }) {
+                        Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
+                        self.fold_stream_bytes(enc, &mut hasher);
+                    }
                     if let Some(enc_dict) = enc_obj.as_dict() {
                         20u8.hash(&mut hasher);
-                        if let Some(Object::Name(base)) = enc_dict.get("BaseEncoding") {
-                            base.hash(&mut hasher);
+                        if let Some(base) = enc_dict.get("BaseEncoding") {
+                            Self::hash_pdf_object_deterministic(base, &mut hasher);
                         }
                         if let Some(diffs) = enc_dict.get("Differences") {
                             if let Some(diffs_obj) = self.resolve_indirect_for_hash(diffs) {
@@ -18004,13 +18009,34 @@ impl PdfDocument {
             if let Some(fd) = d.get("FontDescriptor") {
                 if let Some(fd_obj) = self.resolve_indirect_for_hash(fd) {
                     self.fold_font_program(&fd_obj, 18, &mut hasher);
+                    // Modified by DocTwill: the other entries that count.
+                    let entries = fd_obj.as_dict();
+                    for key in [
+                        "FontName",
+                        "FontWeight",
+                        "Flags",
+                        "StemV",
+                        "Ascent",
+                        "Descent",
+                    ] {
+                        let entry = entries.and_then(|entries| entries.get(key));
+                        Self::hash_pdf_object_deterministic(
+                            entry.unwrap_or(&Object::Null),
+                            &mut hasher,
+                        );
+                    }
                 }
             }
 
-            if let Some(Object::Array(arr)) = d.get("DescendantFonts") {
+            // Modified by DocTwill: the array can be an object of its own.
+            let descendants = d
+                .get("DescendantFonts")
+                .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
                 for item in arr {
+                    Self::hash_pdf_object_deterministic(item, &mut hasher);
                     let resolved = match item {
                         Object::Reference(r) => self.load_object(*r).ok(),
                         Object::Dictionary(_) => Some(item.clone()),
@@ -21692,5 +21718,23 @@ mod header_pass_tests {
             "expected 't' at ~100.0, got {:?}",
             merged.char_x_offsets
         );
+    }
+}
+
+#[cfg(test)]
+mod resolving_tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_leaves_no_object_marked() {
+        let id = ObjectRef::new(7, 0);
+        let broken = std::panic::catch_unwind(|| {
+            let _resolving = Resolving::enter(id);
+            assert!(RESOLVING_STACK.with(|s| s.borrow().contains(&id)));
+            panic!("inside the object");
+        });
+        assert!(broken.is_err());
+        assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
+        assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
     }
 }
