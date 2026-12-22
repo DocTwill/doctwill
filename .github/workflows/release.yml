@@ -333,7 +333,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: benchmarks/ and docs/ without questions, answers or documents
+      - name: benchmarks/ and docs/ with the published questions, without documents
         run: |
           mkdir -p bench
           python3 -I scripts/bench_zip.py . "$GITHUB_SHA" bench

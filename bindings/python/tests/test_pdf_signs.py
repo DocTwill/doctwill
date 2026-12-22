@@ -164,6 +164,42 @@ def test_a_sign_at_one_end_of_a_line_is_text(tmp_path: Path, line):
     assert ("— to" in text or "- to" in text) == ("— to" in line)
 
 
+@pytest.mark.parametrize("moves", [False, True], ids=["spaces", "moves"])
+def test_a_bar_at_the_end_of_a_line_parts_two_names(tmp_path: Path, moves):
+    """The second name begins the next line. Around a value the bars touch it."""
+    lines = [BEFORE, "Elena Ross | Family care | University of Dover |", "Open on all days", AFTER]
+    path = document(tmp_path / "a.pdf", lines, signs=BRACKETS, moves=moves)
+    text = " ".join(doctwill.load(path).content.replace("\\", "").split())
+    assert "Elena Ross | Family care | University of Dover | Open on all days" in text
+    path = document(tmp_path / "b.pdf", [BEFORE, "For all x the value is |x|", AFTER], signs="|")
+    assert "the value is |x|" in doctwill.load(path).content.replace("\\", "")
+
+
+@pytest.mark.parametrize("line", ["| 3 |", "The left column ends here" + " " * 7 + "|"])
+def test_a_bar_far_from_words_is_an_ornament(tmp_path: Path, line):
+    path = document(tmp_path / "a.pdf", [BEFORE, line, AFTER], signs=BRACKETS)
+    text = doctwill.load(path).content
+    assert line.strip("| ") in text and "|" not in text
+
+
+@pytest.mark.parametrize("dot", [".", "·"])
+def test_three_dots_of_a_formula_are_no_leader(tmp_path: Path, dot):
+    # TeX sets each dot of "x, . . . , y" 0.44 em behind the one before it, in the font of the signs.
+    dots = b"[(;) -167 (:) -166 (:) -167 (:) -167 (;)]".translate(bytes.maketrans(b":;", b"\1\2"))
+    line = (
+        b"BT 72 700 Td /F 11 Tf (to compute the value f\\(x) Tj /S 11 Tf %s TJ /F 11 Tf (y\\) here) Tj ET"
+        % dots
+    )
+    # A row of more dots leads to the number of a page.
+    leader = b"BT 72 660 Td /F 11 Tf (Introduction) Tj /S 11 Tf [%s] TJ /F 11 Tf 300 0 Td (17) Tj ET"
+    leader %= b" ".join([b"<01> -900"] * 9)
+    text = doctwill.load(page(tmp_path / "dots.pdf", line + b"\n" + leader, dot + ",")).content
+    assert f"{dot} {dot} {dot}" in text, text
+    assert "".join(text.split()).startswith(f"tocomputethevaluef(x,{dot * 3},y)here"), text
+    assert f"{dot} {dot} {dot} {dot}" not in text, text
+    assert "Introduction" in text and "17" in text, text
+
+
 def test_a_point_drawn_back_over_the_digit_before_it(tmp_path: Path):
     """In formulas the box of a digit can end behind the point, whose loss makes another number."""
     lines = [

@@ -3713,10 +3713,11 @@ fn merge_vertically_adjacent_tables(tables: &mut Vec<Table>) {
     }
 
     // Sort tables by the top-Y of their bbox (highest Y first in PDF coords).
+    // Modified by DocTwill: the rows of a joined table stood from the bottom of the page to its top.
     tables.sort_by(|a, b| {
         let ay = a.bbox.map_or(f32::NEG_INFINITY, |bb| bb.top());
         let by = b.bbox.map_or(f32::NEG_INFINITY, |bb| bb.top());
-        crate::utils::safe_float_cmp(ay, by)
+        crate::utils::safe_float_cmp(by, ay)
     });
 
     let mut merged: Vec<Table> = Vec::new();

@@ -16,9 +16,9 @@ use super::{
     xls_records::{Codes, Records, Shown, style},
 };
 use calamine::{DataRef, Dimensions};
-use doctwill_core::{Builder, Result};
+use doctwill_core::{Builder, Result, scripts};
 use office_oxide::{
-    ir::{Element, InlineContent, Paragraph, Section},
+    ir::{Element, Image, InlineContent, Paragraph, Section},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -169,6 +169,31 @@ fn uncovered(sheet: &Sheet, spans: &mut [Dimensions], moved: &Moved) -> (Sheet, 
     }
     put_back(spans, &bare);
     (copy, below)
+}
+
+/// A copy of a sheet with marks around the raised and lowered letters in its cells, if there are any.
+/// office_oxide reads the texts without the fonts in them.
+fn marked(records: &Records, index: usize, sheet: &Sheet) -> Option<Sheet> {
+    let mut texts = records.marked(index).peekable();
+    texts.peek()?;
+    let mut copy = Sheet {
+        rows: sheet.rows.clone(),
+        xf: sheet.xf.clone(),
+        merged_cells: sheet.merged_cells.clone(),
+        ..Default::default()
+    };
+    for (row, column, text) in texts {
+        let cell = copy.rows.get_mut(row).and_then(|row| row.get_mut(column));
+        // Both read the same letters, or else the fonts say nothing about these.
+        if let Some(CellValue::String(own)) = cell
+            && scripts::parts(text)
+                .flat_map(|(_, part)| part.chars())
+                .eq(own.chars())
+        {
+            text.clone_into(own);
+        }
+    }
+    Some(copy)
 }
 
 /// Writes the tables of a worksheet.
@@ -350,6 +375,7 @@ fn plain(paragraph: &Paragraph) -> Option<&str> {
 }
 
 /// Moves the pictures, which office_oxide puts behind the last sheet, to the sheets that show them.
+/// It does not know those of the workbooks before Excel 97.
 fn pictures(records: &Records, sections: &mut [Section]) {
     let mut images = Vec::new();
     for section in sections.iter_mut() {
@@ -359,7 +385,7 @@ fn pictures(records: &Records, sections: &mut [Section]) {
         images.extend(found);
     }
     let places = match images.is_empty() {
-        true => return,
+        true => HashMap::new(),
         false => records.pictures(),
     };
     for element in images {
@@ -368,6 +394,14 @@ fn pictures(records: &Records, sections: &mut [Section]) {
             && let Some(section) = sections.get_mut(sheet)
         {
             section.elements.push(element);
+        }
+    }
+    for (sheet, data) in records.own_pictures() {
+        if let Some(section) = sections.get_mut(sheet) {
+            section.elements.push(Element::Image(Image {
+                data: Some(data.to_vec()),
+                ..Image::default()
+            }));
         }
     }
 }
@@ -549,6 +583,8 @@ impl<'a> Sheets<'a> {
         match sheet.zip(self.records.sheets.get(index)) {
             Some((sheet, shown)) => {
                 let name = &self.names[index];
+                let marked = marked(&self.records, index, sheet);
+                let sheet = marked.as_ref().unwrap_or(sheet);
                 let (sheets, records) = (&self.book.sheets, &self.records);
                 let behind = || {
                     let rows = sheets[index + 1..].iter().flat_map(|sheet| &sheet.rows);

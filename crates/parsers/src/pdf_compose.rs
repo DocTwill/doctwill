@@ -1,6 +1,6 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
 use super::{
-    arrange, clean_key, columns,
+    arrange, clean_key, columns, contents, grow,
     heads::{self, Rules},
     listed::{Listed, Shown},
     paint, weave,
@@ -8,6 +8,7 @@ use super::{
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
+    extractors::forms::{ends_in_box, has_box},
     geometry::Rect,
     layout::TextSpan,
     pipeline::{
@@ -113,6 +114,21 @@ struct Line<'a, 'b> {
     shown: Option<Shown>,
     /// Whether the number or the sign of an item stands before it in a field of its own.
     item: bool,
+    /// Whether it ends an entry of a table of contents.
+    entry: bool,
+}
+
+impl contents::Printed for Line<'_, '_> {
+    fn place(&self) -> contents::Place {
+        contents::Place {
+            x0: self.x0,
+            x1: self.x1,
+            y: self.y,
+            em: self.em,
+            bold: self.pieces[0].bits[0].span.font_weight.is_bold(),
+            entry: self.entry,
+        }
+    }
 }
 
 impl<'a, 'b> Line<'a, 'b> {
@@ -137,6 +153,7 @@ impl<'a, 'b> Line<'a, 'b> {
             sign: false,
             shown: None,
             item: false,
+            entry: contents::entry(&pieces),
             pieces,
         }
     }
@@ -290,13 +307,16 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
         return false;
     }
     let (last, first) = (a.last(), b.first());
-    if b.bullet() || b.item || a.bold != b.bold {
+    if b.bullet() || b.item || a.bold != b.bold || ends_in_box(last) {
         return false;
     }
     let lower = first
         .chars()
         .find(|c| c.is_alphanumeric())
         .is_some_and(char::is_lowercase);
+    if a.entry && (b.entry || !lower) {
+        return false;
+    }
     let next = item.is_some_and(|item| {
         (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
     });
@@ -474,6 +494,7 @@ fn title(text: &str, large: bool) -> bool {
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ','])
         && !text.contains("....")
+        && !has_box(text)
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()
@@ -543,6 +564,8 @@ struct Composer<'c> {
 pub(super) struct Evidence {
     text: Joints,
     rows: Joints,
+    /// Where the title of an entry of contents meets the number of its page.
+    entries: Joints,
     items: Joints,
     small: Joints,
     listed: usize,
@@ -666,15 +689,27 @@ fn lines_of(view: &str, tables: bool) -> String {
         .collect()
 }
 
+/// Whether a view separates several places of all.
+fn lost((lost, all): (usize, usize)) -> bool {
+    lost >= 3 && lost * 50 >= all
+}
+
 impl Evidence {
     /// Whether a view of the page separates several of them.
     pub fn against(&mut self, view: &str) -> bool {
-        [
-            self.text.broken(&displayed(view), false),
-            self.rows.broken(&lines_of(view, true), true),
-        ]
-        .iter()
-        .any(|(lost, total)| *lost >= 3 && lost * 50 >= *total)
+        lost(self.text.broken(&displayed(view), false))
+            || lost(self.rows.broken(&lines_of(view, true), true))
+    }
+
+    /// Whether this reading has more entries of contents that stand by themselves than the first one,
+    /// where they run on or share a line with those of another column, or as many and with them the
+    /// numbers and amounts that the first one separates from their titles.
+    fn listed(&mut self, first: &str, this: &str) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        let (old, new) = (contents::alone(first), contents::alone(this));
+        new >= old + 3 || new >= old && lost(self.entries.broken(first, true))
     }
 
     /// Whether a view of the page runs most items of the lists on behind other words, as it does
@@ -730,13 +765,14 @@ impl Composer<'_> {
                 let (left, right) = margins(&lines, end, all);
                 // Lists of short entries have no right margin to wrap at.
                 let wide = right - left >= 14. * em;
-                if section(&lines[end], self.body)
-                    || !continues(&lines[end - 1], &lines[end], right, pitch, item)
-                    || !wide
-                        && !lines[end]
-                            .first()
-                            .starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
-                        && !lines[end - 1].last().ends_with('-')
+                if !contents::goes_on(&lines, end)
+                    && (section(&lines[end], self.body)
+                        || !continues(&lines[end - 1], &lines[end], right, pitch, item)
+                        || !wide
+                            && !lines[end]
+                                .first()
+                                .starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
+                            && !lines[end - 1].last().ends_with('-'))
                 {
                     break;
                 }
@@ -753,6 +789,10 @@ impl Composer<'_> {
                 let wrapped = i > 0 && j == 0 && l.chars.min(lines[i - 1].chars) >= 16;
                 self.evidence.text.piece(p, wrapped);
             }
+        }
+        let entries = lines.iter().filter(|l| l.entry);
+        for (title, value) in entries.filter_map(|l| contents::parts(&l.pieces)) {
+            self.evidence.entries.between(&title, &value);
         }
         let plain = paragraph(lines, None);
         let Some(rect) = paint::bounds(
@@ -795,12 +835,12 @@ impl Composer<'_> {
             let runs = lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
             (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)))
         };
-        // An item of a list is no title, however large its letters are.
+        // An item of a list is no title, however large its letters are, and no entry of contents.
         let sign = plain.strip_prefix(|c| bullet(c) || dash(c) || c == '*');
         let signed = item || sign.is_some_and(|rest| rest.starts_with(char::is_whitespace));
         let level = known
             .or_else(|| level(&lines[0], &plain, self.body))
-            .filter(|_| !signed);
+            .filter(|_| !signed && !lines.iter().any(|l| l.entry));
         let look = Look {
             size: lines[0].em,
             bold: lines[0].bold,
@@ -1012,20 +1052,29 @@ impl Composer<'_> {
                 Some((from, to))
             };
             if let Some((from, end)) = band {
-                let limit = match at.checked_sub(1) {
-                    Some(last) => rows[last].low(),
-                    None => self.low(&rows[at], axis),
-                };
-                let head = match &rows[at..from] {
-                    [] => 0,
-                    above if known == above.len() => known,
-                    above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
-                };
-                if from - head > at {
-                    self.text(&rows[at..from - head]);
+                let core = grow::core(&rows[from..end]);
+                let (begin, stop) = (from + core.start, from + core.end);
+                // The prose around the values can part them from a table of words.
+                let above = columns::band(&rows[from..begin]).map(|(f, t)| (from + f, from + t));
+                for (from, end) in above.into_iter().chain([(begin, stop)]) {
+                    let limit = match at.checked_sub(1) {
+                        Some(last) => rows[last].low(),
+                        None => self.low(&rows[at], axis),
+                    };
+                    let head = match &rows[at..from] {
+                        [] => 0,
+                        above if known == above.len() => known,
+                        above => columns::head(above, &rows[from..end], limit, self.rules(axis)),
+                    };
+                    if from - head > at {
+                        self.text(&rows[at..from - head]);
+                    }
+                    self.band(&rows[from - head..end], head, limit, axis);
+                    (at, known) = (end, 0);
                 }
-                self.band(&rows[from - head..end], head, limit, axis);
-                at = end;
+                if stop < end {
+                    continue;
+                }
             }
             if at < to {
                 self.text(&rows[at..to]);
@@ -1488,8 +1537,9 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
 pub(super) enum Better {
     /// The page as it was painted.
     Page(Vec<Part>),
-    /// The view with each title before its text.
-    View(String),
+    /// The view with each title before its text, if that changes it, and tables of values that the
+    /// view may show as lines.
+    View(Option<String>, Vec<Part>),
 }
 
 impl Better {
@@ -1630,6 +1680,7 @@ pub(super) fn recover(
     if kept.broken() {
         return None;
     }
+    let parts = grow::add(parts, view);
     let whole = || {
         let tables = parts.iter().filter(|p| matches!(p.body, Body::Table(..)));
         tables.count() >= tables_of(view)
@@ -1638,8 +1689,12 @@ pub(super) fn recover(
     };
     let torn = kept.mended + evidence.text.broken(&before, false).0;
     let lists = evidence.unlisted(view, torn) || evidence.glued(view);
-    if !evidence.against(view) && !(lists && whole()) {
-        return titles_first(view, &parts).map(Better::View);
+    let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
+    if !evidence.against(view) && !(lists && whole()) && !listed(&mut evidence) {
+        let titled = titles_first(view, &parts);
+        let tables = grow::tables(parts);
+        let better = titled.is_some() || !tables.is_empty();
+        return better.then_some(Better::View(titled, tables));
     }
     let text = text_of(&parts);
     let after = displayed(&text);
@@ -2565,6 +2620,42 @@ pub(super) mod tests {
         let (tables, text) = bodies(&spans);
         assert_eq!(tables, Vec::<Vec<Vec<String>>>::new());
         text
+    }
+
+    #[test]
+    fn the_entries_of_a_table_of_contents_stand_apart() {
+        let entry = |title: &str, number: &str| {
+            let points = ".".repeat(60 - title.chars().count() - number.len());
+            format!("{title} {points} {number}")
+        };
+        let one = ["The mill by the river", "The flood", "The second wheel"];
+        let one = one.map(|title| entry(title, "7")).to_vec();
+        // The lines of a long title stand closer than two entries do.
+        let long = [
+            "The nine villages and".to_owned(),
+            "Their mill by the river".to_owned(),
+            entry("Before the flood", "S-12"),
+        ];
+        let mut y = 700.;
+        let mut spans = Vec::new();
+        for lines in one[..2]
+            .iter()
+            .map(std::slice::from_ref)
+            .chain([&long[..], &one[2..]])
+        {
+            for line in lines {
+                spans.push(run(line, 72., y, 5., spans.len()));
+                y -= 12.;
+            }
+            y -= 4.;
+        }
+        let want = [
+            one[0].clone(),
+            one[1].clone(),
+            long.join(" "),
+            one[2].clone(),
+        ];
+        assert_eq!(bodies(&spans), (vec![], want.to_vec()));
     }
 
     #[test]

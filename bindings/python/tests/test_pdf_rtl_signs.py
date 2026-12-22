@@ -87,7 +87,7 @@ def test_the_blank_beside_a_right_to_left_word_stays_where_it_is_painted(tmp_pat
     ],
 )
 def test_a_mark_does_not_leave_a_hebrew_line_backwards(tmp_path, line):
-    assert page(tmp_path, [[line[::-1]]]).replace("&amp;", "&").strip() == line
+    assert page(tmp_path, [[line[::-1]]]).strip() == line
 
 
 @pytest.mark.parametrize("off", [0, 0.007])

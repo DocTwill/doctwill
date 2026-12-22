@@ -92,6 +92,17 @@ def test_the_bytes_of_a_picture_do_not_end_it(tmp_path, entries, data, far):
         assert "night" not in out
 
 
+@pytest.mark.parametrize("entries", [b"/W 9 /H 9 /BPC 8 /CS /G", b"/W 9 /H 9 /F /Fl", b"/W 9 /H 9 /F /A85"])
+def test_pictures_without_an_end_are_looked_for_once(tmp_path, entries):
+    # A hundred thousand beginnings, each with an EI behind it that ends no picture.
+    body = text(40, 700, b"Before") + b"BI %s ID xEIx\n" % entries * 100_000 + text(40, 600, b"Behind")
+    path = page(tmp_path / "pictures.pdf", body)
+    start = time.perf_counter()
+    content = doctwill.load(path).content
+    assert time.perf_counter() - start < 10
+    assert content.split() == ["Before", "Behind"]
+
+
 @pytest.mark.parametrize("far", [False, True])
 @pytest.mark.parametrize(
     "resource, command",
@@ -100,6 +111,11 @@ def test_the_bytes_of_a_picture_do_not_end_it(tmp_path, entries, data, far):
         (b"Harbour", b"Harbou#72"),
         (b"Hafen#e4", b"Hafen\xe4"),
         (b"Hafen\xe4", b"Hafen\xe4"),
+        # The same two bytes, which are UTF-8.
+        (b"Hafen#c3#a4", "Hafenä".encode()),
+        ("Hafenä".encode(), b"Hafen#C3#a4"),
+        # No escape, but two signs of the name.
+        (b"Hafen#4", b"Hafen#4"),
     ],
 )
 def test_a_font_is_found_by_a_name_with_escaped_characters(tmp_path, resource, command, far):

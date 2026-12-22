@@ -8,6 +8,7 @@ mod data_tables;
 mod digest;
 mod display;
 mod dxf;
+mod edges;
 #[cfg(test)]
 mod effort;
 mod folders;
@@ -30,11 +31,13 @@ mod xls_outline;
 mod xls_package;
 mod xls_pages;
 mod xls_records;
+mod xls_texts;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use digest::Digest;
 #[doc(hidden)]
+pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
@@ -43,6 +46,7 @@ pub use picture_signs::unread as unread_pictures;
 pub use services::Scope;
 pub use unseen::unseen;
 
+mod looks;
 mod markup;
 mod media;
 mod media_files;
@@ -78,6 +82,7 @@ mod pdf_sheet;
 mod pdf_side;
 mod pdf_signs;
 mod pdf_spaces;
+mod pdf_stars;
 mod pdf_table_tags;
 mod pdf_tags;
 mod pdf_titles;
@@ -110,6 +115,7 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_order;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;

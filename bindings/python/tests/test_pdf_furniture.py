@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import doctwill
 import pytest
 
@@ -449,11 +451,11 @@ def test_a_value_beside_its_label_is_not_a_separate_folio(tmp_path, first_label)
     page = canvas(path)
     if first_label:
         page.addPageLabel(0, style=PDFPageLabel.ARABIC, start=first_label)
-    for n in range(3):
+    for n, members in enumerate((20, 24, 19)):
         text(page, n + 1)
         page.setFont("Helvetica", 10)
         page.drawString(72, 43, "Members in attendance")
-        page.drawRightString(516, 43, str(20 + n))
+        page.drawRightString(516, 43, str(members))
         page.showPage()
     page.save()
     doc = doctwill.load(path)
@@ -550,8 +552,11 @@ def test_incomplete_or_prefixed_label_is_no_evidence(tmp_path, pairs):
     assert furniture(doc) == []
 
 
-@pytest.mark.parametrize("fmt", ["A:{:02}", "Partie 4–{}", "Pg. – {}", "Vol. III | {}"])
-def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
+@pytest.mark.parametrize(
+    ("fmt", "first"),
+    [("A:{:02}", "A:11"), ("Partie 4–{}", "Partie 4–11"), ("Pg. – {}", ""), ("Vol. III | {}", "Vol. III")],
+)
+def test_running_labels_need_no_separate_number_run(tmp_path, fmt, first):
     path = tmp_path / "book.pdf"
     page = canvas(path)
     for n in range(1, 4):
@@ -561,8 +566,9 @@ def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
         page.showPage()
     page.save()
     doc = doctwill.load(path)
-    # A page number says nothing, so its first copy leaves too.
-    assert (fmt.format(11) in doc.content) is not fmt.startswith("Pg")
+    # A page number says nothing, so it leaves the first copy too.
+    said = [line for line in doc.content.split("\n") if line and "minutes" not in line]
+    assert said == [first] * bool(first)
     for n in (2, 3):
         assert fmt.format(n + 10) not in doc.content
         assert (n, "footer", fmt.format(n + 10)) in furniture(doc)
@@ -1241,3 +1247,480 @@ def test_the_page_number_leaves_a_line_that_stays(tmp_path, kind, tagged):
         said = " ".join(line for page, _, line in furniture(doc) if page == n)
         rest = said.replace(number.format(n), "", 1)
         assert rest != said and rest.strip(" |") == ("Harbour works" if n > 1 and kind != "before" else "")
+
+
+def test_the_data_about_running_lines_is_plain_text(tmp_path):
+    # Bold type begins or ends inside a word, and a bar stands beside the number.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        x = 72
+        for font, part in [("Helvetica", "Life"), ("Helvetica-Bold", "LINES"), ("Helvetica", " 2021; ")]:
+            page.setFont(font, 9)
+            page.drawString(x, 756, part)
+            x += page.stringWidth(part)
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(x, 756, "97")
+        x += page.stringWidth("97")
+        page.setFont("Helvetica", 9)
+        page.drawString(x, 756, f":201-208 | {n}")
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    heads = [line for n, _, line in furniture(doc) if n > 1]
+    assert heads == [f"LifeLINES 2021; 97:201-208 | {n}" for n in (2, 3, 4)]
+
+
+def test_a_running_line_beside_its_page_number_on_left_and_right_pages(tmp_path):
+    # The first page says the name of the journal too. It ends with a number
+    # of its own, behind a dash of another font.
+    path = tmp_path / "article.pdf"
+    page = canvas(path)
+
+    def name(x, y):
+        for font, part in [
+            ("Helvetica", "Harb. Rev. (2010) 3:68"),
+            ("Times-Roman", "-"),
+            ("Helvetica", "84"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part)
+
+    for n in range(1, 6):
+        if n == 1:
+            name(72, 744)
+            page.drawString(72, 733, "Received in March 2009")
+        else:
+            name(72 if n % 2 == 0 else 420, 756)
+            page.drawString(520 if n % 2 == 0 else 72, 756, str(n + 67))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harb. Rev. (2010) 3:68-84") == 1
+    said = {n: " ".join(line for page, _, line in furniture(doc) if page == n) for n in range(1, 6)}
+    assert said[3] == "70 Harb. Rev. (2010) 3:68-84"
+    assert said[1] == "" and all(str(n + 67) in said[n] for n in (2, 3, 4, 5))
+
+
+def test_a_head_of_cells_leaves_when_its_number_counts_on(tmp_path):
+    # Its text begins close below, and one page has nothing but a picture.
+    path = tmp_path / "gazette.pdf"
+    page = canvas(path)
+    lines = []
+    for n in range(1, 7):
+        page.setFont("Helvetica", 10)
+        page.drawString(72, 724, "Journal of Laws")
+        page.drawString(290, 724, f"- {n} -")
+        page.drawString(500, 724, "Item 631")
+        if n == 4:
+            page.rect(72, 100, 460, 580, fill=1)
+        else:
+            lines += text(page, n, top=700, lead=18, count=30)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(line in doc.content for line in lines)
+    assert doc.content.count("Journal of Laws") == doc.content.count("Item 631") == 1
+    assert not any(f"- {n} -" in doc.content for n in range(1, 7))
+
+
+def test_the_foot_below_a_table_that_goes_on_leaves(tmp_path):
+    # A browser draws the lines of the table down to the next page, behind the
+    # clip that ends the table on this one. They pass between the two cells of
+    # the foot.
+    path = tmp_path / "printout.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.saveState()
+        clip = page.beginPath()
+        clip.rect(50, 50, 510, 720)
+        page.clipPath(clip, stroke=0)
+        for x in (60, 100, 330, 550):
+            page.line(x, 740, x, 0)
+        page.setFont("Helvetica", 9)
+        for row in range(42):
+            y = 728 - 16 * row
+            page.line(60, y + 12, 550, y + 12)
+            page.drawString(66, y, str(42 * n + row))
+            page.drawString(106, y, f"Corridor {n}.{row} between the flats")
+            page.drawString(336, y, f"Floor {row}, section {n}")
+        page.restoreState()
+        page.setFont("Helvetica", 8)
+        page.drawString(60, 24, "https://harbour.example/houses/declarations")
+        page.drawString(530, 24, f"{n}/5")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("harbour.example") == 1
+    assert not any(f"{n}/5" in doc.content for n in range(1, 6))
+    assert all(f"Corridor {n}.41 between the flats" in doc.content for n in range(1, 6))
+
+
+@pytest.mark.parametrize("beside", ["", "Harbour lamps"])
+@pytest.mark.parametrize("tagged", [False, True])
+def test_the_number_of_an_exercise_is_no_page_number(tmp_path, beside, tagged):
+    # It counts on from page to page too, alone or on the line of a title, and
+    # each page has its number at its foot, perhaps with a tag that says so.
+    path = tmp_path / "exercises.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 20)
+        if n > 1:
+            page.drawString(72, 740, beside)
+            page.drawString(500, 740, str(n - 1))
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if tagged:
+            page._code.append("/Artifact <</Type /Pagination /Subtype /Footer>> BDC")
+        page.drawString(300, 36, str(n))
+        if tagged:
+            page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == [(n, "footer", str(n)) for n in range(1, 7)]
+
+
+def test_the_names_of_short_chapters_over_the_page_number_leave(tmp_path):
+    # Most chapters have one page, so the names there are text of their own.
+    path = tmp_path / "chapters.pdf"
+    page = canvas(path)
+    names = [
+        "Foreword",
+        "Contents",
+        "Harbour works",
+        "Harbour works",
+        "Staff",
+        "Outlook",
+        "Accounts",
+        "Accounts",
+        "Index",
+    ]
+    for n, name in enumerate(names, 1):
+        page.setFont("Helvetica", 6)
+        page.drawString(72, 764, name)
+        page.setFont("Helvetica", 12)
+        page.drawString(72, 748, str(n))
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [doc.content.count(name) for name in dict.fromkeys(names)] == [1] * 7
+    assert not {str(n) for n in range(1, 10)} & set(doc.content.splitlines())
+
+
+def test_a_running_head_beside_an_insert_leaves(tmp_path):
+    # Left and right pages have other heads, and the pages of the insert none.
+    path = tmp_path / "accounts.pdf"
+    page = canvas(path)
+    for n in range(1, 37):
+        text(page, n)
+        page.setFont("Helvetica", 8)
+        if n in range(18, 26):
+            pass
+        elif n % 2:
+            for x, name, pages in (
+                (72, "Overview", "1-9"),
+                (300, "Report", "10-25"),
+                (480, "Accounts", "26-36"),
+            ):
+                page.drawString(x, 764, name)
+                page.drawString(x, 752, pages)
+        else:
+            page.drawString(72, 764, "Harbour Supplies Ltd")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("10-25") == doc.content.count("Harbour Supplies Ltd") == 1
+
+
+def test_the_name_of_a_speaker_at_the_top_of_many_pages_stays(tmp_path):
+    # The other pages begin with text of their own at its height.
+    path = tmp_path / "dialogue.pdf"
+    page = canvas(path)
+    words = ["harbour", "ferry", "bridge", "library", "budget", "school"]
+    for n in range(1, 37):
+        speaker = n % 6 in (1, 3)
+        text(page, n, top=716 if speaker else 728)
+        other = f"The {words[n % 6]} and the {words[n // 6 % 6]} were what they spoke about"
+        page.drawString(72, 740, "ALVIANO" if speaker else other)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 36, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("ALVIANO") == 12
+
+
+def test_a_head_of_two_lines_is_said_whole_where_it_comes_first(tmp_path):
+    # The title of the first page has the words of its second line. The number
+    # stands a little lower than the words beside it.
+    path = tmp_path / "sample.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 764, "File type PDF, harbour")
+        page.drawString(72, 751, "lamp and engine manual")
+        if n == 1:
+            page.setFont("Helvetica-Bold", 16)
+            page.drawString(72, 716, "Harbour lamp and engine manual")
+        text(page, n, top=690)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 36, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("File type PDF, harbour") == 1
+    assert doc.content.count("lamp and engine manual") == 2
+    assert [n for n, place, _ in furniture(doc) if place == "header"] == [2, 3, 4, 5]
+
+
+def test_a_page_number_a_little_lower_than_its_line(tmp_path):
+    # Left pages have another head than right ones, and the next article begins on the last page.
+    path = tmp_path / "journal.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        text(page, n, top=700 if n < 6 else 756)
+        if n < 6:
+            page.setFont("Helvetica", 9)
+            name = "Tadesse: Blood groups" if n % 2 == 0 else "J. Harbour Med. 50, December"
+            page.drawString(230, 756, name)
+            page.setFont("Helvetica", 11)
+            page.drawString(540 if n % 2 == 0 else 72, 754.6, str(n + 291))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("J. Harbour Med.") == doc.content.count("Tadesse") == 1
+    assert "296" not in doc.content
+
+
+@pytest.mark.parametrize("size", [18, 20, 28])
+def test_the_title_of_a_slide_stays_on_each_slide(tmp_path, size):
+    # Three slides have one title, not larger than their text. The name of the
+    # council stands on each slide, and the name of the part is small.
+    path = tmp_path / "slides.pdf"
+    page = canvas(path, size=(720, 540))
+    titles = ["Agenda", "Results", "Results", "Results", "Costs", "Costs", "Agenda", "Plan", "Plan", "Thanks"]
+    words = [
+        "harbour",
+        "ferry",
+        "bridge",
+        "library",
+        "budget",
+        "school",
+        "market",
+        "noise",
+        "parking",
+        "water",
+    ]
+    for n, title in enumerate(titles):
+        page.setFont("Helvetica", 12)
+        page.drawString(560, 510, "Part one" if n < 5 else "Part two")
+        page.setFont("Helvetica-Bold", size)
+        page.drawString(40, 480, title)
+        page.setFont("Helvetica", 22)
+        for k in range(4):
+            page.drawString(60, 400 - 70 * k, f"The {words[n]} of the town, point {k + 1}")
+        page.setFont("Helvetica", 22)
+        page.drawString(40, 20, "Town council")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    said = [line.strip("#* ") for line in doc.content.splitlines()]
+    assert [line for line in said if line in titles] == titles
+    assert said.count("Part one") == said.count("Part two") == said.count("Town council") == 1
+
+
+@pytest.mark.parametrize("cells", [False, True])
+def test_a_large_head_directly_over_the_text_leaves(tmp_path, cells):
+    # Its letters are larger than those of the text, so it is no line of it,
+    # but the row with the names of the columns of a list is none either.
+    path = tmp_path / "book.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 14)
+        page.drawString(72, 764, "Read online: Harbour lamps")
+        page.drawString(72, 746, "and how they were made")
+        if cells:
+            page.setFont("Helvetica-Bold", 12)
+            for x, name in ((72, "Permit"), (200, "Street"), (330, "Fees"), (450, "Paid")):
+                page.drawString(x, 706, name)
+            page.drawString(72, 692, "Date")
+        text(page, n, top=678 if cells else 730)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Read online") == doc.content.count("how they were made") == 1
+    assert doc.content.count("Permit") == doc.content.count("Date") == (6 if cells else 0)
+
+
+@pytest.mark.parametrize("spaced", [False, True])
+def test_a_page_number_between_dashes_at_one_end_of_a_line(tmp_path, spaced):
+    # The words of the first copy stay in the text, its number does not.
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if spaced:
+            page.drawString(72, 48, f"Harbour Office - {n} -")
+        else:
+            page.drawString(72, 60, f"-{n}- ")
+            page.drawString(300, 60, "Item 1.0 of the minutes")
+            page.drawString(72, 48, "Harbour Office")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Office") == 1
+    assert not re.search(r"- ?\d ?-", doc.content)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_the_number_of_a_first_copy_leaves_when_it_counts_on(tmp_path, left):
+    # An article begins on page 313 of its journal. The words of its running
+    # lines stay where they come first, the numbers of the pages leave there too.
+    path = tmp_path / "article.pdf"
+    page = canvas(path)
+    for n in range(313, 318):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if left and n % 2 == 0:
+            page.drawString(72, 43, str(n))
+            page.drawRightString(516, 43, "Moreno and Gomes")
+        else:
+            page.drawString(72, 43, "Topic 3: the use of models")
+            page.drawRightString(516, 43, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Topic 3: the use of models") == 1
+    assert doc.content.count("Moreno and Gomes") == int(left)
+    numbers = [text for _, _, line in furniture(doc) for text in line.split() if text.isdigit()]
+    assert sorted(numbers) == [str(n) for n in range(313, 318)]
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_title_that_the_next_pages_repeat_in_small_letters_stays(tmp_path, tagged):
+    # The list of contents says it too. Some programs tag the title as a header of its page.
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, line in enumerate(["Harbour works . . . 2", "Quarry road . . . 5"]):
+        page.drawString(72, 600 - 14 * i, line)
+    text(page, 1, top=500, count=20)
+    page.showPage()
+    for n in range(2, 8):
+        chapter, opens = ("Harbour works", n == 2) if n < 5 else ("Quarry road", n == 5)
+        kind = "/Artifact <</Type /Pagination /Subtype /Header>> BDC"
+        if tagged:
+            page._code.append(kind)
+        page.setFont("Helvetica", 26 if opens else 9)
+        page.drawString(72, 640 if opens else 750, chapter)
+        if tagged:
+            page._code.append("EMC")
+        text(page, n, top=600 if opens else 700)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    lines = [line.strip("# ") for line in doc.content.splitlines()]
+    assert lines.count("Harbour works") == lines.count("Quarry road") == 1
+    said = [(3, "Harbour works"), (4, "Harbour works"), (6, "Quarry road"), (7, "Quarry road")]
+    assert furniture(doc) == [(n, "header", chapter) for n, chapter in said]
+
+
+@pytest.mark.parametrize("small", ["Harbour works", "HARBOUR WORKS"])
+@pytest.mark.parametrize("place", ["header", "footer"])
+@pytest.mark.parametrize("top", [720, 520])
+def test_the_running_line_leaves_and_not_the_title_that_says_the_same(tmp_path, small, place, top):
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica", 9)
+        page.drawRightString(540, 750 if place == "header" else 40, small)
+        if n in (1, 4):
+            page.setFont("Helvetica-Bold", 20)
+            page.drawString(72, top, "Harbour works")
+        text(page, n, top=top - 40, count=25)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("# Harbour works") == doc.content.lower().count("harbour works") == 2
+    assert furniture(doc) == [(n, place, small) for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_link_leaves_with_its_line_whole(tmp_path, tagged):
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        text(page, n)
+        if tagged:
+            page._code.append("/Artifact <</Type /Pagination /Subtype /Footer>> BDC")
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 52, "15 Quarry Road, Portland · Telephone 555 0134 · ")
+        x = 72 + page.stringWidth("15 Quarry Road, Portland · Telephone 555 0134 · ", "Helvetica", 9)
+        page.drawString(x, 52, "www.harbour.example · ")
+        page.linkURL("http://www.harbour.example/", (x, 50, x + 90, 60))
+        page.drawString(72, 41, "office@harbour.example")
+        page.linkURL("mailto:office@harbour.example", (72, 39, 170, 49))
+        if tagged:
+            page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    # The first copy stays, with both links; no other page keeps a piece of one.
+    assert doc.content.count("](http://www.harbour.example/)") == 1
+    assert doc.content.count("](mailto:office@harbour.example)") == 1
+    assert doc.content.count("Quarry Road") == 1
+    said = " ".join(f["text"] for f in doc.metadata["page_furniture"])
+    assert said.count("Quarry Road") == 3 and said.count("office@harbour.example") == 3
+    assert not set("[]()") & set(said)
+
+
+def test_two_headings_with_the_same_words_keep_their_places(tmp_path):
+    # The larger one stands below, and no running line has the words.
+    path = tmp_path / "news.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        for top, size in ((600, 14), (360, 22)):
+            page.setFont("Helvetica-Bold", size)
+            page.drawString(72, top, "From the harbour")
+            text(page, 100 * n + size, top=top - 30, count=15)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    says = [doc.content[b["start"] : b["end"]] for b in doc.blocks]
+    tops = [doc.metadata["block_boxes"][str(i)][1] for i, t in enumerate(says) if "harbour" in t]
+    assert [round(top, -2) for top in tops] == [200, 400] * 3
+
+
+def test_a_running_line_whose_letters_have_no_width_leaves(tmp_path):
+    # The font of a stamp can lack its widths.
+    from test_pdf_words import FONT, stream, write
+
+    bare = FONT[:-2] + b"/FirstChar 32/LastChar 126/Widths[" + b"0 " * 95 + b"]>>"
+    pages = (3, 4, 5)
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>",
+        9: FONT,
+        10: bare,
+    }
+    for n in pages:
+        lines = b"".join(
+            b"(Item %d.%d of the minutes of the harbour board.) Tj T*\n" % (n, i) for i in range(30)
+        )
+        shown = b"BT /F1 10 Tf 14 TL 72 700 Td\n%sET\n" % lines
+        shown += b"BT /F2 8 Tf 10 20 Td (Downloaded from the quarry library on 5 May) Tj ET\n"
+        objects[n + 3] = stream(shown)
+        objects[n] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R"
+            b"/Resources<</Font<</F1 9 0 R/F2 10 0 R>>>>>>" % (n + 3)
+        )
+    doc = doctwill.load(write(tmp_path / "paper.pdf", objects))
+    said = "Downloaded from the quarry library on 5 May"
+    assert doc.content.count(said) == 1
+    assert furniture(doc) == [(2, "footer", said), (3, "footer", said)]

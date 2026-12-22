@@ -59,6 +59,8 @@ struct Caption {
     label: usize,
     /// Its lines end where the next word did not fit.
     wrapped: bool,
+    /// Its name stands alone on the first line, over a sentence.
+    named: bool,
     /// Where each of its lines ends in the letters.
     ends: Vec<usize>,
     /// Lines that begin behind a hyphen.
@@ -124,6 +126,7 @@ impl Caption {
             cells: extent.cells.iter().map(|&(i, k)| (frame, i, k)).collect(),
             label: extent.label,
             wrapped: extent.wrapped,
+            named: false,
             ends: Vec::new(),
             divided: Vec::new(),
             next: extent.next,
@@ -156,6 +159,7 @@ impl Caption {
                 }
             }
         }
+        out.named = out.ends.first() == Some(&out.label) && out.tail.starts_with(['.', '。']);
         out.ends.push(out.chars.len());
         out
     }
@@ -881,7 +885,7 @@ impl Page {
         let paragraphs = self.paragraphs();
         let torn = |c: &&Caption| {
             let all = String::from_iter(&c.chars);
-            !paragraphs.contains(&all) && (c.wrapped || !c.together(&paragraphs))
+            !paragraphs.contains(&all) && (c.wrapped || c.named || !c.together(&paragraphs))
         };
         let mut torn: Vec<&Caption> = found.iter().filter(torn).take(MAX_TORN).collect();
         if torn.is_empty() {
@@ -1469,6 +1473,22 @@ mod tests {
             ],
         );
         assert!(out[0].contains("more than 10 2 grams"), "{out:?}");
+    }
+
+    #[test]
+    fn the_sentence_below_the_name_of_a_figure_is_its_caption() {
+        let print = [
+            (50., 500., 8., "FIGURE 2"),
+            (50., 490., 8., "Growth of the plants in both years."),
+            (50., 450., 10., "The house was dry."),
+        ];
+        let text = [
+            "**FIGURE 2**",
+            "Growth of the plants in both years.",
+            "The house was dry.",
+        ];
+        let whole = "**FIGURE 2** Growth of the plants in both years.";
+        assert_eq!(mended(&print, &text), [whole, text[2]]);
     }
 
     #[test]

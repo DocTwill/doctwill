@@ -84,8 +84,11 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     place = start if wide else 2 * start | 0x40000000
     if marks:
         stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f\x07")]
-        page += paragraph_page(stops, marks)
-        paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
+        firsts = range(0, len(marks), 8)
+        page += b"".join(paragraph_page(stops[i : i + 9], marks[i : i + 8]) for i in firsts)
+        places = [*(stops[i] for i in firsts), stops[-1]]
+        numbers = range((start + len(body)) // 512 + 1, (start + len(body)) // 512 + 1 + len(firsts))
+        paragraphs = struct.pack(f"<{len(places) + len(numbers)}I", *places, *numbers)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
     for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
@@ -225,6 +228,28 @@ def test_signs_of_an_unknown_symbol_font_of_word_97_are_no_letters(tmp_path, wid
     mill = note("footnote", " Of oak.", symbol(1, 0xF043), mark="(")
     path.write_bytes(noted([("Mill", b""), mill, (".\r", b"")], fonts=fonts, wide=wide))
     assert doctwill.load(path).content.split("\n\n") == ["Mill[^1].", "[^1]: Of oak."]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_path, wide):
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line = struct.pack("<HB", 0x2A3E, 1)
+    texts = {
+        "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
+        "≥60%": [(">", line), ("60%", b"")],
+        "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        # The words beside it are underlined too, or there is no line.
+        "p < 5": [("p < 5", line)],
+        "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],
+        "r < 5": [("r", b""), (" < ", line), ("5", line)],
+        # The line belongs to a link.
+        "See > now": [("See \x13 REF top \x14", b""), (">", line), ("\x15 now", b"")],
+    }
+    runs = [run for text in texts.values() for run in [*text, ("\r", b"")]]
+    path = tmp_path / "limits.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    shown = [text.replace("θ", "o") for text in texts]
+    assert doctwill.load(path).content.replace("\\", "").split("\n\n") == shown
 
 
 @pytest.mark.parametrize("wide", [False, True])
@@ -477,7 +502,7 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
-        ("NOTES\r", 0, "## NOTES"),
+        ("NOTES\r", 0, "### NOTES"),
         (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),

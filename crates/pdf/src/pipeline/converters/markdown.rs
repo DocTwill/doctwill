@@ -11,7 +11,7 @@ use crate::text::HyphenationHandler;
 use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Place, Turn};
@@ -181,7 +181,8 @@ fn is_table_separator_line(line: &str) -> bool {
 /// escape the leading `|` as `\|`. Without this, stray header/footer
 /// fragments leak into prose and downstream markdown parsers misread
 /// them as malformed table rows, fragmenting subsequent text.
-fn escape_stray_leading_pipes(s: &str) -> Result<String> {
+/// Modified by DocTwill: so is a line with nothing but a bar.
+fn escape_stray_leading_pipes(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let mut in_table = vec![false; lines.len()];
 
@@ -189,14 +190,6 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
     // above (header) and below (data rows) that are clearly part of
     // the same table block.
     for (i, line) in lines.iter().enumerate() {
-        // A lone rule can also be synthesized during reflow. There is
-        // no cell or prose to attach it to. Preserve the text-layer
-        // fallback used for pages with isolated rules in the source.
-        if line.trim() == "|" {
-            return Err(crate::error::Error::LayoutAnalysis(
-                "Isolated table delimiter after Markdown reflow".into(),
-            ));
-        }
         if is_table_separator_line(line) {
             in_table[i] = true;
             if i > 0 && lines[i - 1].trim_start().starts_with('|') {
@@ -230,7 +223,7 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
             out.push('\n');
         }
     }
-    Ok(out)
+    out
 }
 
 /// Heuristic for the 2-fragment wrapped-heading case used by
@@ -679,6 +672,10 @@ impl MarkdownOutputConverter {
         // ("1.1 Foo") and years ("1986") are not promoted to lists.
         let line_changed = gap > current.span.font_size * 0.5;
         if line_changed {
+            // Modified by DocTwill: no line goes on behind a box to tick.
+            if crate::extractors::forms::ends_in_box(&previous.span.text) {
+                return true;
+            }
             let cur_text = current.span.text.trim_start();
             let cur_starts_list = Self::is_bullet_span(cur_text)
                 || Self::starts_with_bullet(cur_text)
@@ -774,6 +771,10 @@ impl MarkdownOutputConverter {
         // 200 chars is ~35 words, which safely accommodates long wrapped titles
         // while excluding paragraph-length runs that share a larger font.
         if !(2..=10 * most).contains(&text_len) {
+            return false;
+        }
+        // A line with a box to tick asks for something, however large its letters are.
+        if crate::extractors::forms::has_box(trimmed) {
             return false;
         }
         // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
@@ -1043,24 +1044,27 @@ impl MarkdownOutputConverter {
     /// its words, so there the letters are much larger too.
     ///
     /// Lines in larger letters that are no title together have no level, and none of them is one.
-    /// `near` tells how many letters of the page are about as large and as bold as others, how many
-    /// are larger, and how many it has.
+    /// `own` tells whether a line has the letters of the text of its page.
     fn title_of_lines(
         &self,
         spans: &[&OrderedTextSpan],
         places: &[Option<Place>],
         runs: impl Iterator<Item = usize>,
         body: f32,
-        near: impl Fn(f32, bool) -> (usize, usize, usize),
+        own: impl Fn(&str, &TextSpan) -> bool,
     ) -> Option<(String, Option<u8>)> {
         let (mut text, mut level, mut lines) = (String::new(), 0, 0);
         let mut last: Option<&TextSpan> = None;
-        let (mut least, mut size, mut bold) = (f32::MAX, 0_f32, true);
+        let mut largest: Option<&TextSpan> = None;
+        let (mut least, mut bold) = (f32::MAX, true);
         for i in runs {
             let run = &spans[i].span;
             if alphabetic(&run.text) > 1 {
                 level = level.max(Self::level_of_type(run, body)?);
-                (least, size) = (least.min(run.font_size), size.max(run.font_size));
+                least = least.min(run.font_size);
+                if largest.is_none_or(|largest| run.font_size > largest.font_size) {
+                    largest = Some(run);
+                }
                 bold &= heavy(run);
             }
             lines += usize::from(places[i].is_some());
@@ -1082,13 +1086,6 @@ impl MarkdownOutputConverter {
             3 | 4 if bare => 0,
             _ => 20,
         };
-        // The text of a slide is larger than that of the other pages of a file.
-        let own = || {
-            let (alike, larger, all) = near(size, bold);
-            let rest = alike - alike.min(alphabetic(&text));
-            let slide = larger > 0 || rest > paragraphs::TITLE;
-            2 * alike > all && 2 * rest >= alike && slide
-        };
         // In very large letters the lines are a title too if its rest stands elsewhere.
         let words = match text.trim().rsplit_once(' ') {
             Some((words, _)) if level == 1 && super::reads_as_a_sentence_fragment(&text) => words,
@@ -1103,14 +1100,20 @@ impl MarkdownOutputConverter {
         let title = most > 0
             && (capitals || short || !sections::stops(&text))
             && Self::can_be_heading(words, most)
-            && (bold || !own());
+            && (bold || !own(&text, largest?));
         // A title above a text in large letters has its own size.
-        (title || size <= LIKE * least).then(|| (text, title.then_some(level)))
+        (title || largest?.font_size <= LIKE * least).then(|| (text, title.then_some(level)))
     }
 
     /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
     /// hold the number of a section alone, which then has the level of the title beside it.
-    fn printed_level(&self, spans: &[&OrderedTextSpan], at: usize, body: f32) -> Option<u8> {
+    fn printed_level(
+        &self,
+        spans: &[&OrderedTextSpan],
+        at: usize,
+        body: f32,
+        own: impl Fn(&str, &TextSpan) -> bool,
+    ) -> Option<u8> {
         let span = &spans[at].span;
         let (run, line) = match sections::beside(spans, at) {
             Some((title, line)) => {
@@ -1125,8 +1128,12 @@ impl MarkdownOutputConverter {
             None => (span, Cow::Borrowed(span.text.as_str())),
         };
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
-            let step = sections::numbered_title(&line).is_some() && sections::sentence(spans, at);
-            return (!step).then_some(level);
+            // The number of a section tells a title in any letters, unless a sentence follows.
+            let text = match sections::numbered_title(&line) {
+                Some(_) => sections::sentence(spans, at),
+                None => own(&line, run),
+            };
+            return (!text).then_some(level);
         }
         let (line, level) = sections::bold(spans, at)?;
         Self::is_valid_heading_text(&line).then_some(level)
@@ -1502,9 +1509,9 @@ impl MarkdownOutputConverter {
         let mut misnamed = false;
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
-        let near = |size, bold| {
+        let own = |line: &str, run: &TextSpan| {
             let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
-            sizes.near(size, bold)
+            sizes.of_the_text(line, run)
         };
 
         for (idx, span) in sorted.iter().enumerate() {
@@ -1530,7 +1537,7 @@ impl MarkdownOutputConverter {
                         || levels.sign(&sorted, idx).is_some();
                     misnamed = item && named;
                     let found = (!item && !items.contains(idx))
-                        .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
+                        .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
                     // Tags can give each line of a title a level of its own. The first one counts.
@@ -1623,6 +1630,8 @@ impl MarkdownOutputConverter {
                     && !marks.leads(&sorted, idx)
                     && mark.is_none()
                     && footnote_marker_label.is_none()
+                    // Modified by DocTwill: a box to tick asks for an answer or gives one.
+                    && !crate::extractors::forms::has_box(t)
                 {
                     let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
                     let rtl_separator = carries_space && {
@@ -1874,7 +1883,7 @@ impl MarkdownOutputConverter {
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size)
+                    self.printed_level(&sorted, idx, base_font_size, own)
                 }
                 _ => None,
             };
@@ -2350,6 +2359,10 @@ impl MarkdownOutputConverter {
             // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
+            // Modified by DocTwill: the star of a note is no mark of emphasis.
+            if span.span.text_rise.abs() >= 0.1 {
+                text_str = text_str.replace('*', super::STAR_SENTINEL);
+            }
 
             // Confirmed inline footnote marker: replace the raw superscript
             // token (e.g. "1" / "*") with markdown footnote-reference
@@ -2730,6 +2743,9 @@ impl MarkdownOutputConverter {
         if final_result.contains(super::ASIDE_SENTINEL) {
             final_result = final_result.replace(super::ASIDE_SENTINEL, "");
         }
+        if final_result.contains(super::STAR_SENTINEL) {
+            final_result = final_result.replace(super::STAR_SENTINEL, "*");
+        }
 
         // Band-aid post-processing for known extraction-quality issues
         // reported against v0.3.51/v0.3.52 markdown output. The deeper
@@ -2767,7 +2783,7 @@ impl MarkdownOutputConverter {
         // escaping, whitespace-only bold-fragment recovery, and
         // exact-duplicate paragraph dedup. These run for both tagged
         // and untagged documents.
-        final_result = escape_stray_leading_pipes(&final_result)?;
+        final_result = escape_stray_leading_pipes(&final_result);
         final_result = coalesce_camelcase_bold_fragments(&final_result);
         // Fuse consecutive monospace (fixed-pitch / code-font) paragraphs into a
         // fenced code block. A `Code` element renders its lines monospace even
@@ -3029,6 +3045,9 @@ const MAX_SIGNS_BESIDE_WORD: usize = 8;
 /// A sign and the next run of its line stand at most this many ems apart, as
 /// the dash and the text of an item do.
 const SIGN_REACH: f32 = 3.0;
+/// Between a bar and a word that it belongs to lies a blank at most, also the wide
+/// one of a font whose letters are all alike.
+const BAR_REACH: f32 = 0.7;
 
 /// The size of the smaller letters. A speck that a reader of scans takes for a
 /// sign can be nine times as large as the words, and it reaches no word of theirs.
@@ -3093,6 +3112,30 @@ fn dash_in_row(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     dash(idx) && next(1).is_some_and(number) || number(idx) && next(-1).is_some_and(dash)
 }
 
+/// Three dots of a formula, and the point that ends its sentence.
+const MAX_DOTS: usize = 4;
+
+/// Whether a dot stands in a short row of them, as in "x1, . . . , xn": a few close
+/// dots tell that something is left out, and those that lead to a number are more.
+fn ellipsis(
+    sorted: &[&OrderedTextSpan],
+    idx: usize,
+    text: &str,
+    same: impl Fn(usize, isize) -> Option<usize>,
+) -> bool {
+    let (mut dots, mut close) = (1, true);
+    for step in [-1, 1] {
+        let mut at = idx;
+        while let Some(next) = same(at, step).filter(|_| dots <= MAX_DOTS) {
+            let (from, to) = (&sorted[at].span.bbox, &sorted[next].span.bbox);
+            let gap = (from.x - to.right()).max(to.x - from.right());
+            close &= gap <= small_em(&sorted[at].span, &sorted[next].span);
+            (at, dots) = (next, dots + 1);
+        }
+    }
+    matches!(text, "." | "·") && dots <= MAX_DOTS && close
+}
+
 /// Whether the signs of a span belong to the text: a sign that stands on a line
 /// with a word is read with it. An ornament stands alone on its line, or is
 /// part of a drawn row of the same sign, or stands on both sides of a page
@@ -3112,6 +3155,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         })
     {
         return false;
+    }
+    // The mark of a note or of trade, raised at its word.
+    if sign.text_rise.abs() >= 0.1 {
+        return true;
     }
     // A soft hyphen shows at the end of a line, behind the first half of a word.
     if text == "\u{ad}" {
@@ -3144,9 +3191,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         return left.is_some() || right.is_some();
     }
     // A row of the same sign is a line that is drawn, or leads to a number.
-    let same =
-        |step| beside(sorted, sign, idx, step).is_some_and(|n| sorted[n].span.text.trim() == text);
-    if same(-1) || same(1) {
+    let same = |at: usize, step: isize| {
+        beside(sorted, sign, at, step).filter(|&n| sorted[n].span.text.trim() == text)
+    };
+    if (same(idx, -1).is_some() || same(idx, 1).is_some()) && !ellipsis(sorted, idx, text, same) {
         return false;
     }
     let (mut at, step) = match (left, right) {
@@ -3155,8 +3203,26 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         (None, Some(at)) => (at, 1),
         (None, None) => return false,
     };
-    if matches!(text, "|" | "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
+    if matches!(text, "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
         return false;
+    }
+    // A bar at the end of a line parts its last word from the first one of the next
+    // line, or ends a value as in "|x|". The edge of a box stands farther from words.
+    if text.starts_with('|') {
+        let Some(next) = beside(sorted, sign, idx, step).map(|n| &sorted[n].span) else {
+            return false;
+        };
+        let gap = (sign.bbox.x - next.bbox.right()).max(next.bbox.x - sign.bbox.right());
+        let (before, after) = if step < 0 { (next, sign) } else { (sign, next) };
+        let blanks = before.text.len() - before.text.trim_end_matches(' ').len() + after.text.len()
+            - after.text.trim_start_matches(' ').len();
+        let gap = gap / small_em(sign, next) + 0.25 * blanks as f32;
+        if gap > BAR_REACH {
+            return false;
+        }
+        if gap <= 0.12 {
+            return true;
+        }
     }
     // The same sign at the other end of the line.
     for _ in 0..2 * MAX_SIGNS_BESIDE_WORD {
@@ -3583,40 +3649,73 @@ fn heavy(span: &TextSpan) -> bool {
 }
 
 /// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
-/// letters up to it, first of those that are not bold and then of those that are.
-struct Sizes([Vec<(f32, usize)>; 2]);
+/// letters up to it and of the small ones among them, first of those that are not bold and then of
+/// those that are, and the number of the letters in each font.
+struct Sizes<'a> {
+    sizes: [Vec<(f32, usize, usize)>; 2],
+    fonts: HashMap<&'a str, usize>,
+}
 
-impl Sizes {
-    fn of(spans: &[&OrderedTextSpan]) -> Self {
-        let mut found = [Vec::new(), Vec::new()];
+impl<'a> Sizes<'a> {
+    fn of(spans: &[&'a OrderedTextSpan]) -> Self {
+        let mut sizes = [Vec::new(), Vec::new()];
+        let mut fonts = HashMap::new();
         for run in spans {
-            let size = run.span.font_size;
-            found[usize::from(heavy(&run.span))].push((size, alphabetic(&run.span.text)));
+            let run = &run.span;
+            let letters = run.text.chars().filter(|c| c.is_alphabetic());
+            let (count, small) = letters.fold((0, 0), |(count, small), c| {
+                (count + 1, small + usize::from(c.is_lowercase()))
+            });
+            sizes[usize::from(heavy(run))].push((run.font_size, count, small));
+            *fonts.entry(font(run)).or_default() += count;
         }
-        for sizes in &mut found {
+        for sizes in &mut sizes {
             sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut all = 0;
-            for (_, count) in sizes {
-                all += *count;
-                *count = all;
+            let (mut all, mut small) = (0, 0);
+            for (_, count, few) in sizes {
+                (all, small) = (all + *count, small + *few);
+                (*count, *few) = (all, small);
             }
         }
-        Self(found)
+        Self { sizes, fonts }
     }
 
-    /// How many letters are about as large as `size` and as bold, how many are larger, and how many
-    /// there are.
-    fn near(&self, size: f32, bold: bool) -> (usize, usize, usize) {
-        let count = |sizes: &[(f32, usize)]| sizes.last().map_or(0, |s| s.1);
-        let below = |sizes: &[(f32, usize)], size: f32| {
-            count(&sizes[..sizes.partition_point(|s| s.0 < size)])
+    /// Whether a line has the letters of the text of its page: most of the page is as large and as
+    /// bold, and most of that stands in other lines. The text of a slide or of a page of a newspaper
+    /// can be larger than that of the other pages, and bold. `run` is one of the line. A font that few
+    /// letters have sets it apart, unless it is an italic one, as that of a caption, and so do
+    /// capitals where the text has small letters.
+    fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
+        let up_to = |sizes: &[(f32, usize, usize)], size: f32| {
+            let last = sizes.partition_point(|s| s.0 < size).checked_sub(1);
+            last.map_or((0, 0), |last| (sizes[last].1, sizes[last].2))
         };
-        let all: usize = self.0.iter().map(|sizes| count(sizes)).sum();
-        let least: usize = self.0.iter().map(|sizes| below(sizes, LIKE * size)).sum();
-        let same = &self.0[usize::from(bold)];
-        let alike = below(same, LIKE * size) - below(same, size / LIKE);
-        (alike, all - least, all)
+        let [all, least] = [f32::INFINITY, LIKE * run.font_size]
+            .map(|size| self.sizes.iter().map(|s| up_to(s, size).0).sum::<usize>());
+        let same = &self.sizes[usize::from(heavy(run))];
+        let (to, from) = (
+            up_to(same, LIKE * run.font_size),
+            up_to(same, run.font_size / LIKE),
+        );
+        let (alike, small) = (to.0 - from.0, to.1 - from.1);
+        let letters = alphabetic(line);
+        let rest = alike - alike.min(letters);
+        // The few lines of a cover are its title, in the same letters or not.
+        let more = all > least || rest > paragraphs::TITLE;
+        // A short form in capitals is a word as any other.
+        let capitals =
+            letters > 3 && line.contains(char::is_uppercase) && !line.contains(char::is_lowercase);
+        let font = self.fonts.get(font(run)).copied().unwrap_or(0);
+        let other = 4 * font < alike && alphabetic(&run.text) > 0 && !run.is_italic;
+        let apart = other || capitals && 2 * small > alike;
+        2 * alike > all && 2 * rest >= alike && more && !apart
     }
+}
+
+/// The name of the font of a run without the letters that tell the parts of a font apart.
+fn font(run: &TextSpan) -> &str {
+    let name = run.font_name.as_str();
+    name.split_once('+').map_or(name, |(_, name)| name)
 }
 
 /// The letters and digits of a line of Markdown, without the addresses of its links.
@@ -3783,9 +3882,10 @@ fn isolate_a_single_rule_without_slicing_past_it() {
     for s in ["|", "\u{3000}|\t", "||", "|--|", "|:-|語|"] {
         assert!(!is_table_separator_line(s));
     }
-    assert!(escape_stray_leading_pipes("before\n  |\nafter").is_err());
+    let alone = escape_stray_leading_pipes("before\n  |\nafter");
+    assert_eq!(alone, "before\n  \\|\nafter");
     let table = "|A|B|\n|:-|-:|\n|1|2|";
     assert!(is_table_separator_line("|:-|-:|"));
-    assert_eq!(escape_stray_leading_pipes(table).unwrap(), table);
-    assert_eq!(escape_stray_leading_pipes(" |text").unwrap(), " \\|text");
+    assert_eq!(escape_stray_leading_pipes(table), table);
+    assert_eq!(escape_stray_leading_pipes(" |text"), " \\|text");
 }

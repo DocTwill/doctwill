@@ -9,6 +9,7 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
 mod marks;
@@ -16,6 +17,7 @@ mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use contents::{brief, entry, leaders, led, listed, values};
 pub use doctwill_core::titles::{caption, caption_number};
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
@@ -500,12 +502,15 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
-        // The run that is read next can stand on either side of this one. The
-        // runs of such a stretch hold their blanks; a word that was cut out of
-        // one knows how many letters are read before it.
-        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
-        let end = || from.1 as usize + prev.text.chars().count();
-        return from.0 != to.0 || word && end() != to.1 as usize;
+        // The run that is read next can stand on either side of this one. Each
+        // knows how many letters are read before it: a blank between them can
+        // be a run of its own, which is not part of the text.
+        return from.0 != to.0 || from.1 as usize + prev.text.chars().count() != to.1 as usize;
+    }
+    if prev.rtl_place.is_some() != current.rtl_place.is_some() {
+        // Only one of them stands in a right-to-left stretch of the line, so a
+        // wide gap parts the two, on whichever side.
+        return true;
     }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
@@ -792,6 +797,11 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// number while the text of a page is put together. It is a control character,
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
+
+/// Modified by DocTwill: stands for a star that is raised at its word while the
+/// text of a page is put together. A heading loses its emphasis, but not the
+/// mark of its note. No text has this character: it is none of Unicode.
+pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
 
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.
