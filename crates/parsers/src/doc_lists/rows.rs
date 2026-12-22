@@ -30,7 +30,7 @@ impl Shape {
     fn read(mut value: &[u8]) -> Option<Self> {
         let count = usize::from(records::take(&mut value, 1)?[0]);
         let edges = records::take(&mut value, 2 * (count + 1))?.as_chunks().0;
-        let cells = value.chunks_exact(20).take(count);
+        let cells = value.as_chunks::<20>().0.iter().take(count);
         Some(Self {
             edges: edges
                 .iter()
@@ -144,7 +144,7 @@ fn tables<'a>(ends: &'a [End], text: &Text, body: usize) -> Vec<Inner<'a>> {
 
 /// Where each cell of the table begins and ends, if the rows are those from which the shared
 /// reader made it.
-fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<[f64; 2]>> {
+fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<Vec<Option<[f64; 2]>>>> {
     if table.rows.len() != rows.len() {
         return None;
     }
@@ -159,7 +159,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<[f64; 2]>> {
     // The merged cells that go on into the next row.
     let mut above: Vec<[i32; 2]> = vec![];
     for (row, (shape, _)) in table.rows.iter().zip(rows) {
-        let mut cells = row.cells.iter();
+        let (mut cells, mut here) = (row.cells.iter(), vec![]);
         let mut open = mem::take(&mut above).into_iter().peekable();
         for (i, sides) in shape.edges.windows(2).enumerate() {
             let (left, right) = (sides[0], sides[1]);
@@ -184,7 +184,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<[f64; 2]>> {
             if cells.next()?.col_span as usize != wide {
                 return None;
             }
-            places.push([left.into(), right.into()]);
+            here.push(Some([left.into(), right.into()]));
             if down == BEGINS {
                 above.push([left, right]);
             }
@@ -192,6 +192,7 @@ fn places(table: &Table, rows: &Rows<'_>) -> Option<Vec<[f64; 2]>> {
         if cells.next().is_some() {
             return None;
         }
+        places.push(here);
     }
     Some(places)
 }

@@ -26,10 +26,16 @@ class SheetXml:
 
     :meth:`rows` yields ``(row number, hidden, cells)`` for every row of the part. The other attributes are
     complete once it is exhausted: merged ranges and hyperlinks follow the rows in the part.
+
+    ``centered`` are the styles whose text goes on over the blank cells after it.
     """
 
-    def __init__(self, stream, where: str, clock: Clock, limits: WorkbookLimits):
+    def __init__(
+        self, stream, where: str, clock: Clock, limits: WorkbookLimits, centered: frozenset[str] = frozenset()
+    ):
         self._stream, self._where, self._clock, self._limits = stream, where, clock, limits
+        self._centered = centered
+        self.across: list[tuple[int, int, int]] = []  # such texts: row, first and last column
         self.merges: list[str] = []
         self.links: list[tuple[str, str | None, str | None]] = []  # range, relationship id, location
         self.hidden_columns: list[tuple[int, int]] = []
@@ -50,7 +56,10 @@ class SheetXml:
             with typed_errors(self._where):
                 return self._stream.read(n)
 
-        reader = SheetReader(read, self._limits.max_columns, self._limits.max_value_bytes)
+        limits = self._limits
+        reader = SheetReader(
+            read, limits.max_columns, limits.max_value_bytes, set(self._centered), limits.max_merges
+        )
         done = False
         while not done:
             try:
@@ -70,6 +79,7 @@ class SheetXml:
                 raise InvalidWorkbookError(f"{self._where}: {exc}") from exc
             for name, attrs in notes:
                 self._around(name, attrs)
+            self.across += reader.across()
             yield from rows
 
     def _around(self, tag: str, attributes: dict) -> None:

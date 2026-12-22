@@ -169,6 +169,37 @@ def test_text_outputs_parse_and_keep_the_words(place):
     assert sorted(words(" ".join(root.itertext()))) == sorted(words(markdown))
 
 
+ROWS = "<tr><td>Ulm<td>5<td>6<tr><td>Hof<td>7<td>8<tr><td>Jena<td>9<td>4"
+
+
+@pytest.mark.parametrize(
+    ("top", "names", "marked"),
+    [
+        ("<tr><td>Site<td>2023<td>2024", [1], [1]),
+        ("<tr><td rowspan=2>Site<td colspan=2>Sales<tr><td>2023<td>2024", [1, 2], [1, 2]),
+        # A title over the whole width, and one that stands in the first column only
+        ("<tr><td colspan=3>Sales by site<tr><td>Site<td>2023<td>2024", [2], [1, 2]),
+        ("<tr><td>Sales by site<tr><td>Site<td>2023<td>2024", [2], [2]),
+        (
+            "<tr><td colspan=3>Sales<tr><td rowspan=2>Site<td colspan=2>Tons<tr><td>2023<td>2024",
+            [2, 3],
+            [1, 2, 3],
+        ),
+        # Nothing names these columns.
+        ("", [], []),
+    ],
+)
+def test_html_and_xml_mark_the_rows_that_name_the_columns(top, names, marked):
+    source = f"<html><body><p>Report</p><table>{top}{ROWS}</table></body></html>".encode()
+    assert doctwill.load_bytes("t.html", source).tables[0]["header_rows"] == names
+    root = ET.fromstring(doctwill.convert(source, to="xml").encode())
+    assert [n for n, row in enumerate(root.iter("row"), 1) if row.get("header") == "true"] == marked
+    page = doctwill.convert(source, to="html")
+    rows = re.findall("<tr>(.*?)</tr>", page)
+    kinds = [set(re.findall("<(t[dh])", row)) for row in rows]
+    assert kinds == [{"th"} if n in marked else {"td"} for n in range(1, len(rows) + 1)]
+
+
 MARKDOWN = b"""# Title
 
 1. First *step* with `code`
@@ -336,7 +367,7 @@ def test_convert_all_names_what_it_could_not_read(tmp_path):
     assert items["big.bin"].warnings == [
         (
             "big.bin is beyond a reading limit (exceeded max_input_bytes (67108864)); "
-            "doctwill.Loader takes larger limits."
+            "give a larger one, for example limits={'max_input_bytes': 134217728}."
         )
     ]
     [huge] = doctwill.convert_all(sparse(tmp_path / "huge.zip"))

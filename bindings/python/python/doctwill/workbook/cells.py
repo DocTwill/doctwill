@@ -148,6 +148,7 @@ class Styles:
     def __init__(self):
         self.formats: dict[str, str] = {}  # style number, as written in the cell -> format
         self.temporal: dict[str, int] = {}  # the styles that show a date or a time -> kind
+        self.centered: set[str] = set()  # the styles whose text goes on over the blank cells after it
 
     def load(self, package: Package, part: str) -> None:
         custom: dict[str, str] = {}
@@ -173,6 +174,12 @@ class Styles:
                 if kind:
                     self.temporal[str(count)] = kind
                 count += 1
+            elif (
+                tag == "alignment"
+                and path[-3:-1] == ["cellXfs", "xf"]
+                and attributes.get("horizontal") == "centerContinuous"
+            ):
+                self.centered.add(str(count - 1))
 
         package.walk(part, start, lambda _tag, _text: path.pop())
 

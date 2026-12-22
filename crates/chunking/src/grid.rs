@@ -166,7 +166,7 @@ fn joined(text: &str, html: bool) -> Cow<'_, str> {
 fn fields(line: &str) -> Vec<&str> {
     let mut fields = Vec::new();
     if let Some(line) = line.strip_prefix("<tr>") {
-        // Cell text is escaped, so `<` begins a tag, or the mark of a line break.
+        // Cell text is escaped, so no `</t` belongs to it.
         let mut rest = line;
         while let Some(open) = rest.strip_prefix("<t")
             && let Some((_, text)) = open.split_once('>')

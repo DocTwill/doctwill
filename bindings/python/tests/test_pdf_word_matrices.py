@@ -40,6 +40,7 @@ def page(
     tilt=0.0,
     font=USUAL,
     begin=b"",
+    late=0,
 ):
     """One line of `text`, every word with its own `Tm`, `gap` em apart.
 
@@ -47,7 +48,8 @@ def page(
     a `cm` the line is drawn under as a scanner's text layer is, `kern` places
     every letter with its own `Tm` that many em after the one before, and `tilt`
     lowers each word by that share of an em, as a page turned on the glass does.
-    `begin` stands before each `Tm`.
+    `begin` stands before each `Tm`. Every other `Tm` is `late` thousandths of an
+    em too far to the right, and a number before the letters takes that back.
     """
     tf = size / scale if scale else size
     ops = [b"BT /Face %g Tf" % tf]
@@ -58,10 +60,11 @@ def page(
         else:
             pieces = [(c, usual(ord(c.encode("cp1252"))) * size / 1000) for c in word]
         for piece, width in pieces:
-            ops.append(
-                b"%s%g 0 0 %g %.4f %.4f Tm <%s> Tj"
-                % (begin, scale, scale, x, y, piece.encode("cp1252").hex().encode())
-            )
+            show = b"<%s>" % piece.encode("cp1252").hex().encode()
+            back = late * (len(ops) % 2)
+            show = b"[%g %s] TJ" % (back, show) if back else show + b" Tj"
+            at = x + back * size / 1000
+            ops.append(b"%s%g 0 0 %g %.4f %.4f Tm %s" % (begin, scale, scale, at, y, show))
             x += width + (kern or 0) * size
         x += (gap - (kern or 0)) * size
         y -= tilt * size
@@ -118,6 +121,13 @@ def test_letters_placed_one_by_one_stay_one_word(tmp_path, font, kern):
     # and its words are still parted where the page leaves a space.
     assert page(tmp_path, WORDS, kern=kern, font=font) == WORDS
     assert page(tmp_path, WORDS, kern=kern, font=font, begin=b"ET BT ") == WORDS
+
+
+@pytest.mark.parametrize("late", [250, 120, -80])
+def test_a_number_before_the_first_letter_moves_it(tmp_path, late):
+    # `[250 (word)] TJ` begins a quarter of an em before the place of its matrix.
+    assert page(tmp_path, WORDS, late=late) == WORDS
+    assert page(tmp_path, WORDS, late=late, kern=0.0) == WORDS
 
 
 def test_two_names_far_apart_do_not_part_each_other(tmp_path):

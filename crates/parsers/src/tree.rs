@@ -12,7 +12,8 @@
 //! than 4 MiB, of any kind, deflate at most 16 times; below that a Word body of
 //! 1.2 MB deflates 73.5 times. So the bounds leave ten times room for nodes and
 //! six times room for the deflation of large parts. A lower node bound would
-//! refuse ordinary spreadsheets of a million cells, whose body is one tree.
+//! cut ordinary spreadsheets of a million cells, whose body is one tree. A
+//! longer one ends at a row, see [`crate::ods::long`].
 //!
 //! Measured on Linux, a part of 4 MiB costs about 100 MB. The most that a file
 //! at the bounds took is 398 MB: 1.35 MiB, whose body inflates to 99 MiB with

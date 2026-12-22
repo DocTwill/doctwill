@@ -129,6 +129,7 @@ pub struct Grid<'a> {
 pub struct Row<'a> {
     /// The row of the sheet or of the delimited file, when the source names it.
     pub number: Option<usize>,
+    /// Whether it names the columns or is a title right above such rows.
     pub header: bool,
     pub cells: Vec<Cell<'a>>,
 }
@@ -748,6 +749,9 @@ impl<'a> Walker<'a> {
             .flatten()
             .map(|c| ((c.row, c.column), c.text.as_str()))
             .collect();
+        // Markdown makes the first row of each table its header, also a title or a row of values. The
+        // names that a table repeats from the page before stand in a row that `rows` does not count.
+        let repeats = table.header_rows.is_empty() && blocks.len() > table.rows;
         let mut covered = vec![0usize; table.columns + 2];
         let mut rows = Vec::new();
         let mut r = 0;
@@ -762,12 +766,10 @@ impl<'a> Walker<'a> {
             for written in row_texts(text) {
                 r += 1;
                 let mut cells = Vec::new();
-                let mut header = block.kind == Kind::TableHeader;
                 let mut column = 0;
                 match written {
                     Written::Html(fields) => {
-                        for (th, rowspan, colspan, body) in fields {
-                            header |= th;
+                        for (rowspan, colspan, body) in fields {
                             column += 1;
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
@@ -840,7 +842,7 @@ impl<'a> Walker<'a> {
                 }
                 rows.push(Row {
                     number,
-                    header,
+                    header: repeats && r == 1 || table.heads(r),
                     cells: out,
                 });
             }
@@ -1004,8 +1006,8 @@ fn pipe_text(field: &str, marks: Marks) -> Cow<'_, str> {
 fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
     let tagged = matches!(marks, Marks::Scripts | Marks::EscapedScripts);
     match tagged.then(|| scripts::untagged(body)) {
-        Some(Cow::Owned(text)) => html_unescape(&text).into(),
-        _ => html_unescape(body).into(),
+        Some(Cow::Owned(text)) => html_unescape(&text).into_owned().into(),
+        _ => html_unescape(body),
     }
 }
 
@@ -1024,8 +1026,9 @@ fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
     }
 }
 
-/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;`, `&gt;` and `<br> `.
-fn html_unescape(body: &str) -> String {
+/// What the span-bearing writer escaped in a cell: `&amp;`, `&lt;` and `<br> `, and `&gt;` in documents
+/// of releases before 0.3.3.
+pub(crate) fn html_unescape(body: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     while let Some(at) = rest.find(['&', '<']) {
@@ -1050,12 +1053,12 @@ fn html_unescape(body: &str) -> String {
         rest = &tail[len..];
     }
     out.push_str(rest);
-    out
+    out.into()
 }
 
 enum Written<'t> {
-    /// Cells of an HTML row: header or not, row span, column span and escaped text.
-    Html(Vec<(bool, usize, usize, &'t str)>),
+    /// Cells of an HTML row: row span, column span and escaped text.
+    Html(Vec<(usize, usize, &'t str)>),
     Pipes(Vec<&'t str>),
 }
 
@@ -1071,7 +1074,7 @@ fn row_texts(text: &str) -> Vec<Written<'_>> {
         .collect()
 }
 
-fn html_cells(mut rest: &str) -> Vec<(bool, usize, usize, &str)> {
+fn html_cells(mut rest: &str) -> Vec<(usize, usize, &str)> {
     let mut cells = Vec::new();
     while let Some(open) = rest.find("<t") {
         let tag = &rest[open..];
@@ -1089,7 +1092,6 @@ fn html_cells(mut rest: &str) -> Vec<(bool, usize, usize, &str)> {
         };
         let body = &tag[close + 1..close + 1 + length];
         cells.push((
-            header,
             attribute(attributes, "rowspan"),
             attribute(attributes, "colspan"),
             body,

@@ -124,7 +124,6 @@ impl TextPipelineConfig {
                 extract_tables: opts.extract_tables,
                 image_output_dir: None,
                 embed_images: true,
-                include_form_fields: opts.include_form_fields,
                 include_artifacts: opts.include_artifacts,
             },
             word_boundary_mode: WordBoundaryMode::Tiebreaker, // Keep old behavior compatible
@@ -304,14 +303,6 @@ pub struct OutputConfig {
     /// Default: true
     pub embed_images: bool,
 
-    /// Include form field values inline in output.
-    ///
-    /// When true (default), form field values are merged with page content at their
-    /// spatial positions. When false, form field values are omitted.
-    ///
-    /// Default: true
-    pub include_form_fields: bool,
-
     /// Include spans tagged `/Artifact` (running headers/footers, page
     /// numbers, watermarks; ISO 32000-1:2008 §14.8.2.2.1) in the output.
     ///
@@ -330,7 +321,6 @@ impl Default for OutputConfig {
             extract_tables: false,
             image_output_dir: None,
             embed_images: true,
-            include_form_fields: true,
             include_artifacts: true,
         }
     }

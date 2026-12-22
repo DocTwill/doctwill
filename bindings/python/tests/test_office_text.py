@@ -747,6 +747,30 @@ def test_signs_of_an_unknown_symbol_font_are_no_letters():
     assert "Elsewhere & Co, Ornaments" in notice and "Letters" not in notice
 
 
+def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line, link = '<w:u w:val="single"/>', '<w:hyperlink w:anchor="top">{}</w:hyperlink>'.format
+    before = '<w:rPrChange w:id="1"><w:rPr><w:u w:val="single"/></w:rPr></w:rPrChange>'
+    less, more, blank = run("&lt;", line), run("&gt;", line), run(" ", line)
+    texts = {
+        run("0° &lt; θ ") + less + run(" 5°"): "0° < θ ≤ 5°",
+        more + run("60%"): "≥60%",
+        run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
+        run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        # The words beside it are underlined too, or there is no line.
+        run("p &lt; 5", line): "p < 5",
+        run("p", line) + blank + less + run(" 5"): "p < 5",
+        run("q ") + less + blank + run("5", line): "q < 5",
+        run("&lt;", '<w:u w:val="none"/>') + run("6"): "<6",
+        run("&lt;", before) + run("7"): "<7",
+        run("&lt;&lt;", line) + run("8"): "<<8",
+        # The line belongs to a link.
+        link(less) + run(" 1 2 ") + link(more): "< 1 2 >",
+    }
+    body = "".join(map(paragraph, texts)) + table([paragraph(more + run("155.0"))])
+    assert read(word(body)).content.split("\n\n") == [*texts.values(), "| ≥155.0 |\n| --- |"]
+
+
 def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
 

@@ -5,6 +5,7 @@ import html
 import io
 import warnings
 from email.message import EmailMessage
+from html.parser import HTMLParser
 
 import doctwill
 import pytest
@@ -130,9 +131,80 @@ def _items(part):
     return part if isinstance(part, list) else part["rows"] + part["annotations"]
 
 
+SIGNS = [
+    "p < 0.05 & n > 3",
+    "6.3.3 & 6.3.4",
+    "R&D",
+    "a<5>b",
+    "<",
+    "&",
+    "a <",
+    "<<",
+    "&&",
+    "& amp;",
+    "x?a=1&b=2",
+    "&é;",
+    "&#",
+    "&#x",
+]
+MARKUP = [
+    "a<b",
+    "x </td> y",
+    "<!-- x -->",
+    "<?php",
+    "&lt;",
+    "&amp;amp;",
+    "&copy 2020",
+    "&notable",
+    "&#60",
+    "&#x3c;b",
+    "<<i>&&gt;",
+]
+
+
+class _Cells(HTMLParser):
+    """The texts of the cells, as a parser of HTML reads them."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.texts = []
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("td", "th"):
+            self.texts.append("")
+
+    def handle_data(self, data):
+        if self.texts:
+            self.texts[-1] += data.rstrip("\n")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_table_has_references_only_for_signs_that_would_be_markup(merged):
+    rows = [f"<tr><td>{e(sign)}</td><td>end</td></tr>" for sign in SIGNS + MARKUP]
+    head = "<th colspan=2>All signs</th>" if merged else "<th>Sign</th><th>Note</th>"
+    data = f"<table><tr>{head}</tr>{''.join(rows)}</table>".encode()
+    doc = doctwill.load_bytes("page.html", data)
+    for sign in SIGNS:
+        assert (f"<td>{sign}</td>" if merged else f"| {sign} |") in doc.content
+    # Every sign reads back as the file has it.
+    if merged:
+        assert doc.content.count("&lt;") == 5 and doc.content.count("&amp;") == 7
+        assert [text for text in _Cells(doc.content).texts if text != "end"][1:] == SIGNS + MARKUP
+    else:
+        # Between bars it is a backslash.
+        assert doc.content.count("\\<") == 4 and doc.content.count("\\&") == 4
+    page = _Cells(doc.render("html")).texts
+    assert all(sign in page for sign in SIGNS + MARKUP if ";" not in sign)
+    (chunk,) = passages("page.html", data, 4096)
+    for sign in SIGNS + MARKUP:
+        assert f"| {sign} | end |" in chunk["text"]
+
+
 def test_only_the_markdown_has_escapes():
     doc = doctwill.load_bytes("page.html", page().encode())
-    assert r"\<Company Name>" in doc.content and "| R&D |" in doc.content
+    assert r"\<Company Name>" in doc.content and r"| AT\&amp;T |" in doc.content
     assert doc.content == doctwill.convert(named("page.html", page().encode()))
     assert "unescaped" not in doc.to_dict()
     # Spans of the Markdown still give the Markdown.

@@ -164,6 +164,24 @@ def test_a_sign_at_one_end_of_a_line_is_text(tmp_path: Path, line):
     assert ("— to" in text or "- to" in text) == ("— to" in line)
 
 
+@pytest.mark.parametrize("moves", [False, True], ids=["spaces", "moves"])
+def test_a_bar_at_the_end_of_a_line_parts_two_names(tmp_path: Path, moves):
+    """The second name begins the next line. Around a value the bars touch it."""
+    lines = [BEFORE, "Elena Ross | Family care | University of Dover |", "Open on all days", AFTER]
+    path = document(tmp_path / "a.pdf", lines, signs=BRACKETS, moves=moves)
+    text = " ".join(doctwill.load(path).content.replace("\\", "").split())
+    assert "Elena Ross | Family care | University of Dover | Open on all days" in text
+    path = document(tmp_path / "b.pdf", [BEFORE, "For all x the value is |x|", AFTER], signs="|")
+    assert "the value is |x|" in doctwill.load(path).content.replace("\\", "")
+
+
+@pytest.mark.parametrize("line", ["| 3 |", "The left column ends here" + " " * 7 + "|"])
+def test_a_bar_far_from_words_is_an_ornament(tmp_path: Path, line):
+    path = document(tmp_path / "a.pdf", [BEFORE, line, AFTER], signs=BRACKETS)
+    text = doctwill.load(path).content
+    assert line.strip("| ") in text and "|" not in text
+
+
 @pytest.mark.parametrize("dot", [".", "·"])
 def test_three_dots_of_a_formula_are_no_leader(tmp_path: Path, dot):
     # TeX sets each dot of "x, . . . , y" 0.44 em behind the one before it, in the font of the signs.

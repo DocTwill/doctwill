@@ -231,6 +231,28 @@ def test_signs_of_an_unknown_symbol_font_of_word_97_are_no_letters(tmp_path, wid
 
 
 @pytest.mark.parametrize("wide", [False, True])
+def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_path, wide):
+    """Who has no `≤` to type underlines a `<`: `0° < θ ≤ 5°`."""
+    line = struct.pack("<HB", 0x2A3E, 1)
+    texts = {
+        "0° < θ ≤ 5°": [("0° < o ", b""), ("<", line), (" 5°", b"")],
+        "≥60%": [(">", line), ("60%", b"")],
+        "at  ≥  4": [("at", b""), ("  >  ", line), ("4", b"")],
+        # The words beside it are underlined too, or there is no line.
+        "p < 5": [("p < 5", line)],
+        "q <5": [("q ", b""), ("<", struct.pack("<HB", 0x2A3E, 0)), ("5", b"")],
+        "r < 5": [("r", b""), (" < ", line), ("5", line)],
+        # The line belongs to a link.
+        "See > now": [("See \x13 REF top \x14", b""), (">", line), ("\x15 now", b"")],
+    }
+    runs = [run for text in texts.values() for run in [*text, ("\r", b"")]]
+    path = tmp_path / "limits.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    shown = [text.replace("θ", "o") for text in texts]
+    assert doctwill.load(path).content.replace("\\", "").split("\n\n") == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
     fonts = [
@@ -479,7 +501,7 @@ def test_lines_that_only_look_like_headings_of_a_word_97_file(tmp_path, data):
         (f"{measured}\f", 0, measured),
         ("Remarks\r", 0, "Remarks"),
         ("Two piles were replaced.\f", 0, "Two piles were replaced."),
-        ("NOTES\r", 0, "## NOTES"),
+        ("NOTES\r", 0, "### NOTES"),
         (f"{measured}\f", 0, measured),
         ("Appendix\r", 1, "# Appendix"),
         ("A list of the piles.\f", 0, "A list of the piles."),
