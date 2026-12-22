@@ -50,6 +50,8 @@ class LayoutChunk:
     index: int
     # The first and last row of its table, counted from one.
     rows: tuple[int, int] | None = field(default=None, kw_only=True)
+    # The columns that it shows of these rows, as first and last ones, where these are not all of them.
+    columns: list[tuple[int, int]] | None = field(default=None, kw_only=True)
     # Where each block stands in the text, [start, end), in a passage of a small table with the text beside it.
     places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
 
@@ -667,11 +669,11 @@ class DocumentGraph:
         counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
         parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
-        for text, above, rows, places in parts:
+        for text, above, rows, places, columns in parts:
             refs = [lookup[ids[i]] for i in above if i in ids]
             source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
             keys, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
-            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows))
+            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns))
         return chunks
 
 
