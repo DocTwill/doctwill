@@ -151,11 +151,26 @@ TABLE = ("table", "| Pump | Seal |\n| --- | --- |\n| A | B |")
         (["Care of Pumps\nMinutes of 3 May", "We met at noon."], "Care of Pumps Minutes of 3 May"),
         (["幫浦維護作業要點", "本要點適用於全部幫浦。"], "幫浦維護作業要點"),
         # Particulars, the first part, a table, an address and a sentence end it.
-        (["Pump Care Forum", "Meeting date: 3 May 2023", "Mill Road"], "Pump Care Forum"),
+        (["Pump Care Forum", "Location: Mill Road", "3 May 2023"], "Pump Care Forum"),
         (["Care of Pumps", "Contents", "1 May 2023"], "Care of Pumps"),
         (["Care of Pumps", TABLE, "1 May 2023"], "Care of Pumps"),
         (["Care of Pumps", "Mill Road 3\nLeeds\nLS1 4AP"], "Care of Pumps"),
         (["Care of Pumps", "Oil the shaft."], "Care of Pumps"),
+        # The date tells one meeting from the next, and it ends the title.
+        (
+            ["Pump Care Forum", "Meeting date: 3 May 2023", "Mill Road"],
+            "Pump Care Forum Meeting date: 3 May 2023",
+        ),
+        (["幫浦維護會議", "日期： 2023 年 5 月 3 日", "地點"], "幫浦維護會議 日期： 2023 年 5 月 3 日"),
+        (["Date: 3 May 2023", "Pump Care Forum"], ""),
+        (["File reference: V1.0\t29 March 2022", "Pump Care"], ""),
+        (["To: all staff of the mill", "Pump Care"], ""),
+        # The remark of a reader is none of the title.
+        (
+            ["Pump Care Forum", "**Comment (Ann Lee):** Still true in 2023", "3 May 2023"],
+            "Pump Care Forum 3 May 2023",
+        ),
+        (["**Comment:** New since 2022", "Pump Care Forum", "Oil it."], "Pump Care Forum"),
         # A logo in an empty table
         ([("table", "|  |  |\n| --- | --- |"), ".", "Care of Pumps"], "Care of Pumps"),
         # Text, a word and a table name nothing.

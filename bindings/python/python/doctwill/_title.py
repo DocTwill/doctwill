@@ -32,6 +32,8 @@ _LINES = 3
 _LETTERS = 150
 _ENDS = (".", ",", ";", ":", "!", "?", "。", "，", "；", "：", "！", "？")
 _LABEL = re.compile(r"(?:\S+\s+){0,2}\S*[:：](?:\s|$)")
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+_COMMENT = re.compile(r"\*\*Comment(?: \(.*?\))?:\*\*")
 # A title takes at most this share of the text that an encoder averages, so that it cannot outweigh a
 # short passage: a page footer under the title would otherwise match every question that names the document.
 _SHARE = 4
@@ -63,7 +65,8 @@ def _typed(opening):
     lines = []
     for b in opening:
         text = _plain(b.text)
-        if not any(map(str.isalnum, text)):
+        # The remark of a reader beside the title is no part of it.
+        if not any(map(str.isalnum, text)) or _COMMENT.match(b.text.strip()):
             continue
         part = lines and not _named(text) and not any(map(str.isdigit, text))
         if (
@@ -71,12 +74,14 @@ def _typed(opening):
             or b.text.strip().count("\n") > 1
             or len(" ".join([*lines, text])) > _LETTERS
             or text.endswith(_ENDS)
-            or _LABEL.match(text)
             or part
         ):
             break
-        lines.append(text)
-        if len(lines) == _LINES:
+        label = _LABEL.match(text)
+        # The date tells the minutes of one meeting from those of the next.
+        if not label or lines and _YEAR.search(text):
+            lines.append(text)
+        if label or len(lines) == _LINES:
             break
     text = " ".join(lines)
     return text if _named(text) else ""
