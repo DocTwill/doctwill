@@ -113,8 +113,8 @@ def shows(text, name):
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
     # A passage has tags around raised figures, and its index text has them as people type them.
-    if (typed := _typed_title(name)) != name:
-        name, text = typed, _typed_title(text)
+    if (typed := _typed_title(name, True)) != name:
+        name, text = typed, _typed_title(text, True)
     name = _flat(name)
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
     return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
@@ -152,5 +152,5 @@ def lead(packet, name, measure, size):
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None
-    text = _typed_title(name) + "\n" + view
+    text = _typed_title(name, False) + "\n" + view
     return text if measure(text) <= size else None

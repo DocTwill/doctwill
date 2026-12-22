@@ -8,6 +8,7 @@
 use super::{
     bands::{self, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
+    merged_start::{Moved, put_back, uncover},
     unseen::Unseen,
     visibility::left_out,
     xls_pages::Page,
@@ -144,6 +145,35 @@ fn lost(out: &mut Builder, what: String) {
     out.field("incomplete", true);
 }
 
+/// A copy of a sheet with the first cells of these merged areas where the areas begin to show, and
+/// the first cells of those that have something below them there.
+fn uncovered(sheet: &Sheet, spans: &mut [Dimensions], moved: &Moved) -> (Sheet, Vec<(u32, u32)>) {
+    /// The cell at a place. The rows end with their last filled cell.
+    fn at<T: Clone + Default>(rows: &mut Vec<Vec<T>>, (row, column): (u32, u32)) -> &mut T {
+        let (row, column) = (row as usize, column as usize);
+        rows.resize(rows.len().max(row + 1), Vec::new());
+        let cells = &mut rows[row];
+        cells.resize(cells.len().max(column + 1), T::default());
+        &mut cells[column]
+    }
+    let mut copy = Sheet {
+        rows: sheet.rows.clone(),
+        xf: sheet.xf.clone(),
+        ..Default::default()
+    };
+    let (mut below, mut bare) = (Vec::new(), HashMap::new());
+    for (&first, &place) in moved {
+        let look = std::mem::take(at(&mut copy.xf, first));
+        let value = std::mem::take(at(&mut copy.rows, first));
+        bare.extend((!filled(&value)).then_some((place, first)));
+        *at(&mut copy.xf, place) = look;
+        let covered = std::mem::replace(at(&mut copy.rows, place), value);
+        below.extend(filled(&covered).then_some(first));
+    }
+    put_back(spans, &bare);
+    (copy, below)
+}
+
 /// Writes the tables of a worksheet.
 fn table(
     out: &mut Builder,
@@ -153,6 +183,17 @@ fn table(
     name: &str,
     shown: &Shown,
 ) -> Result<()> {
+    let mut spans = bands::apart(out, name, merges(sheet));
+    let moved = uncover(&mut spans, shown);
+    let copy;
+    let (sheet, below) = match moved.is_empty() {
+        true => (sheet, Vec::new()),
+        false => {
+            let (uncovered, below) = uncovered(sheet, &mut spans, &moved);
+            copy = uncovered;
+            (&copy, below)
+        }
+    };
     let mut bands = Bands::default();
     let mut unknown = 0;
     for (r, cells) in sheet.rows.iter().enumerate() {
@@ -201,11 +242,11 @@ fn table(
             format!("Left out {cells} of sheet {name} whose number format cannot be read."),
         );
     }
-    let spans = bands::apart(out, name, merges(sheet));
     let (rows, columns) = bands.concealed();
     let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
     let bold = looks.bold(sheet, shown, bands::undecided(&bands, shown));
     let mut unseen = Unseen::new(spans, Vec::new());
+    below.into_iter().for_each(|first| unseen.under(first));
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
     let mut names = Names::default();

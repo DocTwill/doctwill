@@ -230,6 +230,32 @@ const DEEP: usize = 8;
 /// the slant of the letter that bears both parts them.
 const PILE_SHIFT: f32 = 0.35;
 
+/// An index has fewer letters than this, or the letters that bear it are fewer.
+const WORD: usize = 3;
+
+/// A word that stands off the line by less than this share of the em is on it,
+/// and has its blank where the page leaves room for one.
+const OFF_LINE: f32 = 0.1;
+
+/// Whether a script, given by its runs from the left, is a word of its own
+/// beside the word that it is set at, and no index or ending of it: both have
+/// letters enough. Small letters behind capitals are an ending or an index,
+/// as in XVIème.
+fn own_word<'a>(before: &str, runs: impl Iterator<Item = &'a str>) -> bool {
+    let ends = |letters: &mut dyn Iterator<Item = char>| {
+        let letters: Vec<char> = letters.take(WORD).collect();
+        let all =
+            |kind: fn(char) -> bool| letters.len() == WORD && letters.iter().all(|&c| kind(c));
+        let cased = |c: char| c.is_lowercase() || c.is_uppercase();
+        (all(cased), all(char::is_uppercase), all(char::is_lowercase))
+    };
+    let (word, capitals, _) = ends(&mut before.chars().rev());
+    word && {
+        let (word, _, small) = ends(&mut runs.flat_map(str::chars));
+        word && !(capitals && small)
+    }
+}
+
 /// Put every script on the line of the letter that it, or the sign it stands
 /// on, belongs to.
 ///
@@ -255,6 +281,21 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
     }
     let mut gone = Vec::new();
     for sides in borne.values_mut() {
+        for side in sides.iter_mut().filter(|side| !side.is_empty()) {
+            side.sort_by(|&a, &b| spans[a].bbox.x.total_cmp(&spans[b].bbox.x));
+            let first = side[0];
+            let runs = side.iter().map(|&i| spans[i].text.as_str());
+            let off = |base: usize| (drawn[first] - drawn[base]).abs();
+            if base_of[first].is_some_and(|base| {
+                off(base) > spans[base].font_size * OFF_LINE && own_word(&spans[base].text, runs)
+            }) {
+                let run = &mut spans[first];
+                if run.char_widths.len() == run.text.chars().count() {
+                    run.char_widths.insert(0, 0.0);
+                }
+                run.text.insert(0, ' ');
+            }
+        }
         let [lower, upper] = sides;
         if lower.is_empty() || upper.is_empty() {
             continue;
