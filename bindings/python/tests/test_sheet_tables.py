@@ -538,6 +538,93 @@ def test_names_below_the_values_of_a_table_begin_another_one(tmp_path, make, row
         assert above.rindex(cell) > above.find("Trier")
 
 
+def beside(left, right):
+    """Rows with one part in the columns A to C and another one in E to G."""
+    size = max(len(left), len(right))
+    rows = zip(*(part + [[]] * (size - len(part)) for part in (left, right)), strict=True)
+    return {n: [*a, *[None] * (3 - len(a)), None, *b] for n, (a, b) in enumerate(rows, 1)}
+
+
+COSTS = [["Costs"], ["Site", "Rent", "Wages"], ["Ulm", 120.5, 310.25], ["Jena", 98.75, 287.5]]
+STAFF = [["Staff"], ["Office", "Clerks", "Guards"], ["North", 4, 2], ["South", 6, 1]]
+LONG = [["Trips"], ["Car", "Miles", "Hours"], *([f"Van {n}", 100 + n, n / 4] for n in range(9))]
+
+
+@pytest.mark.parametrize("make", [book, ods])
+@pytest.mark.parametrize("blank", [0, 1, 2])
+def test_tables_below_each_other_beside_a_longer_one(tmp_path, make, blank):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    stack = [*COSTS, *[[]] * blank, *STAFF]
+    lower = f"{5 + blank}", f"{8 + blank}"
+    for rows, columns in ((beside(LONG, stack), "EG"), (beside(stack, LONG), "AC")):
+        doc = make(path, rows)
+        a, b = columns
+        tables = {t["range"]: t for t in doc.tables}
+        assert set(tables) == {
+            "A1:C11" if a == "E" else "E1:G11",
+            f"{a}1:{b}4",
+            f"{a}{lower[0]}:{b}{lower[1]}",
+        }
+        upper, below = tables[f"{a}1:{b}4"], tables[f"{a}{lower[0]}:{b}{lower[1]}"]
+        assert (upper["headers"], upper["header_rows"]) == (["Site", "Rent", "Wages"], [2])
+        assert (below["headers"], below["header_rows"]) == (["Office", "Clerks", "Guards"], [2])
+        # Each table comes whole before the next one, those of one part from the top
+        words = [doc.content.index(word) for word in ("Costs", "Jena", "Staff", "South")]
+        assert words == sorted(words) and not words[0] < doc.content.index("Van 5") < words[-1]
+        said = [(b["source"].get("row"), doc.content[b["start"] : b["end"]]) for b in doc.blocks]
+        cited = [row for row, text in said if "Clerks" in text or "South" in text]
+        assert cited == [6 + blank, 8 + blank]
+
+
+def test_a_part_beside_another_stays_whole_where_a_sheet_of_its_own_would(tmp_path):
+    # One blank row inside a table, a hidden row, and remarks in a single column
+    path = tmp_path / "t.xlsx"
+    groups = [
+        ["Site", "Rent", "Wages"],
+        ["Ulm", 1.5, 2.5],
+        ["Jena", 3.5, 4.5],
+        [],
+        ["Trier", 5.5, 6.5],
+        ["Celle", 7.5, 8.5],
+    ]
+    assert ranges(book(path, beside(LONG, groups))) == ["A1:C11", "E1:G6"]
+    assert ranges(book(path, beside(LONG, [*groups[:3], ["LEAK", 0, 0], *groups[4:]]), hide_rows=[4])) == [
+        "A1:C11",
+        "E1:G6",
+    ]
+    # Blank rows between names and their values, and between values without names
+    apart = [["Site", "Rent", "Wages"], [], [], ["Ulm", 1.5, 2.5], [], [], ["Jena", 3.5, 4.5]]
+    (_, table) = book(path, beside(LONG, apart)).tables
+    assert (table["range"], table["headers"]) == ("E1:G7", ["Site", "Rent", "Wages"])
+    # Words below names, which another blank row keeps apart
+    words = [
+        ["Ulm", "Jena", "Trier"],
+        ["ULM", "JEN", "TRI"],
+        [],
+        ["open", "shut", "now open"],
+        ["no", "yes", "no"],
+    ]
+    assert ranges(book(path, beside(LONG, words))) == ["A1:C11", "E1:G5"]
+    remarks = [["Remarks"], [], ["late"], [], [], ["early"]]
+    assert ranges(book(path, beside(LONG, remarks))) == ["A1:C11", "E1:E6"]
+
+
+def test_merged_ranges_of_tables_below_each_other_stay_in_their_own(tmp_path):
+    path = tmp_path / "t.xlsx"
+    doc = book(
+        path,
+        beside(LONG, [*COSTS, [], *STAFF]),
+        then=lambda wb, s: (s.merge_range("E6:G6", "Staff"), s.merge_range("E8:E9", "North")),
+    )
+    assert ranges(doc) == ["A1:C11", "E1:G4", "E6:G9"]
+    spans = [
+        (c["row"], c["column"], c["rowspan"], c["colspan"])
+        for c in doc.tables[2]["cells"]
+        if c["rowspan"] * c["colspan"] > 1
+    ]
+    assert spans == [(1, 1, 1, 3), (3, 1, 2, 1)]
+
+
 @pytest.mark.parametrize("year", [int, str])
 def test_a_second_row_of_names_that_comes_again_brings_the_row_above_it_along(tmp_path, year):
     names = ["Site", "Rent", "Wages", "Fuel"]

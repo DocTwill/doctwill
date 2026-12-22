@@ -4,7 +4,8 @@
 //! the file: hidden rows and columns that hold data lie inside a table, a merged range holds its
 //! rows and columns together, the rows after a single blank row carry on the table above when they
 //! fit its columns and bring no header of their own, and values without labels of their own stay
-//! with the labels at their left. Hidden values never show.
+//! with the labels at their left. Tables beside each other can end at different rows, so what stands
+//! below the shorter one is read as if it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use calamine::Dimensions;
 use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
@@ -13,6 +14,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet},
     ops::Range,
+    rc::Rc,
 };
 
 pub(super) const MAX_ROWS: u32 = 1_048_576;
@@ -24,6 +26,11 @@ const HEADER_ROWS: usize = 6;
 const WORDS: usize = 16;
 /// Parts of a sheet that are further apart than this are never one table.
 const GAP: usize = 256;
+/// The cells that a sheet keeps to read parts beside each other again, at most, and the rows of a
+/// table that keep them until an empty column shows such parts.
+const KEPT: (usize, usize) = (1 << 18, 64);
+/// Parts inside parts of a sheet are read to this depth.
+const DEPTH: usize = 8;
 /// Values stand at most this many empty columns away from their labels.
 const SPACERS: usize = 6;
 /// Names that tables repeat from a header above them take at most this many bytes on a sheet, and
@@ -70,6 +77,7 @@ fn fits(found: u8, column: u8) -> bool {
         || wide(found) & wide(column) & (TEXT | NUMBER | DATE) != 0
 }
 
+#[derive(Clone, Copy)]
 struct Seen {
     column: u32,
     kind: u8,
@@ -285,6 +293,11 @@ pub(super) struct Band {
     names: Vec<Vec<Seen>>,
     /// Whether it begins right below the band above.
     touches: bool,
+    /// The cells from the row `since` on. They tell the tables of a part of the band apart. The
+    /// bands above keep `spent` cells.
+    kept: Vec<(u32, Seen)>,
+    since: u32,
+    spent: usize,
 }
 
 /// Consecutive columns and the rows they fill. Hidden columns in between are left out.
@@ -293,6 +306,8 @@ pub(super) struct Region {
     pub right: u32,
     hidden: Vec<u32>,
     rows: Range<usize>,
+    /// What these cells are on their own, where they do not go on as far as the band does.
+    own: Option<Rc<Band>>,
 }
 
 impl Region {
@@ -396,20 +411,6 @@ impl Bands {
 
     /// A filled cell that shows. Returns the rows it belongs to.
     pub fn cell(&mut self, row: u32, column: u32, value: Value<'_>) -> &mut Band {
-        if !self.is_open(row) {
-            self.end_row();
-            self.reach(row);
-            if std::mem::take(&mut self.separated) {
-                self.settle();
-                self.open(Band {
-                    first: self.start,
-                    last: row,
-                    ..Default::default()
-                });
-            }
-            self.bands.last_mut().unwrap().rows.push(row);
-        }
-        let band = self.bands.last_mut().unwrap();
         let (mut words, mut names, mut speaks) = (0, false, false);
         let kind = match value {
             Value::Text(text) => {
@@ -439,19 +440,41 @@ impl Bands {
             }
             Value::Other => OTHER,
         };
-        self.row.push(Seen {
+        let seen = Seen {
             column,
             kind,
             words,
             names,
             speaks: speaks || kind == YEAR,
-        });
-        band
+        };
+        self.seen(row, seen)
     }
 
-    fn open(&mut self, band: Band) {
+    fn seen(&mut self, row: u32, seen: Seen) -> &mut Band {
+        if !self.is_open(row) {
+            self.end_row();
+            self.reach(row);
+            if std::mem::take(&mut self.separated) {
+                self.settle();
+                self.open(Band {
+                    first: self.start,
+                    last: row,
+                    ..Default::default()
+                });
+            }
+            self.bands.last_mut().unwrap().rows.push(row);
+        }
+        self.row.push(seen);
+        self.bands.last_mut().unwrap()
+    }
+
+    fn open(&mut self, mut band: Band) {
         if let Some(above) = self.bands.last_mut() {
             (above.titles, above.names) = Default::default();
+            if !above.is_apart() {
+                above.forget(above.last + 1);
+            }
+            band.spent = above.spent + above.kept.len();
         }
         self.bands.push(band);
     }
@@ -761,6 +784,7 @@ impl Band {
                 column.count = column.count.then(Count::Up(n, n));
             }
         }
+        self.keep(row, cells);
         if below {
             self.below |= kinds;
         }
@@ -785,6 +809,29 @@ impl Band {
             }
             self.names.push(std::mem::take(cells));
         }
+    }
+
+    /// Whether an empty column lies between its columns.
+    fn is_apart(&self) -> bool {
+        let (first, last) = (self.columns.keys().next(), self.columns.keys().next_back());
+        first
+            .zip(last)
+            .is_some_and(|(first, last)| (last - first) as usize >= self.columns.len())
+    }
+
+    /// Keeps the cells of a row while the table is short or has an empty column inside.
+    fn keep(&mut self, row: u32, cells: &[Seen]) {
+        let few = self.rows.len() <= KEPT.1 || self.is_apart();
+        if few && self.spent + self.kept.len() + cells.len() <= KEPT.0 {
+            self.kept.extend(cells.iter().map(|&seen| (row, seen)));
+        } else {
+            self.forget(row + 1);
+        }
+    }
+
+    /// Drops the cells of the rows above this one.
+    fn forget(&mut self, row: u32) {
+        (self.kept, self.since) = (Vec::new(), row);
     }
 
     /// Notes what follows the empty cells of a row.
@@ -947,6 +994,11 @@ impl Band {
                     .kinds |= cell.kind;
             }
         }
+        if below.since > below.first {
+            (self.kept, self.since) = (below.kept, below.since);
+        } else {
+            self.kept.extend(below.kept);
+        }
         self.spans.extend(below.spans);
         self.hidden.extend(below.hidden);
         self.links.append(below.links);
@@ -1057,6 +1109,7 @@ impl Band {
                 right: column,
                 hidden: Vec::new(),
                 rows: 0..0,
+                own: None,
             };
             regions.push((region, seen.first, seen.last));
         }
@@ -1069,6 +1122,148 @@ impl Band {
             })
             .collect()
     }
+}
+
+/// The hidden columns of a part of a band. Its rows are the ones that show.
+struct Inside<'a>(&'a BTreeSet<u32>);
+
+impl Hiding for Inside<'_> {
+    fn row(&self, _: u32) -> bool {
+        false
+    }
+    fn column(&self, column: u32) -> bool {
+        self.0.contains(&column)
+    }
+}
+
+impl Band {
+    /// The tables of the band: its parts from left to right, and in each part those below each
+    /// other from the top.
+    fn tables(&self, limits: &Limits, depth: usize) -> Vec<Region> {
+        let mut regions = self.regions();
+        // A region is made of cells, so it has rows. One without has nothing to write.
+        regions.retain(|region| !region.rows.is_empty());
+        if regions.len() < 2 || depth == DEPTH {
+            return regions;
+        }
+        let part = |column: u32| {
+            let i = regions.partition_point(|region| region.right < column);
+            regions
+                .get(i)
+                .filter(|region| region.left <= column)
+                .map(|_| i)
+        };
+        // Counted by the rows that show, because hidden ones part no table.
+        let place = |row: u32| self.rows.partition_point(|&shown| shown < row) as u32;
+        let mut parts: Vec<(Bands, Vec<Dimensions>)> = Vec::new();
+        parts.resize_with(regions.len(), Default::default);
+        for &(row, seen) in &self.kept {
+            if let Some(i) = part(seen.column) {
+                parts[i].0.seen(place(row), seen);
+            }
+        }
+        for span in &self.spans {
+            let ((top, left), (bottom, right)) = (span.start, span.end);
+            let end = place(bottom + 1);
+            if let Some(i) = part(left).filter(|&i| Some(i) == part(right) && end > 0) {
+                let (start, end) = ((place(top), left), (end - 1, right));
+                parts[i].1.push(Dimensions { start, end });
+            }
+        }
+        let parts = regions.into_iter().zip(parts);
+        let tables = parts.map(|(region, (bands, spans))| {
+            let known = region.width() > 1 && self.since <= self.rows[region.rows.start];
+            let bands = known.then(|| self.stacks(&region, bands, spans, limits));
+            let bands = bands.flatten().into_iter().flatten().map(Rc::new);
+            let mut tables = Vec::new();
+            for band in bands {
+                for table in band.tables(limits, depth + 1) {
+                    let rows = &band.rows[table.rows.clone()];
+                    tables.push(Region {
+                        rows: rows[0] as usize..rows[rows.len() - 1] as usize + 1,
+                        own: table.own.or_else(|| Some(band.clone())),
+                        ..table
+                    });
+                }
+            }
+            if tables.is_empty() {
+                tables.push(region);
+            }
+            tables
+        });
+        tables.flatten().collect()
+    }
+
+    /// The tables below each other in one part of the band, if there are several. Where the part
+    /// beside it goes on, their rows are not blank for the band. So this part is read again as if it
+    /// stood alone: `bands` has its cells.
+    fn stacks(
+        &self,
+        region: &Region,
+        bands: Bands,
+        spans: Vec<Dimensions>,
+        limits: &Limits,
+    ) -> Option<Vec<Band>> {
+        let hidden = Inside(&self.hidden);
+        let bands = merge(bands.finish(), spans, &hidden, limits).ok()?;
+        let mut spare = self.area();
+        let mut bands = named(join(bands, &hidden, &HashSet::new(), &mut spare));
+        let within = region.left..=region.right;
+        let hides = self.hidden.range(within.clone()).copied();
+        let empty = (self.columns.range(within)).filter(|(_, column)| column.cells == 0);
+        let empty = empty.map(|(&column, _)| column);
+        let more = hides.clone().count() + empty.clone().count();
+        if bands.len() < 2 || bands.len().saturating_mul(more) > KEPT.0 {
+            return None;
+        }
+        for band in &mut bands {
+            // Empty columns that the whole band has inside a table stay there.
+            let (first, last) = (band.columns.keys().next(), band.columns.keys().next_back());
+            let inside = first.copied().unwrap_or(0)..=last.copied().unwrap_or(0);
+            (empty.clone().filter(|column| inside.contains(column)))
+                .for_each(|column| band.bridge(column));
+            band.hidden.extend(hides.clone());
+        }
+        attach(&mut bands, &hidden, self.area(), &mut spare);
+        Some(bands)
+    }
+}
+
+/// The tables of a part of a sheet: each one after the first begins with words above numbers or
+/// dates. The rows of such a part follow those of the table beside it, so blank ones alone prove no
+/// end: `Rent | Wages` can stand four rows above its values. Titles between two tables stay apart.
+fn named(parts: Vec<Band>) -> Vec<Band> {
+    fn add(above: &mut Band, band: Band) {
+        let next = above.rows[above.rows.len() - 1] + 1;
+        above.rows.extend(next..band.rows[0]);
+        above.rows.extend(&band.rows);
+        above.absorb(band);
+    }
+    let mut tables: Vec<Band> = Vec::with_capacity(parts.len());
+    let mut titles: Vec<Band> = Vec::new();
+    for part in parts {
+        let begins = |head: &Head| {
+            let values = |(&c, column): (&u32, &Column)| column.kinds & VALUES & !head.kind(c) != 0;
+            head.kinds & !LABELS == 0 && part.columns.iter().any(values)
+        };
+        match tables.last_mut() {
+            Some(above) if above.second.is_none() => add(above, part),
+            Some(_) if part.head.is_none() => titles.push(part),
+            Some(_) if part.head.as_ref().is_some_and(begins) => {
+                tables.append(&mut titles);
+                tables.push(part);
+            }
+            Some(above) => {
+                titles.drain(..).for_each(|title| add(above, title));
+                add(above, part);
+            }
+            None => tables.push(part),
+        }
+    }
+    if let Some(above) = tables.last_mut() {
+        titles.into_iter().for_each(|title| add(above, title));
+    }
+    tables
 }
 
 /// The first rows of the tables that begin right below the values of another one, among cells in
@@ -1398,6 +1593,9 @@ pub(super) struct Writer<'a> {
     at: usize,
     grid: Grid,
     regions: Vec<Region>,
+    /// The tables that begin further down, the next one last, and those that the row at hand is in.
+    waiting: Vec<usize>,
+    open: Vec<usize>,
     merges: Vec<Vec<Merge>>,
     side: Vec<Vec<Vec<String>>>,
     /// For each region the stored values, by the row and column of the table.
@@ -1427,6 +1625,7 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
 
 /// Names the columns of the table that was written last, where only a header above it does.
 fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
+    let band = region.own.as_deref().unwrap_or(band);
     let at = out.doc.tables.len() - 1;
     let table = &mut out.doc.tables[at];
     let kinds = |c| band.columns.get(&c).map_or(0, |column| column.kinds);
@@ -1447,23 +1646,30 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
 
 impl<'a> Writer<'a> {
     pub fn new(out: &Builder, sheet: &'a str, band: &'a Band) -> Result<Self> {
-        let mut regions = band.regions();
-        // A region is made of cells, so it has rows. One without has nothing to write.
-        regions.retain(|region| !region.rows.is_empty());
+        let regions = band.tables(&out.limits, 0);
         if regions.is_empty() {
             return Err(invalid("worksheet table without rows"));
         }
         let mut merges: Vec<Vec<Merge>> = regions.iter().map(|_| Vec::new()).collect();
+        // The tables in each column where a merged range starts, from the top.
+        let starts = band.spans.iter().map(|span| (span.start.1, Vec::new()));
+        let mut having: BTreeMap<u32, Vec<usize>> = starts.collect();
+        for (i, region) in regions.iter().enumerate() {
+            let columns = having.range_mut(region.left..=region.right);
+            columns.for_each(|(_, tables)| tables.push(i));
+        }
         for span in &band.spans {
             let ((top, left), (bottom, right)) = (span.start, span.end);
-            let i = regions.partition_point(|region| region.right < left);
-            let Some(region) = regions.get(i).filter(|region| region.left <= left) else {
+            let Ok(at) = band.rows.binary_search(&top) else {
                 continue;
             };
-            let rows = &band.rows[region.rows.clone()];
-            let Ok(start) = rows.binary_search(&top) else {
+            let tables = &having[&left];
+            let below = tables.partition_point(|&i| regions[i].rows.end <= at);
+            let Some(&i) = (tables.get(below)).filter(|&&i| regions[i].rows.contains(&at)) else {
                 continue;
             };
+            let region = &regions[i];
+            let (rows, start) = (&band.rows[region.rows.clone()], at - region.rows.start);
             let rowspan = rows.partition_point(|&row| row <= bottom) - start;
             let colspan = region.index(right.min(region.right) + 1) - region.index(left);
             if rowspan > 1 || colspan > 1 {
@@ -1482,7 +1688,11 @@ impl<'a> Writer<'a> {
             &regions[0],
             std::mem::take(&mut merges[0]),
         )?;
+        let mut waiting: Vec<usize> = (0..regions.len()).collect();
+        waiting.sort_by_key(|&i| Reverse(regions[i].rows.start));
         Ok(Self {
+            waiting,
+            open: Vec::new(),
             side: regions[1..].iter().map(|_| Vec::new()).collect(),
             stored: regions.iter().map(|_| Vec::new()).collect(),
             sheet,
@@ -1528,10 +1738,13 @@ impl<'a> Writer<'a> {
         if !values.is_sorted_by_key(|(column, ..)| *column) {
             values.sort_by_key(|(column, ..)| *column);
         }
-        for (i, region) in self.regions.iter().enumerate() {
-            if !region.rows.contains(&self.at) {
-                continue;
-            }
+        self.open.retain(|&i| self.regions[i].rows.end > self.at);
+        let begins = |&mut i: &mut usize| self.regions[i].rows.start <= self.at;
+        while let Some(i) = self.waiting.pop_if(begins) {
+            self.open.push(i);
+        }
+        for &i in &self.open {
+            let region = &self.regions[i];
             let from = values.partition_point(|(column, ..)| *column < region.left);
             let to = values.partition_point(|(column, ..)| *column <= region.right);
             let row = self.at - region.rows.start + 1;
@@ -1693,6 +1906,48 @@ mod tests {
         };
         assert_eq!(repeats("Net weight of the goods", 10_000), 10_000);
         assert_eq!(repeats(&"n".repeat(10_000), 100), 2);
+    }
+
+    #[test]
+    fn parts_beside_a_longer_one_are_read_alone_within_bounds() {
+        // Names above a row of values in two columns, with hidden ones between them, beside a longer
+        // column
+        let tables = |rows: u32, hidden: u32| {
+            let mut bands = Bands::default();
+            for row in 0..rows {
+                bands.cell(row, 0, Value::Number(1.5));
+                if row % 4 > 1 {
+                    continue;
+                }
+                let names = row % 4 == 0;
+                let value = |name, n| {
+                    if names {
+                        Value::Text(name)
+                    } else {
+                        Value::Number(n)
+                    }
+                };
+                bands.cell(row, 2, value("Rent", 2.5));
+                if row == 0 {
+                    (3..3 + hidden).for_each(|column| bands.hidden_column(row, column));
+                }
+                bands.cell(row, 3 + hidden, value("Wages", 3.5));
+            }
+            bands.finish()[0].tables(&Limits::default(), 0).len()
+        };
+        assert_eq!((tables(400, 0), tables(400, 100)), (101, 101));
+        // Too many hidden columns to look at for each table, and too many cells to keep
+        assert_eq!(tables(400, 3_000), 2);
+        assert_eq!(tables(200_000, 0), 2);
+        // The bound holds for all bands of a sheet together
+        let mut bands = Bands::default();
+        for row in (0..KEPT.0 as u32).filter(|row| row % 8 != 0) {
+            for column in [0, 2] {
+                bands.cell(row, column, Value::Number(1.5));
+            }
+        }
+        let kept = bands.finish().iter().map(|band| band.kept.len()).sum();
+        assert!((KEPT.0 - 16..=KEPT.0).contains(&kept), "{kept}");
     }
 
     #[test]
