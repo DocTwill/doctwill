@@ -17044,14 +17044,12 @@ impl PdfDocument {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                let both = merged.last().and_then(|w| w.rtl_place).zip(word.rtl_place);
-                if both.is_some() {
-                    let prev = merged.last_mut().unwrap();
-                    if prev.goes_on_in(&word) {
-                        prev.absorb(word);
-                        continue;
-                    }
-                } else if let Some(prev) = merged.last_mut() {
+                let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
+                if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
+                    prev.absorb(word);
+                    continue;
+                }
+                if let Some(prev) = merged.last_mut().filter(|_| goes_on.is_none()) {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;

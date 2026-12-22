@@ -493,6 +493,11 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
         let end = || from.1 as usize + prev.text.chars().count();
         return from.0 != to.0 || word && end() != to.1 as usize;
     }
+    if prev.rtl_place.is_some() != current.rtl_place.is_some() {
+        // Only one of them stands in a right-to-left stretch of the line, so a
+        // wide gap parts the two, on whichever side.
+        return true;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a
