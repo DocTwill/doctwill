@@ -1000,7 +1000,7 @@ End Sub"#,
         "• gives the email the text “Dear” & who & “, Your order is late. Help” (line 9)",
         "• attaches to the email folder & “\\” & who & “.pdf” (line 10)",
         "• shows a message (line 11)",
-        "• deletes a file (line 19)",
+        "• deletes the file “[folder]\\” & who (line 19)",
         "• asks for input “How many copies?” with 5 as the default (line 22)",
         "• sets region to the answer to “Which region?” (by default who) (line 23)",
         "• asks for input (line 24)",
@@ -1072,7 +1072,7 @@ End Sub"#,
         "• sets sign to “\\b” (line 15)",
         "• sets finder.Pattern to “^(\\d{4})[-/](\\d{1,2})$” (line 16)",
         "• writes home & “\\logs\\vba\\” to B11 (line 32)",
-        "• writes Environ(“TEMP”) & “\\Slips” to B12 (line 33)",
+        "• writes Environ(“TEMP”) & “\\[folder]” to B12 (line 33)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }

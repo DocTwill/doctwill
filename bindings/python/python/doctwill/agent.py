@@ -12,7 +12,7 @@ from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
-from ._native import Loader, _fits_bytes, _json, _json_within, cad_lettering
+from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -200,6 +200,11 @@ def _without_cells(packet):
     return {**packet, "data": {key: value for key, value in data.items() if key != "cells"}}
 
 
+def _table_numbers(chunk):
+    """The native tables that a passage shows, by their number."""
+    return (source["table_index"] for source in chunk.sources if source.get("table_index") is not None)
+
+
 def _lead(nodes, chunk):
     """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
     first block that is not the header or footer of a Word document, which has no place there, or its first block when
@@ -208,6 +213,11 @@ def _lead(nodes, chunk):
     if chunk.places:
         return next(b for b in blocks if b.kind == "table")
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
+
+
+def _about(value):
+    """What a cell shows, in words about a program: a local file has lost its folders."""
+    return _value_text(value) if isinstance(value, str) else value
 
 
 def _category(kind):
@@ -381,7 +391,7 @@ class AgentDocument:
             target = self._cells.get(key)
             if target is not None:
                 row, value = target
-                ref.update(id=self._ids[row.id], value=value)
+                ref.update(id=self._ids[row.id], value=_about(value))
                 if key in self._formulas:
                     ref["value_source"] = "cached"
             else:
@@ -434,7 +444,7 @@ class AgentDocument:
             inputs = self._dependencies(row, addr)
             dynamic = addr in row.attributes.get("dynamic_references", [])
             unresolved = [
-                ref
+                _formula_text(ref)
                 for ref in row.attributes.get("references", {}).get(addr, [])
                 if not any(r["reference"] == ref for r in inputs)
             ]
@@ -442,8 +452,8 @@ class AgentDocument:
                 {
                     "cell": addr,
                     "sheet": row.source["sheet"],
-                    "expression": expr,
-                    "cached": item.get("cached"),
+                    "expression": expr and _formula_text(expr),
+                    "cached": _about(item.get("cached")),
                     "inputs": inputs,
                     "dynamic": dynamic,
                     "unresolved": unresolved,
@@ -473,14 +483,21 @@ class AgentDocument:
             if n.text:
                 path.append(n.text)
             parent = n.parent
+        path.reverse()
+        text = chunk.text
+        if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
+            # The title of a table can be the path of a file.
+            first, rest = " › ".join(path) + "\n", " › ".join(told) + "\n"
+            text = rest + text.removeprefix(first) if text.startswith(first) else text
+            path = told
         item = {
             "schema": "doctwill.chunk.v1",
             "id": f"c{number}",
             "document": {"name": self.graph.filename, "sha256": self.graph.digest},
             "category": _category(b.kind),
             "kind": b.kind,
-            "context": path[::-1],
-            "text": chunk.text,
+            "context": path,
+            "text": text,
             "evidence": [
                 {"id": self._ids[key], **loc} for key, loc in zip(chunk.block_ids, chunk.sources, strict=True)
             ],
@@ -757,6 +774,7 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
+            titled = any(self._tables[t]["titled"] for t in _table_numbers(chunk) if t < len(self._tables))
             if not chunk.places:
                 fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
             elif _fits({**item, "index_text": item["text"]}, max_size, measure):
@@ -766,10 +784,12 @@ class AgentDocument:
             for packet in fitted:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
-                    for ready in self._with_context(packet, chunk, max_size, text_budget, measure):
-                        yield self._lettered(ChunkPacket(ready, text_budget), chunk, max_size, measure, cuts)
+                    packets = self._with_context(packet, chunk, max_size, text_budget, measure)
                 else:
-                    yield self._lettered(ChunkPacket(packet, text_budget), chunk, max_size, measure, cuts)
+                    packets = (packet,)
+                for ready in packets:
+                    ready = ChunkPacket(ready, text_budget, titled=titled)
+                    yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
         """Where most words that a drawing writes are in capitals, the convention of drawings, the index text

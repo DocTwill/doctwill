@@ -343,7 +343,7 @@ def test_a_text_that_is_a_table_itself_has_no_names_of_the_table_above_it():
     packet = ChunkPacket(
         {"text": f"{ENERGY}\n{foot}", "kind": "table", "category": "data", "evidence": evidence}
     )
-    table, below = packet.units
+    _, below = packet.units
     assert below["source_ids"] == ["footer"] and "Impianto" not in below["text"]
 
 

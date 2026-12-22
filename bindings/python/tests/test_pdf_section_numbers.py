@@ -67,6 +67,7 @@ def test_values_dates_and_steps_are_no_headings(tmp_path):
         ("0.7 ISO", 24, False),
         ("1 Sam. 16: 14 - end", 24, False),
         ("1. Open the lid.", 16, False),
+        ("1. Taulukko", 16, False),
         ("7.1 The Supplier shall deliver the goods in good order;", 12, True),
     ]
     assert headings(page_of(tmp_path / "values.pdf", lines)) == []
@@ -190,6 +191,23 @@ def test_a_numbered_clause_in_bold_type_is_text(tmp_path):
         page.drawString(72, 660 - 14 * i, line)
     page.save()
     assert headings(path) == []
+
+
+def test_the_words_below_the_number_of_a_table_are_its_caption(tmp_path):
+    path = tmp_path / "caption.pdf"
+    page = canvas(path)
+    for y, font, words in [
+        (740, "Helvetica-Bold", "4.1 Description of the use"),
+        (712, "Helvetica-Oblique", "Table 1."),
+        (688, "Helvetica-Bold", "1.1 Cleaning of the boats (at the quay)"),
+    ]:
+        page.setFont(font, 11)
+        page.drawString(72, y, words)
+    page.setFont("Helvetica", 11)
+    for i, line in enumerate(BODY * 3):
+        page.drawString(72, 660 - 14 * i, line)
+    page.save()
+    assert headings(path) == ["4.1 Description of the use"]
 
 
 def test_each_passage_knows_its_numbered_section(tmp_path):

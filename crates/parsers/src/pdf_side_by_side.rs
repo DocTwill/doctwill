@@ -31,7 +31,9 @@ pub(super) fn recover(
     crate::pdf_numbers::restore(spans, &mut text);
     let text = crate::pdf_signs::restore(spans, &text).unwrap_or(text);
     let text = crate::pdf_spaces::restore(pdf, page, spans, &text).unwrap_or(text);
-    if letters(&text) != letters(view) {
+    // A link over two lines is one link down a column and two links across the columns.
+    let ((now, links), (before, known)) = (links::apart(&text), links::apart(view));
+    if letters(&now) != letters(&before) || links != known {
         return None;
     }
     let lines: Vec<Line> = paint::pieces(spans)?
@@ -50,8 +52,8 @@ pub(super) fn recover(
     }
     let joins = joins(&lines);
     let (old, new) = (
-        Order::of(&lines, &joins, view),
-        Order::of(&lines, &joins, &text),
+        Order::of(&lines, &joins, &before),
+        Order::of(&lines, &joins, &now),
     );
     (new.followed > old.followed && new.raised <= old.raised).then_some(text)
 }

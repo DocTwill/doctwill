@@ -129,10 +129,14 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing):
+def in_runs(path, count, years, *, size, step, missing, titles=()):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
-    Every seventh value can be missing, and one line is a title over the rows below it."""
+    Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
+    stand above it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica-Bold", 20)
+    for i, title in enumerate(titles, 1):
+        page.drawString(40, 730 + 24 * (len(titles) - i), title)
     page.setFont("Helvetica", size)
     towns = ["Aldby", "Barrow on Sea", "Corley", "Denham Green", "Elsdon", "Formby upon Water", "Garton"]
     rows = [["", *years]]
@@ -179,6 +183,72 @@ def test_values_painted_in_one_run_stand_in_their_own_columns(tmp_path, form):
     doc = doctwill.load(path)
     assert doc.metadata[way] == [1]
     assert tables(doc.content) == [rows]
+
+
+@pytest.mark.parametrize("lines", [1, 2])
+def test_a_numbered_title_of_several_lines_leaves_the_rows_whole(tmp_path, lines):
+    path = tmp_path / "titled.pdf"
+    titles = ["2.4 Debts of the Public and Private Sector", "Reported by the Towns of the Districts"][:lines]
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, titles=titles)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+    heads = [line for line in doc.content.split("\n") if line.startswith("#")]
+    assert [head.lstrip("# ") for head in heads] == [" ".join(titles)]
+
+
+def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
+    """The text around it stays in its paragraphs and items, with its stressed words and its signs."""
+    path = tmp_path / "around.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica-Bold", 11)
+    page.drawString(56, 700, "4,140 s")
+    start = 56 + page.stringWidth("4,140 s ", "Helvetica-Bold", 11)
+    page.setFont("Helvetica", 11)
+    page.drawString(
+        start, 700, "is the time that the boats need from the harbour to the island and back again,"
+    )
+    page.drawString(56, 686, "if the wind is good and the letters are on board.")
+    page.drawString(66, 660, "• letters for the island, which the first boat of the day carries over and")
+    page.drawString(74, 646, "hands out at the quay")
+    page.drawString(66, 632, "• parcels")
+    page.setFont("Helvetica-Bold", 9.5)
+    for x, label in [(57, "Reader"), (158.6, "All files"), (197.7, "Right file"), (251.9, "Seconds")]:
+        page.drawString(x, 594.8, label)
+    rows = [["Reader", "All files", "Right file", "Seconds"]]
+    page.setFont("Helvetica", 9.5)
+    for i, name in enumerate(
+        ["Aldby, for search", "Aldby, text only", "Barrow", "Corley", "Denham", "Elsdon"]
+    ):
+        row = [name, f"{32 + i}.{6 - i} %", f"{59 - 2 * i}.{i + 1} %", f"{(i + 1) * 1179:,} s"]
+        rows.append(row)
+        for x, value in zip([57, 162.5, 208.5], row, strict=False):
+            page.drawString(x, 579.8 - 15 * i, value)
+        page.drawRightString(286, 579.8 - 15 * i, row[3])
+    page.setFont("Helvetica", 10)
+    for i, line in enumerate(
+        [
+            "On the blind question set, ahead of the others on right answers by less than the measuring error when",
+            "searching all files; given the right file, behind them. No second judge graded the answers.",
+        ]
+    ):
+        page.drawString(56, 473.8 - 13 * i, line)
+    page.drawString(56, 430, "£200")
+    page.drawString(56, 400, "200")
+    page.save()
+    doc = doctwill.load(path)
+    assert tables(doc.content) == [rows]
+    paragraphs = [part for part in doc.content.split("\n\n") if not part.startswith("|")]
+    first = "**4,140 s** is the time that the boats need from the harbour to the island and back again, if the wind is good"
+    second = "On the blind question set, ahead of the others on right answers by less than the measuring error when searching"
+    items = "- letters for the island, which the first boat of the day carries over and hands out at the quay\n- parcels"
+    assert paragraphs == [
+        f"{first} and the letters are on board.",
+        items,
+        f"{second} all files; given the right file, behind them. No second judge graded the answers.",
+        "£200",
+        "200",
+    ]
 
 
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
