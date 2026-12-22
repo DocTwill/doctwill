@@ -2170,6 +2170,38 @@ End Sub"#,
 }
 
 #[test]
+fn dialogs_of_office_for_files_have_plain_names() {
+    let p = read(
+        r#"Sub Photos()
+With Application.FileDialog(msoFileDialogFilePicker)
+.Title = "Which trees?"
+.Filters.Add "Pictures", "*.jpg"
+If .Show = -1 Then Range("A1").Value = .SelectedItems(1)
+End With
+Set fd = Application.FileDialog(msoFileDialogFolderPicker)
+If fd.Show Then Range("A2").Value = fd.SelectedItems(1)
+Application.FileDialog(3).InitialFileName = "Orchard"
+Application.FileDialog(msoFileDialogSaveAs).Show
+Application.FileDialog(kind).Title = "Any"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "sets Title of the dialog for picking files to “Which trees?” (line 3)",
+        "adds “Pictures” and “*.jpg” to Filters of the dialog for picking files (line 4)",
+        "if the answer to the dialog for picking files is −1, writes SelectedItems(1) of the dialog for picking files to A1 in the active workbook (line 5)",
+        "sets fd to the dialog for picking a folder (line 7)",
+        "if fd.Show is true, writes fd.SelectedItems(1) to A2 in the active workbook (line 8)",
+        "sets InitialFileName of the dialog for picking files to “Orchard” (line 9)",
+        "shows the dialog for saving a file (line 10)",
+        "sets Application.FileDialog(kind).Title to “Any” (line 11)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+}
+
+#[test]
 fn members_of_excel_itself_are_no_functions_of_a_sheet() {
     let p = read(
         r#"Sub Ask()

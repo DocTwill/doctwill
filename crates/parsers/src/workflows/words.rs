@@ -188,8 +188,18 @@ pub(super) struct Thing {
 impl Thing {
     pub fn words(&self) -> String {
         match &self.of {
+            Some(of) if self.names.is_empty() => of.clone(),
             Some(of) => format!("{} of {of}", self.names),
             None => self.names.clone(),
+        }
+    }
+    /// What an expression asks it for. To show a dialog gives the answer of the user.
+    fn gives(&self) -> String {
+        match &self.of {
+            Some(of) if of.starts_with(DIALOG) && self.names.eq_ignore_ascii_case("show") => {
+                format!("the answer to {of}")
+            }
+            _ => self.words(),
         }
     }
     /// The words without the last member: `pt.PivotCache` for `pt.PivotCache.Refresh`.
@@ -630,6 +640,15 @@ impl<'a> Teller<'a> {
             )
         } else if t.key(0) == "." {
             (self.places.things.last()?.clone()?, 0)
+        } else if let Some((dialog, n)) = picker(t) {
+            let of = Some(format!("{DIALOG}{dialog}"));
+            (
+                Thing {
+                    of,
+                    ..Thing::default()
+                },
+                n,
+            )
         } else {
             identifier(t.raw(0)).then_some(())?;
             self.names.insert(t.raw(0).to_owned());
@@ -653,14 +672,14 @@ impl<'a> Teller<'a> {
         }
         thing.names = names;
         thing.uses = self.used.iter().cloned().collect();
-        (!thing.names.is_empty()).then_some((thing, end))
+        (!thing.names.is_empty() || picker(t).is_some()).then_some((thing, end))
     }
 
     /// A part without words of its own, as the code writes it. What it gives is not claimed.
     fn written(&mut self, t: &Words, depth: usize) -> Option<(Said, usize)> {
-        if t.key(0) == "." {
+        if t.key(0) == "." || picker(t).is_some() {
             let (thing, end) = self.thing(t, depth)?;
-            let mut said = said(thing.words(), Level::Where)?;
+            let mut said = said(thing.gives(), Level::Where)?;
             said.flag = true;
             return Some((said, end));
         }
@@ -1333,6 +1352,23 @@ pub(super) fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
 
 /// What `Split` gives.
 const PARTS: &str = "the parts";
+/// The dialogs of Office for files, in front of what they are for.
+const DIALOG: &str = "the dialog for ";
+/// `Application.FileDialog(msoFileDialogFolderPicker)`: what the dialog is for, and how far that
+/// reaches.
+fn picker(t: &Words) -> Option<(&'static str, usize)> {
+    let at = usize::from(t.key(0) == "application" && t.key(1) == ".") * 2;
+    (t.key(at) == "filedialog" && t.key(at + 1) == "(").then_some(())?;
+    let kind = t[at + 1..].arguments().0;
+    let dialog = match (kind.key(0), kind.len()) {
+        ("msofiledialogopen" | "1", 1) => "opening files",
+        ("msofiledialogsaveas" | "2", 1) => "saving a file",
+        ("msofiledialogfilepicker" | "3", 1) => "picking files",
+        ("msofiledialogfolderpicker" | "4", 1) => "picking a folder",
+        _ => return None,
+    };
+    Some((dialog, t.after(at + 1)))
+}
 /// Kinds of files to name that a dialog offers.
 const KINDS: usize = 3;
 /// Stands where the words leave out the rest of a long text.
