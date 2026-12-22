@@ -88,6 +88,8 @@ Decided before any held-out score.
    asked of every reader. For each reader the page reports how many answers it gives for the source and loses for
    the sibling: a measure of reading in general, not a ranking of formats. A question whose answer the conversion
    itself lost, judged by the independent reference, is left out, and these are counted.
+   (Note of 22 December 2026: this run was never made. [CONDITIONS-032.md](CONDITIONS-032.md), rule 9, names it as left
+   for later.)
 6. **Read once.** The set is read once, after the design freeze. If a defect found there is repaired afterwards, the
    page says so and shows the number from before the repair.
    (Note of 19 December 2026: the set was not kept as "none for development", "never on this set" and this rule say.

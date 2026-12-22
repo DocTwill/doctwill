@@ -136,6 +136,10 @@ is dated where it stands.
 9. **Left for later,** not in 0.3.2's numbers, and named so in the report: a second judge of the answers (until then the
    rules allow no claim on answers); a second encoder measured the same way as the main answers; each library's own
    chunker against `ingest()`; Tika's Markdown output; Docling on a graphics card.
+
+   *Added on 22 December, 19:22, before the first score:* Left for later as well is the run on copies of the newly
+   collected documents in other formats, which [CONDITIONS.md](CONDITIONS.md) announces under "Siblings". The 120
+   copies exist; the run was never made, for no version, and no page said so until now.
 10. **Everything is published, better or worse.** "Blind" stands only for set E. A lead of DocTwill's on answers is said
     with "we claim no advantage from that lead", as no second judge graded them. *Added on 22 December:* the results
     page says how often the answers of each set have been graded, counted from the graded files, earlier versions
