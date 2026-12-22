@@ -66,6 +66,8 @@ pub(crate) struct Group<'a> {
     pub x0: f32,
     pub x1: f32,
     pub rows: Vec<Row<'a>>,
+    /// How many of the first rows are known to be the head of a table.
+    pub head: usize,
 }
 
 impl<'a> Group<'a> {
@@ -74,7 +76,13 @@ impl<'a> Group<'a> {
         let cells = rows.iter().flat_map(|r| &r.cells);
         let x0 = cells.clone().map(|c| c.x0).fold(f32::MAX, f32::min);
         let x1 = cells.map(|c| c.x1).fold(f32::MIN, f32::max);
-        Self { axis, x0, x1, rows }
+        Self {
+            axis,
+            x0,
+            x1,
+            rows,
+            head: 0,
+        }
     }
 }
 
@@ -239,6 +247,23 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     push(first, last, at, x + lead * scale, x + room - trail * scale);
 }
 
+// Moves of the pen on one line that are narrower than most of a common blank.
+// In narrow type they part words. They can space the letters of a word too, but
+// then most of them stand beside a single letter.
+fn part_words(bits: &mut [Bit], moves: &mut Vec<usize>) {
+    let word = |part: Option<&str>| {
+        part.is_some_and(|w| w.chars().filter(|c| c.is_alphanumeric()).nth(1).is_some())
+    };
+    let between = moves.iter().filter(|&&i| {
+        word(bits[i - 1].text.split_whitespace().next_back())
+            && word(bits[i].text.split_whitespace().next())
+    });
+    if 2 * between.count() > moves.len() {
+        moves.iter().for_each(|&i| bits[i].before = true);
+    }
+    moves.clear();
+}
+
 // Bits of all runs in paint order. A blank run painted between two others on
 // their line parts them if the next one starts behind most of it: a run
 // painted over the start of a blank is no new word. Where the positions of
@@ -246,11 +271,12 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
 // which need no blanks between words, it parts nothing.
 fn painted<'a>(spans: &[&'a TextSpan]) -> Vec<Bit<'a>> {
     let mut out: Vec<Bit> = Vec::with_capacity(spans.len());
-    let mut space: Option<(f32, f32)> = None;
+    let mut space: Option<(f32, f32, bool)> = None;
+    let mut moves: Vec<usize> = Vec::new();
     for (i, s) in spans.iter().enumerate() {
         if blank(&s.text) {
             let (x, y, _) = frame(s);
-            space = Some((x + s.bbox.width * 2. / 3., y));
+            space = Some((x + s.bbox.width * 2. / 3., y, s.offset_semantic));
             continue;
         }
         let next = spans[i + 1..].iter().find(|t| !blank(&t.text)).copied();
@@ -259,14 +285,23 @@ fn painted<'a>(spans: &[&'a TextSpan]) -> Vec<Bit<'a>> {
             .last()
             .map(|b| (b.edges.is_none(), b.text.chars().next_back()));
         bits(s, next, &mut out);
-        if let (Some((at, y)), Some((guessed, end)), Some(b)) =
+        if let [.., a, b] = &out[..out.len().min(from + 1)]
+            && (a.axis != b.axis || (a.y - b.y).abs() > 0.5 * b.em)
+        {
+            part_words(&mut out, &mut moves);
+        }
+        if let (Some((at, y, moved)), Some((guessed, end)), Some(b)) =
             (space.take(), last, out.get_mut(from))
             && (y - b.y).abs() <= 0.5 * b.em
             && !(end.is_some_and(cjk) || b.text.starts_with(cjk))
         {
             b.before |= guessed || b.edges.is_none() || b.x0 >= at;
+            if moved && !b.before {
+                moves.push(from);
+            }
         }
     }
+    part_words(&mut out, &mut moves);
     out
 }
 
@@ -697,6 +732,7 @@ impl<'a> Group<'a> {
             rows: vec![Row {
                 cells: vec![Cell::of(vec![p])],
             }],
+            head: 0,
         }
     }
 
@@ -1142,7 +1178,7 @@ pub(crate) fn rebase_shared<'a>(
         s.chars().all(|c| c.is_ascii_digit() || ",+-−–".contains(c))
             && (s.bytes().any(|c| c.is_ascii_digit()) || s.chars().count() == 1)
     };
-    // The size of a number 1.15 times larger which ends at most its size in
+    // A number 1.15 times larger which ends at most its size in
     // front of such a run, or a quarter of it behind, where pdf_oxide looks
     // for the base of a script. Behind a word the run is no digit of a
     // number.
@@ -1159,11 +1195,11 @@ pub(crate) fn rebase_shared<'a>(
                     && (-0.25 * size..=size).contains(&dx)
                     && b.text.ends_with(|c: char| c.is_ascii_digit())
             })
-            .map(|e| e.1.font_size)
+            .map(|e| e.1)
     };
-    let moved: Vec<(usize, f32)> = (spans.iter().enumerate())
-        .filter(|(_, s)| figures(&s.text))
-        .filter_map(|(i, s)| base(s).map(|size| (i, size)))
+    let moved: Vec<(usize, &TextSpan)> = (spans.iter().enumerate())
+        .filter(|(_, s)| figures(s.text.trim_end()))
+        .filter_map(|(i, s)| Some((i, base(s)?)))
         .collect();
     if moved.is_empty() {
         return Cow::Borrowed(spans);
@@ -1185,21 +1221,31 @@ pub(crate) fn rebase_shared<'a>(
     for ys in at.values_mut() {
         ys.sort_by(f32::total_cmp);
     }
-    let mut out = spans.to_vec();
-    for (i, size) in moved {
-        let s = &spans[i];
-        let (c, x) = (s.text.chars().next(), s.char_x_offsets.first());
-        let (c, n) = key(c.unwrap_or(' '), x.copied().unwrap_or(s.bbox.x));
+    // The baseline of a glyph at `x` that was drawn above its run.
+    let own = |s: &TextSpan, c: Option<char>, x: f32, size: f32| {
+        let (c, n) = key(c.unwrap_or(' '), x);
         // The reader moves a script down by at most this share of its base.
         let most = doctwill_pdf::extractors::text::SCRIPT_RISE * size + 0.01;
         let (low, high) = (s.bbox.y + 0.01 * size, s.bbox.y + most);
-        let own = (n.saturating_sub(1)..=n.saturating_add(1))
+        (n.saturating_sub(1)..=n.saturating_add(1))
             .filter_map(|n| at.get(&(c, n)))
             .find_map(|ys| {
                 let y = ys[ys.partition_point(|y| *y < low)..].first()?;
                 (*y <= high).then_some(*y)
-            });
-        if let Some(y) = own {
+            })
+    };
+    let mut out = spans.to_vec();
+    for (i, base) in moved {
+        let (s, size) = (&spans[i], base.font_size);
+        let x = s.char_x_offsets.first().copied().unwrap_or(s.bbox.x);
+        let Some(y) = own(s, s.text.chars().next(), x, size) else {
+            continue;
+        };
+        // A number that stands as high itself has the sign as its next digit.
+        let last = base.text.chars().next_back();
+        let end = base.char_x_offsets.last();
+        let high = end.and_then(|x| own(base, last, *x, size));
+        if high.is_none_or(|high| y - high > 0.1 * size) {
             out[i].bbox.y = y;
         }
     }
@@ -1385,16 +1431,27 @@ pub(crate) fn lines_text(lines: Vec<Piece>) -> String {
 
 // Lines of one field. The paint order only counts if it leads down the field.
 fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
+    // The library has put the words of right-to-left text in order.
+    let place = |p: &Piece| p.bits[0].span.rtl_place;
     let down = |a: &Piece, b: &Piece| {
         let drop = (a.y - b.y) / a.em.max(b.em);
-        drop > 0.4 || drop > -0.4 && b.x0 > a.x0
+        let after = match place(a).zip(place(b)) {
+            Some((a, b)) => b >= a,
+            None => b.x0 > a.x0,
+        };
+        drop > 0.4 || drop > -0.4 && after
     };
     if !lines.windows(2).all(|w| down(&w[0], &w[1])) {
         lines.sort_by(|a, b| b.y.total_cmp(&a.y));
         let mut from = 0;
         for i in 1..=lines.len() {
             if i == lines.len() || lines[from].y - lines[i].y > 0.4 * lines[from].em {
-                lines[from..i].sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                let line = &mut lines[from..i];
+                if line.iter().all(|p| place(p).is_some()) {
+                    line.sort_by_key(place);
+                } else {
+                    line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                }
                 from = i;
             }
         }
@@ -1683,6 +1740,43 @@ pub(crate) mod tests {
         ];
         guessed[2].char_x_offsets.clear();
         assert_eq!(line(&guessed), "and P.");
+    }
+
+    /// The blank that stands for a move of the pen is wider than the moves of narrow type.
+    #[test]
+    fn narrow_moves_part_words_but_not_letters() {
+        let moved = |parts: &str, y: f32| {
+            let mut x = 0.;
+            let mut spans: Vec<TextSpan> = Vec::new();
+            for part in parts.split('|') {
+                if !spans.is_empty() {
+                    let mut blank = run(" ", x, y, 2.5, spans.len());
+                    blank.offset_semantic = true;
+                    spans.push(blank);
+                    x += 1.3;
+                }
+                spans.push(run(part, x, y, 5., spans.len()));
+                x += 5. * part.chars().count() as f32;
+            }
+            spans
+        };
+        let read = |parts| line(&moved(parts, 0.));
+        assert_eq!(
+            read("y|se|proclama|en|la|capital"),
+            "y se proclama en la capital"
+        );
+        assert_eq!(read("Part 1: O|p|e|n|ing"), "Part 1: Opening");
+        assert_eq!(read("HOME COMING D|AY"), "HOME COMING DAY");
+        // Each line is judged by itself, and a drawn blank by its place.
+        let mut both = moved("O|p|e|n|ing", 20.);
+        both.extend(moved("in|the|capital", 0.));
+        (both.iter_mut().enumerate()).for_each(|(i, s)| s.sequence = i);
+        let read = pieces(&both).unwrap();
+        let parted: Vec<_> = read.iter().map(|p| p.bits[1].before).collect();
+        assert_eq!(parted, [false, true]);
+        let mut drawn = moved("in|the|capital", 0.);
+        drawn.iter_mut().for_each(|s| s.offset_semantic = false);
+        assert_eq!(line(&drawn), "inthecapital");
     }
 
     #[test]

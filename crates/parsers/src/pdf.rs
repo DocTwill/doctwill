@@ -40,6 +40,8 @@ mod covers;
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_heads.rs"]
+mod heads;
 #[path = "pdf_links.rs"]
 mod links;
 #[path = "pdf_merged.rs"]
@@ -522,12 +524,18 @@ fn ruled_page(
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
-    let mut items: Vec<_> = around(spans, &regions)
-        .into_iter()
-        .map(|(rect, value)| (rect, Some(value), None))
-        .collect();
-    items.extend(regions.into_iter().map(|r| (r.bbox, None, Some(r))));
-    items.sort_by(|a, b| b.0.y.total_cmp(&a.0.y).then(a.0.x.total_cmp(&b.0.x)));
+    let mut texts = around(spans, &regions).into_iter().peekable();
+    let mut items = Vec::with_capacity(texts.len() + regions.len());
+    let mut regions = regions;
+    let down = |a: &Rect, b: &Rect| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x));
+    regions.sort_by(|a, b| down(&a.bbox, &b.bbox));
+    for region in regions {
+        while let Some((rect, text)) = texts.next_if(|t| down(&t.0, &region.bbox).is_le()) {
+            items.push((rect, Some(text), None));
+        }
+        items.push((region.bbox, None, Some(region)));
+    }
+    items.extend(texts.map(|(rect, text)| (rect, Some(text), None)));
     for (rect, text, region) in items {
         let idx = out.doc.blocks.len();
         if let Some(r) = region {
@@ -555,13 +563,13 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
     // fragments left in the surrounding text, using their original positions.
     // A separate cell or baseline must never supply part of the number.
     let mut items = Vec::new();
-    let mut outside: Vec<_> = spans
+    let (mut turned, mut outside): (Vec<_>, Vec<_>) = spans
         .iter()
         .filter(|s| {
             let at = paint::centre(s);
             !s.text.trim().is_empty() && !regions.iter().any(|r| r.bbox.contains_point(&at))
         })
-        .collect();
+        .partition(|s| s.rtl_place.is_some());
     super::pdf_flow::sort_lines(&mut outside);
     let mut rest = outside.into_iter().peekable();
     while let Some(span) = rest.next() {
@@ -581,6 +589,18 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
         items.push((rect, value));
     }
     items.sort_by(|a, b| b.0.y.total_cmp(&a.0.y).then(a.0.x.total_cmp(&b.0.x)));
+    // The library has put the lines of right-to-left text in order, each
+    // stretch of a line as a whole and the stretches from the right.
+    turned.sort_by_key(|s| s.rtl_place);
+    let stretch = |s: &TextSpan| s.rtl_place.map(|place| place.0);
+    let mut rest = std::mem::take(&mut items).into_iter().peekable();
+    for runs in turned.chunk_by(|a, b| stretch(a) == stretch(b)) {
+        let rect = runs[1..].iter().fold(runs[0].bbox, |r, s| r.union(&s.bbox));
+        let text: String = runs.iter().map(|s| s.text.as_str()).collect();
+        items.extend(std::iter::from_fn(|| rest.next_if(|t| t.0.y >= rect.y)));
+        items.push((rect, text.trim().to_owned()));
+    }
+    items.extend(rest);
     items
 }
 
@@ -1717,7 +1737,7 @@ fn write<'p>(
         }
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
             let blocks = first_block..out.doc.blocks.len();
-            titles.read(&out.doc, &boxes, (current, height), blocks);
+            titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
         if let Some(turn) = upright.get(&i) {
             let blocks = first_block..out.doc.blocks.len();
