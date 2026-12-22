@@ -2411,7 +2411,8 @@ impl MarkdownOutputConverter {
                     // prose word rather than a subscript host is what separates
                     // it from `H2O`.
                     let marker_boundary =
-                        super::is_reference_marker_boundary(&prev.span, &span.span);
+                        super::is_reference_marker_boundary(&prev.span, &span.span)
+                            || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
