@@ -69,7 +69,8 @@ def row_end(ends, texts):
 
 
 def doc(rows, end=row_end):
-    """The same as a file of Word 97. A row of a table in a cell stands as a list before the texts of that cell."""
+    """The same as a file of Word 97. A row of a table in a cell stands as a list before the texts of that cell, and
+    \\r begins a new paragraph of a cell."""
     text, marks = "", []
 
     def add(ends, texts, depth):
@@ -80,7 +81,11 @@ def doc(rows, end=row_end):
                 for row in cell:
                     add(*row, depth + 1)
                 cell = ""
-            text += (cell or "") + "\r\x07"[depth == 1]
+            *above, last = (cell or "").split("\r")
+            for line in above:
+                text += line + "\r"
+                marks.append(IN_TABLE + inner)
+            text += last + "\r\x07"[depth == 1]
             marks.append(IN_TABLE + inner + struct.pack("<HB", 0x244B, depth > 1))
         edges, cells = end(ends, ["" if isinstance(cell, list) else cell for cell in texts])
         size = struct.pack("<HH", 0xD608, len(edges + cells) + 1)
@@ -223,11 +228,11 @@ def test_a_label_merged_down_keeps_its_rows_in_a_word_file(tmp_path):
 
 
 def test_a_table_in_a_cell_of_a_word_file_has_edges_of_its_own(tmp_path):
-    inner = [([100, 200], ["Crane", "Tons"]), ([120, 200], ["North", "4731"])]
+    inner = [([60, 120, 180], ["Crane", "Tons", "Built"]), ([75, 128, 180], ["North", "4731", "4741"])]
     rows = [([220, 400], ["Yard", "Plan"]), ([250, 400], [inner, "4711"]), ([250, 400], ["Gdansk", "4721"])]
     outer, nested = loaded(tmp_path, doc(rows))
     assert (outer[0], outer[1]["4711"], outer[1]["4721"]) == (2, (2, 2, 1, 1), (3, 2, 1, 1))
-    assert (nested[0], nested[1]["Tons"], nested[1]["4731"]) == (2, (1, 2, 1, 1), (2, 2, 1, 1))
+    assert (nested[0], nested[1]["Tons"], nested[1]["4731"]) == (3, (1, 2, 1, 1), (2, 2, 1, 1))
 
 
 @pytest.mark.parametrize("damage", ["cells", "edges"])

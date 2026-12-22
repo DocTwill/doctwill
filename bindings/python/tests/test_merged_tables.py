@@ -131,7 +131,8 @@ def test_nested_word_grid_keeps_parent_cell(tmp_path):
     box.text = "Figures"
     child = box.add_table(rows=3, cols=3)
     child.cell(0, 0).merge(child.cell(1, 1)).text = "Revenue"
-    child.cell(2, 2).text = "128"
+    for row, column, text in ((0, 2, "2024"), (1, 2, "net"), (2, 1, "4"), (2, 2, "128")):
+        child.cell(row, column).text = text
     path = tmp_path / "figures.docx"
     document.save(path)
     d = doctwill.load(path, include_table_cells=True)
