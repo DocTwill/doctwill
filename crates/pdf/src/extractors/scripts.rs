@@ -5,7 +5,7 @@
 //! a small 2 for the gap. The line is one run then, and the sign touches the
 //! end of none. Such a run is opened at the gap, so that the sign finds the
 //! word it belongs to as it does everywhere else.
-use super::{SCRIPT_CHARS, SCRIPT_RISE, SCRIPT_SHIFT, SCRIPT_TOUCH};
+use super::{PLACE_SLACK_PT, SCRIPT_CHARS, SCRIPT_RISE, SCRIPT_SHIFT, SCRIPT_TOUCH};
 use crate::layout::TextSpan;
 use std::collections::HashMap;
 
@@ -247,8 +247,11 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             (sign, letter) = (letter, next);
         }
         spans[i].bbox.y = drawn[letter];
-        let raised = drawn[sign] > drawn[letter];
-        borne.entry(letter).or_default()[usize::from(raised)].push(i);
+        let height = drawn[sign] - drawn[letter];
+        // Smaller letters on the line itself are neither index nor exponent.
+        if height.abs() > PLACE_SLACK_PT {
+            borne.entry(letter).or_default()[usize::from(height > 0.0)].push(i);
+        }
     }
     let mut gone = Vec::new();
     for sides in borne.values_mut() {
