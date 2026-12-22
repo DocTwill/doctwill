@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from typing import NamedTuple
 from xml.parsers import expat
 
+from doctwill._native import _plain_marks
 from doctwill.workbook.model import InvalidWorkbookError, WorkbookError, WorkbookLimitError, WorkbookLimits
 
 _RELATIONSHIPS = {
@@ -33,6 +34,8 @@ _MAX_TOKEN = 4 << 20  # one tag or comment; expat keeps it in memory until it en
 _MAX_DEPTH = 256  # nested elements
 _MAX_DIRECTORY = 4 << 20  # the zip's list of parts, about 40,000 of them
 _SPILL = 64 << 20  # shared strings kept in memory before they go to a temporary file
+# What stands around the raised and lowered text of a string until all of it is read
+_MARKS = {"superscript": ("\ufdd2", "\ufdd3"), "subscript": ("\ufdd4", "\ufdd5")}
 
 
 @contextmanager
@@ -458,16 +461,25 @@ class SharedStrings:
         names = LocalNames()
         parts, reading, phonetic, depth = [], False, False, 0
         size, limit = 0, self._limits.max_value_bytes
+        # The marks of a run with raised or lowered text, and whether a string has one.
+        marks, marked = None, False
 
-        def start(name, _attributes):
-            nonlocal reading, phonetic, depth, size
+        def start(name, attributes):
+            nonlocal reading, phonetic, depth, size, marks, marked
             depth += 1
             tag = names[name]
             if tag == "t":
                 reading = not phonetic
+                if marks and reading:
+                    parts.append(marks[0])
+                    marked = True
+            elif tag == "r":
+                marks = None
+            elif tag == "vertAlign":
+                marks = _MARKS.get(attributes.get("val"))
             elif tag == "si":
                 parts.clear()
-                size = 0
+                size, marks, marked = 0, None, False
             elif tag == "rPh":
                 phonetic = True
 
@@ -484,9 +496,12 @@ class SharedStrings:
             depth -= 1
             tag = names[name]
             if tag == "t":
+                if marks and reading:
+                    parts.append(marks[1])
                 reading = False
             elif tag == "si":
-                self.add(parts[0] if len(parts) == 1 else "".join(parts))
+                text = parts[0] if len(parts) == 1 else "".join(parts)
+                self.add(_plain_marks(text) if marked else text)
             elif tag == "rPh":
                 phonetic = False
 

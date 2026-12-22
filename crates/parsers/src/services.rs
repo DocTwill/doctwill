@@ -441,7 +441,7 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, false)
+            self.load_as(path, bytes.into(), options, route, package, false)
         })
     }
 
@@ -452,7 +452,7 @@ impl Services {
     pub fn deck(
         &self,
         path: &Path,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         options: Options,
     ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
         use doctwill_core::Format;
@@ -480,7 +480,7 @@ impl Services {
     fn load_as(
         &self,
         path: &Path,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
@@ -617,7 +617,7 @@ impl Services {
         if !matches!(format, Format::Xlsx | Format::Xlsm) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
-        let (mut out, bytes, digest) = begun(path, format, bytes, options, true)?;
+        let (mut out, bytes, digest) = begun(path, format, bytes.into(), options, true)?;
         let bytes = if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
             let (_, package) = crate::route::input(path, &bytes, options.limits)?;
             workbook_input(&mut out, bytes, package)
@@ -665,12 +665,11 @@ fn settle(doc: &mut Document, digest: Option<Digest>) {
 fn begun(
     path: &Path,
     format: doctwill_core::Format,
-    bytes: Vec<u8>,
+    bytes: Bytes,
     options: Options,
     aside: bool,
 ) -> Result<(Builder, Bytes, Option<Digest>)> {
     let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
-    let bytes = Bytes::from(bytes);
     let digest = aside.then(|| Digest::begin(&bytes)).flatten();
     if digest.is_none() {
         out.doc.metadata.sha256 = self::digest(&bytes);

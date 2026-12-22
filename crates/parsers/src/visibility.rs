@@ -5,7 +5,7 @@ use crate::{
     spreadsheet::{area, position},
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Result, invalid};
+use doctwill_core::{Builder, Result, invalid, scripts::Script};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -65,6 +65,8 @@ pub(crate) struct Hidden {
     /// left and one ref for its entire result, including empty positions.
     pub arrays: HashMap<(u32, u32), (u32, u32)>,
     pub data_tables: usize,
+    /// Its rows or cells do not stand in their order, or the file states one of them again.
+    pub disordered: bool,
     /// The sheet hides a row or a column, and the file does not say which. So none of its cells is
     /// told: a cell that shows cannot be told from one that does not.
     pub unclear: bool,
@@ -87,8 +89,8 @@ pub(crate) struct Hidden {
     pub uses_strings: bool,
     /// Whether the sheet's relationships declare a notes or threaded comments part.
     pub has_notes: bool,
-    /// Whether inline rich text (`<is><r><t>`) has boundary whitespace without `xml:space`.
-    pub rich_spaces: bool,
+    /// Whether a cell has rich text of its own of which the reader of the cells would lose something.
+    pub rich_text: bool,
     /// The first of the rows that this copy of the sheet lacks, because the whole one is too long.
     /// Nothing tells whether they show.
     pub end: Option<u32>,
@@ -428,6 +430,18 @@ impl<'a> Marks<'a> {
     }
 }
 
+/// The letters of the place of a cell as a number. It grows to the right.
+fn letters(place: &str) -> u32 {
+    match *place.as_bytes() {
+        [a, b, c, ..] if b.is_ascii_alphabetic() && c.is_ascii_alphabetic() => {
+            u32::from_be_bytes([0, a, b, c])
+        }
+        [a, b, ..] if b.is_ascii_alphabetic() => u32::from_be_bytes([0, 0, a, b]),
+        [a, ..] => a.into(),
+        [] => 0,
+    }
+}
+
 /// A number without a sign, as the places of texts and formats are written.
 pub(crate) fn digits(text: &str) -> bool {
     !text.is_empty() && text.len() < 19 && text.bytes().all(|b| b.is_ascii_digit())
@@ -488,28 +502,38 @@ impl Value {
     }
 }
 
-/// Tracks multi-run rich text (`<is>` or `<si>` containing two or more `<r>` runs) whose
-/// `<r><t>` elements start or end with whitespace without an explicit `xml:space` attribute.
-/// Calamine trims `<t>` text unless `xml:space="preserve"` is present, which glues words across
-/// adjacent rich-text runs when writers omit the attribute.
-struct RichSpaces {
+/// What makes the reader of the cells keep the blanks at both ends of a text.
+const SPACE: &str = " xml:space=\"preserve\"";
+
+/// Follows rich text, an `<is>` or `<si>` with `<r>` runs. The reader of the cells joins the texts of
+/// the runs and tells nothing of their looks, so that `10³` would read `103`. It also trims a `<t>`
+/// without the attribute `xml:space`, which glues the words of two runs where a writer left it out.
+/// Both are put right in the private copy that it gets.
+struct RichText {
     container: &'static str,
     in_item: bool,
     item_depth: u32,
     runs: u32,
     in_run: bool,
     run_depth: u32,
+    /// How the run at hand is set, which it says in front of its text.
+    script: Option<Script>,
     in_text: bool,
-    pending_insert: Option<usize>,
+    /// The end of the start tag of the text at hand.
+    text_start: Option<usize>,
+    spaced: bool,
     first_ws: Option<bool>,
     last_ws: bool,
+    /// Whether the text at hand has more than blanks.
+    speaks: bool,
     item_needs: bool,
-    item_inserts: Vec<usize>,
-    inserts: Vec<usize>,
+    item_inserts: Vec<(usize, &'static str)>,
+    /// What to add to the part, in the order of the places.
+    inserts: Vec<(usize, &'static str)>,
     found: bool,
 }
 
-impl RichSpaces {
+impl RichText {
     fn new(container: &'static str) -> Self {
         Self {
             container,
@@ -518,10 +542,13 @@ impl RichSpaces {
             runs: 0,
             in_run: false,
             run_depth: 0,
+            script: None,
             in_text: false,
-            pending_insert: None,
+            text_start: None,
+            spaced: false,
             first_ws: None,
             last_ws: false,
+            speaks: false,
             item_needs: false,
             item_inserts: Vec::new(),
             inserts: Vec::new(),
@@ -538,7 +565,6 @@ impl RichSpaces {
                 self.in_run = false;
                 self.run_depth = 0;
                 self.in_text = false;
-                self.pending_insert = None;
                 self.item_needs = false;
                 self.item_inserts.clear();
             }
@@ -547,6 +573,7 @@ impl RichSpaces {
         if !self.in_run {
             if self.item_depth == 0 && name == "r" {
                 self.runs = self.runs.saturating_add(1);
+                self.script = None;
                 if !empty {
                     self.in_run = true;
                     self.run_depth = 0;
@@ -556,16 +583,19 @@ impl RichSpaces {
             }
             return;
         }
+        if self.run_depth == 1 && !self.in_text && name == "vertAlign" {
+            let value = tag.try_get_attribute("val").ok().flatten();
+            self.script = value.and_then(|value| Script::named(value.value.as_ref()));
+        }
         if !empty {
             self.run_depth += 1;
             if self.run_depth == 1 && name == "t" {
-                let has_space = tag.try_get_attribute("xml:space").ok().flatten().is_some();
-                if !has_space {
-                    self.in_text = true;
-                    self.pending_insert = tag_end;
-                    self.first_ws = None;
-                    self.last_ws = false;
-                }
+                self.spaced = tag.try_get_attribute("xml:space").ok().flatten().is_some();
+                self.in_text = true;
+                self.text_start = tag_end;
+                self.first_ws = None;
+                self.last_ws = false;
+                self.speaks = false;
             }
         }
     }
@@ -578,6 +608,7 @@ impl RichSpaces {
         let last = text.as_bytes()[text.len() - 1].is_ascii_whitespace();
         self.first_ws.get_or_insert(first);
         self.last_ws = last;
+        self.speaks = self.speaks || !text.trim().is_empty();
     }
 
     fn content(&mut self, event: &Event<'_>) {
@@ -596,7 +627,8 @@ impl RichSpaces {
         }
     }
 
-    fn end(&mut self, name: &str) {
+    /// `at` is where the end tag begins.
+    fn end(&mut self, name: &str, at: usize) {
         if !self.in_item {
             return;
         }
@@ -605,19 +637,12 @@ impl RichSpaces {
                 if name == "r" {
                     self.in_run = false;
                     self.in_text = false;
-                    self.pending_insert = None;
                 }
                 return;
             }
             if self.in_text && self.run_depth == 1 && name == "t" {
-                if self.first_ws == Some(true) || self.last_ws {
-                    self.item_needs = true;
-                    if let Some(pos) = self.pending_insert {
-                        self.item_inserts.push(pos);
-                    }
-                }
+                self.text_ends(at);
                 self.in_text = false;
-                self.pending_insert = None;
             }
             self.run_depth -= 1;
             return;
@@ -627,24 +652,38 @@ impl RichSpaces {
             return;
         }
         if name == self.container {
-            if self.runs >= 2 && self.item_needs {
-                self.found = true;
-                self.inserts.extend_from_slice(&self.item_inserts);
-            }
+            // One run alone has no word beside it that a blank could keep apart.
+            let spaces = self.runs >= 2 && self.item_needs;
+            self.found |= spaces;
+            let own = self.item_inserts.drain(..);
+            (self.inserts).extend(own.filter(|(_, text)| spaces || *text != SPACE));
             self.in_item = false;
-            self.runs = 0;
-            self.item_needs = false;
-            self.item_inserts.clear();
+        }
+    }
+
+    fn text_ends(&mut self, at: usize) {
+        if !self.spaced && (self.first_ws == Some(true) || self.last_ws) {
+            self.item_needs = true;
+            let place = self.text_start.map(|start| (start, SPACE));
+            self.item_inserts.extend(place);
+        }
+        // A cell with a raised blank and nothing else stays empty.
+        if let Some(script) = self.script.filter(|_| self.speaks) {
+            self.found = true;
+            if let Some(start) = self.text_start {
+                let [open, close] = script.marks();
+                self.item_inserts.extend([(start + 1, open), (at, close)]);
+            }
         }
     }
 }
 
-fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
+fn shared_has_rich_text<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
     let Ok(file) = archive.by_name(part) else {
         return false;
     };
     let size = file.size();
-    if size > crate::tree::allowed(0) {
+    if size > crate::tree::allowed(file.compressed_size()) {
         return false;
     }
     let mut raw = Vec::new();
@@ -666,13 +705,13 @@ fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &st
     }
     let mut xml = Reader::from_reader(raw.as_slice());
     let mut buf = Vec::new();
-    let mut rich = RichSpaces::new("si");
+    let mut rich = RichText::new("si");
     loop {
         buf.clear();
         match xml.read_event_into(&mut buf) {
             Ok(Event::Start(tag)) => rich.start(local(tag.name().as_ref()), false, &tag, None),
             Ok(Event::Empty(tag)) => rich.start(local(tag.name().as_ref()), true, &tag, None),
-            Ok(Event::End(tag)) => rich.end(local(tag.name().as_ref())),
+            Ok(Event::End(tag)) => rich.end(local(tag.name().as_ref()), 0),
             Ok(Event::Eof) | Err(_) => return rich.found,
             Ok(event) => rich.content(&event),
         }
@@ -682,17 +721,20 @@ fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &st
     }
 }
 
-fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> {
+/// The part with marks around the raised and lowered text of its runs, and with the attribute that
+/// keeps the blanks between them.
+fn with_rich_text(xml: String, container: &'static str) -> Result<String> {
     let mut reader = Reader::from_str(&xml);
-    let mut rich = RichSpaces::new(container);
+    let mut rich = RichText::new(container);
     loop {
+        let at = reader.buffer_position() as usize;
         match reader.read_event().map_err(invalid)? {
             Event::Start(tag) => {
                 let end = (reader.buffer_position() as usize).checked_sub(1);
                 rich.start(local(tag.name().as_ref()), false, &tag, end);
             }
             Event::Empty(tag) => rich.start(local(tag.name().as_ref()), true, &tag, None),
-            Event::End(tag) => rich.end(local(tag.name().as_ref())),
+            Event::End(tag) => rich.end(local(tag.name().as_ref()), at),
             Event::Eof => break,
             event => rich.content(&event),
         }
@@ -700,12 +742,14 @@ fn preserve_rich_spaces(xml: String, container: &'static str) -> Result<String> 
     if rich.inserts.is_empty() {
         return Ok(xml);
     }
-    let mut out = String::with_capacity(xml.len() + rich.inserts.len() * 21);
+    let more: usize = rich.inserts.iter().map(|(_, text)| text.len()).sum();
+    let mut out = String::with_capacity(xml.len() + more);
     let mut pos = 0;
-    for at in rich.inserts {
-        if at >= pos && xml.as_bytes().get(at) == Some(&b'>') {
+    for (at, text) in rich.inserts {
+        let fits = text != SPACE || xml.as_bytes().get(at) == Some(&b'>');
+        if at >= pos && fits {
             out.push_str(&xml[pos..at]);
-            out.push_str(" xml:space=\"preserve\"");
+            out.push_str(text);
             pos = at;
         }
     }
@@ -722,10 +766,12 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
     let mut buf = Vec::new();
     let mut hidden = Hidden::default();
     let mut row = 0u32;
+    // The letters of the last column in this row, as a number.
+    let mut before = 0u32;
     let mut inside = false;
     let mut folded = false;
     let mut value = Value::default();
-    let mut rich = RichSpaces::new("is");
+    let mut rich = RichText::new("is");
     let mut sheet_data = false;
     loop {
         buf.clear();
@@ -748,13 +794,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
             }
             Event::End(tag) => {
                 if rich.in_item {
-                    rich.end(local(tag.name().as_ref()));
+                    rich.end(local(tag.name().as_ref()), start);
                 }
                 continue;
             }
             Event::Eof => break,
             Event::PI(ref mark) if let Some(next) = crate::long_sheets::end(mark) => {
-                hidden.end = Some(next.parse().map_or(row, |next: u32| next.max(1) - 1));
+                let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
+                // Behind the end there can be rows that belong above it, so no row is told then.
+                hidden.end = Some(if hidden.disordered { 0 } else { end });
                 continue;
             }
             event => {
@@ -791,6 +839,11 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 hidden.uses_strings |= marks.kind == Some("s");
                 value = Value::of(marks.kind);
                 hidden.vague |= !empty && marks.style.is_some_and(|style| !digits(style));
+                if let Some(place) = marks.place {
+                    let column = letters(place);
+                    hidden.disordered |= column <= before;
+                    before = column;
+                }
                 // A hidden row hides its cells, also one that says it stands in another row.
                 if inside
                     && let Some((own, _)) = marks.place.and_then(position)
@@ -825,8 +878,10 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 if is_row {
                     let above = row;
                     row = first.unwrap_or(row.saturating_add(1));
+                    before = 0;
                     if row <= above {
-                        // Out of order. Which ones are absent is not known then.
+                        hidden.disordered = true;
+                        // Which ones are absent is not known then.
                         folded = false;
                         hidden.absent.clear();
                     } else if folded && row > above + 1 {
@@ -897,7 +952,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
         }
     }
     hidden.odd |= hidden.vague;
-    hidden.rich_spaces = rich.found;
+    hidden.rich_text = rich.found;
     // Nothing after the cells hides a row or a column.
     let (mut rest, more) = (Vec::new(), REST as u64 + 1);
     xml.into_inner().take(more).read_to_end(&mut rest)?;
@@ -1137,12 +1192,12 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     }
     let mut rich_parts: HashSet<String> = result
         .values()
-        .filter(|info| info.rich_spaces)
+        .filter(|info| info.rich_text)
         .map(|info| info.part.clone())
         .collect();
     if result.values().any(|info| info.uses_strings)
         && let Some(ref shared) = shared_part
-        && shared_has_rich_spaces(&mut archive, shared)
+        && shared_has_rich_text(&mut archive, shared)
     {
         rich_parts.insert(shared.clone());
     }
@@ -1182,7 +1237,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
                 } else {
                     "is"
                 };
-                xml = preserve_rich_spaces(xml, container)?;
+                xml = with_rich_text(xml, container)?;
             }
             Ok(xml)
         };
@@ -1306,6 +1361,65 @@ pub(super) fn replace<R: Read + Seek>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_for_the_cells_marks_raised_runs_and_keeps_blanks() {
+        // `^` and `~` for the marks, `@` for the attribute that keeps the blanks
+        let shown = |xml: String| {
+            let [up, down] = [Script::Raised, Script::Lowered].map(Script::marks);
+            let shown = up.iter().fold(xml, |xml, mark| xml.replace(mark, "^"));
+            let shown = down.iter().fold(shown, |xml, mark| xml.replace(mark, "~"));
+            shown.replace(SPACE, "@")
+        };
+        let set = |value: &str| format!("<rPr><b/><vertAlign val=\"{value}\"/></rPr>");
+        let (up, down) = (set("superscript"), set("subscript"));
+        for (item, expected) in [
+            // The runs of `10³ kg H₂O`
+            (
+                format!(
+                    "<r><t>10</t></r><r>{up}<t>3</t></r><r><t> kg H</t></r><r>{down}<t>2</t></r><r><rPr/><t>O</t></r>"
+                ),
+                format!(
+                    "<r><t>10</t></r><r>{up}<t>^3^</t></r><r><t@> kg H</t></r><r>{down}<t>~2~</t></r><r><rPr/><t>O</t></r>"
+                ),
+            ),
+            // One run alone. Nothing says that its blanks matter.
+            (
+                format!("<r>{up}<t> 1 </t></r>"),
+                format!("<r>{up}<t>^ 1 ^</t></r>"),
+            ),
+            ("<r><t> 1 </t></r>".into(), "<r><t> 1 </t></r>".into()),
+            // A raised blank is nothing to see.
+            (
+                format!("<r>{up}<t> </t></r>"),
+                format!("<r>{up}<t> </t></r>"),
+            ),
+            // Text in pieces of several kinds, none, and one that is no text of the cell
+            (
+                format!(
+                    "<r>{up}<t>a&amp;<![CDATA[b]]></t></r><r>{up}<t/></r><r>{up}<t></t></r><rPh><t>x</t></rPh>"
+                ),
+                format!(
+                    "<r>{up}<t>^a&amp;<![CDATA[b]]>^</t></r><r>{up}<t/></r><r>{up}<t></t></r><rPh><t>x</t></rPh>"
+                ),
+            ),
+            (
+                format!(
+                    "<r>{}<t>a</t></r><r><rPr><vertAlign/></rPr><t>b</t></r>",
+                    set("baseline")
+                ),
+                format!(
+                    "<r>{}<t>a</t></r><r><rPr><vertAlign/></rPr><t>b</t></r>",
+                    set("baseline")
+                ),
+            ),
+        ] {
+            // The next text of the list has a look of its own.
+            let list = |item: &str| format!("<sst><si>{item}</si><si><r><t>c</t></r></si></sst>");
+            let found = with_rich_text(list(&item), "si").unwrap();
+            assert_eq!(shown(found), list(&expected));
+        }
+    }
 
     #[test]
     fn an_attribute_of_the_first_tag_with_a_name() {

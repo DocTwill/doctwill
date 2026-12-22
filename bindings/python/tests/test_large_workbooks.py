@@ -1,5 +1,6 @@
 """A table beyond a limit is read up to it. Every word says where it stands: SEEN shows, LEAK is hidden."""
 
+import io
 import re
 import zipfile
 from functools import partial
@@ -8,6 +9,7 @@ from unittest import mock
 import doctwill
 import pytest
 import test_merged_start
+import test_opendocument as od
 from doctwill import ingestion
 
 xlsxwriter = pytest.importorskip("xlsxwriter")
@@ -453,3 +455,90 @@ def test_charts_do_not_tell_rows_that_were_not_read(tmp_path, shows):
     place = "rows of sheet Data" if shows else "points of charts on xl/worksheets/sheet2.xml"
     assert f"Left out the {place} from row " in warning and f"max_archive_bytes ({limit})" in warning
     assert "LEAK" not in str(doc.to_dict()) and "SEEN-d-3" in doc.content
+
+
+def ods(path, *parts, styles=""):
+    path.write_bytes(od.package("ods", "".join(parts), styles))
+    return path
+
+
+def ods_row(name, number, *cells, **attributes):
+    return od.row(*[od.cell(f"SEEN-{name}-{number}-{column}") for column in range(2)], *cells, **attributes)
+
+
+def ods_sheet(name, rows, **attributes):
+    return od.table(*[ods_row(name, row + 1) for row in range(rows)], name=name, **attributes)
+
+
+def test_an_opendocument_sheet_beyond_the_limit_ends_at_a_row(tmp_path):
+    grey = od.cell(style_name="grey", number_columns_repeated=40)
+    leak, hidden = od.cell("LEAK"), {4, 5, *range(300, 340)}
+    rows = []
+    for row in range(900):
+        shut = {"visibility": "collapse"} if row in hidden else {}
+        name = "x-LEAK" if row in hidden else "b"
+        area = [od.cell("", number_columns_repeated=3)]
+        if row == 200:
+            area = [od.cell("SEEN-m-1", number_columns_spanned=2, number_rows_spanned=3), od.COVERED, leak]
+        elif row in (201, 202):
+            area = [od.tag("covered-table-cell", od.p("LEAK"), number_columns_repeated=2), leak]
+        number = f'<table:table-cell office:value-type="float" office:value="{row}"/>'
+        rows.append(ods_row(name, row + 1, *area, number, grey, **shut))
+    long = od.table(
+        od.tag("table-column", number_columns_repeated=4),
+        od.tag("table-column", visibility="collapse"),
+        od.tag("table-row-group", "".join(rows)),
+        name="b",
+    )
+    styles = '<style:style style:name="ta2" style:family="table"><style:table-properties table:display="false"/></style:style>'
+    # Nobody sees the rows of these sheets, so they take no room.
+    gone = [
+        od.table(*[od.row("LEAK" * 9)] * 300, name="x", **shut)
+        for shut in ({"style_name": "ta2"}, {"display": "false"})
+    ]
+    path = ods(tmp_path / "plan.ods", ods_sheet("a", 3), *gone, long, ods_sheet("c", 3), styles=styles)
+    whole = doctwill.load(path)
+    shown = [row + 1 for row in range(900) if row not in hidden]
+    assert rows_of(whole.content, "b") == shown and rows_of(whole.content, "c") == [1, 2, 3]
+    size, seen = unpacked(path), set()
+    for limit in range(size // 4 + 1, size, size // 50):
+        doc = doctwill.load(path, max_archive_bytes=limit)
+        packets, notes = passages(path, max_archive_bytes=limit)
+        for told, warnings in ((doc.content, doc.warnings), (str(packets), notes)):
+            assert "LEAK" not in told and rows_of(told) == rows_of(told, "c") == [1, 2, 3], limit
+            rows = rows_of(told, "b")
+            assert rows == shown[: len(rows)] and rows_of(told, "m") == [1] * (201 in rows), limit
+            cut = [warning for warning in warnings if "is reached" in warning]
+            reached = f"max_archive_bytes ({limit}) is reached."
+            if rows == shown:
+                assert not cut, limit
+            else:
+                first = shown[len(rows)]
+                assert cut == [f"Left out the rows of sheet b from row {first} on: {reached}"]
+                seen.add(first)
+        assert "LEAK" not in str(doc.to_dict())
+        assert doc.metadata.get("incomplete", False) == (rows != shown)
+    assert len(seen) > 15 and max(seen) > 700
+    # The empty cells and the hidden sheets go first.
+    assert doctwill.load(path, max_archive_bytes=size * 2 // 3).to_dict() == whole.to_dict()
+    # A body is looked through up to four times the limit.
+    with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
+        doctwill.load(path, max_archive_bytes=size // 5)
+
+
+def test_an_opendocument_body_beyond_the_size_of_a_part_ends_at_a_row(tmp_path):
+    path = tmp_path / "even.ods"
+    row = od.row(*[od.cell("same")] * 9)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+        body = od.package("ods", od.table(row * 9_000) + ods_sheet("c", 3))
+        with zipfile.ZipFile(io.BytesIO(body)) as stored:
+            package.writestr("content.xml", stored.read("content.xml"))
+    # A part of 5 MB is stored in a few kilobytes.
+    doc = doctwill.load(path)
+    (warning,) = doc.warnings
+    left_out = r"Left out the rows of sheet Data from row (\d+) on: xml_part_bytes \(4194304\) is reached."
+    kept = int(re.fullmatch(left_out, warning)[1]) - 1
+    assert 7_000 < kept < 9_000 and doc.content.count("same") == 9 * kept
+    assert rows_of(doc.content, "c") == [1, 2, 3]
+    packets, warnings = passages(path)
+    assert warnings == [warning] and rows_of(str(packets), "c") == [1, 2, 3]

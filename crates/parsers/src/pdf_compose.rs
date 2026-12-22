@@ -2,16 +2,21 @@
 use super::{
     arrange, clean_key, columns, contents, grow,
     heads::{self, Rules},
+    listed::{Listed, Shown},
     paint, weave,
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
+    extractors::forms::{ends_in_box, has_box},
     geometry::Rect,
     layout::TextSpan,
     pipeline::{
         HeadingMarks,
-        converters::{Items, Look, depth, numbered_title},
+        converters::{
+            Items, Look, adorned, depth, list_sign, may_mark, numbered_title, speaks, tick_box,
+            unmarked,
+        },
     },
 };
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
@@ -83,6 +88,8 @@ pub(super) struct Context<'a> {
     pub links: &'a Links,
     /// The first view of the page, if there is one. Its headings are reused.
     pub view: Option<&'a str>,
+    /// The items of that view as it was before any line of it was written again.
+    pub listed: &'a Listed,
     /// The headings that the tags of the page name.
     pub marks: Option<&'a HeadingMarks>,
     /// The height of the page, which places its margins.
@@ -101,8 +108,10 @@ struct Line<'a, 'b> {
     em: f32,
     bold: bool,
     chars: usize,
-    /// Whether it begins with a dash that is the sign of an item.
-    dash: bool,
+    /// Whether it begins with the sign of an item that can also be a part of a text.
+    sign: bool,
+    /// The item of the first view that begins with it.
+    shown: Option<Shown>,
     /// Whether the number or the sign of an item stands before it in a field of its own.
     item: bool,
     /// Whether it ends an entry of a table of contents.
@@ -141,11 +150,27 @@ impl<'a, 'b> Line<'a, 'b> {
             y: pieces[0].y,
             bold: count[1] > 0 && count[0] == 0,
             chars: count[0] + count[1],
-            dash: false,
+            sign: false,
+            shown: None,
             item: false,
             entry: contents::entry(&pieces),
             pieces,
         }
+    }
+    /// Looks for the line among the items of the first view. Only the lines around it tell whether a
+    /// dash or the letter "o" is the sign of an item, and that view has looked at them.
+    fn look_up(&mut self, listed: &Listed) {
+        let first = self.first();
+        let sign = first == "o" || first.starts_with(may_mark);
+        if !sign && !marker(first) {
+            return;
+        }
+        let text: Vec<String> = self.pieces.iter().map(|p| p.text()).collect();
+        let text = text.join(" ");
+        let mut words = text.trim_start().chars();
+        words.by_ref().take(usize::from(sign)).for_each(drop);
+        self.shown = listed.find(words.as_str());
+        self.sign |= sign && self.shown.is_some();
     }
     fn first(&self) -> &str {
         let text = self.pieces[0].bits[0].text;
@@ -159,7 +184,11 @@ impl<'a, 'b> Line<'a, 'b> {
             let apart = || next.is_none_or(|next| paint::space(&bits[0], next) == " ");
             bits[0].apart().unwrap_or_else(apart)
         };
-        self.dash || bits[0].text.starts_with(bullet) && apart()
+        let adorned = || {
+            let text: Vec<String> = self.pieces.iter().map(|p| p.text()).collect();
+            adorned(&text.join(" "))
+        };
+        self.sign || bits[0].text.starts_with(bullet) && apart() && !adorned()
     }
     fn last(&self) -> &str {
         self.pieces
@@ -207,7 +236,7 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
             && let Some(sign) = sign(r)
         {
             line.item = items;
-            line.dash = dashes && sole(&sign);
+            line.sign = dashes && sole(&sign);
         }
     }
     out
@@ -231,19 +260,17 @@ fn numbered_lines(rows: &[Row]) -> bool {
     on >= 2 && on * 4 >= all
 }
 
-pub(super) const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇❏❑❍⚫⚪♦▸";
-
 fn dash(c: char) -> bool {
     matches!(c, '-' | '–' | '—' | '−')
 }
 
 /// The sign before an item of a list. The signs of many symbol fonts have a code for private use.
-fn bullet(c: char) -> bool {
-    BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}')
+pub(super) fn bullet(c: char) -> bool {
+    list_sign(c) || matches!(c, '\u{e000}'..='\u{f8ff}')
 }
 
 // "1.", "(a)", "iv)" at the start of a line.
-fn marker(text: &str) -> bool {
+pub(super) fn marker(text: &str) -> bool {
     let t = text.strip_prefix('(').unwrap_or(text);
     let Some(t) = t.strip_suffix(['.', ')', '、']) else {
         return false;
@@ -280,7 +307,7 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
         return false;
     }
     let (last, first) = (a.last(), b.first());
-    if b.bullet() || b.item || a.bold != b.bold {
+    if b.bullet() || b.item || a.bold != b.bold || ends_in_box(last) {
         return false;
     }
     let lower = first
@@ -465,13 +492,23 @@ fn title(text: &str, large: bool) -> bool {
         && letters >= 2
         && letters * 10 >= n * 3
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
-        && !text.ends_with(['-', ','])
+        && !text.ends_with(['-', ',', ';'])
+        && !goes_on(text)
         && !text.contains("....")
+        && !has_box(text)
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()
             .windows(3)
             .any(|w| w[0] == b'.' && w[1] == b' ' && w[2].is_ascii_alphabetic())
+}
+
+/// Whether a line closes a bracket that it has not opened, in the middle of its sentence: "eds. 2002),
+/// see". The sign of an entry, "a)", and that of a note, "Fees1)", close none.
+fn goes_on(text: &str) -> bool {
+    text.split_once(')').is_some_and(|(before, after)| {
+        before.contains(' ') && !before.contains('(') && after.starts_with([',', ';', ':', '.'])
+    })
 }
 
 /// Whether a heading of the first view is one beside a ruled table. Tags often make a heading of the
@@ -513,6 +550,7 @@ struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
     headings: HashMap<String, u8>,
+    listed: &'c Listed,
     body: f32,
     height: f32,
     boxes: &'c [crate::pdf_sheet::Area],
@@ -709,7 +747,10 @@ impl Evidence {
 
 impl Composer<'_> {
     fn text(&mut self, rows: &[Row]) {
-        let lines = lines(rows);
+        let mut lines = lines(rows);
+        for line in &mut lines {
+            line.look_up(self.listed);
+        }
         let mut drops: Vec<f32> = lines
             .windows(2)
             .filter(|w| (w[0].em - w[1].em).abs() < 0.1 * w[0].em)
@@ -771,16 +812,32 @@ impl Composer<'_> {
         ) else {
             return;
         };
+        let mut signs = plain.trim().chars();
+        if let (Some(sign), None) = (signs.next(), signs.next())
+            && list_sign(sign)
+            && !speaks(sign)
+        {
+            return;
+        }
         let known = self.headings.get(&clean_key(&plain)).copied();
-        let item = lines[0].bullet();
+        let (item, shown) = (lines[0].bullet(), lines[0].shown);
         let paragraph = || {
             let text = paragraph(lines, Some(self.links));
             // The sign can be as bold as its text.
             let (marks, rest) = text.split_at(text.len() - text.trim_start_matches('*').len());
-            match rest.strip_prefix(|c| bullet(c) || dash(c)) {
-                Some(rest) if item => format!("- {marks}{}", rest.trim_start()),
-                _ => text,
+            let sign = rest.chars().next().filter(|c| *c == 'o' || may_mark(*c));
+            let Some(sign) = sign.filter(|_| item) else {
+                return text;
+            };
+            let words = rest[sign.len_utf8()..].trim_start_matches(|c| c == sign && list_sign(c));
+            // Without words it is no item.
+            if words.trim().is_empty() {
+                return text;
             }
+            if shown.map_or(tick_box(sign), |shown| shown.sign) {
+                return format!("- {marks}{rest}");
+            }
+            format!("- {marks}{}", words.trim_start())
         };
         let place = self.parts.len();
         let tagged = || {
@@ -810,8 +867,10 @@ impl Composer<'_> {
                 Body::Heading(plain, tagged().unwrap_or(n))
             }
             None => {
-                let text = paragraph();
+                let mut text = paragraph();
                 let small = text.starts_with(char::is_lowercase);
+                let indent = shown.map_or(0, |shown| shown.indent).min(self.inside());
+                text.insert_str(0, &" ".repeat(indent));
                 if let Some(last) = self.parts.last().and_then(Part::text)
                     && (item || small)
                 {
@@ -825,6 +884,16 @@ impl Composer<'_> {
             }
         };
         self.parts.push(Part { rect, body });
+    }
+
+    /// How far an item can be indented here: up to the words of the item right before it.
+    fn inside(&self) -> usize {
+        let last = self.parts.last().and_then(Part::text).unwrap_or("");
+        let text = last.trim_start_matches(' ');
+        match text.split(' ').next() {
+            Some(sign) if sign == "-" || marker(sign) => last.len() - text.len() + sign.len() + 1,
+            _ => 0,
+        }
     }
 
     /// The items of a list in large type are no headings.
@@ -845,6 +914,23 @@ impl Composer<'_> {
             .filter(|(at, _)| items.contains(*at))
         {
             self.parts[at].body = Body::Text(text);
+        }
+    }
+
+    /// Writes the number of an item outside its bold words, as the first view does.
+    fn numbers(&mut self) {
+        let line = |part: &Part| match &part.body {
+            Body::Text(text) if !text.contains('\n') => Some(text.clone()),
+            _ => None,
+        };
+        let texts: Vec<String> = self.parts.iter().filter_map(line).collect();
+        if !texts.iter().any(|text| text.trim_start().starts_with('*')) {
+            return;
+        }
+        let texts = unmarked(&texts.join("\n"));
+        let parts = self.parts.iter_mut().filter(|part| line(part).is_some());
+        for (part, text) in parts.zip(texts.split('\n')) {
+            part.body = Body::Text(text.to_owned());
         }
     }
 
@@ -1150,6 +1236,7 @@ fn compose<'a>(
         links: ctx.links,
         marks: ctx.marks,
         headings,
+        listed: ctx.listed,
         body: body_size(&pieces),
         height: ctx.height,
         boxes: ctx.boxes,
@@ -1289,6 +1376,7 @@ fn compose<'a>(
         }
     }
     composer.lists();
+    composer.numbers();
     Some((composer.parts, composer.evidence))
 }
 
@@ -1464,15 +1552,17 @@ pub(super) enum Better {
 }
 
 impl Better {
-    /// The paragraphs and headings of a page that is better as it was painted.
-    pub fn paragraphs(self) -> Option<String> {
+    /// The paragraphs, the headings and the rows of the tables of a page that is better as it was painted.
+    pub fn lines(self) -> Option<String> {
         let Self::Page(parts) = self else {
             return None;
         };
+        let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
         let text = |part: Part| match part.body {
             Body::Text(text) | Body::Heading(text, 0) => Some(text),
             Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
-            Body::Table(..) | Body::Region(_) => None,
+            Body::Table(rows, _) => Some(rows.iter().map(row).collect::<Vec<_>>().join("\n")),
+            Body::Region(_) => None,
         };
         let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
         Some(texts.join("\n\n"))
@@ -1572,7 +1662,7 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// Replace a view of the page which separates what was painted together.
 pub(super) fn recover(
     spans: &[TextSpan],
-    view: &str,
+    (view, listed): (&str, &Listed),
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
@@ -1582,6 +1672,7 @@ pub(super) fn recover(
         regions: &[],
         links,
         view: Some(view),
+        listed,
         marks: Some(marks),
         height,
         blanks: sheet.map_or(&[], |s| &s.blanks),
@@ -1657,6 +1748,7 @@ pub(super) fn keeps_lines(
         regions: &[],
         links: &links,
         view: Some(view),
+        listed: &Listed::of(view),
         marks: None,
         height,
         blanks,
@@ -1981,6 +2073,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
@@ -2075,6 +2168,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 792.,
             blanks: &[],
@@ -2091,6 +2185,7 @@ pub(super) mod tests {
             regions: &[],
             links: &links,
             view: None,
+            listed: &Listed::default(),
             marks: None,
             height: 792.,
             blanks: &[],
@@ -2120,6 +2215,97 @@ pub(super) mod tests {
     fn want() -> Vec<Vec<String>> {
         let row = |r: &[&str; 4]| r.iter().map(|f| f.to_string()).collect();
         TABLE.iter().map(row).collect()
+    }
+
+    /// The lines of a page whose first view is known, with their marks.
+    fn beside(spans: &[TextSpan], view: Option<&str>) -> Vec<String> {
+        let links = Links::default();
+        let listed = view.map(Listed::of).unwrap_or_default();
+        let ctx = Context {
+            regions: &[],
+            links: &links,
+            view,
+            listed: &listed,
+            marks: None,
+            height: 792.,
+            blanks: &[],
+            boxes: &[],
+        };
+        let line = |part: Part| match part.body {
+            Body::Heading(text, level) => format!("{} {text}", "#".repeat(level.into())),
+            Body::Text(text) => text,
+            _ => String::new(),
+        };
+        let (parts, _) = read(spans, &ctx).unwrap();
+        parts.into_iter().map(line).collect()
+    }
+
+    #[test]
+    fn items_that_the_first_view_knows_begin_here_too() {
+        let rows = [
+            (72., "", "The board keeps these records of the past year:"),
+            (90., "o", "accounts with all their receipts"),
+            (108., "−", "from the shop and the workshop"),
+            (108., "−", "from the hall"),
+            (90., "o", "minutes of the meetings"),
+            (90., "☑", "letters that need an answer"),
+            (90., "☛", "photographs"),
+        ];
+        let mut spans = Vec::new();
+        for (i, (x, sign, text)) in rows.into_iter().enumerate() {
+            let y = 700. - 14. * i as f32;
+            if !sign.is_empty() {
+                spans.push(run(sign, x, y, 5., spans.len()));
+            }
+            spans.push(run(text, x + 18., y, 5., spans.len()));
+        }
+        let view = "The board keeps these records of the past year:
+
+- accounts with all their receipts
+  - from the shop and the workshop
+  - from the hall
+- minutes of the meetings
+- ☑ letters that need an answer
+
+☛ photographs";
+        let lines: Vec<&str> = view.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(beside(&spans, Some(view)), lines);
+        // Without that view the letter and the dash can be parts of the text.
+        let alone = beside(&spans, None);
+        assert!(alone[1].starts_with("o accounts with all their receipts − from"));
+        // A box begins an item in any case, and no title however large it is.
+        assert!(alone.contains(&"- ☑ letters that need an answer".to_owned()));
+        let mut large = spans.clone();
+        for span in large.iter_mut().skip(9).take(2) {
+            (span.font_size, span.bbox.height) = (18., 18.);
+        }
+        let large = beside(&large, None);
+        assert!(
+            large.contains(&"- ☑ letters that need an answer".to_owned()),
+            "{large:?}"
+        );
+        // A row of boxes is no item.
+        spans.push(run("☐ paid ☐ sent ☐ filed", 90., 588., 5., spans.len()));
+        let row = beside(&spans, None);
+        assert_eq!(
+            row.last().map(String::as_str),
+            Some("☐ paid ☐ sent ☐ filed")
+        );
+        // A sign without words is no item either, and a bullet says nothing then.
+        spans.push(run("☑", 90., 560., 5., spans.len()));
+        spans.push(run("•", 90., 530., 5., spans.len()));
+        let lone = beside(&spans, None);
+        assert_eq!(lone[lone.len() - 2..], ["☐ paid ☐ sent ☐ filed", "☑"]);
+        // An item stands no deeper than the words of the item before it.
+        let deep = view.replace("- accounts with all their receipts\n", "");
+        assert_eq!(
+            beside(&spans, Some(&deep))[1],
+            "o accounts with all their receipts"
+        );
+        assert_eq!(
+            beside(&spans, Some(&deep))[2],
+            "- from the shop and the workshop"
+        );
     }
 
     #[test]
@@ -2529,6 +2715,8 @@ pub(super) mod tests {
         let reading = |spans: &[TextSpan], view: &str| {
             let (marks, links) = (HeadingMarks::default(), Links::default());
             let values = super::super::pdf_numbers::Values::in_text("");
+            let listed = Listed::of(view);
+            let view = (view, &listed);
             let better = recover(spans, view, &marks, &links, &values, (792., None));
             match better {
                 Some(Better::Page(parts)) => Some(parts.len()),
@@ -2552,14 +2740,13 @@ pub(super) mod tests {
         assert_eq!(reading(&spans, &torn), Some(5));
         let table = format!("{title}\n\n| {} |\n|---|", items.join(" "));
         assert_eq!(reading(&spans, &table), None);
-        // The view knows more signs than this reading does.
+        // The view knows items without signs from the tags of the page.
         let (mut signs, mut known) = (spans, torn);
         for (i, work) in ["Paint the fence", "Clean the roof", "Mend the shed"]
             .iter()
             .enumerate()
         {
             let y = 500. - 14. * i as f32;
-            signs.push(run("o", 90., y, 5., signs.len()));
             signs.push(run(work, 108., y, 5., signs.len()));
             known += &format!("\n- {work}");
         }
@@ -2773,6 +2960,10 @@ pub(super) mod tests {
         assert!(!title(long, false));
         assert!(!title(&format!("{long}."), true));
         assert!(!title("12 cases were found in the second quarter", false));
+        assert!(!title("eds. 2002), http://example.org/survey", false));
+        assert!(!title("The bidder is not on the list;", false));
+        assert!(title("Costs of item 110 a) of the account", false));
+        assert!(title("Prices for measuring1)", false));
     }
 
     #[test]

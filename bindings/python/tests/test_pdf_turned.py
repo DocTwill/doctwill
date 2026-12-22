@@ -320,3 +320,38 @@ def test_parallel_rotated_lines_starting_at_same_y_do_not_glue_together(tmp_path
     assert "Northside" in doc.content and "Map 12 - Flood Zones" in doc.content, doc.content
     assert "16,00mm" not in doc.content and "mm16,00" not in doc.content, doc.content
     assert "16,00" in doc.content and "mm" in doc.content, doc.content
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_the_matrix_that_turns_a_text_makes_no_difference(tmp_path, way):
+    """A page can be flipped first and its text flipped back, as many producers do, and turned in between."""
+
+    def plain(x, y):
+        return b"0 1 -1 0 %d %.2f Tm" % (x, y) if way == "up" else b"0 -1 1 0 %d %.2f Tm" % (x, y)
+
+    def flipped(x, y):
+        return b"1 0 0 -1 %.2f %d Tm" % ((y - 792, x) if way == "up" else (792 - y, -x))
+
+    heads = [("M", "ISANO", 8.33), ("N", "AVARRA", 7.22), ("E", "STORIL", 6.67), ("V", "ILLICUM", 6.67)]
+    rules = [b"60 %d m 540 %d l S" % (y, y) for y in (400, 420, 440, 460, 560)]
+    rules += [b"%d 400 m %d 560 l S" % (x, x) for x in range(60, 541, 120)]
+    values = [
+        b"1 0 0 1 %d %d Tm (%d) Tj" % (110 + 120 * column, 446 - 20 * row, 10 * row + column)
+        for row in range(3)
+        for column in range(4)
+    ]
+    texts = []
+    for name, (before, tm) in {
+        "plain": (b"", plain),
+        "flipped": (b"1 0 0 -1 0 792 cm 0 %d %d 0 0 0 cm" % ((-1, 1) if way == "up" else (1, -1)), flipped),
+    }.items():
+        shows = []
+        for column, (first, rest, width) in enumerate(heads):
+            x, y = 125 + 120 * column, 480 if way == "up" else 540
+            after = y + width if way == "up" else y - width
+            shows += [tm(x, y) + b" (%s) Tj" % first.encode(), tm(x, after) + b" (%s) Tj" % rest.encode()]
+        turned_heads = b"q %s BT /F 10 Tf %s ET Q" % (before, b"\n".join(shows))
+        body = b"\n".join([*rules, turned_heads, b"BT /F 10 Tf", *values, b"ET"])
+        texts.append(doctwill.load(document(tmp_path / f"{name}.pdf", body)).content)
+    assert texts[0] == texts[1]
+    assert "MISANO" in texts[1] and "NAVARRA" in texts[1] and "ESTORIL" in texts[1] and "VILLICUM" in texts[1]

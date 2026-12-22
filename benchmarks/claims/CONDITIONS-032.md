@@ -280,6 +280,20 @@ is dated where it stands.
       on 22 December, 22:23:* these 555 were left out on 18 December, right after the fetch and four days before 0.3.2,
       509 of them so that no maker has more than 1 % of the files of a format, and 46 because the file or its maker
       already stands in our own sets.
+    - **The result.** *Added on 23 December, 02:18, after the run:* every block was read, 104,022 files, by 100
+      machines between 22:35 on 22 December and 02:11 on 23 December, for 93 USD. The other 27 of the 104,049 files
+      had been finished by no reader before, so they were given to none. 2 blocks were broken off because AWS took the
+      machine back, and read again whole on another. No fault of the set-up was found, so no time was thrown away.
+      **The check:** on the 2,000 files `load()` was 2.30 times as fast as Tika (2.36 before) and 1.81 times as fast
+      as Xberg (1.80 before) on the five formats. Files over 300 seconds: Docling 238 (0.8 % of the PDFs that it was
+      given). The numbers of this run now replace those of the 2,000 files in every text. The changelog's comparison
+      of 0.3.2 with 0.3.1 on the 2,000 files stays, because the new run did not read 0.3.1. The timer, the programs
+      that cut the blocks and count the numbers, and one row for each file and reader, without the names of the files,
+      are in [benchmarks/speed](../speed/README.md).
+    - **The first document of a process.** *Added on 23 December, 03:04:* the rule did not say which file that is. At
+      22:29 on 22 December, before any public file was timed, the first file of middling size in each warm-up list
+      (from the 40th to the 60th percentile) was put at its head. For PDF it has 137 KB and 7 pages. One of the 120
+      PDF blocks holds this file itself; there the next file of the list came first.
 
 14. **The reference for Excel files is made again.** *Added on 22 December, 22:30, after the scores of 0.3.2 and before
     any total with the new reference:* what a person sees in a workbook is taken from LibreOffice, which writes each
@@ -447,8 +461,15 @@ is dated where it stands.
       table that marks no span, an empty cell is read as if it held the text of the nearest filled cell to its left (for
       labels: above it), with the false pairs that this makes. The results page gives the order of the readers in both.
       If another reader is first in the second count, every text that shows the column says so.
-    - **Structured output,** on the results page only: the same count on the tables that DocTwill
-      (`include_table_cells=True`), Docling and Xberg offer to programs. The other readers have none.
+    - **Structured output,** on the results page: the same count on the tables that DocTwill (`include_table_cells=True`),
+      Docling and Xberg offer to programs, and on PDF also on the output of PyMuPDF4LLM when it is asked for tables as
+      HTML (`table_output="html"`), which has spans. Tika and MarkItDown have no such form. The column itself stays with
+      the settings of rule 3. Directly under every table that shows the PDF column, a sentence says how much PyMuPDF4LLM
+      and Xberg keep in this way. If such a form of another reader keeps more of a format than the better call of
+      DocTwill does in the column, every text that shows the column of that format says so in the same place, and none
+      says that DocTwill leads there. *PyMuPDF4LLM's form and the last three sentences were added on 23 December, 01:29;*
+      until then this rule said that it had none. By then a second program, written apart from ours, had counted these
+      forms on the 100 made-up PDFs; no total on public files existed for any reader.
     - **Made-up tables,** on the results page only: 100 layouts, each as XLSX, DOCX, PPTX and ruled PDF, from our
       generator [merged_inputs.py](../engines/merged_inputs.py), the first 50 from its dense and the others from its
       financial tables. The seed of layout N is the SHA-256 of `COMMIT|N`, with the hash of the commit that puts this
@@ -457,24 +478,28 @@ is dated where it stands.
       tables, so for it only the merged cells are counted.
     - **What a text may say.** Bold marks the best value of the column, whoever has it. A text says that a reader leads
       only where the 95 % interval of the difference to the next other reader leaves out 0, and in DocTwill's favour
-      only where this also holds in each of the two halves (SciTSR has no halves). Every text that shows the column says
-      that this test is not blind, that a merged text followed by empty cells does not count as kept, on how many files
-      the column rests for each format, and that Tika is read in its XHTML form and cannot keep a pair in a PDF, because
-      it writes no tables there.
+      only where this also holds in each of the two halves (SciTSR has no halves). Since 23 December it must hold in the
+      generous reading of titles too (last paragraph). Every text that shows the column says that this test is not
+      blind, that a merged text followed by empty cells does not count as kept, on how many files the column rests for
+      each format, and that Tika is read in its XHTML form and cannot keep a pair in a PDF, because it writes no tables
+      there.
     - **What the test cannot tell.** It looks at places, not at meaning: a merged cell among the values is counted like
-      a heading. It sees only merged cells that a file declares, not headings that are centred by hand. It does not say
-      whether a language model understands a span as well as a repeated text. Some workbooks hold the text of a merged
-      cell in every cell under it; there a reader passes that only copies cells, and the results say how many these are.
-      The PDFs hold one table each, all from scientific papers, so finding a table on a full page is not tested. SciTSR
-      has been public for years; we do not know whether the models of Docling and PyMuPDF4LLM were trained on it.
+      a heading, and so is a title whose merge stops before the table does. It sees only merged cells that a file
+      declares, not headings that are centred by hand. It does not say whether a language model understands a span as
+      well as a repeated text. Some workbooks hold the text of a merged cell in every cell under it; there a reader
+      passes that only copies cells, and the results say how many these are. The PDFs hold one table each, all from
+      scientific papers, so finding a table on a full page is not tested. SciTSR has been public for years; we do not
+      know whether the models of Docling and PyMuPDF4LLM were trained on it.
     - *Made exact on 22 December, 23:46, before any total of any reader:* we compared the marks of
       [our program](merged_cells.py) with the outputs of all readers on 36 files of the half that was used in
       development (12 DOCX, 12 XLSX, 6 PPTX, 6 XLSM), pair by pair, and repaired what was wrong. Where the text above
       says something else or nothing, this holds:
       - *Joined names* count with a sign between the parts (`2023 / Revenue`) or with a space (`2023 Revenue`), which is
-        how `ingest()` joins the headings of a worksheet. With a space, every word before the heading must come from
-        cells of the file near it, and what follows must as well, or hold a number. No other reader that we saw joins
-        with a space, so this helps DocTwill alone.
+        how `ingest()` joins the headings of a worksheet, also before the value itself (`2023 Revenue: 10`; this form and
+        the limit of 5,000 below were added here at 23:51, before any total too). With a space, every word before the
+        heading must come from cells of the file near it, and what follows must as well, or hold a number. In Office
+        files no other reader that we saw joins with a space, so there this helps DocTwill alone (corrected on 23
+        December, 01:14: on PDF, Docling, Xberg and PyMuPDF4LLM put a heading and a value into one cell with a space too).
       - *The second condition* takes the value of the first column (row) that stands nearest to the pair's own value, no
         longer the first one below the heading, which can stand far away in another table of the output.
       - *Parts of a table.* A value below a later cell that is merged over the same columns, or over more, belongs to
@@ -485,14 +510,64 @@ is dated where it stands.
       - *False pairs.* One is also left out where its text stands elsewhere in the file and does cover the value. Where
         a reader joins the rows of a header to one row, a label is not taken to stand beside the title above it.
       - *Numbers* also count as Python prints them and rounded to up to 17 digits. Not used either are numbers beyond 60
-        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; and
-        labels of SciTSR with LaTeX left in them.
+        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; cells
+        merged over more than 5,000 rows or columns; and labels of SciTSR with LaTeX left in them.
       - *Of `ingest()`* the tables and the rows of worksheets count, not the passages that describe a workbook in words.
       - *Files.* What a reader wrote before it stopped early counts as read. A file whose XML our program cannot read is
         left out, and so is, for every reader, a file on which our program fails or needs more than 600 seconds with the
         output of one of them. The results say how many there are.
       - *The seeds* of the made-up tables come from commit `c593becd417061138c0c5f03b3b7baa8748b5b78`, with N from 0 to
         99.
+    - *The program repaired on 23 December, 00:58, before any total of any reader:* as a control, LibreOffice wrote 800 of
+      the files as HTML, 200 of each format, and our program read that output like a reader's. It showed that the program
+      did not know two ways in which a worksheet shows a number: with signs of its format between the digits (8809 as
+      `88-09`), and rounded as Excel does it, to 15 digits first (76.349999999999994 as `76.4`). Both are the number "as
+      its number format shows it", so the rule stays as it was. All XLSX and XLSM files were then counted again.
+    - *Several columns in one cell, added on 23 December, 01:14, before any total of any reader:* a tie inside one cell
+      does not count when the cell also holds a value from the other side of the merged cell's edge. There the reader ran
+      the columns together, and nothing shows which value belongs to which heading; for the same reason it is no false
+      pair either. A table written as one single cell shows neither pairs nor false pairs. A second program, written
+      apart from ours, found the need for this: Docling writes some PDF tables as one cell, and our program had kept every
+      pair in them. Docling and Xberg also write a table inside a cell of a DOCX file as the running text of that cell.
+      This lowers Docling on PDF (by 13 points on the 100 made-up PDFs), and Docling and Xberg on DOCX by less than half
+      a point; on the files on which we tried it, no other value moved by a tenth of a point. Every file was then counted
+      again with the changed program.
+    - *Two forms of `ingest()` that the program had not read, repaired on 23 December, 02:11, after the first totals of
+      all five formats were known (since 01:36 and 02:07):* while we looked for the causes of lost pairs, we found two
+      faults of our own program. Both had worked against DocTwill's second row, so repairing them is in our favour. (1)
+      The program knew a table with bars only by the line of dashes below its header, and `ingest()` leaves that line
+      out where the table of a slide has no header row. Now a block of lines that all begin and end with a bar is a
+      table, whoever wrote it. (2) A name before a value (`North: 10`) counted for headings, but not for labels merged
+      down rows; now it counts for both. Then every reader was counted again on every file. The marks of the other
+      readers and of `load()` are the same as before, file by file. `ingest()` went from 84.1 to 86.0 % on PPTX, from
+      69.0 to 69.4 % on XLSX and from 57.9 to 58.5 % on XLSM; its values on DOCX and PDF and its false pairs stayed (to
+      0.05 points), and no reader changed its rank. The author of the second program read both changes and added
+      everything up again from the rows.
+    - *Titles above a table, added on 23 December, 02:42, after the totals:* a heading in a line of its own above a
+      table, in the title of a passage (`Report!A3:F7 › Applicant`) or alone between two rows does not count as kept,
+      for any reader, because the line does not say over which columns it stood. This stays so, but it is a judgement of
+      ours, and many of these texts are titles: of 40 headings that `ingest()` puts into the title of a passage, drawn
+      at random from 40 workbooks of the half used in development, 32 were titles, notes or lines of a form about the
+      whole table, and 2 were surely headings of some columns. So we also counted a generous reading
+      ([merged_titles.py](merged_titles.py)), in which such a line covers all columns of the table: up to three lines
+      right above it, a table that holds a single text, the title of a passage, and a line of its own between the rows
+      of a worksheet. There `load()`, `ingest()` and Docling keep 99.6, 99.0 and 97.6 % on DOCX, 99.99, 87.7 and 98.6 %
+      on PPTX, 98.4, 76.7 and 96.5 % on XLSX, 98.2, 71.8 and 96.0 % on XLSM and 72.9, 57.9 and 86.9 % on PDF, where the
+      false pairs of `load()` rise from 1.1 to 16.1 %. The other readers, counted so on DOCX, PPTX and PDF, stay behind
+      them. The same reader is first in each format, but on XLSX DocTwill's lead over Docling is no longer certain (+1.9
+      points, -0.3 to +4.4). A lead that hangs on our judgement is none that we may claim: a text says that a reader
+      leads only where it does so in both readings.
+    - *Each call on its own, added on 23 December, 03:37, after the totals:* the paragraph on structured output spoke of
+      the better call of DocTwill only. When the tables of the Office formats had been counted, Docling's tables as data
+      kept 99.1 % on DOCX, less than `load()` (99.6 %) but more than `ingest()` (99.0 %) in the column. So each call is
+      now judged on its own: a text says that a call of DocTwill leads only where, besides what stands above, no form
+      that another reader offers as data keeps as much as this call does in the column, as printed. With that, `load()`
+      leads on DOCX, PPTX and XLSM, and `ingest()` in no format. On DOCX Docling comes close: the difference between
+      `load()` and its tables as data is +0.5 points (-0.2 to +1.5), not certain, while text against text it is +2.0
+      (+1.0 to +3.2) and data against data +0.9 (+0.2 to +1.8). Every text that says that `load()` leads on DOCX names
+      the 99.1 % beside it. On PPTX, XLSX and XLSM the difference between `load()` and Docling's tables as data is +1.3
+      (+0.4 to +2.5), +4.0 (+1.6 to +6.7) and +4.8 (+3.6 to +6.3). [merged_sums.py](merged_sums.py) counts these
+      differences since then.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
