@@ -118,7 +118,9 @@ impl Titles {
         let Some(title) = places[from].block else {
             return;
         };
-        let between = places.get(from + 1).filter(|_| from + 2 == at);
+        // The next text of a slide can be any other text box.
+        let slide = matches!(place.source, Source::Slide { .. });
+        let between = places.get(from + 1).filter(|_| from + 2 == at && !slide);
         let line = between.filter(|between| between.part == Part::Line);
         let line = line.and_then(|line| line.block);
         match place.part {

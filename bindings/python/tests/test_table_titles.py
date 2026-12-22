@@ -226,3 +226,9 @@ def test_a_slide_does_not_say_what_stands_above(tmp_path):
     slides = grid("Alba") + shape(NORTH), grid("Brest") + grid("Corfu") + shape(WEST) + shape(SOUTH)
     found = titles(tmp_path, ("a.pptx", deck(*slides)))
     assert found == {"Alba": NORTH, "Brest": None, "Corfu": None}
+    # Nor does it say that the text drawn between a title and its table belongs to the title.
+    path = tmp_path / "b.pptx"
+    path.write_bytes(deck(shape(NORTH) + shape("Nobody was there.") + grid("Alba")))
+    [result] = doctwill.ingest(path)
+    [text] = [chunk["text"] for chunk in result.chunks if "Alba" in chunk["text"]]
+    assert f"{NORTH}\n| Alba" in text and f"{NORTH} Nobody" not in text

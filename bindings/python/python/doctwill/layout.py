@@ -109,7 +109,8 @@ class DocumentGraph:
 
     def __getstate__(self):
         """The native document stays in its process. Without it, tables are cut like their text."""
-        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables", "_shown", "_headings")}
+        own = ("_native", "_tables", "_shown", "_lines", "_headings")
+        return {k: v for k, v in vars(self).items() if k not in own}
 
     def _table(self, block):
         """The size and the rows of names of a table that the native code cuts, else None."""
