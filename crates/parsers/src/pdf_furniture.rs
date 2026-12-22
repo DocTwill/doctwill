@@ -68,6 +68,9 @@ const FEW: usize = 2;
 const MAX_CHARS: usize = 140;
 /// Not larger than the text, with room for rounding.
 const NOT_LARGER: f32 = 1.05;
+/// Letters larger than those of its copies by this much make a title: the
+/// running line of the pages behind it repeats its words in small letters.
+const LARGER: f32 = 1.25;
 /// Lines of the size of the text that a slide has room for, at most, without
 /// space between them. Public slides have 12 to 27, booklets across 35 to 44.
 const SLIDE: f32 = 30.;
@@ -229,6 +232,8 @@ pub(super) struct Row<'a> {
     /// The baseline of its main text.
     pub y: f32,
     pub size: f32,
+    /// The height of its main text.
+    tall: f32,
     text: String,
 }
 
@@ -240,7 +245,7 @@ impl<'a> Row<'a> {
             .iter()
             .filter(|s| (s.font_size - size).abs() <= 0.25)
             .max_by_key(|s| s.text.len())?;
-        let y = main.bbox.y;
+        let (y, tall) = (main.bbox.y, main.bbox.height);
         let rect = spans.iter().map(|s| s.bbox).reduce(|a, b| a.union(&b))?;
         let mut text = String::new();
         for (i, s) in spans.iter().enumerate() {
@@ -260,6 +265,7 @@ impl<'a> Row<'a> {
             rect,
             y,
             size,
+            tall,
             text,
         })
     }
@@ -440,7 +446,7 @@ impl<'a> Row<'a> {
         // A Roman number has no value here.
         let own = |n: Option<usize>| n.is_none_or(|n| n == page + 1);
         let own = self.numbered(false).is_some_and(|(last, n)| last && own(n));
-        if own && !only || margins.shared(self) {
+        if own && !only || margins.shared(self, page) {
             Leaves::Named
         } else {
             Leaves::Never
@@ -785,6 +791,8 @@ fn edge<'a>(
 /// A line in the margin of a page as the running header pass saw it.
 struct Mark {
     y: f32,
+    /// The height of its main text.
+    tall: f32,
     x0: f32,
     x1: f32,
     key: String,
@@ -822,6 +830,7 @@ fn marks_of(runs: &[(Rect, String)]) -> Vec<Mark> {
         let text: Vec<&str> = line.iter().map(|r| r.1.as_str()).collect();
         Mark {
             y: core.y,
+            tall: core.height,
             x0: line.iter().map(|r| r.0.x).fold(f32::INFINITY, f32::min),
             x1: line
                 .iter()
@@ -930,9 +939,9 @@ pub(super) struct Margins {
     /// On how many pages a line stands, by its key and its place, and the
     /// same for keys without their digits.
     pages: OnceCell<[HashMap<(String, i32), usize>; 2]>,
-    /// The words of their lines and of each run: the page that has them, and
-    /// none where more than one page does.
-    words: OnceCell<HashMap<String, Option<usize>>>,
+    /// The words of their lines and of each run, and how tall they stand on
+    /// the page with the tallest of them and on the others.
+    words: OnceCell<HashMap<String, Tallest>>,
 }
 
 impl Margins {
@@ -982,31 +991,63 @@ impl Margins {
     /// More than one page has the words of a line, perhaps with other numbers
     /// and in another place: a footer set by hand moves from slide to slide.
     /// Beside it, the line can have a number or a name of its page, so that
-    /// its runs count one by one too. All pages are read once, when the first
+    /// its runs count one by one too. A title that other pages have in small
+    /// letters alone is not theirs. All pages are read once, when the first
     /// line asks.
-    fn shared(&self, row: &Row) -> bool {
+    fn shared(&self, row: &Row, page: usize) -> bool {
         let pages = self.words.get_or_init(|| {
-            let mut pages: HashMap<String, Option<usize>> = HashMap::new();
+            let mut pages: HashMap<String, Tallest> = HashMap::new();
             for (page, runs) in self.runs.iter().enumerate() {
                 let lines = self.page(page).unwrap_or_default();
-                let lines = lines.iter().map(|m| m.key.clone());
-                for key in lines.chain(runs.iter().map(|r| squeeze(&r.1))) {
-                    pages
-                        .entry(named(key))
-                        .and_modify(|p| *p = p.filter(|&p| p == page))
-                        .or_insert(Some(page));
+                let lines = lines.iter().map(|m| (m.key.clone(), m.tall));
+                let runs = runs.iter().map(|r| (squeeze(&r.1), r.0.height));
+                for (key, tall) in lines.chain(runs) {
+                    pages.entry(named(key)).or_default().see(page, tall);
                 }
             }
             pages
         });
-        let many = |key: &String| pages.get(key).is_some_and(Option::is_none);
-        row.names().iter().any(|keys| keys.iter().all(many))
+        let copied = |key: &String| {
+            let copy = pages.get(key).map_or(0., |t| t.beside(page));
+            copy > 0. && row.tall <= LARGER * copy
+        };
+        row.names().iter().any(|keys| keys.iter().all(copied))
     }
 
     /// The pages that a line larger than the text must stand on.
     fn many(&self) -> usize {
         MANY.0
             .max((MANY.1 * self.marks.len() as f32).ceil() as usize)
+    }
+}
+
+/// The height of the tallest copy of a line, its page, and the height of the
+/// tallest copy on any other page.
+#[derive(Default)]
+struct Tallest {
+    page: usize,
+    tall: f32,
+    other: f32,
+}
+
+impl Tallest {
+    fn see(&mut self, page: usize, tall: f32) {
+        if page == self.page {
+            self.tall = self.tall.max(tall);
+        } else if tall > self.tall {
+            (self.page, self.tall, self.other) = (page, tall, self.tall);
+        } else {
+            self.other = self.other.max(tall);
+        }
+    }
+
+    /// The tallest copy that another page has.
+    fn beside(&self, page: usize) -> f32 {
+        if page == self.page {
+            self.other
+        } else {
+            self.tall
+        }
     }
 }
 
@@ -1049,7 +1090,8 @@ fn repeated<'a>(
         let heading = headings.iter().any(|r| mark.under(r));
         // The same line on another page, and whether its number counts on.
         let same = |distance: usize, o: &Mark| {
-            if (o.y - mark.y).abs() > PLACE || !o.aligned(mark) {
+            let title = mark.tall > LARGER * o.tall;
+            if title || (o.y - mark.y).abs() > PLACE || !o.aligned(mark) {
                 return None;
             }
             if o.key == mark.key {
@@ -1641,8 +1683,10 @@ impl Furniture {
                 }
             }
         }
-        // The words of one line of furniture, or of two of one edge.
+        // The words of one line of furniture, or of two of one edge, where they
+        // stand: a title can say them too.
         if rect.is_none_or(|r| self.in_margin(&r)) {
+            let there = |line: &Line| rect.is_none_or(|r| r.intersects(&line.rect));
             for i in 0..self.lines.len() {
                 let line = &self.lines[i];
                 if line.used {
@@ -1654,8 +1698,9 @@ impl Furniture {
                     key.len() == line.key.len() + n.key.len()
                         && key.starts_with(&line.key)
                         && key.ends_with(&n.key)
+                        && (there(line) || there(n))
                 });
-                if key == line.key || two {
+                if key == line.key && there(line) || two {
                     let header = line.header;
                     self.lines[i].used = true;
                     if two {

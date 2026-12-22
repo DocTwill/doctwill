@@ -228,14 +228,62 @@ impl<'a> Positions<'a> {
         best
     }
 
+    /// The running head of a page can say the words of its title in small
+    /// letters. Of the rows with all the letters of a paragraph the one counts
+    /// that has them in its case and, for a heading, in the largest size.
+    fn own(&self, first: std::ops::Range<usize>, key: &str, text: &str) -> std::ops::Range<usize> {
+        type Row = std::ops::Range<usize>;
+        fn letters(text: &str) -> impl Iterator<Item = char> {
+            text.chars().filter(|c| c.is_alphanumeric())
+        }
+        let heading = text.starts_with('#');
+        let alike = |row: &Row| {
+            let shown = row.clone().flat_map(|i| letters(&self.spans[i].text));
+            shown.eq(letters(text))
+        };
+        let size = |row: &Row| {
+            let sizes = row.clone().map(|i| self.spans[i].font_size);
+            if heading {
+                sizes.fold(0., f32::max)
+            } else {
+                0.
+            }
+        };
+        let rank = |row: &Row| (alike(row), size(row));
+        let mut best = (rank(&first), first);
+        let initial = key.chars().next().and_then(|c| self.lengths.get(&c));
+        if best.0.0 && !heading {
+            return best.1;
+        }
+        let sizes = initial
+            .into_iter()
+            .flatten()
+            .take_while(|&&n| n <= key.len());
+        for places in sizes.filter_map(|&n| self.prefixes.get(key.get(..n)?)) {
+            for &i in places.iter().take(MAX_PLACES) {
+                let (row, end) = self.row(i, key);
+                if end == key.len() && row.start != best.1.start {
+                    let rank = rank(&row);
+                    if rank > best.0 {
+                        best = (rank, row);
+                    }
+                }
+            }
+        }
+        best.1
+    }
+
     fn locate(&mut self, text: &str) -> Option<Rect> {
         self.matched.clear();
         let key = (self.key)(text);
         let mut rest = key.as_str();
         while !rest.is_empty() {
-            let (row, end) = self.best(rest);
+            let (mut row, end) = self.best(rest);
             if row.is_empty() {
                 break;
+            }
+            if end == key.len() {
+                row = self.own(row, &key, text);
             }
             self.next = row.end;
             for i in row {

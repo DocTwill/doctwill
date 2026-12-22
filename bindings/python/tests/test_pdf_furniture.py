@@ -1600,3 +1600,52 @@ def test_the_number_of_a_first_copy_leaves_when_it_counts_on(tmp_path, left):
     assert doc.content.count("Moreno and Gomes") == int(left)
     numbers = [text for _, _, line in furniture(doc) for text in line.split() if text.isdigit()]
     assert sorted(numbers) == [str(n) for n in range(313, 318)]
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_title_that_the_next_pages_repeat_in_small_letters_stays(tmp_path, tagged):
+    # The list of contents says it too. Some programs tag the title as a header of its page.
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, line in enumerate(["Harbour works . . . 2", "Quarry road . . . 5"]):
+        page.drawString(72, 600 - 14 * i, line)
+    text(page, 1, top=500, count=20)
+    page.showPage()
+    for n in range(2, 8):
+        chapter, opens = ("Harbour works", n == 2) if n < 5 else ("Quarry road", n == 5)
+        kind = "/Artifact <</Type /Pagination /Subtype /Header>> BDC"
+        if tagged:
+            page._code.append(kind)
+        page.setFont("Helvetica", 26 if opens else 9)
+        page.drawString(72, 640 if opens else 750, chapter)
+        if tagged:
+            page._code.append("EMC")
+        text(page, n, top=600 if opens else 700)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    lines = [line.strip("# ") for line in doc.content.splitlines()]
+    assert lines.count("Harbour works") == lines.count("Quarry road") == 1
+    said = [(3, "Harbour works"), (4, "Harbour works"), (6, "Quarry road"), (7, "Quarry road")]
+    assert furniture(doc) == [(n, "header", chapter) for n, chapter in said]
+
+
+@pytest.mark.parametrize("small", ["Harbour works", "HARBOUR WORKS"])
+@pytest.mark.parametrize("place", ["header", "footer"])
+@pytest.mark.parametrize("top", [720, 520])
+def test_the_running_line_leaves_and_not_the_title_that_says_the_same(tmp_path, small, place, top):
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica", 9)
+        page.drawRightString(540, 750 if place == "header" else 40, small)
+        if n in (1, 4):
+            page.setFont("Helvetica-Bold", 20)
+            page.drawString(72, top, "Harbour works")
+        text(page, n, top=top - 40, count=25)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("# Harbour works") == doc.content.lower().count("harbour works") == 2
+    assert furniture(doc) == [(n, place, small) for n in range(1, 6)]
