@@ -44,6 +44,8 @@ pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 pub use pdf::page_table;
 pub use picture_signs::unread as unread_pictures;
 pub use services::{Beside, Scope};
+#[doc(hidden)]
+pub use threads::beside;
 pub use unseen::unseen;
 
 mod looks;

@@ -1,5 +1,6 @@
 """A mail whose HTML version holds a table: the plain version has its cells one after the other."""
 
+import time
 from email.message import EmailMessage
 
 import doctwill
@@ -121,6 +122,47 @@ def test_a_stub_gives_way_to_the_table():
     doc = doctwill.load_bytes("orders.eml", data)
     assert len(doc.tables) == 1
     assert "Your program" not in doc.content
+
+
+def test_words_of_the_plain_version_alone_are_counted(tmp_path):
+    def counts(plain):
+        doc = doctwill.load_bytes("orders.eml", mail(plain, page(ROWS)))
+        assert doc.warnings == [] and len(doc.tables) == 1
+        return doc.metadata.get("hidden_content")
+
+    assert counts(PLAIN) is None
+    assert counts(PLAIN + "Strictly confidential\n") == {"words": 2}
+    # The message is not less complete for that.
+    (tmp_path / "orders.eml").write_bytes(mail(PLAIN + "Confidential\n", page(ROWS)))
+    (item,) = doctwill.ingest(tmp_path / "orders.eml")
+    assert item.status == "ok" and item.hidden_content == {"words": 1}
+
+
+def test_versions_inside_of_versions_are_read_once():
+    """Each level of a message can hold a plain version and the next level. The page in the last one counts at each."""
+    rows = "".join(f"<tr><td>Port {n}</td><td>{n}</td><td>{n + 1}</td></tr>" for n in range(6000))
+    text = "\n".join(f"Port {n}\n{n}\n{n + 1}" for n in range(6000))
+
+    def nested(levels):
+        inner = f"Content-Type: text/html; charset=utf-8\n\n{page(rows)}\n"
+        for level in range(levels):
+            mark = f"=={level}=="
+            inner = (
+                f'Content-Type: multipart/alternative; boundary="{mark}"\n\n--{mark}\n'
+                f"Content-Type: text/plain; charset=utf-8\n\nHello all, here are the orders\n{text}\n--{mark}\n"
+                f"{inner}\n--{mark}--\n"
+            )
+        return f"Subject: Orders\nFrom: eva@example.org\nMIME-Version: 1.0\n{inner}".encode()
+
+    def seconds(data):
+        start = time.perf_counter()
+        doc = doctwill.load_bytes("orders.eml", data)
+        assert len(doc.tables) == 1 and doc.content.count("Port 5999") == 1
+        return time.perf_counter() - start
+
+    once, often = (min(seconds(data) for _ in range(3)) for data in (nested(1), nested(24)))
+    # The plain versions alone are 24 times as long.
+    assert often < 12 * once
 
 
 def test_a_table_over_the_limits_leaves_the_plain_version():
