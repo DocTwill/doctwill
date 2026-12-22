@@ -631,3 +631,25 @@ def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
     signs = "☐☒☐"
     whole = [f"{sign} A person who works for the office {a}{b}" for sign, (a, b) in zip(signs, hours, strict=True)]
     assert [line.replace("*", "") for line in lines(path)[1:]] == whole
+
+
+def test_a_word_printed_inside_a_box_is_its_label(tmp_path):
+    words = [HEAD, (72, 700, 8, "Title:")]
+    words += [(at, 700, 7, word) for at, word in ((106, "Mrs."), (124, "Ms."), (138, "Miss"), (156, "Mr."), (172, "Dr."))]
+    # Boxes laid over the words of one line, to be ringed.
+    words.append((72, 660, 10, "Do you smoke? YES / NO"))
+    fields = [
+        f"<</Type/Annot/Subtype/Widget/FT/Btn/F 4/Rect[{a} {y} {b} {y + 13}]/AP<</N<</Yes 7 0 R/Off 8 0 R>>>>/AS/{state}>>"
+        for y, a, b, state in (
+            (696, 104, 121, "Off"),
+            (696, 121, 136, "Off"),
+            (696, 136, 153, "Yes"),
+            (696, 153, 169, "Off"),
+            (696, 169, 184, "Off"),
+            (656, 141, 165, "Yes"),
+            (656, 170, 190, "Off"),
+        )
+    ]
+    read = said(form(tmp_path / "title.pdf", words, fields))
+    assert "Title: ☐ Mrs. ☐ Ms. ☒ Miss ☐ Mr. ☐ Dr." in read
+    assert "Do you smoke? ☒ YES / ☐ NO" in read

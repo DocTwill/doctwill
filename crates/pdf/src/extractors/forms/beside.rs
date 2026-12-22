@@ -194,6 +194,55 @@ impl Beside {
         true
     }
 
+    /// What the page prints inside a box names it: "Mr." and "Mrs." with a box around each, or a
+    /// box to be ticked with its label. The sign stands before it then.
+    pub fn name_box(&self, spans: &mut [TextSpan], place: &Rect, sign: char) -> bool {
+        let mut covered = self.covered(spans, place);
+        covered.retain(|part| text(&spans[part.run], part).contains(char::is_alphanumeric));
+        let [part] = &covered[..] else {
+            return false;
+        };
+        let run = &mut spans[part.run];
+        let signs: Vec<char> = run.text.chars().collect();
+        let from = (part.from..part.to).find(|&at| !signs[at].is_whitespace());
+        let from = from.unwrap_or(part.from);
+        // The page can print a box of its own before the word.
+        if is_box(signs[from]) {
+            let own = |(i, c)| if i == from { sign } else { c };
+            run.text = signs.into_iter().enumerate().map(own).collect();
+            return true;
+        }
+        let apart = |at: Option<&char>| at.is_none_or(|c| !c.is_alphanumeric());
+        let before = from.checked_sub(1).and_then(|at| signs.get(at));
+        if !apart(before) || !apart(signs.get(part.to)) {
+            return false;
+        }
+        if signs.iter().any(|&c| crate::text::bidi::rtl_letter(c)) {
+            return false;
+        }
+        let edges = letters(run);
+        let mut widths: Vec<f32> = edges.windows(2).map(|e| e[1] - e[0]).collect();
+        let first = signs[..from].iter().all(|c| c.is_whitespace());
+        if first {
+            // The first word of the run has the room from the edge of its box on.
+            let least = 0.2 * run.font_size;
+            let left = place.x.min(edges[from] - least);
+            run.bbox.width = run.bbox.right() - left;
+            run.bbox.x = left;
+            widths.splice(..from, [edges[from] - left, 0.0]);
+        } else {
+            // The others have the blank before them.
+            let room = widths[from - 1] / 3.0;
+            widths.splice(from - 1..from, [room; 3]);
+        }
+        let ahead = if first { &[] } else { &signs[..from] };
+        let words = ahead.iter().copied().chain([sign, ' ']);
+        run.text = words.chain(signs[from..].iter().copied()).collect();
+        run.char_widths = widths;
+        run.char_x_offsets.clear();
+        true
+    }
+
     /// Cut the runs that go on below a field, so that what it shows stands between their words.
     /// Blanks and the dots or strokes to write on make room for it.
     pub fn make_room(&self, spans: &mut Vec<TextSpan>, marks: &mut [Mark]) -> bool {

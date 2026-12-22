@@ -191,7 +191,8 @@ impl PdfDocument {
             let words = match shows {
                 Shows::Button(chosen) => {
                     let sign = if chosen { TICKED } else { EMPTY };
-                    if beside.fill_box(spans, &place, sign) {
+                    if beside.fill_box(spans, &place, sign) || beside.name_box(spans, &place, sign)
+                    {
                         continue;
                     }
                     let middle = place.y + place.height / 2.0;
