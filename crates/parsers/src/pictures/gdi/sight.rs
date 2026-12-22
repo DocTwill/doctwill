@@ -222,6 +222,45 @@ struct Area {
     most: Span,
     least: Option<Span>,
     colour: Option<[u8; 3]>,
+    /// The corners of a polygon, which may leave much of its box free, like a frame does.
+    corners: Box<[Point]>,
+}
+
+impl Area {
+    /// The points of the letters that it can paint at most.
+    fn reach(&self, run: &Run, cells: usize, budget: &mut u64) -> Option<Rows> {
+        *budget = budget.checked_sub(1024 + self.corners.len() as u64)?;
+        let rows = run.body.points(cells, |p| within(self.most, p));
+        if self.corners.is_empty() || rows.none() {
+            return Some(rows);
+        }
+        // Of its sides, only those that pass the height of the run count for its letters.
+        let next = self.corners.iter().cycle().skip(1);
+        let passing =
+            |(a, b): &(&Point, &Point)| a.y.min(b.y) <= run.span[3] && a.y.max(b.y) >= run.span[1];
+        let sides: Vec<_> = self.corners.iter().zip(next).filter(passing).collect();
+        *budget = budget.checked_sub(512 * sides.len() as u64)?;
+        Some(rows.and(run.body.points(cells, |p| goes_around(&sides, p))))
+    }
+}
+
+/// Whether the sides of a polygon go around a point. A point that they do not go around is left
+/// free by either rule that fills polygons.
+fn goes_around(sides: &[(&Point, &Point)], p: Point) -> bool {
+    let mut turns = 0;
+    for (a, b) in sides {
+        let left = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+        if a.y <= p.y && p.y < b.y && left > 0. {
+            turns += 1;
+        } else if b.y <= p.y && p.y < a.y && left < 0. {
+            turns -= 1;
+        }
+    }
+    turns != 0
+}
+
+fn within(span: Span, p: Point) -> bool {
+    p.x >= span[0] && p.x < span[2] && p.y >= span[1] && p.y < span[3]
 }
 
 /// The letters of a run, from their baseline up to where every letter still has a part.
@@ -278,14 +317,13 @@ impl Body {
         // Half as wide as high, like most letters.
         ((2. * self.length / self.size).ceil() as usize).clamp(1, CELLS)
     }
-    /// The points of the letters that a box holds: two for each letter in four rows.
-    fn points(&self, cells: usize, span: Span) -> Rows {
+    /// The points of the letters that are held: two for each letter in four rows.
+    fn points(&self, cells: usize, held: impl Fn(Point) -> bool) -> Rows {
         let mut rows = Rows::default();
         for (j, row) in rows.0.iter_mut().enumerate() {
             for i in 0..2 * cells {
                 let p = self.at((i as f32 + 0.5) / (2 * cells) as f32, (j as f32 + 0.5) / 4.);
-                let inside = p.x >= span[0] && p.x < span[2] && p.y >= span[1] && p.y < span[3];
-                *row |= u128::from(inside) << i;
+                *row |= u128::from(held(p)) << i;
             }
         }
         rows
@@ -464,7 +502,7 @@ impl Scene {
 /// `None` when the drawing has more areas than can be looked at.
 fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     let cells = run.body.cells();
-    let all = run.body.points(cells, ALL);
+    let all = run.body.points(cells, |p| within(ALL, p));
     *budget = budget.checked_sub(areas.len() as u64)?;
     let (below, above) = (&areas[..run.below], &areas[run.above..]);
     if !run.grounded {
@@ -475,8 +513,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
             if meet(area.most, run.span).is_none() {
                 continue;
             }
-            *budget = budget.checked_sub(1024)?;
-            let most = run.body.points(cells, area.most).and(open);
+            let most = area.reach(run, cells, budget)?.and(open);
             if area.colour.is_some_and(|c| near(c, run.ink)) {
                 same = same.or(most);
                 open = open.less(most);
@@ -485,7 +522,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
                 // A picture or a pattern may have the colour of the letters itself, but it
                 // does not say so.
                 if let (Some(_), Some(least)) = (area.colour, area.least) {
-                    open = open.less(run.body.points(cells, least));
+                    open = open.less(run.body.points(cells, |p| within(least, p)));
                 }
             }
             if open.none() {
@@ -503,8 +540,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     let mut over = Rows::default();
     for area in above {
         if meet(area.most, run.span).is_some() {
-            *budget = budget.checked_sub(1024)?;
-            over = over.or(run.body.points(cells, area.most));
+            over = over.or(area.reach(run, cells, budget)?);
         }
     }
     Some(!over.letter())
@@ -541,6 +577,7 @@ impl Drawing<'_> {
                 most,
                 least,
                 colour,
+                corners: Box::default(),
             });
         }
     }
@@ -616,7 +653,17 @@ impl Drawing<'_> {
             Some(trace) => trace.curve(most),
             None => {
                 let least = (figures == 1).then(|| rectangle(points)).flatten();
+                let before = self.scene.as_ref().map_or(0, |s| s.areas.len());
                 self.brush_over(most, least);
+                if figures == 1
+                    && most.is_some()
+                    && least.is_none()
+                    && let Some(scene) = &mut self.scene
+                {
+                    for area in &mut scene.areas[before..] {
+                        area.corners = points.into();
+                    }
+                }
             }
         }
     }
@@ -1245,6 +1292,7 @@ mod tests {
             most: span,
             least: Some(span),
             colour: Some(colour),
+            corners: Box::default(),
         }
     }
 
