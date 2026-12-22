@@ -2,7 +2,7 @@
 //!
 //! A title over all columns interrupts the upright rules of a table, and so does a double rule.
 //! The rules above and below it then look like two grids.
-use super::{Edge, Text, axes, join, paint};
+use super::{Edge, Point, Text, axes, join, paint};
 
 /// How many pairs of grids of a page are compared with its texts, so that work stays linear.
 const MAX_CHECKS: usize = 64;
@@ -63,6 +63,28 @@ impl Frame {
             upright,
             order,
         }
+    }
+
+    /// Whether its outer sides are drawn.
+    fn sided(&self) -> bool {
+        holds(&self.xs, self.left) && holds(&self.xs, self.right)
+    }
+
+    /// The words in its first line.
+    fn names(&self, texts: &[Text]) -> Vec<String> {
+        let inside =
+            |p: &Point| self.left < p.x && p.x < self.right && self.low < p.y && p.y < self.top;
+        let own = texts
+            .iter()
+            .filter(|(p, s)| inside(p) && !s.text.trim().is_empty());
+        let Some(first) = own.clone().max_by(|a, b| a.0.y.total_cmp(&b.0.y)) else {
+            return vec![];
+        };
+        let line = first.0.y - 0.6 * first.1.font_size;
+        let runs = own.filter(|(p, _)| p.y > line).map(|(_, s)| *s);
+        let fields = paint::fields(runs.take(MAX_RUNS), &[], 1, |_| 0).swap_remove(0);
+        let texts = fields.iter().map(paint::Piece::text);
+        texts.filter(|t| t.contains(char::is_alphabetic)).collect()
     }
 
     /// Whether the next grid below has level rules of the same width, and one of the two has all
@@ -158,8 +180,20 @@ pub(super) fn frames(
         if chain.contains(&Gap::Row) {
             out.extend(own);
         } else if let Some(mut whole) = own.next() {
+            let names = if chain.contains(&Gap::Title) {
+                whole.names(texts)
+            } else {
+                vec![]
+            };
             for (part, gap) in own.zip(chain) {
-                whole.add(part, *gap == Gap::Title);
+                let title = *gap == Gap::Title;
+                // A box of its own, which begins with the names of its columns, is another table.
+                let again = || part.names(texts).iter().any(|n| names.contains(n));
+                if title && whole.sided() && part.sided() && again() {
+                    out.push(std::mem::replace(&mut whole, part));
+                } else {
+                    whole.add(part, title);
+                }
             }
             out.push(whole);
         }
