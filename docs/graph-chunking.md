@@ -44,7 +44,7 @@ The [source outline](https://github.com/VectifyAI/PageIndex/blob/d6edcddf3990003
 | Flat records, OCR text and other inputs | Available source positions, record ranges or filename when no reliable relationship exists. |
 | Archive members | Pass each extracted member through the reader separately so headings stay scoped to one source. |
 
-Numbering rules cover selected English and Chinese conventions. Visual prominence depends on the extracted geometry. Repetition filters suppress some running titles. An entry of a contents list that ends in its page is no heading, and neither is a line of a text file that is only a part of a wrapped text, such as `Section 4 of this book. Turn it` or a line in capitals within a list. Contents lists without pages, missing headings, multi-column layouts and captions can still lead to a wrong ancestor. Treat inferred relationships as hints and preserve the source. The projection cannot recover a table cell that the loader missed.
+Numbering rules cover selected English and Chinese conventions. Visual prominence depends on the extracted geometry. Repetition filters suppress some running titles. An entry of a contents list that ends in its page is no heading, and neither is a line of a text file that is only a part of a text wrapped at about 50 columns or more, such as `Section 4 of this book. Turn it` or a line in capitals within a list. Contents lists without pages, missing headings, multi-column layouts and captions can still lead to a wrong ancestor. Treat inferred relationships as hints and preserve the source. The projection cannot recover a table cell that the loader missed.
 
 ## Rules for connecting fields and tables
 

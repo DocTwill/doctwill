@@ -266,7 +266,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 - In a DOCX or DOC file, a paragraph in the style `Title` is a heading of level 1, unless more than four of them stand in a row. One in the style `Subtitle` stays text.
 - In a DOC file where no paragraph has an outline level of its own, lines can also be headings by their look: the first line of the document if it is short, and lines in capital letters. Lines without a letter and lines of a table of contents stay text.
 - A drop cap of a DOCX file is read with its word: `Once`, not `O` and `nce`.
-- In a DOCX or DOC file, a paragraph in the style `Caption` that stands next to a table goes into the passages of that table, in any language.
+- In a DOCX or DOC file, a paragraph in the style `Caption` that stands next to a table (in a DOC file only above it) goes into the passages of that table, in any language.
 - Word text follows the accepted-revisions view where supported. Deleted and hidden text is left out. A paragraph whose mark is deleted, or hidden with nothing else that shows, runs into the next paragraph, so a list item that Word does not show takes no line and no number.
 - In a DOCX or DOC file a footnote or a comment follows the paragraph, the list item or the table that refers to it, as Word shows it beside that text. A caption stays next to its table. Endnotes stand at the end, where Word prints them. Notes and comments on deleted text are left out with it.
 - OpenDocument files store how the labels of lists and headings look, not the labels themselves. The reader counts them as LibreOffice does and writes `- ` for every bullet, with four spaces for each level. An entry in a table cell has its label too.

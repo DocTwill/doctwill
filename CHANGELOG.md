@@ -44,7 +44,7 @@ PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side 
 
 ### Spreadsheets (XLSX, XLSM, XLS, ODS, CSV)
 
-- Tables below each other are read apart, also where no blank row stands between them or a longer table beside them fills the blank rows. Several tables in one CSV file keep their own names.
+- Tables below each other are read apart in more cases: without a blank row where a title, or the same word or none at the left, marks the new names, and beside a longer table that fills the blank rows. Several tables in one CSV file keep their own names.
 - The groups of a report keep the names of their columns when blank rows or titles part them. The new field `header_table` of a table says which table holds those names.
 - Column names are found below the lines of a form, below sums and codes, some blank rows above their values, beside names merged over several rows, and in names such as `65+`. XLSX passages have the names of columns in plain type.
 - Search units repeat long column names in a shorter form instead of leaving them out, and name the group that their rows belong to. A row too long for a unit is cut between its cells, and each part names its columns.
@@ -90,6 +90,7 @@ PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side 
 - In a PDF, words under a picture and light text over a picture count as shown, because pictures are not looked at: a logo, stamp or photo laid over words does not take them out. Text that a page paints twice, as for a shadow, can come twice, and a brace that stands alone on a line of a code listing can be left out.
 - Of 323 made-up files with hidden words, 36 still give one: 9 did so in 0.3.1, and 27 do so through drawings that are read for the first time. In 25 of these 27, LibreOffice shows the word on its page too.
 - In XLSX and XLSM tables with long names, a word search over `records()` finds the right place among the first five for 77 % of the values, and did for 84 % before; over the search units it is 73 %, up from 53 %.
+- The passages of macros and of Power Query queries can print the path of a local file, and such a path can hold a person's name. Look at them before you share an index.
 - A table with upright rules only can still come with all its rows in one, mostly where the file paints it column by column.
 - A slide whose stored bytes are damaged still costs the whole deck, and a sheet whose content is no XML the whole workbook. With other damage the rest of the file is read, with a warning.
 - A deck that shows one large picture on hundreds of slides can end in a `LimitError` with `extract_images=True`.
