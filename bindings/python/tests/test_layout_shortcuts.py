@@ -129,6 +129,45 @@ def test_headings_are_found_whatever_is_asked_first():
     assert held > 500
 
 
+def test_the_first_character_tells_which_texts_have_no_number():
+    def plain(text):
+        if structure._SCOPE.match(text):
+            return 1
+        if structure._SUB.match(text):
+            return 2
+        found = structure._NUM.match(text)
+        return min(6, 1 + found[1].count(".")) if found else None
+
+    # Without regard to case, i and s also match a letter outside ASCII, and a digit can be of any script.
+    names = ["chapter", "part", "appendix", "annex", "book", "volume"]
+    names += ["section", "article", "claim", "note", "item"]
+    names += [name.upper() for name in names] + [
+        "\u017fection",
+        "\u0131tem",
+        "\u0130tem",
+        "\uff30art",
+        "Tank",
+    ]
+    texts = [f"{name} {number}" for name in names for number in ("4", "IV", "B", "\u0664", "")]
+    texts += [
+        "§ 2",
+        "§§2",
+        "第三章",
+        "第3條",
+        "壹、",
+        "三、",
+        "1.2 x",
+        "\u0661.\u0662 x",
+        "\uff11.\uff12 x",
+        "1.2",
+        "12",
+    ]
+    texts += [mark + text for mark in ("", " ", "(", "-", "x") for text in texts]
+    texts += ["", *map(chr, range(0x250)), *(chr(n) + "ection 4" for n in range(0x250))]
+    assert [structure._numbering(text) for text in texts] == [plain(text) for text in texts]
+    assert sum(structure._numbering(text) is not None for text in texts) > 100
+
+
 def test_the_heading_path_of_a_section_is_measured_once():
     graph = DocumentGraph("a.docx", "d")
     parent = None

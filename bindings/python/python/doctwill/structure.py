@@ -18,6 +18,8 @@ _SUB = re.compile(
     re.IGNORECASE,
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
+# The ASCII characters that a text which one of these three matches can begin with.
+_BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
 # Leaders of a list of contents, and three numbers in a row.
 _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
@@ -58,6 +60,9 @@ def _height(b):
 
 
 def _numbering(text):
+    first = text[:1]
+    if first not in _BEGINS and first.isascii():
+        return None
     if _SCOPE.match(text):
         return 1
     if _SUB.match(text):
@@ -81,7 +86,7 @@ def _candidates(graph):
         if b.attributes.get("numeric_field") or len(b.text) > 192:
             continue
         text = _clean(b.text)
-        if not 2 <= len(text) <= 150 or not any(c.isalpha() for c in text):
+        if not 2 <= len(text) <= 150:
             continue
         level = _numbering(text)
         bold = "**" in b.text and b.text.strip().startswith("**") and b.text.strip().endswith("**")
@@ -93,8 +98,8 @@ def _candidates(graph):
             len(text) > 112 or text.endswith((".", ",", "。", "；", ";")) or len(text.split()) > 14
         ):
             continue
-        # The slowest question comes last, for the few lines that are left.
-        if "|" in text or _LISTED.search(text):
+        # The slowest questions come last, for the few lines that are left.
+        if "|" in text or _LISTED.search(text) or not any(c.isalpha() for c in text):
             continue
         if b.kind == "heading":
             reason = "native"
@@ -116,6 +121,8 @@ def _candidates(graph):
         }
         seen[text.casefold()] += 1
         out.append(rec)
+    if not out:
+        return out
     pages = len({b.source.get("page") for b in graph.blocks})
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
 
