@@ -157,9 +157,12 @@ def test_the_words_behind_a_wide_blank_stay_in_their_line(tmp_path):
     assert blocks(tmp_path) == texts
 
 
-def test_the_o_of_a_typewriter_is_the_sign_of_an_item(tmp_path):
+@pytest.mark.parametrize("drawn", [False, True], ids=["table without lines", "table with lines"])
+def test_the_o_of_a_typewriter_is_the_sign_of_an_item(tmp_path, drawn):
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     y = table(canvas, 760) - 30
+    if drawn:
+        canvas.grid([66, 194, 324, 454, 545], [771 - 16 * n for n in range(len(TABLE) + 1)])
     items = [
         ["The council reads the letters in the first week of March and answers", "the owners of the mills"],
         ["The clerk of the harbour sends the letters to the port"],

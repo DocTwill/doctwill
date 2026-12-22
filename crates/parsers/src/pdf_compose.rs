@@ -146,10 +146,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let bits = &self.pieces[0].bits;
         let letter = || {
             let mut bits = self.pieces.iter().flat_map(|p| &p.bits);
-            let (sign, text) = (bits.next(), bits.next());
-            sign.zip(text).is_some_and(|(sign, text)| {
-                sign.text.trim() == "o" && sign.span.is_monospace && !text.span.is_monospace
-            })
+            (bits.next().zip(bits.next())).is_some_and(|(sign, text)| circle(sign, text))
         };
         let apart = || {
             let next = bits.get(1);
@@ -164,6 +161,11 @@ impl<'a, 'b> Line<'a, 'b> {
             .and_then(|p| p.bits.last())
             .map_or("", |b| b.text.trim_end())
     }
+}
+
+/// Whether a letter is the small circle of a list in Word, an "o" in the type of a typewriter.
+fn circle(sign: &Bit, text: &Bit) -> bool {
+    sign.text.trim() == "o" && sign.span.is_monospace && !text.span.is_monospace
 }
 
 // Running text, one line at a time. Fields on one baseline form one line.
@@ -1199,7 +1201,19 @@ fn compose<'a>(
                 .take(if r < g.head { usize::MAX } else { 0 })
                 .fold(f32::MAX, f32::min);
             for (c, cell) in row.cells.iter().enumerate() {
-                for p in cell.lines.iter().filter(|p| p.level()) {
+                // The circle before an item is written as a sign, and no letter of the line then.
+                let circled = |p: &Piece| {
+                    let text = || {
+                        let lines = &row.cells.get(c + 1)?.lines;
+                        let above = |line: &Piece| line.y - p.y >= 0.4 * p.em;
+                        let line = lines.get(lines.partition_point(above))?;
+                        (p.y - line.y < 0.4 * p.em).then(|| &line.bits[0])
+                    };
+                    p.bits.len() == 1
+                        && p.bits[0].text.trim() == "o"
+                        && text().is_some_and(|text| circle(&p.bits[0], text))
+                };
+                for p in (cell.lines.iter()).filter(|p| p.level() && !circled(p)) {
                     lines.push(Placed {
                         field: (cell.x0, cell.x1),
                         gap,
