@@ -15,7 +15,7 @@ const EDGE: usize = 5;
 /// The width of the shortest line that can fill a column, in sizes of its letters.
 const SHORT: f32 = 8.;
 /// The letters that a title can have.
-const TITLE: usize = 200;
+pub(super) const TITLE: usize = 200;
 /// The points of a row of leaders. A full stop and an ellipsis are four.
 const ROW: usize = 5;
 /// The lines that an entry of a table of contents can have above the one with its number.

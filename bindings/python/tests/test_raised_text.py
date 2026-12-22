@@ -162,7 +162,9 @@ def test_raised_text_in_merged_cells(tmp_path):
         assert "Volume, m<sup>3</sup>" in packet["text"]
         for unit in packet.units:
             lines = unit["text"].split("\n")
-            assert "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            assert (
+                "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            )
     assert "Hall 7  7,000^a + 10^7" in result.chunks[0].units[0]["text"]
 
 
@@ -177,7 +179,9 @@ def test_the_brackets_of_a_name_stay(tmp_path):
     assert all(text.startswith("Volumes_(old)\n") for text in units)
 
 
-@pytest.mark.parametrize(("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")])
+@pytest.mark.parametrize(
+    ("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")]
+)
 def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, typed, tmp_path):
     rows = "".join(f"<tr><td>Hall {n}</td><td>{n},000</td></tr>" for n in range(9))
     path = tmp_path / "a.html"
@@ -187,6 +191,26 @@ def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, 
     for text in (packet["index_text"], *(unit["text"] for unit in packet.units)):
         assert text.count(typed) == 1
         assert text.count(title.split()[0]) == 1
+
+
+@pytest.mark.parametrize("columns", [8, 20, 30])
+def test_a_long_name_of_a_column_is_not_cut_in_an_exponent(columns, tmp_path):
+    name = "CO<sub>2</sub> emission of plant {} in all of its years in 10<sup>12</sup> tons".format
+    head = "".join(f"<th>{name(n)}</th>" for n in range(columns))
+    rows = (f"<td>row {n}</td>" + f"<td>text {n}</td>" * (columns - 1) for n in range(40))
+    path = tmp_path / "wide.html"
+    path.write_text(f"<table><tr>{head}</tr>{''.join(f'<tr>{row}</tr>' for row in rows)}</table>")
+    [result] = doctwill.ingest(path)
+    texts, shortened = [], 0
+    for packet in result.chunks:
+        texts += [(packet["text"], True), (packet["index_text"], False)]
+        for unit in packet.units:
+            texts += [(unit["text"], False), (unit.get("excerpt") or "", True)]
+    for text, tags in texts:
+        shortened += "…" in text
+        rest = re.sub("CO<sub>2</sub>|10<sup>12</sup>" if tags else r"CO2|10\^12", "", text)
+        assert not re.search(r"[<>^_]|10(?! )", re.sub(r"(row|text|plant) \d+", "", rest)), text
+    assert shortened
 
 
 @pytest.mark.parametrize("make", [docx, xml_2003, html, rtf])

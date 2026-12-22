@@ -233,7 +233,7 @@ fn xml_values_are_html_only_where_their_place_says_so() {
     for text in [
         "description: Price **12** EUR",
         "**/rss/channel/item/encoded**\n\nRain  \nnow",
-        "note: Price <b>13</b> EUR",
+        "note: Price \\<b>13\\</b> EUR",
         "body: Hello **you**",
     ] {
         assert!(doc.content.contains(text), "{text}\n{}", doc.content);
