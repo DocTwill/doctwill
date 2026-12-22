@@ -250,6 +250,21 @@ fn closing(text: &str) -> Option<char> {
     }
 }
 
+/// Signs that fill the left half of a square of their own. What follows can
+/// stand in the other half: ［1，2］.
+fn half_filled(c: char) -> bool {
+    "，、。．；：！？）］｝〕〉》」』】".contains(c)
+}
+
+/// Whether a run is one sign in a square of its own.
+fn square(run: &Run) -> bool {
+    let mut signs = run.text.chars();
+    let sign = |c: char| !c.is_alphanumeric() && !unseen(c) && !half_filled(c);
+    run.right - run.left > run.size * 0.9
+        && signs.next().is_some_and(sign)
+        && signs.next().is_none()
+}
+
 fn slash(c: char) -> bool {
     matches!(c, '/' | '\u{2044}' | '\u{2215}')
 }
@@ -556,11 +571,23 @@ pub(crate) fn find(spans: &[TextSpan], after: &HashMap<usize, f32>) -> Option<Sc
             let run = &all[i];
             if let Some(group) = &mut last {
                 let own = &all[group.runs.start];
-                let gap = (run.left - group.right) / own.size;
+                let mut gap = (run.left - group.right) / own.size;
+                if gap < 0.0 && all[i - 1].text.ends_with(half_filled) {
+                    gap = (gap + 0.5).min(0.0);
+                }
                 let other = (run.size - own.size).abs() / own.size;
                 let touch = between(gap, TOUCH) && other <= BESIDE;
-                let parted = || rows.parted(&all, run.row, (group.right, run.left), own.size);
-                if touch || other <= ALIKE && between(gap, WITHIN) && !parted() {
+                // The ink of a sign can stand in the middle of its square, with a
+                // lowered run before it: Cl₃·6H₂O.
+                let boxed = square(run);
+                let start = match boxed {
+                    true => (run.left + run.right) * 0.5,
+                    false => run.left,
+                };
+                let parted = || rows.parted(&all, run.row, (group.right, start), own.size);
+                if touch && !(boxed && parted())
+                    || other <= ALIKE && between(gap, WITHIN) && !parted()
+                {
                     group.runs.end = i + 1;
                     group.right = group.right.max(run.right);
                     group.size = group.size.max(run.size);
@@ -871,6 +898,39 @@ mod tests {
             (true, "2".into(), "cm1andxi[2]".into()),
         ];
         assert_eq!(shown(&set), wanted);
+    }
+
+    #[test]
+    fn signs_in_a_square_of_their_own_part_no_run() {
+        let square = |mut spans: Vec<TextSpan>, signs: &[usize]| {
+            for &i in signs {
+                spans[i].bbox.width = spans[i].font_size;
+            }
+            spans
+        };
+        // The digit stands in the half of the square that the comma leaves.
+        let note = page(&[
+            ("化学", 10., 0., 0.),
+            ("［", 5., 4., -1.3),
+            ("1", 5., 4., 2.1),
+            ("，", 5., 4., 0.2),
+            ("2", 5., 4., 0.3),
+            ("］", 5., 4., -0.6),
+        ]);
+        let note = shown(&square(note, &[1, 3, 5]));
+        assert_eq!(note, [(true, "［1，2］".into(), "化学[12]".into())]);
+        // The square of the dot begins under the digit, its ink behind it.
+        let water = page(&[
+            ("FeCl", 10., 0., 0.),
+            ("3", 5., -2., 0.),
+            ("·", 10., 0., -2.),
+            ("6H", 10., 0., 6.),
+        ]);
+        let water = find(&square(water, &[2]), &HashMap::new()).unwrap();
+        assert_eq!(
+            (water.text.as_str(), water.runs[0].after.as_str()),
+            ("FeCl36H\n", "")
+        );
     }
 
     #[test]
