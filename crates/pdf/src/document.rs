@@ -20836,9 +20836,11 @@ fn bars_deny(
 
 /// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
 /// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
+/// Two numbers side by side tell nothing: they are one number in groups, or two values.
 ///
 /// Modified by DocTwill: this function is new.
 fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
+    let word = |span: &TextSpan| span.text.contains(char::is_alphabetic);
     let (mut pairs, mut cut) = (0, 0);
     for row in &table.rows {
         let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
@@ -20852,6 +20854,9 @@ fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
                 .iter()
                 .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
             if let (Some(last), Some(first)) = (last, first) {
+                if !word(last) && !word(first) {
+                    continue;
+                }
                 let size = last.font_size.max(first.font_size);
                 pairs += 1;
                 cut += usize::from(
@@ -22886,5 +22891,61 @@ mod resolving_tests {
         assert!(broken.is_err());
         assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
         assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
+    }
+}
+
+#[cfg(test)]
+mod plain_text_tests {
+    #[test]
+    fn the_slant_of_a_letter_is_no_blank_where_the_font_changes() {
+        // TeX adds the slant of f behind it, and half a point behind an index. Beside a word
+        // it is a blank. Each piece: the gap before it, its font and size, how high it stands.
+        let pieces = [
+            (0.0, "F1", 10.0, 0.0, "The map "),
+            (0.0, "F2", 10.0, 0.0, "f"),
+            (1.1, "F1", 10.0, 0.0, "["),
+            (0.0, "F2", 10.0, 0.0, "x"),
+            (0.0, "F2", 7.0, -1.5, "i"),
+            (0.9, "F1", 10.0, 0.0, ", 0] is k"),
+            (0.3, "F2", 7.0, -1.5, "j"),
+            (-1.554, "F1", 7.0, 3.6, "n"),
+            (0.9, "F1", 10.0, 0.0, "; the sin"),
+            (1.2, "F2", 10.0, 0.0, "mu"),
+            (2.5, "F1", 10.0, 0.0, "is odd"),
+        ];
+        let width = |letter: u8| match letter {
+            b'i' | b'j' | b'l' => 222.0,
+            b' ' | b'f' | b't' | b'r' => 278.0,
+            _ => 556.0,
+        };
+        let (mut content, mut x) = (String::new(), 72.0);
+        for (gap, font, size, rise, text) in pieces {
+            x += gap;
+            let y = 700.0 + rise;
+            content += &format!("BT /{font} {size} Tf {x:.2} {y:.2} Td ({text}) Tj ET\n");
+            x += text.bytes().map(width).sum::<f64>() * size / 1000.0;
+        }
+        let widths: String = (32..127).map(|c| format!("{} ", width(c))).collect();
+        let font = |name: &str| {
+            format!(
+                "<</Type/Font/Subtype/Type1/BaseFont/{name}/Encoding/WinAnsiEncoding\
+                 /FirstChar 32/LastChar 126/Widths[{widths}]>>"
+            )
+        };
+        let pdf = super::tree_tests::from_objects(&[
+            "<</Type/Catalog/Pages 2 0 R>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R\
+             /Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+                .into(),
+            format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            font("Usual"),
+            font("Slanted"),
+        ]);
+        let text = pdf.body_text(0).unwrap();
+        assert_eq!(text.trim(), "The map f[xi, 0] is kjn; the sin mu is odd");
     }
 }
