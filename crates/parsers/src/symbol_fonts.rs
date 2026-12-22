@@ -20,6 +20,26 @@ pub(crate) fn known_to_word(name: &str) -> bool {
     NAMES.into_iter().any(same)
 }
 
+/// Whether there is a symbol font of exactly this name, which draws its signs for letters too. For any
+/// other name, such as `Wingdings2`, Word takes another font. That one has letters, unless the file says
+/// that it holds symbols.
+pub(crate) fn exists(name: &str) -> bool {
+    const NAMES: [&str; 11] = [
+        "Symbol",
+        "Wingdings",
+        "Wingdings 2",
+        "Wingdings 3",
+        "Webdings",
+        "WP TypographicSymbols",
+        "WP MathA",
+        "ZapfDingbats",
+        "Zapf Dingbats",
+        "ITC Zapf Dingbats",
+        "Monotype Sorts",
+    ];
+    NAMES.iter().any(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// What a code shows in a font that is not listed here. A font of letters has a letter there, but the
 /// bullets and the arrowhead of lists keep the look of Symbol and Wingdings when somebody changes the font.
 /// Of the signs of another symbol font only the blank is known.

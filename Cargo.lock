@@ -915,6 +915,7 @@ dependencies = [
 name = "doctwill-python"
 version = "0.3.2"
 dependencies = [
+ "bytes",
  "doctwill",
  "foldhash",
  "mimalloc",

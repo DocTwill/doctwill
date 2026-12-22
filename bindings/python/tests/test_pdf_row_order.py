@@ -6,6 +6,8 @@ import re
 
 import doctwill
 import pytest
+from test_pdf_order import t, width
+from test_pdf_tagged_runs import tagged_page
 
 
 def report(path, *, angle=0, order="row", heading=True, count=12):
@@ -623,3 +625,71 @@ def test_row_order_preserves_touching_identifiers_across_font_switches(tmp_path)
     assert "bufToInt 64" not in out, out
     assert "bufio.NewReader(r0)" in out, out
     assert "bufio . NewReader" not in out, out
+
+
+@pytest.mark.parametrize("pitch", [12, 17, 24])
+def test_the_rows_of_a_tagged_statement_are_no_paragraph_for_each_value(tmp_path, pitch):
+    """A sheet that stands in a Word file as a drawing is one element. Its values are painted row by row."""
+    rows = [
+        ["", "2018", "2017", "2016", "2015"],
+        ["Interest and fees", "-18", "0", "0", "0"],
+        ["Other income", "1.016", "865", "1.642", "2.695"],
+        ["Staff and office", "-7.208", "-3.092", "-2.856", "-2.906"],
+        ["Result before tax", "-6.527", "-2.527", "-1.364", "-211"],
+        ["Employees", "5", "3", "4", "4"],
+        ["Capital required", "1.881", "-", "-", "-"],
+    ]
+    sheet = [
+        t(300 + 60 * column - width(text) if column else 72, 100 + pitch * line, text)
+        for line, row in enumerate(rows)
+        for column, text in enumerate(row)
+        if text
+    ]
+    note = "The group was founded in the spring of 2002."
+    elements = [t(72, 60, "Key figures of the group"), b"".join(sheet), t(72, 130 + pitch * len(rows), note)]
+    data = b"".join(b"/P <</MCID %d>> BDC\n%sEMC\n" % element for element in enumerate(elements))
+    doc = doctwill.load(tagged_page(tmp_path / "sheet.pdf", data, range(3)))
+    assert tables(doc.content) == [rows]
+    assert doc.content.startswith("Key figures of the group\n") and doc.content.endswith(note)
+
+
+@pytest.mark.parametrize("sizes", [(28, 14, 6), (24, 12, 3)])
+def test_two_titles_beside_each_other_leave_the_rows_whole(tmp_path, sizes):
+    """The name of the maker and that of the product stand at the two margins of a data sheet."""
+    sheet = [
+        ("", ["The card meets the rules of all countries", "in which the notebook is sold."]),
+        ("Antenna type", ["Two antennas with a wide range stand in the", "frame of the display"]),
+        ("Form factor", ["Short card of 30 mm"]),
+        ("Dimensions", ["1. Kind 22: 2.3 x 22.0 x 30.0 mm", "2. Kind 12: 1.7 x 12.0 x 16.0 mm"]),
+        ("Weight", ["1. Kind 22: 2.8 g", "2. Kind 12: 1.3 g"]),
+        ("Voltage", ["3.3 V, 9 % more or less"]),
+        ("Temperature", ["Running|14 to 158 F", "Stored|-40 to 176 F"]),
+        ("Humidity", ["Running|10 to 90 %", "Stored|5 to 95 %"]),
+        ("Altitude", ["Running|0 to 10,000 ft", "Stored|0 to 50,000 ft"]),
+        ("Light", ["Amber: radio off", "Dark: radio on"]),
+    ]
+    large, small, drop = sizes
+    path = tmp_path / "sheet.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    page.setFont("Helvetica", large)
+    page.drawString(27, 743, "QuickSpecs")
+    page.setFont("Helvetica-Bold", small)
+    page.drawRightString(567, 743 - drop, "Dragonfly Notebook")
+    page.setFont("Helvetica", 14)
+    page.drawString(27, 705, "Technical Specifications")
+    top = 680
+    for label, lines in sheet:
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(140, top, label)
+        for line in lines:
+            for x, text in zip((257, 364), line.split("|"), strict=False):
+                page.setFont("Helvetica-Bold" if "|" in line and x == 257 else "Helvetica", 9)
+                page.drawString(x, top, text)
+            top -= 14
+        top -= 4
+    page.save()
+    text = doctwill.load(path).content
+    assert text.startswith("# QuickSpecs\n\n## Dragonfly Notebook\n\n## Technical Specifications\n")
+    words = " ".join(text.replace("|", " ").split())
+    for label, lines in sheet:
+        assert f"{label} {lines[0].replace('|', ' ')}".strip() in words
