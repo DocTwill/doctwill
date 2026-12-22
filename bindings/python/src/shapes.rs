@@ -211,18 +211,32 @@ fn paragraphs(body: Element<'_, '_>) -> String {
     text
 }
 
+/// The outline of a part. Nothing for one with names of the strict edition of the standard, which
+/// `_deck.py` translates.
+fn transitional(xml: &[u8]) -> Option<String> {
+    let text = String::from_utf8(outline(xml)?).ok()?;
+    (!text.contains("purl.oclc.org")).then_some(text)
+}
+
 /// Whether a slide shows, as it says itself, and the shapes that stand directly on it.
 pub(super) fn of_slide(xml: &[u8]) -> Option<(Option<String>, Vec<Shape>)> {
-    let text = String::from_utf8(outline(xml)?).ok()?;
-    // `_deck.py` translates the names of the strict edition of the standard.
-    if text.contains("purl.oclc.org") {
-        return None;
-    }
+    let text = transitional(xml)?;
     let part = Document::parse(&text).ok()?;
     let root = part.root_element();
     let mut trees = all(root, P, "cSld").flat_map(|data| all(data, P, "spTree"));
     let found = trees.next().map_or(Some(Vec::new()), shapes)?;
     Some((root.attribute("show").map(Into::into), found))
+}
+
+/// The links to the slides that a presentation lists, in its order. Nothing for any other part.
+pub(super) fn slides(xml: &[u8]) -> Option<Vec<Option<String>>> {
+    let text = transitional(xml)?;
+    let part = Document::parse(&text).ok()?;
+    let root = part.root_element();
+    let slides = all(root, P, "sldIdLst").flat_map(|list| all(list, P, "sldId"));
+    let links = slides.map(|slide| slide.attribute((R, "id")).map(Into::into));
+    root.has_tag_name((P, "presentation"))
+        .then(|| links.collect())
 }
 
 /// The name, kind and target of each link of a part, and whether it leads out of the package.

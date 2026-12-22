@@ -577,11 +577,14 @@ class Presentation:
         main = self._package.related_by("", "officeDocument")
         if main is None:
             raise KeyError("The package names no main document.")
-        root = self._package.xml(main)
-        if root.tag != _P + "presentation":
-            raise ValueError("The package holds no presentation.")
         self._main = main
-        self._ids = [s.get(_R + "id") for s in root.findall(f"{_P}sldIdLst/{_P}sldId")]
+        found = self._package._native("read_slides", main)
+        if found is None:
+            root = self._package.xml(main)
+            if root.tag != _P + "presentation":
+                raise ValueError("The package holds no presentation.")
+            found = None, [s.get(_R + "id") for s in root.findall(f"{_P}sldIdLst/{_P}sldId")]
+        self._ids = found[1]
 
     @property
     def slides(self) -> Iterator[Slide]:

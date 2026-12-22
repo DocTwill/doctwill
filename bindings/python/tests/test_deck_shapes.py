@@ -203,6 +203,50 @@ def test_the_links_of_a_part_are_as_elementtree_gives_them(links):
         ]
 
 
+P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+LISTED = f"""<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldMasterIdLst><p:sldMasterId r:id="m"/></p:sldMasterIdLst>
+<p:sldIdLst><p:sldId id="256" r:id="a"/><p:sldId id="257"/><p:other r:id="x"/><p:sldId r:id="b"/></p:sldIdLst>
+</p:presentation>"""
+STRICT_SLIDE = '<q:sldId xmlns:q="http://purl.oclc.org/ooxml/presentationml/main" r:id="c"/>'
+STRICT_LINK = '<p:sldId xmlns:s="http://purl.oclc.org/ooxml/officeDocument/relationships" s:id="c"/>'
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "ids", "native"),
+    [
+        ("", "", ["a", None, "b"], True),
+        (
+            "<p:sldIdLst>",
+            '<p:sldIdLst><p:sldId r:id="0"/></p:sldIdLst><p:sldIdLst>',
+            ["0", "a", None, "b"],
+            True,
+        ),
+        ("<p:sldIdLst>", "<p:sldIdLst/><p:o>", None, False),
+        ("sldIdLst>", "sldLst>", [], True),
+        ('<p:sldId id="257"/>', STRICT_SLIDE, ["a", "c", "b"], False),
+        ('<p:sldId id="257"/>', STRICT_LINK, ["a", "c", "b"], False),
+        ('<p:sldId id="257"/>', '<!-- c --><p:sldId r:id="c"/>', ["a", "c", "b"], False),
+        ("p:presentation", "p:sld", None, False),
+        ("</p:presentation>", "", None, False),
+    ],
+)
+def test_the_slides_of_a_presentation_are_as_elementtree_gives_them(old, new, ids, native, monkeypatch):
+    links = f"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="a" Type="{R}/officeDocument" Target="p.xml"/></Relationships>"""
+    data = _packed({"_rels/.rels": links, "p.xml": LISTED.replace(old, new) if old else LISTED})
+
+    def answer():
+        try:
+            return _deck.Presentation(io.BytesIO(data))._ids
+        except ValueError:
+            return None
+
+    assert (_deck._Package(io.BytesIO(data))._native("read_slides", "p.xml") is not None) == native
+    assert answer() == ids
+    monkeypatch.setattr(_deck._Package, "_native", lambda self, read, name: None)
+    assert answer() == ids
+
+
 def _outlined(data, monkeypatch, *names):
     """The shapes of a deck, with these ways of the native reader closed."""
     with monkeypatch.context() as patch:
@@ -258,12 +302,12 @@ def test_a_deck_with_layouts_reads_the_same_either_way(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(_deck._Package, "xml", lambda self, name: parsed.append(name) or xml(self, name))
         found = _outlined(data, monkeypatch)
-    # Only the list of slides is made a tree of objects.
-    assert set(parsed) == {"ppt/p.xml"}
+    # No part is made a tree of objects.
+    assert parsed == []
     assert found[0][0][2][0][0][3] == [3, 4, 25400, 1] and len(found[0]) == 2
-    assert _outlined(data, monkeypatch, "read_shapes") == found
-    assert _outlined(data, monkeypatch, "read_links") == found
-    assert _outlined(data, monkeypatch, "read_shapes", "read_links", "read_outline") == found
+    for closed in ("read_shapes", "read_links", "read_slides"):
+        assert _outlined(data, monkeypatch, closed) == found
+    assert _outlined(data, monkeypatch, "read_shapes", "read_links", "read_slides", "read_outline") == found
 
 
 def test_notes_pictures_and_groups_of_a_deck_either_way(monkeypatch):

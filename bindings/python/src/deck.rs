@@ -179,6 +179,20 @@ impl Archive {
         })
     }
 
+    /// The size of the main part, and the links to the slides. Nothing if a parser has to see it.
+    fn read_slides(
+        &mut self,
+        py: Python<'_>,
+        name: &str,
+        limit: u64,
+    ) -> Option<(usize, Vec<Option<String>>)> {
+        let at = self.index(name)?;
+        py.detach(|| {
+            let bytes = self.read(at, limit)?;
+            Some((bytes.len(), shapes::slides(&bytes)?))
+        })
+    }
+
     /// The size of a list of links, and the links. Nothing if a parser has to see the list.
     fn read_links(&mut self, py: Python<'_>, name: &str, limit: u64) -> Option<(usize, Vec<Link>)> {
         let at = self.index(name)?;
