@@ -158,6 +158,8 @@ pub fn passages(
     let mut tables = doc.tables.iter().enumerate().peekable();
     let aside = doc.aside();
     let mut next = 0;
+    // Where the block before stands, of those that a passage shows.
+    let mut before: Option<&Source> = None;
     while let Some(block) = doc.blocks.get(next) {
         let i = next;
         next += 1;
@@ -167,10 +169,15 @@ pub fn passages(
         let plain = doc
             .plain_text(i)
             .ok_or_else(|| Error::Invalid("invalid block offsets".into()))?;
-        if i > 0 && !same_area(&doc.blocks[i - 1].source, &block.source) {
+        // The sign of a picture that nobody described.
+        if block.kind == Kind::Image && plain.is_empty() {
+            continue;
+        }
+        if before.is_some_and(|before| !same_area(before, &block.source)) {
             boundary += 1;
             headings.clear();
         }
+        before = Some(&block.source);
         while tables
             .next_if(|(_, t)| t.start_block < i || t.end_block <= t.start_block)
             .is_some()
@@ -211,6 +218,7 @@ pub fn passages(
                 headings.clear();
             }
             next = table.end_block;
+            before = doc.blocks.get(next - 1).map(|last| &last.source);
             continue;
         }
         if let Some(level) = block.level {

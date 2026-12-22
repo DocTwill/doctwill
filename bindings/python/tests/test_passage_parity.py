@@ -37,8 +37,13 @@ _TAG = re.compile(r"</?(?:table|tr|td|th|br|sup)\b[^>]*>")
 _WORD = re.compile(r"\d+|[^\W\d_]+")
 
 
+# A passage shows the description of a picture without the sign around it.
+_SIGN = re.compile(r"<!-- picture(?:: (.*?))? -->")
+
+
 def words(s):
-    return Counter(_WORD.findall(html.unescape(_TAG.sub(" ", s.removeprefix("```json\n")))))
+    s = _SIGN.sub(lambda sign: sign[1] or "", s.removeprefix("```json\n"))
+    return Counter(_WORD.findall(html.unescape(_TAG.sub(" ", s))))
 
 
 def check(path, visible, hidden=(), *, size=4096):

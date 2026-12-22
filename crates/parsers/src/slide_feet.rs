@@ -53,6 +53,11 @@ impl Feet {
             return;
         }
         self.blocks += blocks.len();
+        self.again(slide, place, &line, blocks);
+    }
+
+    /// Take note of words that an earlier slide has said.
+    pub(crate) fn again(&mut self, slide: usize, place: &str, line: &str, blocks: Range<usize>) {
         self.aside.push(json!({
             "slide": slide, "place": place, "text": line,
             "start_block": blocks.start, "end_block": blocks.end,

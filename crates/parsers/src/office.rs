@@ -65,7 +65,11 @@ pub(crate) use text::{comment_marker, note};
 mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
-use crate::{charts::Exchange, services::Session};
+use crate::{
+    charts::Exchange,
+    picture_signs::{Sign, Signs},
+    services::Session,
+};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
 use joined::Joined;
 use office_oxide::{
@@ -167,6 +171,8 @@ fn read(
     let mut chunks = altchunk::Chunks::default();
     let mut even = false;
     let mut master_bullets = Vec::new();
+    // The pictures of each slide.
+    let mut pages = Vec::new();
     let mut media = crate::media_files::Inventory::new(session);
     if matches!(
         format,
@@ -386,13 +392,14 @@ fn read(
         }
         if format == Format::Pptx {
             let mut hidden = slides::Concealed::default();
-            let parts = slides::arrange(
+            let (parts, pictures) = slides::arrange(
                 &mut package,
                 &mut skipped,
                 &mut hidden,
                 &mut media,
                 &out.limits,
             )?;
+            pages = pictures;
             exchange!(parts);
             if session.notes.is_some() {
                 master_bullets = bullets::notes_master(&mut package);
@@ -796,6 +803,11 @@ fn read(
     session.notes.iter_mut().for_each(Vec::clear);
     let mut heard = 0;
     let mut feet = crate::slide_feet::Feet::default();
+    // Where a slide has no place among them, the pictures of all of them are not known. The text of the
+    // masters comes after the slides.
+    let known = count == Some(pages.len());
+    let shown = |(section, page): (&Section, _)| (!section.hidden).then_some(page);
+    let mut signs = Signs::new((ir.sections.iter().zip(pages).map(shown)).filter(|_| known));
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         deck_pictures.put(index, &mut section.elements);
@@ -835,6 +847,9 @@ fn read(
                 .elements
                 .retain(|e| !matches!(e, Element::Endnote(_)));
         }
+        if slides {
+            pictures::unframe(&mut section.elements);
+        }
         pictures::describe(&mut section.elements, slides);
         if count.is_some_and(|count| index < count) {
             feet.part(&mut section.elements, origins.get_mut(index));
@@ -861,6 +876,7 @@ fn read(
             None
         };
         let (before, aside) = (out.doc.blocks.len(), feet.blocks);
+        let mut bare = 0;
         let mut ids = origins.get(index).into_iter().flatten();
         let holds = if writer.waits() {
             text::holds(&section.elements)
@@ -894,9 +910,24 @@ fn read(
             }
             let source = location.clone().unwrap_or(Source::Element { element });
             let start = out.doc.blocks.len();
-            render(out, session, &mut writer, item, source)?;
+            let id = ids.next().copied().flatten();
+            if slides
+                && !session.media()
+                && let Element::Image(image) = &item
+            {
+                let words = image.alt_text.clone();
+                let sign = signs.of(index, id, words.as_deref());
+                bare += picture(out, session, &mut writer, item, source, sign)?;
+                if sign == Sign::Said {
+                    // The words of a logo say nothing about a second slide.
+                    let blocks = start..out.doc.blocks.len();
+                    feet.again(index + 1, "picture", &words.unwrap_or_default(), blocks);
+                }
+            } else {
+                render(out, session, &mut writer, item, source)?;
+            }
             feet.element(index + 1, at, start..out.doc.blocks.len());
-            if let Some(&Some(id)) = ids.next()
+            if let Some(id) = id
                 && out.doc.blocks.len() > start
             {
                 // Element ranges include every paragraph in a text box and every row of a chart.
@@ -918,7 +949,7 @@ fn read(
             session.read_media(out, index + 1)?;
         }
         // A slide that says only what the feet of others say has no text of its own.
-        let own = out.doc.blocks.len() - before - (feet.blocks - aside);
+        let own = out.doc.blocks.len() - before - bare - (feet.blocks - aside);
         if count.is_some_and(|count| index < count) && own == 0 {
             silent.slide(index + 1, shows);
         }
@@ -926,6 +957,9 @@ fn read(
     margins.end(out, session, &mut writer)?;
     if kind == Office::Docx {
         session.read_media(out, 0)?;
+    }
+    if slides && out.unsign() {
+        shape_ids.clear();
     }
     feet.report(out);
     if !shape_ids.is_empty() {
@@ -962,6 +996,43 @@ fn tree(
         }
         None => Ok(ir),
     }
+}
+
+/// A picture of a slide: its sign, and the words of a drawing that says them itself. The number of
+/// signs that say nothing but that there is a picture.
+fn picture(
+    out: &mut Builder,
+    session: &mut Session,
+    writer: &mut text::Writer,
+    mut item: Element,
+    source: Source,
+    sign: Sign,
+) -> Result<usize> {
+    let (mut drawing, mut words, mut linked) = (None, String::new(), false);
+    if let Element::Image(image) = &mut item {
+        let data = image.data.take();
+        drawing = data.filter(|data| crate::pictures::is_metafile(data));
+        words = image.alt_text.clone().unwrap_or_default();
+        linked = image.source_url.is_some();
+    }
+    let shown = writer.markdown(&mut item);
+    let shown = shown.trim();
+    if linked && !shown.is_empty() {
+        // The address of a picture that lies elsewhere is a sign of its own.
+        out.block(shown, Kind::Text, source.clone(), None)?;
+        out.escaped();
+    } else if !words.is_empty() {
+        out.picture(&words, shown, source.clone())?;
+    }
+    let start = out.doc.blocks.len();
+    if let Some(data) = drawing {
+        crate::media::drawn(out, session, source.clone(), &data)?;
+    }
+    let bare = sign == Sign::Place && shown.is_empty() && out.doc.blocks.len() == start;
+    if bare {
+        out.picture("", "", source)?;
+    }
+    Ok(usize::from(bare))
 }
 
 fn render(

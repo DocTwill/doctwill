@@ -32,10 +32,10 @@ def png(*alphas):
     )
 
 
-def jpeg():
+def jpeg(size=(64, 64)):
     image = pytest.importorskip("PIL.Image")
     out = io.BytesIO()
-    image.new("RGB", (64, 64), "navy").save(out, "JPEG")
+    image.new("RGB", size, "navy").save(out, "JPEG")
     return out.getvalue()
 
 
@@ -69,8 +69,8 @@ def moved(*numbers):
     return f"<p:timing><p:tnLst><p:par>{targets}</p:par></p:tnLst></p:timing>"
 
 
-def slides(*shapes, image=None, timing=""):
-    data = deck(*shapes)
+def slides(*shapes, image=None, timing="", master=""):
+    data = deck(*shapes, master=master)
     size = f'<p:sldSz cx="{WIDTH}000" cy="{HEIGHT}000"/></p:presentation>'
     data = replaced(data, "ppt/presentation.xml", lambda xml: xml.replace("</p:presentation>", size))
     for at in range(1, len(shapes) + 1):
@@ -92,6 +92,11 @@ def moved_group(place, *members):
     inner = f'<a:chOff x="0" y="0"/><a:chExt cx="{WIDTH}000" cy="{HEIGHT}000"/></a:xfrm>'
     own = frame(place).replace("</a:xfrm>", inner)
     return group(*members).replace("<p:grpSpPr/>", f"<p:grpSpPr>{own}</p:grpSpPr>")
+
+
+def words(doc):
+    """The text of a deck without the signs of its pictures."""
+    return doc.content.replace("<!-- picture -->", "").strip()
 
 
 HIDDEN = {
@@ -304,7 +309,7 @@ def test_words_that_hang_out_of_their_frame_show(shapes):
 )
 def test_words_that_do_not_come_out_of_the_cover_stay_out(shapes):
     doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
-    assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1}
+    assert words(doc) == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1}
 
 
 def test_what_stands_beside_the_slide_says_nothing():
@@ -325,13 +330,13 @@ def test_the_last_of_many_placeholders_is_found_as_fast_as_the_first(where):
     many = 30_000
     # The numbers and words differ, so that the parts do not deflate too well to be read.
     prompts = [shape("", (0, 0, 10, 10), kind=f'body" idx="{number}') for number in range(1, many)]
-    words = "".join(shape(f"LEAK {n}", kind=f'body" idx="{many}') for n in range(many))
+    leaks = "".join(shape(f"LEAK {n}", kind=f'body" idx="{many}') for n in range(many))
     dates = "".join(shape("", kind=f'dt" idx="{number}') for number in range(1, many))
 
     def spent(first):
         if where == "layout":
             asked = shape("", BOX, kind=f'body" idx="{many}')
-            data, part = slides(words + picture(OVER) + shape("SEEN", BOX)), "slideLayouts/slideLayout1.xml"
+            data, part = slides(leaks + picture(OVER) + shape("SEEN", BOX)), "slideLayouts/slideLayout1.xml"
         else:
             # Every date of the layout looks for the date of the master.
             asked, part = shape("", BOX, kind="dt"), "slideMasters/slideMaster1.xml"
@@ -350,7 +355,7 @@ def test_the_last_of_many_placeholders_is_found_as_fast_as_the_first(where):
             doc = read(data, "a.pptx")
             seconds.append(time.process_time() - start)
         # The words stand where the placeholder asked for does, and that is under the picture.
-        assert doc.content == "SEEN" and not doc.warnings
+        assert words(doc) == "SEEN" and not doc.warnings
         return min(seconds)
 
     assert spent(first=False) < 3 * spent(first=True)
