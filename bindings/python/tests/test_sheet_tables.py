@@ -77,6 +77,10 @@ def book(path, rows, *, bold=(), hide_rows=(), hide_columns=(), then=None):
         (-2.5, "[Red][<0]0.00;[Blue]0.00", "-2.50"),
         (1.5, "# ?/?", "1 1/2"),
         (7, "000", "007"),
+        # A slash in quotes or behind a backslash is text, not the bar of a fraction.
+        (20260314, "0000\\/00\\/00", "2026/03/14"),
+        (20260314, '0000"/"00"/"00', "2026/03/14"),
+        (-1234, '00\\/00_);(00"/"00)', "(12/34)"),
     ],
 )
 def test_displayed_number(tmp_path, value, code, shown):
@@ -890,7 +894,7 @@ def test_merges_count_only_what_shows(tmp_path):
     def merge(wb, s):
         s.merge_range("A1:E1", "Title")
         s.merge_range("A2:A6", "Group")
-        s.merge_range("C7:E7", "behind a hidden origin")
+        s.merge_range("C7:E7", "from a hidden column on")
 
     rows = {n: [None, f"b{n}", f"c{n}", f"d{n}", f"e{n}"] for n in range(2, 7)} | {7: ["end"]}
     doc = book(tmp_path / "t.xlsx", rows, hide_rows=(4,), hide_columns="C", then=merge)
@@ -899,9 +903,10 @@ def test_merges_count_only_what_shows(tmp_path):
     assert table["merges"] == [
         {"row": 1, "column": 1, "rowspan": 1, "colspan": 4},
         {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+        {"row": 6, "column": 3, "rowspan": 1, "colspan": 2},
     ]
-    assert "c2" not in doc.content and "b4" not in doc.content and "behind" not in doc.content
-    assert cells(doc)[2, 3] == "d2"
+    assert "c2" not in doc.content and "b4" not in doc.content
+    assert cells(doc)[2, 3] == "d2" and cells(doc)[6, 3] == "from a hidden column on"
 
 
 # ---------------------------------------------------------------- tables beside each other
