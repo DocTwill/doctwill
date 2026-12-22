@@ -3264,9 +3264,9 @@ pub struct TextExtractor<'doc> {
     xobject_depth: u32,
     /// Number of XObjects decoded on this page (for budget limiting)
     xobject_decode_count: u32,
-    /// Number of decoded forms for which replay on the next page read
-    /// emits the same sequence and leaves the same state in the caller.
-    replayable_forms: u32,
+    /// Whether a form could not be read in full. A page with such a form is
+    /// read again: the next reading may find what this one missed.
+    form_failed: bool,
     /// Configuration for text extraction heuristics
     config: TextExtractionConfig,
     /// Configuration for span merging behavior
@@ -3442,7 +3442,7 @@ impl<'doc> TextExtractor<'doc> {
             cached_xobject_refs: HashMap::new(),
             xobject_depth: 0,
             xobject_decode_count: 0,
-            replayable_forms: 0,
+            form_failed: false,
             config,
             merging_config: SpanMergingConfig::default(),
             current_mcid: None,
@@ -4045,7 +4045,7 @@ impl<'doc> TextExtractor<'doc> {
     /// the single replacement once, before TJ positions split the word.
     /// A missing entry, a second nonempty one or an ordinary LTR string
     /// still follows the normal decoding path.
-    fn rtl_replacement<'a>(&mut self, strings: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    fn rtl_replacement<'a>(&self, strings: impl Iterator<Item = &'a [u8]>) -> Option<String> {
         let font = self.state_stack.current().font.as_deref()?;
         let map = font.to_unicode.as_ref()?.get()?;
         if map.empty_sources.is_empty() {
@@ -4088,11 +4088,6 @@ impl<'doc> TextExtractor<'doc> {
             word.pop();
             word.insert(0, ' ');
         }
-        // Like ActualText, the replacement takes a separate character
-        // cursor. The span pass neither draws those characters nor
-        // advances its speculative glyph cursor through the source.
-        // A partial capture must never reach the page character cache.
-        self.discard_glyphs();
         Some(word)
     }
 
@@ -7780,6 +7775,11 @@ impl<'doc> TextExtractor<'doc> {
                         // that fired on the first Tj. Advance positioning so
                         // any later, OUTER-scope show-text lands correctly,
                         // but emit nothing.
+                        self.capture_glyphs(|this| {
+                            this.advance_position_for_string(&text)?;
+                            this.stretch_replacement();
+                            Ok(())
+                        });
                         let w = self.advance_position_for_string(&text)?;
                         if let Some(ref mut buffer) = self.tj_span_buffer {
                             buffer.accumulated_width += w;
@@ -7812,6 +7812,11 @@ impl<'doc> TextExtractor<'doc> {
                                 buffer.append_replacement(&actual_text);
                             }
                         }
+                        self.capture_glyphs(|this| {
+                            this.show_replacement(&actual_text, |this| {
+                                this.advance_position_for_string(&text).map(drop)
+                            })
+                        });
                         // Advance position for the original text (to maintain layout)
                         let w = self.advance_position_for_string(&text)?;
                         if let Some(ref mut buffer) = self.tj_span_buffer {
@@ -7879,6 +7884,9 @@ impl<'doc> TextExtractor<'doc> {
                         {
                             for e in &array[..first] {
                                 if let TextElement::Offset(offset) = e {
+                                    self.capture_glyphs(|this| {
+                                        this.advance_position_for_offset(*offset)
+                                    });
                                     self.advance_position_for_offset(*offset)?;
                                 }
                             }
@@ -7913,7 +7921,26 @@ impl<'doc> TextExtractor<'doc> {
                         }
                         Ok(())
                     };
+                    // The same way for the pen of the glyphs, which has no buffer.
+                    let glyphs = |this: &mut Self| -> Result<()> {
+                        for element in array.iter() {
+                            match element {
+                                TextElement::String(s) => {
+                                    this.advance_position_for_string(s)?;
+                                }
+                                TextElement::Offset(offset) => {
+                                    this.advance_position_for_offset(*offset)?;
+                                }
+                            }
+                        }
+                        Ok(())
+                    };
                     if already_emitted {
+                        self.capture_glyphs(|this| {
+                            glyphs(this)?;
+                            this.stretch_replacement();
+                            Ok(())
+                        });
                         draw(self)?;
                         if !self.extract_spans {
                             self.stretch_replacement();
@@ -7935,6 +7962,7 @@ impl<'doc> TextExtractor<'doc> {
                             if let Some(ref mut buffer) = self.tj_span_buffer {
                                 buffer.append_replacement(&actual_text);
                             }
+                            self.capture_glyphs(|this| this.show_replacement(&actual_text, glyphs));
                             draw(self)?;
                         } else {
                             self.show_replacement(&actual_text, draw)?;
@@ -8808,8 +8836,6 @@ impl<'doc> TextExtractor<'doc> {
                     }
 
                     if let Some(actual_text_obj) = props_dict.get("ActualText") {
-                        // The character path advances both replacement and source.
-                        self.discard_glyphs();
                         if let Some(text_bytes) = actual_text_obj.as_string() {
                             actual_text = Some(Self::decode_pdf_text_string(text_bytes));
                             log::debug!("Marked content has ActualText: {:?}", actual_text);
@@ -8997,9 +9023,13 @@ impl<'doc> TextExtractor<'doc> {
         Ok(self.cached_xobject_refs.get(name).copied().flatten())
     }
 
+    /// Whether a second reading of the page would find the same. It decodes a
+    /// form again or takes its runs from the store, which holds only forms
+    /// that give back in full what they gave when they were decoded. Forms
+    /// from the store do not count, so a page at the limit of decoded forms
+    /// may show more of them the second time.
     pub(crate) fn can_reuse_spans(&self) -> bool {
-        self.xobject_decode_count == self.replayable_forms
-            && self.xobject_decode_count < Self::MAX_XOBJECT_DECODES
+        !self.form_failed && self.xobject_decode_count < Self::MAX_XOBJECT_DECODES
     }
 
     fn process_xobject(&mut self, name: &str) -> Result<()> {
@@ -9194,6 +9224,7 @@ impl<'doc> TextExtractor<'doc> {
                             data
                         }
                         Err(e) => {
+                            self.form_failed = true;
                             log::warn!(
                                 "Failed to decode Form XObject '{}' stream: {}, skipping",
                                 name,
@@ -9205,7 +9236,6 @@ impl<'doc> TextExtractor<'doc> {
                 };
 
                 if !crate::document::PdfDocument::may_contain_text(&stream_data) {
-                    self.replayable_forms += 1;
                     log::debug!(
                         "Skipping text-free Form XObject '{}' ({} bytes)",
                         name,
@@ -9314,10 +9344,10 @@ impl<'doc> TextExtractor<'doc> {
                     saved_xobj_cache = None;
                 }
 
-                // A hit replays only the emitted spans. Keep the page only
-                // when decoding this form has no other effect on the
-                // enclosing stream. Marked content and nested forms can
-                // update page-wide bookkeeping even with a local q/Q stack.
+                // A hit replays only the emitted spans. Store a form only
+                // when decoding it has no other effect on the enclosing
+                // stream. Marked content and nested forms can update
+                // page-wide bookkeeping even with a local q/Q stack.
                 let alone = cacheable
                     && loaded
                     && has_own_resources
@@ -9325,10 +9355,6 @@ impl<'doc> TextExtractor<'doc> {
                     && memchr::memmem::find(&stream_data, b"BMC").is_none()
                     && memchr::memmem::find(&stream_data, b"BDC").is_none()
                     && memchr::memmem::find(&stream_data, b"EMC").is_none();
-                let isolated = alone && self.xobject_depth == 0;
-                if !isolated {
-                    self.discard_glyphs();
-                }
                 let offsets_before = self.tj_offset_history.len();
                 let fonts_before = self.span_fonts.len();
                 let spans_before = self.spans.len();
@@ -9371,6 +9397,7 @@ impl<'doc> TextExtractor<'doc> {
                 // restored even on errors.
                 self.mcid_scope_stack.pop();
                 let complete = parse_result.is_ok() && flush_result.is_ok();
+                self.form_failed |= !(loaded && complete);
                 if let Err(e) = parse_result.and(flush_result) {
                     log::debug!(
                         "Error parsing Form XObject '{}' content stream: {}, partial text may be extracted",
@@ -9512,9 +9539,6 @@ impl<'doc> TextExtractor<'doc> {
                     // At a hit the placement gets one sequence number per
                     // surviving span. A clipped span leaves a hole in the
                     // original sequence.
-                    if isolated {
-                        self.replayable_forms += 1;
-                    }
                     let spans = self.spans[spans_before..]
                         .iter()
                         .map(|s| (s.clone(), self.span_fonts[s.sequence].clone()))
@@ -11953,6 +11977,13 @@ mod combined_tests {
             b"BT 3 8 Td (x) Tj q 2 0 0 1 0 0 cm (y) Tj Q (z) Tj 12 TL (p) ' 4 3 (q) \" ET",
             b"BT 0 1 -1 0 80 110 Tm (abc) Tj 5 2 Td (AB) Tj 7 -3 TD (xy) Tj T* (Z) Tj ET",
             b"BT (a) Tj (b) Tj ET BT (a) Tj (b) Tj ET",
+            // A replacement has the letters of the text and the place of the
+            // glyphs, over all that its sequence shows on the line.
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText (alt)>> BDC (abc) Tj EMC (end) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm (A) Tj /Span <</ActualText (fine)>> BDC (ab) Tj [-90 (c) 40 (d)] TJ (e) Tj EMC (end) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText (fi)>> BDC [120 () -40 (\\256) 15] TJ EMC [(nd)] TJ ET",
+            b"BT 9 0 0 9 40 700 Tm /P <</ActualText (outer)>> BDC (ab) Tj /Span <</ActualText (in)>> BDC (cd) Tj 0 -2 Td (ef) Tj EMC (gh) Tj EMC (i) Tj ET",
+            b"BT 9 0 0 9 40 700 Tm /Span <</ActualText ()>> BDC (abc) Tj EMC (end) Tj ET",
         ] {
             let mut both = TextExtractor::new();
             both.collect_glyphs(65536);
@@ -11967,18 +11998,15 @@ mod combined_tests {
 
     #[test]
     fn incomplete_capture_never_replaces_the_character_reading() {
-        for (bytes, stream) in [
+        for (letters, stream) in [
+            (1, &b"BT [(abc) -210 (xyz)] TJ ET"[..]),
             (
-                std::mem::size_of::<TextChar>(),
-                &b"BT [(abc) -210 (xyz)] TJ ET"[..],
-            ),
-            (
-                65536,
-                b"/Span << /ActualText (alt) >> BDC BT (abc) Tj ET EMC",
+                1,
+                b"/Span << /ActualText (alt) >> BDC BT (abc) Tj (d) Tj ET EMC",
             ),
         ] {
             let mut both = TextExtractor::new();
-            both.collect_glyphs(bytes);
+            both.collect_glyphs(letters * std::mem::size_of::<TextChar>());
             assert!(!both.extract_text_spans(stream).unwrap().is_empty());
             assert!(both.take_glyphs().is_none());
         }
