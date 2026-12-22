@@ -14,7 +14,7 @@ use crate::{
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
-    slide_order::{self, Thing},
+    slide_order::{self, Frames, Thing},
     threads::Table,
 };
 use doctwill_core::{Format, Limits};
@@ -564,8 +564,11 @@ impl<'a> Scene<'a> {
         let on = |things: &[Option<Thing>], members: &[usize]| -> Vec<Thing> {
             members.iter().filter_map(|&at| things[at]).collect()
         };
-        let mut turned: Vec<_> = order.keys().copied().collect();
-        turned.retain(|key| !slide_order::stands(&on(&things, &order[key]), size, &mut work));
+        let mut ask = |members| slide_order::frames(&on(&things, members), size, &mut work);
+        let mut turned: Vec<_> = (order.iter())
+            .map(|(key, members)| (*key, ask(members)))
+            .filter(|(_, frames)| *frames != Frames::Agree)
+            .collect();
         if turned.is_empty() {
             return None;
         }
@@ -582,7 +585,14 @@ impl<'a> Scene<'a> {
             }
             Some(thing)
         });
-        for key in turned {
+        turned.retain(|(key, frames)| {
+            let things = on(&things, &order[key]);
+            *frames == Frames::Contradict || slide_order::wrong(&things, size, &mut work)
+        });
+        if turned.is_empty() {
+            return None;
+        }
+        for (key, _) in turned {
             let members = order.get_mut(&key)?;
             let Some(read) = slide_order::read(&on(&things, members), size, &mut work) else {
                 continue;

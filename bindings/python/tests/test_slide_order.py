@@ -64,6 +64,10 @@ READ_BY_PLACE = {
         + shape("Head", (500, 0, 8000, 300)),
         ["Head", "Upper", "Lower"],
     ),
+    "only what one sees in two frames contradicts the drawn order": (
+        shape("Lower", (500, 1500, 8000, 3000)) + shape("Upper", (500, 300, 8000, 4000)),
+        ["Upper", "Lower"],
+    ),
     "a column that ends above the foot of the other": (
         shape("B", (4900, 1500, 3500, 500))
         + shape("C", (4900, 2100, 3500, 500))

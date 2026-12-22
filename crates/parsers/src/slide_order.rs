@@ -2,8 +2,8 @@
 //!
 //! A slide lists its shapes in the order in which they were drawn. Many authors set that order on
 //! purpose, because a screen reader follows it. It stands unless the places of two shapes contradict it:
-//! the later one is above the earlier one in its column, or left of it in its row. Then the things are
-//! read by their places. Free lanes cut the slide into rows and columns. Rows with the same columns are
+//! the later one is above the earlier one in its column, or left of it in its row, be it by their frames
+//! or by what one sees of them. Then the things are read by their places. Free lanes cut the slide into rows and columns. Rows with the same columns are
 //! read column by column, if the lanes between the columns are at least as wide as the gaps within
 //! them. What lies on a larger thing is read with it.
 
@@ -52,16 +52,35 @@ impl Thing {
 struct Tired;
 type Read<T> = Result<T, Tired>;
 
-/// Whether the order in which the things are listed stands. `work` is what is left of [`WORK`] for the
-/// slide: without it every order stands.
-pub(crate) fn stands(things: &[Thing], size: [f64; 2], work: &mut usize) -> bool {
+/// What the frames of the things say of the order in which these are listed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Frames {
+    /// It stands, wherever in its frame one sees something.
+    Agree,
+    /// Some frames touch. What one sees in them can contradict the order.
+    Touch,
+    Contradict,
+}
+
+/// Ask the frames. `work` is what is left of [`WORK`] for the slide: without it every order stands.
+pub(crate) fn frames(things: &[Thing], size: [f64; 2], work: &mut usize) -> Frames {
     if spend(work, things.len().saturating_mul(things.len())).is_err() {
-        return true;
+        return Frames::Agree;
     }
-    !things.iter().enumerate().any(|(at, one)| {
-        let mut later = things[at + 1..].iter();
-        later.any(|other| contradicts(one, other, size))
-    })
+    let mut touch = false;
+    for (one, other) in pairs(things) {
+        if contradicts(one.frame, other.frame, size) {
+            return Frames::Contradict;
+        }
+        touch |= meet(one.frame, other.frame, size);
+    }
+    if touch { Frames::Touch } else { Frames::Agree }
+}
+
+/// Whether what one sees of the things contradicts the order in which these are listed.
+pub(crate) fn wrong(things: &[Thing], size: [f64; 2], work: &mut usize) -> bool {
+    spend(work, things.len().saturating_mul(things.len())).is_ok()
+        && pairs(things).any(|(one, other)| contradicts(one.seen, other.seen, size))
 }
 
 /// The places in `things` in the order of reading, or `None` if that is too much work.
@@ -89,16 +108,30 @@ fn spend(work: &mut usize, looks: usize) -> Read<()> {
     Ok(())
 }
 
-/// Whether `other`, which is listed later, stands clearly before `one`.
-fn contradicts(one: &Thing, other: &Thing, [_, height]: [f64; 2]) -> bool {
-    if !one.words && !other.words {
-        return false;
-    }
-    let ([a, b, c, d], [p, q, r, s]) = (one.frame, other.frame);
-    let near = 0.01 * height;
+/// All pairs of things of which one says something, the one that is listed first in front.
+fn pairs(things: &[Thing]) -> impl Iterator<Item = (&Thing, &Thing)> {
+    let later = |at: usize| things[at + 1..].iter();
+    let all = (things.iter().enumerate())
+        .flat_map(move |(at, one)| later(at).map(move |other| (one, other)));
+    all.filter(|(one, other)| one.words || other.words)
+}
+
+/// How far two things may reach into one another and still follow one another.
+fn near([_, height]: [f64; 2]) -> f64 {
+    0.01 * height
+}
+
+/// Whether what stands at the second place, which is listed later, is clearly to be read first.
+fn contradicts([a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4], size: [f64; 2]) -> bool {
     let column = c.min(r) - a.max(p) > 0.3 * (c - a).min(r - p);
     let row = d.min(s) - b.max(q) > 0.5 * (d - b).min(s - q);
-    column && s <= b + near || row && r <= a + near
+    column && s <= b + near(size) || row && r <= a + near(size)
+}
+
+/// Whether that can hold of two things that lie within these frames.
+fn meet([a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4], size: [f64; 2]) -> bool {
+    let (column, row) = (c.min(r) > a.max(p), d.min(s) > b.max(q));
+    column && q <= d + near(size) || row && p <= c + near(size)
 }
 
 fn area([left, top, right, bottom]: [f64; 4]) -> f64 {
@@ -404,7 +437,12 @@ mod tests {
 
     fn order(things: &[Thing]) -> Option<Vec<usize>> {
         let work = &mut { WORK };
-        (!stands(things, SLIDE, work)).then(|| read(things, SLIDE, work))?
+        let turned = match frames(things, SLIDE, work) {
+            Frames::Agree => false,
+            Frames::Touch => wrong(things, SLIDE, work),
+            Frames::Contradict => true,
+        };
+        turned.then(|| read(things, SLIDE, work))?
     }
 
     #[test]
@@ -418,6 +456,24 @@ mod tests {
         // Two pictures say nothing that comes too early.
         let [a, b] = [[550.0, 0.0, 400.0, 100.0], [50.0, 0.0, 400.0, 100.0]].map(picture);
         assert_eq!(order(&[a, b]), None);
+    }
+
+    #[test]
+    fn letters_contradict_the_listed_order_where_their_frames_overlap() {
+        // The frame of the text reaches over the head above it, and its letters stand below that head.
+        let head = text([50.0, 100.0, 900.0, 80.0]);
+        let mut body = text([50.0, 120.0, 900.0, 500.0]);
+        body.seen[1] = 300.0;
+        assert_eq!(order(&[body, head]), Some(vec![1, 0]));
+        assert_eq!(order(&[head, body]), None);
+        body.seen = body.frame;
+        assert_eq!(order(&[body, head]), None);
+        // Frames that stand apart in the listed order need no look at the letters.
+        let below = text([50.0, 700.0, 900.0, 40.0]);
+        let ask = |things: &[Thing]| frames(things, SLIDE, &mut { WORK });
+        assert_eq!(ask(&[head, below]), Frames::Agree);
+        assert_eq!(ask(&[body, head]), Frames::Touch);
+        assert_eq!(ask(&[below, head]), Frames::Contradict);
     }
 
     #[test]
@@ -485,7 +541,9 @@ mod tests {
     #[test]
     fn a_slide_with_too_much_to_look_at_keeps_the_order_of_the_file() {
         let things = [[0.0, 500.0, 900.0, 90.0], [0.0, 0.0, 900.0, 90.0]].map(text);
-        assert!(!stands(&things, SLIDE, &mut 4) && stands(&things, SLIDE, &mut 3));
+        assert_eq!(frames(&things, SLIDE, &mut 4), Frames::Contradict);
+        assert_eq!(frames(&things, SLIDE, &mut 3), Frames::Agree);
+        assert!(wrong(&things, SLIDE, &mut 4) && !wrong(&things, SLIDE, &mut 3));
         assert_eq!(read(&things, SLIDE, &mut 100), Some(vec![1, 0]));
         assert_eq!(read(&things, SLIDE, &mut 5), None);
         assert_eq!(read(&vec![things[0]; 5000], SLIDE, &mut { WORK }), None);
