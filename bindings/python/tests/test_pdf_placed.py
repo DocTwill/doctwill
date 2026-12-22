@@ -112,7 +112,9 @@ def test_placement_respects_layers_clips_and_render_mode_in_a_form(tmp_path):
         + b"q /Zero gs "
         + text(80, 180, b"Clear")
         + b"Q\n"
-        + b"q 200 0 0 20 40 95 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q\n"
+        + b"q 200 0 0 20 40 95 cm BI /W 100 /H 10 /CS /G /BPC 8 ID "
+        + b"x" * 1000
+        + b" EI Q\n"
         + b"BT /F1 12 Tf 40 100 Td 3 Tr (Invisible) Tj 7 Tr (OnlyClip) Tj ET EMC\n"
     )
     doc = doctwill.load(write_page(tmp_path / "form.pdf", content, objects, resources))
@@ -127,7 +129,8 @@ def test_the_invisible_text_layer_of_a_placed_scan_is_read(tmp_path):
     lines = ["Dear members,", "the annual meeting takes place in March.", "Yours sincerely"]
     layer = b"".join(text(65, 600 - 20 * i, line.encode()) for i, line in enumerate(lines))
     layer = layer.replace(b"BT ", b"BT 3 Tr ")
-    layer = b"q 500 0 0 100 60 540 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q\n" + layer
+    picture = b"BI /W 250 /H 50 /CS /G /BPC 8 ID " + b"x" * 12500 + b" EI"
+    layer = b"q 500 0 0 100 60 540 cm " + picture + b" Q\n" + layer
     assert layer.count(b"3 Tr") == 3
     head = text(65, 750, b"Volume IV")
     for before in (head, b""):  # with a running head outside the placement, and the scan alone
