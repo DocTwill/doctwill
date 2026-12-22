@@ -6,7 +6,7 @@ answering model is asked the first question. [CONDITIONS.md](CONDITIONS.md) and 
 stay in force where this page does not change them; this page adds what is new. What was added after 21 December, 15:06,
 is dated where it stands.
 
-1. **The reader** is DocTwill 0.3.2 as people install it: the wheel on PyPI, tag v0.3.2 = ⟨the commit of the tag⟩. The
+1. **The reader** is DocTwill 0.3.2 as people install it: the wheel on PyPI, tag v0.3.2 = `0116dffdf4d65c01286085570a1d2bf177962683`. The
    commit is entered here when the tag is made, before the first score. Nothing in the reader, the questions, the
    prompt, the answering model, the grader or the scoring changes after the first score, whatever it says.
 2. **One version.** Every number of the README, the results page, the report and the web page is 0.3.2's, measured in
