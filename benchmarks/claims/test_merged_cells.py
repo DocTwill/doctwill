@@ -192,6 +192,19 @@ def test_an_arrow_alone_in_html_and_in_the_cells_of_a_converter():
     assert judge(json.dumps([[6, 6, body[::-1]]]), "structured") == (EVERY, set())
 
 
+def test_by_the_rule_of_032_an_arrow_is_a_sign_like_any_other():
+    signs = ARROWS.replace("\u2190", "=").replace("\u2191", "=")
+    before = judge(cells.without_arrows(ARROWS))
+    assert before == judge(signs) and before[0] < EVERY
+    for lenient in (False, True):
+        for body in (json.dumps([ARROWS]), json.dumps([ARROWS], ensure_ascii=False)):
+            assert judge(body, "passages", lenient) == (EVERY, set())
+            assert judge(cells.without_arrows(body, "passages"), "passages", lenient)[0] == before[0]
+    # Only JSON writes an arrow as an escape; in Markdown these are the words of the file.
+    assert cells.without_arrows("a \\u2190 b") == "a \\u2190 b"
+    assert cells.without_arrows("nothing to do") == "nothing to do"
+
+
 def test_an_arrow_before_an_amount_is_that_amount():
     rows = [["Machine", "North", "South", "West"], ["Hammer"], ["Weight", "71", "82", "93"]]
     filled = [(r, c, 1, 1, text) for r, row in enumerate(rows) for c, text in enumerate(row)]
@@ -1428,6 +1441,15 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
         run.main()
         made = json.loads((tmp_path / f"{out}.0-1").read_text().splitlines()[0])
         assert (made["kept"], made["false"]) == marks
+
+    # An arrow in the covered cell counts, but not by the rule of 0.3.2.
+    arrow = "| Head | \u2190 | Next |\n|---|---|---|\n| a | b | c |\n"
+    (tmp_path / "texts/ab/ab2.gz").write_bytes(gzip.compress(arrow.encode()))
+    for out, more, kept in (("arrows", [], "1"), ("signs", ["--without-arrows"], "0")):
+        order[1] = tmp_path / out
+        monkeypatch.setattr(sys, "argv", ["merged_run.py", "score", *map(str, order), *more])
+        run.main()
+        assert json.loads((tmp_path / f"{out}.0-1").read_text().splitlines()[0])["kept"] == kept
 
 
 def test_a_number_with_more_digits_than_decimal_keeps():

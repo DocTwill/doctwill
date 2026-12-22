@@ -159,6 +159,15 @@ def arrows(cells):
     return out
 
 
+def without_arrows(body, form="markdown"):
+    """The output with these two arrows as other signs, which stand for nothing: the rule of 0.3.2 reads them so."""
+    for arrow, sign in (("\u2190", "\u21d0"), ("\u2191", "\u21d1")):
+        body = body.replace(arrow, sign)
+        if form != "markdown":  # JSON
+            body = body.replace(json.dumps(arrow)[1:-1], sign)
+    return body
+
+
 MARK = re.compile(r"<(/?)(table|tr|td|th)\b([^>]*)>", re.IGNORECASE)
 SPAN = re.compile(r"(row|col)span\s*=\s*[\"']?\s*(\d+)", re.IGNORECASE)
 
