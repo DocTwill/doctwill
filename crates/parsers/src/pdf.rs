@@ -1214,7 +1214,12 @@ fn write(
                 if margins.is_none() {
                     margins = pdf.band_runs().map(Margins::new);
                 }
-                desk.start(Furniture::find(
+                // The text of the pages close before.
+                let close = out.doc.blocks.iter().rev().take_while(
+                    |b| matches!(b.source, Source::Page { page: before } if before + 2 >= page),
+                );
+                let close = close.last().and_then(|b| out.doc.content.get(b.start..));
+                let found = Furniture::find(
                     &spans,
                     (i, shown),
                     margins.as_ref(),
@@ -1222,7 +1227,8 @@ fn write(
                     &labels,
                     sheet.as_ref(),
                     !drawings.is_empty(),
-                ));
+                );
+                desk.start(found, close.unwrap_or_default());
             }
             let visual = super::pdf_flow::visual_order(&spans);
             let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());

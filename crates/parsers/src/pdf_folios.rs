@@ -1,6 +1,9 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
-use super::{APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, holds, label, plain, repeated};
+use super::{
+    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, after, before, holds, label, plain,
+    repeated, squeeze, value,
+};
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
 /// ISO 32000-1 §12.4.2. Use only explicit decimal ranges without prefixes.
@@ -213,31 +216,77 @@ impl Printed {
         None
     }
 
+    /// The number of its page at one end of a running line whose words stay.
+    /// One that counts on but is not the number of this page, and has no word
+    /// that says so, can be a value beside its label.
+    pub fn of(row: &Row, page: usize, header: bool) -> Option<Self> {
+        let folio = row.folio(page).filter(|f| f.apart)?;
+        let text = row.text.get(folio.at)?.to_owned();
+        let named = text.chars().filter(|c| c.is_alphabetic()).count() > 1;
+        (named || value(&text) == Some(page + 1)).then(|| Self {
+            header,
+            text,
+            rect: folio.rect,
+            row: Some(row.text.clone()),
+            count: false,
+        })
+    }
+
+    /// Both are the number at one place.
+    pub fn stands(&self, other: &Self) -> bool {
+        holds(&self.rect, &other.rect) || holds(&other.rect, &self.rect)
+    }
+
+    /// Take the number from the paragraph that has it, at `at`: alone, or at
+    /// the end of its line that closes the paragraph, or at the start of the
+    /// one that opens it.
     pub fn cut(&self, text: &str, at: Rect) -> Option<String> {
         if !holds(&at, &self.rect) {
             return None;
         }
         let shown = plain(text);
-        if shown == self.text {
+        let tight = |text: &str| text.split_whitespace().collect::<String>();
+        let number = tight(&self.text);
+        let whole = |text: &str| tight(&plain(text)) == number;
+        if whole(text) {
             return Some(String::new());
         }
-        if !self.count && self.row.as_ref() != Some(&shown) {
-            return None;
+        let (shown, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let line = |ends: fn(&str, &str) -> bool| {
+            self.count || row.as_ref().is_some_and(|row| ends(&shown, row))
+        };
+        // Consume a whole, possibly emphasized token, with the sign beside it.
+        // Do not split a reference, link, larger number, or the markup of a
+        // title.
+        let letters = squeeze(&number).chars().count();
+        let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·');
+        if line(|a, b| a.ends_with(b))
+            && let Some(cut) = before(text, letters)
+            && whole(&text[cut..])
+        {
+            let (left, token) = (text[..cut].trim_end_matches(sign), &text[cut..]);
+            // The emphasis of the whole line closes behind the number.
+            let bare = token.trim_end_matches('*');
+            let close = &token[bare.len()..];
+            if close.is_empty() || bare.contains(close) {
+                return Some(left.to_owned());
+            }
+            let empty = left.strip_suffix(close).map(|l| l.trim_end().to_owned());
+            return Some(empty.unwrap_or_else(|| format!("{left}{close}")));
         }
-        // Consume a whole, possibly emphasized token. Do not split a
-        // reference, link, larger number, or the markup of a title.
-        for wrap in ["", "*", "**"] {
-            let token = format!("{wrap}{}{wrap}", self.text);
-            if let Some(left) = text.strip_suffix(&token)
-                && left.ends_with(char::is_whitespace)
-            {
-                return Some(left.trim_end().to_owned());
+        if line(|a, b| a.starts_with(b))
+            && !text.starts_with('#')
+            && let Some(cut) = after(text, letters)
+            && whole(&text[..cut])
+        {
+            let (token, right) = (&text[..cut], text[cut..].trim_start_matches(sign));
+            let bare = token.trim_start_matches('*');
+            let open = &token[..token.len() - bare.len()];
+            if open.is_empty() || bare.contains(open) {
+                return Some(right.to_owned());
             }
-            if let Some(right) = text.strip_prefix(&token)
-                && right.starts_with(char::is_whitespace)
-            {
-                return Some(right.trim_start().to_owned());
-            }
+            let empty = right.strip_prefix(open).map(|r| r.trim_start().to_owned());
+            return Some(empty.unwrap_or_else(|| format!("{open}{right}")));
         }
         None
     }

@@ -90,22 +90,21 @@ def gallery(path, body=b"", titled=True):
     return write(path, objects)
 
 
-def test_running_heads_over_pictures_alone_are_the_text(tmp_path):
-    # A picture that is only referred to says nothing, so the passages also
-    # keep the title that is all the document says.
+def test_running_heads_over_pictures_are_said_once(tmp_path):
+    # The title is all that the document says.
     path = gallery(tmp_path / "gallery.pdf")
     for doc in (doctwill.load(path), doctwill.load(path, image_references=True)):
-        assert doc.content.count("Harbour Gallery") == 3
-        assert furniture(doc) == []
+        assert doc.content.count("Harbour Gallery") == 1
+        assert furniture(doc) == [(2, "header", "Harbour Gallery"), (3, "header", "Harbour Gallery")]
     (item,) = doctwill.ingest(path)
     assert item.status != "empty"
     assert any("Harbour Gallery" in text for text, _ in item.records())
-    # With text of its own, the document leaves its running heads out.
+    # So it is beside text.
     body = b"BT /F1 10 Tf 72 200 Td (The harbour at dawn, seen from the old pier.) Tj ET\n"
     path = gallery(tmp_path / "captioned.pdf", body)
     doc = doctwill.load(path, image_references=True)
-    assert "Harbour Gallery" not in doc.content and "old pier" in doc.content
-    assert [f[1:] for f in furniture(doc)] == [("header", "Harbour Gallery")] * 3
+    assert doc.content.count("Harbour Gallery") == 1 and "old pier" in doc.content
+    assert [f[1:] for f in furniture(doc)] == [("header", "Harbour Gallery")] * 2
     # Pictures without any text still say that they need OCR.
     (item,) = doctwill.ingest(gallery(tmp_path / "scan.pdf", titled=False))
     assert item.status == "needs_ocr" and not list(item.records())
@@ -143,9 +142,10 @@ def test_running_feet_also_leave_a_page_of_small_print(tmp_path):
         page.showPage()
     page.save()
     doc = doctwill.load(path)
-    assert "Journal of Tests" not in doc.content
+    assert doc.content.count("Journal of Tests") == 1
     feet = sorted((p, place) for p, place, line in furniture(doc) if line.startswith("Journal of Tests"))
-    assert feet == [(1, "footer"), (2, "footer"), (3, "footer")]
+    assert feet == [(2, "footer"), (3, "footer")]
+    assert (1, "footer", "1") in furniture(doc)
 
 
 def test_a_line_in_the_same_place_on_pages_close_by(tmp_path):
@@ -180,7 +180,8 @@ def test_a_line_on_one_page_stays(tmp_path):
 @pytest.mark.parametrize(("number", "leaves"), [("1", True), ("17", False)])
 def test_a_page_number_beside_a_running_head(tmp_path, number, leaves):
     # Said once, a number at the end of a line shows a running head when it
-    # is the number of its page; else it can close a total or a note.
+    # is the number of its page; else it can close a total or a note. The
+    # words stay, which stand nowhere else.
     path = tmp_path / "journal.pdf"
     page = canvas(path)
     page.setFont("Helvetica-Oblique", 10)
@@ -191,10 +192,10 @@ def test_a_page_number_beside_a_running_head(tmp_path, number, leaves):
     lines += text(page, 2)
     page.save()
     doc = doctwill.load(path)
-    assert ("Coastal" in doc.content) is not leaves
+    head = doc.content[: doc.content.index("Item")].replace("*", "").split()
+    assert head == ["Journal", "of", "Coastal", "Studies", *([] if leaves else [number])]
     assert all(line in doc.content for line in lines)
-    kept = " ".join(f[2] for f in furniture(doc))
-    assert ("Journal of Coastal Studies" in kept and number in kept) is leaves
+    assert furniture(doc) == ([(1, "header", number)] if leaves else [])
 
 
 def test_titles_and_notes_stay(tmp_path):
@@ -560,7 +561,8 @@ def test_running_labels_need_no_separate_number_run(tmp_path, fmt):
         page.showPage()
     page.save()
     doc = doctwill.load(path)
-    assert fmt.format(11) in doc.content
+    # A page number says nothing, so its first copy leaves too.
+    assert (fmt.format(11) in doc.content) is not fmt.startswith("Pg")
     for n in (2, 3):
         assert fmt.format(n + 10) not in doc.content
         assert (n, "footer", fmt.format(n + 10)) in furniture(doc)
@@ -657,12 +659,11 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
     doc = doctwill.load(path)
     assert doc.content.count("Harbour Supplies Ltd, 4 Quay Street") == 1
     assert doc.content.count("Tide tables were bought from the observatory.") == 1
-    assert "To the board of the port" not in doc.content
+    assert doc.content.count("To the board of the port") == 1
     assert all(line in doc.content for line in lines)
     assert sorted(furniture(doc)) == [
         (1, "footer", "Page 1"),
         (2, "footer", "Page 2"),
-        (2, "header", "To the board of the port"),
         (3, "footer", "Page 3"),
         (3, "header", "To the board of the port"),
     ]
@@ -670,7 +671,7 @@ def test_a_tagged_head_that_one_page_has_stays(tmp_path):
 
 def test_a_tagged_foot_set_by_hand_leaves(tmp_path):
     # It moves from slide to slide, and its name is larger than the words
-    # beside it.
+    # beside it. The first slide keeps it.
     path = tmp_path / "slides.pdf"
     page = canvas(path, (720, 540))
     lines = []
@@ -687,10 +688,10 @@ def test_a_tagged_foot_set_by_hand_leaves(tmp_path):
         page.showPage()
     page.save()
     doc = doctwill.load(path)
-    assert "Harbour days" not in doc.content
-    assert "Spring meeting" not in doc.content
+    assert doc.content.count("Harbour days") == 1
+    assert doc.content.count("Spring meeting") == 1
     assert all(line in doc.content for line in lines)
-    assert {n for n, place, _ in furniture(doc) if place == "footer"} == {1, 2, 3}
+    assert {n for n, place, _ in furniture(doc) if place == "footer"} == {2, 3}
 
 
 def test_the_tagged_letterhead_of_one_page_stays(tmp_path):
@@ -1064,3 +1065,149 @@ def test_the_edge_of_a_panel_is_no_line_between_columns(tmp_path):
     assert {(n, text) for n, _, text in furniture(doc) if n > 1} == {
         (n, text) for n in range(2, 6) for text in (str(n + 23), "Harbour Supplies Ltd Annual Report")
     }
+
+
+def test_what_a_running_line_says_stands_in_the_text_once(tmp_path):
+    # The file tags the foot of each page. Its words stand nowhere else.
+    path = tmp_path / "figures.pdf"
+    page = canvas(path)
+    foot = "Source: ministry of finance. In thousands, as of 28 February 2021."
+    lines = []
+    for n in (1, 2, 3):
+        lines += text(page, n)
+        page.setFont("Helvetica", 8)
+        marked(page, "Footer", lambda: page.drawString(72, 48, foot))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(foot) == 1
+    assert doc.content.index(foot) < doc.content.index(lines[40])
+    assert furniture(doc) == [(2, "footer", foot), (3, "footer", foot)]
+    assert all(line in doc.content for line in lines)
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_running_head_that_the_title_says_leaves_every_page(tmp_path, tagged):
+    path = tmp_path / "report.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 22)
+    page.drawString(72, 600, "Report of the harbour board")
+    text(page, 1, top=540, count=20)
+    page.showPage()
+    for n in (2, 3, 4):
+
+        def head(n=n):
+            page.setFont("Helvetica", 8)
+            page.drawString(72, 756, "Report of the Harbour Board")
+            page.drawString(520, 756, str(n))
+
+        marked(page, "Header", head) if tagged else head()
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.lower().count("report of the harbour board") == 1
+    heads = {n: " ".join(line for page, _, line in furniture(doc) if page == n) for n in (1, 2, 3, 4)}
+    assert heads == {1: "", **{n: f"Report of the Harbour Board {n}" for n in (2, 3, 4)}}
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_heading_that_the_contents_name_stays(tmp_path, tagged):
+    # The pages after it repeat the heading at their top. The list of the
+    # contents says it too, but far before.
+    path = tmp_path / "book.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, line in enumerate(["The harbour", "The quays", "The lighthouse"]):
+        page.drawString(72, 700 - 14 * i, line)
+        page.drawString(400, 700 - 14 * i, str(2 + 3 * i))
+    page.showPage()
+    for n in range(2, 8):
+        if n > 4:
+
+            def head():
+                page.setFont("Helvetica-Bold", 10)
+                page.drawString(72, 756, "The quays")
+
+            marked(page, "Header", head) if tagged else head()
+        text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("The quays") == 2
+    assert doc.content.rindex("The quays") < doc.content.index("Item 5.0 ")
+    assert furniture(doc) == [(n, "header", "The quays") for n in (6, 7)]
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_two_lines_of_a_page_that_say_the_same_leave_one(tmp_path, tagged):
+    path = tmp_path / "review.pdf"
+    page = canvas(path)
+    lines = []
+    for n in range(1, 5):
+
+        def edges():
+            page.setFont("Helvetica-Oblique", 9)
+            page.drawString(72, 756, "The Harbour Review")
+            page.setFont("Helvetica", 7)
+            page.drawString(240, 30, "THE HARBOUR REVIEW")
+
+        lines += text(page, n)
+        marked(page, "Header", edges) if tagged else edges()
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.lower().count("the harbour review") == 1
+    assert all(line in doc.content for line in lines)
+    assert [n for n, _, _ in furniture(doc)] == [1, 2, 2, 3, 3, 4, 4]
+
+
+NOTES = {
+    1: "Lake Museum, Shore Road 5, telephone 0555 41 27",
+    2: "Third edition, corrected in August 2026",
+    3: "Form LM-18, free of charge",
+}
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+@pytest.mark.parametrize("kind", ["before", "bar", "apart", "raised", "bold"])
+def test_the_page_number_leaves_a_line_that_stays(tmp_path, kind, tagged):
+    path = tmp_path / "feet.pdf"
+    page = canvas(path)
+    lines = []
+    for n in (1, 2, 3):
+
+        def foot(n=n):
+            page.setFont("Helvetica", 9)
+            if kind == "before":
+                page.drawString(72, 36, f"Page {n} of 3   {NOTES[n]}")
+            elif kind == "bar":
+                page.drawString(72, 36, f"{n} | Harbour works")
+            else:
+                page.drawString(72, 36, "Harbour works")
+            if kind == "apart":
+                page.drawString(500, 36, f"{n} (3)")
+            elif kind == "raised":
+                page.setFont("Helvetica", 14)
+                page.drawString(500, 33, str(n))
+            elif kind == "bold":
+                x = 450
+                for i, part in enumerate(["Page ", str(n), " of ", "3"]):
+                    page.setFont("Helvetica-Bold" if i % 2 else "Helvetica", 9)
+                    page.drawString(x, 36, part)
+                    x += page.stringWidth(part)
+
+        lines += text(page, n)
+        marked(page, "Footer", foot) if tagged else foot()
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    words = NOTES.values() if kind == "before" else ["Harbour works"]
+    number = {"before": "Page {} of 3", "apart": "{} (3)", "bold": "Page {} of 3"}.get(kind, "{}")
+    paragraphs = doc.content.replace("*", "").split("\n\n")
+    assert [p for p in paragraphs if "minutes" not in p] == list(words)
+    assert all(line in doc.content for line in lines)
+    for n in (1, 2, 3):
+        said = " ".join(line for page, _, line in furniture(doc) if page == n)
+        rest = said.replace(number.format(n), "", 1)
+        assert rest != said and rest.strip(" |") == ("Harbour works" if n > 1 and kind != "before" else "")

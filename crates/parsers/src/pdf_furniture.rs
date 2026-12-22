@@ -15,10 +15,11 @@
 //! invoice or form sets its letterhead, bank details or legal note small at an
 //! edge of its one page, and they are its content. Nor does a number at the
 //! start of a line: a note, an item of a list and a heading open with one.
-//! The first copy of a line that pages repeat stays in the text, so that the
-//! document still says it once, and so does a caption, whose number counts on
-//! from page to page as a page number does.
+//! The first copy of a line stays in the text unless the text around it has
+//! its words, so that the document says each of them once. A caption stays
+//! too, whose number counts on from page to page as a page number does.
 use super::{
+    pdf::paint::cjk,
     pdf_break::same_running,
     pdf_caption::{label, squeeze},
     pdf_sheet::{Area, Sheet},
@@ -34,6 +35,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 #[path = "pdf_folios.rs"]
@@ -109,23 +111,25 @@ const OF: &str = r"(?:of|/|\||de|von|ze?|из|sur|di|af|av|van)";
 /// Dashes, bars and dots around a page number, with the hyphens of East Asian
 /// fonts.
 const SIGNS: &str = r"\s\-\u{2010}-\u{2015}\u{2212}\u{FF0D}|•·";
+/// Bars and dots that part a page number from the words of its line.
+const BARS: &str = r"|•·\u{2502}\u{2758}\u{25AA}\u{25A0}";
 
 /// A line that is only a page number, perhaps with its word and the count of
 /// the pages, between dashes or bars. Letters from the north of Europe set
 /// the count in brackets: "2 (16)", and Word sets "3 | P a g e".
 static FOLIO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^[{SIGNS}\[(]*(?:{WORD}[\s|:]*)?(?:第\s*)?(?-i:{DIGITS}|{ROMAN})(?:\s*[页頁])?(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\)|\s*\|\s*(?:p ?a ?g ?e|{WORD}))?[{SIGNS}\])]*$"
+        r"(?i)^[{SIGNS}\[(]*(?:{WORD}[{SIGNS}:]*)?(?:第\s*)?(?-i:{DIGITS}|{ROMAN})(?:\s*[页頁])?(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\)|\s*\|\s*(?:p ?a ?g ?e|{WORD}))?[{SIGNS}\])]*$"
     ))
     .unwrap()
 });
 
 /// A page number in a run of its own at one end of a line, perhaps with its
-/// word or the count of the pages: "12", "Page 3", "1/9". Not in brackets,
-/// which hold the number of an equation or of a reference.
+/// word or the count of the pages: "12", "Page 3", "1/9", "1 (9)". Not in
+/// brackets, which hold the number of an equation or of a reference.
 static END: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:{WORD}\s*)?(?-i:{DIGITS}|{ROMAN})(?:\s*{OF}\s*\d{{1,5}})?$"
+        r"(?i)^(?:{WORD}[{SIGNS}:]*)?(?-i:{DIGITS}|{ROMAN})(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?$"
     ))
     .unwrap()
 });
@@ -133,8 +137,9 @@ static END: LazyLock<Regex> = LazyLock::new(|| {
 /// "Page 4" or "Page 4 of 9" at the start or the end of a line, with the
 /// number of the page.
 static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
-    let phrase = format!(r"{WORD}\s*(\d{{1,4}})(?:\s*{OF}\s*\d{{1,5}})?");
-    Regex::new(&format!(r"(?i)^{phrase}\s|\s{phrase}$")).unwrap()
+    let count = format!(r"(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?");
+    let phrase = format!(r"{WORD}[{SIGNS}:]*(\d{{1,4}}){count}");
+    Regex::new(&format!(r"(?i)^{phrase}\s|\s{phrase}[{SIGNS}]*$")).unwrap()
 });
 
 /// A page number at the start or the end of a line, parted from its words by
@@ -143,7 +148,7 @@ static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
 static PARTED: LazyLock<Regex> = LazyLock::new(|| {
     let number = format!(r"({DIGITS}|{ROMAN})");
     Regex::new(&format!(
-        r"^{number}(?:\s*[|•·]\s|\s{{2,}}|\t)\S|\S(?:\s[|•·]\s*|\s{{2,}}|\t){number}$"
+        r"^{number}(?:\s*[{BARS}]\s|\s{{2,}}|\t)\S|\S(?:\s[{BARS}]\s*|\s{{2,}}|\t){number}$"
     ))
     .unwrap()
 });
@@ -206,7 +211,8 @@ impl<'a> Row<'a> {
             if i > 0 {
                 let prev = spans[i - 1];
                 let gap = s.bbox.x - (prev.bbox.x + prev.bbox.width);
-                if gap > 0.15 * size || s.text.starts_with(char::is_whitespace) {
+                let blank = char::is_whitespace;
+                if gap > 0.15 * size || s.text.starts_with(blank) || prev.text.ends_with(blank) {
                     text.push(' ');
                 }
             }
@@ -311,7 +317,7 @@ impl<'a> Row<'a> {
 
     /// The line is furniture on page `page`, counted from 0, by what it
     /// shows: a tag of the file, or a page number alone. A line of words is
-    /// one only with proof: a page before says it again in the same place,
+    /// one only with proof: a page close by says it again in the same place,
     /// the same but for a page number that counts on, while it is not larger
     /// than the text or ends with that number; or it is said once and ends
     /// with the number of its page. A caption, whose number counts on from
@@ -333,7 +339,7 @@ impl<'a> Row<'a> {
         let shows = |c: &&Copy| c.mark.under(self) && (!c.text || c.counts && apart);
         let copies = || again.iter().filter(shows);
         let mut cue = Cue {
-            leaves: true,
+            leaves: Leaves::Said,
             again: copies().next().is_some(),
             counts: copies().any(|c| c.counts),
             runs: copies().any(|c| c.runs),
@@ -355,13 +361,16 @@ impl<'a> Row<'a> {
             return None;
         }
         if cue.again {
-            cue.leaves = copies().any(|c| c.before);
+            if copies().any(|c| c.before) {
+                cue.leaves = Leaves::Always;
+            }
             let furniture = not_larger
                 || number.is_some()
                 || copies().any(|c| margins.pages(c.mark, true) >= margins.many());
             return furniture.then_some(cue);
         }
         let own = number.is_some_and(|(own, value)| own && value == Some(page + 1));
+        cue.leaves = Leaves::Named;
         (own && !only).then_some(cue)
     }
 
@@ -371,7 +380,7 @@ impl<'a> Row<'a> {
     /// a form or the last text box of a slide as a header or a footer too. On
     /// the `only` page of a file nothing repeats, so all but the number of the
     /// page stays there: a number that the file tags, or that counts one page.
-    fn shared(&self, margins: &Margins, page: usize, only: bool) -> bool {
+    fn shared(&self, margins: &Margins, page: usize, only: bool) -> Leaves {
         let text = self.text.trim();
         // One or two numbers without a word are a page number too, as "2* 19"
         // where the sheet has its number. A year or three numbers are a date.
@@ -385,12 +394,89 @@ impl<'a> Row<'a> {
         if FOLIO.is_match(text) || few {
             let number = value(text);
             let named = letters > 1 && number.is_some();
-            return !only || named || number == Some(1) || self.marked();
+            return if !only || named || number == Some(1) || self.marked() {
+                Leaves::Always
+            } else {
+                Leaves::Never
+            };
         }
         // A Roman number has no value here.
         let own = |n: Option<usize>| n.is_none_or(|n| n == page + 1);
         let own = self.numbered(false).is_some_and(|(last, n)| last && own(n));
-        own && !only || margins.shared(self)
+        if own && !only || margins.shared(self) {
+            Leaves::Named
+        } else {
+            Leaves::Never
+        }
+    }
+
+    /// The page number at one end of the line. A year is none, unless it is the
+    /// number of its page.
+    fn folio(&self, page: usize) -> Option<Folio> {
+        let (text, runs) = (self.text.as_str(), self.spans.as_slice());
+        let last = runs.len().checked_sub(1)?;
+        let number = |i: usize| {
+            let text = runs[i].text.trim();
+            let year = value(text).is_some_and(|n| (1900..2100).contains(&n) && n != page + 1);
+            last > 0 && FOLIO.is_match(text) && !year
+        };
+        let gap = |i: usize| {
+            let (a, b) = (&runs[i].bbox, &runs[i + 1].bbox);
+            b.x - (a.x + a.width) >= QUAD * self.size
+        };
+        let parted = PARTED.captures(text);
+        let (at, apart) = if let Some(phrase) = PHRASE.find(text) {
+            let start = phrase.end() - phrase.as_str().trim_start().len();
+            (start..start + phrase.as_str().trim().len(), true)
+        } else if number(last) {
+            let start = text.len() - runs[last].text.trim().len();
+            (start..text.len(), gap(last - 1) || parted.is_some())
+        } else if number(0) {
+            (0..runs[0].text.trim().len(), gap(0) || parted.is_some())
+        } else {
+            let c = parted?;
+            (c.get(1).or(c.get(2))?.range(), true)
+        };
+        // The runs at this end that have it.
+        let mut left = squeeze(text.get(at.clone())?).len();
+        let mut rect: Option<Rect> = None;
+        for i in 0..runs.len() {
+            let run = runs[if at.start == 0 { i } else { last - i }];
+            rect = Some(rect.map_or(run.bbox, |r| r.union(&run.bbox)));
+            left = left.saturating_sub(squeeze(&run.text).len());
+            if left == 0 {
+                break;
+            }
+        }
+        let rect = rect?;
+        Some(Folio { at, rect, apart })
+    }
+
+    /// The words of the line as `spell` writes them, without its page number.
+    fn words(&self, page: usize) -> String {
+        let at = self.folio(page).map_or(0..0, |f| f.at);
+        let mut words = String::new();
+        spell(&mut words, &self.text[..at.start]);
+        spell(&mut words, &self.text[at.end..]);
+        words
+    }
+
+    /// What names the line, whatever its numbers: its words, or the words of
+    /// each of its runs. Beside the page number, a date does.
+    fn names(&self) -> Vec<Vec<String>> {
+        let runs = |kind: fn(char) -> bool| -> Vec<String> {
+            let runs = self.spans.iter().map(|s| s.text.as_str());
+            let runs = runs.filter(|t| t.chars().filter(|&c| kind(c)).count() >= MIN_LETTERS);
+            runs.map(|t| named(squeeze(t))).collect()
+        };
+        let words = runs(char::is_alphabetic);
+        let mut names = vec![vec![named(squeeze(&self.text))]];
+        if words.is_empty() {
+            names.extend(runs(char::is_numeric).into_iter().map(|run| vec![run]));
+        } else {
+            names.push(words);
+        }
+        names
     }
 
     /// The line is one piece, unlike the cells of a row.
@@ -418,11 +504,29 @@ impl<'a> Row<'a> {
     }
 }
 
+/// A page number at one end of a line.
+struct Folio {
+    /// Where it stands in the text of the line.
+    at: Range<usize>,
+    rect: Rect,
+    /// It is set apart from the words of the line.
+    apart: bool,
+}
+
+/// Whether a line of furniture leaves the text.
+#[derive(Clone, Copy, PartialEq)]
+enum Leaves {
+    Always,
+    /// The first copy leaves only if the text around says its words.
+    Said,
+    /// It leaves also after a line that says them with other numbers.
+    Named,
+    Never,
+}
+
 /// What a line of furniture shows.
 struct Cue {
-    /// It leaves the text. The first copy of a repeated line is furniture
-    /// that stays, so that the document says it.
-    leaves: bool,
+    leaves: Leaves,
     /// A page close by has the line too, or the file says what it is.
     again: bool,
     /// Its number counts on from page to page.
@@ -594,7 +698,6 @@ fn edge<'a>(
         }
         run.pop();
     }
-    run.retain(|(_, cue)| cue.leaves);
     run
 }
 
@@ -674,6 +777,43 @@ fn words(text: &str) -> Vec<String> {
         last = Some(digit);
     }
     out
+}
+
+/// The letters of a key, or its numbers when it has no letter.
+fn named(key: String) -> String {
+    let letters: String = key.chars().filter(|c| !c.is_numeric()).collect();
+    if letters.is_empty() { key } else { letters }
+}
+
+/// Write the words and numbers of a text in lower case, each between single
+/// spaces. Chinese and Japanese put none between them, so each sign is a word.
+fn spell(out: &mut String, text: &str) {
+    let space = |out: &mut String| {
+        if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    };
+    space(out);
+    for c in text.chars() {
+        let sign = cjk(c);
+        if sign || !c.is_alphanumeric() {
+            space(out);
+        }
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        }
+        if sign {
+            space(out);
+        }
+    }
+    space(out);
+}
+
+/// The words of lines, as `spell` writes them.
+fn spelled<'a>(rows: impl Iterator<Item = &'a Row<'a>>) -> String {
+    let mut words = String::new();
+    rows.for_each(|row| spell(&mut words, &row.text));
+    words
 }
 
 /// Two lines that say the same words, but for one number that counts on by
@@ -760,10 +900,6 @@ impl Margins {
     /// its runs count one by one too. All pages are read once, when the first
     /// line asks.
     fn shared(&self, row: &Row) -> bool {
-        let words = |key: String| -> String {
-            let words: String = key.chars().filter(|c| !c.is_numeric()).collect();
-            if words.is_empty() { key } else { words }
-        };
         let pages = self.words.get_or_init(|| {
             let mut pages: HashMap<String, Option<usize>> = HashMap::new();
             for (page, runs) in self.runs.iter().enumerate() {
@@ -771,28 +907,15 @@ impl Margins {
                 let lines = lines.iter().map(|m| m.key.clone());
                 for key in lines.chain(runs.iter().map(|r| squeeze(&r.1))) {
                     pages
-                        .entry(words(key))
+                        .entry(named(key))
                         .and_modify(|p| *p = p.filter(|&p| p == page))
                         .or_insert(Some(page));
                 }
             }
             pages
         });
-        let many = |text: &str| {
-            let page = pages.get(&words(squeeze(text)));
-            page.is_some_and(Option::is_none)
-        };
-        let runs = |kind: fn(char) -> bool| {
-            let runs = row.spans.iter().map(|s| s.text.as_str());
-            runs.filter(move |t| t.chars().filter(|&c| kind(c)).count() >= MIN_LETTERS)
-        };
-        let mut named = runs(char::is_alphabetic).peekable();
-        many(&row.text)
-            || match named.peek() {
-                Some(_) => named.all(many),
-                // A date beside the page number.
-                None => runs(char::is_numeric).any(many),
-            }
+        let many = |key: &String| pages.get(key).is_some_and(Option::is_none);
+        row.names().iter().any(|keys| keys.iter().all(many))
     }
 
     /// The pages that a line larger than the text must stand on.
@@ -906,6 +1029,20 @@ struct Line {
     header: bool,
     repeated: bool,
     used: bool,
+    /// What names it.
+    names: Vec<Vec<String>>,
+    /// The line is a first copy, which the rest of its page does not say.
+    first: Option<First>,
+}
+
+/// The first copy of a line of furniture.
+struct First {
+    /// Its words, as `spell` writes them.
+    words: String,
+    /// Other numbers do not make it another line.
+    named: bool,
+    /// The page number beside them.
+    number: Option<folios::Printed>,
 }
 
 /// Whether a box stands within the lines of furniture.
@@ -1006,6 +1143,8 @@ fn plain(text: &str) -> String {
 #[derive(Default)]
 pub(super) struct Furniture {
     lines: Vec<Line>,
+    /// The first copies that stay in the text: what they say, and where.
+    first: Vec<(String, Rect)>,
     printed: Vec<folios::Printed>,
     placed: bool,
     titles: HashMap<String, Option<Rect>>,
@@ -1027,7 +1166,9 @@ impl Furniture {
         let margins = bands.map(|b| Margins::new(b.to_vec().into()));
         let margins = margins.as_ref();
         let labels = Labels::default();
-        Self::find(spans, (page, visible), margins, text, &labels, None, false)
+        let mut found = Self::find(spans, (page, visible), margins, text, &labels, None, false);
+        found.settle("", &mut HashSet::new());
+        found
     }
 
     /// Find the furniture of a page from its runs. `visible` is the part of
@@ -1062,9 +1203,25 @@ impl Furniture {
         let only = labels.pages() == 1;
         // Lines that the file marks as its headers and footers.
         let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
-        let shared = |row: &&Row| row.shared(margins, page, only);
-        for row in tagged.iter().filter(shared).take(MAX_TAGGED) {
-            found.add(row, row.y > middle, &[]);
+        // A first copy whose words are not among those of the rest of the page.
+        let first = |row: &Row, leaves: Leaves, header: bool, rest: &dyn Fn(&str) -> bool| {
+            let named = leaves == Leaves::Named;
+            let words = (named || leaves == Leaves::Said).then(|| row.words(page));
+            let words = words.filter(|words| !rest(words))?;
+            let number = folios::Printed::of(row, page, header);
+            Some(First {
+                words,
+                named,
+                number,
+            })
+        };
+        let said = OnceCell::new();
+        let said = |words: &str| said.get_or_init(|| spelled(rows.iter())).contains(words);
+        let shared = tagged.iter().map(|r| (r, r.shared(margins, page, only)));
+        let shared = shared.filter(|(_, leaves)| *leaves != Leaves::Never);
+        for (row, leaves) in shared.take(MAX_TAGGED) {
+            let header = row.y > middle;
+            found.add(row, header, &[], first(row, leaves, header, &said));
         }
         let Some(body) = dominant(rows.iter().flat_map(|r| r.spans.iter().copied())) else {
             return found;
@@ -1162,10 +1319,16 @@ impl Furniture {
                 return found;
             }
         }
-        for &(i, _) in &head {
-            found.add(&rows[i], true, &again);
+        let others = |i: &usize| !head.iter().chain(&foot).any(|(j, _)| j == i);
+        let others = || spelled((0..rows.len()).filter(others).map(|i| &rows[i]));
+        let said = OnceCell::new();
+        let said = |words: &str| said.get_or_init(others).contains(words);
+        let leaves = |(_, cue): &&(usize, Cue)| cue.leaves != Leaves::Never;
+        for &(i, ref cue) in head.iter().filter(leaves) {
+            let first = first(&rows[i], cue.leaves, true, &said);
+            found.add(&rows[i], true, &again, first);
         }
-        for &(i, _) in foot.iter().rev() {
+        for &(i, ref cue) in foot.iter().rev().filter(leaves) {
             if numbered
                 && i + 1 < rows.len()
                 && !rows[i].marked()
@@ -1174,18 +1337,20 @@ impl Furniture {
             {
                 continue;
             }
-            found.add(&rows[i], false, &again);
+            let first = first(&rows[i], cue.leaves, false, &said);
+            found.add(&rows[i], false, &again, first);
         }
         // A distant small copy of a large title may have supplied its
         // position. Keep the actual title box for this ambiguity only.
-        if !placed && !found.lines.is_empty() {
+        let gone = |l: &&Line| l.first.is_none();
+        if !placed && found.lines.iter().any(|l| gone(&l)) {
             for row in rows
                 .iter()
                 .filter(|r| r.size > NOT_LARGER * wide && r.short())
             {
                 let key = squeeze(&row.text);
                 if !key.is_empty()
-                    && found.lines.iter().any(|l| {
+                    && found.lines.iter().filter(gone).any(|l| {
                         l.key.len() > key.len()
                             && (l.key.starts_with(&key) || l.key.ends_with(&key))
                     })
@@ -1201,7 +1366,45 @@ impl Furniture {
         found
     }
 
-    fn add(&mut self, row: &Row, header: bool, again: &[Copy]) {
+    /// Decide which first copies leave the text: those whose words the text
+    /// of the pages close before has, or a line of furniture `told` before.
+    /// The words of the others stay, but not their page number.
+    fn settle(&mut self, close: &str, told: &mut HashSet<String>) {
+        let mut before: Option<String> = None;
+        let (stay, printed) = (&mut self.first, &mut self.printed);
+        let mut names = Vec::new();
+        self.lines.retain_mut(|line| {
+            let first = line.first.take();
+            let leaves = first.as_ref().is_none_or(|first| {
+                let before = before.get_or_insert_with(|| {
+                    let mut words = String::new();
+                    spell(&mut words, close);
+                    words
+                });
+                let known = |names: &Vec<String>| names.iter().all(|n| told.contains(n));
+                before.contains(&first.words)
+                    || told.contains(&first.words)
+                    || first.named && line.names.iter().any(known)
+            });
+            names.append(&mut line.names);
+            let Some(first) = first.filter(|_| !leaves) else {
+                return true;
+            };
+            if let Some(before) = &mut before {
+                before.push_str(first.words.trim_start());
+            }
+            told.insert(first.words);
+            stay.push((std::mem::take(&mut line.key), line.rect));
+            if let Some(number) = first.number {
+                printed.retain(|p| !p.stands(&number));
+                printed.push(number);
+            }
+            false
+        });
+        told.extend(names.into_iter().flatten());
+    }
+
+    fn add(&mut self, row: &Row, header: bool, again: &[Copy], first: Option<First>) {
         let key = squeeze(&row.text);
         if !key.is_empty() {
             self.lines.push(Line {
@@ -1210,6 +1413,8 @@ impl Furniture {
                 header,
                 repeated: again.iter().any(|c| c.before && c.mark.under(row)),
                 used: false,
+                names: row.names(),
+                first,
             });
         }
     }
@@ -1254,7 +1459,13 @@ impl Furniture {
             return None;
         }
         let key = squeeze(text);
-        if key.is_empty() {
+        // Another line of the page can say what a first copy says.
+        let first = |r: Rect| {
+            self.first
+                .iter()
+                .any(|(k, at)| *k == key && at.intersects(&r))
+        };
+        if key.is_empty() || rect.is_some_and(first) {
             return None;
         }
         // The paragraph stands where furniture stands, with its letters.
@@ -1404,6 +1615,8 @@ impl Furniture {
 pub(super) struct Desk {
     /// Notices in the margins of the pages before; see `furniture` in pdf.rs.
     pub seen: HashSet<(bool, String)>,
+    /// What the furniture of the pages before says.
+    told: HashSet<String>,
     page: Furniture,
     kept: Vec<Value>,
 }
@@ -1447,8 +1660,10 @@ impl Desk {
             .then_some(title)
     }
 
-    /// Begin a page with what was found of its furniture.
-    pub fn start(&mut self, page: Furniture) {
+    /// Begin a page with what was found of its furniture. `close` is the text
+    /// of the pages close before.
+    pub fn start(&mut self, mut page: Furniture, close: &str) {
+        page.settle(close, &mut self.told);
         self.page = page;
     }
 
@@ -1553,9 +1768,15 @@ mod tests {
             .collect()
     }
 
+    /// The lines known as furniture: those that leave the text, then the
+    /// first copies that stay.
+    fn known(page: Furniture) -> Vec<String> {
+        let leave = page.lines.into_iter().map(|l| l.key);
+        leave.chain(page.first.into_iter().map(|f| f.0)).collect()
+    }
+
     fn found_on(spans: &[TextSpan], page: usize) -> Vec<String> {
-        let page = Furniture::of(spans, page, PAGE, None, None);
-        page.lines.iter().map(|l| l.key.clone()).collect()
+        known(Furniture::of(spans, page, PAGE, None, None))
     }
 
     fn found(spans: &[TextSpan]) -> Vec<String> {
@@ -1870,7 +2091,7 @@ mod tests {
             let bands = vec![vec![(line.bbox, line.text.clone())]; 2];
             spans.push(line);
             let page = Furniture::of(&spans, 1, PAGE, Some(bands.as_slice()), None);
-            assert_eq!(page.lines.len(), lines);
+            assert_eq!(known(page).len(), lines);
         }
     }
 
@@ -1910,8 +2131,7 @@ mod tests {
         let own = vec![(header.bbox, header.text.clone())];
         spans.push(header);
         let named = |bands: &[Vec<(Rect, String)>]| {
-            let page = Furniture::of(&spans, 0, PAGE, Some(bands), None);
-            page.lines.into_iter().map(|l| l.key).collect::<Vec<_>>()
+            known(Furniture::of(&spans, 0, PAGE, Some(bands), None))
         };
         assert_eq!(named(&[own.clone(), own.clone()]), ["boardminutesdraft"]);
         // What one page alone says is content.
@@ -2018,7 +2238,7 @@ mod tests {
             .collect();
         let own: Vec<_> = spans.iter().map(|s| (s.bbox, s.text.clone())).collect();
         let page = Furniture::of(&spans, 0, PAGE, Some(&[own.clone(), own]), None);
-        assert_eq!(page.lines.len(), MAX_TAGGED);
+        assert_eq!(known(page).len(), MAX_TAGGED);
     }
 
     fn desk(lines: &[(&str, bool)]) -> Furniture {
@@ -2034,6 +2254,8 @@ mod tests {
                 header: *header,
                 repeated: false,
                 used: false,
+                names: Vec::new(),
+                first: None,
             });
         }
         page
@@ -2127,7 +2349,7 @@ mod tests {
             Some(run(72., 640., 20., "Coastal birds").bbox),
         );
         let mut desk = Desk::default();
-        desk.start(page);
+        desk.start(page, "");
         desk.headings("## Coastal birds\n\n# COASTAL BIRDS\n\nThe bay");
         assert!(desk.title_box("## Coastal birds", Some(at)).is_none());
     }
@@ -2139,7 +2361,7 @@ mod tests {
         page.titles
             .insert("birds".into(), Some(run(72., 750., 20., "Birds").bbox));
         let mut desk = Desk::default();
-        desk.start(page);
+        desk.start(page, "");
         assert!(desk.title_box("# Birds", Some(at)).is_none());
     }
 
@@ -2167,7 +2389,7 @@ mod tests {
     #[test]
     fn the_desk_keeps_each_page() {
         let mut desk = Desk::default();
-        desk.start(Furniture::default());
+        desk.start(Furniture::default(), "");
         desk.aside(false, "12");
         assert_eq!(desk.taken(), "12");
         desk.finish(3);
@@ -2183,11 +2405,11 @@ mod tests {
         let path = std::path::Path::new("a.pdf");
         let new = || Builder::new(path, doctwill_core::Format::Pdf, &[], Default::default());
         let lines = |desk: &mut Desk| {
-            desk.start(Furniture::default());
+            desk.start(Furniture::default(), "");
             desk.aside(true, "Confidential");
             desk.aside(false, "Page 1 of 2");
             desk.finish(1);
-            desk.start(Furniture::default());
+            desk.start(Furniture::default(), "");
             desk.aside(false, "Page 2 of 2");
             desk.finish(2);
         };
