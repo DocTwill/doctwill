@@ -13,7 +13,7 @@ def test_failed_batch_write_closes_the_file_before_cleanup(tmp_path, monkeypatch
 
     from doctwill import compat
 
-    temp = tempfile.NamedTemporaryFile(dir=tmp_path, delete=False)
+    temp = tempfile.NamedTemporaryFile(dir=tmp_path, delete=False)  # noqa: SIM115 - closed by the loader
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **_: temp)
     unlink = Path.unlink
 
