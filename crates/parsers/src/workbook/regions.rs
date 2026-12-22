@@ -362,6 +362,27 @@ impl<'a> Cutter<'a, '_> {
         line.cells.len() <= 2 && line.cells.iter().all(|cell| self.proud(cell))
     }
 
+    /// Whether the line above the last one has the outer names of the same header: all of it is
+    /// labels, and one of them is merged over some of the names below it, but not over all. In the
+    /// middle of a table it looks like a name.
+    fn spans(&self, lines: &[Line<'a>]) -> bool {
+        let [before @ .., above, names] = lines else {
+            return false;
+        };
+        let merges = &self.block.merges;
+        let from = merges.partition_point(|m| m.start.0 < above.row);
+        let mut merges = merges[from..].iter().take_while(|m| m.start.0 == above.row);
+        above.cells.iter().all(is_label)
+            && merges.any(|m| {
+                let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
+                let over = column(m.end.1 + 1) - column(m.start.1);
+                (names.at == above.at + 1 || m.end.0 + 1 == names.row)
+                    && (2..names.cells.len()).contains(&over)
+                    && cell_at(above, m.start.1)
+                        .is_some_and(|cell| before.is_empty() || self.proud(cell))
+            })
+    }
+
     fn cut(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
         if lines.is_empty() {
             return;
@@ -396,7 +417,10 @@ impl<'a> Cutter<'a, '_> {
                 continue;
             }
             let mut at = i;
-            while at > 0 && i - at < TITLES && self.is_title(&lines[at - 1]) {
+            while at > 0
+                && i - at < TITLES
+                && (self.is_title(&lines[at - 1]) || self.spans(&lines[..=at]))
+            {
                 at -= 1;
             }
             let about = |up| self.is_title(&lines[up]) || is_note(&lines, up);

@@ -93,6 +93,7 @@ pub(crate) struct Block {
     /// Columns that a person sees side by side, although the sheet has others between.
     pub neighbours: Vec<(u32, u32)>,
     pub areas: Vec<Area>,
+    /// In the order of their first cells.
     pub merges: Vec<Dimensions>,
 }
 
@@ -401,6 +402,8 @@ impl Book {
     pub fn block(&mut self, band: &Band, hidden: &impl Hiding) {
         let sheet = self.open();
         sheet.merged.extend_from_slice(band.merges());
+        let mut merges = band.merges().to_vec();
+        merges.sort_unstable_by_key(|m| m.start);
         sheet.blocks.push(Block {
             rows: band.rows.clone(),
             neighbours: band.neighbours(hidden),
@@ -414,7 +417,7 @@ impl Book {
                     rows: region.rows(),
                 })
                 .collect(),
-            merges: band.merges().to_vec(),
+            merges,
         });
     }
 

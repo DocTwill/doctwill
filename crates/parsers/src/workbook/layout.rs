@@ -227,8 +227,6 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
     // Titles wait for the table below them. Without one they are text of their own.
     let mut waiting: Vec<Table<'a>> = Vec::new();
     for block in &sheet.blocks {
-        let mut merges = block.merges.clone();
-        merges.sort_unstable_by_key(|m| m.start);
         let top = block.rows.first().copied().unwrap_or(0);
         let last = |table: &Table<'_>| table.lines[table.lines.len() - 1].row;
         while waiting.first().is_some_and(|t| top - last(t) > TITLE_GAP) {
@@ -239,7 +237,7 @@ pub(crate) fn tables<'a>(book: &'a Book, sheet: &'a Sheet, marks: &Marks) -> Vec
         let mut tables = Vec::new();
         let read = parts
             .into_iter()
-            .flat_map(|part| reader.read(part, &merges));
+            .flat_map(|part| reader.read(part, &block.merges));
         for table in read {
             if alone && reader.is_title(&table) {
                 waiting.push(table);

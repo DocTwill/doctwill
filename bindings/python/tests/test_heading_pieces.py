@@ -1,0 +1,64 @@
+"""Headings and labels that a sheet merges stay in one passage with what they stand for: names merged over the names below
+them, a label merged over some rows beside its values, and headings that empty rows part from their numbers."""
+
+import doctwill
+import pytest
+
+NAMES = ["Day", "Visit", "Nurse", "Pulse", "Fever", "Remark", "Dose", "Hours", "Effect"]
+GROUPS = {"About": (0, 2), "Findings": (3, 5), "Treatment": (6, 8)}
+
+
+def workbook(folder, fill):
+    writer = pytest.importorskip("xlsxwriter")
+    path = folder / "ward.xlsx"
+    with writer.Workbook(path) as book:
+        look = book.add_format({"bold": True, "bg_color": "#DDEBF7"})
+        fill(book.add_worksheet("Ward"), look)
+    return path
+
+
+def passages(path):
+    [document] = doctwill.ingest(path)
+    return [chunk["text"] for chunk in document.chunks]
+
+
+def visits(first, count=8):
+    """Rows of mostly words, so that only the hours tell that the names stand above values."""
+    for n in range(count):
+        words = [f"day {n}", f"visit {n}", f"nurse {n % 3}", f"calm {n}", f"none {n}", f"remark {n}"]
+        yield first + n, [*words, f"dose {n}", 2 + n, f"rested {n}"]
+
+
+@pytest.mark.parametrize("above", [0, 1], ids=["at the top", "below a title"])
+def test_names_merged_over_names_are_one_header(above, tmp_path):
+    def fill(sheet, look):
+        if above:
+            sheet.write(0, 0, "Visits of the week", look)
+        # The file need not list its merged cells from top to bottom.
+        sheet.merge_range(above + 10, 0, above + 10, 2, "Counted on Monday")
+        for name, (left, right) in GROUPS.items():
+            sheet.merge_range(above, left, above, right, name, look)
+        sheet.write_row(above + 1, 0, NAMES, look)
+        for row, values in visits(above + 2):
+            sheet.write_row(row, 0, values)
+
+    texts = passages(workbook(tmp_path, fill))
+    wanted = [f"{group} {name}" for group, (a, b) in GROUPS.items() for name in NAMES[a : b + 1]]
+    assert any(all(name in text for name in wanted) and "dose 3" in text for text in texts), texts
+
+
+def test_a_table_below_another_keeps_its_names_merged_over_names(tmp_path):
+    def fill(sheet, look):
+        sheet.write_row(0, 0, ["Ward", "Beds", "Free"], look)
+        for row in range(1, 7):
+            sheet.write_row(row, 0, [f"ward {row}", 20 + row, row])
+        for name, (left, right) in GROUPS.items():
+            sheet.merge_range(7, left, 7, right, name, look)
+        sheet.write_row(8, 0, NAMES, look)
+        for row, values in visits(9):
+            sheet.write_row(row, 0, values)
+
+    texts = passages(workbook(tmp_path, fill))
+    [names] = [line for text in texts for line in text.splitlines() if "Treatment Hours" in line]
+    assert names.startswith("About Day | About Visit | About Nurse | Findings Pulse")
+    assert "Ward | Beds | Free\nward 1 | 21 | 1" in "\n".join(texts)
