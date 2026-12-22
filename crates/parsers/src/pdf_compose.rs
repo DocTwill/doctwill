@@ -1624,6 +1624,32 @@ impl Better {
         let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
         Some(texts.join("\n\n"))
     }
+
+    /// The painted page with the text that `restore` makes of its own, if that only adds spaces.
+    pub fn spaced(mut self, restore: impl FnOnce(&str) -> Option<String>) -> Self {
+        // Between two texts, where no letter follows another.
+        const END: &str = "\n\u{1e}\n";
+        let Self::Page(parts) = &mut self else {
+            return self;
+        };
+        let mut texts: Vec<&mut String> = Vec::new();
+        for part in parts {
+            match &mut part.body {
+                Body::Text(text) | Body::Heading(text, _) => texts.push(text),
+                Body::Table(rows, _) => texts.extend(rows.iter_mut().flatten()),
+                Body::Region(_) => {}
+            }
+        }
+        let whole: Vec<&str> = texts.iter().map(|text| text.as_str()).collect();
+        if let Some(new) = restore(&whole.join(END))
+            && new.split(END).count() == texts.len()
+        {
+            for (text, new) in texts.into_iter().zip(new.split(END)) {
+                new.clone_into(text);
+            }
+        }
+        self
+    }
 }
 
 /// Whether two texts begin alike. One of them can be a part of the other.

@@ -919,6 +919,12 @@ impl Finish {
         // The runs lack the accents which were put back into the view, but they have its
         // signs.
         let painted = accented.is_none().then(|| better(view)).flatten();
+        // The runs lack the spaces that were put back into the view too.
+        let space = |text: &str| super::pdf_spaces::restore(pdf, i, spans, text);
+        let painted = painted.map(|page| match parted {
+            Some(_) => page.spaced(space),
+            None => page,
+        });
         Self {
             ordered: ordered.is_some(),
             text: parted.or(complete).or(ordered),
@@ -2503,6 +2509,55 @@ mod tests {
             }
             compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
         }
+    }
+
+    #[test]
+    fn a_page_in_paint_order_has_the_spaces_that_the_pen_leaves() {
+        let page = [
+            "The bridge was closed for the winter because the water",
+            "had washed out the ground below the pillar in the middle.",
+            "In spring the town will put a ferry in its place until",
+            "the new bridge is ready for carts and for people on foot.",
+            "This page is from the book of the town.",
+        ];
+        let y = |i: usize| 700. - 14. * i as f32 - 22. * (i / 2) as f32;
+        // The first line is painted in two strings, which stand as far apart as a space of the page is wide.
+        let show = |(i, line): (usize, &&str)| {
+            let (first, second) = line.split_at(if i == 0 { 29 } else { line.len() });
+            let spaces = first.matches(' ').count() as f32;
+            let next = 72. + 5. * first.len() as f32 - 3.5 * spaces + 1.5;
+            let string =
+                |x: f32, text: &str| format!("BT /F 10 Tf -3.5 Tw {x} {} Td ({text}) Tj ET ", y(i));
+            string(72., first) + &string(next, second.trim_start())
+        };
+        let text: String = page.iter().enumerate().map(show).collect();
+        let widths = "500 ".repeat(95);
+        let font = format!(
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[{widths}]>>"
+        );
+        let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
+        let pdf = pages(&[(entries, text)], &[font]);
+        let notes = links::Annotations::of(&pdf);
+        let View { spans, text, .. } = View::of(&pdf, 0, true, 1000, None, false).unwrap();
+        assert!(text.contains("thewinter"), "{text}");
+        // The view puts the end of a sentence at the foot of the page.
+        assert!(text.contains(page[3]), "{text}");
+        let torn = format!("{}\n\n{}", text.replacen(page[3], "", 1), page[3]);
+        let visual = super::super::pdf_flow::visual_order(&spans);
+        let values = pdf_numbers::Values::positioned(&spans, visual.as_deref());
+        let finish = Finish::of(
+            &pdf,
+            0,
+            &spans,
+            (&torn, &Listed::of(&torn), false),
+            &values,
+            (800., None),
+            &notes,
+        );
+        let painted = painted(finish).unwrap();
+        let texts: Vec<&str> = painted.iter().map(|part| part.1.as_str()).collect();
+        let want = [page[..2].join(" "), page[2..4].join(" ")];
+        assert_eq!(texts[..2], want);
     }
 
     /// Two columns of lines, and a page with a ruled table.
