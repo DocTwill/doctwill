@@ -179,6 +179,39 @@ def test_a_heading_after_an_item_of_its_list_stays_a_heading():
         ]
 
 
+def test_the_end_of_a_section_alone_has_no_number():
+    section = '<w:sectPr><w:type w:val="nextPage"/></w:sectPr>'
+    one, two = item("One", NUMBERS), item("Two", NUMBERS)
+
+    def end(content):
+        place = f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{NUMBERS}"/></w:numPr>'
+        return f"<w:p><w:pPr>{place}{section}</w:pPr>{content}</w:p>"
+
+    for nothing in (
+        "",
+        "<w:r><w:t/></w:r>",
+        '<w:bookmarkStart w:id="1" w:name="a"/><w:bookmarkEnd w:id="1"/>',
+    ):
+        assert lines(one, end(nothing), two) == ["1. One", "", "2. Two"]
+        assert lines(end(nothing), one, two) == ["1. One", "2. Two"]
+    # A paragraph that holds something more is an item like any other.
+    assert lines(one, end(run("Last")), two) == ["1. One", "2. Last", "", "3. Two"]
+    sign = '<w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>'
+    assert lines(one, end(sign), two) == ["1. One", "2. α", "", "3. Two"]
+    # Chapters that begin on a page of their own often follow such a paragraph in their own style.
+    styles = (
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr>'
+        f'<w:numPr><w:numId w:val="{NUMBERS}"/></w:numPr></w:pPr></w:style>'
+    )
+    use = '<w:pStyle w:val="Heading1"/>'
+    chapters = (
+        paragraph("Delivery", use),
+        f"<w:p><w:pPr>{use}{section}</w:pPr></w:p>",
+        paragraph("Payment", use),
+    )
+    assert [line for line in lines(*chapters, styles=styles) if line] == ["# 1. Delivery", "# 2. Payment"]
+
+
 def test_legal_numbers_are_digits_and_keep_a_leading_zero():
     levels = [
         level(0, "Article %1", "upperRoman"),

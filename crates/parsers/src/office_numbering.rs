@@ -465,8 +465,9 @@ pub(super) fn markers(
         return Ok(Some(edits));
     }
     let mut xml = reader(body);
-    // A paragraph with a hidden mark shows its number once a text in it shows.
-    let mut waiting = None;
+    // A paragraph with a hidden mark shows its number once a text in it shows, and one that
+    // ends a section once it holds anything at all.
+    let mut waiting: Option<(usize, Properties)> = None;
     let mut hidden = false;
     let mut run = Run::default();
     while let Some(event) = next(&mut xml) {
@@ -481,15 +482,24 @@ pub(super) fn markers(
                 if hides || paragraph.removed {
                     run.pass();
                 }
+                let waits = hides || paragraph.breaks;
                 let found = Some((xml.buffer_position() as usize, paragraph));
-                if hides {
+                if waits {
                     waiting = found;
                     None
                 } else {
                     found
                 }
             }
-            "t" if !hidden => waiting.take(),
+            name if waiting.as_ref().is_some_and(|(_, p)| match name {
+                "t" => filled && !(hidden && p.hidden),
+                "sym" | "tab" | "br" | "cr" | "noBreakHyphen" | "drawing" | "pict" | "object"
+                | "oMath" | "footnoteReference" | "endnoteReference" => !p.hidden,
+                _ => false,
+            }) =>
+            {
+                waiting.take()
+            }
             "trPr" if filled => {
                 // The row bears the name of its properties without `Pr`.
                 let row = tag.name().0.strip_suffix("Pr");
@@ -504,7 +514,14 @@ pub(super) fn markers(
                 match other {
                     // Text boxes are paragraphs of their own.
                     "p" => {
-                        waiting = None;
+                        // The end of a section alone is not an item that shows no text.
+                        if let Some((at, empty)) = waiting.take()
+                            && !empty.hidden
+                            && listed(&lists.styles, &empty)
+                            && !belongs(body, at, "0", 0, &mut edits, &mut available)
+                        {
+                            return Ok(None);
+                        }
                         run.paragraph();
                     }
                     "tc" | "txbxContent" => run.end(),
@@ -636,6 +653,8 @@ pub(super) struct Properties {
     /// large first letters of the next one.
     pub(super) removed: bool,
     pub(super) hidden: bool,
+    /// The paragraph ends a section.
+    breaks: bool,
 }
 
 impl Properties {
@@ -647,6 +666,7 @@ impl Properties {
                     "pStyle" | "basedOn" => out.style = setting(&tag),
                     "numId" => out.list = setting(&tag),
                     "ilvl" => out.level = setting(&tag).as_deref().and_then(level),
+                    "sectPr" => out.breaks = true,
                     "ind" => out.indent = Indent::read(&tag),
                     "outlineLvl" => {
                         out.outline = setting(&tag).as_deref().and_then(level).is_some()
@@ -744,20 +764,24 @@ impl Listed {
     }
 
     pub(super) fn holds(&self, paragraph: &Properties) -> bool {
-        let mut list = paragraph.list.as_deref();
-        let mut name = paragraph.style.as_deref();
-        for _ in 0..STYLES {
-            if list.is_some() {
-                break;
-            }
-            let Some(style) = name.and_then(|name| self.0.get(name)) else {
-                break;
-            };
-            list = style.list.as_deref();
-            name = style.style.as_deref();
-        }
-        list.is_some_and(|id| id.trim() != "0")
+        listed(&self.0, paragraph)
     }
+}
+
+fn listed(styles: &HashMap<String, Properties>, paragraph: &Properties) -> bool {
+    let mut list = paragraph.list.as_deref();
+    let mut name = paragraph.style.as_deref();
+    for _ in 0..STYLES {
+        if list.is_some() {
+            break;
+        }
+        let Some(style) = name.and_then(|name| styles.get(name)) else {
+            break;
+        };
+        list = style.list.as_deref();
+        name = style.style.as_deref();
+    }
+    list.is_some_and(|id| id.trim() != "0")
 }
 
 /// Every list of a document with its running counts.

@@ -366,6 +366,30 @@ fn an_invisible_counter_can_set_the_parent_number_without_printing_a_line() {
 }
 
 #[test]
+fn the_end_of_a_section_alone_takes_no_number() {
+    let build = |text: &str| {
+        let rows = [
+            ("One", 1, 0, false),
+            (text, 1, 0, false),
+            ("Two", 1, 0, false),
+        ];
+        let end = 5 + text.len();
+        let levels = vec![lvl(1, 0, "\0.")];
+        load(make_with(&rows, levels, &[vec![]], |doc, table| {
+            // The mark of the second paragraph ends the first of two sections.
+            doc[2048 + 2 * (end - 1)] = 12;
+            let mut sections = [0xff; 36];
+            for (i, cp) in [0, end, end + 4].into_iter().enumerate() {
+                put(&mut sections, 4 * i, cp);
+            }
+            append(doc, table, 0xca, &sections);
+        }))
+    };
+    assert_eq!(lines(&build("")), ["1. One", "2. Two"]);
+    assert_eq!(lines(&build("Last")), ["1. One", "2. Last", "3. Two"]);
+}
+
+#[test]
 fn separate_stories_never_consume_the_body_counter_or_each_others() {
     let record = |tag: u16, data: &[u8]| {
         let size = (data.len() as u32).to_le_bytes();

@@ -840,7 +840,6 @@ pub(super) fn paragraphs(
                     let width = notes.text.find(note.cp).map_or(1, |found| found.0.width);
                     note.run = chars.rest(pos) / width;
                 }
-                first = cp;
                 let (kind, story, slot) = stories.at(cp - 1)?;
                 let state = pictures.state((doc, table), kind, slot);
                 let mut stretch = false;
@@ -891,12 +890,16 @@ pub(super) fn paragraphs(
                         pos = end;
                     }
                 }
+                let empty = cp - first == 1;
+                first = cp;
                 let mark = chars.at(fc).resolve(extra, props, &styles);
                 // A hidden stand-alone mark may advance a counter without
                 // printing it (§2.4.6.4). A removed item, or one with all
                 // of its text and the mark hidden, never enters the list.
-                props.removed =
-                    mark.deleted == Some(true) || (!visible && hidden_text && mark.hidden());
+                // Neither does a paragraph that is only the end of a section.
+                props.removed = mark.deleted == Some(true)
+                    || (!visible && hidden_text && mark.hidden())
+                    || (boundary && empty);
                 emit(
                     kind,
                     story,
