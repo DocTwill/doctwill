@@ -635,7 +635,7 @@ pub struct TableCell {
     pub rowspan: usize,
     pub colspan: usize,
     pub text: String,
-    /// What a worksheet stores, where `text` is not already that number: plain digits, or a date
+    /// What a worksheet or a chart stores, where `text` is not that number: plain digits, or a date
     /// and time in ISO 8601 order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
