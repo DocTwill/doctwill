@@ -1297,3 +1297,57 @@ def test_a_running_line_beside_its_page_number_on_left_and_right_pages(tmp_path)
     said = {n: " ".join(line for page, _, line in furniture(doc) if page == n) for n in range(1, 6)}
     assert said[3] == "70 Harb. Rev. (2010) 3:68-84"
     assert said[1] == "" and all(str(n + 67) in said[n] for n in (2, 3, 4, 5))
+
+
+def test_a_head_of_cells_leaves_when_its_number_counts_on(tmp_path):
+    # Its text begins close below, and one page has nothing but a picture.
+    path = tmp_path / "gazette.pdf"
+    page = canvas(path)
+    lines = []
+    for n in range(1, 7):
+        page.setFont("Helvetica", 10)
+        page.drawString(72, 724, "Journal of Laws")
+        page.drawString(290, 724, f"- {n} -")
+        page.drawString(500, 724, "Item 631")
+        if n == 4:
+            page.rect(72, 100, 460, 580, fill=1)
+        else:
+            lines += text(page, n, top=700, lead=18, count=30)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert all(line in doc.content for line in lines)
+    assert doc.content.count("Journal of Laws") == doc.content.count("Item 631") == 1
+    assert not any(f"- {n} -" in doc.content for n in range(1, 7))
+
+
+def test_the_foot_below_a_table_that_goes_on_leaves(tmp_path):
+    # A browser draws the lines of the table down to the next page, behind the
+    # clip that ends the table on this one. They pass between the two cells of
+    # the foot.
+    path = tmp_path / "printout.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.saveState()
+        clip = page.beginPath()
+        clip.rect(50, 50, 510, 720)
+        page.clipPath(clip, stroke=0)
+        for x in (60, 100, 330, 550):
+            page.line(x, 740, x, 0)
+        page.setFont("Helvetica", 9)
+        for row in range(42):
+            y = 728 - 16 * row
+            page.line(60, y + 12, 550, y + 12)
+            page.drawString(66, y, str(42 * n + row))
+            page.drawString(106, y, f"Corridor {n}.{row} between the flats")
+            page.drawString(336, y, f"Floor {row}, section {n}")
+        page.restoreState()
+        page.setFont("Helvetica", 8)
+        page.drawString(60, 24, "https://harbour.example/houses/declarations")
+        page.drawString(530, 24, f"{n}/5")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("harbour.example") == 1
+    assert not any(f"{n}/5" in doc.content for n in range(1, 6))
+    assert all(f"Corridor {n}.41 between the flats" in doc.content for n in range(1, 6))

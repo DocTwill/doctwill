@@ -710,16 +710,18 @@ fn edge<'a>(
     while let Some((last, cue)) = run.last() {
         let row = &rows[*last];
         let inner = order.get(run.len());
-        // The last line of such a row can have the words of one cell alone.
+        // The last line of such a row can have the words of one cell alone. No
+        // number counts on in it from page to page.
         let first = |i: &usize| {
-            let mut run = run.iter().map(|(r, _)| (&rows[*r], r == last));
-            run.position(|(r, last)| joined(r, &rows[*i], last))
+            run.iter()
+                .position(|(r, cue)| !cue.counts && joined(&rows[*r], &rows[*i], r == last))
         };
         if let Some(first) = inner.and_then(first) {
             run.truncate(first);
             continue;
         }
-        if cue.counts && row.bare() {
+        // A page can have nothing below its head that can be read.
+        if cue.counts && (row.bare() || inner.is_none()) {
             break;
         }
         // An axis or a column of a table has the same number on two pages, a
@@ -739,7 +741,7 @@ fn edge<'a>(
                 Some(k) => APART * own.max(step(run[k].0, *last)),
                 None => (APART * own).max(FURTHER * pitch),
             };
-            shows && cue.again && row.whole() && gap > near
+            shows && cue.again && (row.whole() || cue.counts) && gap > near
         }) {
             break;
         }
@@ -1358,13 +1360,15 @@ impl Furniture {
         let order: Vec<usize> = (0..rows.len()).collect();
         let mut head = edge(&rows, &order, pitch, |r| (top - r.y) / height, cue, joined);
         let order: Vec<usize> = (0..rows.len()).rev().collect();
+        // No table repeats its last row.
+        let never = |_: &Row, _: &Row, _: bool| false;
         let mut foot = edge(
             &rows,
             &order,
             pitch,
             |r| (r.y - visible.y) / height,
             cue,
-            joined,
+            never,
         );
         if few || head.len() + foot.len() + 2 > rows.len() {
             // The text of the page stays, and with one or two lines of it a
