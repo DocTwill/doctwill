@@ -2,6 +2,9 @@
 
 These conditions were fixed before any held-out question was scored. Each one carries the day it was set. After the
 first held-out score, the choice of formats below does not change any more. `build.py` builds the page by them.
+(Note of 22 December 2026: "the page" in this file is the page of claims that `build.py` writes for each measured
+version. It is not published; what the public texts take from it, and by which rules, stands in
+[CONDITIONS-032.md](CONDITIONS-032.md), rule 11.)
 
 Short names such as `cf9fa45` are commits of the work before the release. The published repository holds the result of that
 work in one commit, so these names only tell apart the states that a sentence speaks of. "Owner" is the maintainer of DocTwill.
@@ -98,6 +101,9 @@ Decided before any held-out score.
    of its second reading, with those of the held-out files, chose the last work on PDF and PPTX.
    [docs/results.md](../../docs/results.md#how-often-each-set-was-read) tells each reading and shows the first beside the
    last.)
+   (Note of 22 December 2026: the results pages of [v0.2.1 to
+   v0.3.0](https://github.com/DocTwill/doctwill/blob/v0.3.0/docs/results.md) tell each reading and show the first
+   beside the last; since 0.3.1 the results page gives only the number of gradings.)
 7. **Words kept.** A front-page sentence about words kept states both the mean and the counts of files where
    DocTwill keeps more and where another reader does.
    (Note of 21 December 2026: from 0.3.1 on, at the owner's word, the first reading no longer stands beside the last
@@ -186,6 +192,9 @@ the grader.
    rules for right and wrong and the gate are not touched by it, so the regrading below stands for them. The grader's
    hash is now `2eaa1bcdac25b3a9b97f950b66cdad77de9f4ca6dc2bdd221fcf82c3ce53589f`. Nobody opens it after this: a fault
    found later goes to the known limits.
+   (Note of 22 December 2026: it was opened again for refusals in more languages, on 21 December, after 0.3.1 had been
+   scored, and on 22 December, before any score of 0.3.2. Both entries stand below; see also
+   [CONDITIONS-032.md](CONDITIONS-032.md), rule 6.)
 4. **What the repair changed.** On the stored development replies no reader moved in either direction (826 requests
    each). These replies hardly touch the faults: they are 369 different ones, and 110 of them reach the check of units.
    On made-up replies to the development questions, 176 of 5,000 replies with one changed digit, 16 of 60 codes with a

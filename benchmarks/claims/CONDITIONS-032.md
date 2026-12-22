@@ -103,7 +103,7 @@ is dated where it stands.
      ratio between two readers is computed only from times measured on the same machines; times from different machines
      are never mixed.
    - **Memory in the reading of the 104,049 public files:** the same limit of 8 GiB for every reader; Tika's Java heap
-     is no longer set below it.
+     is no longer set below it: Tika read the files on which it had failed again with that much memory.
    - **What `ingest()` is scored on** in the reading of the 104,049 files: the text that it reads from the file, not
      what it writes itself. The text is that of each passage of `Document.records()` of `doctwill.ingest(path)`, once,
      with the parts below left out; speaker notes stay in, as for `load()`, and ingest()'s statuses are load()'s:
@@ -156,3 +156,53 @@ is dated where it stands.
     with "we claim no advantage from that lead", as no second judge graded them. *Added on 22 December:* the results
     page says how often the answers of each set have been graded, counted from the graded files, earlier versions
     included.
+11. **What the public texts take from the older rules.** *Added on 22 December, 19:42, before the first score:* "The
+    page" and "the final page" of [CONDITIONS.md](CONDITIONS.md) are the pages of claims that `build.py` writes for
+    each measured version: every measure of every reader on the 6,605 benchmark files and on set B, with the counts of
+    files and makers. They are not published. The README, the results page, the report and the web page show less, by
+    these rules:
+    - **Claims.** The claims that meet every condition of 17 December stand on the final page of claims. For 0.3.1
+      they were two, both against Docling, on XLSX and XLSM files that give text, and no text repeats them. What the
+      texts say in DocTwill's favour on time, memory, failures and words is not put to those conditions, so it is no
+      claim by that rule: it is what one run found on the files and machines that the text names. On the 104,049
+      public files such a sentence stands only where it holds in each of the two halves.
+    - **No clear lead.** Bold marks the best value of a row, whoever has it. For the words found and the words that
+      are really there, the results page says "no clear lead" where the reader with the best mean does worse than the
+      next of the other readers on more files than it does better, and gives both counts.
+    - **Files better, worse and the same.** The results page gives these counts for the words found: per format
+      against Tika, and on PDF against every reader. All other comparisons, and the counts of makers, stand on the
+      pages of claims only.
+    - **What a person sees.** The texts use the reference of what a person sees in its repaired version. Its first
+      version stands beside it on the pages of claims only, and no text makes a claim on the words of DOCX and PPTX
+      files. Where the older reference, the plain text of the file, names another leader for a format, the results
+      page says so with the numbers of both.
+    - **Words kept.** The README gives the counts of files for PDF; those of the Office formats stand on the results
+      page.
+    - **Generated test files.** The report gives the text measures of the benchmark files for the files that people
+      made; the line for the generated test files stands on the pages of claims only. No question of the five sets is
+      about a generated file.
+    - **Sums.** Time, memory, failures and files without a visible word are also given for the PDF and Office files
+      together, beside the five formats. Only the answers use the plain mean of the five.
+    - **Other formats** of the benchmark files stand in the order of the alphabet, HTML among them, and with their
+      answers only. Their text measures and failures stand on the pages of claims.
+    - **Retrieval** at one, three and five hits, by the one rule and by the old one, is shown in no text.
+    - **Settings.** The other readers run with the settings that the table of [the speed test](../speed/README.md)
+      names: their defaults, but with OCR and Xberg's cache off, and with one thread of Docling for each physical
+      core. We did not look for better ones. Tika prints slide masters by default, its extraction of macros is
+      switched on only in the blocks on macros, and Xberg's layout models are off.
+    - **The grader's lean.** The intervals of each reader, by grader and proof, are in no public text. What the two
+      proofs found: in the first, the rules refused fewer right replies of Xberg than of all readers; in the second,
+      `ingest()` was among the readers of 13 of the 15 right replies that they refused. No number is corrected for it.
+    - **The runner of sets C, D and E.** `grade_frozen.py` accepts only the files of the one table of makers of 17
+      December. These three sets are graded by the same grader, with the same hash, through a second runner that takes
+      that table and a second one: the makers of the new public files, as their source records name them. Set B graded
+      by both runners gave the same result in every cell.
+    - **Makers.** That over a third of the held-out files of each format come from one maker, and that the files of
+      set B come from few portals, stands in the tables of CONDITIONS.md. The texts give the number of makers where a
+      format counts by its makers.
+    - **Also shown, beside the measures of rule 7:** the reading order, the numbers found, and the words of a file's
+      own XML that a reader leaves out without a notice (104,049 files); the running heads and page numbers that
+      DocTwill moves out of the text of a PDF, and the procedures of macro workbooks that a reader names (benchmark
+      files); the text measures of set B; the second proof of the grader, of 18 December; and a trial of 16 December
+      in which Docling read 20 PDFs with and without a graphics card. The last two are older than 0.3.2 and do not
+      measure DocTwill.
