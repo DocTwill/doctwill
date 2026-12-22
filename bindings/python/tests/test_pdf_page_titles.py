@@ -246,6 +246,19 @@ def test_every_line_of_an_item_that_the_tags_call_a_heading_is_the_item(tmp_path
     assert content.startswith(f"- **{items[0]}**\n- **{items[1]}**\n\n# Harbour\n")
 
 
+def test_an_item_with_a_plain_sign_and_a_bold_text_is_one_item(tmp_path):
+    lines = [
+        [(45, 747, False, "\\225"), (60, 747, True, "The council asks that nobody has to pay for the")],
+        [(60, 725, True, "bread that the mills send")],
+        [(45, 703, False, "\\225"), (60, 703, True, "Letters for the ships")],
+    ]
+    page = [("H1", [(x, y, 18, bold, words) for x, y, bold, words in sum(lines, [])]), paragraph(660, 6)]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    first, on, second = (line[-1][-1] for line in lines)
+    assert content.startswith(f"- **{first} {on}**\n- **{second}**\n")
+    assert "#" not in content
+
+
 @pytest.mark.parametrize("size", [10, 14])
 def test_a_numbered_title_that_the_tags_call_an_item_is_a_title(tmp_path, size):
     """Word writes a numbered title that has no style of its own as an item. One with a sign and one

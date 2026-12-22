@@ -76,8 +76,10 @@ struct Line {
     /// Whether it begins with a letter, and whether it ends with a hyphen behind one.
     letter: bool,
     hyphen: bool,
-    /// Whether it begins in bold letters and has no others.
+    /// Whether it begins in bold letters and has no others, and whether it has a letter at all: the
+    /// sign or the number of an item can be in other type than its text.
     bold: (bool, bool),
+    lettered: bool,
     /// Whether it begins and ends in a script that is written without blanks, and has a comma or a
     /// full stop of it.
     cjk: (bool, bool),
@@ -211,6 +213,7 @@ impl Line {
             hyphen: (text.strip_suffix(['-', '\u{ad}', '\u{2010}']))
                 .is_some_and(|text| text.ends_with(char::is_alphabetic)),
             bold: (bold, bold),
+            lettered: text.contains(char::is_alphabetic),
             cjk,
             stops: (cjk.0 || cjk.1) && words.contains(['、', '。', '，', '．']),
             bare: (
@@ -246,7 +249,7 @@ impl Line {
         self.x0 = self.x0.min(next.x0);
         self.x1 = self.x1.max(next.x1);
         self.rtl |= next.rtl;
-        let letters = s.text.chars().any(char::is_alphabetic);
+        let letters = next.lettered;
         // The number of a note or a bracket behind the last sign of a sentence.
         if letters || !self.ended {
             self.ended = next.ended;
@@ -255,7 +258,8 @@ impl Line {
             self.bare.1 = next.bare.1;
         }
         self.hyphen = next.hyphen;
-        self.bold.1 &= next.bold.1;
+        self.bold.1 = next.bold.1 && (self.bold.1 || !self.lettered);
+        self.lettered |= letters;
         self.cjk.1 = next.cjk.1;
         self.stops |= next.stops;
         self.leaders = leaders(s.text.trim(), self.leaders.0);
