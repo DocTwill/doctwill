@@ -1649,3 +1649,32 @@ def test_the_running_line_leaves_and_not_the_title_that_says_the_same(tmp_path, 
     doc = doctwill.load(path)
     assert doc.content.count("# Harbour works") == doc.content.lower().count("harbour works") == 2
     assert furniture(doc) == [(n, place, small) for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_link_leaves_with_its_line_whole(tmp_path, tagged):
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    for n in range(1, 5):
+        text(page, n)
+        if tagged:
+            page._code.append("/Artifact <</Type /Pagination /Subtype /Footer>> BDC")
+        page.setFont("Helvetica", 9)
+        page.drawString(72, 52, "15 Quarry Road, Portland · Telephone 555 0134 · ")
+        x = 72 + page.stringWidth("15 Quarry Road, Portland · Telephone 555 0134 · ", "Helvetica", 9)
+        page.drawString(x, 52, "www.harbour.example · ")
+        page.linkURL("http://www.harbour.example/", (x, 50, x + 90, 60))
+        page.drawString(72, 41, "office@harbour.example")
+        page.linkURL("mailto:office@harbour.example", (72, 39, 170, 49))
+        if tagged:
+            page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    # The first copy stays, with both links; no other page keeps a piece of one.
+    assert doc.content.count("](http://www.harbour.example/)") == 1
+    assert doc.content.count("](mailto:office@harbour.example)") == 1
+    assert doc.content.count("Quarry Road") == 1
+    said = " ".join(f["text"] for f in doc.metadata["page_furniture"])
+    assert said.count("Quarry Road") == 3 and said.count("office@harbour.example") == 3
+    assert not set("[]()") & set(said)

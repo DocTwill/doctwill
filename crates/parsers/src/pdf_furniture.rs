@@ -1208,58 +1208,84 @@ fn width(c: char) -> usize {
     }
 }
 
-/// Where a text goes on after the first letters and digits of a key, with
-/// the signs that close its last word, at a space between words.
-fn after(text: &str, letters: usize) -> Option<usize> {
-    let mut count = 0;
-    let mut end = None;
-    for (at, c) in text.char_indices() {
-        count += width(c);
-        if count == letters && width(c) > 0 {
-            end = Some(at + c.len_utf8());
-            break;
-        }
-        if count > letters {
-            return None;
-        }
-    }
-    let end = end?;
-    for (at, c) in text[end..].char_indices() {
-        if c.is_whitespace() {
-            return Some(end + at);
-        }
-        if c.is_alphanumeric() {
-            return None;
-        }
-    }
-    Some(text.len())
+/// A paragraph with the places of its links, whose labels the page shows and
+/// whose addresses it does not.
+struct Shown<'t> {
+    text: &'t str,
+    /// Where each link stands, and where its label ends.
+    links: Vec<(Range<usize>, usize)>,
 }
 
-/// Where the last letters and digits of a key begin in a text, with the
-/// signs that open its first word, at a space between words.
-fn before(text: &str, letters: usize) -> Option<usize> {
-    let mut count = 0;
-    let mut start = None;
-    for (at, c) in text.char_indices().rev() {
-        count += width(c);
-        if count == letters && width(c) > 0 {
-            start = Some(at);
-            break;
-        }
-        if count > letters {
-            return None;
-        }
+impl<'t> Shown<'t> {
+    fn of(text: &'t str) -> Self {
+        let link = |c: regex::Captures| Some((c.get(0)?.range(), c.get(1)?.end()));
+        let links = if text.contains("](") {
+            LINK.captures_iter(text).filter_map(link).collect()
+        } else {
+            Vec::new()
+        };
+        Self { text, links }
     }
-    let start = start?;
-    for (at, c) in text[..start].char_indices().rev() {
-        if c.is_whitespace() {
-            return Some(at + c.len_utf8());
-        }
-        if c.is_alphanumeric() {
-            return None;
-        }
+
+    /// Whether a place is inside of a link, and there in its address.
+    fn within(&self, at: usize) -> (bool, bool) {
+        let next = self.links.partition_point(|(link, _)| link.end <= at);
+        let link = self.links.get(next).filter(|(link, _)| link.start < at);
+        (link.is_some(), link.is_some_and(|(_, end)| at >= *end))
     }
-    Some(0)
+
+    /// What the page shows, and where it stands in the text.
+    fn signs(&self) -> impl DoubleEndedIterator<Item = (usize, char)> {
+        let shown = |&(at, _): &(usize, char)| !self.within(at).1;
+        self.text.char_indices().filter(shown)
+    }
+
+    fn key(&self) -> String {
+        if self.links.is_empty() {
+            return squeeze(self.text);
+        }
+        squeeze(&self.signs().map(|(_, c)| c).collect::<String>())
+    }
+
+    /// Where the text goes on after the first letters and digits of a key, with
+    /// the signs that close its last word, at a space between words. A link
+    /// goes on to its end.
+    fn after(&self, letters: usize) -> Option<usize> {
+        let mut count = 0;
+        for (at, c) in self.signs() {
+            if count < letters {
+                count += width(c);
+                if count > letters {
+                    return None;
+                }
+            } else if c.is_whitespace() && !self.within(at).0 {
+                return Some(at);
+            } else if c.is_alphanumeric() {
+                return None;
+            }
+        }
+        (count == letters).then_some(self.text.len())
+    }
+
+    /// Where the last letters and digits of a key begin in the text, with the
+    /// signs that open its first word, at a space between words. A link begins
+    /// at its start.
+    fn before(&self, letters: usize) -> Option<usize> {
+        let mut count = 0;
+        for (at, c) in self.signs().rev() {
+            if count < letters {
+                count += width(c);
+                if count > letters {
+                    return None;
+                }
+            } else if c.is_whitespace() && !self.within(at).0 {
+                return Some(at + c.len_utf8());
+            } else if c.is_alphanumeric() {
+                return None;
+            }
+        }
+        (count == letters).then_some(0)
+    }
 }
 
 /// The words of a paragraph without its Markdown.
@@ -1566,6 +1592,9 @@ impl Furniture {
                 }
             }
         }
+        for line in &mut self.lines {
+            line.repeated |= line.first.as_ref().is_some_and(|f| known(line, f));
+        }
         let mut stays = stays.into_iter();
         self.lines.retain_mut(|line| {
             // What the line says, and what names it whatever its numbers.
@@ -1639,7 +1668,8 @@ impl Furniture {
         if self.lines.is_empty() {
             return None;
         }
-        let key = squeeze(text);
+        let shown = Shown::of(text);
+        let key = shown.key();
         // Another line of the page can say what a first copy says.
         let first = |r: Rect| {
             self.first
@@ -1649,6 +1679,9 @@ impl Furniture {
         if key.is_empty() || rect.is_some_and(first) {
             return None;
         }
+        // A link can be the only address on a letterhead: it leaves only with a
+        // line that a page before has.
+        let free = |line: &Line| shown.links.is_empty() || line.repeated;
         // The paragraph stands where furniture stands, with its letters.
         if let Some(r) = rect {
             for header in [true, false] {
@@ -1659,7 +1692,6 @@ impl Furniture {
                 if !holds(&area, &r) {
                     continue;
                 }
-                // Contact links can be the only address on a letterhead.
                 if !self.placed
                     && text.contains("](")
                     && !text.contains('@')
@@ -1673,7 +1705,7 @@ impl Furniture {
                     return Some(String::new());
                 }
                 // A line that stays can stand between lines that leave.
-                let near = lines().filter(|l| l.rect.intersects(&r));
+                let near = lines().filter(|l| l.rect.intersects(&r) && free(l));
                 if within(&key, near.map(|l| l.key.as_str())) {
                     for line in self.lines.iter_mut().filter(|l| l.header == header) {
                         line.used |= line.key == key;
@@ -1689,11 +1721,11 @@ impl Furniture {
             let there = |line: &Line| rect.is_none_or(|r| r.intersects(&line.rect));
             for i in 0..self.lines.len() {
                 let line = &self.lines[i];
-                if line.used {
+                if line.used || !free(line) {
                     continue;
                 }
                 let next = self.lines.get(i + 1);
-                let next = next.filter(|n| !n.used && n.header == line.header);
+                let next = next.filter(|n| !n.used && free(n) && n.header == line.header);
                 let two = next.is_some_and(|n| {
                     key.len() == line.key.len() + n.key.len()
                         && key.starts_with(&line.key)
@@ -1718,8 +1750,9 @@ impl Furniture {
             if line.used || !rect.is_some_and(|r| holds(&r, &line.rect)) {
                 continue;
             }
-            let last = text.rsplit_once('\n').filter(|t| squeeze(t.1) == line.key);
-            let first = text.split_once('\n').filter(|t| squeeze(t.0) == line.key);
+            let says = |text: &str| free(line) && Shown::of(text).key() == line.key;
+            let last = text.rsplit_once('\n').filter(|t| says(t.1));
+            let first = text.split_once('\n').filter(|t| says(t.0));
             let Some((cut, rest)) = (last.map(|(rest, cut)| (cut, rest))).or(first) else {
                 continue;
             };
@@ -1738,15 +1771,18 @@ impl Furniture {
             }
             let count = line.key.chars().count();
             let header = line.header;
+            let tied = |part: &str| part.contains("](") && !free(line);
             if key.starts_with(&line.key)
-                && let Some(cut) = after(text, count)
+                && let Some(cut) = shown.after(count)
+                && !tied(&text[..cut])
             {
                 self.lines[i].used = true;
                 self.keep(header, &text[..cut]);
                 return Some(text[cut..].trim_start().to_owned());
             }
             if key.ends_with(&line.key)
-                && let Some(cut) = before(text, count)
+                && let Some(cut) = shown.before(count)
+                && !tied(&text[cut..])
             {
                 self.lines[i].used = true;
                 self.keep(header, &text[cut..]);
@@ -2564,11 +2600,19 @@ mod tests {
 
     #[test]
     fn cuts_fall_between_words() {
+        let after = |text: &str, letters| Shown::of(text).after(letters);
+        let before = |text: &str, letters| Shown::of(text).before(letters);
         assert_eq!(after("Journal 12. Text", 9), Some(11));
         assert_eq!(after("Journal 12x Text", 9), None);
         assert_eq!(after("İstanbul 3 rest", 1), None);
         assert_eq!(before("Text. **Journal 12**", 9), Some(6));
         assert_eq!(before("Textjournal 12", 9), None);
+        // A link is cut before it or behind it.
+        let linked = "Journal [12 ·](http://x.org)";
+        assert_eq!(after(&format!("{linked} Text"), 9), Some(linked.len()));
+        assert_eq!(after("Journal [12 Text](http://x.org)", 9), None);
+        assert_eq!(before("Text [· Journal](http://x.org) 12", 9), Some(5));
+        assert_eq!(before("[Text Journal](http://x.org) 12", 9), None);
         assert_eq!(
             plain("## [Journal](http://x.org) **of** *Things*"),
             "Journal of Things"

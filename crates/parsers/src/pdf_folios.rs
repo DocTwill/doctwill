@@ -1,8 +1,8 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
 use super::{
-    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, after, before, holds, label, plain,
-    repeated, squeeze, value,
+    APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, Shown, holds, label, plain, repeated,
+    squeeze, value,
 };
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
@@ -264,9 +264,10 @@ impl Printed {
         if whole(text) {
             return Some(String::new());
         }
-        let (shown, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let (said, row) = (squeeze(&shown), self.row.as_ref().map(|r| squeeze(r)));
+        let shown = Shown::of(text);
         let line = |ends: fn(&str, &str) -> bool| {
-            self.count || row.as_ref().is_some_and(|row| ends(&shown, row))
+            self.count || row.as_ref().is_some_and(|row| ends(&said, row))
         };
         // Consume a whole, possibly emphasized token, with the sign beside it.
         // Do not split a reference, link, larger number, or the markup of a
@@ -275,7 +276,7 @@ impl Printed {
         let dashed = self.text.starts_with(dash);
         let sign = |c: char| c.is_whitespace() || matches!(c, '|' | '•' | '·') || dashed && dash(c);
         if line(|a, b| a.ends_with(b))
-            && let Some(cut) = before(text, letters)
+            && let Some(cut) = shown.before(letters)
             && whole(&text[cut..])
         {
             let (left, token) = (text[..cut].trim_end_matches(sign), &text[cut..]);
@@ -290,7 +291,7 @@ impl Printed {
         }
         if line(|a, b| a.starts_with(b))
             && !text.starts_with('#')
-            && let Some(cut) = after(text, letters)
+            && let Some(cut) = shown.after(letters)
             && whole(&text[..cut])
         {
             let (token, right) = (&text[..cut], text[cut..].trim_start_matches(sign));
