@@ -1526,3 +1526,26 @@ def test_the_title_of_a_slide_stays_on_each_slide(tmp_path, size):
     said = [line.strip("#* ") for line in doc.content.splitlines()]
     assert [line for line in said if line in titles] == titles
     assert said.count("Part one") == said.count("Part two") == said.count("Town council") == 1
+
+
+@pytest.mark.parametrize("cells", [False, True])
+def test_a_large_head_directly_over_the_text_leaves(tmp_path, cells):
+    # Its letters are larger than those of the text, so it is no line of it,
+    # but the row with the names of the columns of a list is none either.
+    path = tmp_path / "book.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 14)
+        page.drawString(72, 764, "Read online: Harbour lamps")
+        page.drawString(72, 746, "and how they were made")
+        if cells:
+            page.setFont("Helvetica-Bold", 12)
+            for x, name in ((72, "Permit"), (200, "Street"), (330, "Fees"), (450, "Paid")):
+                page.drawString(x, 706, name)
+            page.drawString(72, 692, "Date")
+        text(page, n, top=678 if cells else 730)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Read online") == doc.content.count("how they were made") == 1
+    assert doc.content.count("Permit") == doc.content.count("Date") == (6 if cells else 0)

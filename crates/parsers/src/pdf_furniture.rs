@@ -750,15 +750,22 @@ fn edge<'a>(
             // Lines can stand further apart in the text than in its running
             // head. The header row of a table has cells and stands close to
             // its rows, however far apart these stand. What stands over a
-            // larger title is no line of a text.
+            // larger title is no line of a text, nor is a line without cells
+            // that runs on in larger letters than the text below it.
             let own = LEADING * row.size;
             let small = row.size <= TITLE * rows[next].size;
+            let close = |pair: &&[(usize, Cue)]| step(pair[0].0, pair[1].0) <= APART * own;
+            let mut block = run.windows(2).rev().take_while(close);
+            let large = row.size > NOT_LARGER * rows[next].size
+                && row.whole()
+                && block.all(|pair| rows[pair[0].0].whole());
             let near = match run.len().checked_sub(2) {
                 Some(k) => APART * own.max(step(run[k].0, *last)),
                 None if small => APART * own,
                 None => (APART * own).max(FURTHER * pitch),
             };
-            shows && cue.again && (row.whole() || cue.counts) && gap > near
+            let clear = cue.runs && large || gap > near;
+            shows && cue.again && (row.whole() || cue.counts) && clear
         }) {
             break;
         }
