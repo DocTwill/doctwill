@@ -1231,22 +1231,21 @@ def slide_lines(*shapes, **options):
     return [line for line in read(deck("".join(shapes)), "a.pptx", **options).content.splitlines() if line]
 
 
-def test_shapes_keep_the_order_of_the_slide():
+def test_the_columns_of_a_slide_are_read_one_after_the_other():
     # Sorting by position would give Left, Right, 10, 20.
     left = [shape("Left", (0, 10, 40, 10)), shape("10", (0, 30, 40, 10))]
     right = [shape("Right", (60, 12, 40, 10)), shape("20", (60, 32, 40, 10))]
     assert slide_lines(*left, *right) == ["Left", "10", "Right", "20"]
-    assert slide_lines(group(*right), group(*left)) == ["Right", "20", "Left", "10"]
+    assert slide_lines(group(*right), group(*left)) == ["Left", "10", "Right", "20"]
     # A placeholder without a position of its own stays where it is.
     assert slide_lines(shape("Body", kind="body"), shape("Note", (0, 0, 40, 10))) == ["Body", "Note"]
 
 
-def test_a_drawing_listed_from_the_bottom_reads_from_the_top():
+def test_a_column_is_read_from_the_top_however_it_is_listed():
     words = ["Total", "12 %", "Pumps", "30 %", "Valves"]
     column = [shape(text, (0, 20 * i, 40, 15)) for i, text in enumerate(words)]
     assert slide_lines(*reversed(column)) == words
-    # One step up is no drawing: the order of the file stays.
-    assert slide_lines(*column[3:], *column[:3]) == words[3:] + words[:3]
+    assert slide_lines(*column[3:], *column[:3]) == words
 
 
 def test_every_title_and_no_hidden_shape_is_text():
