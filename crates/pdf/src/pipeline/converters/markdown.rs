@@ -1898,13 +1898,24 @@ impl MarkdownOutputConverter {
                         .is_some())
                 || lists::number(&sorted, idx);
 
-            // Modified by DocTwill: a line of blanks is no item, also where a tag calls it one.
-            let unsigned = is_list_item_role && !span_is_ordered && lists::has_words(&sorted, idx);
+            // Modified by DocTwill: a line without a sign goes on with the item that a tag makes of it
+            // and the line before, however far below that one it stands.
+            let is_bullet = mark.is_some();
+            let same_item = is_list_item_role
+                && !is_bullet
+                && !span_is_ordered
+                && prev_span.is_some_and(|prev| {
+                    has_item_role(prev) && span.block_id.is_some() && prev.block_id == span.block_id
+                });
+            // A line of blanks is no item, also where a tag calls it one.
+            let unsigned = is_list_item_role
+                && !same_item
+                && !span_is_ordered
+                && lists::has_words(&sorted, idx);
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
-            let is_bullet = mark.is_some();
-            let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
+            let span_starts_list = is_list_item_role && !same_item || is_bullet || span_is_ordered;
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
             let titled = || {
@@ -2065,8 +2076,7 @@ impl MarkdownOutputConverter {
                 );
                 let plain_para = current_heading_level.is_none()
                     && span_heading_level.is_none()
-                    && !is_list_item_role
-                    && !prev_was_list_item
+                    && (same_item || !is_list_item_role && !prev_was_list_item)
                     && !span.preformatted
                     && !prev.preformatted;
                 // The next line continues the sentence when it starts lowercase
@@ -2126,6 +2136,7 @@ impl MarkdownOutputConverter {
                 // block change (the same `<P>` re-entered). It does NOT override
                 // a list-item transition or a real column gutter.
                 let ends_item = below_item
+                    && !same_item
                     && (levels.over(&sorted, idx) || levels.apart(&sorted, idx, base_font_size));
                 // Modified by DocTwill: a tag that makes one paragraph of two lines, and the sign of
                 // an item, say more than a step that is a little larger than the usual one.
