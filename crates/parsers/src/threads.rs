@@ -1,0 +1,155 @@
+//! The parts of one file on several threads.
+//!
+//! Whoever is free takes the next part. What comes of the parts is given back in their order, so the
+//! result does not tell how many threads there were.
+use crate::pdf_ahead::Helpers;
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    panic::resume_unwind,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    thread::{self, Builder},
+};
+
+/// As much as the threads of a batch have.
+const STACK: usize = 8 << 20;
+
+/// Call `work` for each number below `count`, on the thread of the caller and on up to `wanted`
+/// others. Each thread has a state of its own. As on one thread, the first error in the order of the
+/// numbers is the answer.
+pub(crate) fn each<S, T: Send, E: Send>(
+    count: usize,
+    wanted: usize,
+    state: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
+    let next = AtomicUsize::new(0);
+    // A panic goes on in the thread of the caller, when its turn comes.
+    let step = |state: &mut S, done: &mut Vec<_>| {
+        let at = next.fetch_add(1, Relaxed);
+        if at >= count {
+            return false;
+        }
+        let value = doctwill_core::quietly(|| work(state, at));
+        if !matches!(value, Ok(Ok(_))) {
+            // Nobody asks for those behind it, and all before it are taken.
+            next.store(count, Relaxed);
+        }
+        done.push((at, value));
+        true
+    };
+    let help = || {
+        let (mut state, mut done) = (state(), Vec::new());
+        while step(&mut state, &mut done) {}
+        done
+    };
+    let mut all = thread::scope(|scope| {
+        let mut others = Vec::new();
+        let (mut state, mut all) = (state(), Vec::new());
+        loop {
+            // Threads that did something else for this file become free meanwhile.
+            while others.len() < wanted && next.load(Relaxed) + 1 < count {
+                let helper = Helpers::claim(1);
+                if helper.0 == 0 {
+                    break;
+                }
+                let help = move || {
+                    let _helper = helper;
+                    help()
+                };
+                // Without a thread the others do its part.
+                let Ok(other) = Builder::new().stack_size(STACK).spawn_scoped(scope, help) else {
+                    break;
+                };
+                others.push(other);
+            }
+            if !step(&mut state, &mut all) {
+                break;
+            }
+        }
+        for other in others {
+            all.extend(other.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        }
+        all
+    });
+    all.sort_unstable_by_key(|(at, _)| *at);
+    let values = all.into_iter().map(|(_, value)| value);
+    values
+        .map(|value| value.unwrap_or_else(|panic| resume_unwind(panic)))
+        .collect()
+}
+
+/// What is worked out once for each key, whichever thread asks for it first. The others wait.
+pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
+
+impl<K, V> Default for Table<K, V> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> Table<K, V> {
+    /// `make` may ask for other keys, but not for this one.
+    pub fn get(&self, key: K, make: impl FnOnce() -> V) -> V {
+        let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = table.entry(key).or_default().clone();
+        drop(table);
+        place.get_or_init(make).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{panic::catch_unwind, time::Duration};
+
+    #[test]
+    fn the_parts_come_in_order_and_the_first_failure_counts() {
+        for wanted in [0, 1, 3] {
+            // Each thread counts what it has done, and the first parts take longest.
+            let slow = |done: &mut usize, at: usize| {
+                *done += 1;
+                thread::sleep(Duration::from_millis(20_u64.saturating_sub(at as u64) / 4));
+                Ok::<_, usize>((at, *done))
+            };
+            let all = each(40, wanted, || 0, slow).unwrap();
+            assert!(all.iter().map(|(at, _)| *at).eq(0..40));
+            assert!(all.iter().all(|&(at, done)| (1..=at + 1).contains(&done)));
+            assert_eq!(each(0, wanted, || 0, slow), Ok(Vec::new()));
+
+            // A later part fails first.
+            let fails = |(): &mut (), at: usize| {
+                thread::sleep(Duration::from_millis(if at == 3 { 20 } else { 1 }));
+                if matches!(at, 3 | 4) { Err(at) } else { Ok(at) }
+            };
+            assert_eq!(each(40, wanted, || (), fails), Err(3));
+            let panics = |(): &mut (), at: usize| {
+                thread::sleep(Duration::from_millis(if at == 3 { 20 } else { 1 }));
+                assert_ne!(at, 3, "part three");
+                if at == 4 { Err(at) } else { Ok(at) }
+            };
+            let panic = catch_unwind(|| each(40, wanted, || (), panics)).unwrap_err();
+            let said = panic.downcast_ref::<String>().unwrap();
+            assert!(said.contains("part three"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_table_works_out_each_value_once() {
+        let (table, made) = (Table::default(), AtomicUsize::new(0));
+        let ask = |(): &mut (), at: usize| {
+            let make = || {
+                thread::sleep(Duration::from_millis(5));
+                made.fetch_add(1, Relaxed);
+                at % 3 * 10
+            };
+            Ok::<_, ()>(table.get(at % 3, make))
+        };
+        let all = each(30, 3, || (), ask).unwrap();
+        assert!(all.into_iter().eq((0..30).map(|at| at % 3 * 10)));
+        assert_eq!(made.into_inner(), 3);
+    }
+}

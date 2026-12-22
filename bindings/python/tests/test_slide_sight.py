@@ -190,6 +190,31 @@ def test_a_picture_hides_words_where_no_pixel_lets_them_through():
         assert ("WORDS" in doc.content) is shows, image[:20]
 
 
+@pytest.mark.parametrize("length", [0, 90_000], ids=["one thread", "several threads"])
+def test_with_too_many_pixels_the_first_slides_count(length):
+    """Threads that share the slides of a long deck do not decide which pictures are looked at."""
+    count, parts = 24, {}
+    data = slides(*(shape(f"WORDS{at:02}", BOX) + picture(OVER) for at in range(count)))
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        for name in source.namelist():
+            part = source.read(name)
+            if name.startswith("ppt/slides/_rels/"):
+                own = f"image{name.removeprefix('ppt/slides/_rels/slide').split('.')[0]}.png"
+                part = part.replace(b"image1.png", own.encode())
+                parts[f"ppt/media/{own}"] = png()
+            elif name.startswith("ppt/slides/"):
+                part = part.replace(b"</p:cSld>", b"</p:cSld><!--" + b"x" * length + b"-->")
+            parts[name] = part
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for name, part in parts.items():
+            target.writestr(name, part)
+    for _ in range(5):
+        # Four pictures of four pixels are looked at in one deck.
+        text = read(out.getvalue(), "a.pptx", max_pixels=4).content
+        assert [at for at in range(count) if f"WORDS{at:02}" not in text] == [0, 1, 2, 3]
+
+
 def test_a_title_that_does_not_show_names_its_slide_unless_other_words_do():
     title = shape("Pump hall", BOX, kind="title")
     beside = shape("Pump hall", (0, -1100, 3000, 1000), kind="title")

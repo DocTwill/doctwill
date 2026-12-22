@@ -716,7 +716,16 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 view = _without_furniture(view, _ancestors(original, c.block_ids), furniture)
         result.append(
             GraphChunk(
-                c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows, places=c.places
+                c.text,
+                c.block_ids,
+                c.sources,
+                c.parent,
+                c.index,
+                view,
+                refs,
+                rows=c.rows,
+                columns=c.columns,
+                places=c.places,
             )
         )
     return result

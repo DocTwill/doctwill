@@ -1,4 +1,5 @@
 //! Keep literal source lines when a data parser can no longer give them structure.
+use crate::room;
 use doctwill_core::{Builder, Kind, Result, Source, invalid};
 use std::borrow::Cow;
 
@@ -52,13 +53,17 @@ pub(super) fn line(out: &mut Builder, mut body: &str, first: usize) -> Result<()
 
 fn lines(out: &mut Builder, text: &str, first: usize) -> Result<()> {
     for (i, body) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.append("\n")?;
-        }
-        if body.trim().is_empty() {
-            out.append(body)?;
-        } else {
-            line(out, body.strip_suffix('\r').unwrap_or(body), first + i)?;
+        let full = room::whole(out, |out| {
+            if i > 0 {
+                out.append("\n")?;
+            }
+            if body.trim().is_empty() {
+                return out.append(body);
+            }
+            line(out, body.strip_suffix('\r').unwrap_or(body), first + i)
+        })?;
+        if let Some(limit) = full {
+            return room::ends_after(out, "line", first + i - 1, limit);
         }
     }
     Ok(())

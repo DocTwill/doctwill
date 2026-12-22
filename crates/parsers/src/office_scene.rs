@@ -13,6 +13,7 @@ use crate::{
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
+    threads::Table,
 };
 use doctwill_core::{Format, Limits};
 use quick_xml::events::Event;
@@ -20,7 +21,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
-    rc::Rc,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
@@ -91,7 +92,7 @@ struct Holders {
     numbers: HashMap<u32, Holder>,
     families: [Option<Holder>; 6],
     /// Those of the master, which any number of layouts share.
-    master: Option<Rc<Holders>>,
+    master: Option<Arc<Holders>>,
 }
 
 /// Where a shape shows on the slide: its left, top, right and bottom.
@@ -306,34 +307,151 @@ impl Space {
     }
 }
 
-/// What the slides of a deck share.
-pub(super) struct Scene {
-    /// The slide in hand, the placeholders of its layout, and its pictures by their relationships.
-    part: String,
-    layout: Option<Rc<Holders>>,
-    images: Option<BTreeMap<String, String>>,
-    size: Option<Option<[f64; 2]>>,
-    /// The placeholders of the layouts and masters that were read.
-    holders: HashMap<String, Rc<Holders>>,
-    opaque: HashMap<String, bool>,
-    /// The pixels that may still be looked through.
-    pixels: u64,
+/// What the slides of a deck share, also those that several threads read.
+pub(super) struct Shared {
+    size: OnceLock<Option<[f64; 2]>>,
+    /// The placeholders of the layouts, and of the masters as such, that were read.
+    holders: Table<(String, bool), Arc<Holders>>,
+    /// Whether a picture lets nothing through, and its pixels.
+    seen: Table<String, (bool, u64)>,
+    /// The same as far as there were pixels left for it.
+    opaque: Table<String, bool>,
+    /// The pixels that may still be looked through. Who looks holds them, so one picture is in memory
+    /// at a time.
+    pixels: Mutex<u64>,
     limits: Limits,
+}
+
+impl Shared {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            size: OnceLock::new(),
+            holders: Table::default(),
+            seen: Table::default(),
+            opaque: Table::default(),
+            pixels: Mutex::new(limits.max_pixels.saturating_mul(PICTURES)),
+            limits,
+        }
+    }
+
+    /// The same deck from its first slide on, if there were too few pixels for its pictures. Then it
+    /// counts which slide comes first. What was seen of a picture stays known.
+    pub fn again(self) -> Option<Self> {
+        let left = self.pixels.into_inner();
+        (left.unwrap_or_else(PoisonError::into_inner) == 0).then(|| Self {
+            size: self.size,
+            holders: self.holders,
+            seen: self.seen,
+            ..Self::new(self.limits)
+        })
+    }
+
+    fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
+        let key = file.clone();
+        self.opaque.get(key, || {
+            let mut left = self.pixels.lock().unwrap_or_else(PoisonError::into_inner);
+            if *left == 0 {
+                return false;
+            }
+            let look = || self.look(package, &file).unwrap_or_default();
+            let (answer, pixels) = self.seen.get(file.clone(), look);
+            *left = left.saturating_sub(pixels);
+            answer
+        })
+    }
+
+    /// Whether a picture lets nothing through, and its pixels. One that cannot be read shows nothing,
+    /// and the ground of a drawing is open.
+    fn look(&self, package: &mut Package<'_>, part: &str) -> Option<(bool, u64)> {
+        let most = self.limits.max_media_bytes as u64;
+        let file = package.zip.by_name(part).ok()?;
+        if file.size() > most {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(most).read_to_end(&mut bytes).ok()?;
+        use Format::*;
+        if !matches!(
+            pictures::identify(&bytes)?,
+            Png | Jpeg | Bmp | Dib | Gif | Tiff | Webp
+        ) {
+            return None;
+        }
+        let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
+        let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
+        // The points are looked at where they are. A copy of them can be larger than the file.
+        use image::DynamicImage::*;
+        let open = match &page.image {
+            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
+            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
+            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
+            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
+            other => other.color().has_alpha(),
+        };
+        Some((!open, pixels))
+    }
+
+    /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
+    /// places from. A part that cannot be read gives none, and it is for others to say so.
+    fn held(&self, package: &mut Package<'_>, part: String, above: &str) -> Arc<Holders> {
+        let key = (part, above.is_empty());
+        let part = key.0.clone();
+        self.holders.get(key, || {
+            let mut own = Holders::default();
+            if above == "slideMaster" {
+                let master = links(&mut package.zip, &part, above).ok();
+                let master = master.and_then(|links| links.into_values().next());
+                own.master = master.map(|master| self.held(package, master, ""));
+            }
+            let state = (package.broken, package.transcode);
+            let xml = package::text(package, &part);
+            (package.broken, package.transcode) = state;
+            let xml = xml.ok().flatten().unwrap_or_default();
+            let shapes = scan(&xml).map_or_else(|_| Vec::new(), |(found, _)| found.shapes);
+            for shape in shapes {
+                let Some((family, number)) = shape.holder else {
+                    continue;
+                };
+                let mut holder = Holder {
+                    place: shape.place,
+                    turn: shape.turn,
+                    square: shape.square,
+                };
+                let master = own.master.as_ref();
+                if let Some(same) = master.and_then(|master| master.families[family as usize]) {
+                    holder.square = holder.square.or(same.square);
+                    if holder.place.is_none() {
+                        (holder.place, holder.turn) = (same.place, same.turn);
+                    }
+                }
+                if let Some(number) = number {
+                    own.numbers.entry(number).or_insert(holder);
+                }
+                own.families[family as usize].get_or_insert(holder);
+            }
+            Arc::new(own)
+        })
+    }
+}
+
+/// The slide that a thread has in hand.
+pub(super) struct Scene<'a> {
+    shared: &'a Shared,
+    part: String,
+    /// The placeholders of its layout, and its pictures by their relationships.
+    layout: Option<Arc<Holders>>,
+    images: Option<BTreeMap<String, String>>,
     /// The pictures that show on each slide.
     pub pictures: HashMap<String, Vec<Picture>>,
 }
 
-impl Scene {
-    pub fn new(limits: Limits) -> Self {
+impl<'a> Scene<'a> {
+    pub fn new(shared: &'a Shared) -> Self {
         Self {
+            shared,
             part: String::new(),
             layout: None,
             images: None,
-            size: None,
-            holders: HashMap::new(),
-            opaque: HashMap::new(),
-            pixels: limits.max_pixels.saturating_mul(PICTURES),
-            limits,
             pictures: HashMap::new(),
         }
     }
@@ -352,7 +470,7 @@ impl Scene {
         xml: &str,
         shapes: &[Shape],
     ) -> [Vec<usize>; 2] {
-        let Some(size) = *self.size.get_or_insert_with(|| slide_size(package)) else {
+        let Some(size) = *self.shared.size.get_or_init(|| slide_size(package)) else {
             return Default::default();
         };
         let spots = self.spots(package, shapes);
@@ -536,43 +654,7 @@ impl Scene {
         let Some(file) = self.image(package, id) else {
             return false;
         };
-        if let Some(&known) = self.opaque.get(&file) {
-            return known;
-        }
-        let answer = self.opaque(package, &file).unwrap_or(false);
-        self.opaque.insert(file, answer);
-        answer
-    }
-
-    /// Whether a picture lets nothing through. One that cannot be read shows nothing, and the ground of
-    /// a drawing is open.
-    fn opaque(&mut self, package: &mut Package<'_>, part: &str) -> Option<bool> {
-        let most = self.limits.max_media_bytes as u64;
-        let file = package.zip.by_name(part).ok()?;
-        if file.size() > most || self.pixels == 0 {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.take(most).read_to_end(&mut bytes).ok()?;
-        use Format::*;
-        if !matches!(
-            pictures::identify(&bytes)?,
-            Png | Jpeg | Bmp | Dib | Gif | Tiff | Webp
-        ) {
-            return None;
-        }
-        let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
-        let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
-        self.pixels = self.pixels.saturating_sub(pixels);
-        // The points are looked at where they are. A copy of them can be larger than the file.
-        use image::DynamicImage::*;
-        Some(!match &page.image {
-            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
-            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
-            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
-            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
-            other => other.color().has_alpha(),
-        })
+        self.shared.hides(package, file)
     }
 
     /// The placeholder of the layout that one of the slide stands for, or that of the master.
@@ -586,7 +668,7 @@ impl Scene {
             None => {
                 let layout = links(&mut package.zip, &self.part, "slideLayout").ok();
                 let layout = layout.and_then(|links| links.into_values().next());
-                let holders = layout.map(|layout| self.held(package, layout, "slideMaster"));
+                let holders = layout.map(|part| self.shared.held(package, part, "slideMaster"));
                 self.layout.insert(holders.unwrap_or_default()).clone()
             }
         };
@@ -594,49 +676,6 @@ impl Scene {
         let found = number.and_then(|own| layout.numbers.get(&own).copied());
         let found = found.or_else(|| alike(&layout).filter(|_| number.is_none_or(|own| own == 0)));
         found.or_else(|| alike(layout.master.as_deref()?))
-    }
-
-    /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
-    /// places from. A part that cannot be read gives none, and it is for others to say so.
-    fn held(&mut self, package: &mut Package<'_>, part: String, above: &str) -> Rc<Holders> {
-        if let Some(known) = self.holders.get(&part) {
-            return known.clone();
-        }
-        let mut own = Holders::default();
-        if above == "slideMaster" {
-            let master = links(&mut package.zip, &part, above).ok();
-            let master = master.and_then(|links| links.into_values().next());
-            own.master = master.map(|master| self.held(package, master, ""));
-        }
-        let state = (package.broken, package.transcode);
-        let xml = package::text(package, &part);
-        (package.broken, package.transcode) = state;
-        let xml = xml.ok().flatten().unwrap_or_default();
-        let shapes = scan(&xml).map_or_else(|_| Vec::new(), |(found, _)| found.shapes);
-        for shape in shapes {
-            let Some((family, number)) = shape.holder else {
-                continue;
-            };
-            let mut holder = Holder {
-                place: shape.place,
-                turn: shape.turn,
-                square: shape.square,
-            };
-            let master = own.master.as_ref();
-            if let Some(same) = master.and_then(|master| master.families[family as usize]) {
-                holder.square = holder.square.or(same.square);
-                if holder.place.is_none() {
-                    (holder.place, holder.turn) = (same.place, same.turn);
-                }
-            }
-            if let Some(number) = number {
-                own.numbers.entry(number).or_insert(holder);
-            }
-            own.families[family as usize].get_or_insert(holder);
-        }
-        let own = Rc::new(own);
-        self.holders.insert(part, own.clone());
-        own
     }
 }
 
