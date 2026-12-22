@@ -22,8 +22,9 @@ pub(super) struct Levels {
 struct Level {
     /// Where its marker starts.
     left: f32,
-    /// Where the text of the item starts.
+    /// Where the text of its first item starts, and that of its last one.
     x: f32,
+    text: f32,
     /// The columns of its marker in Markdown: `- ` has two, `12. ` has four.
     marker: usize,
     /// Whether it has a number or a letter and its line is bold.
@@ -34,13 +35,15 @@ impl Levels {
     /// Opens the item that begins with a span, and gives the indentation of its line.
     pub fn item(&mut self, spans: &[&OrderedTextSpan], at: usize) -> String {
         let span = &spans[at].span;
-        let em = span.font_size.max(1.);
+        let (skip, marker) = marker(&span.text).unwrap_or((0, 2));
+        // On slides a sign can be much larger than the text behind it.
+        let text = beside(spans, at).filter(|_| skip >= span.text.chars().count());
+        let em = text.unwrap_or(span).font_size.max(1.);
         // A list that goes on further up stands in the next column.
         if span.bbox.y > self.y + em {
             self.open.clear();
         }
         self.y = span.bbox.y;
-        let (skip, marker) = marker(&span.text).unwrap_or((0, 2));
         // "B. Changes" in bold type over "12. The aim was kept" is a heading, not an item with a
         // list inside. A bullet always marks an item.
         let heading = marker > 2 && bold(spans, at);
@@ -58,12 +61,14 @@ impl Levels {
         }
         match self.open.last_mut() {
             Some(level) if x <= level.x + 0.5 * em => {
+                level.text = x;
                 level.marker = marker;
                 level.heading = heading;
             }
             _ => self.open.push(Level {
                 left,
                 x,
+                text: x,
                 marker,
                 heading,
             }),
@@ -83,6 +88,33 @@ impl Levels {
     /// A paragraph that is no item closes the items that it does not stand in.
     pub fn paragraph(&mut self, spans: &[&OrderedTextSpan], at: usize) {
         self.leave(start(spans, at, 0), spans[at].span.font_size.max(1.));
+    }
+
+    /// Whether a line below an item goes on with it, however large its type is and whatever stands
+    /// beside it: it starts where the text of the item starts, right below the last line, in type of
+    /// the same size and without a sign or number. Slides often have lines 1.5 em apart, and
+    /// paragraphs are further apart.
+    pub fn goes_on(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
+        let span = &spans[at].span;
+        let em = span.font_size.max(1.);
+        let (Some(level), Some(last)) = (self.open.last(), last(spans, at)) else {
+            return false;
+        };
+        let first = span.text.split_whitespace().next().unwrap_or_default();
+        (last.font_size - em).abs() < 0.1 * em
+            && marker(first).is_none()
+            && (0.5 * em..1.6 * em).contains(&(last.bbox.y - span.bbox.y))
+            && (start(spans, at, 0) - level.text).abs() < 0.5 * em
+    }
+
+    /// Whether a line below an item in large type is smaller and starts elsewhere than the text of
+    /// the item, as the number of a slide does.
+    pub fn apart(&self, spans: &[&OrderedTextSpan], at: usize, body: f32) -> bool {
+        let (Some(level), Some(last)) = (self.open.last(), last(spans, at)) else {
+            return false;
+        };
+        last.font_size > 1.2 * body.max(spans[at].span.font_size)
+            && (start(spans, at, 0) - level.text).abs() > 0.5 * last.font_size
     }
 
     /// The characters of a sign that marks an item although it can also be part of a text: a dash, a
@@ -114,46 +146,72 @@ impl Levels {
 
     /// Whether a line below an item is not the rest of it: it starts further out than the text of
     /// the item, as the wrapped lines of a numbered paragraph can do too, but the line above has
-    /// ended early. No typist leaves a quarter of a line free where the next word fits.
+    /// ended early.
     pub fn over(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
         let span = &spans[at].span;
         let em = span.font_size.max(1.);
         let Some(level) = self.open.last() else {
             return false;
         };
-        let Some(last) = spans[..at].iter().rfind(|s| !s.span.text.trim().is_empty()) else {
+        let Some(last) = last(spans, at) else {
             return false;
         };
-        let goes_on = last.span.text.trim_end().ends_with(['-', '\u{ad}'])
+        let goes_on = last.text.trim_end().ends_with(['-', '\u{ad}'])
             || span.text.trim_start().starts_with(char::is_lowercase);
         if goes_on || start(spans, at, 0) > level.x - 0.5 * em {
             return false;
         }
-        let rtl = crate::text::bidi::looks_rtl(&span.text);
-        let end = |line: &TextSpan, spans: &mut dyn Iterator<Item = &&OrderedTextSpan>| {
-            spans
-                .map(|s| &s.span)
-                .take_while(|s| baseline_distance(s, line) < 0.5 * em)
-                .filter(|s| !s.text.trim().is_empty())
-                .map(|s| {
-                    if rtl {
-                        -s.bbox.x
-                    } else {
-                        s.bbox.x + s.bbox.width
-                    }
-                })
-                .fold(f32::MIN, f32::max)
-        };
-        let above = end(&last.span, &mut spans[..at].iter().rev());
-        let word = span.text.split_whitespace().next().unwrap_or_default();
-        let word = match word.starts_with(|c: char| c >= '\u{2e80}') {
-            true => em,
-            false => 0.6 * em * word.chars().count() as f32,
-        };
-        let right = end(span, &mut spans[at..].iter());
-        let free = right - above - word;
-        free > em && free > 0.25 * (right - start(spans, at, 0))
+        early(spans, at)
     }
+}
+
+/// Whether a line can be the rest of the line above it also where the two are parted: that line has
+/// not ended early and does not end a sentence.
+pub(super) fn wraps(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    const ENDS: [char; 8] = ['.', '!', '?', ':', '。', '！', '？', '：'];
+    let lower = (spans[at].span.text.trim_start()).starts_with(char::is_lowercase);
+    let ends = last(spans, at).is_some_and(|last| last.text.trim_end().ends_with(ENDS));
+    !early(spans, at) && (lower || !ends)
+}
+
+/// Whether the line above a line has ended although the first word of this line fits there. No typist
+/// leaves a quarter of a line free.
+fn early(spans: &[&OrderedTextSpan], at: usize) -> bool {
+    let span = &spans[at].span;
+    let em = span.font_size.max(1.);
+    let Some(last) = last(spans, at) else {
+        return false;
+    };
+    let rtl = crate::text::bidi::looks_rtl(&span.text);
+    let end = |line: &TextSpan, spans: &mut dyn Iterator<Item = &&OrderedTextSpan>| {
+        spans
+            .map(|s| &s.span)
+            .take_while(|s| baseline_distance(s, line) < 0.5 * em)
+            .filter(|s| !s.text.trim().is_empty())
+            .map(|s| {
+                if rtl {
+                    -s.bbox.x
+                } else {
+                    s.bbox.x + s.bbox.width
+                }
+            })
+            .fold(f32::MIN, f32::max)
+    };
+    let above = end(last, &mut spans[..at].iter().rev());
+    let word = span.text.split_whitespace().next().unwrap_or_default();
+    let word = match word.starts_with(|c: char| c >= '\u{2e80}') {
+        true => em,
+        false => 0.6 * em * word.chars().count() as f32,
+    };
+    let right = end(span, &mut spans[at..].iter());
+    let free = right - above - word;
+    free > em && free > 0.25 * (right - start(spans, at, 0))
+}
+
+/// The last span with text before another one.
+fn last<'a>(spans: &[&'a OrderedTextSpan], at: usize) -> Option<&'a TextSpan> {
+    let last = spans[..at].iter().rfind(|s| !s.span.text.trim().is_empty());
+    last.map(|s| &s.span)
 }
 
 /// Whether the line that begins with a span is bold from end to end.
@@ -167,8 +225,7 @@ fn bold(spans: &[&OrderedTextSpan], at: usize) -> bool {
 
 /// The distance of a span from the line above it. None if it is the first one.
 fn above(spans: &[&OrderedTextSpan], at: usize) -> Option<f32> {
-    let last = spans[..at].iter().rfind(|s| !s.span.text.trim().is_empty());
-    last.map(|s| baseline_distance(&s.span, &spans[at].span))
+    last(spans, at).map(|last| baseline_distance(last, &spans[at].span))
 }
 
 /// Whether a line begins with a sign that another line near it begins with at the same place.

@@ -2,6 +2,8 @@
 
 import doctwill
 import pytest
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen.canvas import Canvas
 
 FONT, SIZE = "Helvetica", 11
@@ -154,6 +156,103 @@ def test_a_wrapped_line_at_the_margin_stays_in_its_item(tmp_path):
     ]
     markdown = text(tmp_path, lines)
     assert "of the month and in winter on the second one.\n2. The farm" in markdown
+
+
+def test_letters_in_brackets_below_a_number_keep_a_line_each(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(72, 700, "28. Some lessons of the project are as follows:")
+    entries = [
+        "(a) the scope is matched with the means;",
+        "(b) the risks are watched;",
+        "(c) the costs are known.",
+    ]
+    for i, words in enumerate(entries):
+        canvas.drawString(72 + canvas.stringWidth("28. ", FONT, SIZE), 683 - 17 * i, words)
+    canvas.save()
+    lines = doctwill.load(tmp_path / "a.pdf").content.split("\n")
+    assert [line.strip() for line in lines if line.strip().startswith("(")] == entries
+
+
+def test_only_the_rest_of_a_sentence_joins_an_item_from_further_away(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y = 700
+    for sign, words in [
+        ("•", "The stores of the lodge are kept in the dry room below the kitchen and"),
+        ("", "Garden."),
+        ("•", "The cook writes down each evening what was taken from the dry room."),
+        ("", "Guests who bring their own food can use the shelf beside the door."),
+    ]:
+        canvas.drawString(72, y, sign)
+        canvas.drawString(86, y, words)
+        y -= 17
+    canvas.save()
+    lines = doctwill.load(tmp_path / "a.pdf").content.split("\n")
+    assert "- The stores of the lodge are kept in the dry room below the kitchen and Garden." in lines
+    assert "- The cook writes down each evening what was taken from the dry room." in lines
+
+
+def slide(path, lines, *, font, number="", large=24):
+    """Markdown of a slide with small print at its foot. The lines at (x, sign, words) are in large type,
+    1.54 em apart, and a sign stands 30 points before its words."""
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiKakuGo-W5"))
+    canvas = Canvas(str(path / "a.pdf"), pagesize=(720, 540), invariant=1)
+    canvas.setFont("Helvetica-Bold", 32)
+    canvas.drawString(50, 480, "Stores")
+    for i, (x, sign, words) in enumerate(lines):
+        canvas.setFont("Helvetica", large)
+        canvas.drawString(x - 30, 420 - 37 * i, sign)
+        canvas.setFont(font, 24)
+        canvas.drawString(x, 420 - 37 * i, words)
+    canvas.setFont("Helvetica", 10)
+    canvas.drawString(650, 427 - 37 * len(lines), number)
+    for i in range(6):
+        canvas.drawString(50, 110 - 13 * i, "The small print at the foot says where the numbers are from.")
+    canvas.save()
+    return doctwill.load(path / "a.pdf").content
+
+
+@pytest.mark.parametrize("signs", ["••", "--", ("1.", "2.")], ids=["bullet", "dash", "number"])
+@pytest.mark.parametrize("script", ["japanese", "latin"])
+def test_a_wrapped_line_in_large_type_stays_in_its_item(tmp_path, signs, script):
+    font, blank = ("HeiseiKakuGo-W5", "") if script == "japanese" else ("Helvetica", " ")
+    first = ["北部の農場の収穫は港に近い古い", "倉庫に保管されていることが多", "いです。"]
+    second = ["どの倉庫にも袋を数える管理人が", "います。"]
+    if script == "latin":
+        first = ["The farms in the north keep the", "Harvest of the year in the barns of", "Elsdon Harbour."]
+        second = ["Every barn has a keeper from the", "Council of Elsdon."]
+    lines = [(110, signs[0] if words is first[0] else "", words) for words in first]
+    lines += [(110, signs[1] if words is second[0] else "", words) for words in second]
+    found = slide(tmp_path, lines, font=font).split("\n")
+    marks = ["- ", "- "] if signs[0] != "1." else ["1. ", "2. "]
+    want = [mark + blank.join(item) for mark, item in zip(marks, (first, second), strict=True)]
+    assert [line.replace(" ", "") for line in found if line.startswith(tuple(marks))] == [
+        line.replace(" ", "") for line in want
+    ]
+
+
+def test_a_sign_larger_than_its_words_does_not_change_the_level(tmp_path):
+    lines = [(110, "•", "Barns of the north"), (132, "-", "The farms in the north keep the")]
+    lines += [(132, "", "Harvest of the year there."), (132, "-", "Every barn has a keeper")]
+    want = [
+        "- Barns of the north",
+        "  - The farms in the north keep the Harvest of the year there.",
+        "  - Every barn has a keeper",
+    ]
+    assert "\n".join(want) in slide(tmp_path, lines, font="Helvetica", large=48)
+
+
+def test_the_number_of_a_slide_is_no_part_of_the_last_item(tmp_path):
+    last = "Barns of the south and stores of the harbour"
+    lines = [(110, "•", "Barns of the north"), (110, "•", last)]
+    found = slide(tmp_path, lines, font="Helvetica", number="27").split("\n")
+    assert f"- {last}" in found and "27" in found
+
+
+def test_a_heading_in_large_type_below_a_list_stays_a_heading(tmp_path):
+    lines = [(110, "•", "Barns of the north"), (110, "•", "Barns of the south"), (80, "", "Farms of Elsdon")]
+    assert "# Farms of Elsdon" in slide(tmp_path, lines, font="Helvetica").split("\n")
 
 
 @pytest.mark.parametrize("below", ["", "Goals and targets"])
