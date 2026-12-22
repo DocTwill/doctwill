@@ -11094,8 +11094,8 @@ impl PdfDocument {
     /// Modified by DocTwill: whether the tags name any heading, so that the levels are the author's. Ask
     /// after the pages have been read.
     pub fn tags_name_headings(&self) -> bool {
-        let cache = self.structure_content_cache.lock_or_recover();
-        let mut content = cache.iter().flat_map(|pages| pages.values()).flatten();
+        let pages = self.structure_content_cache.get().into_iter();
+        let mut content = pages.flat_map(|pages| pages.values()).flatten();
         content.any(|item| item.heading_level.is_some())
     }
 
