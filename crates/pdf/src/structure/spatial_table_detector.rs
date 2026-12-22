@@ -927,15 +927,13 @@ pub fn detect_tables_from_spans(spans: &[TextSpan], config: &TableDetectionConfi
     let Some(found) = table(&grid) else {
         return Vec::new();
     };
-    // The words of one text are one column, unless there is no table then. A table that still
-    // divides texts reads the page badly, and stays as it is, so that this can be seen.
-    let joined = join_word_columns(&grid, spans);
-    let count = joined.as_ref().map_or(0, |joined| joined.columns.len());
-    if count == 1 && !parted(&grid, spans) {
+    if lines_of_text(&grid, spans) {
         return Vec::new();
     }
-    let joined = joined.filter(|joined| {
-        count >= config.min_table_columns.max(2)
+    // The words of one text are one column, unless there is no table then. A table that still
+    // divides texts reads the page badly, and stays as it is, so that this can be seen.
+    let joined = join_word_columns(&grid, spans).filter(|joined| {
+        joined.columns.len() >= config.min_table_columns.max(2)
             && divided_texts(joined, spans) * 10 <= joined.rows.len()
     });
     vec![joined.as_ref().and_then(table).unwrap_or(found)]
@@ -1653,19 +1651,40 @@ fn blank_apart(left: &TextSpan, right: &TextSpan) -> bool {
         && (word(left) || word(right))
 }
 
+/// The last word of a cell and the first one of the next cell.
+fn neighbours<'a>(
+    pair: &[Vec<usize>],
+    spans: &'a [TextSpan],
+) -> Option<(&'a TextSpan, &'a TextSpan)> {
+    let end = |span: &&TextSpan| span.bbox.x + span.bbox.width;
+    let left = pair[0].iter().map(|&i| &spans[i]);
+    let right = pair[1].iter().map(|&i| &spans[i]);
+    let left = left.max_by(|a, b| end(a).total_cmp(&end(b)));
+    left.zip(right.min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x)))
+}
+
 /// How often the words of one text stand in two neighbouring cells.
 fn divided_texts(grid: &GridStructure, spans: &[TextSpan]) -> usize {
-    let end = |span: &&TextSpan| span.bbox.x + span.bbox.width;
-    let divided = |pair: &&[Vec<usize>]| {
-        let left = pair[0].iter().map(|&i| &spans[i]);
-        let right = pair[1].iter().map(|&i| &spans[i]);
-        let left = left.max_by(|a, b| end(a).total_cmp(&end(b)));
-        let right = right.min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
-        left.zip(right)
-            .is_some_and(|(left, right)| blank_apart(left, right))
-    };
     let pairs = grid.cells.iter().flat_map(|row| row.windows(2));
-    pairs.filter(divided).count()
+    let words = pairs.filter_map(|pair| neighbours(pair, spans));
+    words
+        .filter(|(left, right)| blank_apart(left, right))
+        .count()
+}
+
+/// Whether the columns are the words of lines of text: at each border between two columns, most
+/// rows have no more than one blank between their words. A narrow table can look alike, but there
+/// an upright line fits between all columns.
+fn lines_of_text(grid: &GridStructure, spans: &[TextSpan]) -> bool {
+    let text = (1..grid.columns.len()).all(|k| {
+        let rows = grid.cells.iter();
+        let words = rows.filter_map(|row| neighbours(&row[k - 1..=k], spans));
+        let blanks: Vec<bool> = words
+            .map(|(left, right)| blank_apart(left, right))
+            .collect();
+        blanks.iter().filter(|blank| **blank).count() * 2 > blanks.len()
+    });
+    text && !parted(grid, spans)
 }
 
 /// Whether an upright line fits between all columns without touching a word. Lines of text have their
