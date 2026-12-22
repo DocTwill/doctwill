@@ -179,6 +179,11 @@ fn legacy(data: &[u8], count: usize, page: Page) -> Option<String> {
     data.get(..count).map(|bytes| page.letters(bytes))
 }
 
+/// Whether a record of a drawing holds others. Its head says so, and some programs forget that.
+fn holds(head: u16, kind: u16) -> bool {
+    head & 0xf == 0xf || matches!(kind, 0xf000..=0xf005)
+}
+
 /// The records of a drawing (MS-ODRAW 2.2.1): the number in the head of each, its kind and its
 /// content. Those inside a container come one after the other.
 struct Atoms<'a> {
@@ -200,7 +205,7 @@ impl<'a> Iterator for Atoms<'a> {
             let (head, kind) = (word(self.data, self.at)?, word(self.data, self.at + 2)?);
             let size = long(self.data, self.at + 4)? as usize;
             let start = self.at + 8;
-            let container = head & 0xf == 0xf;
+            let container = holds(head, kind);
             self.at = match container {
                 true => start,
                 false => self.data.len().min(start.saturating_add(size)),
@@ -295,7 +300,7 @@ impl Drawing {
             let begin = self.next + 8;
             let end = begin.saturating_add(size as usize);
             // A container holds the records after its head; a group is one.
-            if head & 0xf == 0xf {
+            if holds(head, kind) {
                 if kind == 0xf003 {
                     let outer = self.groups.last();
                     let broken =
