@@ -12,6 +12,7 @@ from pathlib import Path
 
 from doctwill.core.base import UnsupportedFormatError
 
+from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
 from .layers import EmbeddingLayer, embedding_layers
@@ -560,7 +561,8 @@ class DocumentGraph:
                         rest = "\n".join(body_lines[consumed:])
                         if rest and measure(prefix + preamble + "\n" + rest[:1]) <= max_size // 4:
                             split_body, split_prefix = rest, prefix + preamble + "\n"
-                    for part in _split(split_body, split_prefix, max_size, measure):
+                    prose = b.kind not in LITERAL
+                    for part in _split(split_body, split_prefix, max_size, measure, sentences=prose):
                         lines.append(part)
                         members.append(b)
                         if first_row:
@@ -821,6 +823,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from ._slide_blocks import aside
     from .structure import Lines, is_entry
 
     try:
@@ -832,9 +835,12 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     stack = []
     previous = None
     graph._native, graph._ids, graph._tables = doc, {}, doc._table_layout()
-    tables = graph._tables
-    table_ids = []
+    # A table is known by the block that it begins with.
+    records = {table["start_block"]: n for n, table in enumerate(graph._tables)}
+    table_ids = {}
     blocks = doc._compat_blocks(plain=True)
+    if away := aside(meta):
+        blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)
     lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
@@ -875,12 +881,14 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             attrs["boundary"] = True
-        if kind == "table":
-            n = len(table_ids)
-            source["table_index"] = n
-            attrs["range"] = tables[n]["range"]
-            attrs["parent_cell"] = tables[n].get("parent_cell")
-            if _unnamed(tables[n]):
+        # A table without a record is read by its text.
+        number = records.get(index) if kind == "table" else None
+        if number is not None:
+            table = graph._tables[number]
+            source["table_index"] = number
+            attrs["range"] = table["range"]
+            attrs["parent_cell"] = table.get("parent_cell")
+            if _unnamed(table):
                 attrs["unnamed"] = True
         bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
         graph._ids[index] = bid
@@ -889,10 +897,9 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         if kind == "table":
             if previous and previous.kind == "caption":
                 graph.link(bid, "caption", previous.id)
-            box = attrs["parent_cell"]
-            if box and box["table_index"] < len(table_ids):
-                graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
-            table_ids.append(bid)
+            if (box := attrs.get("parent_cell")) and (owner := table_ids.get(box["table_index"])):
+                graph.link(bid, "inside", owner, row=box["row"], column=box["column"])
+            table_ids[number] = bid
         previous = graph.blocks[-1]
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})

@@ -56,6 +56,8 @@ mod titled;
 #[path = "pdf_weave.rs"]
 mod weave;
 
+pub(crate) use merged::fields as rows;
+
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
 
@@ -1498,15 +1500,21 @@ fn write<'p>(
                 if margins.is_none() {
                     margins = pdf.band_runs().map(Margins::new);
                 }
-                desk.start(Furniture::find(
+                // The text of the pages close before.
+                let close = out.doc.blocks.iter().rev().take_while(
+                    |b| matches!(b.source, Source::Page { page: before } if before + 2 >= page),
+                );
+                let close = close.last().and_then(|b| out.doc.content.get(b.start..));
+                let found = Furniture::find(
                     &spans,
-                    i,
-                    shown,
+                    (i, shown),
                     margins.as_ref(),
                     pdf.text_size(),
                     &labels,
+                    sheet.as_ref(),
                     !drawings.is_empty(),
-                ));
+                );
+                desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(&spans);
             if regions.is_empty() {

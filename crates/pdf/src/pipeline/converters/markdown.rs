@@ -1836,8 +1836,9 @@ impl MarkdownOutputConverter {
             // of where the line ended — evidence that is gone once the markdown
             // is a string, which is why the downstream pass cannot decide this.
             //
-            // Two signals must coincide: the baseline drops about one line, and
-            // the continuation returns left of where the previous run ended.
+            // Two signals must coincide: the baseline drops by a line, at most
+            // a double-spaced one, and the continuation returns left of where
+            // the previous run ended.
             // Over the corpus that accepts genuine wraps and rejects the false
             // joins a re-ordered scan offers, whose baseline "drop" is band
             // jitter rather than a line advance.
@@ -1851,7 +1852,7 @@ impl MarkdownOutputConverter {
                     .is_some_and(|t| t.ends_with(char::is_alphabetic))
                     && span.span.text.starts_with(char::is_alphabetic)
                     && drop >= em * 0.6
-                    && drop <= em * 1.6
+                    && drop <= em * 2.6
                     && seam_gap < -em
                 {
                     current_line.pop();
@@ -1912,7 +1913,10 @@ impl MarkdownOutputConverter {
                 // Modified by DocTwill: a line that its column places below the one before is no
                 // other column, also where the lines are two sizes of the letters apart.
                 let step = std::mem::replace(&mut turn, Turn::Open);
+                // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
+                    && !wrap_closed
+                    && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
                     && is_column_gap(prev, span);
                 let line_truly_continuous = same_line && !column_gap;
@@ -2045,12 +2049,9 @@ impl MarkdownOutputConverter {
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
                 let entry = turn == Turn::Entry && !same_line;
-                if (soft_break && !merge_wrapped_line)
-                    || list_item_changed
-                    || column_gap
-                    || section
-                    || entry
-                {
+                // Modified by DocTwill: a soft hyphen says that its word goes on.
+                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
+                if soft_break || list_item_changed || column_gap || section || entry {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
@@ -2873,63 +2874,154 @@ fn split_leading_footnote_def(line: &str) -> Option<(FootnoteToken, String)> {
     Some((token, def.to_string()))
 }
 
-/// Signs in a row that are looked through for the word they belong to.
+/// Runs of a line that are looked through for the word that a sign belongs to,
+/// and for the other end of the line.
 const MAX_SIGNS_BESIDE_WORD: usize = 8;
+/// A sign and the next run of its line stand at most this many ems apart, as
+/// the dash and the text of an item do.
+const SIGN_REACH: f32 = 3.0;
 
-/// Whether the signs of a span stand beside a word on its line, or beside other
-/// signs that do, each as far from the next as a space at most: a bracket or an
-/// operator that a writer sets in a font of its own is part of the text, not an
-/// ornament. Dashes, bars, stars and dots also adorn a page number or a title,
-/// so they need a word on both sides. A soft hyphen, a control character or one
-/// for private use, as many fonts give their bullets, tells a reader nothing.
+/// The size of the smaller letters. A speck that a reader of scans takes for a
+/// sign can be nine times as large as the words, and it reaches no word of theirs.
+fn small_em(a: &crate::layout::TextSpan, b: &crate::layout::TextSpan) -> f32 {
+    a.font_size.min(b.font_size).max(1.0)
+}
+
+/// The next run on the line of a sign that is not blank, seen from run `at`.
+fn on_line(
+    sorted: &[&OrderedTextSpan],
+    sign: &crate::layout::TextSpan,
+    at: usize,
+    step: isize,
+) -> Option<usize> {
+    let mut n = at;
+    for _ in 0..MAX_SIGNS_BESIDE_WORD {
+        n = n.checked_add_signed(step).filter(|&n| n < sorted.len())?;
+        let run = &sorted[n].span;
+        let em = small_em(sign, run);
+        if run.rotation_degrees != 0.0 || (run.bbox.y - sign.bbox.y).abs() > em * 0.1 {
+            return None;
+        }
+        if !run.text.trim().is_empty() {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// The same run, if it stands near.
+fn beside(
+    sorted: &[&OrderedTextSpan],
+    sign: &crate::layout::TextSpan,
+    at: usize,
+    step: isize,
+) -> Option<usize> {
+    let n = on_line(sorted, sign, at, step)?;
+    let (from, run) = (&sorted[at].span.bbox, &sorted[n].span.bbox);
+    let em = small_em(sign, &sorted[n].span);
+    let gap = (from.x - run.right()).max(run.x - from.right());
+    // A dash over a word strikes it out, and an accent there is part of a letter.
+    // The box of a point can lie in that of a digit, whose run ends with a move
+    // to the left.
+    let over = matches!(
+        sign.text.trim(),
+        "." | "," | ":" | ";" | "=" | "+" | "\u{2212}"
+    );
+    (gap <= em * SIGN_REACH && (over || gap >= -em * 0.25)).then_some(n)
+}
+
+/// Whether a run is the dash before a number, or a number behind a dash. In the
+/// row of a menu or a list of prices the dash stands for another number, so the
+/// row goes on with it across a gap. At the start of a line it would open an item.
+fn dash_in_row(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let text = |at: usize| sorted[at].span.text.trim();
+    let dash = |at: usize| matches!(text(at), "-" | "\u{2010}" | "–" | "—" | "\u{2212}");
+    let number = |at: usize| {
+        let bare = text(at).trim_start_matches(['(', '$', '€', '£', '¥']);
+        bare.starts_with(char::is_numeric)
+    };
+    let next = |step: isize| on_line(sorted, &sorted[idx].span, idx, step);
+    dash(idx) && next(1).is_some_and(number) || number(idx) && next(-1).is_some_and(dash)
+}
+
+/// Whether the signs of a span belong to the text: a sign that stands on a line
+/// with a word is read with it. An ornament stands alone on its line, or is
+/// part of a drawn row of the same sign, or stands on both sides of a page
+/// number or a title, as in "— 3 —". A control character or one for private use,
+/// as many fonts give their bullets, tells a reader nothing.
 fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     let sign = &sorted[idx].span;
+    let text = sign.text.trim();
     if sign.wmode != 0
         || sign.mirrored
         || sign.rotation_degrees != 0.0
         || sign.bbox.width <= 0.0
-        || sign.artifact_type.is_some()
-        || sign
-            .text
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{e000}'..='\u{f8ff}' | '\u{fffd}'))
+        || text.chars().any(|c| {
+            c.is_control()
+                || crate::text::is_unseen_mark(c)
+                || matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fffd}')
+        })
     {
         return false;
     }
+    // A soft hyphen shows at the end of a line, behind the first half of a word.
+    if text == "\u{ad}" {
+        return beside(sorted, sign, idx, -1).is_some_and(|n| {
+            let word = &sorted[n].span;
+            word.text.ends_with(char::is_alphabetic)
+                && (sign.bbox.x - word.bbox.right()).abs() <= sign.font_size * 0.25
+        });
+    }
     // Signs of money and of percent stand in the columns of tables. Their loss
     // is what calls for the reading of the page that keeps the rows of a table.
-    if sign.text.trim().chars().all(|c| "$€£¥%".contains(c)) {
+    if text.chars().all(|c| "$€£¥%".contains(c)) {
         return false;
     }
-    let em = sign.font_size.max(1.0);
     let word = |step: isize| {
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
-            let Some(next) = at.checked_add_signed(step).filter(|&n| n < sorted.len()) else {
-                return false;
-            };
-            let (a, b) = (&sorted[at].span, &sorted[next].span);
-            let gap = (a.bbox.x - b.bbox.right()).max(b.bbox.x - a.bbox.right());
-            if b.rotation_degrees != 0.0
-                || (b.bbox.y - sign.bbox.y).abs() > em * 0.1
-                || !(-em * 0.25..=em).contains(&gap)
-                || (b.text.trim().is_empty() && b.bbox.width > em)
-            {
-                return false;
+            at = beside(sorted, sign, at, step)?;
+            if sorted[at].span.text.chars().any(char::is_alphanumeric) {
+                return Some(at);
             }
-            if b.text.chars().any(char::is_alphanumeric) {
-                return true;
-            }
-            at = next;
         }
-        false
+        None
     };
-    let adorns = |c: char| "|-\u{2010}\u{2011}\u{2012}–—―_~*•·.=".contains(c);
-    if sign.text.trim().chars().all(adorns) {
-        word(-1) && word(1)
-    } else {
-        word(-1) || word(1)
+    let (left, right) = (word(-1), word(1));
+    if !text
+        .chars()
+        .all(|c| "|-\u{2010}\u{2011}\u{2012}–—―_~*•·.=".contains(c))
+    {
+        return left.is_some() || right.is_some();
     }
+    // A row of the same sign is a line that is drawn, or leads to a number.
+    let same =
+        |step| beside(sorted, sign, idx, step).is_some_and(|n| sorted[n].span.text.trim() == text);
+    if same(-1) || same(1) {
+        return false;
+    }
+    let (mut at, step) = match (left, right) {
+        (Some(_), Some(_)) => return true,
+        (Some(at), None) => (at, -1),
+        (None, Some(at)) => (at, 1),
+        (None, None) => return false,
+    };
+    if matches!(text, "|" | "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
+        return false;
+    }
+    // The same sign at the other end of the line.
+    for _ in 0..2 * MAX_SIGNS_BESIDE_WORD {
+        match beside(sorted, sign, at, step) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    let end = sorted[at].span.text.trim();
+    !(if step < 0 {
+        end.starts_with(text)
+    } else {
+        end.ends_with(text)
+    })
 }
 
 /// Find the adjacent body span for a candidate superscript marker at
