@@ -572,6 +572,14 @@ impl Style {
                 return Self::new(&code.replace(name, "General"), None);
             }
         }
+        // European editions call it by one word, such as `Standard`. The letters of a word for a date,
+        // such as `yyyymmdd`, all mean something.
+        let letter = |c: char| c.is_alphabetic() && c < '\u{530}';
+        let dated = |c: char| "dmyhsegab".contains(c.to_ascii_lowercase());
+        let named = code.chars().all(letter) && !code.chars().all(dated);
+        if named && !code.eq_ignore_ascii_case("general") {
+            return Self::General;
+        }
         Self::parse(code).unwrap_or(Self::General)
     }
 

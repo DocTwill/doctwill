@@ -17,8 +17,9 @@
 //! Where nobody asked for the pictures, a photo gives way to a few bytes in the same manner. The
 //! shared reader inflated every one, held it and made a copy for each place that shows it.
 use super::joined::{Joined, View, Zip};
-use crate::pdf_ahead::Helpers;
+use crate::{pdf_ahead::Helpers, threads};
 use bytes::Bytes;
+use flate2::{Decompress, FlushDecompress};
 use libdeflater::Decompressor;
 use memchr::{memchr, memmem};
 use office_oxide::ir::{DocumentIR, Element};
@@ -26,7 +27,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
     thread,
@@ -145,6 +146,13 @@ impl<'a> Growing<'a> {
         at
     }
 
+    /// Another text for an entry with this record and this header.
+    fn part(&mut self, record: usize, header: &Range<usize>, text: &[u8]) {
+        let at = self.header(header);
+        self.more.extend_from_slice(text);
+        self.stored(record, at, crc32fast::hash(text), text.len());
+    }
+
     /// Both headers of an entry that is now stored at `at`. The checksum and the sizes stand in one
     /// row in either of them, behind the flags, the method and the times.
     fn stored(&mut self, record: usize, at: usize, crc: u32, size: usize) {
@@ -162,11 +170,16 @@ impl<'a> Growing<'a> {
         header[14..26].copy_from_slice(&record[16..28]);
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    /// The directory behind the entries. More of them can follow, with a directory of their own.
+    fn close(&mut self) {
         let start = (self.len() as u32).to_le_bytes();
         let end = self.directory.len() - END;
         self.directory[end + 16..end + 20].copy_from_slice(&start);
         self.more.extend_from_slice(&self.directory);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.close();
         self.more
     }
 }
@@ -309,6 +322,19 @@ fn entry(bytes: View<'_>, directory: usize, at: usize, most: usize) -> Option<En
     })
 }
 
+/// How long the XML parts in these folders are together, if the package is an ordinary one.
+pub(super) fn markup(bytes: View<'_>, folders: &[&[u8]]) -> Option<u64> {
+    let (_, records) = directory(bytes)?;
+    let mut total = 0;
+    for at in records {
+        let name = name(bytes, at)?;
+        if name.ends_with(b".xml") && folders.iter().any(|folder| name.starts_with(folder)) {
+            total += u64::from(u32_at(bytes.rest(at)?, 24)?);
+        }
+    }
+    Some(total)
+}
+
 /// The parts worth holding, if there are any.
 pub(super) fn find(bytes: &[u8]) -> Option<Parts> {
     let bytes = View::from(bytes);
@@ -333,7 +359,7 @@ impl Parts {
     pub fn hold(&self, file: Bytes) -> Joined<Bytes> {
         // Most passes change some of these parts, and hardly any changes one twice.
         let spare = self.entries.iter().map(|e| e.size).sum();
-        let more = self.behind(&file, Vec::new(), spare);
+        let more = self.behind(&file, Vec::new(), spare, self.threads());
         Joined::new(file, more.into())
     }
 
@@ -343,7 +369,14 @@ impl Parts {
         let mut whole = Vec::with_capacity(file.len() + self.room() + directory);
         whole.extend_from_slice(&file);
         drop(file);
-        self.behind(&[], whole, 0)
+        self.behind(&[], whole, 0, self.threads())
+    }
+
+    /// How many threads more pay for these parts.
+    fn threads(&self) -> usize {
+        const EACH: usize = 192 << 10;
+        let sizes = self.entries.iter().map(|entry| entry.size);
+        sizes.sum::<usize>() / EACH
     }
 
     fn room(&self) -> usize {
@@ -351,8 +384,20 @@ impl Parts {
         sizes.sum()
     }
 
-    fn behind(&self, file: &[u8], more: Vec<u8>, spare: usize) -> Vec<u8> {
+    fn behind(&self, file: &[u8], more: Vec<u8>, spare: usize, threads: usize) -> Vec<u8> {
         let mut to = Growing::new(file, more, self.directory, self.room(), spare);
+        let start = to.more.len();
+        if threads > 0
+            && let Some(sums) = self.at_once(file, &mut to.more, threads)
+        {
+            let mut at = file.len() + start;
+            for (entry, crc) in self.entries.iter().zip(sums) {
+                to.stored(entry.record, at, crc, entry.size);
+                at += entry.header.len() + entry.size;
+            }
+            return to.finish();
+        }
+        to.more.truncate(start);
         let mut inflate = Decompressor::new();
         for entry in &self.entries {
             let at = to.header(&entry.header);
@@ -360,21 +405,56 @@ impl Parts {
             to.more.resize(start + entry.size, 0);
             let (more, part) = to.more.split_at_mut(start);
             let before = View::new(to.file, more);
-            let length = inflate.deflate_decompress(entry.data(before), part);
-            if length == Ok(entry.size) && crc32fast::hash(part) == entry.crc {
-                let mut crc = entry.crc;
-                if name(before, self.directory + entry.record) == Some(b"word/styles.xml")
-                    && let Some(unused) = latent(part)
-                {
-                    part[unused].fill(b' ');
-                    crc = crc32fast::hash(part);
-                }
-                to.stored(entry.record, at, crc, entry.size);
-            } else {
-                to.more.truncate(at - to.file.len());
+            match self.inflate(entry, before, part, &mut inflate) {
+                Some(crc) => to.stored(entry.record, at, crc, entry.size),
+                None => to.more.truncate(at - to.file.len()),
             }
         }
         to.finish()
+    }
+
+    /// The headers and the parts one behind the other, by several threads. Their checksums, unless one
+    /// of them is not whole: no gap is left for that one, so every part behind it has another place.
+    fn at_once(&self, file: &[u8], more: &mut Vec<u8>, threads: usize) -> Option<Vec<u32>> {
+        let start = more.len();
+        more.resize(start + self.room(), 0);
+        let (before, mut rest) = more.split_at_mut(start);
+        let before = View::new(file, before);
+        let mut places = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            let (place, behind) = rest.split_at_mut(entry.header.len() + entry.size);
+            places.push(Mutex::new(place));
+            rest = behind;
+        }
+        let part = |inflate: &mut Decompressor, n: usize| {
+            let entry = &self.entries[n];
+            let mut place = places[n].lock().map_err(|_| ())?;
+            let (header, part) = place.split_at_mut(entry.header.len());
+            header.copy_from_slice(before.get(entry.header.clone()).ok_or(())?);
+            self.inflate(entry, before, part, inflate).ok_or(())
+        };
+        threads::each(self.entries.len(), threads, Decompressor::new, part).ok()
+    }
+
+    /// A part as it is held, in the room for it, and its checksum. Nothing if it is not whole.
+    fn inflate(
+        &self,
+        entry: &Entry,
+        before: View<'_>,
+        part: &mut [u8],
+        inflate: &mut Decompressor,
+    ) -> Option<u32> {
+        let length = inflate.deflate_decompress(entry.data(before), part);
+        if length != Ok(entry.size) || crc32fast::hash(part) != entry.crc {
+            return None;
+        }
+        if name(before, self.directory + entry.record) == Some(b"word/styles.xml")
+            && let Some(unused) = latent(part)
+        {
+            part[unused].fill(b' ');
+            return Some(crc32fast::hash(part));
+        }
+        Some(entry.crc)
     }
 }
 
@@ -433,11 +513,11 @@ fn latent(styles: &[u8]) -> Option<Range<usize>> {
 const START: usize = 16;
 const LEFT: usize = START + 4 + 8;
 
-fn left(photo: &[u8], crc: u32) -> Option<[u8; LEFT]> {
+fn left(photo: &[u8], crc: u32, size: usize) -> Option<[u8; LEFT]> {
     let mut left = [0; LEFT];
     left[..START].copy_from_slice(photo.get(..START)?);
     left[START..START + 4].copy_from_slice(&crc.to_le_bytes());
-    left[START + 4..].copy_from_slice(&(photo.len() as u64).to_le_bytes());
+    left[START + 4..].copy_from_slice(&(size as u64).to_le_bytes());
     Some(left)
 }
 
@@ -529,7 +609,24 @@ impl Entry {
             photo = room;
         }
         let sound = crc32fast::hash(photo) == self.crc && !crate::pictures::may_say(photo);
-        sound.then(|| left(photo, self.crc)).flatten()
+        sound.then(|| left(photo, self.crc, self.size)).flatten()
+    }
+
+    /// The same by the first bytes alone, if the photo is whole. Only for a kind that they tell: no
+    /// such file holds text of its own.
+    fn guess(&self, data: &[u8], inflate: &mut Decompress) -> Option<[u8; LEFT]> {
+        use doctwill_core::Format::{Gif, Jpeg, Png, Tiff};
+        let mut room = [0; START];
+        let start = if self.deflated {
+            inflate.reset(false);
+            let done = inflate.decompress(data, &mut room, FlushDecompress::None);
+            (done.is_ok() && inflate.total_out() == START as u64).then_some(&room[..])?
+        } else {
+            data.get(..START)?
+        };
+        let kind = crate::pictures::identify(start);
+        let known = matches!(kind, Some(Gif | Jpeg | Png | Tiff));
+        known.then(|| left(start, self.crc, self.size)).flatten()
     }
 }
 
@@ -575,15 +672,14 @@ impl Photos {
         Self(album)
     }
 
-    fn find(&self, photo: &Entry) -> Option<&OnceLock<Option<[u8; LEFT]>>> {
+    fn find(&self, photo: &Entry) -> Option<usize> {
         let album = &self.0;
         let place = album
             .photos
             .binary_search_by_key(&photo.record, |p| p.record);
-        let place = place
+        place
             .ok()
-            .filter(|&n| album.photos[n].header == photo.header);
-        album.left.get(place?)
+            .filter(|&n| album.photos[n].header == photo.header)
     }
 }
 
@@ -594,27 +690,60 @@ impl Drop for Photos {
     }
 }
 
-/// The package with a few bytes in the place of each photo. It starts with the package as it was.
-pub(super) fn thin(package: Joined<Bytes>, looked: Option<Photos>) -> Joined<Bytes> {
+/// Photos that gave way before anybody had looked at all of their bytes.
+pub(super) struct Guesses {
+    looked: Photos,
+    /// The number of each and what is left of it.
+    guessed: Vec<(usize, [u8; LEFT])>,
+}
+
+impl Guesses {
+    /// The photos, if one of them is not what its first bytes say: it is damaged, and the shared
+    /// reader has to see it as the file holds it. Waits for the threads that look at them.
+    pub fn wrong(self) -> Option<Photos> {
+        let album = &self.looked.0;
+        if !self.guessed.is_empty() {
+            album.look();
+        }
+        let right = |(n, left): &(usize, _)| *album.left[*n].wait() == Some(*left);
+        (!self.guessed.iter().all(right)).then_some(self.looked)
+    }
+}
+
+/// The package with a few bytes in the place of each photo. It starts with the package as it was. The
+/// photos that are still being looked at are taken for whole if `guess` allows that.
+pub(super) fn thin(
+    package: Joined<Bytes>,
+    looked: Option<Photos>,
+    guess: bool,
+) -> (Joined<Bytes>, Option<Guesses>) {
     // A repaired copy has its photos in other places.
     let looked = looked.filter(|looked| looked.0.file.as_ptr() == package.file.as_ptr());
     let looked = looked.unwrap_or_else(|| Photos::look(&package));
     let Some((directory, photos)) = photos(package.view()) else {
-        return package;
+        return (package, None);
     };
-    looked.0.look();
+    if !guess {
+        looked.0.look();
+    }
     let room = photos.iter().map(|photo| photo.header.len() + LEFT).sum();
     let Joined { file, more, .. } = package;
     let mut to = Growing::new(&file, more.into(), directory, room, 0);
     let (mut inflate, mut room) = (Decompressor::new(), Vec::new());
+    let (mut start, mut guessed) = (Decompress::new(false), Vec::new());
     for photo in &photos {
-        let left = match looked.find(photo) {
-            Some(left) => *left.wait(),
-            // A pass has linked it since.
-            None => {
-                let data = photo.data(View::new(to.file, &to.more));
-                photo.left(data, &mut inflate, &mut room)
-            }
+        let data = photo.data(View::new(to.file, &to.more));
+        let place = looked.find(photo);
+        let left = match place.and_then(|n| looked.0.left[n].get()) {
+            Some(left) => *left,
+            // Without a place a pass has linked it since. The others are looked at beside this.
+            None => match place.filter(|_| guess).zip(photo.guess(data, &mut start)) {
+                Some((n, left)) => {
+                    guessed.push((n, left));
+                    Some(left)
+                }
+                None => photo.left(data, &mut inflate, &mut room),
+            },
         };
         if let Some(left) = left {
             let at = to.header(&photo.header);
@@ -623,7 +752,8 @@ pub(super) fn thin(package: Joined<Bytes>, looked: Option<Photos>) -> Joined<Byt
         }
     }
     let more = to.finish();
-    Joined::new(file, more.into())
+    let package = Joined::new(file, more.into());
+    (package, Some(Guesses { looked, guessed }))
 }
 
 /// The size of all pictures of a document, each as often as it is drawn. What is left of a photo
@@ -723,13 +853,35 @@ impl Places {
         let Joined { file, more, .. } = package;
         let mut to = Growing::new(&file, more.into(), self.directory, room.sum(), 0);
         for (record, header, name) in &self.entries {
-            let at = to.header(header);
-            let text = parts[name].as_bytes();
-            to.more.extend_from_slice(text);
-            to.stored(*record, at, crc32fast::hash(text), text.len());
+            to.part(*record, header, parts[name].as_bytes());
         }
         let more = to.finish();
         Joined::new(file, more.into())
+    }
+
+    /// Copies of the package that have each another text in the place of these parts. They stand one
+    /// behind the other and share all else. The package itself still ends where it did.
+    pub fn copies(&self, package: &mut Joined<Bytes>, texts: &[String]) -> Vec<Joined<Bytes>> {
+        let Joined { file, more, .. } = std::mem::take(package);
+        let (own, directory) = (more.len(), file.len() + more.len() - self.directory);
+        let headers: usize = self.entries.iter().map(|(_, header, _)| header.len()).sum();
+        let sizes = texts
+            .iter()
+            .map(|text| headers + text.len() * self.entries.len());
+        let room = sizes.map(|size| size + directory).sum();
+        let mut to = Growing::new(&file, more.into(), self.directory, room, 0);
+        let mut ends = Vec::with_capacity(texts.len());
+        for text in texts {
+            for (record, header, _) in &self.entries {
+                to.part(*record, header, text.as_bytes());
+            }
+            to.close();
+            ends.push(to.more.len());
+        }
+        let more = Bytes::from(to.more);
+        *package = Joined::new(file.clone(), more.slice(..own));
+        let copy = |end| Joined::new(file.clone(), more.slice(..end));
+        ends.into_iter().map(copy).collect()
     }
 }
 
@@ -836,6 +988,41 @@ mod tests {
         assert!(!new.has_overlapping_entries().unwrap());
         // Nothing is left to hold.
         assert!(find(&held).is_none());
+    }
+
+    #[test]
+    fn several_threads_hold_what_one_does() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for n in 0..60 {
+            let words = format!("<w:p>{n} 合計</w:p>").repeat(1 + n * n * 9);
+            let name = format!("word/part{n}.xml");
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(words.as_bytes()).unwrap();
+        }
+        let file = zip.finish().unwrap().into_inner();
+        let parts = find(&file).unwrap();
+        assert_eq!(parts.entries.len(), 60);
+        assert!(parts.threads() > 2);
+        // Whole, and with a part in the middle whose data or whose checksum is another.
+        let data = parts.entries[33].header.end + 40;
+        let sum = parts.directory + parts.entries[20].record + 16;
+        for harm in [None, Some(data), Some(sum)] {
+            let mut file = file.clone();
+            if let Some(at) = harm {
+                file[at] ^= 0x55;
+            }
+            let header = parts.entries[20].header.start + 14;
+            file[header] = file[sum];
+            let parts = find(&file).unwrap();
+            let one = parts.behind(&file, Vec::new(), 0, 0);
+            for threads in [1, 3] {
+                let several = parts.at_once(&file, &mut Vec::new(), threads);
+                assert_eq!(several.is_some(), harm.is_none());
+                assert!(parts.behind(&file, Vec::new(), 0, threads) == one);
+            }
+            let whole = [&file[..], &one].concat();
+            assert_eq!(told(&whole), told(&file));
+        }
     }
 
     #[test]
@@ -1037,6 +1224,28 @@ mod tests {
     }
 
     #[test]
+    fn copies_of_a_package_differ_in_one_part_and_share_the_rest() {
+        let file = package();
+        for file in [find(&file).unwrap().hold(file.clone().into()), file.into()] {
+            let one = |text: &str| HashMap::from([("word/document.xml".to_owned(), text.into())]);
+            let mut zip = ZipArchive::new(file.view()).unwrap();
+            let places = places(&mut zip, &one("")).unwrap();
+            let texts = ["<w:p>甲</w:p>", "", "<w:p/>"].map(String::from);
+            let mut same = file.clone();
+            let copies = places.copies(&mut same, &texts);
+            assert_eq!(whole(&same), whole(&file));
+            assert_eq!(copies.len(), texts.len());
+            for (copy, text) in copies.iter().zip(&texts) {
+                assert_eq!(copy.file.as_ptr(), file.file.as_ptr());
+                assert_eq!(copy.more.as_ptr(), same.more.as_ptr());
+                let expected = whole(&places.put(file.clone(), &one(text)));
+                assert_eq!(told(&whole(copy)), told(&expected));
+                assert!(!open(&whole(copy)).has_overlapping_entries().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn parts_change_places_only_in_an_ordinary_package() {
         let file = package();
         let one = |name: &str| HashMap::from([(name.to_owned(), String::new())]);
@@ -1147,6 +1356,13 @@ mod tests {
         let mut metafile = vec![0; 200];
         metafile[0] = 1;
         metafile[40..44].copy_from_slice(b" EMF");
+        // Its first bytes stay whole.
+        let mut random = 20_261_223_u32;
+        let noise = std::iter::repeat_with(|| {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (random >> 16) as u8
+        });
+        let noise: Vec<u8> = PNG.iter().copied().chain(noise.take(5000)).collect();
         let file = drawing(&[
             ("a.png", photo.clone(), 1),
             ("b.JPG", photo.clone(), 2),
@@ -1154,7 +1370,7 @@ mod tests {
             ("unused.png", photo.clone(), 0),
             ("short.png", PNG.to_vec(), 1),
             ("clip.mp4", photo.clone(), 1),
-            ("damaged.png", [PNG, &[8; 900]].concat(), 1),
+            ("damaged.png", noise, 1),
         ]);
         // The lists of links are read where they are held.
         assert!(photos(file[..].into()).is_none());
@@ -1163,20 +1379,33 @@ mod tests {
             .by_name("word/media/damaged.png")
             .unwrap()
             .data_start();
-        file[damaged.unwrap() as usize + 12] ^= 0x55;
+        file[damaged.unwrap() as usize + 3000] ^= 0x55;
         let thinned = |looked: &dyn Fn(&Joined<Bytes>) -> Option<Photos>| {
             let file = Joined::from(file.clone());
-            let looked = looked(&file);
-            whole(&thin(file, looked))
+            let old = whole(&thin(file.clone(), looked(&file), false).0);
+            // One is damaged behind its first bytes. Who took it for whole finds that.
+            let (thin, guesses) = super::thin(file.clone(), looked(&file), true);
+            let wrong = guesses.unwrap().wrong();
+            assert_eq!(wrong.is_some(), whole(&thin) != old);
+            let guessed = wrong.is_some();
+            assert_eq!(whole(&super::thin(file, wrong, false).0), old);
+            (old, guessed)
         };
-        let new = thinned(&|_| None);
+        let (new, guessed) = thinned(&|_| None);
+        assert!(guessed);
         // It is the same with threads that began before, with photos that were not linked then, and
         // with those of another copy.
-        assert_eq!(thinned(&|file| Some(Photos::look(file))), new);
-        assert_eq!(thinned(&|file| Some(some(file, 2))), new);
-        assert_eq!(thinned(&|file| Some(some(&whole(file).into(), 9))), new);
+        assert_eq!(
+            thinned(&|file| Some(Photos::look(file))),
+            (new.clone(), true)
+        );
+        assert_eq!(thinned(&|file| Some(some(file, 2))), (new.clone(), false));
+        assert_eq!(
+            thinned(&|file| Some(some(&whole(file).into(), 9))),
+            (new.clone(), true)
+        );
         assert!(new.starts_with(&file));
-        let rest = left(&photo, crc32fast::hash(&photo)).unwrap();
+        let rest = left(&photo, crc32fast::hash(&photo), photo.len()).unwrap();
         assert!(rest.starts_with(PNG) && rest.ends_with(&5008u64.to_le_bytes()));
         let (before, after) = (media(&file), media(&new));
         assert!(before[6].is_err() && after[6].is_err());
@@ -1204,7 +1433,8 @@ mod tests {
         let photo = |byte| [PNG, &[byte; 1 << 20]].concat();
         let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1)]);
         let whole = find(&file).unwrap().hold(file.into());
-        let file = thin(whole.clone(), None);
+        let (file, guesses) = thin(whole.clone(), None, true);
+        assert!(guesses.unwrap().wrong().is_none());
         let read = |file: &Joined<Bytes>, settings: &ParseOptions| {
             Document::from_reader_with(file.clone(), Docx, settings).unwrap()
         };
@@ -1212,8 +1442,9 @@ mod tests {
         for (memory, notices) in [(1 << 30, 0), (4 << 20, 1)] {
             settings.limits.memory_bytes = memory;
             let old = read(&whole, &settings).to_ir();
-            let mut document = read(&file, &settings);
+            let document = read(&file, &settings);
             assert_eq!(drawn(&document.to_ir()), 3 * photo(1).len() as u64);
+            let mut document = document.into();
             let kept = Some(whole.clone());
             let new = super::super::tree(&mut document, kept, Docx, &settings, "a.docx").unwrap();
             assert_eq!(old.metadata.warnings.len(), notices);

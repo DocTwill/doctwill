@@ -6,13 +6,13 @@ use crate::{
     titles::Titles,
 };
 use doctwill_core::{
-    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
-    is_number, scripts,
+    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, end_name,
+    is_amount, is_number, scripts,
 };
 use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
-const LABEL: usize = 120;
+pub(super) const LABEL: usize = 120;
 /// So many rows show how much room the columns need.
 const SAMPLE: usize = 64;
 /// At most so many columns tell the rows apart.
@@ -125,6 +125,8 @@ pub struct Style<'a> {
     pub lines: bool,
     /// The blocks of the caption, which can also stand below the table: see [`Titles::of`].
     pub caption: &'a [usize],
+    /// Where the table stands in the table around it: see [`Titles::inside`].
+    pub inside: Option<&'a str>,
     /// The names of the columns, where the table goes on with another one and has none itself.
     pub names: Option<&'a [String]>,
 }
@@ -137,8 +139,13 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
         return titled_pieces(doc, at, room, style);
     }
     let titles = Titles::read(doc);
-    let caption = titles.of(at);
-    titled_pieces(doc, at, room, Style { caption, ..style })
+    let (caption, inside) = (titles.of(at), titles.inside(at));
+    let style = Style {
+        caption,
+        inside,
+        ..style
+    };
+    titled_pieces(doc, at, room, style)
 }
 
 /// Fills passages with the rows of `doc.tables[at]`. It has the caption that `style` names, or none.
@@ -151,7 +158,7 @@ pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Re
     let texts = texts.collect::<Result<Vec<_>>>()?;
     // The bytes of a small table prove that it fits. To count its tokens, the vocabulary would have
     // to be loaded, which takes longer than everything else.
-    let above = above(doc, at, style.caption);
+    let above = above(doc, at, &style);
     let mut lines: Vec<_> = texts.iter().copied().chain([style.lead]).collect();
     lines.extend(above.titles.iter().map(String::as_str));
     lines.extend(above.caption.as_deref());
@@ -709,7 +716,7 @@ impl<'a> Filler<'a> {
                         name = name.replace(plain, text).into();
                     }
                 }
-                shorten(&name, LABEL)
+                shorten_name(&name, LABEL)
             });
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
@@ -1286,7 +1293,7 @@ impl<'a> Filler<'a> {
         above.columns.push(0..self.labels);
         let mut fields = Vec::new();
         for (n, cell) in cells.iter().enumerate() {
-            let name = match shorten(&self.names[cell.column], quarter) {
+            let name = match shorten_name(&self.names[cell.column], quarter) {
                 name if name.is_empty() => name,
                 name => name + ": ",
             };
@@ -1511,6 +1518,15 @@ fn shorten(text: &str, most: usize) -> String {
     scripts::tagged(&format!("{}…", start.trim_end())).into_owned()
 }
 
+/// The name of a column, whose own level ends last.
+fn shorten_name(name: &str, most: usize) -> String {
+    if short_of(name, most) {
+        return shorten(name, most);
+    }
+    let name = end_name(&scripts::untagged(name), most, shorten);
+    scripts::tagged(&name).into_owned()
+}
+
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole
 /// row, since several cells also say where they stand. A row with an amount is no title.
 fn title(cells: &[Cell]) -> (String, bool) {
@@ -1543,14 +1559,15 @@ struct Above {
     blocks: Vec<usize>,
 }
 
-/// The place in a drawing, and the caption, or else the title over the columns, which a sheet can hold
-/// in a small table of its own.
-fn above(doc: &Document, at: usize, caption: &[usize]) -> Above {
+/// The place in a drawing or in the table around this one, and the caption, or else the title over the
+/// columns, which a sheet can hold in a small table of its own.
+fn above(doc: &Document, at: usize, style: &Style) -> Above {
     let table = &doc.tables[at];
     let start = table.start_block;
-    let titles: Vec<_> = place(&table.source).into_iter().collect();
+    let caption = style.caption;
+    let place = place(&table.source).into_iter();
     let mut above = Above {
-        titles,
+        titles: place.chain(style.inside.map(str::to_owned)).collect(),
         ..Above::default()
     };
     let mut text = String::new();

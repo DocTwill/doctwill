@@ -23,6 +23,8 @@ const NARROW: f32 = 0.75;
 const MOST: f32 = 0.8;
 /// How far the baselines of two runs of one line can stand apart, by the letter size.
 const ROW: f32 = 0.25;
+/// How far those of two cells in one row of a table can, by the letter size: it is set as one line.
+const HAIR: f32 = 0.02;
 /// How far the baselines of two lines beside each other can stand apart, by the letter size.
 const BESIDE: f32 = 0.75;
 /// The same for a label and the first line of its text.
@@ -84,6 +86,17 @@ impl<'a> Lines<'a> {
         let Some(region) = self.cut(x) else {
             return Cut::Through;
         };
+        // The numbers of a table would stay with the labels of the one beside it, and be read as if they were theirs. So
+        // the two tables are parted first.
+        let behind = region.behind_numbers();
+        let tables = behind.and_then(|x| Some((self.cut(x)?, x)));
+        if let Some(cut @ Cut::Between(_)) = tables.map(|(region, x)| self.decide(&region, x)) {
+            return cut;
+        }
+        self.decide(&region, x)
+    }
+
+    fn decide(&self, region: &Region, x: f32) -> Cut {
         let every = 0..region.lines.len();
         let parts = region.parts();
         let labels =
@@ -464,6 +477,75 @@ impl<'a> Region<'a> {
             || below
                 .find_map(other)
                 .is_some_and(|below| follows(&own, &below))
+    }
+
+    /// Whether a line has a number and no letters. The marker of an item is none.
+    fn number(&self, k: usize) -> bool {
+        let letters = || {
+            let runs = self.lines[k].runs.iter();
+            runs.flat_map(|&i| self.all[i].text.chars())
+        };
+        !letters().any(char::is_alphabetic) && letters().any(char::is_numeric) && !self.marker(k)
+    }
+
+    /// The place behind the numbers at the right of the cut, if it parts them from their labels and those of another
+    /// table stand behind them. The next label is a little higher or lower than the number then, as each table is set
+    /// by itself. Where a third table with rows of its own stands before the labels, two of them would stay together.
+    fn behind_numbers(&self) -> Option<f32> {
+        let same = |a: &Line, b: &Line| (a.y - b.y).abs() <= ROW * a.em.min(b.em);
+        let left = |a: &usize, b: &usize| safe_float_cmp(self.lines[*a].x0, self.lines[*b].x0);
+        let label = |k: usize| !self.number(k);
+        let (mut from, mut valued, mut level, mut labels) = (0, 0, 0, f32::INFINITY);
+        let mut others = Vec::new();
+        // Where the white behind the numbers begins and ends in each row.
+        let mut ends: Vec<(f32, i32)> = Vec::new();
+        for row in self.lines.chunk_by(same) {
+            let row = from..from + row.len();
+            from = row.end;
+            let next = self.of(&row, Side::Right).min_by(left);
+            let own = self.of(&row, Side::Left).filter(|&k| label(k)).max_by(left);
+            let Some(own) = own.filter(|_| !next.is_none_or(label)) else {
+                others.extend(row);
+                continue;
+            };
+            valued += 1;
+            labels = labels.min(self.lines[own].x0);
+            let mut right: Vec<usize> = self.of(&row, Side::Right).collect();
+            right.sort_by(left);
+            if let Some(pair) = right.windows(2).find(|pair| label(pair[1])) {
+                let (number, label) = (&self.lines[pair[0]], &self.lines[pair[1]]);
+                if number.ink < label.x0 {
+                    ends.extend([(number.ink, 1), (label.x0, -1)]);
+                    let apart = (number.y - label.y).abs();
+                    level += usize::from(apart <= HAIR * number.em.min(label.em));
+                }
+            }
+        }
+        let most = |some: usize, all: usize| some as f32 >= MOST * all as f32;
+        if !most(ends.len() / 2 - level, ends.len() / 2) {
+            return None;
+        }
+        // The place that lies in the white of most rows.
+        ends.sort_by(|a, b| safe_float_cmp(a.0, b.0));
+        let (mut open, mut best) = (0, (PAIRS as i32 - 1, None));
+        for pair in ends.windows(2) {
+            open += pair[0].1;
+            if open > best.0 {
+                best = (open, Some((pair[0].0 + pair[1].0) / 2.0));
+            }
+        }
+        let place = best.1?;
+        others.retain(|&k| self.lines[k].ink < labels && self.number(k));
+        if others.len() >= PAIRS {
+            return None;
+        }
+        // Before it stand numbers, and most of them have a label.
+        let column = |k: &usize| self.sides[*k] == Side::Right && self.lines[*k].x0 < place;
+        let column: Vec<usize> = (0..self.lines.len()).filter(column).collect();
+        let mut numbers: Vec<usize> = column.iter().copied().filter(|&k| self.number(k)).collect();
+        let all = numbers.len();
+        numbers.dedup_by(|a, b| same(&self.lines[*a], &self.lines[*b]));
+        (most(all, column.len()) && most(valued, numbers.len())).then_some(place)
     }
 
     /// Whether one side of a part has little more than the markers of a list. Behind them is no gutter.
@@ -948,6 +1030,59 @@ mod tests {
             "1.1", "1.2", "1.2.1", "1.2.2", "1.3", "2.1"
         ]));
         assert!(!between_names_and(&["1.", "2.", "3.", "4.", "5.", "6."]));
+    }
+
+    /// A table painted one column after the other: labels that end anywhere, and two numbers for most of them.
+    fn table(x: f32, top: f32) -> Vec<TextSpan> {
+        let mut columns = [vec![], vec![], vec![]];
+        for k in 0..24 {
+            let y = top - 15.0 * k as f32;
+            columns[0].push(run("label|", x, x + 45.0 + 17.0 * (k % 5) as f32, y));
+            for (column, right) in [(1, 215.0), (2, 250.0)] {
+                if k % 5 > 0 {
+                    let mut number = run("", x + right - 15.0, x + right, y);
+                    number.text = format!("{}", 100 * column + k);
+                    columns[column].push(number);
+                }
+            }
+        }
+        columns.concat()
+    }
+
+    #[test]
+    fn two_tables_are_parted_before_the_columns_of_one() {
+        let cut = |tables: &[TextSpan], x: f32| {
+            let every: Vec<usize> = (0..tables.len()).collect();
+            match Lines::of(tables, &every).judge(x) {
+                Cut::Between(x) => x,
+                _ => panic!("no cut"),
+            }
+        };
+        let two = [table(40.0, 700.0), table(325.0, 699.5)].concat();
+        assert!((290.0..325.0).contains(&cut(&two, 196.0)));
+        // Rows that are set as one line are those of one table.
+        let one = [table(40.0, 700.0), table(325.0, 700.0)].concat();
+        assert!((153.0..240.0).contains(&cut(&one, 196.0)));
+        // The first two of three tables would stay together, and their rows are not level.
+        let three = [table(40.0, 692.5), table(325.0, 700.0), table(610.0, 699.5)];
+        assert!((438.0..525.0).contains(&cut(&three.concat(), 481.0)));
+    }
+
+    #[test]
+    fn numbers_before_a_text_are_a_column_of_their_own() {
+        // What stands level with the lines of a text says nothing about them.
+        let mut spans = Vec::new();
+        for k in 0..12 {
+            let mut number = run("", 60.0, 75.0, 700.0 - 24.0 * k as f32);
+            number.text = format!("{}", 1200 - 100 * k);
+            spans.push(number);
+        }
+        spans.extend(column("text|", 150.0, 540.0, 700.0, 24));
+        let every: Vec<usize> = (0..spans.len()).collect();
+        assert!(matches!(
+            Lines::of(&spans, &every).judge(112.0),
+            Cut::Between(_)
+        ));
     }
 
     #[test]

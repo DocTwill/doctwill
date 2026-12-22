@@ -147,7 +147,7 @@ _Parts: TypeAlias = tuple[
     Document,
     bytes | _DeckArchive | None,
     tuple[_Packets, list[str]] | None,
-    list[tuple[int, str]],
+    list[tuple[int | tuple[str, str], str]],
 ]
 
 class _ParsedFiles(Iterator[tuple[str, _Parts | None, Exception | None]]):
@@ -161,7 +161,9 @@ class Loader:
     def _workbook(
         self, name: str | PathLike[str], data: bytes, size: int
     ) -> tuple[Document, _Packets, list[str]]: ...
-    def _deck(self, name: str | PathLike[str], data: bytes) -> tuple[Document, list[tuple[int, str]]]: ...
+    def _noted(
+        self, name: str | PathLike[str], data: bytes
+    ) -> tuple[Document, list[tuple[int | tuple[str, str], str]]]: ...
     def _inputs(self, path: str | PathLike[str]) -> _InputFiles: ...
     def __init__(
         self,

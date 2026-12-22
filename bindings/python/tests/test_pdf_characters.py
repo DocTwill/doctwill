@@ -17,6 +17,14 @@ def stream(data, entries=b""):
     return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
 
 
+def scan(width, height):
+    """Paints the picture of a scan over a page, with four pixels for three points."""
+    wide, high = width * 4 // 3, height * 4 // 3
+    rows = zlib.compress(b"\xff" * ((wide + 7) // 8 * high))
+    head = b"q %d 0 0 %d 0 0 cm BI /W %d /H %d /CS /G /BPC 1 /F /Fl ID " % (width, height, wide, high)
+    return head + rows + b" EI Q\n"
+
+
 def write(path, objects, *, xref="table", junk=b""):
     """Write numbered objects. The first one is the catalog."""
     out = bytearray(junk + b"%PDF-1.7\n")
