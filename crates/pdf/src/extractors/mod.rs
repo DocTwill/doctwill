@@ -4,6 +4,7 @@
 //! Provides high-performance extraction of text, images, paths, and layout analysis.
 
 pub mod ccitt_bilevel;
+mod cells;
 pub mod forms;
 pub mod gap_statistics;
 pub mod geometric_spacing;
