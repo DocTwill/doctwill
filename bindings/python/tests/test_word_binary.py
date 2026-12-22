@@ -107,7 +107,7 @@ def test_a_word_97_file_with_many_symbols(tmp_path, wide):
 
 
 def note(kind, text, properties=b"", mark="", by=0):
-    """A run that refers to a note, for `noted`."""
+    """A run that refers to a note, for `noted`. The text of the note can be a list of runs."""
     return kind, text, properties, mark, by
 
 
@@ -121,7 +121,8 @@ def noted(body, authors=(), late=0, **more):
             kind, text, properties, mark, by = item
             sign = mark or ("\5" if kind == "comment" else "\2")
             runs.append((sign, properties if mark else SPECIAL + properties))
-            texts.setdefault(kind, []).append(sign + text + "\r")
+            text = [(text, b"")] if isinstance(text, str) else text
+            texts.setdefault(kind, []).append([(sign, b""), *text, ("\r", b"")])
             about = (
                 struct.pack("<H", 0 if mark else 1)
                 if kind != "comment"
@@ -133,8 +134,9 @@ def noted(body, authors=(), late=0, **more):
     stories, tables = {BODY: runs}, []
     for kind, (story, references, places, _) in NOTES.items():
         if kind in texts:
-            stories[story] = [("".join(texts[kind]) + "\r", b"")]
-            ends = [sum(map(len, texts[kind][:i])) for i in range(len(texts[kind]) + 1)]
+            stories[story] = [*(run for runs in texts[kind] for run in runs), ("\r", b"")]
+            sizes = [sum(len(text) for text, _ in runs) for runs in texts[kind]]
+            ends = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
             tables.append((places, struct.pack(f"<{len(ends) + 1}I", *ends, ends[-1] + 1)))
             cps = struct.pack(f"<{len(ends)}I", *(cp for cp, _ in marks[kind]), at)
             tables.append((references, cps + b"".join(about for _, about in marks[kind])))
@@ -318,3 +320,29 @@ def test_hidden_and_deleted_fields_of_an_old_word_form_stay_out(tmp_path):
     assert paragraphs == ["SEEN one SEEN two.", "SEEN three."]
     assert not [text for text in passages + units if "LEAK" in text or "☒" in text]
     assert doctwill.load(path).metadata["hidden_content"] == {"text": 2}
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_deleted_text_leaves_the_notes_of_a_word_97_file(tmp_path, wide):
+    def runs(n):
+        return [(f" SEEN {n}", b""), (" LEAK", DELETED), (" of it.", b"")]
+
+    body = [
+        ("SEEN one", b""),
+        note("footnote", runs("two")),
+        note("comment", runs("three")),
+        note("endnote", runs("four")),
+        (" LEAK", DELETED),
+        (".\r", b""),
+    ]
+    path = tmp_path / "deleted.doc"
+    path.write_bytes(noted(body, wide=wide))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == [
+        "SEEN one[^1][^i].",
+        "[^1]: SEEN two of it.",
+        "**Comment:** SEEN three of it.",
+        "[^i]: SEEN four of it.",
+    ]
+    assert not [text for text in passages + units if "LEAK" in text]
+    assert "hidden_content" not in doctwill.load(path).metadata

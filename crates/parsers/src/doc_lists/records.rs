@@ -642,11 +642,17 @@ pub(super) fn paragraphs(
     let mut hidden_text = false;
     let mut fields = Vec::new();
     let mut instructions = 0;
-    let check = styles
-        .iter()
-        .chain(&groups)
-        .chain(chars.0.iter().map(|r| &r.2))
-        .any(|p| matches!(p.vanish, Some(1 | 0x81)));
+    let runs = || chars.0.iter().map(|r| &r.2);
+    let veiled = styles.iter().chain(&groups).chain(runs());
+    // Where text that must leave the stream begins, at the earliest. The shared reader leaves
+    // the deleted text of the body out, but not that of the other stories.
+    let from = if veiled.copied().any(Props::veiled) {
+        0
+    } else if runs().any(|run| run.deleted == Some(true)) {
+        stories.parts[0].1
+    } else {
+        usize::MAX
+    };
     // Fast saves can reuse the same bytes. Count every use before changing
     // a character. When even one occurrence shows, leave those bytes alone.
     let mut uses = Vec::new();
@@ -674,7 +680,11 @@ pub(super) fn paragraphs(
             (fc, 2)
         };
         let extra = piece_props(word(plc, pcd + 6)?, &groups)?;
-        let check = check || extra.vanish.is_some();
+        let from = if extra.vanish.is_some() || extra.deleted == Some(true) {
+            0
+        } else {
+            from
+        };
         for j in 0..end.checked_sub(cp)? {
             cp += 1;
             let fc = base.checked_add((j * width) as u32)?;
@@ -766,6 +776,7 @@ pub(super) fn paragraphs(
                     note.run = chars.rest(pos) / width;
                 }
                 first = cp;
+                let (kind, story, _) = stories.at(cp - 1)?;
                 let mut stretch = false;
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
@@ -780,7 +791,8 @@ pub(super) fn paragraphs(
                         let run = direct.resolve(piece, props, &styles);
                         if run.hidden() {
                             hidden_text = true;
-                            if run.deleted != Some(true) {
+                            let deleted = run.deleted == Some(true);
+                            if kind != Part::Body || direct.deleted != Some(true) {
                                 if !scanned {
                                     uses = shared_bytes(plc, pieces, text_len, doc.len())?;
                                     scanned = true;
@@ -793,8 +805,9 @@ pub(super) fn paragraphs(
                                         conflict = true;
                                         continue;
                                     }
-                                    count += usize::from(!stretch && run.special != Some(true));
-                                    stretch = true;
+                                    let word = !deleted && run.special != Some(true);
+                                    count += usize::from(!stretch && word);
+                                    stretch = !deleted;
                                     doc[at..at + size].copy_from_slice(&[31, 0][..size]);
                                 }
                             }
@@ -819,7 +832,6 @@ pub(super) fn paragraphs(
                 // of its text and the mark hidden, never enters the list.
                 props.removed =
                     mark.deleted == Some(true) || (!visible && hidden_text && mark.hidden());
-                let (kind, story, _) = stories.at(cp - 1)?;
                 emit(
                     kind,
                     story,
@@ -835,7 +847,7 @@ pub(super) fn paragraphs(
             }
             // The shared reader hands on these control characters, which may stand in for text.
             let text = matches!(unit, 6 | 9 | 11 | 15..=18 | 22..=30 | 32..);
-            if check && instructions == 0 && text {
+            if cp > from && instructions == 0 && text {
                 let pos = fc as usize;
                 if let Some((range, _, _)) = spans.last_mut()
                     && j != 0
