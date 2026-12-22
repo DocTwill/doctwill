@@ -99,6 +99,10 @@ struct Mark<'a> {
 
 /// The parts as one text, in which each mark is one of the writer (see [`crate::marks::own`]).
 pub fn join(parts: Vec<Part<'_>>) -> String {
+    let marked = |part: &Part| matches!(part, Part::Words(_, look) if *look != Look::default());
+    if !parts.iter().any(marked) {
+        return plain(&parts);
+    }
     let mut line = Line::default();
     for part in parts {
         let (text, kind) = match part {
@@ -121,6 +125,26 @@ pub fn join(parts: Vec<Part<'_>>) -> String {
     }
     line.settle();
     line.write()
+}
+
+/// The same where no words have a look of their own, which is so for most paragraphs.
+fn plain(parts: &[Part<'_>]) -> String {
+    let length = |part: &Part| match part {
+        Part::Words(text, _) => text.len(),
+        Part::Mark(text) | Part::Lead(text) | Part::Open(text) | Part::Close(text) => {
+            text.len() + 6
+        }
+    };
+    let mut out = String::with_capacity(parts.iter().map(length).sum());
+    for part in parts {
+        match part {
+            Part::Words(text, _) => out.push_str(text),
+            Part::Mark(text) | Part::Lead(text) | Part::Open(text) | Part::Close(text) => {
+                put(&mut out, text);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Default)]

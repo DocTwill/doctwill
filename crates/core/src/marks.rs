@@ -41,7 +41,14 @@ type Edit = (usize, usize);
 
 fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
     let sign = |b: &u8| SIGNS[usize::from(*b)];
-    let begins = || place == Place::Lines && text.split('\n').any(begins);
+    // One look tells of most texts that they need nothing, also behind a mark such as `- ` or `# `.
+    let begins = || {
+        let front = own.first().filter(|mark| mark.start == 0);
+        let (front, words) = text.split_at(front.map_or(0, |mark| mark.end));
+        let lines = || memchr::memchr_iter(b'\n', words.as_bytes()).map(|end| &words[end + 1..]);
+        begins(words) || lines().any(begins) || front.starts_with('#') && words.contains('#')
+    };
+    let begins = || place == Place::Lines && begins();
     let first = text.as_bytes().iter().position(sign);
     let mut page = Page {
         text,
@@ -116,7 +123,8 @@ pub fn fits(text: &str) -> bool {
     !text.bytes().any(|b| CELL[usize::from(b)])
 }
 
-/// Whether the first sign of a line can be a mark, or blanks before it make it code.
+/// Whether the first sign of a line can be a mark, or blanks before it make it code. More lines can
+/// follow.
 fn begins(line: &str) -> bool {
     match line.as_bytes() {
         [
@@ -909,31 +917,46 @@ fn block(line: &str) -> bool {
 const OPEN: char = '\u{fdd6}';
 const CLOSE: char = '\u{fdd7}';
 
+/// The tags of raised and lowered text, each with its sign in [`scripts`].
+const TAGS: [(&str, &str); 4] = {
+    let (raised, lowered) = (Script::Raised, Script::Lowered);
+    [
+        (raised.tags()[0], raised.marks()[0]),
+        (raised.tags()[1], raised.marks()[1]),
+        (lowered.tags()[0], lowered.marks()[0]),
+        (lowered.tags()[1], lowered.marks()[1]),
+    ]
+};
+
 /// Adds a mark of the writer to a text that [`Builder::prose`] or a field of a table row takes. No
 /// mark reaches over the end of a line, so such a text can be taken apart into its lines.
 ///
 /// The tags of raised and lowered text are written as the marks of [`scripts`], which know where such
 /// text says something.
 pub fn put(text: &mut String, mark: &str) {
-    if let Some((_, sign)) = tags().find(|(tag, sign)| [*tag, *sign].contains(&mark)) {
+    let script = mark.starts_with('<') || mark.as_bytes().first() == Some(&0xef);
+    if let Some((_, sign)) = TAGS
+        .iter()
+        .filter(|_| script)
+        .find(|(tag, sign)| [*tag, *sign].contains(&mark))
+    {
         return text.push_str(sign);
     }
-    for (at, line) in mark.split('\n').enumerate() {
-        if at > 0 {
-            text.push('\n');
-        }
+    let mut rest = mark;
+    loop {
+        let end = rest.bytes().position(|b| b == b'\n');
+        let line = &rest[..end.unwrap_or(rest.len())];
         if !line.is_empty() {
             text.push(OPEN);
             text.push_str(line);
             text.push(CLOSE);
         }
+        let Some(end) = end else {
+            return;
+        };
+        text.push('\n');
+        rest = &rest[end + 1..];
     }
-}
-
-/// The tags of raised and lowered text, each with its sign in [`scripts`].
-fn tags() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let both = [Script::Raised, Script::Lowered].into_iter();
-    both.flat_map(|script| script.tags().into_iter().zip(script.marks()))
 }
 
 /// A mark of the writer, as [`put`] adds it.
@@ -947,13 +970,14 @@ pub fn own(mark: &str) -> String {
 /// blanks that a writer puts in front of the first line stay.
 pub fn trim(text: &str) -> &str {
     let mut text = text.trim();
+    let blank = |mark: &str| mark.bytes().all(|b| b == b' ');
     while let Some((words, mark)) = last(text)
-        && mark.trim().is_empty()
+        && blank(mark)
     {
         text = words.trim_end();
     }
     while let Some((mark, words)) = first(text)
-        && mark.trim().is_empty()
+        && blank(mark)
         && words.starts_with('\n')
     {
         text = words.trim_start();
@@ -963,17 +987,28 @@ pub fn trim(text: &str) -> &str {
 
 /// The mark that a text ends with, and what stands before it.
 fn last(text: &str) -> Option<(&str, &str)> {
-    match text.strip_suffix(CLOSE) {
-        Some(text) => text.rsplit_once(OPEN),
-        None => tags().find_map(|(tag, sign)| Some((text.strip_suffix(sign)?, tag))),
+    let [.., 0xef, 0xb7, sign @ 0x92..=0x97] = text.as_bytes() else {
+        return None;
+    };
+    let words = &text[..text.len() - CLOSE.len_utf8()];
+    match TAGS.get(usize::from(sign - 0x92)) {
+        Some((tag, _)) => Some((words, tag)),
+        None => words.rsplit_once(OPEN).filter(|_| text.ends_with(CLOSE)),
     }
 }
 
 /// The mark that a text begins with, and what stands behind it.
 fn first(text: &str) -> Option<(&str, &str)> {
-    match text.strip_prefix(OPEN) {
-        Some(text) => text.split_once(CLOSE),
-        None => tags().find_map(|(tag, sign)| Some((tag, text.strip_prefix(sign)?))),
+    let [0xef, 0xb7, sign @ 0x92..=0x97, ..] = text.as_bytes() else {
+        return None;
+    };
+    let words = &text[OPEN.len_utf8()..];
+    match TAGS.get(usize::from(sign - 0x92)) {
+        Some((tag, _)) => Some((tag, words)),
+        None if *sign == 0x97 => None,
+        None => {
+            next(words.as_bytes(), 0).map(|end| (&words[..end], &words[end + CLOSE.len_utf8()..]))
+        }
     }
 }
 
@@ -1082,7 +1117,8 @@ pub fn marked(field: &str) -> bool {
     field.len() > 2 * OPEN.len_utf8() && next(field.as_bytes(), 0).is_some()
 }
 
-/// Where the next sign for a mark stands. All six differ in their last byte only.
+/// Where the next sign for a mark stands. All six differ in their last byte only: the first four are
+/// those of [`TAGS`].
 fn next(bytes: &[u8], mut at: usize) -> Option<usize> {
     loop {
         at += memchr::memchr(0xef, &bytes[at..])?;
@@ -1091,6 +1127,11 @@ fn next(bytes: &[u8], mut at: usize) -> Option<usize> {
         }
         at += 1;
     }
+}
+
+/// Whether raised or lowered text begins or ends at this sign.
+fn script(bytes: &[u8], sign: usize) -> bool {
+    bytes[sign + 2] < 0x96
 }
 
 /// A text with its marks as they are written, but for those of [`scripts`], which stay.
@@ -1112,10 +1153,15 @@ pub fn words(field: &str) -> Cow<'_, str> {
 
 /// A text with its marks as they are written, and where they stand.
 pub fn parts(field: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
-    if next(field.as_bytes(), 0).is_none() {
+    let mut sign = next(field.as_bytes(), 0);
+    if sign.is_none() {
         return (field.into(), Vec::new());
     }
-    let field = &*scripts::settled(field);
+    while let Some(at) = sign.filter(|&at| !script(field.as_bytes(), at)) {
+        sign = next(field.as_bytes(), at + OPEN.len_utf8());
+    }
+    let settled = sign.map(|_| scripts::settled(field));
+    let field = settled.as_deref().unwrap_or(field);
     let mut text = String::with_capacity(field.len());
     let mut own = Vec::new();
     let mut from = None;
@@ -1123,11 +1169,11 @@ pub fn parts(field: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
     while let Some(sign) = next(field.as_bytes(), at) {
         text.push_str(&field[at..sign]);
         at = sign + OPEN.len_utf8();
-        let sign = &field[sign..at];
-        if let Some((tag, _)) = tags().find(|(_, known)| *known == sign) {
+        if script(field.as_bytes(), sign) {
+            let (tag, _) = TAGS[usize::from(field.as_bytes()[sign + 2] - 0x92)];
             own.push(text.len()..text.len() + tag.len());
             text.push_str(tag);
-        } else if sign.starts_with(OPEN) {
+        } else if field[sign..at].starts_with(OPEN) {
             from = Some(text.len());
         } else if let Some(start) = from.take()
             && start < text.len()
