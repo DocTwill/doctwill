@@ -11,6 +11,7 @@ use super::pdf_caption::letters;
 use super::pdf_furniture::Desk;
 use super::pdf_sheet::{Area, Cell, Frame, Line, Sheet};
 use doctwill_core::{Document, Kind, Source};
+use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
     caption, caption_number, depth, inner_stars, numbered_title,
@@ -643,7 +644,8 @@ fn title(text: &str) -> bool {
         && named * 2 >= signs
         && opens
         && balanced
-        && !(stops || lead || barred || notes(words) || sentences(words) || person(words))
+        && !(stops || lead || barred || is_labels(words))
+        && !(notes(words) || sentences(words) || person(words))
         && !words.ends_with(NOTES)
         && !words.contains('@')
         && !["://", "www.", "....", "]("]

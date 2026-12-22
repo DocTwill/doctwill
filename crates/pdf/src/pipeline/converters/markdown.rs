@@ -4,6 +4,7 @@
 //! Converts ordered text spans to Markdown format.
 
 use crate::error::Result;
+use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
@@ -773,8 +774,9 @@ impl MarkdownOutputConverter {
         if !(2..=10 * most).contains(&text_len) {
             return false;
         }
-        // A line with a box to tick asks for something, however large its letters are.
-        if crate::extractors::forms::has_box(trimmed) {
+        // A line with a box to tick or with several labels asks for something, however large its
+        // letters are.
+        if has_box(trimmed) || is_labels(trimmed) {
             return false;
         }
         // Reject a bare ordinal suffix (`st`/`nd`/`rd`/`th`) left stranded when a
@@ -976,7 +978,8 @@ impl MarkdownOutputConverter {
 
     /// Modified by DocTwill: the level that the size and the weight of a run give, without its words.
     fn level_of_type(span: &TextSpan, base_font_size: f32) -> Option<u8> {
-        if base_font_size <= 0.0 {
+        // What somebody wrote into a form is no title of it.
+        if base_font_size <= 0.0 || is_field(span) {
             return None;
         }
         let size_ratio = span.font_size / base_font_size;
