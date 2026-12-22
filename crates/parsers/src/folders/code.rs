@@ -100,9 +100,8 @@ struct Frame<'a> {
     word: &'a str,
     /// Whether the next name is the one of a column or a field: `[Price]`, `[Price = 5]`.
     field: bool,
-    /// Whether it is a record that picks a row of a table, and the names in it.
-    row: bool,
-    names: Vec<Range<usize>>,
+    /// In a record that picks a row of a table: how many names were opened before.
+    row: Option<usize>,
 }
 impl<'a> Frame<'a> {
     fn new(goal: Goal<'a>, open: char) -> Self {
@@ -130,8 +129,7 @@ impl<'a> Frame<'a> {
             column: Column::Other,
             word: "",
             field: open == '[',
-            row: false,
-            names: vec![],
+            row: None,
         }
     }
     fn piece(&mut self, shape: Shape<'a>) {
@@ -211,7 +209,7 @@ impl<'a> Walk<'a> {
         match &pieces[..] {
             [Shape::Text(at)] if goal == Goal::Name => {
                 if !self.change(at.clone(), last) {
-                    frame.names.push(at.clone());
+                    self.opened.push(at.clone());
                 }
             }
             [Shape::Text(at)] if goal == Goal::Line && last == Last::Unknown => {
@@ -322,7 +320,8 @@ impl<'a> Walk<'a> {
                         _ => Goal::Line,
                     };
                     let mut inner = Frame::new(goal, c);
-                    inner.row = m && c == '[' && picks(&code[..at]);
+                    let row = m && c == '[' && picks(&code[..at]);
+                    inner.row = row.then_some(self.opened.len());
                     inner.choices = match c {
                         '[' => std::mem::take(&mut here.choices),
                         '{' => goal,
@@ -344,8 +343,9 @@ impl<'a> Walk<'a> {
                     };
                     self.finish(&mut here);
                     let inner = std::mem::replace(&mut here, frame);
-                    if !inner.names.is_empty() && content(&code[next..]) {
-                        self.opened.extend(inner.names);
+                    // `Orders{[Name="Maria"]}[Price]` opens nothing.
+                    if let Some(before) = inner.row.filter(|_| !content(&code[next..])) {
+                        self.opened.truncate(before);
                     }
                     let texts = inner.call.starts_with("Text.");
                     // `Text.Lower([Folder Path])`
@@ -416,7 +416,7 @@ impl<'a> Walk<'a> {
                             self.own.insert(here.word);
                             Goal::Step(here.word)
                         }
-                        '=' if here.row && here.word == "Name" => Goal::Name,
+                        '=' if here.row.is_some() && here.word == "Name" => Goal::Name,
                         '=' if !record && !here.word.is_empty() => Goal::Like(here.word),
                         '=' if matches!(here.word, "DefaultValue" | "List") => here.choices,
                         ',' if here.open == '{' => here.choices,
