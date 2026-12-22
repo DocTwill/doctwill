@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import sys
 import zipfile
@@ -83,6 +84,21 @@ def _spoken(warning, noted):
         if not all(n in noted for n in range(int(first), int(last or first) + 1)):
             return False
     return True
+
+
+class _Name:
+    """The name of a document without its folders, and its ending, as Path gives them."""
+
+    __slots__ = ("name", "suffix")
+
+    def __init__(self, name):
+        if os.sep != "/" or "/" in name or name[:1] in ("", "."):
+            path = Path(name)
+            self.name, self.suffix = path.name, path.suffix
+        else:
+            # Most names. They need no Path to take them apart.
+            dot = name.rfind(".")
+            self.name, self.suffix = name, name[dot:] if 0 < dot < len(name) - 1 else ""
 
 
 def _graph(doc, data, name, ocr, notes=()):
@@ -343,9 +359,9 @@ def _workbook(name, reader_name, size, notices, doc, packets, lost):
         chunks += _linked(doc, reader_name, size, len(chunks))
     except Exception as exc:  # noqa: BLE001 - a damaged part costs its own passages, not the file
         lost.append("Macros are missing from the passages: " + _named(exc))
-    path = Path(name).name
+    title = _Name(name).name
     for chunk in chunks:
-        chunk["document"]["name"] = path
+        chunk["document"]["name"] = title
     return IngestedDocument(
         name,
         "partial" if lost or "video" in meta and meta.get("incomplete") else "ok" if chunks else "empty",
@@ -410,7 +426,7 @@ def _one(
 def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     if book is not None:
         return _workbook(name, reader_name, size, notices, doc, *book)
-    path = Path(name)
+    path = _Name(name)
     meta = doc.metadata
     result = IngestedDocument(
         name,
@@ -526,7 +542,7 @@ def ingest(
                         raise error
                     reader, notice, doc, data, book, notes = parsed
                     notices = [notice] if notice else []
-                    result = _ingested(name, Path(reader), doc, data, book, chunk_size, ocr, notices, notes)
+                    result = _ingested(name, _Name(reader), doc, data, book, chunk_size, ocr, notices, notes)
                 except UnsupportedFormatError as exc:
                     result = IngestedDocument(name, "unsupported", warnings=[str(exc)])
                 except LimitError as exc:
