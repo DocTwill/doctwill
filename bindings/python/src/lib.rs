@@ -314,6 +314,7 @@ type TablePassage = (
     Vec<usize>,
     Option<(usize, usize)>,
     Option<(usize, usize)>,
+    Option<Vec<(usize, usize)>>,
 );
 
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
@@ -543,7 +544,8 @@ impl PyDocument {
     }
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
-    /// those of the table, and those of the sheet or file. With `unit`, the groups of columns of a
+    /// those of the table, and those of the sheet or file. The first and last columns of each range
+    /// that it shows follow, where these are not all columns. With `unit`, the groups of columns of a
     /// wide table fit in search units of that size. `caption` holds the blocks of the caption and
     /// `names` the names of the columns, where the caller knows them. With `lines`, each title above
     /// the rows has a line of its own.
@@ -613,7 +615,11 @@ impl PyDocument {
             let number = |block: usize| (block - start + 1).saturating_sub(extra).max(1);
             let rows = ends.map(|(first, last)| (number(first), number(last)));
             let source = ends.and_then(|(first, last)| row(first).zip(row(last)));
-            (piece.text, above, rows, source)
+            let columns = piece.columns.map(|ranges| {
+                let ends = ranges.into_iter().map(|range| (range.start + 1, range.end));
+                ends.collect()
+            });
+            (piece.text, above, rows, source, columns)
         };
         Ok(pieces.into_iter().map(passage).collect())
     }
@@ -1372,6 +1378,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<worksheet::DelimitedReader>()?;
     m.add_function(wrap_pyfunction!(worksheet::read_biff, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::text_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;

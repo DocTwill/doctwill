@@ -299,8 +299,9 @@ def test_a_short_description_cannot_take_bytes_from_the_caption_or_next_shape():
 
 def test_drawing_text_obeys_the_output_budget():
     data = book(box(1, "x" * 3000))
-    with pytest.raises(doctwill.LimitError, match="max_output_bytes"):
-        doctwill.load_bytes("long.xls", data, max_output_bytes=1024)
+    doc = doctwill.load_bytes("long.xls", data, max_output_bytes=1024)
+    assert "Tainan" in doc.content and "xxx" not in doc.content and doc.metadata["incomplete"]
+    assert doc.warnings == ["Left out a text box of sheet Löhne: max_output_bytes (1024) is reached."]
 
 
 @pytest.mark.parametrize("index", [1, 2, 3])

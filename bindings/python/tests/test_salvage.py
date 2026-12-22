@@ -74,8 +74,9 @@ def test_unfinished_csv_tail_does_not_consume_later_lines():
     assert [b["source"]["first"] for b in doc.blocks[2:]] == [4, 5]
     good = doctwill.load_bytes("a.csv", raw + b'"', delimiter=";")
     assert good.metadata["row_count"] == 3 and not good.warnings
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load_bytes("a.csv", raw, delimiter=";", max_cells=5)
+    cut = doctwill.load_bytes("a.csv", raw, delimiter=";", max_cells=5)
+    assert cut.warnings == ["Left out the rows from row 3 on: max_cells (5) is reached."]
+    assert cut.metadata["row_count"] == 2 and "Oslo" not in cut.content
 
 
 @pytest.mark.parametrize("ext", ["txt", "csv"])

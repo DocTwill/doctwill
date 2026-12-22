@@ -138,11 +138,11 @@ pub(super) fn error(code: u8) -> &'static str {
 }
 
 /// The letters of a column, counted from 0.
-pub(super) fn letters(column: u16) -> String {
-    let small = |n: u16| char::from(b'A' + (n % 26) as u8);
-    match column {
-        0..26 => small(column).into(),
-        _ => [small(column / 26 - 1), small(column)].iter().collect(),
+pub(crate) fn letters(column: u32) -> String {
+    let last = char::from(b'A' + (column % 26) as u8);
+    match column / 26 {
+        0 => last.into(),
+        more => letters(more - 1) + last.encode_utf8(&mut [0; 4]),
     }
 }
 
@@ -742,7 +742,7 @@ fn literal(text: &str) -> String {
 
 fn across((column, moves): (u16, bool)) -> String {
     let fixed = if moves { "" } else { "$" };
-    fixed.to_owned() + &letters(column)
+    fixed.to_owned() + &letters(column.into())
 }
 
 fn down((row, moves): (u16, bool)) -> String {

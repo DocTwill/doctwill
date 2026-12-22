@@ -3068,6 +3068,30 @@ fn dash_in_row(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     dash(idx) && next(1).is_some_and(number) || number(idx) && next(-1).is_some_and(dash)
 }
 
+/// Three dots of a formula, and the point that ends its sentence.
+const MAX_DOTS: usize = 4;
+
+/// Whether a dot stands in a short row of them, as in "x1, . . . , xn": a few close
+/// dots tell that something is left out, and those that lead to a number are more.
+fn ellipsis(
+    sorted: &[&OrderedTextSpan],
+    idx: usize,
+    text: &str,
+    same: impl Fn(usize, isize) -> Option<usize>,
+) -> bool {
+    let (mut dots, mut close) = (1, true);
+    for step in [-1, 1] {
+        let mut at = idx;
+        while let Some(next) = same(at, step).filter(|_| dots <= MAX_DOTS) {
+            let (from, to) = (&sorted[at].span.bbox, &sorted[next].span.bbox);
+            let gap = (from.x - to.right()).max(to.x - from.right());
+            close &= gap <= small_em(&sorted[at].span, &sorted[next].span);
+            (at, dots) = (next, dots + 1);
+        }
+    }
+    matches!(text, "." | "·") && dots <= MAX_DOTS && close
+}
+
 /// Whether the signs of a span belong to the text: a sign that stands on a line
 /// with a word is read with it. An ornament stands alone on its line, or is
 /// part of a drawn row of the same sign, or stands on both sides of a page
@@ -3119,9 +3143,10 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
         return left.is_some() || right.is_some();
     }
     // A row of the same sign is a line that is drawn, or leads to a number.
-    let same =
-        |step| beside(sorted, sign, idx, step).is_some_and(|n| sorted[n].span.text.trim() == text);
-    if same(-1) || same(1) {
+    let same = |at: usize, step: isize| {
+        beside(sorted, sign, at, step).filter(|&n| sorted[n].span.text.trim() == text)
+    };
+    if (same(idx, -1).is_some() || same(idx, 1).is_some()) && !ellipsis(sorted, idx, text, same) {
         return false;
     }
     let (mut at, step) = match (left, right) {

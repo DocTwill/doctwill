@@ -62,14 +62,14 @@ assert index_text(command) == command
 - JSON uses paths and indented `key: value` lines for search. JSON Lines records omit the path. Whole records also have parsed data. A fragment that does not represent a complete record can lack it.
 - The packet can carry `index_text` when there is room. Use `records()` for the index view even when that field is absent.
 - Each entry of `Document.passages()` has both texts too. There the index text also starts with the heading path if that fits within the same limit. Call `index_text()` for prose and tables from any other source.
-- The index can add the document title when it is supported by the opening text, absent from the passage and short enough to fit. A heading can supply the title when metadata cannot. In an ODT or RTF file without a heading, up to three short lines at the top supply it, as in `Pump Forum` above `Minutes of 26 January 2022`. A sentence, a table, a list or a label such as `Location:` ends them, but a line such as `Meeting date: 3 May 2023` still belongs to them. Look for `packet["document"]["title"]`.
+- The index can add the document title when it is supported by the opening text, absent from the passage and short enough to fit. A heading can supply the title when metadata cannot. A title that is the name of a file is given without its ending and without the name of the program that printed it, such as `Microsoft Word - `. In an ODT or RTF file without a heading, up to three short lines at the top supply it, as in `Pump Forum` above `Minutes of 26 January 2022`. A sentence, a table, a list or a label such as `Location:` ends them, but a line such as `Meeting date: 3 May 2023` still belongs to them. Look for `packet["document"]["title"]`.
 - When `metadata["cad_lettering"]` is `capitals`, the index lowercases uppercase words from the drawing, including annotations and table text. Codes containing digits, single letters, mixed-case words and generated headings keep their spelling. Evidence text retains the original case.
 - A change of index text changes the vectors. Embed an existing index again instead of mixing both.
 - Compare passage and index text on representative searches before choosing a view.
 
 ## Search units
 
-A packet can have several search units. Each unit supplies up to `doctwill.layers.UNIT` (384) ordinary o200k tokens of index text, an excerpt for the model and citations into the packet.
+A packet can have several search units. Each unit supplies up to `doctwill.layers.UNIT` (384) ordinary o200k tokens of index text, an excerpt for the model and citations into the packet. The signs of headings (`##`) stand in the excerpt and not in the index text. They are not counted, so that an excerpt made of headings alone can hold more tokens.
 
 ~~~python
 from doctwill import ingest
@@ -113,6 +113,7 @@ def handed(hits):
 - Embed `unit["text"]`. Its `span` gives the matching portion of `packet["text"]` as zero-based character offsets, end excluded. `source_ids` cites the supporting blocks.
 - For a model, use `excerpt`. It can include surrounding lines from the packet, up to about one unit of context, and it is the whole passage where that fits. `lead` counts the characters added at the front, such as a heading or column names. The rest is the slice given by `excerpt_span`. Cite `excerpt_source_ids` because the wider slice can touch additional blocks.
 - To give the model more, take more hits, not longer ones: five excerpts instead of three.
+- Two units of one passage can have the same excerpt, such as a small table and the text beside it. Take the next hit in place of an excerpt that the model has already.
 - If the reader can place every cited block in the passage, `evidence` includes spans. Otherwise a unit can cite all the packet’s blocks. The added names do not have their own offsets in the original file.
 - When two excerpts of one packet overlap or touch, join their slices by `excerpt_span`. The example accepts hits from a single document. For several documents, group by source identity, digest and packet ID first.
 - A unit stays on one slide, and the speaker notes of a slide are a unit apart. A table and the text beside it in one passage are units apart too, unless the text has only a few words. On other inputs, a unit can span pages. Breaks favor complete blocks, rows or lines. No unit ends with the title of what follows it, not even one that the file does not mark as a heading: a short line in bold, or one that ends with a colon. Longer lines can split: a paragraph where a sentence ends, if one ends in the second half of the unit, and a row of a table between its cells; each part of a row has the names of its own columns and the cells at the left that say which row it is. Repeated context uses up to 192 tokens, favoring column names over headings and headings over the document title. Column names that need more room are shortened: `…` stands for the words that a name shares with the one before it, or for the end of a long name. Where a table has too many columns even for that, each of its rows is cut like a long one. A unit that starts inside a group of table rows repeats the title above the group, or the label that only its first row has.
@@ -182,7 +183,7 @@ Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
 - Worksheet units can cover up to 752 tokens of displayed rows. Wide rows can split between columns. A long value can split into several pieces. Retain the row identity and column names with each hit.
 - Very long column names can form their own units in the first passage. Later units repeat them in a shorter form. Where a table has too many columns for that, each value has its own column name beside it instead. Otherwise identical units can include cell ranges to distinguish them.
 - Worksheet [text boxes and captions](tables.md#text-boxes-and-controls-of-a-worksheet) can share a passage. These passages can include picture descriptions. An object that starts a macro can be grouped with that macro. A source without a known cell can cite the sheet.
-- A sheet without a value or a text box gives a passage with its name.
+- The overview of the workbook names a sheet without a value or a text box. Without an overview such a sheet gives a passage with its name.
 
 For XLSX and XLSM, review `partial` results for missing cached values, unavailable workflow information or unreadable parts. A workbook can still have warnings when its status is `ok`.
 
@@ -234,7 +235,7 @@ For procedures and controls, inspect `program.nodes` for source locations, summa
 | Status | Meaning | Suggested handling |
 |---|---|---|
 | `ok` | Searchable content is available. Review any notices. | Index the passage and store its evidence |
-| `partial` | A warning or incomplete relationship affects the result. It may have no packets. | Preserve the warning and inspect any affected packets before relying on them |
+| `partial` | A warning or incomplete relationship affects the result. It may have no packets. Worksheets, CSV files and texts that end at a [limit](loaders.md#loader-options) are partial too. | Preserve the warning and inspect any affected packets before relying on them |
 | `needs_ocr` | No usable transcription is available | Queue for approved OCR if needed |
 | `empty` | No searchable primary content | Keep the receipt, skip embedding |
 | `unsupported` | No supported reader was identified | Route to a different loader |

@@ -45,6 +45,8 @@ pub(super) struct Props {
     huge: Option<u32>,
     /// The font and the code of a character inserted from a symbol font.
     pub symbol: Option<(u16, u16)>,
+    /// The font of its letters.
+    pub font: Option<u16>,
     pub table: bool,
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
@@ -198,6 +200,7 @@ pub(super) fn properties(data: &[u8]) -> Option<Props> {
             0x4a30 => props.character_style = word(value, 0),
             0x2a48 => props.script = Some(value[0]),
             0x6a09 => props.symbol = word(value, 0).zip(word(value, 2)),
+            0x4a4f => props.font = word(value, 0),
             0x300a => props.title_page = value[0] != 0,
             _ => {}
         }
