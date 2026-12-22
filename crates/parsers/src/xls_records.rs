@@ -9,9 +9,10 @@ use super::{
     bands::{DIGIT, Hiding, LINE},
     display::{self, Style},
     xls_pages::Page,
-    xls_texts::{Fonts, Pieces, font_place},
+    xls_texts::{Fonts, Pieces, font_place, runs},
 };
 use calamine::DataRef;
+use doctwill_core::scripts;
 use office_oxide::cfb::CfbReader;
 use ooxml_numfmt::FormatOptions;
 use shapes::{Art, Caption, TEXTBOX, TXO};
@@ -565,8 +566,8 @@ pub(super) struct Shown {
     narrow: Vec<u16>,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
-    /// The notes with their cells.
-    pub notes: Vec<((u16, u16), String)>,
+    /// What somebody wrote about cells.
+    pub notes: Vec<Note>,
     /// Where the records of the sheet begin, and what kind of sheet they say it is.
     pub start: usize,
     pub kind: Option<u16>,
@@ -577,6 +578,14 @@ pub(super) struct Shown {
     pub code_name: Option<String>,
     /// The row and column of each cell with a text in `Records::raised`, and its number there.
     raised: Vec<(u16, u16, u32)>,
+}
+
+/// What somebody wrote about a cell.
+pub(super) struct Note {
+    pub cell: (u16, u16),
+    /// Who wrote it, as files name them from Excel 97 on. The text often begins with that name too.
+    pub author: Option<String>,
+    pub text: String,
 }
 
 impl Hiding for Shown {
@@ -613,25 +622,40 @@ struct SingleStyles {
 }
 
 impl Shown {
+    /// A note before Excel 97. A long text goes on in further records, which name no cell.
+    fn note(&mut self, data: &[u8], page: Page) {
+        let head = word(data, 0).zip(word(data, 2)).zip(word(data, 4));
+        let Some((cell, size)) = head else {
+            return;
+        };
+        let end = data.len().min(6 + usize::from(size));
+        let text = page.letters(&data[6..end]);
+        if cell.0 != u16::MAX {
+            let author = None;
+            self.notes.push(Note { cell, author, text });
+        } else if let Some(note) = self.notes.last_mut() {
+            note.text.push_str(&text);
+        }
+    }
+
     /// Reads the records of a sheet up to its end, or nothing if they do not come to one. In a file
     /// from before Excel 5 the number formats stand among them.
     fn read(
         stream: &[u8],
         at: &mut usize,
-        biff: Biff,
+        (biff, page): (Biff, Page),
         chart: bool,
         mut single: Option<&mut SingleStyles>,
+        fonts: &Fonts,
     ) -> Option<Self> {
         let mut sheet = Self::default();
         // Charts drawn on the sheet are records of their own between a BOF and an EOF.
         let mut depth = 0usize;
-        let mut art = Art::new(chart);
+        let mut art = Art::new(chart, biff);
         let mut embedded = None;
+        // The runs of the next text of a chart
+        let mut looks = Vec::new();
         let mut formats = 0;
-        let page = match biff {
-            Biff::Single => Page::of(stream),
-            _ => Page::default(),
-        };
         loop {
             let start = *at;
             let (tag, data) = record(stream, at)?;
@@ -657,7 +681,7 @@ impl Shown {
             match tag {
                 BOF => {
                     if depth == 0 && word(data, 2) == Some(0x0020) {
-                        embedded = Some(Art::new(true));
+                        embedded = Some(Art::new(true, biff));
                         art.current.chart = Some(start);
                     }
                     depth += 1;
@@ -671,23 +695,30 @@ impl Shown {
                     }
                 }
                 EOF => break,
+                // TEXT and ALRUNS
+                0x1025 if depth > 0 => looks.clear(),
+                0x1050 if depth > 0 => looks = runs(data),
                 // SERIESTEXT
                 0x100d if depth > 0 => {
+                    let looks = std::mem::take(&mut looks);
                     if let (Some(&count), Some(flags)) = (data.get(2), data.get(3))
                         && let Some(text) = characters(&data[4..], count.into(), flags & 1 != 0)
                     {
-                        art.current.texts.push(text.trim().to_owned());
+                        let marked = fonts.marked(&text, &looks);
+                        art.current.texts.push(marked.unwrap_or(text));
                     }
                 }
                 _ if depth > 0 => {
                     if depth == 1
                         && let Some(chart) = &mut embedded
                     {
-                        chart.record(tag, data, stream, start, at, biff);
+                        chart.record(tag, data, stream, start, at, fonts);
                     }
                 }
+                // NOTE. Before Excel 97 it holds the text itself.
+                0x001c if biff != Biff::Unicode => sheet.note(data, page),
                 0x00ec | CONTINUE | 0x005d | 0x007f | TXO | 0x001c => {
-                    art.record(tag, data, stream, start, at, biff)
+                    art.record(tag, data, stream, start, at, fonts)
                 }
                 _ if chart => {}
                 // ROW. Its height is never zero, and a zero means the usual one.
@@ -1013,8 +1044,9 @@ impl Records {
         }
         self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
-        let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
-        else {
+        let (version, own) = ((Biff::Single, self.page), Some(&mut styles));
+        let fonts = Fonts::default();
+        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, own, &fonts) else {
             return;
         };
         self.date1904 = styles.date1904;
@@ -1150,7 +1182,8 @@ impl Records {
             }
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
-            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020), None) else {
+            let (version, chart) = ((biff, self.page), kind == Some(0x0020));
+            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None, &raised) else {
                 whole_file = false;
                 break;
             };
@@ -1277,11 +1310,18 @@ impl Records {
         shown.collect()
     }
 
-    /// The texts of the charts that somebody can see.
-    pub fn charts(&self) -> HashSet<&str> {
+    /// The texts of the charts that somebody can see, and those with raised or lowered letters with
+    /// marks around these. Of two texts that differ only there nobody knows which one is meant.
+    pub fn charts(&self) -> HashMap<String, Option<&str>> {
         let shown = self.objects().filter(|(.., hider)| hider.is_none());
-        let texts = shown.flat_map(|(_, object, _)| &object.texts);
-        texts.map(String::as_str).collect()
+        let mut texts = HashMap::new();
+        for text in shown.flat_map(|(_, object, _)| &object.texts) {
+            let marked = scripts::marked(text).then_some(text.as_str());
+            let own = texts.entry(scripts::bare(text).trim().to_owned());
+            let own = own.or_insert(marked);
+            *own = own.filter(|own| marked == Some(own));
+        }
+        texts
     }
 
     /// How many drawings with a picture do not show on a sheet that does. A hidden group counts
@@ -1401,7 +1441,8 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, version, false, None)
+            let version = (version, Page::default());
+            Shown::read(&stream, &mut at, version, false, None, &Fonts::default())
                 .unwrap()
                 .short_cells
         };
@@ -1695,7 +1736,7 @@ mod tests {
         let read = |state: u8, records: &[Vec<u8>]| {
             let records = [&[bof(0x0010)], records, &[objects.clone(), entry(EOF, &[])]].concat();
             let records = Records::read(&workbook(&[], &[(state, records)]), false);
-            let mut texts: Vec<_> = records.charts().into_iter().map(str::to_owned).collect();
+            let mut texts: Vec<_> = records.charts().into_keys().collect();
             texts.sort();
             let shown = records.objects().filter(|(.., hider)| hider.is_none());
             let pictures: Vec<_> = shown.flat_map(|(_, o, _)| o.pictures.clone()).collect();
@@ -1745,7 +1786,7 @@ mod tests {
                 .objects()
                 .filter(|(_, object, hider)| hider.is_none() && object.pictures == [1]);
             assert_eq!(pictures.count(), usize::from(shows), "{says:?}");
-            assert_eq!(records.charts().contains("a chart"), shows, "{says:?}");
+            assert_eq!(records.charts().contains_key("a chart"), shows, "{says:?}");
             assert_eq!(records.unseen(), usize::from(!shows), "{says:?}");
             assert_eq!(records.unsure, unsure, "{says:?}");
         }

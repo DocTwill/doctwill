@@ -18,7 +18,7 @@ use super::{
     xls_texts::{Fonts, Pieces},
 };
 use charts::Chart;
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{Error, Result, invalid, scripts};
 use formulas::{Links, Version, letters};
 use office_oxide::cfb::CfbReader;
 use parts::Parts;
@@ -429,7 +429,6 @@ struct Sheet<'a> {
     blank: Vec<(u16, u16)>,
     merges: Vec<[u16; 4]>,
     links: Vec<Link>,
-    notes: Vec<((u16, u16), String)>,
     protected: bool,
     dialog: bool,
     cut: bool,
@@ -634,8 +633,6 @@ impl<'a> Sheet<'a> {
                         .links
                         .extend(link(data).filter(|link| proper(link.area)));
                 }
-                // NOTE
-                0x001c if !wide => sheet.note(data, globals.page, caps)?,
                 0x0012 => sheet.protected |= word(data, 0) != Some(0),
                 // WSBOOL
                 0x0081 => sheet.dialog |= data.first().is_some_and(|flags| flags & 0x10 != 0),
@@ -715,27 +712,6 @@ impl<'a> Sheet<'a> {
             }
             self.blank.push((row, column));
         }
-        Ok(())
-    }
-
-    /// A note before Excel 97 (its text is in the record). A long one goes on in further records.
-    fn note(&mut self, data: &[u8], page: Page, caps: &Caps) -> Result<()> {
-        let head = (word(data, 0), word(data, 2), word(data, 4));
-        let (Some(row), Some(column), Some(size)) = head else {
-            self.cut = true;
-            return Ok(());
-        };
-        let text = page.letters(&data[6..data.len().min(6 + usize::from(size))]);
-        if row == u16::MAX {
-            if let Some((_, note)) = self.notes.last_mut() {
-                note.push_str(&text);
-            }
-            return Ok(());
-        }
-        if self.notes.len() >= caps.annotations {
-            return Err(Error::Limit("max_annotations", caps.annotations));
-        }
-        self.notes.push(((row, column), text));
         Ok(())
     }
 }
@@ -968,7 +944,7 @@ fn comments<'t>(
             "<comment ref=\"{cell}\" authorId=\"0\"><text><t xml:space=\"preserve\">"
         ));
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        parts.text(&text);
+        parts.text(&scripts::plain(&text));
         parts.raw(b"</t></text></comment>");
     }
     parts.raw(b"</commentList></comments>");
@@ -1279,15 +1255,13 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
         let list = match kind {
             "worksheet" => {
                 let mut list = writer.sheet(number, &sheet, shown, unclear.is_some(), drawn)?;
-                let new = shown
-                    .notes
-                    .iter()
-                    .filter(|(at, _)| !shown.disputed.contains(at));
-                let notes = new.chain(&sheet.notes);
-                let notes: BTreeMap<_, _> = notes
-                    .filter(|((_, column), text)| *column < 256 && !text.is_empty())
-                    .map(|(at, text)| (*at, text.as_str()))
-                    .collect();
+                let notes = shown.notes.iter().filter(|note| {
+                    note.cell.1 < 256
+                        && !note.text.is_empty()
+                        && !shown.disputed.contains(&note.cell)
+                });
+                let notes: BTreeMap<_, _> =
+                    notes.map(|note| (note.cell, note.text.as_str())).collect();
                 if !notes.is_empty() {
                     let notes = notes.into_iter();
                     let notes =
