@@ -179,7 +179,7 @@ def test_merged_cells_keep_their_address(tmp_path):
     assert cells[1, 2] == ("EUR", 1, 2) and cells[2, 1] == ("Pump", 2, 1) and cells[2, 2][0] == "1 | 2"
 
 
-def test_slide_tables_drop_pipes_only_where_every_row_has_the_same_width(tmp_path):
+def test_slide_tables_drop_the_pipes_that_part_their_cells_alone(tmp_path):
     pptx = pytest.importorskip("pptx")
     book = pptx.Presentation()
     slide = book.slides.add_slide(book.slide_layouts[6])
@@ -195,9 +195,9 @@ def test_slide_tables_drop_pipes_only_where_every_row_has_the_same_width(tmp_pat
     f = tmp_path / "deck.pptx"
     book.save(f)
     plain, piped = [p for p in ingest(f).chunks if p["kind"] == "table"]
-    assert "Pump | -5" in plain["text"] and "x | a | b" in piped["text"]
-    assert plain["index_text"].splitlines()[-3:] == ["Item  EUR", "Pump  -5", r"\\host\a"]
-    assert piped["index_text"] == piped["text"]
+    assert "| Pump | -5 |" in plain["text"] and r"| x | a \| b |" in piped["text"]
+    assert plain["index_text"].splitlines()[-3:] == ["Item  EUR", "Pump", r"\\host\a"]
+    assert piped["index_text"].splitlines()[-2:] == ["Rule  Match", "x  a | b"]
 
 
 def test_passages_carry_the_view_and_graph_chunks_keep_their_default(tmp_path):
