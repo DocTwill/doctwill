@@ -897,7 +897,10 @@ impl Drawing<'_> {
                 }
                 let mut points = Vec::with_capacity(total.min(r.0.len() / 4));
                 for i in 0..total {
-                    points.push(self.mapped(r.point(start + 4 * i)?)?);
+                    points.push(r.point(start + 4 * i)?);
+                }
+                if !points.is_empty() {
+                    self.matrix()?.map_points(&mut points);
                 }
                 self.polygon(&points, figures);
             }
