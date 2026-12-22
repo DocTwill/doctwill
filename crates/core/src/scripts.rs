@@ -193,6 +193,28 @@ pub fn marked(text: &str) -> bool {
     text.as_bytes().contains(&0xef) && text.as_bytes().windows(3).any(mark)
 }
 
+/// The words of a text with marks. A blank inside of raised or lowered text parts none, so that the
+/// two marks around it stay together.
+pub fn words(text: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    let parts = text.split(move |c: char| {
+        inside = mark(c).map_or(inside, |(_, opens)| opens);
+        !inside && c.is_whitespace()
+    });
+    parts.filter(|word| !word.is_empty())
+}
+
+/// The start of a text with marks that was cut off at its end. Raised or lowered text that was cut in
+/// two is left out, for `10¹…` is not `10¹²`. Where nothing stands before it, what is there of it stays.
+pub fn uncut(start: &str) -> Cow<'_, str> {
+    let last = start.rfind(MARKS).unwrap_or(start.len());
+    match start[last..].chars().next().and_then(mark) {
+        Some((script, true)) if last == 0 => format!("{start}{}", script.marks()[1]).into(),
+        Some((_, true)) => start[..last].into(),
+        _ => start.into(),
+    }
+}
+
 /// The pieces of a text with marks. A mark without its partner is left out: a file that holds one
 /// itself then opens no tag that nothing closes.
 pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
@@ -507,11 +529,12 @@ pub fn typed_of(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The [`typed`] form of a title, which has no tags but the digits and signs of Unicode, or of a text
-/// with tags that is to be compared with it.
-pub fn typed_title(text: &str) -> Cow<'_, str> {
+/// The [`typed`] form of a title, which has no tags but the digits and signs of Unicode. With
+/// `brackets` also of `x^(a)`: to compare a title with a text that may show it, where the same is
+/// done to both.
+pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
     let marks = untagged(text);
-    match (&marks, lifted(&marks, false)) {
+    match (&marks, lifted(&marks, brackets)) {
         (Cow::Borrowed(_), Cow::Borrowed(_)) => text.into(),
         (_, marks) => typed(&marks).into_owned().into(),
     }
@@ -622,11 +645,11 @@ mod tests {
             assert_eq!(typed(&text), search);
             assert_eq!(untagged(tags), text);
             assert_eq!(plain_of(tags), plain_text);
-            assert_eq!([typed_of(tags), typed_title(tags)], [search; 2]);
-            assert_eq!(typed(&lifted(plain_text, true)), search);
+            assert_eq!([typed_of(tags), typed_title(tags, false)], [search; 2]);
+            assert_eq!(typed_title(plain_text, true), search);
             // In a title only the characters of Unicode are known to be raised or lowered.
             if !plain_text.contains("^(") && !plain_text.contains("_(") {
-                assert_eq!(typed_title(plain_text), search);
+                assert_eq!(typed_title(plain_text, false), search);
             }
         }
     }
@@ -712,7 +735,25 @@ mod tests {
             );
             assert_eq!(plain(&m(marks)), text);
         }
-        assert_eq!(typed_title("Halls_(old), m²"), "Halls_(old), m2");
+        assert_eq!(typed_title("Halls_(old), m²", false), "Halls_(old), m2");
+    }
+
+    #[test]
+    fn a_text_that_is_cut_off_keeps_no_part_of_an_exponent() {
+        for (start, kept) in [
+            ("Tons, 10", "Tons, 10"),
+            ("Tons, 10^1", "Tons, 10"),
+            ("Tons, 10^", "Tons, 10"),
+            ("Tons, 10^12^", "Tons, 10^12^"),
+            ("H~2~O^a", "H~2~O"),
+            ("^all of it is rai", "^all of it is rai^"),
+            ("", ""),
+        ] {
+            assert_eq!(uncut(&m(start)), m(kept));
+        }
+        let text = m("a^b c^  d~e~ ^f\ng^");
+        let words: Vec<_> = words(&text).map(str::to_owned).collect();
+        assert_eq!(words, ["a^b c^", "d~e~", "^f\ng^"].map(m));
     }
 
     #[test]

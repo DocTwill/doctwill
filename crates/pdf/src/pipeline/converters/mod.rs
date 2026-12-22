@@ -357,6 +357,21 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
         && head.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Whether a run is the raised number of a note and the next one its text: the
+/// number is no part of the first word. The letters behind the number of an
+/// isotope, as in ¹³C, are fewer.
+pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
+    let (em, number) = (current.font_size, prev.text.trim());
+    let height = prev.bbox.y - current.bbox.y;
+    let letter = |c: &char| c.is_alphabetic() && !is_cjk_char(*c);
+    prev.font_size < em * 0.88
+        && height > em * 0.1
+        && height < em
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+        && current.text.chars().take(3).filter(letter).count() == 3
+}
+
 /// True when a run reads as a piece of a sentence rather than a title.
 ///
 /// The heading predicates are built from typography — font size, weight, word
@@ -484,6 +499,14 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 }
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
+    if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
+        // The run that is read next can stand on either side of this one. The
+        // runs of such a stretch hold their blanks; a word that was cut out of
+        // one knows how many letters are read before it.
+        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
+        let end = || from.1 as usize + prev.text.chars().count();
+        return from.0 != to.0 || word && end() != to.1 as usize;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a

@@ -495,6 +495,10 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
             result.warnings.append("Review incomplete context or packet limitations.")
     if linked:
         result.chunks.extend(linked)
+    if result.chunks and (unread := doc._unread_pictures()):
+        # The text of `load()` has a sign at the place of each. It is no word to search for, and a file with
+        # pictures is read as far as it goes: the status stays.
+        result.warnings.append(unread)
     result.warnings = list(dict.fromkeys(result.warnings))
     return result
 

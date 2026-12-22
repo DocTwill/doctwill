@@ -361,7 +361,7 @@ fn emit_mhtml(bytes: &[u8], out: &mut Builder) -> Result<()> {
 
 fn emit_docx(bytes: Vec<u8>, out: &mut Builder, session: &Session<'_>) -> Result<()> {
     let mut child_session = Session::new(session.services, session.options);
-    super::parse(out, bytes, &mut child_session)
+    super::parse(out, bytes.into(), &mut child_session)
 }
 
 fn emit_xml(bytes: &[u8], out: &mut Builder, session: &Session<'_>) -> Result<()> {

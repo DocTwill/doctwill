@@ -1,6 +1,6 @@
 //! Slides without text, and Word documents whose body has none.
 //! Active headers and footers of Word documents are read with their sections.
-use super::{render, text::Writer};
+use super::{joined::View, render, text::Writer};
 use crate::visibility::{flagged, truth};
 use crate::{
     services::Session,
@@ -10,7 +10,7 @@ use doctwill_core::{Builder, Result, Source};
 use office_oxide::ir::{Element, HeaderFooter, Section};
 use roxmltree::Node;
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Seek};
+use std::io::{Read, Seek};
 use zip::ZipArchive;
 
 /// What the text of the document leaves out.
@@ -60,12 +60,12 @@ impl Silent {
 
     /// A slide whose shapes hold no picture can still show one, behind them:
     /// see [`backdrops`]. Only decks with such slides open their layouts.
-    pub(super) fn backdrops(&mut self, package: &[u8]) {
+    pub(super) fn backdrops(&mut self, package: View<'_>) {
         let wanted = self.slides.of(Shows::NoPicture).to_vec();
         if wanted.is_empty() {
             return;
         }
-        let Ok(mut zip) = ZipArchive::new(Cursor::new(package)) else {
+        let Ok(mut zip) = ZipArchive::new(package) else {
             return;
         };
         let shown = backdrops(&mut zip, &wanted);
