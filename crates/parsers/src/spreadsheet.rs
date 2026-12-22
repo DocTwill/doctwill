@@ -2,6 +2,7 @@
 use super::{
     bands::{self, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
+    merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
     services::Session,
     unseen::{Unseen, secret},
@@ -169,7 +170,13 @@ fn endless(cell: &DataRef<'_>) -> bool {
 
 /// Reads which of these rows show bold text. The formula reader has no styles, so this reads the
 /// sheet again, and only when a decision needs it.
-fn bold_rows(book: &mut Book<'_>, sheet: &str, hidden: &Hidden, mut bold: Bold) -> Result<Bold> {
+fn bold_rows(
+    book: &mut Book<'_>,
+    sheet: &str,
+    hidden: &Hidden,
+    moved: &Moved,
+    mut bold: Bold,
+) -> Result<Bold> {
     let Some(last) = bold.rows().into_iter().max() else {
         return Ok(bold);
     };
@@ -179,9 +186,13 @@ fn bold_rows(book: &mut Book<'_>, sheet: &str, hidden: &Hidden, mut bold: Bold) 
         .iter()
         .map(|style| style.font.as_ref().is_some_and(|font| font.is_bold()))
         .collect();
-    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(invalid)? {
+    let mut read = || {
+        let cell = cells.next_cell_with_style_id().map_err(invalid)?;
+        Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
+    };
+    let mut order = Order::new(moved);
+    while let Some(((r, c), (cell, style))) = order.next(&mut read)? {
         doctwill_core::cancel::check()?;
-        let (r, c) = cell.get_position();
         if r > last {
             break;
         }
@@ -399,6 +410,17 @@ fn read(
             ));
             out.field("incomplete", true);
         }
+        let (spans, lost) = merges(&mut book, name, hidden)?;
+        if lost > 0 {
+            out.warn(match lost {
+                1 => format!("Ignored a merged area of sheet {name} whose place cannot be read."),
+                n => {
+                    format!("Ignored {n} merged areas of sheet {name} whose places cannot be read.")
+                }
+            });
+        }
+        let mut spans = bands::apart(out, name, spans);
+        let moved = uncover(&mut spans, hidden);
         let mut bands = Bands::default();
         // Cells without a stored result, each with its formula.
         let mut open = HashMap::new();
@@ -409,15 +431,26 @@ fn read(
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
-        while let Some(cell) = cells.next_cell_with_formula_metadata().map_err(invalid)? {
-            doctwill_core::cancel::check()?;
-            let (r, c) = cell.pos;
-            if c >= bands::MAX_COLUMNS || r >= bands::MAX_ROWS {
-                return Err(invalid("cell outside spreadsheet bounds"));
+        let mut read = || {
+            while let Some(cell) = cells.next_cell_with_formula_metadata().map_err(invalid)? {
+                doctwill_core::cancel::check()?;
+                let (r, c) = cell.pos;
+                if c >= bands::MAX_COLUMNS || r >= bands::MAX_ROWS {
+                    return Err(invalid("cell outside spreadsheet bounds"));
+                }
+                let formula = shared.expression(cell.pos, cell.formula);
+                if formula.is_none() && matches!(cell.value, DataRef::Empty) {
+                    continue;
+                }
+                let array = formula.as_ref().and_then(|_| hidden.arrays.get(&cell.pos));
+                return Ok(Some((cell.pos, (cell.value, formula, array.copied()))));
             }
-            let empty = matches!(cell.value, DataRef::Empty);
-            let formula = shared.expression(cell.pos, cell.formula);
-            let shows = !blank(&cell.value) || empty && formula.is_some();
+            Ok(None)
+        };
+        let mut order = Order::new(&moved);
+        while let Some(((r, c), (content, formula, array))) = order.next(&mut read)? {
+            let empty = matches!(content, DataRef::Empty);
+            let shows = !blank(&content) || empty && formula.is_some();
             if hidden.contains(r, c) {
                 if !shows {
                     continue;
@@ -430,7 +463,7 @@ fn read(
                 }
                 continue;
             }
-            if endless(&cell.value) {
+            if endless(&content) {
                 return Err(invalid("a cell holds a number that is none"));
             }
             if let Some(f) = formula.as_ref() {
@@ -438,7 +471,7 @@ fn read(
                     empty_text.insert((r, c));
                 }
                 if let Some(book) = &mut session.book {
-                    book.formula(r, c, f, hidden.arrays.get(&(r, c)).copied());
+                    book.formula(r, c, f, array);
                 }
                 if empty {
                     open.insert((r, c), uncached.beside(f));
@@ -454,14 +487,12 @@ fn read(
                     let entry = if session.unlisted {
                         Value::Null
                     } else {
-                        let cached = (!empty).then(|| Data::from(cell.value.clone()).to_string());
+                        let cached = (!empty).then(|| Data::from(content.clone()).to_string());
                         let formula = format!("={}", f.trim_start_matches('='));
                         json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})
                     };
                     told.push(((r, c), entry));
                 }
-            } else if empty {
-                continue;
             }
             if last.is_some_and(|pos| pos >= (r, c)) {
                 return Err(invalid("duplicate or disordered worksheet cells"));
@@ -471,13 +502,17 @@ fn read(
                 continue;
             }
             bands.reached(r, hidden);
-            let band = bands.cell(r, c, value(&cell.value));
-            inputs.observe(&mut band.links, r, c, &cell.value, formula.as_deref());
+            let band = bands.cell(r, c, value(&content));
+            inputs.observe(&mut band.links, r, c, &content, formula.as_deref());
             total += 1;
             if total > out.limits.max_cells {
                 return Err(Error::Limit("max_cells", out.limits.max_cells));
             }
         }
+        put_back(&mut spans, &order.bare);
+        let below = order.below.into_iter();
+        let below = below.filter(|(_, (content, ..))| !blank(content));
+        let below: Vec<_> = below.map(|(first, _)| first).collect();
         drop(cells);
         if session.book.is_some() || session.options.include_formulas {
             if shared.missing > 0 {
@@ -493,16 +528,6 @@ fn read(
                 ));
             }
         }
-        let (spans, lost) = merges(&mut book, name, hidden)?;
-        if lost > 0 {
-            out.warn(match lost {
-                1 => format!("Ignored a merged area of sheet {name} whose place cannot be read."),
-                n => {
-                    format!("Ignored {n} merged areas of sheet {name} whose places cannot be read.")
-                }
-            });
-        }
-        let spans = bands::apart(out, name, spans);
         if session.options.include_table_cells && !spans.is_empty() {
             // Retain even empty template ranges outside an occupied band.
             // These do not represent new text and should not be indexed.
@@ -523,7 +548,8 @@ fn read(
         crate::visibility::left_out(out, "rows", rows);
         crate::visibility::left_out(out, "columns", columns);
         let bands = bands::merge(bands.finish(), spans.clone(), hidden, &out.limits)?;
-        let bold = bold_rows(&mut book, name, hidden, bands::undecided(&bands, hidden))?;
+        let bold = bands::undecided(&bands, hidden);
+        let bold = bold_rows(&mut book, name, hidden, &moved, bold)?;
         let mut bands = bands::join(bands, hidden, &bold, &mut spare);
         let mut required = bands
             .iter()
@@ -563,7 +589,13 @@ fn read(
         }
         let styles = styles(cells.styles());
         let mut unseen = Unseen::new(spans, secret(hidden, cells.styles()));
-        let mut next = cells.next_cell_with_style_id().map_err(invalid)?;
+        below.into_iter().for_each(|first| unseen.under(first));
+        let mut read = || {
+            let cell = cells.next_cell_with_style_id().map_err(invalid)?;
+            Ok(cell.map(|(cell, style)| (cell.get_position(), (cell, style))))
+        };
+        let mut order = Order::new(&moved);
+        let mut next = order.next(&mut read)?;
         let mut names = Names::default();
         for band in bands {
             remaining = remaining
@@ -580,8 +612,8 @@ fn read(
             for &r in &band.rows {
                 doctwill_core::cancel::check()?;
                 let mut values = Vec::new();
-                while let Some((cell, style)) = &next {
-                    let (i, c) = cell.get_position();
+                while let Some(((i, c), (cell, style))) = &next {
+                    let (i, c) = (*i, *c);
                     if i > r {
                         break;
                     }
@@ -622,7 +654,7 @@ fn read(
                             }
                         }
                     }
-                    next = cells.next_cell_with_style_id().map_err(invalid)?;
+                    next = order.next(&mut read)?;
                 }
                 if let Some(writer) = &mut writer {
                     writer.row(out, &mut values)?;
@@ -634,13 +666,14 @@ fn read(
         }
         // There need not be any visible band after a formula returning "".
         while !empty_text.is_empty() {
-            let Some((cell, style)) = next else { break };
-            let position = cell.get_position();
+            let Some((position, (_, style))) = next else {
+                break;
+            };
             if empty_text.remove(&position) {
                 unseen.protect(position, style);
                 unseen.below(position);
             }
-            next = cells.next_cell_with_style_id().map_err(invalid)?;
+            next = order.next(&mut read)?;
         }
         unseen.report(out, name, session.book.is_none());
         // The styles came after the formulas, so the cells that hide them are known only now.

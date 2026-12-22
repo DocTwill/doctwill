@@ -254,6 +254,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 
 - Pages and slides that only show pictures or drawn shapes are listed by number with `OCR may be required.` OCR stays off until you ask for it.
 - An image-only HTML or RTF file can give `No text in the document: only pictures. OCR may be required.` and a `needs_ocr` result. An email with a picture-only body can still yield subject and address text with a `partial` result.
+- In a PPTX deck `load()` and Markdown output write `<!-- picture -->` at the place of a picture that is not read, so that a reader knows of it. A picture gets this sign if it takes at least 3 % of the slide and does not come back on half of the slides, as a logo does. A description that somebody wrote for a picture of any size stands inside its sign: `<!-- picture: Plan of the pump hall -->`. Passages and search units have the description as text and no bare sign. Instead `ingest()` gives the notice `Pictures on slides 2-3, 5 were not read. OCR may be required.`, and the status stays as it is. Pictures of layouts and masters, and drawings (EMF, WMF) that give their own words, get no sign.
 - An RTF file whose damaged style sheet holds the text of the document leaves that text out and warns with the number of words.
 - A PDF page that draws nothing can have the route `blank` in `page_routes`. Ordinary page OCR skips it. Forcing OCR or selecting every page can include it.
 - Hidden slides are omitted, and speaker notes are left out of the text. The passages of `ingest()` and `convert(..., to="chunks")` of a PPTX, PPT or PPS deck give the notes of each shown slide after its own text, below a line `Notes`, as a search unit of their own. They keep the bullets, numbers and signs that the page of notes shows. Their evidence has the type `notes` and the slide number. ODP passages leave notes out. Their counts are described below.
@@ -317,7 +318,7 @@ The reader follows the drawing of each page and leaves out text that is
 - in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing.
 - covered by a shape that is painted later, such as a black bar over a name.
 - cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
-- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, over letters that are drawn as lines, or on a page that shows nothing else.
+- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, behind letters that are drawn as lines, or on a page that shows nothing else. For letters that are drawn as lines, a shape is asked for at the place of each letter: one that can be seen and is about as large as the letter. The line of a chart is none.
 
 Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing.
 

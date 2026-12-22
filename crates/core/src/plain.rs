@@ -5,7 +5,7 @@
 //! writer knows which signs it added. One that escapes text says so with [`Builder::escaped`]. Text
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
-use crate::{Builder, Document, Format, Kind};
+use crate::{Builder, Document, Format, Kind, Result, Source};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -24,10 +24,68 @@ impl Builder {
         }
     }
 
+    /// Writes the sign of a picture whose content the text does not have: `<!-- picture -->`, with what
+    /// somebody wrote about it inside: `<!-- picture: … -->`. No page of the file shows that sentence, so
+    /// it does not stand among its words. `shown` is the Markdown that a passage gets of it, or nothing.
+    pub fn picture(&mut self, description: &str, shown: &str, source: Source) -> Result<()> {
+        let words = description.split_whitespace().collect::<Vec<_>>();
+        // What would end the sign.
+        let words = words
+            .join(" ")
+            .replace("-->", "-- >")
+            .replace("--!>", "-- !>");
+        let sign = match words.as_str() {
+            "" => "<!-- picture -->".into(),
+            words => format!("<!-- picture: {words} -->"),
+        };
+        self.block(&sign, Kind::Image, source, None)?;
+        let plain = unescape(shown).unwrap_or_else(|| shown.to_owned());
+        self.doc.unescaped.insert(self.doc.blocks.len() - 1, plain);
+        Ok(())
+    }
+
+    /// Whether the text is nothing but signs of pictures that nobody described. Then none is left: a
+    /// file without words has no text.
+    pub fn unsign(&mut self) -> bool {
+        let doc = &mut self.doc;
+        let bare = |(at, block): (usize, &crate::Block)| {
+            block.kind == Kind::Image && doc.unescaped.get(&at).is_some_and(String::is_empty)
+        };
+        if doc.blocks.is_empty() || !doc.blocks.iter().enumerate().all(bare) {
+            return false;
+        }
+        let mut at = 0;
+        let mut pieces = Vec::new();
+        for block in std::mem::take(&mut doc.blocks) {
+            pieces.push(doc.content.get(at..block.start).unwrap_or_default().trim());
+            at = block.end;
+        }
+        pieces.push(doc.content.get(at..).unwrap_or_default().trim());
+        pieces.retain(|piece| !piece.is_empty());
+        doc.content = pieces.join("\n\n");
+        doc.unescaped.clear();
+        true
+    }
+
     /// Drops the blocks from `count` on.
     pub fn truncate_blocks(&mut self, count: usize) {
         self.doc.blocks.truncate(count);
         self.doc.unescaped.split_off(&count);
+    }
+}
+
+/// The description in the sign of a picture, which is empty when nobody wrote one. `None` for any other
+/// text.
+pub fn described(sign: &str) -> Option<&str> {
+    let inside = sign
+        .trim()
+        .strip_prefix("<!-- picture")?
+        .strip_suffix("-->")?;
+    let inside = inside.trim_end();
+    if inside.is_empty() {
+        Some(inside)
+    } else {
+        inside.strip_prefix(": ")
     }
 }
 

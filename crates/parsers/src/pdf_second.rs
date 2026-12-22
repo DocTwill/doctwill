@@ -1363,6 +1363,69 @@ fn empty_fonts(doc: &mut Document) {
     }
 }
 
+/// Widths that are written out for the glyphs of ranges, in all fonts.
+const MAX_WIDTHS: usize = 1 << 18;
+
+/// The library skips the widths that a composite font gives for a range of
+/// glyphs, as `first last width` (§9.7.4.3), and takes each of them for as
+/// wide as the default, mostly a whole em. Its pen runs ahead of the page
+/// then: what stands apart is glued, and what follows seems to go back. In its
+/// copy, such a range has a width for each glyph.
+fn list_widths(doc: &mut Document) {
+    let mut left = MAX_WIDTHS;
+    let mut shared = BTreeSet::new();
+    for object in doc.objects.values_mut() {
+        if let Object::Dictionary(font) = object
+            && matches!(font.get(b"Subtype"), Ok(Object::Name(kind)) if kind.starts_with(b"CIDFontType"))
+        {
+            match font.get_mut(b"W") {
+                Ok(Object::Array(widths)) => list(widths, &mut left),
+                Ok(Object::Reference(id)) => {
+                    shared.insert(*id);
+                }
+                _ => {}
+            }
+        }
+    }
+    for id in shared {
+        if let Some(Object::Array(widths)) = doc.objects.get_mut(&id) {
+            list(widths, &mut left);
+        }
+    }
+}
+
+/// The widths of a font without ranges, as far as they are well formed.
+fn list(widths: &mut Vec<Object>, left: &mut usize) {
+    use Object::{Array, Integer, Real};
+    let mut out = Vec::with_capacity(widths.len());
+    let mut rest = &widths[..];
+    loop {
+        rest = match rest {
+            [first, own @ Array(_), more @ ..] => {
+                out.extend([first.clone(), own.clone()]);
+                more
+            }
+            [
+                Integer(first),
+                Integer(last),
+                width @ (Integer(_) | Real(_)),
+                more @ ..,
+            ] => {
+                let count = last.saturating_sub(*first).saturating_add(1);
+                let Some(count) = usize::try_from(count).ok().filter(|n| n <= left) else {
+                    break;
+                };
+                *left -= count;
+                out.extend([Integer(*first), vec![width.clone(); count].into()]);
+                more
+            }
+            _ => break,
+        };
+    }
+    out.extend_from_slice(rest);
+    *widths = out;
+}
+
 /// The codes in the ranges of a map, as the library reads them: each range
 /// from its first code to its last, of the last four bytes of each.
 fn codes(map: &[u8]) -> u64 {
@@ -1477,6 +1540,7 @@ impl Reader {
         }
         empty_spaces(&mut doc);
         empty_fonts(&mut doc);
+        list_widths(&mut doc);
         scope_form_fonts(&mut doc)?;
         let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
         end_parents(&mut doc, &pages);
@@ -1747,7 +1811,10 @@ mod tests {
             ("BaseFont", name("Wide")),
             ("FontDescriptor", described.into()),
             ("DW", 900.into()),
-            ("W", vec![1.into(), widths(40)].into()),
+            (
+                "W",
+                vec![1.into(), widths(40), 41.into(), 60.into(), 250.into()].into(),
+            ),
         ]));
         let type0 = |encoding: Object| {
             dictionary([
@@ -2161,6 +2228,35 @@ mod tests {
                         1 0 0 1 293 700 Tm (A) Tj ET";
         let text = document(&[content.to_vec()], resources).read(0).unwrap().0;
         assert_eq!(text.trim(), "ABA");
+    }
+
+    #[test]
+    fn glyphs_of_a_range_have_their_width() {
+        // Six glyphs of a quarter of an em in two strings, a gap and one more glyph.
+        let line = "BT /F3 10 Tf 1 0 0 1 100 700 Tm <0029002A002B002C> Tj \
+                    1 0 0 1 110 700 Tm <002D002E> Tj 1 0 0 1 118 700 Tm <002F> Tj ET ";
+        let contents = [line.into(), format!("{line}% open").into_bytes()];
+        let mut reader = document(&contents, resources);
+        for (index, asked) in [(0, false), (1, true)] {
+            let (text, whole) = reader.read(index).unwrap();
+            assert_eq!((text.trim(), whole), ("丩个丫丬中丮 丯", asked));
+        }
+        // Not well formed, turned round or too many.
+        let mut left = 100;
+        for rest in [
+            vec![7.into(), 9.into()],
+            vec![9.into(), 7.into(), 500.into()],
+            vec![0.into(), 99.into(), 500.into()],
+            vec![7.into(), 9.into(), name("no")],
+        ] {
+            let mut widths = vec![1.into(), 2.into(), Object::Real(0.5)];
+            widths.extend(rest.clone());
+            super::list(&mut widths, &mut left);
+            let mut listed = vec![1.into(), vec![Object::Real(0.5); 2].into()];
+            listed.extend(rest);
+            assert_eq!(widths, listed);
+        }
+        assert_eq!(left, 92);
     }
 
     #[test]

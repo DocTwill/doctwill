@@ -1,6 +1,7 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
 mod json_size;
+mod loaded;
 mod memory;
 mod o200k;
 mod o200k_tables;
@@ -16,6 +17,7 @@ mod worksheet;
 use doctwill::{
     Answer, BatchOptions, Document, Error, Loader, Recognizer, Records, Rows, Tesseract,
 };
+use loaded::Loaded;
 use pyo3::types::{PyBytes, PyList, PyString};
 use pyo3::{
     create_exception,
@@ -318,10 +320,10 @@ type TablePassage = (
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
 /// Use to_dict() to serialize the model and to_agent() for a structured evidence inventory.
 #[pyclass(name = "Document", module = "doctwill", frozen)]
-struct PyDocument(Document, OnceLock<doctwill::Titles>);
+struct PyDocument(Loaded, OnceLock<doctwill::Titles>);
 impl PyDocument {
-    fn new(doc: Document) -> Self {
-        Self(doc, OnceLock::new())
+    fn new(doc: impl Into<Loaded>) -> Self {
+        Self(doc.into(), OnceLock::new())
     }
     /// Which title belongs to which table, for the whole document at once.
     fn titles(&self) -> &doctwill::Titles {
@@ -332,12 +334,12 @@ impl PyDocument {
 impl PyDocument {
     /// Markdown text of the document.
     #[getter]
-    fn content(&self) -> &str {
-        &self.0.content
+    fn content<'py>(&self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.0.early(|doc| PyString::new(py, &doc.content))
     }
     /// Whether the text is empty or white space, without copying it to Python.
     fn _blank(&self) -> bool {
-        self.0.content.trim().is_empty()
+        self.0.early(|doc| doc.content.trim().is_empty())
     }
     /// File identity and format-specific fields, including hidden_content counts when applicable.
     #[getter]
@@ -347,7 +349,7 @@ impl PyDocument {
     /// Reader notices, including partial results that need review.
     #[getter]
     fn warnings(&self) -> Vec<String> {
-        self.0.warnings.clone()
+        self.0.early(|doc| doc.warnings.clone())
     }
     /// Blocks in reading order. The half-open start and end offsets count UTF-8 bytes in content.
     #[getter]
@@ -377,6 +379,17 @@ impl PyDocument {
                 }
                 _ => (block.kind, i + 1),
             };
+            // To a passage, what somebody wrote about a picture is text, and the sign of a picture that
+            // nobody described is nothing.
+            let sign = doc.unescaped.get(&i);
+            let kind = match sign.filter(|_| plain && kind == doctwill::Kind::Image) {
+                Some(words) if words.is_empty() => {
+                    i = end;
+                    continue;
+                }
+                Some(_) => doctwill::Kind::Text,
+                None => kind,
+            };
             let text = match plain {
                 true => doc.plain_range(i, end),
                 false => (doc.content.get(block.start..doc.blocks[end - 1].end)).map(Cow::from),
@@ -393,6 +406,19 @@ impl PyDocument {
     }
     fn _is_picture(&self) -> bool {
         self.0.metadata.format.is_picture()
+    }
+    /// Whether the text has pictures alone, and no words that somebody wrote about one.
+    fn _only_pictures(&self) -> bool {
+        let wordless = |block: &doctwill::Block| {
+            let text = self.0.content.get(block.start..block.end);
+            let said = text.and_then(doctwill::described);
+            block.kind == doctwill::Kind::Image && said.is_none_or(str::is_empty)
+        };
+        self.0.blocks.iter().all(wordless)
+    }
+    /// Which pages show pictures beside their text that nobody described and nobody read.
+    fn _unread_pictures(&self) -> Option<String> {
+        doctwill::unread_pictures(&self.0)
     }
     /// Picture and recording readings. A block’s reading field indexes this list from zero.
     #[getter]
@@ -485,7 +511,7 @@ impl PyDocument {
     }
     /// Return a dictionary of the document model, including warnings and requested inventories.
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        view(py, &self.0)
+        view(py, &*self.0)
     }
     /// Render the data already read as markdown, text, html, xml or json.
     /// The default output limit is 128 MiB. Request any additional inventories when loading.
@@ -756,8 +782,8 @@ impl PyLoader {
     }
     /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
-        py.detach(move || self.0.load(path))
-            .map(PyDocument::new)
+        py.detach(move || self.0.begin(path))
+            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
     /// Return one PNG byte string per picture or PDF page, using this loader's limits.
@@ -1168,10 +1194,20 @@ fn _typed_scripts<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStr
     project(text, doctwill::typed_scripts)
 }
 
-/// The same for a title, where the figures are `³` and `²` already, or for a text that may show it.
+/// The same for a title, where the figures are `³` and `²` already. With `brackets` also for `x^(a)`, to
+/// compare it with a text that may show it.
 #[pyfunction]
-fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
-    project(text, doctwill::typed_title)
+fn _typed_title<'py>(
+    text: &Bound<'py, PyString>,
+    brackets: bool,
+) -> PyResult<Bound<'py, PyString>> {
+    project(
+        text,
+        match brackets {
+            true => |text| doctwill::typed_title(text, true),
+            false => |text| doctwill::typed_title(text, false),
+        },
+    )
 }
 
 /// Use the Office reader's alternative text rule on worksheet drawings.

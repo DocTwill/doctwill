@@ -74,7 +74,7 @@ def read(tmp_path, *content):
             [body(b"John Miller"), up(b"1,2,*"), body(b" and Ann Lee"), up(b"1")],
             "John Miller<sup>1,2,*</sup> and Ann Lee<sup>1</sup>",
         ),
-        ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup>Department of History"),
+        ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
         ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
     ],
     ids=["power", "unit", "negative", "formula", "note", "amount", "authors", "before", "apart"],
