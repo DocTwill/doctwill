@@ -20,6 +20,8 @@ mod visibility;
 mod workflows;
 pub mod worksheet;
 mod xls;
+#[doc(hidden)]
+pub mod xls_book;
 mod xls_filepass;
 mod xls_flat;
 mod xls_outline;

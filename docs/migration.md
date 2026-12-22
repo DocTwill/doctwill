@@ -67,7 +67,7 @@ Allow three [workbook passage kinds](ingestion.md#what-a-workbook-is-made-of-its
 
 ## Typed spreadsheet imports
 
-`read_workbook` can include hidden values. Inspect visibility flags before sharing results. Supported BIFF8 tables read directly. [Older or complex XLS imports](loaders.md#selecting-the-xls-reader) can invoke LibreOffice.
+`read_workbook` can include hidden values. Inspect visibility flags before sharing results. Old XLS workbooks read directly too. [LibreOffice converts them](loaders.md#selecting-the-xls-reader) only on request.
 
 ~~~python
 from doctwill import read_workbook, render_for_model
