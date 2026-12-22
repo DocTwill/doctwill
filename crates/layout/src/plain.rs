@@ -4,6 +4,8 @@ use crate::Lines;
 
 /// Deeper titles are rare, and Markdown has no more levels.
 const DEEPEST: usize = 6;
+/// So many lines from the start can hold the title of the whole text.
+pub(super) const OPENING: usize = 60;
 /// Words that a title does not begin with a capital
 const SMALL: [&str; 20] = [
     "a", "an", "and", "as", "at", "by", "for", "from", "in", "its", "of", "on", "or", "that",
@@ -20,7 +22,7 @@ pub(super) struct Titles<'a> {
 }
 
 fn blank(line: &str) -> bool {
-    line.trim().is_empty()
+    line.trim_start().is_empty()
 }
 
 fn indented(line: &str) -> bool {
@@ -119,6 +121,55 @@ pub(super) fn above(line: &str, rest: &Lines) -> bool {
     short(title)
         && title.chars().count() <= rule.1
         && after.next().and_then(self::rule) == Some(rule)
+}
+
+/// How much the margins at the left and at the right of a line differ
+fn aside(line: &str, width: usize) -> usize {
+    let line = line.trim_end();
+    let words = line.trim_start().chars().count();
+    let left = line.chars().count() - words;
+    (2 * left + words).abs_diff(width)
+}
+
+/// The title of a whole text in the middle of its page, as the documents of the IETF have it: below
+/// the lines that name the author, and above the first title at the left. Reads the lines that it
+/// takes and gives them as one, with their number.
+pub(super) fn centered(text: &str, line: &str, rest: &mut Lines) -> Option<(String, usize)> {
+    let titled = |line: &str| short(line.trim()) && !line.contains('\t');
+    if !indented(line) || !titled(line) {
+        return None;
+    }
+    let opening = text.split('\n').take(OPENING);
+    let width = opening.map(|line| line.trim_end().chars().count()).max()?;
+    let middle = |line: &str| aside(line, width) <= 2;
+    let mut after = rest.clone().map(|(_, line)| line);
+    let more: Vec<&str> = after
+        .by_ref()
+        .take_while(|line| !blank(line))
+        .take(4)
+        .collect();
+    let lines = || more.iter().copied();
+    if !middle(line) || more.len() > 3 || !lines().all(|line| titled(line) && middle(line)) {
+        return None;
+    }
+    // The first title at the left has a line of its own, above a text that is indented.
+    let mut next = after.skip_while(|line| blank(line));
+    let first = next.next()?;
+    let alone = !indented(first) && next.next().is_some_and(blank);
+    let below = next.find(|line| !blank(line))?;
+    if !alone || !indented(below) || numbers(first).is_none() && !capitalized(first) {
+        return None;
+    }
+    let title = std::iter::once(line).chain(lines()).map(str::trim);
+    let title = title.collect::<Vec<_>>().join(" ");
+    if title.ends_with(['.', ':', ',']) {
+        return None;
+    }
+    let count = 1 + more.len();
+    for _ in 1..count {
+        rest.next();
+    }
+    Some((title, count))
 }
 
 impl<'a> Titles<'a> {

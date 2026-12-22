@@ -13,6 +13,7 @@
 use super::numbering::{is_on, number, setting};
 use super::package::Edits;
 use super::xml::Tags;
+use crate::symbol_fonts::{Font, drawn, is_code};
 use office_oxide::{
     DocumentIR,
     docx::{
@@ -29,6 +30,9 @@ use std::collections::{HashMap, HashSet};
 /// Footnotes come first, endnotes second, comments last.
 const KINDS: [&str; 3] = ["footnote", "endnote", "comment"];
 const FORMATS: [&str; 2] = ["decimal", "lowerRoman"];
+
+/// Word takes no longer mark of the author's own. More text than that goes on after the note.
+const LONGEST_MARK: usize = 10;
 
 /// The ids of notes and comments, by kind.
 pub(super) type Ids = [HashSet<u32>; 3];
@@ -173,6 +177,15 @@ pub(super) fn marks(xml: &str, settings: &str, extra_deleted: &Ids) -> (Marks, E
     found(xml, settings, extra_deleted).unwrap_or_default()
 }
 
+/// The sign that a `w:sym` draws, unless it is unknown or blank.
+fn sign(tag: &BytesStart<'_>) -> Option<String> {
+    let font = attribute(tag, "font").and_then(|name| Font::named(&name));
+    let code = u32::from_str_radix(&attribute(tag, "char")?, 16).ok()?;
+    let sign = drawn(&char::from_u32(code)?.to_string(), font, font);
+    let known = |c: char| !c.is_whitespace() && !is_code(c) && c != '\u{fffd}';
+    sign.chars().all(known).then_some(sign)
+}
+
 /// Whether `marks` has something to find in a document part.
 pub(super) fn any(xml: &str) -> bool {
     xml.contains("noteReference")
@@ -248,11 +261,28 @@ fn found(xml: &str, settings: &str, extra_deleted: &Ids) -> Option<(Marks, Edits
                             breaks,
                         });
                     }
+                    "sym" if custom.is_some() => {
+                        if filled {
+                            reader.read_to_end(tag.name()).ok()?;
+                        }
+                        let end = reader.buffer_position() as usize;
+                        let mark = custom.and_then(|index| references[index].custom.as_mut());
+                        if let Some((mark, sign)) = mark.zip(sign(tag)) {
+                            mark.push_str(&sign);
+                            edits.push((start..end, String::new()));
+                        }
+                        marked = true;
+                    }
                     "t" if filled => {
                         if let Some(index) = custom {
                             let text = reader.read_text(tag.name()).ok()?;
                             let text = unescape(&text).ok()?.into_owned();
                             let end = reader.buffer_position() as usize;
+                            if text.chars().count() > LONGEST_MARK {
+                                references[index].custom = None;
+                                custom = None;
+                                continue;
+                            }
                             if let Some(mark) = &mut references[index].custom {
                                 mark.push_str(&text);
                             }

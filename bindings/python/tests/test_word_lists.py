@@ -268,3 +268,28 @@ def test_other_text_ends_the_items_that_belong_together():
         ("<w:rPr><w:vanish/></w:rPr>", run("hidden", "<w:vanish/>")),
     ):
         assert lines(item("One", NUMBERS), paragraph(words, gone), under) == ["1. One", "   - dot"]
+
+
+def test_the_end_of_a_page_inside_an_item_or_a_cell_ends_a_line():
+    for kind in ("page", "column"):
+        end = f'<w:r><w:br w:type="{kind}"/></w:r>'
+        for around in (end, f'<w:r><w:br w:type="{kind}"></w:br></w:r>', end + end):
+            body = run("This sentence.") + around + run("The same item.")
+            text = "\n".join(lines(item(body, NUMBERS), item("Two", NUMBERS)))
+            assert text == "\n".join(
+                lines(item(body.replace(around, "<w:r><w:br/></w:r>"), NUMBERS), item("Two", NUMBERS))
+            )
+            assert text.startswith("1. This sentence.") and text.endswith("2. Two")
+        # Without text on both sides of the break there is no other line.
+        for body in (end + run("One"), run("One") + end, end + run("One") + end):
+            assert lines(item(body, NUMBERS), item("Two", NUMBERS)) == ["1. One", "2. Two"]
+
+        cell = paragraph(run("describe the") + end + run("feeling"))
+        for inside in (cell, paragraph(run("describe the") + end) + paragraph("feeling")):
+            doc = read(word(table([inside, "<w:p/>"])))
+            assert doc.content.splitlines()[0] == "| describe the<br>feeling |  |"
+
+    # A line that is drawn across a cell.
+    line = '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" style="width:0;height:1.5pt" o:hralign="center" o:hrstd="t" o:hr="t"/></w:pict></w:r>'
+    cell = paragraph("Above") + paragraph(line) + paragraph("Below")
+    assert read(word(table([cell, "<w:p/>"]))).content.splitlines()[0] == "| Above<br>Below |  |"

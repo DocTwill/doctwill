@@ -106,6 +106,8 @@ pub(super) fn guarded(t: &Words, values: &Values) -> bool {
 }
 /// Stands in joined texts for what the code puts between two of them.
 pub(super) const GAP: char = '\u{E000}';
+/// Stands in them for the folder of the workbook, or for one that Windows names.
+pub(super) const OWN: char = '\u{E001}';
 
 pub(super) fn safe(s: &str) -> bool {
     s.len() <= TEXT && clean(s)
@@ -113,11 +115,19 @@ pub(super) fn safe(s: &str) -> bool {
 /// Whether nothing in a text, or in several joined ones, looks like a secret.
 pub(super) fn clean(s: &str) -> bool {
     let odd = |c: char| c == char::REPLACEMENT_CHARACTER || c.is_control() && !c.is_whitespace();
+    // The sign alone is the format of a text, or it parts an address that the code puts together.
+    let signs = |s: &str| {
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        (s.match_indices('@'))
+            .any(|(at, _)| word(s[..at].chars().next_back()) || word(s[at + 1..].chars().next()))
+    };
+    let alone = s.contains('@') && !signs(s);
     let compact: String = s
         .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP))
+        .filter(|&c| !(alone && c == '@'))
+        .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-' | '"' | '\'' | &GAP | &OWN))
         .collect();
-    let mut words = s.split(|c: char| c.is_whitespace() || c == GAP);
+    let mut words = s.split(|c: char| c.is_whitespace() || matches!(c, GAP | OWN));
     !s.contains(odd)
         && !SECRET.is_match(&compact)
         && !words.any(|word| {
@@ -172,10 +182,13 @@ pub(super) fn plain(s: &str) -> bool {
     }
     let mut parts = s.split(GAP).peekable();
     while let Some(part) = parts.next() {
-        if let Some(at) = part.find('\\') {
+        let below = part.strip_prefix(OWN);
+        let part = below.unwrap_or(part);
+        if let Some(at) = part.find('\\').filter(|_| !below.is_some_and(folders)) {
             // `\report.xlsx`, or `\report ` with a date and `.xlsx` behind it.
             let name = &part[at + 1..];
-            let whole = file_name(name) || parts.clone().any(file_name);
+            // `\b` is a sign in the code of a pattern or of JSON.
+            let whole = name.len() == 1 || file_name(name) || parts.clone().any(file_name);
             let more = name.contains(['\\', '/', ':']);
             if !part[..at].trim().is_empty() || more || !name.trim().is_empty() && !whole {
                 return false;
@@ -195,6 +208,16 @@ pub(super) fn plain(s: &str) -> bool {
     }
     true
 }
+/// Whether a text only names folders, as in `ThisWorkbook.Path & "\Invoices\2026\"`. That tells
+/// neither a drive nor a server nor a person.
+fn folders(s: &str) -> bool {
+    let own = |name: &str| {
+        !["users", "home", "documents and settings"]
+            .iter()
+            .any(|all| name.trim().eq_ignore_ascii_case(all))
+    };
+    s.starts_with('\\') && !s.contains(['/', ':', '|', '<', '>']) && s.split('\\').all(own)
+}
 /// Whether a text ends like the name of a file: `.xlsx`, `*.*`.
 fn file_name(s: &str) -> bool {
     let Some((_, kind)) = s.trim_end().rsplit_once('.') else {
@@ -206,7 +229,10 @@ fn file_name(s: &str) -> bool {
 /// Whether the slashes of a word part the numbers of a date or a few short words, as in `dd/mm/yyyy`,
 /// `n/a` or `yes/no`. Alone, longer words can be folders.
 fn choice(word: &str, alone: bool) -> bool {
-    if !word.contains('/') {
+    // The end of a tag of HTML or XML is no part of a path either.
+    let ends =
+        |(at, _): (usize, &str)| word[..at].ends_with('<') || word[at + 1..].starts_with('>');
+    if word.match_indices('/').all(ends) || kind_of_data(word) {
         return true;
     }
     let bare = word.trim_matches(|c: char| c.is_ascii_punctuation() && c != '/' && c != '.');
@@ -219,6 +245,27 @@ fn choice(word: &str, alone: bool) -> bool {
         !part.is_empty() && part.chars().count() <= most && part.chars().all(char::is_alphanumeric)
     };
     parts.len() <= 3 && (date || parts.iter().all(short))
+}
+
+/// `application/json`: what kind of data something is.
+fn kind_of_data(word: &str) -> bool {
+    let kinds = [
+        "application",
+        "text",
+        "image",
+        "audio",
+        "video",
+        "font",
+        "multipart",
+    ];
+    word.split_once('/').is_some_and(|(kind, name)| {
+        kinds.contains(&kind)
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '*')
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".+-*".contains(&c))
+            && !file_name(name)
+    })
 }
 
 /// Whether a formula string written by a macro is local and safe to include in prose.

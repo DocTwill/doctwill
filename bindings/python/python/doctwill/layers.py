@@ -7,7 +7,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from typing import Literal, TypedDict
 
-from ._index import passage, projections, table
+from ._index import passage, projections, table, unlinked
 from ._native import count_tokens
 from ._units import UNIT, counter, heads, units, widen
 
@@ -99,12 +99,13 @@ def _scope(packet, refs):
             "prominent",
         }:
             continue
-        title = r.get("title", "")
+        title = unlinked(r.get("title", ""))
         if title and len(title) <= 240:
             titles.append(title)
             ids.append(r.get("id"))
     if not titles:
-        titles = [v for v in packet.get("context", ()) if isinstance(v, str) and len(v) <= 240]
+        titles = [unlinked(v) for v in packet.get("context", ()) if isinstance(v, str)]
+        titles = [v for v in titles if len(v) <= 240]
     source = next(iter(packet.get("evidence", ())), {})
     if source.get("layout"):
         titles.extend(source.get(k) for k in ("layout", "layer", "block"))

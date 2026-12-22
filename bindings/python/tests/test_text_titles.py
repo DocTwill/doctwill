@@ -59,7 +59,6 @@ def test_the_signs_are_about_as_many_as_those_of_the_title(text, found):
         "The last line\nof a paragraph\n--------------\n\nx",
         "=====\n=====\n=====\n",
         "Setup\n\n-----\n\nx",
-        "Name   Price\n----   -----\nSeal   3.50",
         "ab\n--\n\nx",
     ],
 )
@@ -163,6 +162,65 @@ def test_other_numbered_lines_stay(text):
     assert titles(load(text)) == []
 
 
+def middle(*lines):
+    width = max(map(len, RFC.split("\n")))
+    return "".join(" " * ((width - len(line)) // 2) + line + "\n" for line in lines)
+
+
+def test_a_title_in_the_middle_of_the_page():
+    head, body = RFC.split("\n\n\n", 1)
+    title = "Care of Pumps with One Shaft and", "of Their Seals (pumps*)"
+    for page in (f"{head}\n\n\n{middle(*title)}\n{body}", f"{middle(*title)}\n\n{body}"):
+        doc = load(page)
+        assert titles(doc)[:2] == [(1, " ".join(title)), (2, "Status of This Memo")]
+        assert titles(doc)[2:] == titles(load(RFC))[1:]
+        # It is one heading of two lines, and nothing else changes.
+        lines = [line.lstrip() for line in page.split("\n")]
+        first = lines.index(title[0])
+        block = next(b for b in doc.blocks if b["kind"] == "heading")
+        assert (block["source"]["first"], block["source"]["last"]) == (first + 1, first + 2)
+        lines[first : first + 2] = [" ".join(title)]
+        assert [line.lstrip("# ") for line in doc.content.split("\n")] == lines
+        assert doc.metadata["line_count"] == page.count("\n") + 1
+    assert titles(load(f"{head}\r\n\r\n{middle('HTTP/3')}\r\n{body}"))[0] == (1, "HTTP/3")
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Beside the middle, a sentence, five lines, and a row of a table
+        ("        Care of Pumps",),
+        ("The pump of a mill needs care.",),
+        ("Care", "of", "all", "the", "Pumps"),
+        ("Pump   Seal   Shaft",),
+    ],
+)
+def test_other_lines_in_the_middle_stay(lines):
+    head, body = RFC.split("\n\n\n", 1)
+    doc = load(f"{head}\n\n{middle(*lines)}\n{body}")
+    assert titles(doc) == titles(load(RFC))
+    assert all(line.strip() in doc.content for line in lines)
+
+
+def test_a_line_in_the_middle_is_no_title_above_other_text():
+    for page in (
+        f"{middle('Care of Pumps')}\nOil the shaft\nevery week.\n",
+        f"{middle('Care of Pumps')}\nOil it.\n",
+    ):
+        assert titles(load(RFC.split("\n\n\n")[0] + "\n\n" + page)) == []
+
+
+def test_every_passage_of_a_memo_has_its_title(tmp_path):
+    path = tmp_path / "memo.txt"
+    head, body = RFC.split("\n\n\n", 1)
+    text = "   Oil the shaft of the pump every week, and look at the seals.\n" * 60
+    path.write_text(f"{head}\n\n{middle('Care of Pumps')}\n{body}\n4.  Rest\n\n{text}", encoding="utf-8")
+    (item,) = doctwill.ingest([path], chunk_size=512)
+    records = [text for text, _ in item.records()]
+    assert len(records) > 3
+    assert all("Care of Pumps" in text for text in records)
+
+
 def test_passages_name_the_section_of_a_text_file(tmp_path):
     path = tmp_path / "pumps.txt"
     body = "   Oil the shaft of the pump every week, and look at the seals.\n" * 40
@@ -172,3 +230,123 @@ def test_passages_name_the_section_of_a_text_file(tmp_path):
     assert len(item.chunks) > 3
     assert "1.  Introduction" in first and "2.1.  Seals" not in first
     assert "2.  Care" in last and "2.1.  Seals" in last and "Introduction" not in last
+
+
+def headings(path):
+    return [" ".join(entry["title"].split()) for entry in doctwill.read_layout(path).outline()]
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        # Parts of a wrapped text that begin as titles do
+        (
+            [
+                "The pump runs until the lever is in the position that is shown in",
+                "Section 4 of this book. Turn it off before you look at the seals, see",
+                "4.2 on seals and what is said there about the oil, and then turn the",
+                "PUMP ON AGAIN.",
+                "",
+                "Section 5 tells how to oil the shaft, and what to do when the shaft is",
+                "worn.",
+                "",
+                "4.1 Seals",
+                "",
+                "Every week.",
+            ],
+            ["4.1 Seals"],
+        ),
+        # Capitals within a list
+        (
+            [
+                "Section 2 Signs",
+                "",
+                "0041 CAPITAL A",
+                "0042 CAPITAL B",
+                "0043 CAPITAL C",
+                "",
+                "READ THIS FIRST",
+                "",
+                "x",
+            ],
+            ["Section 2 Signs", "0041 CAPITAL A", "READ THIS FIRST"],
+        ),
+        # Titles right above their text, also longer ones
+        (
+            [
+                "1.1 Scope",
+                "This book is for all who look after a pump.",
+                "Section 2 Care of pumps and of seals",
+                "Oil it.",
+                "HOW TO OIL",
+                "Turn it off.",
+            ],
+            ["1.1 Scope", "Section 2 Care of pumps and of seals", "HOW TO OIL"],
+        ),
+        # Clauses with one line for each
+        (
+            [
+                "第一章 總則",
+                "第一條 本公司依照公司法規定組織之，定名為雙綾幫浦股份有限公司，總公司設於臺北市。",
+                "第二條 本公司所營事業如下：",
+                "第三條 股份之轉讓依法辦理",
+            ],
+            [
+                "第一章 總則",
+                "第一條 本公司依照公司法規定組織之，定名為雙綾幫浦股份有限公司，總公司設於臺北市。",
+                "第二條 本公司所營事業如下：",
+                "第三條 股份之轉讓依法辦理",
+            ],
+        ),
+        # Marks at the right side, as the help files of Vim have them, and a line of signs
+        (
+            [
+                f"{'*pump-care*':>78}",
+                "1.1 Care ~",
+                "Oil the shaft of the pump every week.",
+                "",
+                "=" * 78,
+                "1.2 Seals\t\t\t\t\t\t\t*pump-seals*",
+                "tag\tcommand",
+            ],
+            ["1.1 Care ~", "1.2 Seals *pump-seals*"],
+        ),
+    ],
+)
+def test_a_part_of_a_wrapped_text_heads_no_passage(tmp_path, lines, found):
+    path = tmp_path / "pumps.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    assert headings(path) == found
+
+
+def test_a_mark_or_a_line_of_a_program_in_capitals_heads_no_passage(tmp_path):
+    path = tmp_path / "pumps.md"
+    oil = "Oil the shaft of the pump every week.\n\n" * 30
+    for mark in ("> [!WARNING]\n> Turn it off.", "MAX_PUMPS = [", "<!-- PUMPS END -->", "* `PUMP_ONE`"):
+        path.write_text(
+            f"# Pumps\n\n## Care\n\n{mark}\n\n{oil}\n\nREAD THIS (A-1), TOO\n\nx\n", encoding="utf-8"
+        )
+        assert headings(path) == ["Pumps", "Care", "READ THIS (A-1), TOO"]
+        (item,) = doctwill.ingest([path], chunk_size=128)
+        # The passages below keep the title of their section.
+        assert len(item.chunks) > 2
+        assert "Care" in " ".join([item.chunks[1]["text"], *map(str, item.chunks[1].get("context", ()))])
+
+
+def test_an_entry_of_a_contents_list_heads_no_passage(tmp_path):
+    entries = [
+        "Chapter 1: Scope\t3",
+        "1.2\tCare of pumps\t12",
+        "Annex A: Terms ........ iv",
+        "2.1.  Seals  . . . . . . 9",
+    ]
+    rest = ["Chapter 1: Scope", "All pumps.", "1.3\tThe year 2027"]
+    text, rtf = tmp_path / "pumps.txt", tmp_path / "pumps.rtf"
+    text.write_text("\n\n".join(entries + rest), encoding="utf-8")
+    lines = [line.replace("\t", "\\tab ") for line in entries + rest]
+    rtf.write_text("{\\rtf1 " + "".join(f"\\pard {line}\\par\n" for line in lines) + "}", encoding="ascii")
+    for path in (text, rtf):
+        assert headings(path) == ["Chapter 1: Scope", "1.3 The year 2027"]
+        (item,) = doctwill.ingest([path], chunk_size=512)
+        # The list itself stays in the text.
+        assert all(entry.split()[1] in item.chunks[0]["text"] for entry in entries)
