@@ -10,6 +10,7 @@ use super::pdf_update::Update;
 use doctwill_pdf::{
     PdfDocument,
     content::{Matrix, Operator, TextElement, parse_and_execute_text_only},
+    extractors::forms::TURNED,
     layout::TextSpan,
     object::{Object, ObjectRef},
 };
@@ -753,6 +754,12 @@ fn note(pdf: &PdfDocument, turn: &Turn, note: &Object) -> Option<Object> {
     let sides: Vec<_> = sides.collect::<Option<_>>()?;
     let sides = moved(&turn.matrix(), sides.try_into().ok()?);
     note.insert("Rect".into(), array(sides));
+    let degrees = match turn.way {
+        Way::Up => -90,
+        Way::Down => 90,
+        _ => 0,
+    };
+    note.insert(TURNED.into(), Object::Integer(degrees));
     Some(Object::Dictionary(note))
 }
 
