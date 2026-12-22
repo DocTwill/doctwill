@@ -4,6 +4,8 @@ mod altchunk;
 mod boxes;
 #[path = "office_bullets.rs"]
 pub(crate) mod bullets;
+#[path = "office_columns.rs"]
+mod columns;
 #[path = "office_containers.rs"]
 mod containers;
 #[path = "office_decks.rs"]
@@ -20,6 +22,8 @@ mod heads;
 pub(crate) mod held;
 #[path = "office_joined.rs"]
 pub(crate) mod joined;
+#[path = "office_letters.rs"]
+mod letters;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
