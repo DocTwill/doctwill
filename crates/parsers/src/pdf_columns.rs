@@ -453,7 +453,9 @@ pub(super) fn grid(
         return None;
     }
     let cols = layout(body);
-    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, head, &cols, edges, &text)) {
+    // The names above the first values can each stand over a group of columns.
+    let names = head + several::values(body).unwrap_or(0);
+    if let Some((fields, merges)) = cols.and_then(|cols| assign(rows, names, &cols, edges, &text)) {
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
     wide(body).then_some(Grid::Lines)

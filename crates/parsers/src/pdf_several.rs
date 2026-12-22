@@ -57,7 +57,7 @@ pub(super) fn period(text: &str) -> bool {
 }
 
 /// The first row with values, if it is below a head.
-fn values(rows: &[Row]) -> Option<usize> {
+pub(super) fn values(rows: &[Row]) -> Option<usize> {
     let filled = |r: &Row| {
         let texts: Vec<String> = r.cells.iter().map(cell_text).collect();
         !texts.iter().all(|f| grow::label(f)) && grow::figures(texts.iter())

@@ -318,3 +318,27 @@ def test_a_row_of_words_begins_no_other_table(tmp_path):
     content = doctwill.load(path)
     assert [tuple(row) for row in rows(content.content)] == runs
     assert len(content.tables) == 1
+
+
+def test_names_over_groups_of_columns_stand_in_a_short_table(tmp_path):
+    names = [(72, "Place"), (148, "Town"), (225, "Place on the map"), (320, "Height")]
+    names += [(380, "Warmth in degrees"), (470, "Water in the air")]
+    starts = [72, 148, 232, 278, 330, 375, 408, 437, 466, 499, 528]
+    below = ["Lat", "Long", "m", "Mean", "Min", "Max", "Mean", "Min", "Max"]
+    towns = [
+        ["Old quay", "Husum", *"5.07 75.51 3.67 10.3 9.1 11.9 77 70 83".split()],
+        ["New quay", "Esbjerg", *"11.24 74.21 18 28.4 26.9 30.6 80 50 92".split()],
+        ["Ice house", "Ystad", *"4.59 75.35 1.36 11.3 10.3 12.2 72 60 90".split()],
+    ]
+    path = tmp_path / "quays.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    for x, name in names:
+        page.drawString(x, 700, name)
+    for i, row in enumerate([["", "", *below], *towns]):
+        for x, field in zip(starts, row):
+            page.drawString(x, 687 - 13 * i, field)
+    page.save()
+    found = rows(doctwill.load(path).content)
+    assert [name for name in found[0] if name] == [name for _, name in names]
+    assert found[1:] == [["", "", *below], *towns]
