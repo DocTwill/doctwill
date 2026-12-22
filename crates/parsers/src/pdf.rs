@@ -1,5 +1,6 @@
 use super::{
-    media, pdf_evidence,
+    media,
+    pdf_evidence::{self, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
@@ -19,7 +20,7 @@ use doctwill_pdf::{
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[path = "pdf_continuation.rs"]
 mod continuation;
@@ -588,9 +589,13 @@ struct View<'p> {
     slanted: Vec<(Rect, String)>,
     drawings: std::sync::Arc<Vec<Vec<TextSpan>>>,
     sheet: Option<Sheet>,
-    /// Ruled tables, if they decide how the page is read.
+    /// Whether ruled tables decide how the page is read, and these tables.
+    ruled: bool,
     regions: Option<Vec<ruled::Region>>,
     text: String,
+    /// Whether the text is that of the second reader.
+    recovered: bool,
+    settled: Option<Settled>,
     /// The text comes without Markdown inference.
     plain: bool,
     /// A text of the page and its last steps, if they were done ahead.
@@ -646,12 +651,126 @@ impl<'p> View<'p> {
             slanted,
             drawings,
             sheet,
+            ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
             text,
+            recovered: false,
+            settled: None,
             plain,
             finish,
             pictures: pictures.then(|| pdf.page_image_handles(i)),
         })
+    }
+
+    /// Whether the page has no text at all.
+    fn empty(&self) -> bool {
+        !self.ruled
+            && self.text.trim().is_empty()
+            && self.slanted.is_empty()
+            && self.drawings.is_empty()
+    }
+
+    /// Ask the second reader, and with `all` also do the steps in which it can
+    /// be asked again. It has the pages in their order, as it counts what it
+    /// reads in the whole document.
+    fn settle(
+        &mut self,
+        pdf: &PdfDocument,
+        i: usize,
+        cells: usize,
+        secondary: &mut Secondary,
+        all: bool,
+    ) {
+        let clear = self.slanted.is_empty() && self.drawings.is_empty();
+        // A second reading of the whole stream would put the diagonal
+        // text back into the body, then print it again below.
+        if clear
+            && readable(pdf, &self.text)
+            && let Ok(stream) = pdf.cached_page_content(i)
+            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream)
+        {
+            self.text = alt;
+            self.recovered = true;
+        }
+        if all && !self.empty() {
+            let (x, y, x2, y2) = self.media;
+            let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
+            let tables = (self.sheet.take(), self.regions.take());
+            let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
+            self.settled = Some(settled);
+        }
+    }
+}
+
+/// Whether a text is short enough for a comparison with a second reading.
+fn readable(pdf: &PdfDocument, md: &str) -> bool {
+    !md.is_empty() && md.len() <= 24_000 && !pdf.is_encrypted()
+}
+
+/// A page after the steps in which the second reader has a say.
+struct Settled {
+    text: String,
+    sheet: Option<Sheet>,
+    regions: Vec<ruled::Region>,
+    values: pdf_numbers::Values,
+    /// The text is that of the second reader.
+    recovered: bool,
+    /// Digits were put back, and lines were written again.
+    restored: bool,
+    reflowed: bool,
+}
+
+impl Settled {
+    /// `asks`: the second reader may be asked.
+    fn of(
+        pdf: &PdfDocument,
+        i: usize,
+        (spans, size, asks): (&[TextSpan], (f32, f32), bool),
+        text: &str,
+        (mut sheet, regions): (Option<Sheet>, Option<Vec<ruled::Region>>),
+        cells: usize,
+        secondary: &mut Secondary,
+    ) -> Self {
+        let mut regions = regions.unwrap_or_else(|| {
+            let regions;
+            (sheet, regions, _) = drawn(pdf, i, size, spans, cells);
+            regions
+        });
+        let visual = super::pdf_flow::visual_order(spans);
+        let visual = visual.as_deref();
+        let values = pdf_numbers::Values::positioned(spans, visual);
+        if let Some(items) = visual {
+            super::pdf_aligned::supplement(&mut regions, items, text, cells);
+        }
+        let mut md = text.to_owned();
+        let (mut recovered, mut restored, mut reflowed) = (false, false, false);
+        if regions.is_empty() {
+            let short = readable(pdf, text);
+            (restored, reflowed) = restore_lines(spans, visual, &mut md, size.0, &values);
+            if asks && let Some(alt) = secondary.reconcile(pdf, i, spans, &md, &values) {
+                recovered = true;
+                md = alt;
+            }
+            if asks
+                && !recovered
+                && short
+                && let Ok(stream) = pdf.cached_page_content(i)
+                && let Some(alt) = secondary.interleaved(pdf, i, spans, &md, &stream)
+            {
+                recovered = true;
+                md = alt;
+            }
+            reflowed |= repair_fields(pdf, i, spans, visual, &mut md);
+        }
+        Self {
+            text: md,
+            sheet,
+            regions,
+            values,
+            recovered,
+            restored,
+            reflowed,
+        }
     }
 }
 
@@ -1021,7 +1140,17 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let ahead = (steady && pages >= super::pdf_ahead::MIN_PAGES).then_some(&notes);
     let pictures = session.media() || session.options.image_references || estimate;
     let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
-    super::pdf_ahead::in_order(pages, steady, view, |view| {
+    let secondary = Mutex::new(Secondary::default());
+    // A page that OCR reads whole needs no more than the first question.
+    let all = !session.ocr();
+    let settle = |i: usize, view: &mut Result<View<'_>>| {
+        if let Ok(view) = view
+            && skipped.binary_search_by_key(&i, |(page, _)| *page).is_err()
+        {
+            view.settle(pdf, i, cells, &mut lock(&secondary), all);
+        }
+    };
+    super::pdf_ahead::in_turn(pages, steady, view, settle, |view| {
         write(
             out,
             session,
@@ -1029,9 +1158,13 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             pages,
             (&corners, &notes),
             (&skipped, &plain, rebuilt),
-            view,
+            (view, &secondary),
         )
     })
+}
+
+fn lock(secondary: &Mutex<Secondary>) -> MutexGuard<'_, Secondary> {
+    secondary.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn write<'p>(
@@ -1041,7 +1174,7 @@ fn write<'p>(
     pages: usize,
     (corners, notes): (&[(f32, f32)], &links::Annotations),
     bounded: super::pdf_budget::Reduced<'_>,
-    view: &mut dyn FnMut(usize) -> Result<View<'p>>,
+    (view, secondary): (&mut dyn FnMut(usize) -> Result<View<'p>>, &Mutex<Secondary>),
 ) -> Result<()> {
     let super::pdf_upright::Upright {
         pdf,
@@ -1061,7 +1194,6 @@ fn write<'p>(
     let mut parts = super::pdf_parts::Parts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
-    let mut secondary = super::pdf_evidence::Secondary::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
@@ -1124,8 +1256,11 @@ fn write<'p>(
             slanted,
             drawings,
             mut sheet,
-            regions: early_regions,
+            ruled: direct_grid,
+            regions,
             text: md,
+            recovered: second,
+            settled,
             plain,
             finish,
             pictures: handles,
@@ -1153,28 +1288,9 @@ fn write<'p>(
         let (vx, vy, vx2, vy2) = pdf.get_page_visible_box(i).unwrap_or((x, y, x2, y2));
         let height = y2 - y;
         let cell_limit = out.limits.max_cells;
-        let direct_grid = early_regions.as_ref().is_some_and(|v| !v.is_empty());
-        let stream = if drawings.is_empty()
-            && (!md.is_empty() || direct_grid)
-            && md.len() <= 24_000
-            && !pdf.is_encrypted()
-        {
-            pdf.cached_page_content(i).ok()
-        } else {
-            None
-        };
-        // A second reading of the whole stream would put the diagonal
-        // text back into the body, then print it again below.
-        let mut md = if slanted.is_empty()
-            && let Some(ref data) = stream
-            && let Some(alt) = secondary.recover(pdf, i, &spans, &md, data)
-        {
+        if second {
             recovered.push(page);
-            alt
-        } else {
-            md
-        };
-
+        }
         let empty =
             !direct_grid && md.trim().is_empty() && slanted.is_empty() && drawings.is_empty();
         let shows = empty.then(|| super::without_text::page(pdf, i));
@@ -1344,6 +1460,28 @@ fn write<'p>(
         }
         if !read && !empty {
             let page_start = out.doc.content.len();
+            let settled = settled.unwrap_or_else(|| {
+                let clear = slanted.is_empty() && drawings.is_empty();
+                let own = (&*spans, (x2 - x, height), clear && !second);
+                let tables = (sheet.take(), regions);
+                Settled::of(pdf, i, own, &md, tables, cell_limit, &mut lock(secondary))
+            });
+            if settled.recovered {
+                recovered.push(page);
+            }
+            if settled.restored {
+                restored.push(page);
+            }
+            if settled.reflowed {
+                reflowed.push(page);
+            }
+            let Settled {
+                text: mut md,
+                mut regions,
+                values,
+                ..
+            } = settled;
+            sheet = settled.sheet;
             // Running heads and page numbers are found on a page that stands
             // as the file draws it, or as a viewer shows it once turned: a
             // slide drawn on its side and turned by the page stands there.
@@ -1367,46 +1505,7 @@ fn write<'p>(
                 ));
             }
             wrapped.read(&spans);
-            let mut regions = early_regions.unwrap_or_else(|| {
-                let regions;
-                (sheet, regions, _) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
-                regions
-            });
-            let visual = super::pdf_flow::visual_order(&spans);
-            let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
-            if let Some(items) = visual.as_deref() {
-                super::pdf_aligned::supplement(&mut regions, items, &md, cell_limit);
-            }
             if regions.is_empty() {
-                let (digits, lines) =
-                    restore_lines(&spans, visual.as_deref(), &mut md, x2 - x, &values);
-                if digits {
-                    restored.push(page);
-                }
-                if lines {
-                    reflowed.push(page);
-                }
-                if slanted.is_empty()
-                    && recovered.last() != Some(&page)
-                    && drawings.is_empty()
-                    && let Some(alt) = secondary.reconcile(pdf, i, &spans, &md, &values)
-                {
-                    recovered.push(page);
-                    md = alt;
-                }
-                if slanted.is_empty()
-                    && recovered.last() != Some(&page)
-                    && let Some(data) = stream.as_deref()
-                    && let Some(alt) = secondary.interleaved(pdf, i, &spans, &md, data)
-                {
-                    recovered.push(page);
-                    md = alt;
-                }
-                if repair_fields(pdf, i, &spans, visual.as_deref(), &mut md)
-                    && reflowed.last() != Some(&page)
-                {
-                    reflowed.push(page);
-                }
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
                 // The text that the tags hide is welcome, but not another order
@@ -1653,7 +1752,7 @@ fn write<'p>(
                 .into(),
         );
     }
-    if secondary.large {
+    if lock(secondary).large {
         out.warn(format!(
             "Complex pages were not read a second time: the object streams of this PDF would take more than {} GiB of memory. Some painted labels may be missing.",
             super::pdf_held::MAX_HELD >> 30
