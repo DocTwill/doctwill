@@ -151,9 +151,20 @@ fn ends_sentence(text: &str) -> bool {
     t.ends_with(['.', '!', '?', ':', '。', '！', '？', '：', '；', ';'])
 }
 
+/// Whether a marker comes right after another one in small letters: "(b)" after "(a)", "iv." after "iii.".
+fn follows(a: &str, b: &str) -> bool {
+    const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
+    let core = |t: &str| t.trim_matches(['(', ')', '.', '、']).to_owned();
+    let letter = |t: &String| (t.len() == 1).then(|| t.as_bytes()[0].wrapping_sub(b'a'));
+    let roman = |t: &String| ROMAN.iter().position(|r| r == t);
+    let (a, b) = (core(a), core(b));
+    (letter(&a).zip(letter(&b))).is_some_and(|(a, b)| a < 26 && b == a + 1)
+        || (roman(&a).zip(roman(&b))).is_some_and(|(a, b)| b == a + 1)
+}
+
 // A wrapped line ends because the next word does not fit. If it would have
-// fitted, the writer ended the line.
-fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
+// fitted, the writer ended the line. `item` is the first line of a list entry.
+fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) -> bool {
     let em = a.em.max(b.em);
     let drop = a.y - b.y;
     if drop < 0.45 * em || drop > 1.38 * pitch || drop > 2.2 * em || (a.em - b.em).abs() > 0.08 * em
@@ -168,7 +179,10 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
         .chars()
         .find(|c| c.is_alphanumeric())
         .is_some_and(char::is_lowercase);
-    if marker(first) && (ends_sentence(last) || item) && !lower {
+    let next = item.is_some_and(|item| {
+        (item.x0 - b.x0).abs() < em && marker(item.first()) && follows(item.first(), first)
+    });
+    if marker(first) && ((ends_sentence(last) || item.is_some()) && !lower || next) {
         return false;
     }
     let word = 0.5 * em * first.chars().count() as f32;
@@ -177,7 +191,7 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: bool) -> bool {
         return false;
     }
     // A first-line indent after a full stop starts a paragraph.
-    !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && !item)
+    !(b.x0 > a.x0 + 0.8 * em && b.x0 < a.x0 + 4. * em && ends_sentence(last) && item.is_none())
 }
 
 // Left and right end of some lines.
@@ -510,6 +524,7 @@ impl Composer<'_> {
                 .unwrap_or(1.3 * em)
                 .clamp(em, 2. * em);
             let item = lines[at].bullet() || marker(lines[at].first());
+            let item = item.then_some(&lines[at]);
             let mut end = at + 1;
             while end < lines.len() {
                 let (left, right) = margins(&lines, end, all);
@@ -1694,6 +1709,27 @@ mod tests {
             let pieces = paint::pieces(spans).unwrap();
             assert_eq!(Line::new(pieces.iter().collect()).bullet(), bullet);
         }
+    }
+
+    #[test]
+    fn the_next_letter_of_a_list_starts_an_entry_also_below_a_full_line() {
+        let text = |lines: &[&str]| {
+            let place = |(i, line): (usize, &&str)| run(line, 72., 700. - 13. * i as f32, 5., i);
+            bodies(&lines.iter().enumerate().map(place).collect::<Vec<_>>()).1
+        };
+        let list = [
+            "(a) the approved buyers of the crop and their licences for the north; and",
+            "(b) the marketing charges which the board sets for each of the buyers and",
+            "(c) the export monopoly of the board and the use that it makes of profits",
+        ];
+        assert_eq!(text(&list), list);
+        // Another letter is a reference in a sentence that wraps.
+        let cited = [
+            "(a) the approved buyers of the crop and their licences under the paragraph",
+            "(d) of the contract that the board made with them in the first year of it.",
+        ];
+        assert_eq!(text(&cited), [cited.join(" ")]);
+        assert!(follows("iii.", "iv.") && follows("h)", "i)") && !follows("iv.", "vi."));
     }
 
     #[test]
