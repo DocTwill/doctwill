@@ -27,6 +27,8 @@ enum Part {
     Titled,
     /// A picture, or a chart that is told by its first table.
     Picture(Option<usize>),
+    /// The line of a chart without values, in a paragraph of its own.
+    Chart,
     /// What a title says that it numbers. The style of a caption alone says nothing of it.
     Title(Named),
     /// A short text. Below a title it can be the second line of it, or the unit of the values.
@@ -47,7 +49,7 @@ impl Place<'_> {
     fn holds(&self, named: Named) -> bool {
         match self.part {
             Part::Table(_) => named != Named::Picture,
-            Part::Picture(_) => named != Named::Table,
+            Part::Picture(_) | Part::Chart => named != Named::Table,
             Part::Frame(_) => true,
             _ => false,
         }
@@ -224,7 +226,9 @@ impl Row<'_> {
                     (above, above)
                 }
                 // The words do not say which of the two kinds they number.
-                (Some(Part::Picture(_)), Some(_)) if !told && named != Named::Picture => {
+                (Some(Part::Picture(_) | Part::Chart), Some(_))
+                    if !told && named != Named::Picture =>
+                {
                     (None, None)
                 }
                 _ => (above, below),
@@ -288,11 +292,21 @@ struct Charts {
     first: HashMap<usize, usize>,
     /// The block with the line, by the first table.
     lines: HashMap<usize, usize>,
-    /// How the lines of the charts without values begin.
-    bare: Vec<String>,
+    /// How the lines of the charts without values begin, up to the word "chart".
+    bare: HashSet<String>,
 }
 
 impl Charts {
+    /// Whether this is the line of a chart without values, such as "Bar chart: Boats".
+    fn tells(&self, text: &str) -> bool {
+        const CHART: &str = "chart";
+        !self.bare.is_empty() && {
+            let line = text.to_lowercase();
+            let end = line.find(CHART).map(|at| at + CHART.len());
+            end.is_some_and(|end| self.bare.contains(&line[..end]))
+        }
+    }
+
     fn read(doc: &Document) -> Self {
         let mut charts = Self::default();
         let records = doc.metadata.fields.get("charts");
@@ -310,7 +324,7 @@ impl Charts {
                     Some((most, last)) => format!("{most} and {last}"),
                     None => kinds,
                 };
-                charts.bare.push(format!("{kinds} chart").trim().into());
+                charts.bare.insert(format!("{kinds} chart").trim().into());
                 continue;
             };
             let line = doc.tables[first].start_block.checked_sub(1);
@@ -383,11 +397,8 @@ fn places<'a>(doc: &'a Document, charts: &Charts) -> Vec<Place<'a>> {
                 _ if lines.contains(&at) => continue,
                 Kind::Image => Part::Picture(None),
                 Kind::Caption => {
-                    let line = text.to_lowercase();
                     match title(text) {
-                        _ if charts.bare.iter().any(|kind| line.starts_with(kind)) => {
-                            Part::Picture(None)
-                        }
+                        _ if charts.tells(text) => Part::Chart,
                         Some((named, _)) => Part::Title(named),
                         // A sentence that begins with "Table 1".
                         None if caption(text) => Part::Other,

@@ -1,5 +1,5 @@
 //! Charts in XLSX, PPTX and DOCX packages that are built part by part.
-use doctwill::{Document, Kind, Loader, Room, Source, Style, passages, table_pieces};
+use doctwill::{Document, Kind, Loader, Room, Source, Style, Titles, passages, table_pieces};
 use std::{
     fmt::Display,
     io::{Cursor, Write},
@@ -1374,6 +1374,38 @@ fn tables_and_charts_in_word_have_their_own_titles() {
             assert!(shown.text.contains(title), "{}", shown.text);
         }
     }
+}
+
+/// One chart without values that a document shows many times, each with a title.
+#[test]
+fn many_charts_without_values_and_their_titles_take_bounded_time() {
+    const MANY: usize = 20_000;
+    let plot = "<c:plotArea><c:barChart><c:barDir val=\"col\"/></c:barChart></c:plotArea>";
+    let chart = space(&format!("{}{plot}", title("Boats")));
+    let drawn = drawing(CHART, 1);
+    let shown = |n| {
+        format!("<w:p><w:r>{drawn}</w:r></w:p><w:p><w:r><w:t>Figure {n}: Boats</w:t></w:r></w:p>")
+    };
+    let body: String = (1..=MANY).map(shown).collect();
+    let doc = word(&body, &[("chart", chart)]).load("many.docx");
+    assert!(doc.tables.is_empty());
+    assert_eq!(text_of(&doc, Kind::Caption).len(), 2 * MANY);
+    // On a busy machine one slow reading says nothing.
+    let quick = |_| {
+        let start = Instant::now();
+        let titles = Titles::read(&doc);
+        let quick = start.elapsed().as_millis() < 1500;
+        // Each title stands right below its chart.
+        assert_eq!(titles.pairs.len(), MANY);
+        assert!(
+            titles
+                .pairs
+                .iter()
+                .all(|&(shown, title)| title == shown + 1)
+        );
+        quick
+    };
+    assert!((0..5).any(quick));
 }
 
 #[test]
