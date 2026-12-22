@@ -626,6 +626,7 @@ pub(super) fn join_labels(spans: &mut [TextSpan], signs: Vec<Placed>) -> Vec<Pla
                     }
                 }
                 put(&mut spans[run], &sign, side == 1);
+                drop_blanks(spans, run);
             }
             _ => left.push((sign, anchor)),
         }
@@ -654,6 +655,26 @@ fn put(run: &mut TextSpan, sign: &TextSpan, before: bool) {
     let n = run.text.chars().count();
     if run.char_widths.len() != n {
         run.char_widths = vec![run.bbox.width / n as f32; n];
+    }
+}
+
+/// Leave out the blanks painted beside a run that lie within it since a sign was put to it. Read
+/// from the left to the right they would stand behind it, far before the next words of the line.
+fn drop_blanks(spans: &mut [TextSpan], run: usize) {
+    let (before, rest) = spans.split_at_mut(run);
+    let Some((own, after)) = rest.split_first_mut() else {
+        return;
+    };
+    let blank = |s: &TextSpan| {
+        let level = (s.bbox.y - own.bbox.y).abs() <= 0.5 * own.font_size;
+        let within = s.bbox.x >= own.bbox.x && s.bbox.right() <= own.bbox.right();
+        s.text.trim().is_empty() && level && within
+    };
+    for run in before.iter_mut().rev().take_while(|s| blank(s)) {
+        run.text.clear();
+    }
+    for run in after.iter_mut().take_while(|s| blank(s)) {
+        run.text.clear();
     }
 }
 

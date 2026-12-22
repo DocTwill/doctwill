@@ -600,3 +600,18 @@ def test_a_list_with_boxes_beside_a_text_stays_a_column(tmp_path):
     read = said(form(tmp_path / "beside.pdf", words, fields))
     assert " ".join(text) in read
     assert " ".join(f"{'☒' if n % 2 else '☐'} {word}" for n, word in enumerate(papers)) in read
+
+
+def test_a_blank_between_a_box_and_its_label_tears_no_line(tmp_path):
+    """The blank can be painted by itself, and the words of the line in several pieces."""
+    hours = [("35 hours or more in the week", ""), ("25 to", " 34 hours in the week"), ("5 to", " 24 hours in the week")]
+    draw = "BT /F 14 Tf 72 740 Td (Application) Tj ET\n"
+    for n, (first, rest) in enumerate(hours):
+        first = f"A person who works for the office {first}"
+        draw += f"BT /Z 10 Tf 82 {700 - 13 * n} Td ( ) Tj 4 0 Td /F 10 Tf ({first}) Tj /Z 10 Tf ({rest} ) Tj ET\n"
+    fields = [box(70, 698 - 13 * n, "/AS/Yes" if n == 1 else "/AS/Off") for n in range(len(hours))]
+    other = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Oblique/Encoding/WinAnsiEncoding>>"
+    path = form(tmp_path / "hours.pdf", [], fields, more={4: stream(draw.encode()), 6: other})
+    signs = "☐☒☐"
+    whole = [f"{sign} A person who works for the office {a}{b}" for sign, (a, b) in zip(signs, hours, strict=True)]
+    assert [line.replace("*", "") for line in lines(path)[1:]] == whole
