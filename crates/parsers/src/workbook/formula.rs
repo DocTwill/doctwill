@@ -573,6 +573,26 @@ mod tests {
     }
 
     #[test]
+    fn an_array_never_ends_before_it_begins() {
+        let mut book = super::super::Book::new(1 << 10);
+        book.sheet("Data", &Default::default());
+        // The place of the result and the last cell that the file gives, in reading order.
+        for (row, column, end) in [
+            (1, 1, (0, 0)),
+            (2, 1, (3, 0)),
+            (4, 1, (2, 5)),
+            (5, 1, (6, 3)),
+            (9, 9, (u32::MAX, u32::MAX)),
+        ] {
+            book.formula(row, column, "SUM(A1:A3)", Some(end));
+        }
+        let sheet = &book.sheets[0];
+        let shapes: Vec<_> = sheet.formulas.iter().map(Formula::shape).collect();
+        assert_eq!(shapes[..4], [(1, 1), (1, 1), (1, 1), (2, 3)]);
+        assert_eq!(sheet.groups(sheet.formulas.iter()).len(), 5);
+    }
+
+    #[test]
     fn copies_of_a_formula_are_alike() {
         let yes = |a, at, b, to| assert!(alike(a, at, b, to), "{a} {b}");
         let no = |a, at, b, to| assert!(!alike(a, at, b, to), "{a} {b}");

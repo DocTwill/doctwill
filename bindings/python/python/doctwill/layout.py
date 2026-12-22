@@ -51,6 +51,8 @@ class LayoutChunk:
     index: int
     # The first and last row of its table, counted from one.
     rows: tuple[int, int] | None = field(default=None, kw_only=True)
+    # The columns that it shows of these rows, as first and last ones, where these are not all of them.
+    columns: list[tuple[int, int]] | None = field(default=None, kw_only=True)
     # Where each block stands in the text, [start, end), in a passage of a small table with the text beside it.
     places: dict[str, tuple[int, int]] | None = field(default=None, kw_only=True)
 
@@ -668,11 +670,11 @@ class DocumentGraph:
         counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
         parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
-        for text, above, rows, places in parts:
+        for text, above, rows, places, columns in parts:
             refs = [lookup[ids[i]] for i in above if i in ids]
             source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
             keys, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
-            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows))
+            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows, columns=columns))
         return chunks
 
 
@@ -680,11 +682,15 @@ class DocumentGraph:
 _LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
 # The most characters of a link behind a cut: more than most programs allow a web address.
 _LONGEST_LINK = 4096
+# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>`
+_SCRIPT = re.compile(r"[^\W_]*<(su[bp])>[^<\n]*</\1>")
+_LONGEST_SCRIPT = 256
 
 
 def _boundary(text, end):
     """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
-    but before a link and not inside it. The cut stays in the second half, so a longer link is cut."""
+    but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An exponent
+    stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
     half = end // 2
     space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
     end = space + 1 if space >= 0 else end
@@ -694,6 +700,10 @@ def _boundary(text, end):
                 break
             if link.end() > end and link.start():
                 return link.start()
+    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end) >= 0:
+        for script in _SCRIPT.finditer(text, max(0, end - _LONGEST_SCRIPT), end + _LONGEST_SCRIPT):
+            if script.start() < end < script.end() and script.start():
+                return script.start()
     return end
 
 

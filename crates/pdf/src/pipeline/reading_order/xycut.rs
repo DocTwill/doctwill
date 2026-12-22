@@ -23,6 +23,7 @@
 //! Typical newspaper page: ~100 spans, < 5ms processing time
 //! Recursive depth: O(log n) for balanced columns
 
+use super::cut::{self, Cut};
 use super::{ReadingOrderContext, ReadingOrderStrategy};
 use crate::error::Result;
 use crate::geometry::Rect;
@@ -79,6 +80,164 @@ struct HeadingRun {
     /// individual bbox during partition so the heading appears as one
     /// wide bbox.
     combined_bbox: Rect,
+}
+
+/// The runs of a page with what every level of the division asks of each.
+struct Runs<'a> {
+    spans: &'a [TextSpan],
+    known: Vec<Known>,
+}
+
+struct Known {
+    /// The line that the run stands on: its lower edge in whole points.
+    line: i32,
+    /// Its characters without the blanks.
+    letters: usize,
+    /// Where so many letters end. The box of a run can reach further, over
+    /// blanks at its end or with widths that are too large.
+    core_right: f32,
+}
+
+impl<'a> Runs<'a> {
+    fn of(spans: &'a [TextSpan]) -> Self {
+        let known = spans.iter().map(|s| {
+            let letters = s.text.chars().filter(|c| !c.is_whitespace()).count();
+            // 0.45em per char is a reasonable average across common PDF
+            // fonts (Helvetica/Times/Arial at body size) and narrower
+            // than the 0.5em advance used for monospace.
+            let approx_char_width = (s.font_size * 0.45).max(2.5);
+            Known {
+                line: s.bbox.top().round() as i32,
+                letters,
+                core_right: s.bbox.left() + letters.max(1) as f32 * approx_char_width,
+            }
+        });
+        Self {
+            spans,
+            known: known.collect(),
+        }
+    }
+}
+
+impl std::ops::Deref for Runs<'_> {
+    type Target = [TextSpan];
+
+    fn deref(&self) -> &[TextSpan] {
+        self.spans
+    }
+}
+
+/// A run on its line.
+#[derive(Clone, Copy)]
+struct Placed {
+    left: f32,
+    right: f32,
+    core_right: f32,
+    letters: usize,
+}
+
+/// The lines of a region, from the lowest up. Each level of the division judges
+/// its region by them several times.
+struct Lines {
+    x_min: f32,
+    width: f32,
+    /// The runs of one line after the other, in the order of the region.
+    runs: Vec<Placed>,
+    /// The same, each line from left to right.
+    sorted: Vec<Placed>,
+    /// Where each line ends in both.
+    ends: Vec<usize>,
+}
+
+impl Lines {
+    fn of(all_spans: &Runs, indices: &[usize]) -> Self {
+        let (mut x_min, mut x_max) = (f32::MAX, f32::MIN);
+        let mut runs: Vec<(i32, Placed)> = Vec::with_capacity(indices.len());
+        for &i in indices {
+            let (bbox, known) = (&all_spans[i].bbox, &all_spans.known[i]);
+            let (left, right) = (bbox.left(), bbox.right());
+            x_min = x_min.min(left);
+            x_max = x_max.max(right);
+            let placed = Placed {
+                left,
+                right,
+                core_right: known.core_right,
+                letters: known.letters,
+            };
+            runs.push((known.line, placed));
+        }
+        runs.sort_by_key(|run| run.0);
+        let (mut ends, mut at) = (Vec::new(), 0);
+        for line in runs.chunk_by(|a, b| a.0 == b.0) {
+            at += line.len();
+            ends.push(at);
+        }
+        let runs: Vec<Placed> = runs.into_iter().map(|run| run.1).collect();
+        let mut lines = Self {
+            x_min,
+            width: x_max - x_min,
+            sorted: runs.clone(),
+            runs,
+            ends,
+        };
+        let mut start = 0;
+        for &end in &lines.ends {
+            lines.sorted[start..end].sort_by(|a, b| crate::utils::safe_float_cmp(a.left, b.left));
+            start = end;
+        }
+        lines
+    }
+
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// The runs of each line, in the order of the region.
+    fn drawn(&self) -> impl Iterator<Item = &[Placed]> {
+        Self::parts(&self.runs, &self.ends)
+    }
+
+    /// The runs of each line from left to right.
+    fn sorted(&self) -> impl Iterator<Item = &[Placed]> {
+        Self::parts(&self.sorted, &self.ends)
+    }
+
+    fn parts<'a>(runs: &'a [Placed], ends: &'a [usize]) -> impl Iterator<Item = &'a [Placed]> {
+        ends.iter().scan(0, move |start, &end| {
+            let from = std::mem::replace(start, end);
+            Some(&runs[from..end])
+        })
+    }
+}
+
+/// The mean of `density` over each point and `half` points on either side, fewer
+/// at the ends.
+///
+/// Each sum takes its terms in their order, so it is the same to the last bit as
+/// if one were made after the other. But all of them grow together, and the
+/// processor adds several at once.
+fn smooth(density: &[f32], half: usize, smoothed: &mut Vec<f32>) {
+    let (n, window) = (density.len(), 2 * half + 1);
+    let mean = |i: usize| {
+        let near = &density[i.saturating_sub(half)..(i + half + 1).min(n)];
+        near.iter().sum::<f32>() / near.len() as f32
+    };
+    smoothed.clear();
+    if n < window {
+        smoothed.extend((0..n).map(mean));
+        return;
+    }
+    smoothed.extend((0..half).map(mean));
+    smoothed.extend_from_slice(&density[..=n - window]);
+    for k in 1..window {
+        for (sum, term) in smoothed[half..].iter_mut().zip(&density[k..]) {
+            *sum += term;
+        }
+    }
+    for sum in &mut smoothed[half..] {
+        *sum /= window as f32;
+    }
+    smoothed.extend((n - half..n).map(mean));
 }
 
 /// Union of the bboxes of `spans[indices]`. Empty index list yields a
@@ -181,58 +340,39 @@ impl XYCutStrategy {
         Self::default()
     }
 
-    /// Detect contiguous bold/large-font runs that span ≥ 2 lines with
+    /// Detect contiguous large-font runs that span ≥ 2 lines with
     /// matching X-extent (i.e. wrapped subsection headings).
     ///
     /// Per the fix-543 plan §A.2: two adjacent spans (in reading
     /// order) are considered to belong to the same heading run when
     /// ALL of the following hold:
     ///
-    /// 1. Both are heading-like (bold, OR font_size > median × 1.15).
+    /// 1. Both are heading-like (font_size > median × 1.15).
     /// 2. Same font_size (within 0.5 pt epsilon).
-    /// 3. Same bold flag.
-    /// 4. Next span's left edge is within `[prev.left, prev.left + 6pt]`
+    /// 3. Next span's left edge is within `[prev.left, prev.left + 6pt]`
     ///    (wrapped heading lines often re-indent by up to ~6pt).
-    /// 5. Next span sits ≤ 1.5 × line-height below the previous span
+    /// 4. Next span sits ≤ 1.5 × line-height below the previous span
     ///    (a single-line gap; double-line gaps are paragraph breaks).
     ///
-    /// `median_font_size` is computed across non-bold spans so heavy
-    /// bold runs don't bias the body-size estimate upward.
+    /// The weight of the letters says nothing here: a page has the same
+    /// order in bold and in regular letters. Bold lines below each other
+    /// are often no title but labels, a menu or the cells of a table.
     fn find_heading_runs(&self, spans: &[TextSpan]) -> Vec<HeadingRun> {
         if spans.len() < 2 {
             return Vec::new();
         }
 
-        // Median body font size from NON-bold spans only. Bold spans
-        // typically sit at heading sizes (bigger than body), so including
-        // them biases the median high and we'd miss bold headings whose
-        // size sits between body and the heavier weight tier.
-        let mut non_bold_sizes: Vec<f32> = spans
+        let mut sizes: Vec<f32> = spans
             .iter()
-            .filter(|s| !s.font_weight.is_bold())
             .map(|s| s.font_size)
             .filter(|&sz| sz > 0.0)
             .collect();
-        let median_body = if non_bold_sizes.is_empty() {
-            // Fallback: all spans bold (or zero-size). Use overall median.
-            let mut sizes: Vec<f32> = spans
-                .iter()
-                .map(|s| s.font_size)
-                .filter(|&sz| sz > 0.0)
-                .collect();
-            if sizes.is_empty() {
-                return Vec::new();
-            }
-            sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-            sizes[sizes.len() / 2]
-        } else {
-            non_bold_sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-            non_bold_sizes[non_bold_sizes.len() / 2]
-        };
-        let heading_size_floor = median_body * 1.15;
-
-        let is_heading_like =
-            |s: &TextSpan| -> bool { s.font_weight.is_bold() || s.font_size > heading_size_floor };
+        if sizes.is_empty() {
+            return Vec::new();
+        }
+        sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
+        let heading_size_floor = sizes[sizes.len() / 2] * 1.15;
+        let is_heading_like = |s: &TextSpan| -> bool { s.font_size > heading_size_floor };
 
         // Sort indices by reading order (top of page first; Rect::top()
         // is the SMALLER Y of the normalized rect — see comment at
@@ -248,7 +388,7 @@ impl XYCutStrategy {
         });
 
         // Cluster reading-order-adjacent heading-like spans into runs.
-        // The same line may carry multiple bold spans (one per Tj
+        // The same line may carry multiple spans (one per Tj
         // segment); we collapse runs across lines, not within a line.
         let indent_tolerance = 6.0_f32;
         let font_eps = 0.5_f32;
@@ -272,21 +412,20 @@ impl XYCutStrategy {
             let last_idx = *current.last().unwrap();
             let last = &spans[last_idx];
 
-            // (2) same font size, (3) same bold flag.
+            // (2) same font size.
             let size_ok = (span.font_size - last.font_size).abs() <= font_eps;
-            let bold_ok = span.font_weight.is_bold() == last.font_weight.is_bold();
 
             // Same-line: top within 1 pt of last's top — fold without
             // applying indent/leading checks (both spans belong to the
-            // SAME wrapped-heading line, e.g. two bold Tj segments).
+            // SAME wrapped-heading line, e.g. two Tj segments).
             let same_line = (span.bbox.top() - last.bbox.top()).abs() <= 1.0;
 
-            if size_ok && bold_ok && same_line {
+            if size_ok && same_line {
                 current.push(idx);
                 continue;
             }
 
-            // Different line: enforce indent (4) + leading (5).
+            // Different line: enforce indent (3) + leading (4).
             // line_height = max of the two spans' bbox heights, plus a
             // floor of font_size to handle ascender-only / descender-only
             // glyphs with collapsed bboxes.
@@ -310,7 +449,7 @@ impl XYCutStrategy {
                 && span.bbox.left() <= last.bbox.left() + indent_tolerance;
             let leading_ok = vertical_gap <= leading_tolerance;
 
-            if size_ok && bold_ok && indent_ok && leading_ok {
+            if size_ok && indent_ok && leading_ok {
                 current.push(idx);
             } else {
                 runs.push(std::mem::take(&mut current));
@@ -322,7 +461,7 @@ impl XYCutStrategy {
         }
 
         // A run becomes a HeadingRun only when it spans ≥ 2 distinct
-        // lines. Single-line bold spans (inline emphasis, lone short
+        // lines. Single-line spans (inline emphasis, lone short
         // headings) don't need locking — XY-cut handles them correctly
         // already, and locking them would be a no-op for the splitter
         // but adds overhead.
@@ -414,7 +553,7 @@ impl XYCutStrategy {
     /// Avoids cloning TextSpan at every recursive split level. Spans are only
     /// read through shared reference; indices are partitioned instead.
     fn partition_indexed(&self, all_spans: &[TextSpan], indices: &[usize]) -> Vec<Vec<usize>> {
-        self.partition_indexed_depth(all_spans, indices, 0)
+        self.partition_indexed_depth(&Runs::of(all_spans), indices, 0)
     }
 
     /// Depth-bounded recursive partition. `find_vertical_split_indexed` permits
@@ -423,7 +562,7 @@ impl XYCutStrategy {
     /// `MAX_PARTITION_DEPTH` bounds it.
     fn partition_indexed_depth(
         &self,
-        all_spans: &[TextSpan],
+        all_spans: &Runs,
         indices: &[usize],
         depth: u32,
     ) -> Vec<Vec<usize>> {
@@ -508,9 +647,23 @@ impl XYCutStrategy {
         //
         // Classify once and pass to both prose detectors below; each gated on
         // `classify_region_kind == Prose` and re-ran the same line clustering.
-        let region_kind = self.classify_region_kind(all_spans, indices);
-        if let Some(gutter_x) = self.detect_two_column_prose(all_spans, indices, region_kind) {
-            if let Some((above, below)) = self.find_vertical_split_indexed(all_spans, indices) {
+        let lines = Lines::of(all_spans, indices);
+        let region_kind = self.classify_region_kind(&lines);
+        let cuts = cut::Lines::of(all_spans, indices);
+        let mut parts = None;
+        let mut between = |x: f32| match cuts.judge(x) {
+            Cut::Between(x) => Some(x),
+            Cut::Through => None,
+            Cut::InParts(found) => {
+                parts.get_or_insert(found);
+                None
+            }
+        };
+        let two = self.detect_two_column_prose(&lines, region_kind);
+        if let Some(gutter_x) = two.and_then(&mut between) {
+            // Lines of small letters are no bump in the white here, or columns that stand clear beside each other
+            // are cut into blocks.
+            if let Some((above, below)) = self.find_vertical_split_indexed(all_spans, indices, 0) {
                 log::debug!(
                     "XY-cut: peeling Y-band before column cut, above={} below={}",
                     above.len(),
@@ -524,6 +677,9 @@ impl XYCutStrategy {
                 self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
             {
                 return result;
+            }
+            if let Some(parts) = cuts.parted(gutter_x) {
+                return self.partition_each(all_spans, &parts, depth);
             }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
@@ -552,13 +708,20 @@ impl XYCutStrategy {
         // their vertical band (§14.8.3) while body columns stay
         // unbisected by mid-body paragraph gaps.
         let narrow = self
-            .detect_narrow_gutter_prose(all_spans, indices, region_kind)
-            .or_else(|| Self::first_gutter_of_prose(all_spans, indices, region_kind));
+            .detect_narrow_gutter_prose(&lines, region_kind)
+            .or_else(|| Self::first_gutter_of_prose(all_spans, indices, region_kind))
+            .and_then(&mut between);
+        if let Some(parts) = parts {
+            return self.partition_each(all_spans, &parts, depth);
+        }
         if let Some(gutter_x) = narrow {
             if let Some(result) =
                 self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
             {
                 return result;
+            }
+            if let Some(parts) = cuts.parted(gutter_x) {
+                return self.partition_each(all_spans, &parts, depth);
             }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
@@ -583,12 +746,17 @@ impl XYCutStrategy {
         // spurious horizontal (column) or vertical (row) splits,
         // scrambling reading order. The subsequent sort-by-Y already
         // handles row order within a column.
-        if self.is_single_column_region(all_spans, indices) {
+        if self.is_single_column_region(&lines) {
             return vec![self.sort_indices(all_spans, indices)];
         }
 
         let try_h = || -> Option<Vec<Vec<usize>>> {
-            let (split_x, a, b) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            let (split_x, _, _) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            let split_x = match cuts.judge(split_x) {
+                Cut::Between(x) => x,
+                Cut::Through => return None,
+                Cut::InParts(parts) => return Some(self.partition_each(all_spans, &parts, depth)),
+            };
             if depth == 0 && region_kind == RegionKind::Prose {
                 if let Some(banded) =
                     self.split_two_column_with_bands(all_spans, indices, split_x, depth)
@@ -596,12 +764,19 @@ impl XYCutStrategy {
                     return Some(banded);
                 }
             }
+            if let Some(parts) = cuts.parted(split_x) {
+                return Some(self.partition_each(all_spans, &parts, depth));
+            }
+            let (a, b): (Vec<usize>, Vec<usize>) = indices
+                .iter()
+                .copied()
+                .partition(|&i| all_spans[i].bbox.left() < split_x);
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
             Some(result)
         };
         let try_v = || -> Option<Vec<Vec<usize>>> {
-            let (a, b) = self.find_vertical_split_indexed(all_spans, indices)?;
+            let (a, b) = self.find_vertical_split_indexed(all_spans, indices, self.bump())?;
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
             Some(result)
@@ -619,6 +794,17 @@ impl XYCutStrategy {
         vec![self.sort_indices(all_spans, indices)]
     }
 
+    /// The groups of parts that stand below or beside each other, one part after the other.
+    fn partition_each(
+        &self,
+        all_spans: &Runs,
+        parts: &[Vec<usize>],
+        depth: u32,
+    ) -> Vec<Vec<usize>> {
+        let groups = |part: &Vec<usize>| self.partition_indexed_depth(all_spans, part, depth + 1);
+        parts.iter().flat_map(groups).collect()
+    }
+
     /// Separate full-width / centered band rows (titles, authors, affiliations,
     /// emails, mid-body headings, footers) from two-column body blocks around
     /// `gutter_x` per ISO 32000-1 §14.8.3.
@@ -629,7 +815,7 @@ impl XYCutStrategy {
     /// two-column block.
     fn split_two_column_with_bands(
         &self,
-        all_spans: &[TextSpan],
+        all_spans: &Runs,
         indices: &[usize],
         gutter_x: f32,
         depth: u32,
@@ -904,34 +1090,15 @@ impl XYCutStrategy {
     /// and reordered digits. The fix has to *positively identify prose*
     /// before allowing the tight cut — not merely *fail to identify
     /// table*. This classifier is that positive identification.
-    fn classify_region_kind(&self, all_spans: &[TextSpan], indices: &[usize]) -> RegionKind {
+    fn classify_region_kind(&self, lines: &Lines) -> RegionKind {
         // Cheap shape check first.
-        if indices.len() < 6 {
+        if lines.runs.len() < 6 {
             return RegionKind::Mixed;
         }
 
-        let mut x_min = f32::MAX;
-        let mut x_max = f32::MIN;
-        for &i in indices {
-            x_min = x_min.min(all_spans[i].bbox.left());
-            x_max = x_max.max(all_spans[i].bbox.right());
-        }
-        let region_width = x_max - x_min;
+        let region_width = lines.width;
         if region_width <= 10.0 {
             return RegionKind::Mixed;
-        }
-
-        // Cluster spans into lines by rounded Y.
-        let mut lines: std::collections::BTreeMap<i32, (f32, f32, usize)> =
-            std::collections::BTreeMap::new();
-        for &i in indices {
-            let s = &all_spans[i];
-            let y_key = s.bbox.top().round() as i32;
-            let nonws_chars = s.text.chars().filter(|c| !c.is_whitespace()).count();
-            let entry = lines.entry(y_key).or_insert((f32::MAX, f32::MIN, 0));
-            entry.0 = entry.0.min(s.bbox.left());
-            entry.1 = entry.1.max(s.bbox.right());
-            entry.2 += nonws_chars;
         }
 
         let line_count = lines.len();
@@ -950,9 +1117,13 @@ impl XYCutStrategy {
         let mut total_chars = 0usize;
         let mut narrow_lines = 0usize;
         let mut wide_lines = 0usize;
-        for (left, right, chars) in lines.values() {
-            total_chars += chars;
-            let extent = (*right - *left).max(0.0);
+        for line in lines.drawn() {
+            let left = line.iter().fold(f32::MAX, |left, run| left.min(run.left));
+            let right = line
+                .iter()
+                .fold(f32::MIN, |right, run| right.max(run.right));
+            total_chars += line.iter().map(|run| run.letters).sum::<usize>();
+            let extent = (right - left).max(0.0);
             if extent < region_width * 0.6 {
                 narrow_lines += 1;
             } else {
@@ -989,9 +1160,7 @@ impl XYCutStrategy {
         // boundaries), centre (the dominant gap sits off-centre),
         // char-balance (the label column is tiny), or left-edge clusters
         // (≥ 3 columns). The long-line accept path above is byte-unchanged.
-        if mean_chars <= 20.0
-            && self.short_line_central_corridor_prose(all_spans, indices, x_min, region_width)
-        {
+        if mean_chars <= 20.0 && self.short_line_central_corridor_prose(lines) {
             return RegionKind::Prose;
         }
 
@@ -1035,32 +1204,10 @@ impl XYCutStrategy {
     ///     a real two-column body starts each column at one X; an
     ///     N-column table has ≥ 3 left-edge clusters (the fix-534
     ///     `left_edge_clusters >= 3 → Mixed` rule).
-    fn short_line_central_corridor_prose(
-        &self,
-        all_spans: &[TextSpan],
-        indices: &[usize],
-        x_min: f32,
-        region_width: f32,
-    ) -> bool {
-        if region_width <= 0.0 {
-            return false;
-        }
-
-        // Re-cluster spans into lines, keeping PER-SPAN (left, right, chars)
-        // so we can find the within-line gutter gap and split char mass.
-        let mut lines: std::collections::BTreeMap<i32, Vec<(f32, f32, usize)>> =
-            std::collections::BTreeMap::new();
-        for &i in indices {
-            let s = &all_spans[i];
-            let y_key = s.bbox.top().round() as i32;
-            let nonws = s.text.chars().filter(|c| !c.is_whitespace()).count();
-            lines
-                .entry(y_key)
-                .or_default()
-                .push((s.bbox.left(), s.bbox.right(), nonws));
-        }
+    fn short_line_central_corridor_prose(&self, lines: &Lines) -> bool {
+        let (x_min, region_width) = (lines.x_min, lines.width);
         let total_lines = lines.len();
-        if total_lines == 0 {
+        if region_width <= 0.0 || total_lines == 0 {
             return false;
         }
 
@@ -1068,19 +1215,14 @@ impl XYCutStrategy {
         // ≥ 6 pt suppresses ordinary 2–5 pt word spacing.
         const MIN_GAP_PT: f32 = 6.0;
         let mut gap_positions: Vec<f32> = Vec::new();
-        for line_spans in lines.values() {
-            if line_spans.len() < 2 {
-                continue;
-            }
-            let mut sorted = line_spans.clone();
-            sorted.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+        for sorted in lines.sorted() {
             let mut largest_gap = 0.0_f32;
             let mut largest_mid = 0.0_f32;
             for w in sorted.windows(2) {
-                let gap = w[1].0 - w[0].1;
+                let gap = w[1].left - w[0].right;
                 if gap > largest_gap {
                     largest_gap = gap;
-                    largest_mid = (w[0].1 + w[1].0) * 0.5;
+                    largest_mid = (w[0].right + w[1].left) * 0.5;
                 }
             }
             if largest_gap >= MIN_GAP_PT {
@@ -1135,14 +1277,12 @@ impl XYCutStrategy {
         // each side ≥ 35 % of total. A label-column table is lopsided.
         let mut left_chars = 0usize;
         let mut right_chars = 0usize;
-        for line_spans in lines.values() {
-            for &(l, r, chars) in line_spans {
-                let mid = (l + r) * 0.5;
-                if mid < best_center {
-                    left_chars += chars;
-                } else {
-                    right_chars += chars;
-                }
+        for run in &lines.runs {
+            let mid = (run.left + run.right) * 0.5;
+            if mid < best_center {
+                left_chars += run.letters;
+            } else {
+                right_chars += run.letters;
             }
         }
         let total_chars = left_chars + right_chars;
@@ -1164,21 +1304,19 @@ impl XYCutStrategy {
         // starts are not collapsed into one cluster.
         const LEFT_CLUSTER_RADIUS_PT: f32 = 30.0;
         let mut clusters: Vec<(f32, usize)> = Vec::new();
-        for line_spans in lines.values() {
-            for &(l, _, _) in line_spans {
-                if l >= best_center {
-                    continue;
-                }
-                if let Some(c) = clusters
-                    .iter_mut()
-                    .find(|(c, _)| (*c - l).abs() <= LEFT_CLUSTER_RADIUS_PT)
-                {
-                    let count = c.1 as f32;
-                    c.0 = (c.0 * count + l) / (count + 1.0);
-                    c.1 += 1;
-                } else {
-                    clusters.push((l, 1));
-                }
+        for l in lines.runs.iter().map(|run| run.left) {
+            if l >= best_center {
+                continue;
+            }
+            if let Some(c) = clusters
+                .iter_mut()
+                .find(|(c, _)| (*c - l).abs() <= LEFT_CLUSTER_RADIUS_PT)
+            {
+                let count = c.1 as f32;
+                c.0 = (c.0 * count + l) / (count + 1.0);
+                c.1 += 1;
+            } else {
+                clusters.push((l, 1));
             }
         }
         // Drop singleton/noise clusters (< 2 lines) before counting, so a
@@ -1208,24 +1346,19 @@ impl XYCutStrategy {
     /// Returns `Some(gutter_x)` when a 2-column prose layout is
     /// detected — the caller treats that as a non-single-column verdict
     /// and lets `find_horizontal_split_indexed` cut at the gutter.
-    fn detect_two_column_prose(
-        &self,
-        all_spans: &[TextSpan],
-        indices: &[usize],
-        region_kind: RegionKind,
-    ) -> Option<f32> {
+    fn detect_two_column_prose(&self, lines: &Lines, region_kind: RegionKind) -> Option<f32> {
+        // Positive identification of prose — required by the
+        // classifier to avoid the google_doc 2-col table
+        // sub-region false positive.
+        if region_kind != RegionKind::Prose {
+            return None;
+        }
         // Cheap shape check first.
-        if indices.len() < 8 {
+        if lines.runs.len() < 8 {
             return None;
         }
 
-        let mut x_min = f32::MAX;
-        let mut x_max = f32::MIN;
-        for &i in indices {
-            x_min = x_min.min(all_spans[i].bbox.left());
-            x_max = x_max.max(all_spans[i].bbox.right());
-        }
-        let region_width = x_max - x_min;
+        let region_width = lines.width;
         if region_width < 200.0 {
             // Real two-column bodies span at least ~200pt (the
             // narrowest two-column layout in the corpus is ~250pt for a
@@ -1233,24 +1366,14 @@ impl XYCutStrategy {
             return None;
         }
 
-        // Cluster spans into lines by rounded Y. Keep PER-SPAN
+        // The lines keep PER-SPAN
         // (left, right) data so we can detect within-line gaps —
         // the canonical multi-column interleave on issue_07 puts
         // a left-col span (left=82) and a right-col span (left=312)
         // on the same Y baseline. The whole-line bbox.right -
         // bbox.left = 358 pt looks "wide" (358 > 0.6 × 500 = 300)
         // even though each side is a narrow column half.
-        let mut lines_spans: std::collections::BTreeMap<i32, Vec<(f32, f32)>> =
-            std::collections::BTreeMap::new();
-        for &i in indices {
-            let s = &all_spans[i];
-            let y_key = s.bbox.top().round() as i32;
-            lines_spans
-                .entry(y_key)
-                .or_default()
-                .push((s.bbox.left(), s.bbox.right()));
-        }
-        if lines_spans.len() < 6 {
+        if lines.len() < 6 {
             return None;
         }
 
@@ -1268,21 +1391,19 @@ impl XYCutStrategy {
         // how many half-lines it produces, so the majority threshold
         // stays comparable to single-column reasoning.
         let mut narrow_line_count = 0usize;
-        for line_spans in lines_spans.values() {
-            let mut sorted = line_spans.clone();
-            sorted.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+        for sorted in lines.sorted() {
             // Detect largest within-line gap.
             let mut largest_gap = 0.0_f32;
             let mut split_idx: Option<usize> = None;
             for (i, w) in sorted.windows(2).enumerate() {
-                let gap = w[1].0 - w[0].1;
+                let gap = w[1].left - w[0].right;
                 if gap > largest_gap {
                     largest_gap = gap;
                     split_idx = Some(i);
                 }
             }
-            let line_left = sorted.first().map(|(l, _)| *l).unwrap_or(0.0);
-            let line_right = sorted.last().map(|(_, r)| *r).unwrap_or(0.0);
+            let line_left = sorted.first().map(|run| run.left).unwrap_or(0.0);
+            let line_right = sorted.last().map(|run| run.right).unwrap_or(0.0);
             let line_extent = (line_right - line_left).max(0.0);
 
             if let Some(si) = split_idx {
@@ -1290,9 +1411,9 @@ impl XYCutStrategy {
                     // Within-line gap detected — treat each side as
                     // its own narrow half-line.
                     narrow_lefts.push(line_left);
-                    // The right-side starts at sorted[si + 1].0
-                    if let Some(&(right_side_left, _)) = sorted.get(si + 1) {
-                        narrow_lefts.push(right_side_left);
+                    // The right-side starts at sorted[si + 1].left
+                    if let Some(right_side) = sorted.get(si + 1) {
+                        narrow_lefts.push(right_side.left);
                     }
                     narrow_line_count += 1;
                     continue;
@@ -1307,7 +1428,7 @@ impl XYCutStrategy {
         // Majority of lines must be narrow — otherwise this isn't a
         // 2-column body, it's a single-column body with a few short
         // last-lines.
-        if narrow_line_count * 2 < lines_spans.len() {
+        if narrow_line_count * 2 < lines.len() {
             return None;
         }
 
@@ -1356,13 +1477,6 @@ impl XYCutStrategy {
             return None;
         }
 
-        // Positive identification of prose — required by the
-        // classifier to avoid the google_doc 2-col table
-        // sub-region false positive.
-        if region_kind != RegionKind::Prose {
-            return None;
-        }
-
         // Gutter midpoint as the cut. The cluster centres are the left
         // edges of the two columns; the gutter sits between the right
         // edge of column 1 and the left edge of column 2. We don't
@@ -1401,38 +1515,20 @@ impl XYCutStrategy {
     /// The Prose-classifier gate keeps tables out: table rows have
     /// their largest gap at variable X across rows (different cell
     /// widths), so the gap-position cluster never dominates.
-    fn detect_narrow_gutter_prose(
-        &self,
-        all_spans: &[TextSpan],
-        indices: &[usize],
-        region_kind: RegionKind,
-    ) -> Option<f32> {
-        if indices.len() < 24 {
+    fn detect_narrow_gutter_prose(&self, lines: &Lines, region_kind: RegionKind) -> Option<f32> {
+        // Prose gate — same safety as `detect_two_column_prose`.
+        // Tables with narrow cell gaps fail the classifier
+        // (`mean_chars < 8` → `Table`), preventing the gap-cluster
+        // signal from misfiring on tabular content. Short-verse
+        // two-column bodies (#536) now also pass this gate: although
+        // their `mean_chars <= 20`, `classify_region_kind`'s short-line
+        // central-corridor admission arm returns `Prose` for them, so a
+        // routed short-verse body is cut here rather than re-collapsed.
+        if region_kind != RegionKind::Prose {
             return None;
         }
-        let mut x_min = f32::MAX;
-        let mut x_max = f32::MIN;
-        for &i in indices {
-            x_min = x_min.min(all_spans[i].bbox.left());
-            x_max = x_max.max(all_spans[i].bbox.right());
-        }
-        let region_width = x_max - x_min;
-        if region_width < 200.0 {
-            return None;
-        }
-
-        // Cluster spans into lines by rounded Y.
-        let mut lines: std::collections::BTreeMap<i32, Vec<(f32, f32)>> =
-            std::collections::BTreeMap::new();
-        for &i in indices {
-            let s = &all_spans[i];
-            let y_key = s.bbox.top().round() as i32;
-            lines
-                .entry(y_key)
-                .or_default()
-                .push((s.bbox.left(), s.bbox.right()));
-        }
-        if lines.len() < 12 {
+        let region_width = lines.width;
+        if lines.runs.len() < 24 || region_width < 200.0 || lines.len() < 12 {
             return None;
         }
 
@@ -1441,19 +1537,14 @@ impl XYCutStrategy {
         // midpoint X.
         const MIN_GAP_PT: f32 = 6.0;
         let mut gap_positions: Vec<f32> = Vec::new();
-        for line_spans in lines.values() {
-            if line_spans.len() < 2 {
-                continue;
-            }
-            let mut sorted = line_spans.clone();
-            sorted.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+        for sorted in lines.sorted() {
             let mut largest_gap = 0.0_f32;
             let mut largest_mid = 0.0_f32;
             for w in sorted.windows(2) {
-                let gap = w[1].0 - w[0].1;
+                let gap = w[1].left - w[0].right;
                 if gap > largest_gap {
                     largest_gap = gap;
-                    largest_mid = (w[0].1 + w[1].0) * 0.5;
+                    largest_mid = (w[0].right + w[1].left) * 0.5;
                 }
             }
             if largest_gap >= MIN_GAP_PT {
@@ -1517,21 +1608,8 @@ impl XYCutStrategy {
         }
 
         // Sanity: the gutter must lie comfortably inside the region.
-        let gutter_offset = best_center - x_min;
+        let gutter_offset = best_center - lines.x_min;
         if gutter_offset < region_width * 0.2 || gutter_offset > region_width * 0.8 {
-            return None;
-        }
-
-        // Prose gate — same safety as `detect_two_column_prose`.
-        // Tables with narrow cell gaps fail the classifier
-        // (`mean_chars < 8` → `Table`), preventing the gap-cluster
-        // signal from misfiring on tabular content. Short-verse
-        // two-column bodies (#536) now also pass this gate: although
-        // their `mean_chars <= 20`, `classify_region_kind`'s short-line
-        // central-corridor admission arm returns `Prose` for them, so a
-        // routed short-verse body is cut here rather than re-collapsed.
-        //
-        if region_kind != RegionKind::Prose {
             return None;
         }
 
@@ -1620,41 +1698,21 @@ impl XYCutStrategy {
     /// **dense** (covered ratio ≥ 80%). Body-text lines satisfy both.
     /// Aligned multi-column rows look "wide" because their extent spans
     /// the gutter, but fail the density check because the gutter is empty.
-    fn is_single_column_region(&self, all_spans: &[TextSpan], indices: &[usize]) -> bool {
-        if indices.len() < 3 {
+    fn is_single_column_region(&self, lines: &Lines) -> bool {
+        if lines.runs.len() < 3 {
             return false;
         }
-        let mut x_min = f32::MAX;
-        let mut x_max = f32::MIN;
-        for &i in indices {
-            x_min = x_min.min(all_spans[i].bbox.left());
-            x_max = x_max.max(all_spans[i].bbox.right());
-        }
-        let region_width = x_max - x_min;
+        let region_width = lines.width;
         if region_width <= 10.0 {
             return true;
         }
 
-        // Store both bbox.right and core_right for each span. bbox.right
+        // The lines hold both bbox.right and core_right for each span. bbox.right
         // can be over-estimated by extractors (trailing whitespace,
         // stretched advance widths) which makes multi-column lines look
         // like one wide continuous run; core_right (char_count × em) is
         // a conservative fallback used ONLY when adjacent bbox edges
         // overlap (a signal of bbox inflation).
-        //
-        let mut lines: std::collections::BTreeMap<i32, Vec<(f32, f32, f32)>> =
-            std::collections::BTreeMap::new();
-        for &i in indices {
-            let s = &all_spans[i];
-            let y_key = s.bbox.top().round() as i32;
-            let char_count = s.text.chars().filter(|c| !c.is_whitespace()).count().max(1) as f32;
-            let approx_char_width = (s.font_size * 0.45).max(2.5);
-            let core_right = s.bbox.left() + char_count * approx_char_width;
-            lines
-                .entry(y_key)
-                .or_default()
-                .push((s.bbox.left(), s.bbox.right(), core_right));
-        }
         if lines.len() < 3 {
             return false;
         }
@@ -1672,18 +1730,16 @@ impl XYCutStrategy {
         // defeated by trailing whitespace inflation.
         let max_gap = self.min_valley_width;
         let mut gap_positions: Vec<f32> = Vec::new();
-        for line_spans in lines.values() {
-            let mut sorted = line_spans.clone();
-            sorted.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
+        for sorted in lines.sorted() {
             for w in sorted.windows(2) {
-                let bbox_gap = w[1].0 - w[0].1;
+                let bbox_gap = w[1].left - w[0].right;
                 let (effective_gap, gap_end_left) = if bbox_gap < 0.0 {
-                    (w[1].0 - w[0].2, w[0].2)
+                    (w[1].left - w[0].core_right, w[0].core_right)
                 } else {
-                    (bbox_gap, w[0].1)
+                    (bbox_gap, w[0].right)
                 };
                 if effective_gap >= max_gap {
-                    gap_positions.push((gap_end_left + w[1].0) * 0.5);
+                    gap_positions.push((gap_end_left + w[1].left) * 0.5);
                 }
             }
         }
@@ -1715,8 +1771,8 @@ impl XYCutStrategy {
         // two-column test where the last row held only a right cell.)
         let looks_centered = {
             let mins: Vec<f32> = lines
-                .values()
-                .map(|ls| ls.iter().map(|(l, _, _)| *l).fold(f32::MAX, f32::min))
+                .drawn()
+                .map(|line| line.iter().map(|run| run.left).fold(f32::MAX, f32::min))
                 .collect();
             if mins.len() < 2 {
                 false
@@ -1785,11 +1841,9 @@ impl XYCutStrategy {
         // text where every line covers most of the region width.
         let width_threshold = region_width * 0.6;
         let mut wide_dense_lines = 0usize;
-        for line_spans in lines.values() {
-            let mut sorted = line_spans.clone();
-            sorted.sort_by(|a, b| crate::utils::safe_float_cmp(a.0, b.0));
-            let extent_left = sorted.first().unwrap().0;
-            let extent_right = sorted.iter().map(|(_, r, _)| *r).fold(f32::MIN, f32::max);
+        for sorted in lines.sorted() {
+            let extent_left = sorted.first().unwrap().left;
+            let extent_right = sorted.iter().map(|run| run.right).fold(f32::MIN, f32::max);
             let extent = extent_right - extent_left;
             if extent < width_threshold {
                 continue;
@@ -1800,9 +1854,9 @@ impl XYCutStrategy {
             // score 100% coverage and be misidentified as dense body text.
             let mut covered = 0.0f32;
             let mut last_end = f32::MIN;
-            for &(l, _, cr) in &sorted {
-                let effective_right = cr.min(extent_right);
-                let start = l.max(last_end);
+            for run in sorted {
+                let effective_right = run.core_right.min(extent_right);
+                let start = run.left.max(last_end);
                 if effective_right > start {
                     covered += effective_right - start;
                     last_end = effective_right;
@@ -1823,7 +1877,7 @@ impl XYCutStrategy {
     /// one edge of the projection, not from a real column boundary.
     fn find_horizontal_split_indexed(
         &self,
-        all_spans: &[TextSpan],
+        all_spans: &Runs,
         indices: &[usize],
     ) -> Option<(Vec<usize>, Vec<usize>)> {
         let (_, left, right) = self.find_horizontal_split_with_x(all_spans, indices)?;
@@ -1832,7 +1886,7 @@ impl XYCutStrategy {
 
     fn find_horizontal_split_with_x(
         &self,
-        all_spans: &[TextSpan],
+        all_spans: &Runs,
         indices: &[usize],
     ) -> Option<(f32, Vec<usize>, Vec<usize>)> {
         let profile = self.horizontal_projection_indexed(all_spans, indices)?;
@@ -1840,7 +1894,8 @@ impl XYCutStrategy {
         // The corridor the cut is taken through: the profile's valley where
         // one was found, or a band the width of the valley floor around a
         // trough between two peaks.
-        let (split_x, corridor) = if let Some((vs, ve, vw)) = self.find_valley(&profile) {
+        let found = self.find_valley(&profile, self.bump());
+        let (split_x, corridor) = if let Some((vs, ve, vw)) = found {
             if vw < self.min_valley_width {
                 return None;
             }
@@ -1918,8 +1973,7 @@ impl XYCutStrategy {
                 if r - l <= region_width * 0.55 {
                     return false;
                 }
-                let chars = s.text.chars().filter(|c| !c.is_whitespace()).count().max(1) as f32;
-                let core_right = (l + chars * (s.font_size * 0.45).max(2.5)).min(r);
+                let core_right = all_spans.known[i].core_right.min(r);
                 l < split_x - STRADDLE_TOL && core_right > split_x + STRADDLE_TOL
             })
             .collect();
@@ -2369,13 +2423,7 @@ impl XYCutStrategy {
         }
         SMOOTH_SCRATCH.with(|cell| {
             let mut smoothed = cell.borrow_mut();
-            smoothed.clear();
-            smoothed.extend((0..n).map(|i| {
-                let s = i.saturating_sub(half);
-                let e = (i + half + 1).min(n);
-                let sum: f32 = density[s..e].iter().sum();
-                sum / (e - s) as f32
-            }));
+            smooth(density, half, &mut smoothed);
 
             // Find the strongest peak in each half. Use `safe_float_cmp` for
             // NaN-safe total ordering — matches the comparator used elsewhere
@@ -2429,9 +2477,10 @@ impl XYCutStrategy {
         &self,
         all_spans: &[TextSpan],
         indices: &[usize],
+        bridge: usize,
     ) -> Option<(Vec<usize>, Vec<usize>)> {
         let profile = self.vertical_projection_indexed(all_spans, indices)?;
-        let (valley_start, valley_end, valley_width) = self.find_valley(&profile)?;
+        let (valley_start, valley_end, valley_width) = self.find_valley(&profile, bridge)?;
 
         if valley_width < self.min_valley_width {
             return None;
@@ -2473,7 +2522,7 @@ impl XYCutStrategy {
     /// Calculate horizontal projection profile from indexed spans.
     fn horizontal_projection_indexed(
         &self,
-        all_spans: &[TextSpan],
+        all_spans: &Runs,
         indices: &[usize],
     ) -> Option<ProjectionProfile> {
         if indices.is_empty() {
@@ -2522,17 +2571,7 @@ impl XYCutStrategy {
         for &i in indices {
             let span = &all_spans[i];
             let height = span.bbox.bottom() - span.bbox.top();
-            let char_count = span
-                .text
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .count()
-                .max(1);
-            // 0.45em per char is a reasonable average across common PDF
-            // fonts (Helvetica/Times/Arial at body size) and narrower
-            // than the 0.5em advance used for monospace.
-            let approx_char_width = (span.font_size * 0.45).max(2.5);
-            let core_width = char_count as f32 * approx_char_width;
+            let known = &all_spans.known[i];
             let span_width = span.bbox.right() - span.bbox.left();
             // Skip full-width elements (captions, headers, table rows) whose
             // bbox spans more than 55% of the region — they fill the gutter.
@@ -2543,11 +2582,11 @@ impl XYCutStrategy {
             // like 'G', 'T', '1', 'A') that scatter across the full X range
             // and fill the column gutter in the density profile. Body text
             // spans always contain multiple characters.
-            if char_count < 2 {
+            if known.letters < 2 {
                 continue;
             }
             let core_left = span.bbox.left();
-            let core_right = (core_left + core_width).min(span.bbox.right());
+            let core_right = known.core_right.min(span.bbox.right());
             let x_start = (core_left - x_min).max(0.0).ceil() as usize;
             let x_end = (core_right - x_min).ceil() as usize;
 
@@ -2615,6 +2654,12 @@ impl XYCutStrategy {
         })
     }
 
+    /// The largest bump that splits no valley (half the smallest one): a callout box or a small figure in the gutter
+    /// between two columns.
+    fn bump(&self) -> usize {
+        (self.min_valley_width / 2.0).ceil() as usize
+    }
+
     /// Find the widest valley (white space gap) in projection profile.
     ///
     /// Only considers INTERIOR valleys — gaps sandwiched between two
@@ -2622,7 +2667,13 @@ impl XYCutStrategy {
     /// outside the actual content extent) are ignored; they represent
     /// page margins, not column gutters, and picking them would produce
     /// meaningless splits.
-    fn find_valley(&self, profile: &ProjectionProfile) -> Option<(usize, usize, f32)> {
+    ///
+    /// Two valleys with no more than `bridge` between them are one.
+    fn find_valley(
+        &self,
+        profile: &ProjectionProfile,
+        bridge: usize,
+    ) -> Option<(usize, usize, f32)> {
         if profile.density.is_empty() {
             return None;
         }
@@ -2661,13 +2712,6 @@ impl XYCutStrategy {
             valleys.push((valley_start, profile.density.len()));
         }
 
-        // Merge adjacent interior valley segments separated by a narrow
-        // bridge (≤ half the minimum valley width). A callout box or small
-        // figure positioned in the column gutter creates a density bump
-        // that splits what should be a single valley into two fragments.
-        // Bridging re-joins them so the gap is still recognised as a
-        // column boundary.
-        let bridge_limit = (self.min_valley_width / 2.0).ceil() as usize;
         let interior: Vec<(usize, usize)> = valleys
             .into_iter()
             .filter(|&(start, end)| start > first_nonzero && end <= last_nonzero + 1)
@@ -2675,7 +2719,7 @@ impl XYCutStrategy {
         let mut merged: Vec<(usize, usize)> = Vec::with_capacity(interior.len());
         for seg in interior {
             if let Some(last) = merged.last_mut() {
-                if seg.0 <= last.1 + bridge_limit {
+                if seg.0 <= last.1 + bridge {
                     last.1 = last.1.max(seg.1);
                     continue;
                 }
@@ -2834,6 +2878,50 @@ mod tests {
     }
 
     #[test]
+    fn a_region_has_its_lines_from_the_lowest_up_each_in_both_orders() {
+        let spans = [
+            span("the end", 90.0, 700.2, 40.0, 10.0, 0),
+            span("lower", 30.0, 650.0, 200.0, 10.0, 1),
+            span("the start", 20.0, 699.8, 50.0, 10.0, 2),
+            span("not asked for", 0.0, 675.0, 900.0, 10.0, 3),
+        ];
+        let runs = Runs::of(&spans);
+        let lines = Lines::of(&runs, &[0, 1, 2]);
+        assert_eq!((lines.len(), lines.x_min, lines.width), (2, 20.0, 210.0));
+        let lefts = |line: &[Placed]| line.iter().map(|run| run.left).collect::<Vec<_>>();
+        assert_eq!(
+            lines.drawn().map(lefts).collect::<Vec<_>>(),
+            [vec![30.0], vec![90.0, 20.0]]
+        );
+        assert_eq!(
+            lines.sorted().map(lefts).collect::<Vec<_>>(),
+            [vec![30.0], vec![20.0, 90.0]]
+        );
+        // Without the blank the end has six letters, of 0.45 times the size each.
+        let end = lines.sorted().last().unwrap()[1];
+        assert_eq!((end.letters, end.core_right), (6, 90.0 + 6.0 * 4.5));
+    }
+
+    #[test]
+    fn sums_that_grow_together_have_the_bits_of_sums_one_after_the_other() {
+        for n in [1_usize, 2, 14, 15, 16, 40, 613] {
+            // Terms of very different size: the order of the additions shows.
+            let term = |i: usize| ((i * 7919 % 1009) as f32 * 0.1).exp2() % 1e6;
+            let density: Vec<f32> = (0..n).map(term).collect();
+            let mut smoothed = vec![1.0; 3];
+            smooth(&density, 7, &mut smoothed);
+            let one_by_one = (0..n).map(|i| {
+                let near = &density[i.saturating_sub(7)..(i + 8).min(n)];
+                let mut sum = 0.0_f32;
+                near.iter().for_each(|term| sum += term);
+                (sum / near.len() as f32).to_bits()
+            });
+            let bits: Vec<u32> = smoothed.iter().map(|mean| mean.to_bits()).collect();
+            assert_eq!(bits, one_by_one.collect::<Vec<_>>(), "{n} points");
+        }
+    }
+
+    #[test]
     fn a_title_in_several_fonts_does_not_join_the_columns_below_it() {
         // Boxes of a public form. The second run of each title line starts in the
         // corridor between the columns, and hardly another line has text on both
@@ -2881,6 +2969,20 @@ mod tests {
             }
         }
         assert_eq!(told(spans), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn columns_of_small_letters_are_not_cut_into_blocks() {
+        // The lines are lower than a box that the white of a gutter goes around.
+        let mut spans = Vec::new();
+        for (name, x) in [("west", 313.0), ("east", 440.0)] {
+            for row in 0..40 {
+                let y = 700.0 - 11.0 * row as f32;
+                let text = format!("{name} line of a story that goes on");
+                spans.push(span(&text, x, y, 109.0, 7.0, spans.len()));
+            }
+        }
+        assert_eq!(told(spans), ["west", "east"]);
     }
 
     #[test]

@@ -408,20 +408,16 @@ impl<'a> Drawn<'a> {
             first: lines.start + 1,
             last: lines.end,
         };
-        let mut listed = out.include_table_cells.then(Vec::new);
-        for (i, row) in self.rows.iter().enumerate() {
+        let write = |out: &mut Builder, i: usize, row: &Row<'_>| {
             if i > 0 {
                 out.append("\n")?;
             }
             let start = out.doc.content.len();
             out.append("|")?;
-            for (column, text) in row.cells.iter().enumerate() {
+            for text in &row.cells {
                 out.append(" ")?;
                 out.append(&escape(text))?;
                 out.append(" |")?;
-                if let Some(listed) = listed.as_mut().filter(|_| !text.is_empty()) {
-                    listed.push(TableCell::single(i + 1, column + 1, text));
-                }
             }
             let mut kind = Kind::TableRow;
             if i == 0 {
@@ -431,11 +427,30 @@ impl<'a> Drawn<'a> {
                     out.append(" --- |")?;
                 }
             }
-            out.finish_block(start, kind, source(&row.lines), None)?;
+            out.finish_block(start, kind, source(&row.lines), None)
+        };
+        let mut listed = out.include_table_cells.then(Vec::new);
+        let (mut lines, mut full) = (self.lines.clone(), None);
+        for (i, row) in self.rows.iter().enumerate() {
+            let place = out.place();
+            if let Err(error) = write(out, i, row) {
+                if i == 0 {
+                    return Err(error);
+                }
+                // The rows above are still a table.
+                out.back(place);
+                lines.end = self.rows[i - 1].lines.end;
+                full = Some(error);
+                break;
+            }
+            if let Some(listed) = &mut listed {
+                let cells = (row.cells.iter().enumerate()).filter(|(_, text)| !text.is_empty());
+                listed.extend(cells.map(|(at, text)| TableCell::single(i + 1, at + 1, text)));
+            }
         }
         let names = self.rows.into_iter().next().filter(|_| self.named);
         out.doc.tables.push(Table {
-            source: source(&self.lines),
+            source: source(&lines),
             start_block,
             end_block: out.doc.blocks.len(),
             rows: out.doc.blocks.len() - start_block,
@@ -448,7 +463,7 @@ impl<'a> Drawn<'a> {
             cells: listed,
             parent_cell: None,
         });
-        Ok(())
+        full.map_or(Ok(()), Err)
     }
 }
 

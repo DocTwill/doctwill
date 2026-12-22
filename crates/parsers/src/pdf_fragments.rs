@@ -6,24 +6,28 @@ use super::{
     ruled::Region,
 };
 use crate::pdf_sheet::{Frame, Line, Sheet};
+use doctwill_core::Merge;
 
 type Fields = Vec<Vec<String>>;
 
-fn fields<'a>(part: &'a Part, regions: &'a [Region]) -> Option<&'a Fields> {
+fn fields<'a>(part: &'a Part, regions: &'a [Region]) -> Option<(&'a Fields, &'a [Merge])> {
     match &part.body {
-        Body::Table(rows, merges) if merges.is_empty() => Some(rows),
+        Body::Table(rows, merges) => Some((rows, merges)),
         Body::Region(i) => {
             let r = regions.get(*i)?;
-            (r.merges.is_empty() && r.column_rules.is_empty()).then_some(&r.fields)
+            (r.column_rules.is_empty()).then_some((&r.fields, &r.merges))
         }
         _ => None,
     }
 }
 
-fn take(part: &mut Part, regions: &mut [Region]) -> Fields {
+fn take(part: &mut Part, regions: &mut [Region]) -> (Fields, Vec<Merge>) {
     match &mut part.body {
-        Body::Table(rows, _) => std::mem::take(rows),
-        Body::Region(i) => std::mem::take(&mut regions[*i].fields),
+        Body::Table(rows, merges) => (std::mem::take(rows), std::mem::take(merges)),
+        Body::Region(i) => {
+            let r = &mut regions[*i];
+            (std::mem::take(&mut r.fields), std::mem::take(&mut r.merges))
+        }
         _ => unreachable!(),
     }
 }
@@ -43,7 +47,13 @@ fn joins(a: &Part, b: &Part, regions: &[Region], frame: &Frame, limit: usize) ->
     if !matches!(a.body, Body::Region(_)) && !matches!(b.body, Body::Region(_)) {
         return None;
     }
-    let (first, next) = (fields(a, regions)?, fields(b, regions)?);
+    let ((first, merges), (next, lower)) = (fields(a, regions)?, fields(b, regions)?);
+    if !lower.is_empty() {
+        return None;
+    }
+    // Headings over several columns stand above the names of the columns.
+    let headings = merges.iter().map(|m| m.row + m.rowspan - 1).max();
+    let first = first.get(headings.unwrap_or(0)..)?;
     let header = first.first()?;
     let width = header.len();
     let last = first.last()?;
@@ -126,12 +136,86 @@ pub(super) fn join(
         if let Some(prev) = parts.last_mut()
             && joins(prev, &part, regions, frame, limit).is_some()
         {
-            let mut rows = take(prev, regions);
-            rows.append(&mut take(&mut part, regions));
-            prev.body = Body::Table(rows, vec![]);
+            let (mut rows, merges) = take(prev, regions);
+            rows.append(&mut take(&mut part, regions).0);
+            prev.body = Body::Table(rows, merges);
             prev.rect = prev.rect.union(&part.rect);
         } else {
             parts.push(part);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::paint::tests::run;
+    use super::*;
+    use doctwill_pdf::geometry::Rect;
+
+    const ROWS: [[&str; 3]; 6] = [
+        ["", "In 2024", ""],
+        ["Site", "Visits", "Tests"],
+        ["North", "411", "20"],
+        ["South", "418", "23"],
+        ["East", "425", "26"],
+        ["West", "432", "29"],
+    ];
+
+    #[test]
+    fn the_ruled_end_of_a_table_joins_rows_below_a_heading_over_two_columns() {
+        let mut spans = Vec::new();
+        for (i, row) in ROWS.iter().enumerate() {
+            for (text, x) in row
+                .iter()
+                .zip([72., 200., 300.])
+                .filter(|t| !t.0.is_empty())
+            {
+                spans.push(run(text, x, 700. - 14. * i as f32, 5., spans.len()));
+            }
+        }
+        let sheet = Sheet::new(1, (612., 792.), &spans, &[], &[], false);
+        let fields = |rows: &[[&str; 3]]| -> Fields {
+            rows.iter().map(|r| r.map(String::from).to_vec()).collect()
+        };
+        let part = |y: f32, height: f32, body: Body| Part {
+            rect: Rect::new(72., y, 260., height),
+            body,
+        };
+        let merge = |row: usize| Merge {
+            row,
+            column: 2,
+            rowspan: 1,
+            colspan: 2,
+        };
+        // Four rows, and two of a region that is ruled below its rows only.
+        let joined = |upper: Vec<Merge>, lower: Vec<Merge>| {
+            let mut parts = vec![
+                part(657., 53., Body::Table(fields(&ROWS[..4]), upper)),
+                part(629., 25., Body::Region(0)),
+            ];
+            let mut regions = vec![Region {
+                column_rules: vec![],
+                bbox: parts[1].rect,
+                fields: fields(&ROWS[4..]),
+                merges: lower,
+            }];
+            join(&mut parts, &mut regions, Some(&sheet), 10_000);
+            match &parts[..] {
+                [
+                    Part {
+                        body: Body::Table(rows, merges),
+                        ..
+                    },
+                ] => Some((
+                    rows.len(),
+                    merges.iter().map(|m| (m.row, m.colspan)).collect(),
+                )),
+                _ => None,
+            }
+        };
+        assert_eq!(joined(vec![merge(1)], vec![]), Some((6, vec![(1, 2)])));
+        // The names stand below the last heading, and merged values say nothing of the columns.
+        assert_eq!(joined(vec![merge(3)], vec![]), None);
+        assert_eq!(joined(vec![merge(1)], vec![merge(1)]), None);
     }
 }

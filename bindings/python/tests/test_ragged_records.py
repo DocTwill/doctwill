@@ -25,8 +25,9 @@ def test_one_wide_record_never_expands_the_following_rows(tmp_path, suffix, sep,
     lines = doc.content.splitlines()
     assert lines[0].count("|") == lines[1].count("|") == n + 1
     assert lines.count("| été |") == n - 1 - int(not first)
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load(path, max_cells=2 * n - 1)
+    short = doctwill.load(path, max_cells=2 * n - 1)
+    assert short.metadata["row_count"] == n and doc.content.startswith(short.content if first else "")
+    assert short.warnings == [f"Left out the rows from row {n + 1} on: max_cells ({2 * n - 1}) is reached."]
     xml = ET.fromstring(doctwill.convert(path, to="xml"))
     assert len(xml.findall(".//cell")) == 2 * n
     assert json.loads(doctwill.convert(path, to="json"))["content"] == doc.content
@@ -50,8 +51,7 @@ def test_a_written_empty_field_is_counted_and_quoted_commas_belong_to_their_cell
         "| 001 | a,b |",
         "|  | tail |  |",
     ]
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load_bytes("sample.csv", raw, max_cells=7)
+    assert doctwill.load_bytes("sample.csv", raw, max_cells=7).metadata["row_count"] == 2
     doc = doctwill.load_bytes("sample.csv", b"item,count\na,3\nb,4\n")
     assert "ragged_rows" not in doc.metadata
     assert doc.content == "| item | count |\n| --- | --- |\n| a | 3 |\n| b | 4 |"

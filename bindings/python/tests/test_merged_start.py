@@ -193,6 +193,30 @@ def test_an_empty_merged_cell_adds_no_column(kind, tmp_path):
     assert grid == [["Person", "Points"], ["Ben", "80.5"], ["Cleo", "70.5"]]
 
 
+def test_each_of_several_equal_rows_shows_its_merged_cell(tmp_path):
+    # OpenDocument stores equal rows once.
+    cells = table([None, "Person", "Points", "Time"], ["Ada", None, None, 12.25], ["Ben", None, None, None])
+    path = tmp_path / "report.ods"
+    path.write_bytes(ods(cells, [(1, 0, 1, 2), (2, 0, 2, 2)], (), (0,)))
+    with zipfile.ZipFile(path) as book:
+        text = book.read("content.xml").decode()
+    head, *rows = text.split("<table:table-row>")
+    names, ada, ben = (f"<table:table-row>{row}" for row in rows)
+    ada = ada.replace("table-row", 'table-row table:number-rows-repeated="4"', 1)
+    # A value that a file keeps below each of them
+    ada = ada.replace(
+        "<table:covered-table-cell>", '<table:covered-table-cell office:value-type="string">', 1
+    )
+    ada = ada.replace("></table:covered", "><text:p>LEAK</text:p></table:covered", 1)
+    with zipfile.ZipFile(path, "w") as book:
+        book.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        book.writestr("content.xml", head + names + ada + ben)
+    doc = doctwill.load(path)
+    assert doc.content.count("Ada") == doc.content.count("12.25") == 4 and doc.content.count("Ben") == 1
+    assert "LEAK" not in str(doc.to_dict()) + str(doctwill.ingest(path))
+    assert doc.metadata["hidden_content"] == {"cells": 4}
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_is_hidden_as_a_whole_stays_out(kind, tmp_path):
     cells = RESULTS | {(0, 1): "LEAK", (3, 0): "LEAK too"}
@@ -217,3 +241,63 @@ def test_a_value_below_a_merged_cell_stays_out(kind, tmp_path):
     doc, grid, passages = read(kind, tmp_path, cells, merges, rows=(2,), columns=(1,))
     assert grid[0] == ["Person", "", "", "", "System"] and [row[0] for row in grid[2:]] == ["", ""]
     assert "LEAK" not in passages + str(doc.to_dict())
+
+
+def calculated(path, ref, merged=None, hidden=None, kind="array"):
+    """A sheet whose cell B2 has a formula that fills `ref`, as the file says."""
+    file = io.BytesIO()
+    with pytest.importorskip("xlsxwriter").Workbook(file) as book:
+        sheet = book.add_worksheet("Report")
+        for row, line in enumerate(
+            (["Region", None, "Check", "Note"], ["x", None, None, "ok"], ["North", None, "own", "ok"])
+        ):
+            sheet.write_row(row, 0, line)
+        if merged:
+            sheet.merge_range(merged, "")
+        sheet.write_array_formula("B2:B2", '{=IF(A2="x","No","Yes")}', None, "No")
+        if hidden == "column":
+            sheet.set_column("B:B", None, None, {"hidden": True})
+        elif hidden:
+            sheet.set_row(1, None, None, {"hidden": True})
+    with zipfile.ZipFile(file) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            text = old.read(name)
+            if name.endswith("sheet1.xml"):
+                before = b'<f t="array" ref="B2">'
+                assert text.count(before) == 1
+                text = text.replace(before, f'<f t="{kind}" ref="{ref}">'.encode())
+            new.writestr(name, text)
+    (result,) = doctwill.ingest(path)
+    return result, "\n".join(chunk["text"] for chunk in result.chunks)
+
+
+@pytest.mark.parametrize(
+    "ref, merged, hidden, place",
+    [
+        ("B2", "B2:C2", "column", "C2"),
+        ("B2", "B2:B3", "row", "B3"),
+        ("B2:B3", "B2:C2", "column", "C2"),
+        ("B2:C2", "B2:C2", "column", "C2"),
+        ("B2:D2", "B2:C2", "column", "C2:D2"),
+        ("A1", "B2:C2", "column", "C2"),
+        ("A1", None, None, "B2"),
+        ("C3:A1", None, None, "B2"),
+        ("D9:E12", None, None, "B2"),
+        ("", None, None, "B2"),
+    ],
+)
+def test_an_array_formula_keeps_its_result_where_it_shows(ref, merged, hidden, place, tmp_path):
+    result, text = calculated(tmp_path / "report.xlsx", ref, merged, hidden)
+    assert (result.status, result.warnings) == ("ok", [])
+    formulas = [f for chunk in result.chunks for f in (chunk.get("program") or {}).get("formulas", ())]
+    told = {(f.get("range") or f["cell"], f["expression"]) for f in formulas}
+    assert told == {(place, '=IF(A2="x","No","Yes")')}
+    assert "No" in text
+
+
+@pytest.mark.parametrize("hidden, merged", [(None, None), ("column", "B2:C2"), ("row", "B2:B3")])
+@pytest.mark.parametrize("ref", ["A1", "A1:A9", "B2", "B1:B2"])
+def test_a_shared_formula_with_another_area_is_read(ref, hidden, merged, tmp_path):
+    result, text = calculated(tmp_path / "report.xlsm", ref, merged, hidden, 'shared" si="0')
+    assert (result.status, result.warnings) == ("ok", [])
+    assert 'IF(A2="x"' in text
