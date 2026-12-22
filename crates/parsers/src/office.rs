@@ -58,6 +58,8 @@ mod silent;
 mod slides;
 #[path = "office_strings.rs"]
 mod strings;
+#[path = "office_symbols.rs"]
+mod symbols;
 #[path = "office_text.rs"]
 mod text;
 pub(crate) use text::{comment_marker, note};
@@ -375,6 +377,7 @@ fn read(
             )?;
             exchange!(parts);
             skipped.append(&mut found.skipped);
+            skipped.extend(crate::symbol_fonts::left_out(&found.symbols.unknown));
             for name in found.lost {
                 skipped.push(format!("Left out {name}: it is missing or cannot be read."));
                 out.field("incomplete", true);
