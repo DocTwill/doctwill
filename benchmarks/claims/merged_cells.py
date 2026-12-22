@@ -4,7 +4,8 @@
 passages of doctwill.ingest() with cell addresses (`R1C3:R1C4=Spring`) or with rows (`North | Oslo | 101`), and lists of
 cells from structured output. `ties()` finds in them the pairs that merged_truth.py takes from the file itself. A cell of
 the output stands for a text of the file when their letters and digits are the same, or when the text is one part of a
-joined name (`2023 / Revenue`, `2023 - Revenue`, `2023.Revenue`, `Revenue: 101`).
+joined name (`2023 / Revenue`, `2023 - Revenue`, `2023.Revenue`, `Revenue: 101`). A cell that also holds a value from
+beyond the merged cell is no such name: there the reader ran several columns together.
 
 `copies()` writes the tables of the file in four ways: right with spans, right with repeated text, wrong with the text
 once and empty cells, wrong with the covered cells left out. `countable()` drops the pairs that a wrong copy would keep and
@@ -19,6 +20,7 @@ import re
 import sys
 from bisect import bisect_left
 from collections import Counter, defaultdict
+from itertools import islice
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -410,18 +412,22 @@ class Hits:
     """Where the wanted texts stand in one table."""
 
     def __init__(self, grid, find):
-        self.grid, self.filled, self.roofs, self.headings = grid, None, {}, {}
+        self.grid, self.filled, self.roofs, self.headings, self.lone = grid, None, {}, {}, None
         # key -> [(cell number, first word, last word)]: in the cells, and in the names before a value
         self.at, self.names = defaultdict(list), defaultdict(list)
         self.above = defaultdict(set)  # key -> cell numbers under a line that holds it
         self.several = set()  # rows with a joined name: each stands for several rows of the file
+        self.inside, self.title = {}, {}  # cell number -> all that stands in it, and in the names before it
         for i, cell in enumerate(grid.cells):
-            for k, a, b, joined in find(cell[4]):
+            if found := find(cell[4]):
+                self.inside[i] = found
+            for k, a, b, joined in found:
                 self.at[k].append((i, a, b))
                 if joined:
                     self.several.add(cell[0])
             if cell[5]:
-                for k, a, b, _ in find(cell[5]):
+                self.title[i] = find(cell[5])
+                for k, a, b, _ in self.title[i]:
                     self.names[k].append((i, a, b))
             if cell[6]:
                 for k, *_ in find(cell[6]):
@@ -429,6 +435,12 @@ class Hits:
 
     def of(self, keys, where):
         return {hit for k in keys for hit in where.get(k, ())}
+
+    def single(self):
+        """Whether the whole table is one cell with text: then it shows no rows and no columns."""
+        if self.lone is None:
+            self.lone = sum(1 for _ in islice((x for x in self.grid.cells if not empty(x[4])), 2)) < 2
+        return self.lone
 
     def reach(self, i, way, lenient):
         """The columns (rows) that cell i covers; in the lenient reading also the empty cells after it."""
@@ -460,10 +472,20 @@ class Hits:
         self.roofs[keys, way, lenient] = out
         return out
 
-    def tied(self, t, v, way, whole=True, lenient=False):
+    def tied(self, t, v, way, whole=True, lenient=False, apart=frozenset()):
         """How many times (a name ties V to T, V stands below or beside T). whole: V must lie inside T; else (for a false
         pair) it is enough that they overlap; but in a row that joins several rows of the file, a value of the row above
-        the label is no fault."""
+        the label is no fault. apart: the keys of the values on the other side of the merged cell's edge than V. A cell
+        that holds one of them besides T and V is no name: there the reader ran the columns (rows) together."""
+
+        def name(heads, found, a, b):
+            more = [
+                (x, y)
+                for k, x, y, _ in found
+                if k in apart and (y < a or x > b) and k not in v and k not in t
+            ]
+            return any(last < a and all(x <= last and first <= y for x, y in more) for first, last in heads)
+
         if not any(k in self.at or k in self.names for k in v):
             return 0, 0
         named, placed = set(), set()
@@ -473,29 +495,29 @@ class Hits:
         if not roof and not inside_t and not before and not above:
             return 0, 0
         test = all if whole else any
-        for i, a, _ in self.of(v, self.at):
+        for i, a, b in self.of(v, self.at):
             r0, c0, r1, c1 = self.grid.cells[i][:4]
             span, start = (range(c0, c1 + 1), r0) if way == "across" else (range(r0, r1 + 1), c0)
-            if i in above or any(b < a for b in inside_t.get(i, ())):
+            if i in above or i in inside_t and name(inside_t[i], self.inside[i], a, b) and not self.single():
                 named.add(i)
             elif way == "down" and not whole and r0 in self.several:
                 continue
             elif roof and test(roof.get(p, FAR) < start for p in span):
                 placed.add(i)
         # Both in the names before one value: `Spring / Sales R3C3=101` ties Sales to Spring.
-        for i, a, _ in self.of(v, self.names):
-            if any(b < a for b in before.get(i, ())):
+        for i, a, b in self.of(v, self.names):
+            if i in before and name(before[i], self.title[i], a, b):
                 named.add(self.grid.cells[i][5])
         return len(named), len(placed)
 
     def heading(self, t):
-        """Where T ends in cells and in the names before values (cell -> its last words), and the cells below a line with
-        T."""
+        """Where T stands in cells and in the names before values (cell -> its first and last words), and the cells below a
+        line with T."""
         if (known := self.headings.get(t)) is None:
             inside, before = {}, {}
             for where, out in ((self.at, inside), (self.names, before)):
-                for i, _, b in self.of(t, where):
-                    out.setdefault(i, []).append(b)
+                for i, a, b in self.of(t, where):
+                    out.setdefault(i, []).append((a, b))
             known = self.headings[t] = inside, before, {i for k in t for i in self.above.get(k, ())}
         return known
 
@@ -530,10 +552,10 @@ def counter(hits, lenient=False):
             holders[keys] = set().union(*(by.get(k, ()) for k in keys))
         return holders[keys]
 
-    def times(t, v, way, whole):
-        k = t, v, way, whole
+    def times(t, v, way, whole, apart=frozenset()):
+        k = t, v, way, whole, apart
         if k not in known:
-            found = [hits[n].tied(t, v, way, whole, lenient) for n in holding(t) & holding(v)]
+            found = [hits[n].tied(t, v, way, whole, lenient, apart) for n in holding(t) & holding(v)]
             known[k] = sum(x[0] for x in found), sum(x[1] for x in found)
         return known[k]
 
@@ -544,19 +566,27 @@ def ties(hits, good, bad, lenient=False):
     """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
     times = counter(hits, lenient)
 
-    def mark(rows, right):
-        left, out = {}, []
+    def mark(rows, others, right):
+        merges, values = defaultdict(set), defaultdict(set)
+        for p in rows:
+            merges[p.sign].add((p.merge, p.way))
+        for p in others:  # what stands on the other side of the edge of the same merged cell
+            values[p.merge, p.way] |= p.v | (p.w or frozenset())
+        sets, left, out = {}, {}, []
         for p in rows:
             if p.sign not in left:
-                named, placed = times(p.t, p.v, p.way, right)
+                mine = frozenset(merges[p.sign])
+                if mine not in sets:  # one set for all pairs of a merged cell
+                    sets[mine] = frozenset().union(*(values.get(m, ()) for m in mine))
+                named, placed = times(p.t, p.v, p.way, right, sets[mine])
                 if right and p.w is not None:  # by its place V counts only with the value of the first column
-                    placed = min(placed, sum(times(p.t, p.w, p.way, True)))
+                    placed = min(placed, sum(times(p.t, p.w, p.way, True, sets[mine])))
                 left[p.sign] = named + placed
             out.append(left[p.sign] > 0)
             left[p.sign] -= 1
         return out
 
-    return mark(good, True), mark(bad, False)
+    return mark(good, bad, True), mark(bad, good, False)
 
 
 # ---------------------------------------------------------------------------------------------- the copies of the file

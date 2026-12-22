@@ -242,6 +242,57 @@ def test_names_joined_with_spaces():
         assert cells.judged(markdown([top, ["a", "b", "c"]]), good, bad)[0] == kept
 
 
+def test_columns_that_a_reader_ran_together_show_no_pair():
+    texts = [x[4] for x in HEAD + BODY]
+    # The whole table in one cell shows nothing: neither a pair nor a false one, whatever the order of its texts.
+    for order in (texts, texts[::-1], sorted(texts)):
+        assert judge(f"| {'  '.join(order)} |\n|---|") == (set(), set())
+        assert judge(json.dumps([[1, 1, [[0, 0, 1, 1, " ".join(order)]]]]), "structured") == (set(), set())
+    # Nor a header whose two groups stand in one cell: Spring stands before Orders there as it does before Costs.
+    body = [["North", "Oslo", "101 102 103 104"], ["South", "Rome", "301 302 303 304"]]
+    kept, false = judge(markdown([["Branch", "Branch", "Spring Autumn Sales Costs Orders Refunds"], *body]))
+    assert not {"Spring>Costs", "Autumn>Refunds"} & kept
+    assert not {"Spring>Orders", "Autumn>Costs"} & false
+    # A cell with one group and nothing from beside it shows what the merged cell covers.
+    body = [["North", "Oslo", "101 102", "103 104"], ["South", "Rome", "301 302", "303 304"]]
+    kept, false = judge(
+        markdown([["Branch", "Branch", "Spring Sales Costs", "Autumn Orders Refunds"], *body])
+    )
+    assert {"Spring>Costs", "Autumn>Refunds"} <= kept
+    assert not {"Spring>Orders", "Autumn>Costs"} & false
+    # A value from beside the merged cell alone with its text is a false pair, as before.
+    body = [["North", "Oslo", *values(1)], ["South", "Rome", *values(3)]]
+    slipped = ["Branch", "Branch", "Sales", "Spring Costs", "Spring Orders", "Autumn Refunds"]
+    assert judge(markdown([slipped, *body]))[1] == {"Spring>Orders"}
+
+
+@pytest.mark.parametrize("mark", [" / ", " - ", ".", " "])
+def test_a_heading_between_the_two_is_a_part_of_the_name(mark):
+    # Year stands over First and Second, First over b1 and b2: `Year / First / b2` ties b2 to both.
+    rows = [(0, 0, 1, 4, "Year"), (0, 4, 1, 1, "Note"), (1, 0, 1, 2, "First"), (1, 2, 1, 2, "Second")]
+    rows += [(1, 4, 1, 1, "more")] + [(2, c, 1, 1, t) for c, t in enumerate(("b1", "b2", "c1", "c2", "d1"))]
+    rows += [(3, c, 1, 1, str(n)) for c, n in enumerate((11, 12, 13, 14, 15))]
+    found = truth.Table("t", 4, 5, [truth.Cell(*x) for x in rows])
+    good, bad = truth.pairs([found])
+    assert [p.texts[:2] for p in good] == [
+        ["Year", "b2"],
+        ["Year", "Second"],
+        ["First", "b2"],
+        ["Second", "c2"],
+    ]
+    top = [
+        ["Year", "First", "b1"],
+        ["Year", "First", "b2"],
+        ["Year", "Second", "c1"],
+        ["Year", "Second", "c2"],
+    ]
+    top = [mark.join(x) for x in (*top, ["Note", "more", "d1"])]
+    assert cells.judged(markdown([top, ["11", "12", "13", "14", "15"]]), good, bad) == (
+        [True] * 4,
+        [False] * len(bad),
+    )
+
+
 def test_a_name_is_not_a_part_of_a_longer_word():
     body = REPEATED.replace("| Spring | Spring |", "| Springfield | Offspring Spring |")
     assert "Spring>Costs" not in judge(body)[0]

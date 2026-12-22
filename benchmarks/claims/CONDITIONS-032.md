@@ -474,8 +474,9 @@ is dated where it stands.
       - *Joined names* count with a sign between the parts (`2023 / Revenue`) or with a space (`2023 Revenue`), which is
         how `ingest()` joins the headings of a worksheet, also before the value itself (`2023 Revenue: 10`; this form and
         the limit of 5,000 below were added here at 23:51, before any total too). With a space, every word before the
-        heading must come from cells of the file near it, and what follows must as well, or hold a number. No other
-        reader that we saw joins with a space, so this helps DocTwill alone.
+        heading must come from cells of the file near it, and what follows must as well, or hold a number. In Office
+        files no other reader that we saw joins with a space, so there this helps DocTwill alone (corrected on 23
+        December, 01:14: on PDF, Docling, Xberg and PyMuPDF4LLM put a heading and a value into one cell with a space too).
       - *The second condition* takes the value of the first column (row) that stands nearest to the pair's own value, no
         longer the first one below the heading, which can stand far away in another table of the output.
       - *Parts of a table.* A value below a later cell that is merged over the same columns, or over more, belongs to
@@ -499,6 +500,15 @@ is dated where it stands.
       did not know two ways in which a worksheet shows a number: with signs of its format between the digits (8809 as
       `88-09`), and rounded as Excel does it, to 15 digits first (76.349999999999994 as `76.4`). Both are the number "as
       its number format shows it", so the rule stays as it was. All XLSX and XLSM files were then counted again.
+    - *Several columns in one cell, added on 23 December, 01:14, before any total of any reader:* a tie inside one cell
+      does not count when the cell also holds a value from the other side of the merged cell's edge. There the reader ran
+      the columns together, and nothing shows which value belongs to which heading; for the same reason it is no false
+      pair either. A table written as one single cell shows neither pairs nor false pairs. A second program, written
+      apart from ours, found the need for this: Docling writes some PDF tables as one cell, and our program had kept every
+      pair in them. Docling and Xberg also write a table inside a cell of a DOCX file as the running text of that cell.
+      This lowers Docling on PDF (by 13 points on the 100 made-up PDFs), and Docling and Xberg on DOCX by less than half
+      a point; on the files on which we tried it, no other value moved by a tenth of a point. Every file was then counted
+      again with the changed program.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
