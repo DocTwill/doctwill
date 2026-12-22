@@ -129,14 +129,21 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing, titles=()):
+def in_runs(path, count, years, *, size, step, missing, titles=(), below=""):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
     Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
-    stand above it."""
+    stand above it, and `below` stands below them, but is painted after the first one."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     page.setFont("Helvetica-Bold", 20)
     for i, title in enumerate(titles, 1):
-        page.drawString(40, 730 + 24 * (len(titles) - i), title)
+        if below:
+            page.setFont("Helvetica-Bold", 15)
+            page.drawCentredString(306, 736 + 18 * (len(titles) - i), title)
+        else:
+            page.drawString(40, 730 + 24 * (len(titles) - i), title)
+        if below and i == 1:
+            page.setFont("Helvetica-Oblique", 7)
+            page.drawCentredString(306, 722, below)
     page.setFont("Helvetica", size)
     towns = ["Aldby", "Barrow on Sea", "Corley", "Denham Green", "Elsdon", "Formby upon Water", "Garton"]
     rows = [["", *years]]
@@ -195,6 +202,20 @@ def test_a_numbered_title_of_several_lines_leaves_the_rows_whole(tmp_path, lines
     assert tables(doc.content) == [rows]
     heads = [line for line in doc.content.split("\n") if line.startswith("#")]
     assert [head.lstrip("# ") for head in heads] == [" ".join(titles)]
+
+
+@pytest.mark.parametrize("lines", [2, 3, 4])
+def test_a_line_painted_within_a_title_leaves_the_rows_whole(tmp_path, lines):
+    path = tmp_path / "titled.pdf"
+    titles = ["Debts of the Towns", "Northern and Southern Districts", "Reported by the Clerks", "of the Bank"][:lines]
+    below = "All sums in thousands of crowns"
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, titles=titles, below=below)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content) == [rows]
+    heads = [line for line in doc.content.split("\n") if line.startswith("#")]
+    assert [head.lstrip("# ") for head in heads] == [" ".join(titles)]
+    assert doc.content.count(below) == 1
 
 
 def test_only_the_table_is_read_in_the_order_of_its_rows(tmp_path):
