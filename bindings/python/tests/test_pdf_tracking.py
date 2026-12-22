@@ -106,7 +106,7 @@ def test_letters_of_a_font_with_two_bytes_a_glyph(tmp_path):
         # moves of two sizes between letters, none of them clearly a word gap
         (b"(A)-180(B)-300(C)-180(D)-300(E)-180(F)", "A B C D E F"),
         # a leader of dots, signs and no letters
-        (b"(Data)-300(.)-300(.)-300(.)-300(.)-300(.)-1500(12)", "Data . . . . . 12"),
+        (b"(Data)-300(.)-300(.)-300(.)-300(.)-300(.)-1500(1.2)", "Data . . . . . 1.2"),
         # a row of a font table: cells of signs at one pitch, a blank cell first
         (b"( )-651(+)-651(=)-651(~)-651(;)-651(:)-651(!)", "+ = ~ ; : !"),
         # cells of a row at one pitch, a space inside two of them

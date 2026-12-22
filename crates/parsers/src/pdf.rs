@@ -434,7 +434,10 @@ fn page_text(
                 out.block(title, Kind::Caption, Source::Page { page }, None)?;
             }
             let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
-            out.block(text, kind, Source::Page { page }, level)?;
+            match kind {
+                Kind::Text => written(out, text, page)?,
+                _ => out.block(text, kind, Source::Page { page }, level)?,
+            }
         }
         if let Some(rect) = location {
             for block in first..out.doc.blocks.len() {
@@ -443,6 +446,13 @@ fn page_text(
         }
     }
     Ok(())
+}
+
+/// Write a paragraph of a page. The entries of its contents have a tab for their leaders.
+fn written(out: &mut Builder, text: &str, page: usize) -> Result<()> {
+    let brief = doctwill_pdf::pipeline::converters::brief(text);
+    let text = brief.as_deref().unwrap_or(text);
+    out.block(text, Kind::Text, Source::Page { page }, None)
 }
 
 // Emit a page which was read in paint order.
@@ -475,7 +485,7 @@ fn painted_page(
                     continue;
                 }
                 tracker.text(&text);
-                out.block(&text, Kind::Text, source.clone(), None)?;
+                written(out, &text, page)?;
             }
             Body::Heading(text, level) => {
                 let text = match desk.take(&text, Some(rect)) {
@@ -539,7 +549,7 @@ fn ruled_page(
                 Some(rest) => rest,
             };
             tracker.text(&s);
-            out.block(&s, Kind::Text, Source::Page { page }, None)?;
+            written(out, &s, page)?;
         }
         for block in idx..out.doc.blocks.len() {
             bbox(boxes, block, rect, height);

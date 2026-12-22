@@ -97,7 +97,7 @@ fn page(text: &str) -> Option<(&str, Option<u32>)> {
     }
     let rest = title.trim_end_matches(['-', '\u{2010}', '\u{2011}', '–']);
     let title = rest.trim_end_matches(char::is_alphanumeric);
-    let near = title.chars().rev();
+    let near = title.chars().rev().filter(|&c| c != '*');
     let mut near = near.take_while(|&c| c.is_whitespace() || sign(c).is_some());
     let mut row = Row::default();
     let leads = title.contains(char::is_alphanumeric) && near.any(|c| row.goes_on(c));
@@ -130,9 +130,123 @@ pub fn listed<T: AsRef<str>>(lines: impl Iterator<Item = T>) -> bool {
     entries * 2 > all && falls * FALLS <= entries
 }
 
+/// A text with a tab for the leaders before the number of a page, as a Word file has its contents.
+/// None if no line of it ends with such a number. A line to write on ("____ 12") stays.
+pub fn brief(text: &str) -> Option<String> {
+    let ends = |line: &str| entry(line.trim_end_matches('*'));
+    if !text.lines().any(ends) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let mut from = 0;
+        if ends(line) {
+            // Where the signs and blanks before a letter begin, and the row that they are.
+            let (mut start, mut row) = (0, Row::default());
+            for (at, c) in line.char_indices() {
+                if sign(c).is_some() || c.is_whitespace() || c == '*' {
+                    row.goes_on(if c == '*' { ' ' } else { c });
+                    continue;
+                }
+                let number = c.is_numeric() || !line[at..].contains(char::is_whitespace);
+                if row.whole() && number && !line[start..at].contains('_') {
+                    let (ends, begins) = emphasis(&line[..start], &line[start..at]);
+                    out.push_str(&line[from..start]);
+                    out.push_str(&ends);
+                    out.push('\t');
+                    out.push_str(&begins);
+                    from = at;
+                }
+                (start, row) = (at + c.len_utf8(), Row::default());
+            }
+        }
+        out.push_str(&line[from..]);
+    }
+    Some(out)
+}
+
+/// The asterisks in a row of leaders: those that end the emphasis of the title before it, and those
+/// that begin the one of the number. The ones around leaders alone go with them.
+fn emphasis(title: &str, row: &str) -> (String, String) {
+    let (mut open, mut last) = (false, ' ');
+    for c in title.chars() {
+        open ^= c == '*' && last != '*';
+        last = c;
+    }
+    let (mut ends, mut begins) = (String::new(), String::new());
+    let mut rest = row;
+    while let Some(at) = rest.find('*') {
+        let before = rest[..at].chars().last().unwrap_or(last);
+        let behind = rest[at..].trim_start_matches('*');
+        let signs = &rest[at..rest.len() - behind.len()];
+        if open && !before.is_whitespace() {
+            open = false;
+            if begins.is_empty() {
+                ends.push_str(signs);
+            }
+            begins.clear();
+        } else if behind.starts_with(char::is_whitespace) {
+            // A sign of a note behind the title.
+            ends.push_str(signs);
+        } else {
+            open = true;
+            begins.push_str(signs);
+        }
+        rest = behind;
+    }
+    (ends, begins)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{entry, leaders, listed, values};
+    use super::{brief, entry, leaders, listed, values};
+
+    #[test]
+    fn a_tab_stands_for_the_leaders_of_an_entry() {
+        for (text, want) in [
+            ("1.1 The Flood ........ 12", "1.1 The Flood\t12"),
+            ("The Flood. . . . . . .xii", "The Flood\txii"),
+            ("**The Flood ........ 12**", "**The Flood\t12**"),
+            ("*The Flood ........* 12", "*The Flood*\t12"),
+            ("**3. The Flood**........ 12", "**3. The Flood**\t12"),
+            ("The Flood* ........ 12", "The Flood*\t12"),
+            ("The Flood ........ **12**", "The Flood\t**12**"),
+            ("*The Flood ........* **12**", "*The Flood*\t**12**"),
+            ("**The** Flood **........** 12", "**The** Flood\t12"),
+            (
+                "The Flood ...... **12** *The Mill ......* 14",
+                "The Flood\t**12** *The Mill*\t14",
+            ),
+            ("はじめに …… 3", "はじめに\t3"),
+            ("The Flood ........ A-3", "The Flood\tA-3"),
+            (
+                "The Flood ........ 12 The Mill ...... 14",
+                "The Flood\t12 The Mill\t14",
+            ),
+            (
+                "Contents\nThe Flood ........ 12\nNo. ...... of",
+                "Contents\nThe Flood\t12\nNo. ...... of",
+            ),
+        ] {
+            assert_eq!(brief(text).as_deref(), Some(want));
+        }
+        for text in [
+            "Revenue ........ 1,204",
+            "He waited ...... for 12 days",
+            "The Flood 12",
+            "",
+            "......",
+        ] {
+            assert_eq!(brief(text), None, "{text}");
+        }
+        assert_eq!(
+            brief("Signed ________ 12").as_deref(),
+            Some("Signed ________ 12")
+        );
+    }
 
     #[test]
     fn values_stand_behind_leaders() {

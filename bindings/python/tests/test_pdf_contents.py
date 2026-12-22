@@ -1,5 +1,7 @@
 """Tables of contents of a PDF: each entry stands by itself, with its title and the number of its page."""
 
+import re
+
 import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
@@ -21,6 +23,11 @@ def entry(title, number, room=RIGHT - LEFT):
     return f"{title} {'.' * int(room / width('.', FONT, SIZE))} {number}"
 
 
+def brief(lines):
+    """The entries as they are read, with a tab for their leaders."""
+    return [re.sub(r" \.{5,} ", "\t", line) for line in lines]
+
+
 def page(path, lines, step=14.0):
     canvas = Canvas(str(path / "a.pdf"), invariant=1)
     canvas.setFont(FONT, SIZE)
@@ -32,12 +39,12 @@ def page(path, lines, step=14.0):
 
 def test_the_number_of_a_page_can_have_two_parts(tmp_path):
     lines = [entry(title, number) for title, number in zip(TITLES, ("S-1", "S-4", "S-12", "S-45"))]
-    assert page(tmp_path, lines) == lines
+    assert page(tmp_path, lines) == brief(lines)
 
 
 def test_an_entry_can_begin_with_a_small_letter(tmp_path):
     lines = [entry(title, 10 * i) for i, title in enumerate(["set_mill.cgi", "wheel.cgi", "flood.cgi"], 1)]
-    assert page(tmp_path, lines) == lines
+    assert page(tmp_path, lines) == brief(lines)
 
 
 def test_a_text_goes_on_below_a_row_of_points(tmp_path):
@@ -50,10 +57,23 @@ def test_a_text_goes_on_below_a_row_of_points(tmp_path):
 def test_words_below_each_other_are_no_columns_of_contents(tmp_path, numbers):
     # "The" stands at the beginning of each entry, and so do the second words.
     lines = [entry(title, number) for title, number in zip(TITLES, numbers)]
-    assert page(tmp_path, lines) == lines
+    assert page(tmp_path, lines) == brief(lines)
 
 
-SECTIONS = ["Mills", "Dams", "Floods", "Ovens", "Bread", "Boats", "Nets", "Roofs", "Barns", "Wells", "Roads", "Tolls"]
+SECTIONS = [
+    "Mills",
+    "Dams",
+    "Floods",
+    "Ovens",
+    "Bread",
+    "Boats",
+    "Nets",
+    "Roofs",
+    "Barns",
+    "Wells",
+    "Roads",
+    "Tolls",
+]
 
 
 def test_two_columns_of_contents_are_read_one_after_the_other(tmp_path):
@@ -64,7 +84,7 @@ def test_two_columns_of_contents_are_read_one_after_the_other(tmp_path):
         for i, line in enumerate(column):
             canvas.drawString(x, 700 - 14 * i, line)
     canvas.save()
-    assert blocks(tmp_path) == entries
+    assert blocks(tmp_path) == brief(entries)
 
 
 def test_the_fields_of_an_entry_can_be_painted_one_by_one(tmp_path):
@@ -81,4 +101,17 @@ def test_the_fields_of_an_entry_can_be_painted_one_by_one(tmp_path):
         canvas.drawRightString(RIGHT, y, page)
         want.append(f"{number} {title} {points} {page}")
     canvas.save()
-    assert blocks(tmp_path) == want
+    assert blocks(tmp_path) == brief(want)
+
+
+def test_a_long_row_of_points_becomes_a_tab(tmp_path):
+    # The form that contents have in a Word file.
+    lines = [f"{i} {title} {'.' * 60} {4 * i}" for i, title in enumerate(TITLES, 1)]
+    assert page(tmp_path, lines) == [f"{i} {title}\t{4 * i}" for i, title in enumerate(TITLES, 1)]
+
+
+def test_the_points_of_a_price_list_stay(tmp_path):
+    lines = [
+        f"{title} {'.' * 40} {price}" for title, price in zip(TITLES, ("3.50", "1,204", "12.80", "0.75"))
+    ]
+    assert page(tmp_path, lines) == lines
