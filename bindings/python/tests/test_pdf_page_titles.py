@@ -246,6 +246,32 @@ def test_every_line_of_an_item_that_the_tags_call_a_heading_is_the_item(tmp_path
     assert content.startswith(f"- **{items[0]}**\n- **{items[1]}**\n\n# Harbour\n")
 
 
+@pytest.mark.parametrize("size", [10, 14])
+def test_a_numbered_title_that_the_tags_call_an_item_is_a_title(tmp_path, size):
+    """Word writes a numbered title that has no style of its own as an item. One with a sign and one
+    right below another one stay items."""
+
+    def item(y, sign, words):
+        label = ("Lbl", [(45, y, size, True, sign)])
+        return "L", [("LI", [label, ("LBody", [(45 + 2.2 * size, y, size, True, words)])])]
+
+    titles = [("2.1.", "Terms of the port"), ("2.2.", "Letters for the mills")]
+    page = [
+        paragraph(750, 4),
+        item(690, *titles[0]),
+        paragraph(665, 4),
+        item(605, *titles[1]),
+        paragraph(580, 4),
+        item(520, "\\225", "Bread for the villages"),
+        paragraph(495, 4),
+        *(item(435 - 1.3 * size * n, f"3.{n + 1}.", words) for n, words in enumerate(ROWS)),
+        paragraph(330, 4),
+    ]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    found = [line.lstrip("# ") for line in content.split("\n") if line.startswith("#")]
+    assert found == [" ".join(title) for title in titles]
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]

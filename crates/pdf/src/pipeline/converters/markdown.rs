@@ -1511,9 +1511,17 @@ impl MarkdownOutputConverter {
                     lines_end =
                         self.end_of_lines(&sorted, &places, &own_lines, left_out, idx, body);
                     let runs = (idx..lines_end).filter(|&i| !left_out(i));
+                    let shown =
+                        |i: &usize| !left_out(*i) && !sorted[*i].span.text.trim().is_empty();
+                    let titled = || {
+                        let line = runs.clone().map(|i| &sorted[i].span);
+                        let below = (lines_end..sorted.len()).find(shown);
+                        let below = below.map(|i| &sorted[i].span);
+                        !items.contains(idx) && sections::titled(line, below)
+                    };
                     // An item of a list is no title, however large its letters are.
                     item = rest
-                        || has_item_role(span)
+                        || has_item_role(span) && !titled()
                         || marks::signed(&span.span.text)
                         || marks.at(&sorted, idx).is_some()
                         || lists::behind_sign(&sorted, idx)
@@ -1533,8 +1541,6 @@ impl MarkdownOutputConverter {
                         level.map(|level| tagged.unwrap_or(level))
                     });
                     // Blanks behind its last word belong to the next line.
-                    let shown =
-                        |i: &usize| !left_out(*i) && !sorted[*i].span.text.trim().is_empty();
                     title_end = (idx..lines_end).rev().find(shown).map_or(0, |i| i + 1);
                 }
                 // A line that goes on from one that is no title is none either.

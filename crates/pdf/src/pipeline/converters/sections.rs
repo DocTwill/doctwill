@@ -183,6 +183,25 @@ pub(super) fn beside(spans: &[&OrderedTextSpan], at: usize) -> Option<(usize, St
     (alike && level).then(|| (next, line()))
 }
 
+/// Whether a line, with the lines that go on from it, is the numbered title of a section and not the
+/// item of a list: all of its letters are bold or large, and those of the text `below` are not. Word
+/// calls a title an item where it has a number and no style of its own.
+pub(super) fn titled<'a>(
+    line: impl Iterator<Item = &'a TextSpan>,
+    below: Option<&TextSpan>,
+) -> bool {
+    let (mut text, mut size, mut bold) = (String::new(), f32::MAX, true);
+    for run in line.filter(|run| !run.text.trim().is_empty()) {
+        bold &= run.font_weight.is_bold();
+        size = size.min(run.font_size);
+        text.push_str(run.text.trim());
+        text.push(' ');
+    }
+    let other =
+        |below: &TextSpan| bold && !below.font_weight.is_bold() || size >= 1.2 * below.font_size;
+    below.is_none_or(other) && numbered_title(&text).is_some()
+}
+
 /// Whether a run begins the numbered title of a section and cannot go on with a title above it.
 pub(super) fn opens(spans: &[&OrderedTextSpan], at: usize) -> bool {
     depth(&spans[at].span.text).is_some()
