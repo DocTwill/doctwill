@@ -85,6 +85,7 @@ impl Labels {
 pub(super) struct Printed {
     pub header: bool,
     pub text: String,
+    pub size: f32,
     rect: Rect,
     row: Option<String>,
     count: bool,
@@ -207,6 +208,7 @@ impl Printed {
                 return Some(Self {
                     header,
                     text: text.to_owned(),
+                    size: run.font_size,
                     rect: run.bbox,
                     row: split.then(|| row.text.clone()),
                     count,
@@ -226,6 +228,7 @@ impl Printed {
         (named || value(&text) == Some(page + 1)).then(|| Self {
             header,
             text,
+            size: row.size,
             rect: folio.rect,
             row: Some(row.text.clone()),
             count: false,

@@ -176,6 +176,12 @@ fn value(number: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
+/// The large number of an activity or a chapter, which counts on too. Only a
+/// page that has its own number at its foot tells it from that.
+fn exercise(number: &str, size: f32, text: f32, page: usize) -> bool {
+    size > NOT_LARGER * text && value(number) != Some(page + 1)
+}
+
 /// The number in a line that is only a page number, perhaps with its word and the count of the pages.
 pub(crate) fn page_number(line: &str) -> Option<usize> {
     FOLIO.is_match(line).then(|| value(line)).flatten()
@@ -340,7 +346,7 @@ impl<'a> Row<'a> {
     fn cue(
         &self,
         wide: f32,
-        (page, only): (usize, bool),
+        (page, only, numbered): (usize, bool, bool),
         again: &[Copy],
         margins: &Margins,
     ) -> Option<Cue> {
@@ -365,7 +371,8 @@ impl<'a> Row<'a> {
         // list or of the head, unless it is the number of its page.
         let year = text.parse::<usize>();
         let year = year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1);
-        if cue.said || FOLIO.is_match(text) && !(year && !cue.counts) {
+        let exercise = numbered && self.bare() && exercise(text, self.size, wide, page);
+        if cue.said || FOLIO.is_match(text) && !(year && !cue.counts) && !exercise {
             // A number that stays the same from page to page stands at an
             // axis or over a column. A page number counts on.
             cue.again = cue.said || cue.counts;
@@ -1288,6 +1295,17 @@ impl Furniture {
             return found;
         };
         let pitch = pitch(&rows, body);
+        // The sheet already has a folio at its foot. A changing heading
+        // above its own text and a value above that footer are independent
+        // of the sheet number. Leave ordinary running lines alone.
+        let read = |r: &&Row| r.text.chars().any(char::is_alphanumeric);
+        let own = |r: &Row| {
+            r.y - visible.y <= BAND * height
+                && FOLIO.is_match(&r.text)
+                && value(&r.text) == Some(page + 1)
+        };
+        let numbered =
+            !placed && (rows.iter().rev().find(read).is_some_and(own) || tagged.iter().any(own));
         // A printed counter is independent of the other words on the line,
         // even on a page too sparse to tell a running title from a heading.
         // Placed graphics are inserted at the first lower block in
@@ -1299,23 +1317,14 @@ impl Furniture {
                 .filter_map(|header| {
                     folios::Printed::find(&rows, visible, pitch, page, labels, margins, header)
                 })
+                .filter(|p| !(p.header && numbered && exercise(&p.text, p.size, body, page)))
                 .collect();
         }
         // A run without a letter or a digit draws a line, and is none.
-        let rows: Vec<Row> = rows
-            .into_iter()
-            .filter(|r| r.text.chars().any(char::is_alphanumeric))
-            .collect();
-        let Some(last) = rows.last() else {
+        let rows: Vec<Row> = rows.into_iter().filter(|r| read(&r)).collect();
+        if rows.is_empty() {
             return found;
-        };
-        // The sheet already has a folio at its foot. A changing heading
-        // above its own text and a value above that footer are independent
-        // of the sheet number. Leave ordinary running lines alone.
-        let numbered = !placed
-            && last.y - visible.y <= BAND * height
-            && FOLIO.is_match(&last.text)
-            && value(&last.text) == Some(page + 1);
+        }
         let headings: Vec<_> = rows
             .windows(2)
             .take(FEW)
@@ -1329,7 +1338,7 @@ impl Furniture {
         // with a picture, can have a title and no text.
         let few = rows.len() < MIN_ROWS;
         let wide = text.map_or(body, |t| if few { t } else { t.max(body) });
-        let cue = |r: &Row| r.cue(wide, (page, only), &again, margins);
+        let cue = |r: &Row| r.cue(wide, (page, only, numbered), &again, margins);
         let sides = OnceCell::new();
         let joined = |a: &Row, b: &Row, last: bool| {
             let at = |r: &Row| r.y + 0.3 * r.size;

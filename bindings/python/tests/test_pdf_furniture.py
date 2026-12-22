@@ -1351,3 +1351,28 @@ def test_the_foot_below_a_table_that_goes_on_leaves(tmp_path):
     assert doc.content.count("harbour.example") == 1
     assert not any(f"{n}/5" in doc.content for n in range(1, 6))
     assert all(f"Corridor {n}.41 between the flats" in doc.content for n in range(1, 6))
+
+
+@pytest.mark.parametrize("beside", ["", "Harbour lamps"])
+@pytest.mark.parametrize("tagged", [False, True])
+def test_the_number_of_an_exercise_is_no_page_number(tmp_path, beside, tagged):
+    # It counts on from page to page too, alone or on the line of a title, and
+    # each page has its number at its foot, perhaps with a tag that says so.
+    path = tmp_path / "exercises.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica-Bold", 20)
+        if n > 1:
+            page.drawString(72, 740, beside)
+            page.drawString(500, 740, str(n - 1))
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        if tagged:
+            page._code.append("/Artifact <</Type /Pagination /Subtype /Footer>> BDC")
+        page.drawString(300, 36, str(n))
+        if tagged:
+            page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == [(n, "footer", str(n)) for n in range(1, 7)]
