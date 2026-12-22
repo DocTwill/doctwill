@@ -8,6 +8,7 @@ OUT.texts/XX/TEXT_SHA.gz the output. The settings of every reader are those of b
     markdown    what the reader hands to a language model
     structured  its tables as data (worker.py --tables): DocTwill, Docling, Xberg
     xhtml       Tika with the handler that writes XHTML in place of plain text; nothing else differs
+    html        PyMuPDF4LLM with its option table_output="html": tables with spans in place of pipe tables
     both        Docling only: its Markdown (text_sha) and its tables as data (tables_sha) from one conversion
     passages    doctwill.ingest(): [[kind, text], ...], one for each passage of Document.records()
 
@@ -103,6 +104,18 @@ def xhtml(threads):
     return convert
 
 
+def html():
+    """worker.py's PyMuPDF4LLM, with the option that writes tables as HTML."""
+    import worker
+
+    worker.converter("pymupdf4llm", False)  # for its limit of threads
+    import pymupdf4llm
+
+    return lambda path: pymupdf4llm.to_markdown(
+        str(path), use_ocr=False, show_progress=False, table_output="html"
+    )
+
+
 def threads_of_docling(threads):
     """worker.py asks for four threads. Here every process gets the number it was started with, as in the stored run."""
     from docling.datamodel import accelerator_options as place
@@ -159,6 +172,8 @@ def child(engine, form, threads):
         convert = both()
     elif form == "xhtml":
         convert = xhtml(threads)
+    elif form == "html":
+        convert = html()
     else:
         import worker
 
@@ -254,7 +269,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("engine")
-    parser.add_argument("form", choices=("markdown", "structured", "both", "xhtml", "passages"))
+    parser.add_argument("form", choices=("markdown", "structured", "both", "xhtml", "html", "passages"))
     parser.add_argument("list", type=Path)
     parser.add_argument("out")
     parser.add_argument("--shard", default="0/1")

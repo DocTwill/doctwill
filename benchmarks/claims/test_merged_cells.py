@@ -1254,6 +1254,25 @@ def test_the_sums_are_means_over_files_with_intervals_over_makers(tmp_path):
     assert made["closed"]["both"]["xberg"]["value"] == 1 and made["open"]["both"]["docling"]["value"] == 1 / 3
 
 
+def test_the_readers_whose_tables_are_counted_as_data():
+    pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    assert module.readers("pdf", module.OFFERS_TABLES) == ["doctwill", "docling", "xberg", "pymupdf4llm"]
+    assert module.readers("docx", module.OFFERS_TABLES) == ["doctwill", "docling", "xberg"]
+
+
+def test_html_of_pymupdf4llm_differs_from_its_markdown_only_in_the_tables(monkeypatch):
+    calls = []
+    fake = SimpleNamespace(to_markdown=lambda path, **options: calls.append((path, options)))
+    monkeypatch.setitem(sys.modules, "pymupdf4llm", fake)
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "engines")
+    monkeypatch.delenv("DOCTWILL_BENCH_ORT_THREADS", raising=False)
+    importlib.import_module("worker").converter("pymupdf4llm")(Path("a.pdf"))
+    importlib.import_module("merged_read").html()(Path("a.pdf"))
+    (path, usual), (again, asked) = calls
+    assert path == again == "a.pdf" and asked == usual | {"table_output": "html"}
+
+
 def test_a_file_that_a_reader_never_got_stops_the_sums(tmp_path):
     files = [("a" * 63 + d, "one", ["across"], {"doctwill": "1"}) for d in "01"]
     module, _ = summed(tmp_path, files)

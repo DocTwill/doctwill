@@ -447,8 +447,15 @@ is dated where it stands.
       table that marks no span, an empty cell is read as if it held the text of the nearest filled cell to its left (for
       labels: above it), with the false pairs that this makes. The results page gives the order of the readers in both.
       If another reader is first in the second count, every text that shows the column says so.
-    - **Structured output,** on the results page only: the same count on the tables that DocTwill
-      (`include_table_cells=True`), Docling and Xberg offer to programs. The other readers have none.
+    - **Structured output,** on the results page: the same count on the tables that DocTwill (`include_table_cells=True`),
+      Docling and Xberg offer to programs, and on PDF also on the output of PyMuPDF4LLM when it is asked for tables as
+      HTML (`table_output="html"`), which has spans. Tika and MarkItDown have no such form. The column itself stays with
+      the settings of rule 3. Directly under every table that shows the PDF column, a sentence says how much PyMuPDF4LLM
+      and Xberg keep in this way. If such a form of another reader keeps more of a format than the better call of
+      DocTwill does in the column, every text that shows the column of that format says so in the same place, and none
+      says that DocTwill leads there. *PyMuPDF4LLM's form and the last three sentences were added on 23 December, 01:29;*
+      until then this rule said that it had none. By then a second program, written apart from ours, had counted these
+      forms on the 100 made-up PDFs; no total on public files existed for any reader.
     - **Made-up tables,** on the results page only: 100 layouts, each as XLSX, DOCX, PPTX and ruled PDF, from our
       generator [merged_inputs.py](../engines/merged_inputs.py), the first 50 from its dense and the others from its
       financial tables. The seed of layout N is the SHA-256 of `COMMIT|N`, with the hash of the commit that puts this

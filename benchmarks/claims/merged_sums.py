@@ -27,14 +27,14 @@ import numpy as np
 FORMATS = ("pdf", "docx", "pptx", "xlsx", "xlsm")
 DOCTWILL = ("doctwill", "doctwill-ingest")
 READERS = (*DOCTWILL, "tika", "xberg", "markitdown", "docling", "pymupdf4llm")
-OFFERS_TABLES = ("doctwill", "docling", "xberg")
+OFFERS_TABLES = ("doctwill", "docling", "xberg", "pymupdf4llm")  # the last as HTML, when it is asked for that
 SHAPES = ("across", "down", "block")
 MEASURES = ("both", *SHAPES, "false", "lenient", "lenient-false")
 DRAWS, SEED = 10_000, 20261222
 
 
-def readers(fmt):
-    return [r for r in READERS if fmt == "pdf" or r != "pymupdf4llm"]
+def readers(fmt, names=READERS):
+    return [r for r in names if fmt == "pdf" or r != "pymupdf4llm"]
 
 
 def rows(folder, stem):
@@ -192,7 +192,7 @@ def sums(run):
     for fmt in FORMATS:
         for part, folder, names in (
             ("main", "scores", readers(fmt)),
-            ("structured", "structured", list(OFFERS_TABLES)),
+            ("structured", "structured", readers(fmt, OFFERS_TABLES)),
         ):
             if (made := format_sums(run, fmt, folder, names, maker, opened)) is not None:
                 out[part][fmt] = made
