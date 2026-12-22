@@ -1196,6 +1196,12 @@ fn write(
         }
         if !read && !empty {
             let page_start = out.doc.content.len();
+            wrapped.read(&spans);
+            let mut regions = early_regions.unwrap_or_else(|| {
+                let regions;
+                (sheet, regions, _) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
+                regions
+            });
             // Running heads and page numbers are found on a page that stands
             // as the file draws it, or as a viewer shows it once turned: a
             // slide drawn on its side and turned by the page stands there.
@@ -1210,20 +1216,14 @@ fn write(
                 }
                 desk.start(Furniture::find(
                     &spans,
-                    i,
-                    shown,
+                    (i, shown),
                     margins.as_ref(),
                     pdf.text_size(),
                     &labels,
+                    sheet.as_ref(),
                     !drawings.is_empty(),
                 ));
             }
-            wrapped.read(&spans);
-            let mut regions = early_regions.unwrap_or_else(|| {
-                let regions;
-                (sheet, regions, _) = drawn(pdf, i, (x2 - x, height), &spans, cell_limit);
-                regions
-            });
             let visual = super::pdf_flow::visual_order(&spans);
             let values = super::pdf_numbers::Values::positioned(&spans, visual.as_deref());
             if let Some(items) = visual.as_deref() {

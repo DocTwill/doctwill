@@ -1,6 +1,6 @@
 //! A folio in a run of its own. Never infer that the title beside it is
 //! furniture too. Match the printed number before looking at the Markdown.
-use super::{APART, BAND, END, FOLIO, PLACE, QUAD, Row, holds, label, plain, repeated};
+use super::{APART, BAND, END, FOLIO, Margins, PLACE, QUAD, Row, holds, label, plain, repeated};
 use doctwill_pdf::{PdfDocument, geometry::Rect, layout::TextSpan};
 
 /// ISO 32000-1 §12.4.2. Use only explicit decimal ranges without prefixes.
@@ -114,7 +114,7 @@ impl Printed {
         pitch: f32,
         page: usize,
         labels: &Labels,
-        bands: &[Vec<(Rect, String)>],
+        margins: &Margins,
         header: bool,
     ) -> Option<Self> {
         let (row, next) = match rows {
@@ -134,6 +134,8 @@ impl Printed {
             return None;
         }
         let apart = (row.y - next.y).abs() > APART * pitch;
+        let bands = margins.runs.as_slice();
+        let middle = visible.y + visible.height / 2.;
         let first = *row.spans.first()?;
         let last = *row.spans.last()?;
         for run in [last, first] {
@@ -188,9 +190,9 @@ impl Printed {
                 let running = || {
                     let prior = bands.get(..page).unwrap_or_default();
                     let continued = numeric.is_some_and(|n| advancing(prior, page, run, n));
-                    repeated(bands, page, &[])
+                    repeated(margins, page, &[], middle, APART * pitch)
                         .iter()
-                        .any(|(m, before)| m.under(row) && (*before || continued))
+                        .any(|c| c.mark.under(row) && (c.before || continued))
                 };
                 let split = named
                     || established
