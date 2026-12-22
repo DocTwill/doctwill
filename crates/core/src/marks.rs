@@ -648,8 +648,12 @@ enum Lead {
     Heading,
 }
 
-/// Whether a mark stands in front of a line rather than inside it.
+/// Whether a mark stands in front of a line rather than inside it. A star with no blank behind it is
+/// that of text in italics.
 fn lead(mark: &str) -> Option<Lead> {
+    if mark == "*" {
+        return None;
+    }
     let mark = mark.trim();
     if mark.bytes().all(|b| b == b'#') {
         return Some(match mark.is_empty() {
@@ -1357,6 +1361,11 @@ mod tests {
             ("{*}one{  }\n- two{*}", "*one  \n\\- two*"),
             ("{[}one{  }\n1) two{](x)}", "[one  \n1\\) two](x)"),
             ("{**}one{**}{  }\n1. two", "**one**  \n1. two"),
+            // The star that opens a line in italics is not the mark of an item.
+            ("{*}Price*: net{*}", r"*Price\*: net*"),
+            ("{*}Lee*, Day* and Fox{*}", r"*Lee\*, Day\* and Fox*"),
+            ("{- }{*}Rate 5*, 6** a day{*}", r"- *Rate 5\*, 6\*\* a day*"),
+            ("{* }5*, {*}6*, 7{*}", r"* 5*, *6\*, 7*"),
         ] {
             assert_eq!(marks(text), markdown);
         }
