@@ -19,7 +19,7 @@ Every format was read side by side with other readers on public files, and again
 - Reading order: two columns with full-width lines between them or under a title in several fonts, three and more columns that stand close together, cards side by side under their headings, rotated text, pages turned by 180 degrees, and tagged lines whose parts are stored out of order.
 - Fonts that share a name keep their own widths, letters and weight, as in files where Word writes a font again for each section. False spaces in numbers and words go away, and such files give the same text in every run. A form that several pages show, such as a header or a stamp, takes letter spacing, scale, colour and clip from each page.
 - Fonts: Chinese, Japanese and Korean text in fonts with GBK, Big5, Shift-JIS or EUC-KR and no Unicode map, fonts that are not embedded and give only glyph numbers, letters beyond ASCII in the 14 standard fonts, and Chinese and Japanese punctuation that stands alone.
-- Arabic and Hebrew: text that the file marks as reversed, numbers with signs, and right-to-left table cells.
+- Arabic and Hebrew: text that the file marks as reversed, numbers with signs, right-to-left table cells, and Hebrew lines that Word writes in pieces, in which words could stand backwards or in the wrong order. A sign of Arabic, such as the ornate parentheses that some programs write for plain ones, no longer turns the words of another script around.
 - Encrypted files that use different crypt filters for streams and for strings give their text, a stream with a broken checksum keeps all of its text, ASCII85 data that begins with `<~` is read, the text behind an inline picture whose data holds the letters `EI` is no longer lost, and a damaged file that is rebuilt takes the pages that are in use.
 - A link marks only the words that it covers. A choice field gives the label of its value, and a field whose text repeats the page gives it once.
 
@@ -79,7 +79,7 @@ Every format was read side by side with other readers on public files, and again
 ### Compatibility
 
 - **Rebuild your index.** Passages change in most files, and headings, notes and their order change in Word files. The search units of XLS and ODS files and of slide tables repeat more names of columns and groups, so an index of them grows, and workbooks with macros give more passages.
-- A PDF no longer gives text that its page does not show. The invisible text layer of a scan is still read.
+- A PDF no longer gives text that its page does not show. The text layer of a scan is still read, whether it is invisible or painted in white.
 - A slide number is the place of the slide in the deck, also where the deck was cut out of a longer one and used to show the old number.
 - A DOC, DOCX, PPT, PPTX, ODT, ODP or RTF file in which the text of a picture is left out, in whole or in part, is `partial`, with a warning. Code that treats `partial` as a failure should check the warning.
 - More files are read as documents of their kind: Word 2003 XML and Excel 2003 XML files, and files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.ppa`, `.xltx`, `.xltm`, `.xlam`, `.xlt`, `.xla`, `.ott`, `.odm`, `.oth`, `.ots`, `.otp`, `.fodt`, `.fods` or `.fodp`. `Loader.batch()` and the command line, which go by names, passed over many of them in a folder and gave an error in an archive. `DocumentFormat` has a member for each.
