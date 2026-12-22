@@ -255,3 +255,69 @@ def test_thousands_of_lines_along_the_side_take_linear_time(tmp_path: Path):
     # words of the page again, they took twenty times as long.
     without, drawn = seconds
     assert drawn < 6 * without + 1, seconds
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_glyph_by_glyph_rotated_axis_title_stays_one_forward_word(tmp_path: Path, way):
+    """A 90-degree rotated chart axis label drawn one glyph per Tm operator on
+    an otherwise upright page must batch into a single forward word instead of
+    splitting per letter and reversing to '**stt** **a** **w** **a** **g** **e** **M**'."""
+    word = "Megawatts"
+    advances = [8.247, 5.225, 5.988, 6.016, 8.220, 5.225, 4.519, 3.728, 5.000]
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    y = 400.0
+    ops = [b"BT"]
+    for ch, adv in zip(word, advances, strict=True):
+        ops.append(b"0 %d %d 0 240 %.3f Tm /F 10 Tf (%s) Tj" % (b, c, y, ch.encode()))
+        y += adv if way == "up" else -adv
+    ops.append(b"ET")
+    lines = [f"Line {i:02d} of the upright quarterly report prose." for i in range(15)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"axis_{way}.pdf", content))
+    assert word in doc.content, doc.content
+    assert "stt" not in doc.content and "wageM" not in doc.content, doc.content
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_per_glyph_bt_et_rotated_dimension_merges_forward(tmp_path: Path, way):
+    """CAD exporters (SolidWorks/AutoCAD) draw each glyph of a 90-degree
+    rotated dimension in its own `BT ... Tm (ch) Tj ET` block. Adjacent
+    rotated glyph spans on the exact same writing axis must merge forward into
+    '40,00' and '10H9' instead of reversing to '00 0 4' / '9 H01'."""
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    # Helvetica advances at 12pt: digits=6.672, comma=3.336, H=8.664
+    widths = {"4": 6.672, "0": 6.672, ",": 3.336, "1": 6.672, "H": 8.664, "9": 6.672}
+    ops = []
+    for x, token in ((420.0, "40,00"), (460.0, "10H9")):
+        y = 400.0
+        for ch in token:
+            ops.append(b"BT /F 12 Tf 0 %d %d 0 %.1f %.3f Tm (%s) Tj ET" % (b, c, x, y, ch.encode()))
+            y += widths[ch] if way == "up" else -widths[ch]
+    lines = [f"Drawing specification note {i:02d} on the upright sheet." for i in range(15)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"cad_{way}.pdf", content))
+    assert "40,00" in doc.content, doc.content
+    assert "10H9" in doc.content, doc.content
+
+
+@pytest.mark.parametrize("way", ["up", "down"])
+def test_parallel_rotated_lines_starting_at_same_y_do_not_glue_together(tmp_path: Path, way):
+    """Two parallel 90-degree rotated lines at different X baselines that start
+    at the same Y coordinate must not concatenate without whitespace into
+    'NorthsideMap' when markdown conversion checks baseline alignment."""
+    b, c = (1, -1) if way == "up" else (-1, 1)
+    y0 = 200.0 if way == "up" else 550.0
+    ops = [
+        b"BT /F 20 Tf 0 %d %d 0 500 %.1f Tm (Northside) Tj ET" % (b, c, y0),
+        b"BT /F 20 Tf 0 %d %d 0 472 %.1f Tm (Map 12 - Flood Zones) Tj ET" % (b, c, y0),
+        b"BT /F 12 Tf 0 %d %d 0 420 %.1f Tm (16,00) Tj ET" % (b, c, y0),
+        b"BT /F 12 Tf 0 %d %d 0 420 %.1f Tm (mm) Tj ET" % (b, c, y0 + (40.0 if way == "up" else -40.0)),
+    ]
+    lines = [f"Cartographic survey legend entry {i:02d}." for i in range(12)]
+    content = body(lines) + b"\n" + b"\n".join(ops)
+    doc = doctwill.load(document(tmp_path / f"parallel_rot_{way}.pdf", content))
+    assert "NorthsideMap" not in doc.content, doc.content
+    assert "ZonesNorthside" not in doc.content, doc.content
+    assert "Northside" in doc.content and "Map 12 - Flood Zones" in doc.content, doc.content
+    assert "16,00mm" not in doc.content and "mm16,00" not in doc.content, doc.content
+    assert "16,00" in doc.content and "mm" in doc.content, doc.content

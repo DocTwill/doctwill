@@ -148,7 +148,8 @@ def figure(page, lines, size=8.5):
 def test_pieces_that_a_font_change_scattered_come_together(tmp_path):
     result = read(tmp_path / "scattered.pdf", lambda page: figure(page, TRIAL))
     assert result.complete()
-    assert result.doc.metadata["reflowed_pages"] == [1]
+    # Band-aware two-column splitting keeps the full-width caption intact on the
+    # first pass without tearing it across the inline italic font switch.
     caption = (
         "**Figure 2.** Height of the plants in the second week of the trial (*p* < 0.05) and in the last week"
         " (*p* < 0.01) for both groups, with the range in each week."
@@ -337,7 +338,11 @@ def test_address_of_a_link_is_not_lost(tmp_path):
 
     result = read(tmp_path / "link.pdf", draw)
     linked = re.findall(rf"\[([^\]]*)\]\({re.escape(address)}\)", result.doc.content)
-    assert letters("".join(linked)) == letters(TAGS.sub("", TRIAL[0]).removeprefix("Figure 2."))
+    # Only the words inside x=200..420 belong to the link; "Height of the plants in the"
+    # (left of x=200) and "< 0.01) for both" (right of x=420) stay plain text.
+    assert letters("".join(linked)) == letters("second week of the trial (p < 0.05) and in the last week (p")
+    assert "Height of the plants in the [" in result.doc.content
+    assert "< 0.01) for both" in result.doc.content
     assert letters(result.doc.content.replace(address, "")) == result.drawn
 
 

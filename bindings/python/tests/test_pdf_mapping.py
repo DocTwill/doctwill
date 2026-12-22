@@ -217,6 +217,69 @@ def test_cff_charset_without_and_with_a_pdf_encoding(tmp_path, encoding, expecte
     assert not doc.warnings
 
 
+def cff_predefined_program(*, num_glyphs=229, encoding_id=None, charset_id=None):
+    """Name-keyed Type 1C with predefined (or omitted default) Encoding and charset."""
+
+    def index(*items):
+        if not items:
+            return b"\x00\x00"
+        offsets = [1]
+        for item in items:
+            offsets.append(offsets[-1] + len(item))
+        off_size = 1 if offsets[-1] < 256 else 2
+        fmt = ">B" if off_size == 1 else ">H"
+        return pack(">HB", len(items), off_size) + b"".join(pack(fmt, o) for o in offsets) + b"".join(items)
+
+    def cff_int(val):
+        return b"\x1d" + pack(">i", val)
+
+    prefix = bytes([1, 0, 4, 2]) + index(b"PredefFace")
+    strings_and_subrs = b"\x00\x00\x00\x00"
+    ink = bytes([139, 139, 21, 239, 139, 139, 239, 39, 139, 5, 14])
+    glyphs = index(b"\x0e", *(ink for _ in range(num_glyphs - 1)))
+
+    def top_dict(charstrings_offset):
+        body = b""
+        if encoding_id is not None:
+            body += bytes([139 + encoding_id, 16])
+        if charset_id is not None:
+            body += bytes([139 + charset_id, 15])
+        body += cff_int(charstrings_offset) + b"\x11"
+        return index(body)
+
+    dummy_top = top_dict(0)
+    charstrings_offset = len(prefix) + len(dummy_top) + len(strings_and_subrs)
+    return prefix + top_dict(charstrings_offset) + strings_and_subrs + glyphs
+
+
+@pytest.mark.parametrize(
+    "encoding, expected",
+    [
+        (b"", "§ 1307.22 Disposal"),
+        (b"/Encoding<</Differences[68/Alpha]>>", "§ 1307.22 Αisposal"),
+    ],
+)
+def test_cff_default_isoadobe_and_standard_encoding(tmp_path, encoding, expected):
+    font = b"/Subtype/Type1/BaseFont/PredefFace/FontDescriptor 7 0 R" + encoding
+    data = stream(cff_predefined_program(), b"/Subtype/Type1C")
+    descriptor = b"<</Type/FontDescriptor/FontName/PredefFace/Flags 34/FontFile3 8 0 R>>"
+    doc = doctwill.load(
+        page(tmp_path / "cff-isoadobe.pdf", font, b"(\\247 1307.22 Disposal) Tj", {7: descriptor, 8: data})
+    )
+    assert doc.content.strip() == expected
+    assert not doc.warnings
+
+
+def test_cff_predefined_expert_encoding_and_charset(tmp_path):
+    # Predefined ExpertEncoding (1) + Expert charset (1): 0x57='fi', 0x58='fl', 0x2C=',', 0x3A=':'.
+    font = b"/Subtype/Type1/BaseFont/PredefExpert/FontDescriptor 7 0 R"
+    data = stream(cff_predefined_program(num_glyphs=166, encoding_id=1, charset_id=1), b"/Subtype/Type1C")
+    descriptor = b"<</Type/FontDescriptor/FontName/PredefExpert/Flags 34/FontFile3 8 0 R>>"
+    doc = doctwill.load(page(tmp_path / "cff-expert.pdf", font, b"<572C583A> Tj", {7: descriptor, 8: data}))
+    assert doc.content.strip() == "fi,fl:"
+    assert not doc.warnings
+
+
 def test_an_explicit_unicode_value_wins_over_a_punctuation_name(tmp_path):
     font = type3([b"period"]) + b"/ToUnicode 8 0 R"
     shape = stream(b"600 0 d0 0 0 300 700 re f")
@@ -254,6 +317,51 @@ def test_a_named_tounicode_and_an_identity_encoding_mean_different_things(tmp_pa
     doc = doctwill.load(page(tmp_path / "named.pdf", font, b"<03A903B2> Tj"))
     assert doc.content.strip() == "Ωβ"
     assert not doc.warnings
+
+
+def test_identity_tounicode_stream_with_explicit_unicode_cidtogidmap(tmp_path):
+    """Producers (e.g. JasperReports/iText/PDFBox-4322) sometimes embed Adobe's
+    Identity-H CMap (`begincidrange <0000> <FFFF> 0`) as the `/ToUnicode` stream
+    when CIDs are Unicode code points remapped to subset GIDs via an explicit
+    `/CIDToGIDMap` stream. Decode those Unicode CIDs while continuing to reject
+    Identity-H `/ToUnicode` streams paired with `/CIDToGIDMap /Identity`."""
+    identity_tu = stream(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapName /Identity-H def /CMapType 1 def /WMode 0 def\n"
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"1 begincidrange <0000> <FFFF> 0 endcidrange\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end\n"
+    )
+    # Explicit CIDToGIDMap mapping ASCII letters of "Justin" (0x4A..0x75) to subset GIDs 1..6.
+    gids = [0] * 128
+    for gid, ch in enumerate("Justin", 1):
+        gids[ord(ch)] = gid
+    cid_to_gid = stream(b"".join(pack(">H", g) for g in gids))
+    font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/CIDToGIDMap 8 0 R")
+    doc = doctwill.load(
+        page(
+            tmp_path / "identity_stream_explicit.pdf",
+            font,
+            b"<004A0075007300740069006E> Tj",
+            {7: identity_tu, 8: cid_to_gid},
+        )
+    )
+    assert doc.content.strip() == "Justin"
+    assert not doc.warnings
+
+    # Guard: with /CIDToGIDMap /Identity, CIDs are raw GIDs (like issue5801),
+    # not Unicode code points, so an Identity-H /ToUnicode stream must not emit garbage.
+    raw_font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/CIDToGIDMap/Identity")
+    raw_doc = doctwill.load(
+        page(
+            tmp_path / "identity_stream_raw_gids.pdf",
+            raw_font,
+            b"<004A0075007300740069006E> Tj",
+            {7: identity_tu},
+        )
+    )
+    assert not raw_doc.content.strip()
+    assert any("Orchid" in w for w in raw_doc.warnings)
 
 
 def test_a_mixed_width_cmap_uses_its_cids_and_preserves_tounicode_priority(tmp_path):
@@ -324,6 +432,79 @@ def test_valid_utf8_is_not_enough_to_replace_a_latin_encoding(tmp_path, encoding
     doc = doctwill.load(page(tmp_path / "quoted.pdf", font, b"<%s> Tj" % raw.hex().encode()))
     assert doc.content.strip() == text
     assert not doc.warnings
+
+
+@pytest.mark.parametrize("operand", [b"<%s> Tj", b"[<%s>] TJ"])
+@pytest.mark.parametrize(
+    "base_font, text",
+    [
+        (b"/#CB#CE#CC#E5", "目录 红色原则"),
+        (b"/#B7#C2#CB#CE_GB2312", "仿宋中文测试"),
+        (b"/SimSun", "关于报告（一九三七）"),
+    ],
+)
+def test_gbk_bytes_in_simple_cjk_truetype_font_with_winansi(tmp_path, operand, base_font, text):
+    widths = b"[%s]" % b" ".join([b"500"] * 256)
+    font = (
+        b"/Subtype/TrueType/BaseFont"
+        + base_font
+        + b"/Encoding/WinAnsiEncoding/FirstChar 0/LastChar 255/Widths"
+        + widths
+    )
+    raw = text.encode("gbk").hex().encode()
+    doc = doctwill.load(page(tmp_path / "gbk.pdf", font, operand % raw))
+    assert doc.content.strip() == text
+    assert any("GBK" in w for w in doc.warnings)
+
+
+def test_winansi_latin_in_simple_cjk_font_stays_winansi(tmp_path):
+    font = b"/Subtype/TrueType/BaseFont/SimSun/Encoding/WinAnsiEncoding"
+    doc = doctwill.load(
+        page(tmp_path / "cafe.pdf", font, b"<%s> Tj" % "Café".encode("cp1252").hex().encode())
+    )
+    assert doc.content.strip() == "Café"
+    assert not doc.warnings
+
+
+def test_unembedded_identity_cidfonttype2_uses_width_proven_opentype_post_gids(tmp_path):
+    # OpenType post Format 1.0 standard GIDs: 1=.null(0), 3=space, 19..28=0..9,
+    # 36..61=A..Z, 68..93=a..z, 106=agrave, 112=eacute, 113=egrave.
+    w = [500] * 136
+    w[0], w[1], w[2], w[3] = 778, 0, 250, 250
+    w[10] = 180  # quotesingle
+    w[15], w[17] = 250, 250  # comma, period
+    w[48], w[58], w[80] = 889, 944, 778  # M, W, m
+    w[36], w[38], w[40] = 722, 667, 611  # A, C, E
+    w[68], w[72], w[76], w[79], w[81], w[82], w[88] = 444, 444, 278, 278, 500, 500, 500
+    for g in (98, 99, 102, 103, 104):
+        w[g] = 722
+    w[100], w[101] = 667, 611
+    for g in range(105, 116):
+        w[g] = 444
+    for g in range(116, 120):
+        w[g] = 278
+    for g in range(120, 130):
+        w[g] = 500
+    w_arr = b"[0[%s]]" % b" ".join(b"%d" % v for v in w)
+    desc = (
+        b"<</Type/Font/Subtype/CIDFontType2/BaseFont/TimesNewRoman"
+        b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+        b"/DW 1000/W" + w_arr + b">>"
+    )
+    font = b"/Subtype/Type0/BaseFont/TimesNewRoman/Encoding/Identity-H/DescendantFonts[" + desc + b"]"
+    text = "Je certifie, à l'assuré (père) 2026."
+    gid_map = {"à": 106, "é": 112, "è": 113}
+    hex_codes = "".join(f"{gid_map.get(ch, ord(ch) - 29):04X}" for ch in text).encode()
+    doc = doctwill.load(page(tmp_path / "post258.pdf", font, b"<%s> Tj" % hex_codes))
+    assert doc.content.strip() == text
+
+    # Subsetted font (ABCDEF+ prefix) must NOT guess GIDs from standard order.
+    sub_desc = desc.replace(b"/TimesNewRoman", b"/ABCDEF+TimesNewRoman")
+    sub_font = (
+        b"/Subtype/Type0/BaseFont/ABCDEF+TimesNewRoman/Encoding/Identity-H/DescendantFonts[" + sub_desc + b"]"
+    )
+    sub_doc = doctwill.load(page(tmp_path / "post258_sub.pdf", sub_font, b"<%s> Tj" % hex_codes))
+    assert sub_doc.content.strip() == ""
 
 
 def test_a_utf8_looking_string_cannot_override_explicit_mappings(tmp_path):

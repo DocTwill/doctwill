@@ -180,6 +180,26 @@ def test_name_and_decimal_in_a_rotated_hebrew_line(tmp_path, rotate):
     assert "שלום Anna 12.34 עולם" in text
 
 
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_upright_multi_span_line_on_rotated_page_keeps_order_and_spacing(tmp_path, rotate):
+    """Upright (0-degree Tm) spans placed on a /Rotate 180 page must stay in
+    their natural upright reading order just like on /Rotate 90 and /Rotate 270,
+    rather than having their coordinates mirrored backwards and colliding."""
+    text = positioned(
+        tmp_path,
+        [
+            (60, 300, "םולש"),
+            (110, 300, "hello"),
+            (160, 300, "םלוע"),
+            (60, 260, "second line"),
+        ],
+        rotate,
+    )
+    assert "שלוםעולם" not in text and "עולםשלום" not in text, text
+    assert "hello" in text and "שלום" in text and "עולם" in text, text
+    assert text.index("hello") < text.index("second line"), text
+
+
 def test_numbers_stay_in_their_column_below_hebrew_headers(tmp_path):
     table = [
         (32, 295, "USD ריחמ"),

@@ -32,6 +32,422 @@ pub struct Std14Flags {
     pub is_italic: bool,
 }
 
+/// Whether an unembedded Type0 Identity-H CIDFontType2 font without `/ToUnicode`
+/// is proven by its `/W` glyph widths to follow the OpenType `post` Table Format
+/// 1.0 standard 258-glyph Macintosh TrueType order (used by Windows/Mac core
+/// TrueType fonts such as Times New Roman, Arial, Courier New, Georgia, Verdana).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StandardTrueTypeGids {
+    None,
+    AsciiOnly,
+    Post258,
+}
+
+/// OpenType `post` Table Format 1.0 standard 258 Macintosh TrueType glyph names
+/// (indices 0..=257), used by unembedded Windows/Mac core TrueType CIDFonts.
+const OPENTYPE_POST_STANDARD_GLYPHS: [&str; 258] = [
+    ".notdef",
+    ".null",
+    "nonmarkingreturn",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quotesingle",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "grave",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "Adieresis",
+    "Aring",
+    "Ccedilla",
+    "Eacute",
+    "Ntilde",
+    "Odieresis",
+    "Udieresis",
+    "aacute",
+    "agrave",
+    "acircumflex",
+    "adieresis",
+    "atilde",
+    "aring",
+    "ccedilla",
+    "eacute",
+    "egrave",
+    "ecircumflex",
+    "edieresis",
+    "iacute",
+    "igrave",
+    "icircumflex",
+    "idieresis",
+    "ntilde",
+    "oacute",
+    "ograve",
+    "ocircumflex",
+    "odieresis",
+    "otilde",
+    "uacute",
+    "ugrave",
+    "ucircumflex",
+    "udieresis",
+    "dagger",
+    "degree",
+    "cent",
+    "sterling",
+    "section",
+    "bullet",
+    "paragraph",
+    "germandbls",
+    "registered",
+    "copyright",
+    "trademark",
+    "acute",
+    "dieresis",
+    "notequal",
+    "AE",
+    "Oslash",
+    "infinity",
+    "plusminus",
+    "lessequal",
+    "greaterequal",
+    "yen",
+    "mu",
+    "partialdiff",
+    "summation",
+    "product",
+    "pi",
+    "integral",
+    "ordfeminine",
+    "ordmasculine",
+    "Omega",
+    "ae",
+    "oslash",
+    "questiondown",
+    "exclamdown",
+    "logicalnot",
+    "radical",
+    "florin",
+    "approxequal",
+    "Delta",
+    "guillemotleft",
+    "guillemotright",
+    "ellipsis",
+    "nonbreakingspace",
+    "Agrave",
+    "Atilde",
+    "Otilde",
+    "OE",
+    "oe",
+    "endash",
+    "emdash",
+    "quotedblleft",
+    "quotedblright",
+    "quoteleft",
+    "quoteright",
+    "divide",
+    "lozenge",
+    "ydieresis",
+    "Ydieresis",
+    "fraction",
+    "currency",
+    "guilsinglleft",
+    "guilsinglright",
+    "fi",
+    "fl",
+    "daggerdbl",
+    "periodcentered",
+    "quotesinglbase",
+    "quotedblbase",
+    "perthousand",
+    "Acircumflex",
+    "Ecircumflex",
+    "Aacute",
+    "Edieresis",
+    "Egrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Igrave",
+    "Oacute",
+    "Ocircumflex",
+    "apple",
+    "Ograve",
+    "Uacute",
+    "Ucircumflex",
+    "Ugrave",
+    "dotlessi",
+    "circumflex",
+    "tilde",
+    "macron",
+    "breve",
+    "dotaccent",
+    "ring",
+    "cedilla",
+    "hungarumlaut",
+    "ogonek",
+    "caron",
+    "Lslash",
+    "lslash",
+    "Scaron",
+    "scaron",
+    "Zcaron",
+    "zcaron",
+    "brokenbar",
+    "Eth",
+    "eth",
+    "Yacute",
+    "yacute",
+    "Thorn",
+    "thorn",
+    "minus",
+    "multiply",
+    "onesuperior",
+    "twosuperior",
+    "threesuperior",
+    "onehalf",
+    "onequarter",
+    "threequarters",
+    "franc",
+    "Gbreve",
+    "gbreve",
+    "Idotaccent",
+    "Scedilla",
+    "scedilla",
+    "Cacute",
+    "cacute",
+    "Ccaron",
+    "ccaron",
+    "dcroat",
+];
+
+/// True when a `/ToUnicode` stream contains no `bfchar`/`bfrange` mappings and
+/// instead embeds Adobe's predefined `Identity-H`/`Identity-V` CID CMap
+/// (`begincidrange <0000> <FFFF> 0` or equivalent identity ranges).
+///
+/// Paired with an explicit Unicode-keyed `/CIDToGIDMap` stream, this declares
+/// that 2-byte character codes are already Unicode code points (PDFBox-4322).
+fn is_identity_tounicode_stream(data: &[u8]) -> bool {
+    if memchr::memmem::find(data, b"beginbfchar").is_some()
+        || memchr::memmem::find(data, b"beginbfrange").is_some()
+        || memchr::memmem::find(data, b"begincidrange").is_none()
+    {
+        return false;
+    }
+    let Some(pos) = memchr::memmem::find(data, b"/CMapName") else {
+        return false;
+    };
+    let rest = crate::lexer::skip_ws(&data[pos + b"/CMapName".len()..]);
+    let is_id_name = rest
+        .strip_prefix(b"/Identity-H")
+        .or_else(|| rest.strip_prefix(b"/Identity-V"))
+        .is_some_and(|tail| {
+            tail.first()
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'/')
+        });
+    if !is_id_name {
+        return false;
+    }
+    super::cid_encoding::EncodingMap::parse(data).is_some_and(|m| {
+        m.cid_for_width(0x0041, 2) == Some(0x0041) && m.cid_for_width(0x007A, 2) == Some(0x007A)
+    })
+}
+
+fn detect_standard_truetype_gids(font: &FontInfo, has_font_program: bool) -> StandardTrueTypeGids {
+    if font.subtype != "Type0"
+        || font.cid_font_type.as_deref() != Some("CIDFontType2")
+        || font.to_unicode.is_some()
+        || has_font_program
+        || font.embedded_font_data.is_some()
+        || !matches!(font.encoding, Encoding::Identity)
+        || !matches!(font.cid_to_gid_map, None | Some(CIDToGIDMap::Identity))
+    {
+        return StandardTrueTypeGids::None;
+    }
+    if font
+        .cid_system_info
+        .as_ref()
+        .is_some_and(|info| !info.ordering.is_empty() && info.ordering != "Identity")
+    {
+        return StandardTrueTypeGids::None;
+    }
+    // Reject subsetted fonts (6 uppercase ASCII letters + '+'): their GIDs may
+    // be arbitrarily renumbered by the subsetter.
+    if font
+        .base_font
+        .split_once('+')
+        .is_some_and(|(p, _)| p.len() == 6 && p.bytes().all(|b| b.is_ascii_uppercase()))
+    {
+        return StandardTrueTypeGids::None;
+    }
+    let Some(widths) = font.cid_widths.as_ref() else {
+        return StandardTrueTypeGids::None;
+    };
+    let w = |gid: u16| widths.get(&gid).copied().filter(|v| v.is_finite());
+    // GID 1 (.null) must be 0 if present, and GID 3 (space) must be positive.
+    if w(1).is_some_and(|v| v != 0.0) || !w(3).is_some_and(|v| v > 0.0) {
+        return StandardTrueTypeGids::None;
+    }
+
+    let proportional_ok = (|| -> bool {
+        let Some(n) = w(81).filter(|&v| v > 0.0) else {
+            return false;
+        };
+        let digits: Vec<f32> = (19..=28).filter_map(w).filter(|&v| v > 0.0).collect();
+        if digits.len() < 8 {
+            return false;
+        }
+        let d0 = digits[0];
+        if digits.iter().any(|&v| (v - d0).abs() > 1.5) {
+            return false;
+        }
+        let narrow: Vec<f32> = [15, 17, 76, 79].into_iter().filter_map(w).collect();
+        if narrow.len() < 3 || narrow.iter().any(|&v| v <= 0.0 || v > 0.75 * n) {
+            return false;
+        }
+        let wide: Vec<f32> = [48, 58, 80].into_iter().filter_map(w).collect();
+        if wide.len() < 2 || wide.iter().any(|&v| v < 1.25 * n) {
+            return false;
+        }
+        true
+    })();
+
+    let mono_ok = !proportional_ok
+        && w(1) == Some(0.0)
+        && (font.flags.is_some_and(|f| (f & 1) != 0)
+            || font.base_font.contains("Courier")
+            || font.base_font.contains("Mono")
+            || font.base_font.contains("Consolas")
+            || font.base_font.contains("Fixed"))
+        && {
+            let ascii: Vec<f32> = (3..=97).filter_map(w).collect();
+            ascii.len() >= 80
+                && (300.0..=800.0).contains(&ascii[0])
+                && ascii.iter().all(|&v| (v - ascii[0]).abs() <= 1.5)
+        };
+
+    if !proportional_ok && !mono_ok {
+        return StandardTrueTypeGids::None;
+    }
+
+    // Verify OpenType post 258 accented Latin slots match their base letters'
+    // widths before enabling GIDs 98..=257.
+    const ACCENT_PAIRS: [(u16, u16); 10] = [
+        (98, 36),  // Adieresis / A
+        (100, 38), // Ccedilla / C
+        (101, 40), // Eacute / E
+        (105, 68), // aacute / a
+        (106, 68), // agrave / a
+        (112, 72), // eacute / e
+        (113, 72), // egrave / e
+        (116, 76), // iacute / i
+        (121, 82), // oacute / o
+        (126, 88), // uacute / u
+    ];
+    let mut checked = 0usize;
+    let mut matched = 0usize;
+    for (acc, base) in ACCENT_PAIRS {
+        if let (Some(wa), Some(wb)) = (w(acc), w(base)) {
+            if wb > 0.0 {
+                checked += 1;
+                if (wa - wb).abs() <= 0.15 * wb {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    if checked >= 3 && matched == checked {
+        StandardTrueTypeGids::Post258
+    } else {
+        StandardTrueTypeGids::AsciiOnly
+    }
+}
+
 /// Font information extracted from a PDF font dictionary.
 #[derive(Debug, Clone)]
 pub struct FontInfo {
@@ -54,6 +470,9 @@ pub struct FontInfo {
     pub(crate) substituted: bool,
     /// Text slots identified in a TeX Type 3 bitmap font.
     tex_slots: Option<HashMap<u8, String>>,
+    /// Width-proven OpenType `post` Format 1.0 GID mapping for unembedded
+    /// Type0 Identity-H CIDFontType2 fonts without `/ToUnicode`.
+    standard_tt_gids: StandardTrueTypeGids,
     pub(super) blank_procedures: Vec<u8>,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
@@ -695,8 +1114,10 @@ impl FontInfo {
             reason: "Font object is not a dictionary".to_string(),
         })?;
 
-        // Extract BaseFont (required)
-        let base_font = font_dict
+        // Extract BaseFont (required on Type1/TrueType/Type0; Type3 omits
+        // /BaseFont per ISO 32000-1 §9.6.5 Table 112 and may name its face in
+        // /FontDescriptor /FontName).
+        let mut base_font = font_dict
             .get("BaseFont")
             .and_then(|obj| obj.as_name())
             .unwrap_or("Unknown")
@@ -787,56 +1208,64 @@ impl FontInfo {
             raw_ascent,
             raw_descent,
             mut has_font_program,
-        ) = if let Some(descriptor_ref) = font_dict
-            .get("FontDescriptor")
-            .and_then(|obj| obj.as_reference())
-        {
-            // Load the FontDescriptor object
-            if let Ok(descriptor_obj) = doc.load_object(descriptor_ref) {
-                if let Some(descriptor_dict) = descriptor_obj.as_dict() {
-                    let weight = descriptor_dict
-                        .get("FontWeight")
-                        .and_then(|weight_obj| weight_obj.as_integer())
-                        .map(|w| w as i32);
-
-                    let descriptor_flags = descriptor_dict
-                        .get("Flags")
-                        .and_then(|flags_obj| flags_obj.as_integer())
-                        .map(|f| f as i32);
-
-                    let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
-                        sv_obj
-                            .as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| sv_obj.as_integer().map(|i| i as f32))
-                    });
-
-                    let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
-                        obj.as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| obj.as_integer().map(|i| i as f32))
-                    });
-
-                    let descent_value = descriptor_dict.get("Descent").and_then(|obj| {
-                        obj.as_real()
-                            .map(|r| r as f32)
-                            .or_else(|| obj.as_integer().map(|i| i as f32))
-                    });
-
-                    // Load embedded font data from FontFile2 (TrueType), FontFile (Type 1), or FontFile3 (CFF/OpenType)
-                    // IMPORTANT: Track whether font is TrueType or CFF - only TrueType fonts have cmaps!
-                    //
-                    // Key presence is recorded separately from extraction
-                    // success: a present-but-undecodable font program means
-                    // the document intended to be self-contained, which
-                    // downstream gates (CJK predefined-CIDFont substitution)
-                    // must distinguish from "no program at all".
-                    let has_font_program = descriptor_dict.contains_key("FontFile2")
-                        || descriptor_dict.contains_key("FontFile3")
-                        || descriptor_dict.contains_key("FontFile");
-                    let (embedded_font, is_truetype_font) = if let Some(ff2_obj) =
-                        descriptor_dict.get("FontFile2")
+        ) = if let Some(descriptor_obj) = font_dict.get("FontDescriptor").and_then(|obj| {
+            if let Some(descriptor_ref) = obj.as_reference() {
+                doc.load_object(descriptor_ref).ok()
+            } else {
+                Some(obj.clone())
+            }
+        }) {
+            if let Some(descriptor_dict) = descriptor_obj.as_dict() {
+                if base_font == "Unknown" {
+                    if let Some(fn_name) = descriptor_dict.get("FontName").and_then(|o| o.as_name())
                     {
+                        if !fn_name.is_empty() {
+                            base_font = fn_name.to_string();
+                        }
+                    }
+                }
+                let weight = descriptor_dict
+                    .get("FontWeight")
+                    .and_then(|weight_obj| weight_obj.as_integer())
+                    .map(|w| w as i32);
+
+                let descriptor_flags = descriptor_dict
+                    .get("Flags")
+                    .and_then(|flags_obj| flags_obj.as_integer())
+                    .map(|f| f as i32);
+
+                let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
+                    sv_obj
+                        .as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| sv_obj.as_integer().map(|i| i as f32))
+                });
+
+                let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
+                    obj.as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| obj.as_integer().map(|i| i as f32))
+                });
+
+                let descent_value = descriptor_dict.get("Descent").and_then(|obj| {
+                    obj.as_real()
+                        .map(|r| r as f32)
+                        .or_else(|| obj.as_integer().map(|i| i as f32))
+                });
+
+                // Load embedded font data from FontFile2 (TrueType), FontFile (Type 1), or FontFile3 (CFF/OpenType)
+                // IMPORTANT: Track whether font is TrueType or CFF - only TrueType fonts have cmaps!
+                //
+                // Key presence is recorded separately from extraction
+                // success: a present-but-undecodable font program means
+                // the document intended to be self-contained, which
+                // downstream gates (CJK predefined-CIDFont substitution)
+                // must distinguish from "no program at all".
+                let has_font_program = descriptor_dict.contains_key("FontFile2")
+                    || descriptor_dict.contains_key("FontFile3")
+                    || descriptor_dict.contains_key("FontFile");
+                let (embedded_font, is_truetype_font) =
+                    if let Some(ff2_obj) = descriptor_dict.get("FontFile2") {
                         log::info!("Font '{}' has FontFile2 entry (TrueType)", base_font);
                         program_ref = ff2_obj.as_reference();
                         let font_data = ff2_obj
@@ -970,19 +1399,16 @@ impl FontInfo {
                         (None, false)
                     };
 
-                    (
-                        weight,
-                        descriptor_flags,
-                        stem_v_value,
-                        embedded_font,
-                        is_truetype_font,
-                        ascent_value,
-                        descent_value,
-                        has_font_program,
-                    )
-                } else {
-                    (None, None, None, None, false, None, None, false)
-                }
+                (
+                    weight,
+                    descriptor_flags,
+                    stem_v_value,
+                    embedded_font,
+                    is_truetype_font,
+                    ascent_value,
+                    descent_value,
+                    has_font_program,
+                )
             } else {
                 (None, None, None, None, false, None, None, false)
             }
@@ -1239,6 +1665,7 @@ impl FontInfo {
 
         // Parse ToUnicode CMap if present (Phase 5.1: Lazy Loading)
         // The CMap stream is stored raw and parsed only on first character lookup
+        let mut to_unicode_identity_stream = false;
         let to_unicode = if let Some(cmap_ref) = font_dict
             .get("ToUnicode")
             .and_then(|obj| obj.as_reference())
@@ -1279,6 +1706,7 @@ impl FontInfo {
                     inherited_space =
                         super::cid_encoding::EncodingMap::parse(&stream_bytes).map(Arc::new);
                 }
+                to_unicode_identity_stream = is_identity_tounicode_stream(&stream_bytes);
                 Some(LazyCMap::new(stream_bytes))
             } else {
                 // Specific error already logged above in the match arms
@@ -1711,19 +2139,28 @@ impl FontInfo {
             && !has_font_program
             && !symbolic
             && matches!(&encoding,Encoding::Standard(n) if n=="SymbolicBuiltIn");
-        Ok(FontInfo {
+        let cid_map_uses_unicode_codes = matches!(
+            &cid_to_gid_map,
+            Some(CIDToGIDMap::Explicit(gids))
+                if gids.len() > 0x20
+                    && gids[1..9].iter().all(|&g| g == 0)
+                    && gids[0x20..].iter().any(|&g| g != 0)
+        );
+        let unicode_identity = matches!(
+            font_dict.get("ToUnicode").and_then(Object::as_name),
+            Some("Identity-H" | "Identity-V")
+        ) || (to_unicode_identity_stream && cid_map_uses_unicode_codes);
+        let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
             tex_slots,
+            standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
             base_font,
             subtype,
             encoding,
             to_unicode,
-            unicode_identity: matches!(
-                font_dict.get("ToUnicode").and_then(Object::as_name),
-                Some("Identity-H" | "Identity-V")
-            ),
+            unicode_identity,
             code_to_cid,
             invalid_source_map,
             inherited_space,
@@ -1763,7 +2200,9 @@ impl FontInfo {
             cid_vertical_metrics,
             cid_default_vertical_metrics,
             cjk_substitution,
-        })
+        };
+        info.standard_tt_gids = detect_standard_truetype_gids(&info, has_font_program);
+        Ok(info)
     }
 
     /// Parse encoding from an encoding object.
@@ -3206,11 +3645,137 @@ impl FontInfo {
             return Some(600.0); // Monospace
         }
         let is_times = std14.is_times;
-        let code = char_code as u8;
-        if let Some(w) = self.winansi_punctuation_width(std14, is_times, is_bold, code) {
-            return Some(w);
+        if char_code > 255 {
+            return None;
         }
-        self.std14_width(std14, is_times, is_bold, code)
+        let code = char_code as u8;
+        match &self.encoding {
+            Encoding::Custom(mappings) => {
+                if let Some(&ch) = mappings.get(&code) {
+                    return self.std14_unicode_width(std14, is_times, is_bold, ch);
+                }
+                self.std14_width(std14, is_times, is_bold, code)
+            }
+            Encoding::Standard(name) => {
+                if (32..=126).contains(&code) {
+                    return self.std14_width(std14, is_times, is_bold, code);
+                }
+                if let Some(w) = self.winansi_punctuation_width(std14, is_times, is_bold, code) {
+                    return Some(w);
+                }
+                let ch = standard_encoding_lookup(name, code).and_then(|s| s.chars().next())?;
+                self.std14_unicode_width(std14, is_times, is_bold, ch)
+            }
+            Encoding::Identity => self.std14_width(std14, is_times, is_bold, code),
+        }
+    }
+
+    /// Adobe Core-14 AFM widths for any Unicode character reachable via
+    /// WinAnsiEncoding, MacRomanEncoding, StandardEncoding, PDFDocEncoding,
+    /// or `/Encoding /Differences` (ISO 32000-1:2008 §9.6.2.2, Annex D).
+    fn std14_unicode_width(
+        &self,
+        std14: Std14Flags,
+        is_times: bool,
+        is_bold: bool,
+        ch: char,
+    ) -> Option<f32> {
+        if ch.is_ascii() {
+            return self.std14_width(std14, is_times, is_bold, ch as u8);
+        }
+        // In Adobe Core-14 AFM, all accented Latin letters share their ASCII
+        // base letter's exact width except lowercase accented `i` (`ì í î ï`),
+        // which are 278 in all 8 proportional faces (even Helvetica regular
+        // where plain `i` is 222).
+        let base_ascii = match ch {
+            '\u{00A0}' => Some(b' '),
+            '\u{00AD}' => Some(b'-'),
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some(b'A'),
+            'Ç' => Some(b'C'),
+            'È' | 'É' | 'Ê' | 'Ë' => Some(b'E'),
+            'Ì' | 'Í' | 'Î' | 'Ï' => Some(b'I'),
+            'Ñ' => Some(b'N'),
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => Some(b'O'),
+            'Š' => Some(b'S'),
+            'Ù' | 'Ú' | 'Û' | 'Ü' => Some(b'U'),
+            'Ý' | 'Ÿ' => Some(b'Y'),
+            'Ž' => Some(b'Z'),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => Some(b'a'),
+            'ç' => Some(b'c'),
+            'è' | 'é' | 'ê' | 'ë' => Some(b'e'),
+            'ì' | 'í' | 'î' | 'ï' | 'ı' => return Some(278.0),
+            'ñ' => Some(b'n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => Some(b'o'),
+            'š' => Some(b's'),
+            'ù' | 'ú' | 'û' | 'ü' => Some(b'u'),
+            'ý' | 'ÿ' => Some(b'y'),
+            'ž' => Some(b'z'),
+            _ => None,
+        };
+        if let Some(ascii) = base_ascii {
+            return self.std14_width(std14, is_times, is_bold, ascii);
+        }
+        // Non-decomposable Adobe Core-14 AFM widths:
+        // (Times-Roman, Times-Bold, Times-Italic, Times-BoldItalic, Helvetica, Helvetica-Bold)
+        let (t_ro, t_bo, t_it, t_bi, h_reg, h_bo) = match ch {
+            '¡' => (333.0, 333.0, 389.0, 389.0, 333.0, 333.0),
+            '¢' | '£' | '¤' | '¥' | '§' | '«' | '»' | 'ƒ' | '†' | '‡' | '€' | '–' => {
+                (500.0, 500.0, 500.0, 500.0, 556.0, 556.0)
+            }
+            '¦' => (200.0, 220.0, 275.0, 220.0, 260.0, 280.0),
+            '¨' | '¯' | '´' | '¸' | 'ˆ' | 'ˇ' | '˘' | '˙' | '˚' | '˛' | '˜' | '˝' | '‹' | '›' => {
+                (333.0, 333.0, 333.0, 333.0, 333.0, 333.0)
+            }
+            '©' | '®' => (760.0, 747.0, 760.0, 747.0, 737.0, 737.0),
+            'ª' => (276.0, 300.0, 276.0, 266.0, 370.0, 370.0),
+            '¬' => (564.0, 570.0, 675.0, 606.0, 584.0, 584.0),
+            '°' => (400.0, 400.0, 400.0, 400.0, 400.0, 400.0),
+            '±' | '×' | '÷' => (564.0, 570.0, 675.0, 570.0, 584.0, 584.0),
+            '¹' | '²' | '³' => (300.0, 300.0, 300.0, 300.0, 333.0, 333.0),
+            'µ' => (500.0, 556.0, 500.0, 576.0, 556.0, 611.0),
+            '¶' => (453.0, 540.0, 523.0, 500.0, 537.0, 556.0),
+            '·' => (250.0, 250.0, 250.0, 250.0, 278.0, 278.0),
+            'º' => (310.0, 330.0, 310.0, 300.0, 365.0, 365.0),
+            '¼' | '½' | '¾' => (750.0, 750.0, 750.0, 750.0, 834.0, 834.0),
+            '¿' => (444.0, 500.0, 500.0, 500.0, 611.0, 611.0),
+            'Æ' => (889.0, 1000.0, 889.0, 944.0, 1000.0, 1000.0),
+            'Ð' => (722.0, 722.0, 722.0, 722.0, 722.0, 722.0),
+            'Ø' => (722.0, 778.0, 722.0, 722.0, 778.0, 778.0),
+            'Þ' => (556.0, 611.0, 611.0, 611.0, 667.0, 667.0),
+            'ß' => (500.0, 556.0, 500.0, 500.0, 611.0, 611.0),
+            'æ' => (667.0, 722.0, 667.0, 722.0, 889.0, 889.0),
+            'ð' => (500.0, 500.0, 500.0, 500.0, 556.0, 611.0),
+            'ø' => (500.0, 500.0, 500.0, 500.0, 611.0, 611.0),
+            'þ' => (500.0, 556.0, 500.0, 500.0, 556.0, 611.0),
+            'Ł' => (611.0, 667.0, 556.0, 611.0, 556.0, 611.0),
+            'ł' => (278.0, 278.0, 278.0, 278.0, 222.0, 278.0),
+            'Œ' => (889.0, 1000.0, 944.0, 944.0, 1000.0, 1000.0),
+            'œ' => (722.0, 722.0, 667.0, 722.0, 944.0, 944.0),
+            '—' | '…' => (1000.0, 1000.0, 889.0, 1000.0, 1000.0, 1000.0),
+            '‘' | '’' | '‚' => (333.0, 333.0, 333.0, 333.0, 222.0, 278.0),
+            '“' | '”' | '„' => (444.0, 500.0, 556.0, 500.0, 333.0, 500.0),
+            '•' => (350.0, 350.0, 350.0, 350.0, 350.0, 350.0),
+            '‰' => (1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0),
+            '⁄' => (167.0, 167.0, 167.0, 167.0, 278.0, 278.0),
+            '™' => (980.0, 1000.0, 980.0, 1000.0, 1000.0, 1000.0),
+            'ﬁ' | 'ﬂ' => (556.0, 556.0, 500.0, 556.0, 500.0, 611.0),
+            _ => return None,
+        };
+        if is_times {
+            Some(if std14.is_bold_italic {
+                t_bi
+            } else if is_bold {
+                t_bo
+            } else if std14.is_italic {
+                t_it
+            } else {
+                t_ro
+            })
+        } else if std14.is_helvetica {
+            Some(if is_bold { h_bo } else { h_reg })
+        } else {
+            None
+        }
     }
 
     /// Standard-14 widths for the WinAnsi punctuation above ASCII.
@@ -4522,7 +5087,29 @@ impl FontInfo {
                 }
             }
         }
-        self.program_text(self.cid_gid(cid)?)
+        let gid = self.cid_gid(cid)?;
+        self.program_text(gid)
+            .or_else(|| self.standard_tt_gid_text(gid))
+    }
+
+    fn standard_tt_gid_text(&self, gid: u16) -> Option<String> {
+        match self.standard_tt_gids {
+            StandardTrueTypeGids::None => None,
+            StandardTrueTypeGids::AsciiOnly => (3..=97)
+                .contains(&gid)
+                .then(|| char::from((gid + 29) as u8).to_string()),
+            StandardTrueTypeGids::Post258 => {
+                if (3..=97).contains(&gid) {
+                    return Some(char::from((gid + 29) as u8).to_string());
+                }
+                let name = *OPENTYPE_POST_STANDARD_GLYPHS.get(usize::from(gid))?;
+                match name {
+                    ".notdef" | ".null" | "nonmarkingreturn" | "apple" => None,
+                    "nonbreakingspace" => Some(" ".to_owned()),
+                    _ => super::character_mapper::glyph_name_to_unicode(name),
+                }
+            }
+        }
     }
 
     pub(super) fn cid_gid(&self, cid: u16) -> Option<u16> {

@@ -141,3 +141,48 @@ def test_a_heading_painted_last_precedes_the_first_wrapped_label(tmp_path, angle
     assert text.index("Net receipts") < text.index("1990 1991 1992 1993") < text.index("Local walk-ins")
     assert text.index("Local walk-ins") < text.index("| District 1 | 12.0 | 15.0 | 18.0 | 21.0 |")
     assert text.index("District 14") < text.index("Continued")
+
+
+def test_row_order_preserves_touching_identifiers_across_font_switches(tmp_path):
+    """When syntax-highlighted code or mixed-font identifiers split one token
+    across font switches at zero gap (`bufToInt` + `64`, `bufio` + `.` +
+    `NewReader` + `(` + `rs` + `)`), row-order recovery must not insert spaces
+    between touching pieces whose joined spelling appears in the first view."""
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "code_rows.pdf"
+    page = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    xs = [42, 110, 260, 410]
+    for i in range(12):
+        y = 700 - 15 * i
+        page.setFont("Courier", 8)
+        page.drawString(xs[0], y, str(100 + i))
+        # Split identifier across Helvetica / Courier font switches at exact advance width (gap = 0).
+        x = xs[1]
+        for font, part in [
+            ("Courier-Bold", "bufToInt"),
+            ("Courier", "64"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part, font, 8)
+        x = xs[2]
+        for font, part in [
+            ("Courier", "bufio"),
+            ("Courier-Bold", "."),
+            ("Courier", "NewReader"),
+            ("Courier-Bold", "("),
+            ("Courier", f"r{i}"),
+            ("Courier-Bold", ")"),
+        ]:
+            page.setFont(font, 8)
+            page.drawString(x, y, part)
+            x += page.stringWidth(part, font, 8)
+        page.setFont("Courier", 8)
+        page.drawString(xs[3], y, f"{200 + i}")
+    page.save()
+    out = doctwill.load(path).content
+    assert "bufToInt64" in out, out
+    assert "bufToInt 64" not in out, out
+    assert "bufio.NewReader(r0)" in out, out
+    assert "bufio . NewReader" not in out, out

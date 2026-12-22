@@ -73,6 +73,26 @@ fn is_truncation(e: &std::io::Error) -> bool {
     msg.contains("incomplete deflate stream") || msg.contains("unexpected end")
 }
 
+/// Returns the zlib header byte length (`2`) when `input` begins with a valid
+/// RFC 1950 §2.2 zlib header without a preset dictionary (`CM == 8`,
+/// `CINFO <= 7`, `FDICT == 0`, `(CMF * 256 + FLG) % 31 == 0`).
+fn valid_zlib_header_len(input: &[u8]) -> Option<usize> {
+    if input.len() <= 2 {
+        return None;
+    }
+    let cmf = input[0];
+    let flg = input[1];
+    let cm = cmf & 0x0F;
+    let cinfo = cmf >> 4;
+    let fdict = (flg & 0x20) != 0;
+    let check = ((cmf as u16) << 8) | (flg as u16);
+    if cm == 8 && cinfo <= 7 && !fdict && check.is_multiple_of(31) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 fn looks_like_real_stream(output: &[u8]) -> bool {
     if output.is_empty() {
         return false;
@@ -163,6 +183,26 @@ impl StreamDecoder for FlateDecoder {
                 Ok(output)
             }
             Err(e) => {
+                // When ZlibDecoder fails on a corrupt or truncated Adler-32
+                // trailer at the end of an otherwise complete deflate stream,
+                // `read_to_end` discards the final `read()` chunk, leaving
+                // `output` silently truncated. Try raw deflate past a valid
+                // RFC 1950 header before accepting a partial ZlibDecoder prefix.
+                if let Some(header_len) = valid_zlib_header_len(input) {
+                    let mut raw_output = Vec::new();
+                    let mut deflate_decoder =
+                        DeflateDecoder::new(&input[header_len..]).take(self.max_decompressed_bytes);
+                    if deflate_decoder.read_to_end(&mut raw_output).is_ok() {
+                        check_limit(&raw_output, self.max_decompressed_bytes)?;
+                        log::warn!(
+                            "FlateDecode recovered complete deflate payload ({} bytes) after zlib error: {}",
+                            raw_output.len(),
+                            e
+                        );
+                        return Ok(raw_output);
+                    }
+                }
+
                 // Partial recovery: return only if output *looks like* a
                 // plausible stream. The pre-fix behaviour accepted any
                 // non-empty buffer, which let strategies 2 and 3 return

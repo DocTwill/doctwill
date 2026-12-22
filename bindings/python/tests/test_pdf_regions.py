@@ -141,3 +141,29 @@ def test_aligned_translations_are_still_paired_when_the_sentences_are_long(tmp_p
     data = table + content if above else content + table
     doc = doctwill.load(page(tmp_path / "phrases.pdf", data))
     assert fields(doc.content) == (CATCH + pairs if above else pairs + CATCH), doc.content
+
+
+def test_side_by_side_headed_cards_below_a_grid_stay_column_major(tmp_path):
+    """Two side-by-side cards below a ruled table, each with a larger heading
+    followed by a 2-line wrapped body paragraph (CSS flexbox/grid card layout),
+    must read column-major (all of left card, then all of right card) regardless
+    of whether they were painted column-by-column or row-by-row across the gutter."""
+    table = grid(44, 75, [210, 136, 136], CATCH, 18)
+    l1 = t(55, 220, "LeftCardHeading", 13.0, b"F2")
+    l2 = t(55, 248, "Left card measurements and pressure", 11.0)
+    l3 = t(55, 261, "reading 44 bar.", 11.0)
+    r1 = t(320, 220, "RightCardHeading", 13.0, b"F2")
+    r2 = t(320, 248, "Right card measurements and", 11.0)
+    r3 = t(320, 261, "temperature reading 68 C.", 11.0)
+    footnote = t(44, 310, "FootnoteRef: audited on 2026-12-01.", 9.5)
+    footer = t(24, 768, "file:///tmp/report.html", 8.5) + t(560, 768, "1/1", 8.5)
+    for i, cards in enumerate([l1 + l2 + l3 + r1 + r2 + r3, l1 + r1 + l2 + r2 + l3 + r3]):
+        doc = doctwill.load(page(tmp_path / f"cards-{i}.pdf", table + cards + footnote + footer))
+        out = doc.content
+        assert out.index("LeftCardHeading") < out.index("reading 44 bar.") < out.index("RightCardHeading"), (
+            out
+        )
+        assert (
+            out.index("RightCardHeading") < out.index("temperature reading 68 C.") < out.index("FootnoteRef")
+        ), out
+        assert fields(out) == CATCH, out

@@ -614,7 +614,7 @@ impl MarkdownOutputConverter {
     ///    glues the first item to the intro sentence).
     fn is_paragraph_break(&self, current: &OrderedTextSpan, previous: &OrderedTextSpan) -> bool {
         let line_height = current.span.font_size.max(previous.span.font_size);
-        let gap = (previous.span.bbox.y - current.span.bbox.y).abs();
+        let gap = super::baseline_distance(&previous.span, &current.span);
         if gap > line_height * self.paragraph_gap_ratio {
             return true;
         }
@@ -624,8 +624,7 @@ impl MarkdownOutputConverter {
         // list item. The ordered-marker detection is conservative
         // (single digit/letter at line start) so figure captions
         // ("1.1 Foo") and years ("1986") are not promoted to lists.
-        let line_changed =
-            (previous.span.bbox.y - current.span.bbox.y).abs() > current.span.font_size * 0.5;
+        let line_changed = gap > current.span.font_size * 0.5;
         if line_changed {
             let cur_text = current.span.text.trim_start();
             let cur_starts_list = Self::is_bullet_span(cur_text)
@@ -880,6 +879,8 @@ impl MarkdownOutputConverter {
                 Self::is_bullet_span(&s.span.text)
                     || Self::starts_with_bullet(&s.span.text)
                     || Self::is_ordered_list_marker(t).is_some()
+                    || (s.struct_role == Some(StructRole::ListItemLabel)
+                        && super::is_standalone_ordered_list_marker(t).is_some())
             })
             .map(|s| s.span.bbox.x)
             .collect();
@@ -1403,21 +1404,24 @@ impl MarkdownOutputConverter {
                                 && crate::text::bidi::looks_rtl(&other.span.text)
                         })
                     };
-                    // A separately tagged numeric separator is ink
-                    // between contiguous digit groups. Structural order
-                    // can traverse the physical neighbours either way.
-                    let numeric_separator =
-                        matches!(t, "-" | "/") && idx > 0 && idx + 1 < sorted.len() && {
+                    // A separately painted numeric separator (decimal point in a
+                    // math font such as CMMI10, thousands comma, date hyphen/slash,
+                    // time colon) is ink between contiguous digit groups.
+                    // Structural order can traverse physical neighbours either way.
+                    let numeric_separator = matches!(t, "." | "," | "-" | "/" | ":")
+                        && idx > 0
+                        && idx + 1 < sorted.len()
+                        && {
                             let a = &sorted[idx - 1].span;
                             let b = &span.span;
                             let c = &sorted[idx + 1].span;
                             let touches =
                                 |left: &crate::layout::TextSpan,
                                  right: &crate::layout::TextSpan| {
-                                    left.bbox.y == right.bbox.y
+                                    (left.bbox.y - right.bbox.y).abs() <= left.font_size * 0.05
                                         && left.bbox.x < right.bbox.x
                                         && (left.bbox.x + left.bbox.width - right.bbox.x).abs()
-                                            <= left.font_size * 0.05
+                                            <= left.font_size * 0.08
                                 };
                             b.wmode == 0
                                 && b.rotation_degrees == 0.
@@ -1429,7 +1433,136 @@ impl MarkdownOutputConverter {
                                 && ((touches(a, b) && touches(b, c))
                                     || (touches(c, b) && touches(b, a)))
                         };
-                    if !rtl_separator && !numeric_separator && !Self::is_rtl_unit(&sorted, idx) {
+                    // Operators and punctuation inside monospace or preformatted
+                    // code lines (e.g. a syntax-highlighted '*' in `rpm * 0.42`)
+                    // are literal source tokens when flanked on the same baseline.
+                    let inline_code_symbol = (span.span.is_monospace || span.preformatted) && {
+                        let b = &span.span;
+                        let em = b.font_size.max(1.0);
+                        let b_right = b.bbox.x + b.bbox.width;
+                        let start = idx.saturating_sub(3);
+                        let end = (idx + 4).min(sorted.len());
+                        (start..end).any(|j| {
+                            if j == idx {
+                                return false;
+                            }
+                            let o = &sorted[j].span;
+                            if o.text.trim().is_empty() || (o.bbox.y - b.bbox.y).abs() > em * 0.5 {
+                                return false;
+                            }
+                            let o_right = o.bbox.x + o.bbox.width;
+                            let gap = (b.bbox.x - o_right).max(o.bbox.x - b_right);
+                            gap <= em * 2.0
+                        })
+                    };
+                    // Standalone closing/opening code-block delimiters (`}`, `{`,
+                    // `};`, `);`, `];`, etc.) on their own monospace line inside
+                    // a code listing are structural source tokens, not noise.
+                    let standalone_code_brace = (span.span.is_monospace || span.preformatted)
+                        && matches!(
+                            t,
+                            "{" | "}" | "};" | "}," | ");" | ")," | "];" | "]," | "]" | ")"
+                        )
+                        && {
+                            let b = &span.span;
+                            let em = b.font_size.max(1.0);
+                            let near_mono = |other: &OrderedTextSpan| {
+                                (other.span.is_monospace || other.preformatted)
+                                    && !other.span.text.trim().is_empty()
+                                    && (other.span.bbox.y - b.bbox.y).abs() <= em * 3.5
+                            };
+                            (idx > 0 && near_mono(sorted[idx - 1]))
+                                || (idx + 1 < sorted.len() && near_mono(sorted[idx + 1]))
+                        };
+                    // Inline punctuation (`.`, `,`, `;`, `:`, `?`, `!`, `-`,
+                    // brackets, quotes/apostrophes) that physically touches an
+                    // adjacent alphanumeric span on the same baseline after a
+                    // font or size switch (e.g. small-caps `SOCIO` + `-` +
+                    // `ECONOMIQUE`, or body `.`/`,` after inline code) is
+                    // literal text, not an isolated decorative rule.
+                    let touching_inline_punct =
+                        char_count == 1
+                            && span.span.wmode == 0
+                            && !span.span.mirrored
+                            && span.span.bbox.width > 0.0
+                            && span.span.artifact_type.is_none()
+                            && {
+                                let b = &span.span;
+                                let em = b.font_size.max(1.0);
+                                let same_row = |o: &crate::layout::TextSpan| {
+                                    (o.rotation_degrees - b.rotation_degrees).abs() <= 0.5
+                                        && super::baseline_distance(o, b) <= em * 0.25
+                                        && o.text.chars().any(char::is_alphanumeric)
+                                };
+                                let along_gap = |left: &crate::layout::TextSpan,
+                                             right: &crate::layout::TextSpan| {
+                                if left.rotation_degrees.abs() > 0.5 {
+                                    let (sin, cos) = left.rotation_degrees.to_radians().sin_cos();
+                                    let along = (right.bbox.x - left.bbox.x) * cos
+                                        + (right.bbox.y - left.bbox.y) * sin;
+                                    along - left.bbox.width
+                                } else {
+                                    right.bbox.x - (left.bbox.x + left.bbox.width)
+                                }
+                            };
+                                let after_word = matches!(
+                                    t,
+                                    "." | ","
+                                        | ";"
+                                        | ":"
+                                        | "?"
+                                        | "!"
+                                        | "-"
+                                        | "\u{2010}"
+                                        | "\u{2011}"
+                                        | "\u{2013}"
+                                        | ")"
+                                        | "]"
+                                        | "}"
+                                        | "'"
+                                        | "\u{2019}"
+                                        | "\""
+                                        | "\u{201D}"
+                                ) && idx > 0
+                                    && {
+                                        let prev = &sorted[idx - 1].span;
+                                        let gap = along_gap(prev, b);
+                                        !prev.text.ends_with(char::is_whitespace)
+                                            && !b.text.starts_with(char::is_whitespace)
+                                            && same_row(prev)
+                                            && (-em * 0.18..=em * 0.18).contains(&gap)
+                                    };
+                                let before_word = matches!(
+                                    t,
+                                    "(" | "["
+                                        | "{"
+                                        | "-"
+                                        | "\u{2010}"
+                                        | "\u{2011}"
+                                        | "\u{2013}"
+                                        | "'"
+                                        | "\u{2018}"
+                                        | "\u{2019}"
+                                        | "\""
+                                        | "\u{201C}"
+                                ) && idx + 1 < sorted.len()
+                                    && {
+                                        let next = &sorted[idx + 1].span;
+                                        let gap = along_gap(b, next);
+                                        !b.text.ends_with(char::is_whitespace)
+                                            && !next.text.starts_with(char::is_whitespace)
+                                            && same_row(next)
+                                            && (-em * 0.18..=em * 0.18).contains(&gap)
+                                    };
+                                after_word || before_word
+                            };
+                    if !rtl_separator
+                        && !numeric_separator
+                        && !inline_code_symbol
+                        && !standalone_code_brace
+                        && !touching_inline_punct
+                        && !Self::is_rtl_unit(&sorted, idx)
+                    {
                         continue;
                     }
                 }
@@ -1497,9 +1630,14 @@ impl MarkdownOutputConverter {
             );
 
             // Whether this span's own text already carries an ordered marker
-            // (`1.`, `a)`). Ordered items must not also get a `- ` prefix.
-            let span_is_ordered =
-                Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+            // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
+            // Tagged <Lbl> spans often contain only the marker (`"1."`) without
+            // trailing space, so accept standalone markers inside list roles.
+            let span_is_ordered = Self::is_ordered_list_marker(span.span.text.trim_start())
+                .is_some()
+                || (is_list_item_role
+                    && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
+                        .is_some());
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
@@ -1524,7 +1662,9 @@ impl MarkdownOutputConverter {
 
             // Check for paragraph break or line break
             let mut same_line = prev_span
-                .map(|prev| (span.span.bbox.y - prev.span.bbox.y).abs() < span.span.font_size * 0.5)
+                .map(|prev| {
+                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                })
                 .unwrap_or(true);
 
             // Close a soft-hyphen wrap, using the same geometry the text
@@ -1601,7 +1741,12 @@ impl MarkdownOutputConverter {
                 // otherwise produce concatenated tokens like
                 // `andmight` from adjacent-column content sharing a
                 // baseline.
-                let column_gap = is_column_gap(prev, span);
+                // A tab between a list item's <Lbl> and its <LBody> on the same
+                // baseline is list indentation, never a column gutter.
+                let label_to_body = same_line
+                    && prev.struct_role == Some(StructRole::ListItemLabel)
+                    && span.struct_role == Some(StructRole::ListItemBody);
+                let column_gap = !label_to_body && is_column_gap(prev, span);
                 let line_truly_continuous = same_line && !column_gap;
                 let block_changed = match (span.block_id, prev.block_id) {
                     (Some(a), Some(b)) => a != b,
@@ -1731,8 +1876,7 @@ impl MarkdownOutputConverter {
                     // wrapped line).
                     let is_bullet = Self::is_bullet_span(&span.span.text)
                         || Self::starts_with_bullet(&span.span.text);
-                    let is_ordered =
-                        Self::is_ordered_list_marker(span.span.text.trim_start()).is_some();
+                    let is_ordered = span_is_ordered;
                     // Tagged docs: each /LI gets its own `block_id`,
                     // so wrapped multi-line items share the same id
                     // and we should only fire on a TRANSITION
@@ -1937,8 +2081,9 @@ impl MarkdownOutputConverter {
                 _ => self.linkify(text),
             };
 
-            let is_bold = self.is_bold(span, config);
-            let is_italic = self.is_italic(span);
+            let has_word_char = linkified.chars().any(char::is_alphanumeric);
+            let is_bold = self.is_bold(span, config) && (has_word_char || active_bold);
+            let is_italic = self.is_italic(span) && (has_word_char || active_italic);
 
             // Issue #260: Detect horizontal gaps between same-line spans and
             // insert a space.  PDFs generated by PDFKit.NET (and similar) place
@@ -1960,14 +2105,36 @@ impl MarkdownOutputConverter {
                     // likely a missing space — even if the bbox gap is below the
                     // visual threshold (tightly typeset academic PDFs are common
                     // offenders, producing text like "methods.The financial...").
-                    let punct_boundary = current_line
-                        .chars()
-                        .last()
-                        .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
-                        && linkified
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+                    // Never inject a space inside a touching decimal/thousands/time
+                    // number (`0.` + `8`, `1,` + `500`, `12:` + `30`), even when
+                    // an italic/bold marker intervened around the digit or sign.
+                    let prev_last = current_line.chars().last();
+                    let mut plain_rev = current_line.chars().rev().filter(|&c| c != '*');
+                    let plain_last = plain_rev.next();
+                    let plain_before_last = plain_rev.next();
+                    let next_first = linkified.chars().next();
+                    let numeric_punct = matches!(plain_last, Some('.' | ',' | ':'))
+                        && plain_before_last.is_some_and(|c| c.is_ascii_digit())
+                        && next_first.is_some_and(|c| c.is_ascii_digit());
+                    // Touching `.` / `:` in code or qualified identifiers
+                    // (`bufio.NewReader`, `ctx.AES4Strings`, `std::Vec`,
+                    // `0:indLF`) sits at zero horizontal gap across a font
+                    // switch; never inject a sentence-break space inside it.
+                    let touching_code_punct = {
+                        let em = prev.span.font_size.max(span.span.font_size).max(1.0);
+                        let raw_gap = span.span.bbox.x - (prev.span.bbox.x + prev.span.bbox.width);
+                        matches!(plain_last, Some('.' | ':'))
+                            && (-em * 0.25..=em * 0.03).contains(&raw_gap)
+                            && (prev.span.is_monospace
+                                || span.span.is_monospace
+                                || prev.span.text.trim() == "."
+                                || prev.span.text.trim() == ":")
+                    };
+                    let punct_boundary = !numeric_punct
+                        && !touching_code_punct
+                        && prev_last
+                            .is_some_and(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!'))
+                        && next_first.is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
                     // A closed wrap joins its halves directly — the marker was
                     // the hyphenation point, not a word boundary.
                     // A footnote marker sits at the base word's advance edge,
@@ -2901,9 +3068,24 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
 }
 
 fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
+    if (prev.span.rotation_degrees - current.span.rotation_degrees).abs() > 0.5 {
+        return true;
+    }
+    let font_size = current.span.font_size.max(prev.span.font_size).max(1.0);
+    if prev.span.rotation_degrees.abs() > 0.5 {
+        let (sin, cos) = prev.span.rotation_degrees.to_radians().sin_cos();
+        let dx = current.span.bbox.x - prev.span.bbox.x;
+        let dy = current.span.bbox.y - prev.span.bbox.y;
+        let along = dx * cos + dy * sin;
+        let perp = (-dx * sin + dy * cos).abs();
+        if along + font_size * 2.0 < 0.0 {
+            return !(perp > font_size * 0.5 && perp < font_size * 2.0);
+        }
+        let gap = along - prev.span.bbox.width;
+        return gap > (font_size * 3.0).max(30.0);
+    }
     let prev_right = prev.span.bbox.x + prev.span.bbox.width;
     let cur_left = current.span.bbox.x;
-    let font_size = current.span.font_size.max(prev.span.font_size).max(1.0);
 
     // Right-to-left text reads with *decreasing* X, so the backward-X "column
     // wrap" heuristic below (which assumes left-to-right flow) is inverted for

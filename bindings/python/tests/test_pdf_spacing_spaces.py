@@ -64,7 +64,8 @@ def pieces(parts, y=700):
     out = b"BT /F1 %d Tf 72 %d Td " % (SIZE, y)
     move = 0.0
     for text, tc, tw in parts:
-        out += b"%g Tc %g Tw %.4f 0 Td (%s) Tj " % (tc, tw, move, text)
+        esc = text.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+        out += b"%g Tc %g Tw %.4f 0 Td (%s) Tj " % (tc, tw, move, esc)
         move = advance(text, tc, tw) - tc
     return out + b"ET "
 
@@ -128,3 +129,56 @@ def test_spacing_inside_a_word_parts_nothing(tmp_path, tc):
     content = pieces(line, 715) + pieces(justified(first, spaced))
     text = read(tmp_path, content)
     assert "The office was open today." in text, text
+
+
+def test_negative_word_spacing_space_as_kern_does_not_split_words(tmp_path):
+    """Distiller/Ghostscript/Troff PDFs compress intra-word kerning by setting a
+    negative `Tw` that cancels almost all of ASCII 0x20's advance (e.g.
+    `space=3.0pt, Tw=-2.7pt -> net=0.30pt = 0.025em`) and emitting `(pi l) Tj`
+    or `(gu ag) Tj`. Such collapsed 0x20 bytes are micro-kerns, not word spaces,
+    while normal/tight word spaces (`Tw=0` or `Tw=-0.5`) remain spaces."""
+    line = [
+        (b"Go ", 0, 0),
+        (b"is a ", 0, -0.5),
+        (b"com", 0, 0),
+        (b"pi l", 0, -2.7),
+        (b"ed lan", 0, 0),
+        (b"gu ag", 0, -2.95),
+        (b"e ", 0, 0),
+        (b"func tion", 0, -2.6),
+    ]
+    text = read(tmp_path, pieces(line, 700))
+    assert text == "Go is a compiled language function", text
+
+
+def test_punctuation_adjacent_character_spacing_restores_spaces(tmp_path):
+    """Ghostscript/LaTeX/Distiller PDFs also encode word spaces via positive `Tc`
+    across punctuation boundaries (`,s`, `.I`, `)i`, `o(`). Normalizing non-space
+    punctuation widths prevents a `+Tc` punctuation glyph from poisoning the whole
+    line as overlapping, and restores spaces after closing punctuation and before
+    opening punctuation without splitting tight code/decimals (`flag.Value`, `3.14`,
+    `len(s)`)."""
+    space_tc = width(32) * SIZE / 1000 + 0.968
+    line1 = [
+        (b"On", 0, 0.968),
+        (b"eo", space_tc, 0.968),
+        (b"ft", space_tc, 0.968),
+        (b"he most usefu", 0, 0.968),
+        (b"la", space_tc, 0.968),
+        (b"spects of G", 0, 0.968),
+        (b"o(", space_tc, 0.968),
+        (b"and a paper", 0, 0.968),
+    ]
+    line2 = [
+        (b"error", 0, 0.968),
+        (b",s", space_tc, 0.968),
+        (b"killed today", 0, 0.968),
+        (b".I", space_tc, 0.968),
+        (b"n flag.Value 3.14 len(s) book", 0, 0.968),
+        (b")i", space_tc, 0.968),
+        (b"s open.", 0, 0.968),
+    ]
+    content = pieces(line1, 700) + pieces(line2, 685) + pieces(justified(*PARAGRAPH[0]), 670)
+    text = read(tmp_path, content)
+    assert "One of the most useful aspects of Go (and a paper" in text, text
+    assert "error, skilled today. In flag.Value 3.14 len(s) book) is open." in text, text

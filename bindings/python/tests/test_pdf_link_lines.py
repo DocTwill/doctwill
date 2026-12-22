@@ -78,3 +78,27 @@ def test_a_link_keeps_the_space_after_its_words(tmp_path):
     text = doctwill.load(path).content
     assert "visit example.org](https://example.org/) or call" in text
     assert "visitexample" not in text
+
+
+def test_a_link_over_part_of_one_run_wraps_only_its_words(tmp_path):
+    """When one PDF text run holds both plain prose and a linked phrase, only the
+    words inside the /Link annotation rectangle become the Markdown link."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "inline_link.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 11)
+    prefix = "Read the full report at "
+    target = "ExamplePortal"
+    suffix = " before Friday."
+    line = prefix + target + suffix
+    y = 700
+    canvas.drawString(72, y, line)
+    x0 = 72 + stringWidth(prefix, "Helvetica", 11)
+    x1 = x0 + stringWidth(target, "Helvetica", 11)
+    canvas.linkURL("https://example.org/portal", (x0, y - 2, x1, y + 10), relative=0, thickness=0)
+    canvas.save()
+    text = doctwill.load(path).content
+    assert "Read the full report at [ExamplePortal](https://example.org/portal) before Friday." in text, text
+    assert "[Read the full report" not in text, text

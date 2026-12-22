@@ -42,49 +42,91 @@ pub(crate) fn starts_with_bullet(text: &str) -> bool {
 /// Parse an ordered-list marker (`1.`, `a)`, `iv.`) at the start of `text`,
 /// returning the numeric position when it is numeric. `Some(_)` means "this
 /// text starts a numbered/lettered list item".
-pub(crate) fn is_ordered_list_marker(text: &str) -> Option<u32> {
+///
+/// When `in_list_role` is false (untagged prose), requires a trailing space and
+/// excludes parenthesized forms like `(605) ...` or `(2) above` so phone area
+/// codes and wrapped cross-references do not split paragraphs. When
+/// `in_list_role` is true (inside a tagged `<LI>` / `<Lbl>`), also accepts
+/// standalone markers (`"1."`, `"(a)"`) and parenthesized prefixes (`"(a) ..."`).
+fn parse_ordered_list_marker(text: &str, in_list_role: bool) -> Option<u32> {
     let t = text.trim_start();
+    let t = if in_list_role { t.trim_end() } else { t };
     let bytes = t.as_bytes();
     if bytes.is_empty() {
         return None;
     }
+    let has_open_paren = in_list_role && bytes[0] == b'(';
+    let inner = if has_open_paren { &bytes[1..] } else { bytes };
+    if inner.is_empty() {
+        return None;
+    }
+    let end_ok = |after: Option<u8>| match after {
+        Some(b' ') => true,
+        None => in_list_role,
+        _ => false,
+    };
     let mut idx = 0;
-    while idx < bytes.len() && bytes[idx].is_ascii_digit() && idx < 3 {
+    while idx < inner.len() && inner[idx].is_ascii_digit() && idx < 3 {
         idx += 1;
     }
     let numeric_n = if idx > 0 {
-        std::str::from_utf8(&bytes[..idx])
+        std::str::from_utf8(&inner[..idx])
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
     } else {
         None
     };
-    // Single ASCII letter / roman-numeral form (a) / b. / iv.).
-    if idx == 0 && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() {
+    // Single ASCII letter / roman-numeral form (a) / (a) / b. / iv.).
+    if idx == 0 && inner.len() >= 2 && inner[0].is_ascii_alphabetic() {
         let mut roman_end = 0;
-        while roman_end < bytes.len().min(4)
-            && matches!(bytes[roman_end], b'i' | b'v' | b'x' | b'I' | b'V' | b'X')
+        while roman_end < inner.len().min(4)
+            && matches!(inner[roman_end], b'i' | b'v' | b'x' | b'I' | b'V' | b'X')
         {
             roman_end += 1;
         }
-        if roman_end >= 1 && bytes.len() > roman_end {
-            let punct = bytes[roman_end];
-            if matches!(punct, b'.' | b')') && bytes.get(roman_end + 1).copied() == Some(b' ') {
-                return Some(1);
+        let close_ok = |punct: u8| {
+            if has_open_paren {
+                punct == b')'
+            } else {
+                matches!(punct, b'.' | b')')
             }
+        };
+        if roman_end >= 1
+            && inner.len() > roman_end
+            && close_ok(inner[roman_end])
+            && end_ok(inner.get(roman_end + 1).copied())
+        {
+            return Some(1);
         }
-        if bytes.len() >= 3 && matches!(bytes[1], b'.' | b')') && bytes[2] == b' ' {
+        if close_ok(inner[1]) && end_ok(inner.get(2).copied()) {
             return Some(1);
         }
         return None;
     }
-    if idx > 0 && bytes.len() > idx {
-        let punct = bytes[idx];
-        if matches!(punct, b'.' | b')') && bytes.get(idx + 1).copied() == Some(b' ') {
+    if idx > 0 && inner.len() > idx {
+        let punct = inner[idx];
+        let close_ok = if has_open_paren {
+            punct == b')'
+        } else {
+            matches!(punct, b'.' | b')')
+        };
+        if close_ok && end_ok(inner.get(idx + 1).copied()) {
             return numeric_n;
         }
     }
     None
+}
+
+/// Parse an ordered-list marker (`1.`, `a)`, `iv.`, `(a)`) at the start of `text`
+/// followed by a space.
+pub(crate) fn is_ordered_list_marker(text: &str) -> Option<u32> {
+    parse_ordered_list_marker(text, false)
+}
+
+/// Parse an ordered-list marker that may fill the entire span (e.g. a tagged
+/// `<Lbl>` containing `"1."` or `"(a)"` without trailing text).
+pub(crate) fn is_standalone_ordered_list_marker(text: &str) -> Option<u32> {
+    parse_ordered_list_marker(text, true)
 }
 
 /// The base (body) font size used to derive heading levels from font ratios.
@@ -417,6 +459,27 @@ fn is_strong_ltr_char(c: char) -> bool {
     c.is_alphabetic() && !is_rtl_char(c)
 }
 
+/// Perpendicular distance between two spans' baselines in page space.
+///
+/// For upright horizontal text (`rotation_degrees == 0`), this is simply
+/// `|current.bbox.y - prev.bbox.y|`. For rotated runs sharing an angle `θ`
+/// (e.g. parallel `±90°` lines at distinct `x` starting at the same `y`), it
+/// projects `(dx, dy)` onto the normal `(-sin θ, cos θ)` perpendicular to the
+/// writing axis `(cos θ, sin θ)`. Spans on different writing axes
+/// (`|Δθ| > 0.5°`) never share a baseline and return `f32::INFINITY`.
+pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
+    if prev.rotation_degrees == 0.0 && current.rotation_degrees == 0.0 {
+        return (current.bbox.y - prev.bbox.y).abs();
+    }
+    if (prev.rotation_degrees - current.rotation_degrees).abs() > 0.5 {
+        return f32::INFINITY;
+    }
+    let (sin, cos) = current.rotation_degrees.to_radians().sin_cos();
+    let dx = current.bbox.x - prev.bbox.x;
+    let dy = current.bbox.y - prev.bbox.y;
+    (-sin * dx + cos * dy).abs()
+}
+
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
@@ -428,8 +491,14 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
         return true;
     }
     let font_size = prev.font_size.max(current.font_size).max(1.0);
-    let prev_end_x = prev.bbox.x + prev.bbox.width;
-    let gap = current.bbox.x - prev_end_x;
+    let (along, gap) = if prev.rotation_degrees.abs() > 0.5 {
+        let (sin, cos) = prev.rotation_degrees.to_radians().sin_cos();
+        let along = (current.bbox.x - prev.bbox.x) * cos + (current.bbox.y - prev.bbox.y) * sin;
+        (along, along - prev.bbox.width)
+    } else {
+        let along = current.bbox.x - prev.bbox.x;
+        (along, along - prev.bbox.width)
+    };
     let threshold = font_size * 0.15;
     // Sub-em gaps are inter-glyph kerning — no space needed.  ANY gap
     // larger than that, including gaps >5 em (column boundaries on
@@ -478,11 +547,17 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
     // The test needs positive evidence rather than the absence of contrary
     // evidence, so it applies only where some strong left-to-right character is
     // present and no right-to-left one is.
-    let steps_backward = (current.bbox.x + current.bbox.width <= prev.bbox.x || gap < -backward_em)
-        && !prev.text.chars().any(is_rtl_char)
-        && !current.text.chars().any(is_rtl_char)
-        && (prev.text.chars().any(is_strong_ltr_char)
-            || current.text.chars().any(is_strong_ltr_char));
+    let steps_backward = if prev.rotation_degrees.abs() > 0.5 {
+        along < -font_size * 0.25
+            && !prev.text.chars().any(is_rtl_char)
+            && !current.text.chars().any(is_rtl_char)
+    } else {
+        (along + current.bbox.width <= 0.0 || gap < -backward_em)
+            && !prev.text.chars().any(is_rtl_char)
+            && !current.text.chars().any(is_rtl_char)
+            && (prev.text.chars().any(is_strong_ltr_char)
+                || current.text.chars().any(is_strong_ltr_char))
+    };
     if gap <= threshold && !steps_backward {
         return false;
     }
@@ -524,7 +599,7 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
 /// The 0.5 × font-size threshold is the same line test used throughout.
 pub(crate) fn spans_are_stacked(prev: &TextSpan, current: &TextSpan) -> bool {
     let font_size = prev.font_size.max(current.font_size).max(1.0);
-    (current.bbox.y - prev.bbox.y).abs() >= font_size * 0.5
+    baseline_distance(prev, current) >= font_size * 0.5
 }
 
 /// Return the index of the table whose bounding box contains the span's
@@ -702,14 +777,27 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
         }
         // A markdown list item (bullet or ordered marker like "1. Finalize")
         // is never a value — merging it into the line above would glue a list
-        // item onto a heading or label.
+        // item onto a heading or label. A footnote or prose sentence starting
+        // with a number ("1 Footnote body text.") is not a bare value either.
         if is_ordered_list_marker(trimmed).is_some() || starts_with_bullet(trimmed) {
+            return false;
+        }
+        if trimmed
+            .strip_suffix(['.', '!', '?'])
+            .is_some_and(|body| body.chars().next_back().is_some_and(char::is_alphabetic))
+            && trimmed.split_whitespace().count() >= 3
+        {
             return false;
         }
         let mut chars = trimmed.chars();
         let first = chars.next().unwrap();
         match first {
-            '0'..='9' | '$' | '€' | '£' | '¥' | '(' => true,
+            '0'..='9' | '$' | '€' | '£' | '¥' => true,
+            // Parenthesised accounting negatives ("(450.00)", "($12)") start
+            // with a digit or currency/sign, never a lettered list "(a) ...".
+            '(' => chars
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '$' | '€' | '£' | '¥' | '-')),
             // '-' / '.' indicate a value ("-$42.50", "-50", ".50") unless
             // followed by a space — i.e. a markdown list bullet "- ", which must
             // NOT merge a list item into the line above it (e.g. a heading).
@@ -736,6 +824,11 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
         last.is_alphanumeric() || last == ')' || last == ':'
     }
 
+    let is_bullet_line = |line: &str| {
+        let t = line.trim_start();
+        t.starts_with("- ") || t.starts_with("* ") || starts_with_bullet(t)
+    };
+
     let mut result = String::with_capacity(text.len());
     let mut i = 0;
     while i < lines.len() {
@@ -747,8 +840,10 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
             result.push('\n');
             i += 2;
         }
-        // Pattern 2: label, blank line, value (paragraph break between them)
+        // Pattern 2: label, blank line, value (paragraph break between them).
+        // Never absorb a separate paragraph after a blank line into a bullet item.
         else if i + 2 < lines.len()
+            && !is_bullet_line(lines[i])
             && is_label_line(lines[i])
             && lines[i + 1].trim().is_empty()
             && is_value_line(lines[i + 2])

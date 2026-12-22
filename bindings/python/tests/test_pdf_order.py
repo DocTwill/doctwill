@@ -464,3 +464,114 @@ def test_numbers_of_a_table_that_stand_evenly_stay_in_their_columns(tmp_path):
     text = doctwill.load(page(tmp_path / "evenly.pdf", content)).content
     table = [line for line in text.splitlines() if line.startswith("|") and "---" not in line]
     assert [[c.strip() for c in line.strip("|").split("|")] for line in table] == [list(r) for r in rows]
+
+
+def test_two_column_paper_full_width_title_and_authors_stay_together(tmp_path):
+    """A full-width centered title, author line with superscript affiliation marks,
+    and email line drawn as multiple word spans above a two-column academic body
+    must stay intact in reading order above both columns, not be sliced across the
+    body gutter."""
+    content = b""
+    # Full-width centered title drawn as separate TJ/Tj word spans bridging x=306.
+    x = 80.0
+    for word in ("Trace-based", "Just-in-Time", "Type", "Specialization", "for", "Dynamic"):
+        content += t(x, 76, word, 16, b"F2")
+        x += width(word, 16) + 5.0
+    content += t(265, 98, "Languages", 16, b"F2")
+
+    # Author line with raised affiliation marks bridging x=306.
+    x = 82.0
+    authors = [
+        ("Alice North", "*"),
+        (", Bob South", "*"),
+        (", Carol East", "+"),
+        (", Dave West", "*"),
+        (", Eve Center", "+"),
+    ]
+    for name, mark in authors:
+        content += t(x, 134, name, 11)
+        x += width(name, 11)
+        content += t(x + 0.5, 130.5, mark, 7)
+        x += width(mark, 7) + 1.0
+
+    # Centered email line bridging x=306.
+    content += t(105, 158, "{alice,bob,carol,dave,eve}", 9)
+    content += t(105 + width("{alice,bob,carol,dave,eve}", 9) + 1.0, 158, "@example.org", 9)
+
+    # Dense two-column body below (left col x=54..262, right col x=320..528, gutter=291).
+    left_lines = [f"Left column line {n:02d} explains loop tracing." for n in range(1, 26)]
+    right_lines = [f"Right column line {n:02d} reports speedups well." for n in range(1, 26)]
+    for n, (l_txt, r_txt) in enumerate(zip(left_lines, right_lines, strict=True)):
+        y = 220 + n * 14
+        content += t(54, y, l_txt, 8.5)
+        content += t(320, y, r_txt, 8.5)
+
+    text, _ = read(tmp_path / "two_col_paper.pdf", content)
+    flat = key(text)
+    title_key = key("Trace-based Just-in-Time Type Specialization for Dynamic Languages")
+    authors_key = key("Alice North Bob South Carol East Dave West Eve Center")
+    email_key = key("alice bob carol dave eve example org")
+    left_key = key(" ".join(left_lines))
+    right_key = key(" ".join(right_lines))
+    assert title_key in flat, f"title split in:\n{text[:800]}"
+    assert authors_key in flat, f"authors split in:\n{text[:800]}"
+    assert email_key in flat, f"email split in:\n{text[:800]}"
+    assert (
+        flat.index(title_key)
+        < flat.index(authors_key)
+        < flat.index(email_key)
+        < flat.index(left_key)
+        < flat.index(right_key)
+    ), text[:1000]
+
+
+def test_tall_stretched_brace_and_display_numeral_do_not_pull_adjacent_prose_lines(tmp_path):
+    """A vertically stretched grouping brace or oversized display numeral standing
+    beside multiple lines of body prose must not pull those prose lines (or their
+    leading glyphs) onto its baseline as if they were raised superscripts, while
+    genuine superscripts on the same page still stay inline."""
+    content = b""
+    # Stretched left curly brace (14pt font * 9x vertical Tm = 126pt tall) at y_pdf=540 (top=252).
+    content += b"BT /F1 14.0 Tf 1.0 0 0 9.0 30.00 540.00 Tm ({) Tj ET\n"
+
+    # Four prose lines painted glyph-by-glyph beside the stretched brace (y_pdf=596..554).
+    brace_lines = [
+        "alpha chamber pressure sensor reading forty bar",
+        "beta manifold intake valve clearance seven mm",
+        "gamma coolant pump impeller speed twelve rpm",
+        "delta exhaust baffle bracket torque nine nm",
+    ]
+    for idx, line in enumerate(brace_lines):
+        y_top = 196 + idx * 14
+        x = 56.0
+        for ch in line:
+            content += t(x, y_top, ch, 9.0)
+            x += width(ch, 9.0)
+
+    # Oversized 36pt display numeral beside a 3-line 10pt callout ending in a short 1-word line,
+    # all slightly above the numeral's baseline (so none share its baseline by coincidence).
+    content += t(40.0, 344.0, "01", 36.0, b"F2")
+    callout_lines = [
+        "Inspect every gasket before reassembly.",
+        "Record serial numbers in the ledger.",
+        "Done.",
+    ]
+    for idx, line in enumerate(callout_lines):
+        content += t(86.0, 314.0 + idx * 12.0, line, 10.0)
+
+    # Real raised superscripts on the same page must remain attached to their bases.
+    content += t(40.0, 400.0, "Check the 3", 10.0)
+    sx = 40.0 + width("Check the 3", 10.0)
+    for ch in "rd":
+        content += t(sx, 396.0, ch, 6.5)
+        sx += width(ch, 6.5)
+    content += t(sx + 2.0, 400.0, "valve now.", 10.0)
+
+    doc = doctwill.load(page(tmp_path / "tall_brace.pdf", content))
+    flat = key(doc.content)
+    for line in brace_lines:
+        assert key(line) in flat, f"line shredded: {line!r}\n{doc.content}"
+    for line in callout_lines:
+        assert key(line) in flat, f"callout line broken: {line!r}\n{doc.content}"
+    assert key(" ".join(callout_lines)) in flat, f"callout split by numeral:\n{doc.content}"
+    assert key("Check the 3rd valve now.") in flat, doc.content

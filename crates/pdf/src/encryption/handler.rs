@@ -21,8 +21,10 @@ pub struct EncryptionHandler {
     encryption_key: Option<Vec<u8>>,
     /// File identifier (first element of /ID array)
     file_id: Vec<u8>,
-    /// Encryption algorithm
+    /// Stream encryption algorithm (/StmF)
     algorithm: Algorithm,
+    /// String encryption algorithm (/StrF)
+    string_algorithm: Algorithm,
     /// Some V=4 writers use the short key for authentication, then zero-extend
     /// it to the 128-bit file key width of ISO 32000-2, Table 20.
     pad_rc4: bool,
@@ -42,10 +44,12 @@ impl EncryptionHandler {
     pub fn new(encrypt_obj: &Object, file_id: Vec<u8>) -> Result<Self> {
         let dict = EncryptDict::from_object(encrypt_obj)?;
         let algorithm = dict.algorithm()?;
+        let string_algorithm = dict.string_algorithm()?;
 
         log::info!(
-            "PDF is encrypted with {:?} (V={}, R={})",
+            "PDF is encrypted with {:?}/{:?} (V={}, R={})",
             algorithm,
+            string_algorithm,
             dict.version,
             dict.revision
         );
@@ -55,6 +59,7 @@ impl EncryptionHandler {
             encryption_key: None,
             file_id,
             algorithm,
+            string_algorithm,
             pad_rc4: false,
         })
     }
@@ -108,8 +113,17 @@ impl EncryptionHandler {
             return Ok(true);
         }
 
+        if password.is_empty() && self.document_unencrypted() {
+            log::info!("Document streams and strings use Identity/None crypt filters");
+            return Ok(true);
+        }
+
         log::warn!("Password authentication failed");
         Ok(false)
+    }
+
+    fn document_unencrypted(&self) -> bool {
+        self.algorithm == Algorithm::None && self.string_algorithm == Algorithm::None
     }
 
     fn set_key(&mut self, mut key: Vec<u8>) {
@@ -138,9 +152,10 @@ impl EncryptionHandler {
         Some(padded)
     }
 
-    /// Check if the handler has been authenticated.
+    /// Check if the handler has been authenticated (or if neither streams nor
+    /// strings are encrypted, e.g. embedded-file-only `/EFF` encryption).
     pub fn is_authenticated(&self) -> bool {
-        self.encryption_key.is_some()
+        self.encryption_key.is_some() || self.document_unencrypted()
     }
 
     /// Get the encryption key (if authenticated).
@@ -177,13 +192,26 @@ impl EncryptionHandler {
     ///
     /// The decrypted stream data, or an error if decryption fails
     pub fn decrypt_stream(&self, data: &[u8], obj_num: u32, gen_num: u32) -> Result<Vec<u8>> {
+        self.decrypt_with_algorithm(self.algorithm, data, obj_num, gen_num)
+    }
+
+    fn decrypt_with_algorithm(
+        &self,
+        algorithm: Algorithm,
+        data: &[u8],
+        obj_num: u32,
+        gen_num: u32,
+    ) -> Result<Vec<u8>> {
+        if algorithm == Algorithm::None {
+            return Ok(data.to_vec());
+        }
         let key = self
             .encryption_key
             .as_ref()
             .ok_or_else(|| Error::InvalidPdf("Not authenticated".to_string()))?;
 
         // Decrypt based on algorithm
-        match self.algorithm {
+        match algorithm {
             Algorithm::None => return Ok(data.to_vec()),
             Algorithm::Aes256 => {
                 // AES-256 uses the file encryption key directly (no per-object key derivation)
@@ -207,10 +235,10 @@ impl EncryptionHandler {
         }
 
         // Per-object key derivation via MD5 — required for RC4 and AES-128 (R≤4).
-        let obj_key = self.compute_object_key(key, obj_num, gen_num)?;
+        let obj_key = self.compute_object_key(key, obj_num, gen_num, algorithm)?;
 
         // Decrypt based on algorithm (AES-256 and None already handled above)
-        match self.algorithm {
+        match algorithm {
             Algorithm::RC4_40 | Algorithm::Rc4_128 => super::rc4::rc4_crypt(&obj_key, data),
             Algorithm::Aes128 => {
                 if obj_key.len() < 16 {
@@ -244,8 +272,7 @@ impl EncryptionHandler {
     ///
     /// The decrypted string data
     pub fn decrypt_string(&self, data: &[u8], obj_num: u32, gen_num: u32) -> Result<Vec<u8>> {
-        // Strings are decrypted the same way as streams
-        self.decrypt_stream(data, obj_num, gen_num)
+        self.decrypt_with_algorithm(self.string_algorithm, data, obj_num, gen_num)
     }
 
     /// Compute the object-specific encryption key.
@@ -261,7 +288,13 @@ impl EncryptionHandler {
     /// # Returns
     ///
     /// The object-specific key
-    fn compute_object_key(&self, base_key: &[u8], obj_num: u32, gen_num: u32) -> Result<Vec<u8>> {
+    fn compute_object_key(
+        &self,
+        base_key: &[u8],
+        obj_num: u32,
+        gen_num: u32,
+        algorithm: Algorithm,
+    ) -> Result<Vec<u8>> {
         // Unreachable when legacy-crypto is off: handler::new() rejects R≤4.
 
         {
@@ -277,7 +310,7 @@ impl EncryptionHandler {
             hasher.update(&gen_num.to_le_bytes()[..2]); // Low 2 bytes
 
             // Step b: For AES, add "sAlT" string
-            if self.algorithm.is_aes() {
+            if algorithm.is_aes() {
                 hasher.update(b"sAlT");
             }
 
