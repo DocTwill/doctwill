@@ -1,7 +1,27 @@
 //! Construct citable line spans without duplicating the text in each block.
 use doctwill_core::{Builder, Kind, Result, Source};
 use regex::Regex;
+use std::iter::{Enumerate, Peekable};
+use std::str::Split;
 use std::sync::LazyLock;
+
+mod markdown;
+pub use markdown::front_matter;
+
+type Lines<'a> = Peekable<Enumerate<Split<'a, char>>>;
+
+/// The number of words between white space.
+fn words(text: &str) -> usize {
+    if !text.is_ascii() {
+        return text.split_whitespace().count();
+    }
+    let space = |b: u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let text = text.as_bytes();
+    let first = usize::from(text.first().is_some_and(|b| !space(*b)));
+    let next = text.get(1..).unwrap_or_default();
+    let pairs = text.iter().zip(next);
+    first + pairs.filter(|(a, b)| space(**a) & !space(**b)).count()
+}
 
 /// Whether every letter of a line is a capital, and there is one.
 fn capitals(line: &str) -> bool {
@@ -46,6 +66,7 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
     let mut lines = 0;
     let mut headings = 0;
     let mut fence: Option<(char, usize)> = None;
+    let mut front = markdown && front_matter(input).is_some();
     // Each line is judged beside the lines before and after it.
     let mut previous: Option<&str> = None;
     let mut rest = input.split('\n').enumerate().peekable();
@@ -55,7 +76,7 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
             out.append("\n")?;
         }
         lines += 1;
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || std::mem::take(&mut rule) {
             out.append(line)?;
             continue;
         }
@@ -64,7 +85,11 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
         let mut kind = Kind::Text;
         let mut level = None;
         if markdown {
-            if let Some((ch, n)) = fence {
+            let next = rest.peek().map(|&(_, next)| next);
+            if front {
+                front = i == 0 || !markdown::ends_front_matter(line);
+                previous = previous.filter(|_| front);
+            } else if let Some((ch, n)) = fence {
                 kind = Kind::Code;
                 if s.starts_with(ch)
                     && s.len() - s.trim_start_matches(ch).len() >= n
@@ -76,6 +101,14 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                 let ch = s.as_bytes()[0] as char;
                 fence = Some((ch, s.len() - s.trim_start_matches(ch).len()));
                 kind = Kind::Code;
+            } else if let Some(names) = next.and_then(|next| markdown::header(line, next)) {
+                lines += markdown::table(out, line, i, &names, &mut rest)?;
+                continue;
+            } else if let Some(depth) =
+                next.and_then(|next| markdown::underlined(before, line, next))
+            {
+                level = Some(depth);
+                rule = true;
             } else {
                 let rest = s.trim_start_matches('#');
                 let depth = s.len() - rest.len();
@@ -107,11 +140,16 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
         )?;
     }
     out.field("line_count", lines as u64);
-    out.field("word_count", input.split_whitespace().count());
+    out.field("word_count", words(input));
     if markdown {
         out.field("header_count", headings as u64);
-        out.field("link_count", LINKS.find_iter(input).count());
-        out.field("image_count", IMAGES.find_iter(input).count());
+        // Both have this sign, and many files have neither.
+        let count = |links: &Regex| match input.contains("](") {
+            true => links.find_iter(input).count(),
+            false => 0,
+        };
+        out.field("link_count", count(&LINKS));
+        out.field("image_count", count(&IMAGES));
     }
     Ok(())
 }

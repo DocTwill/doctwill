@@ -471,15 +471,23 @@ fn passages_carry_separate_text_for_the_index() {
     let costs = passage(&all, "Pump");
     assert_eq!(
         costs.text,
-        "## Costs\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\n\
-         Text with **bold** and x | y.\n```sh\ncat a | grep **b**\n```"
+        "| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |"
     );
-    // The path is not repeated for a passage that opens with its own heading.
     assert_eq!(
         costs.index_text,
-        "Plan 2024 › Costs\nItem  EUR\nPump\nA | B\n\
-         Text with bold and x | y.\n```sh\ncat a | grep **b**\n```"
+        "Plan 2024 › Costs\nItem  EUR\nPump\nA | B"
     );
+    let rest = passage(&all, "Text with");
+    assert_eq!(
+        rest.text,
+        "Text with **bold** and x | y.\n```sh\ncat a | grep **b**\n```"
+    );
+    assert_eq!(
+        rest.index_text,
+        "Plan 2024 › Costs\nText with bold and x | y.\n```sh\ncat a | grep **b**\n```"
+    );
+    // The path is not repeated for a passage that opens with its own heading.
+    assert_eq!(passage(&all, "## Costs").index_text, "Plan 2024 › Costs");
     assert_eq!(passage(&all, "# Plan").index_text, "Plan 2024");
 }
 
@@ -549,8 +557,9 @@ fn index_text_respects_the_limit_and_keeps_code_and_records() {
     assert!(all.len() > 4 && all.iter().all(|(index, text)| index == text));
     let long = "word ".repeat(40);
     let source = format!(
-        "# {}\n\n## Near\n\n{long}\n\n| a | b |\n| --- | --- |\n| {long} | {long} |\n\n{long}\n",
-        "Far ".repeat(30)
+        "# {}\n\n## Near\n\n{long}\n\n| a | b |\n| --- | --- |\n| {long} | {long} |\n\n{}\n",
+        "Far ".repeat(30),
+        &long[..100]
     );
     let doc = load("a.md", &source);
     for size in [1, 2, 7, 60, 200, 5000] {
