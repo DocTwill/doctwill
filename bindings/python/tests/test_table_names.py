@@ -219,6 +219,33 @@ def test_a_caption_stands_on_its_own_line_and_once_in_full(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("kind", ["docx", "csv", "html", "pdf"])
+def test_no_hit_is_longer_than_an_excerpt(tmp_path, kind):
+    """The search leaves out the amounts of a table, and a hit gives them. It is the hit that has to fit."""
+    head = ["Depot", *(f"Yard {n}" for n in range(1, 6))]
+    rows = [[f"Depot {n:02}", *(f"{n}{k}7,{k}{n}4" for k in range(1, 6))] for n in range(1, 41)]
+    path = tmp_path / f"yards.{kind}"
+    if kind == "docx":
+        word(path, ([head, *rows], []))
+    elif kind == "csv":
+        path.write_text("\n".join(";".join(row) for row in [head, *rows]))
+    elif kind == "html":
+        cells = "".join(f"<tr>{''.join(f'<td>{v}</td>' for v in row)}</tr>" for row in rows)
+        path.write_text(f"<table><tr>{''.join(f'<th>{v}</th>' for v in head)}</tr>{cells}</table>")
+    else:
+        page = canvas(path)
+        grid(page, [head, *rows], 60, 40, [80, 80, 80, 80, 80, 80])
+        page.showPage()
+        page.save()
+    (packet,) = tables(path, 4096)
+    assert count_tokens(packet["text"]) > 600
+    assert all(count_tokens(unit["excerpt"]) <= 384 for unit in packet.units)
+    found = [
+        n for unit in packet.units for n in re.findall(r"Depot (\d\d)", packet["text"][slice(*unit["span"])])
+    ]
+    assert found == [f"{n:02}" for n in range(1, 41)]
+
+
 def pages(path, parts):
     """A PDF with one ruled table of three columns on each page. The first one has bold names."""
     page = canvas(path)

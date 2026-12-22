@@ -143,11 +143,12 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # A passage that shows the text beside its table: the search finds each of them for itself.
     spot = shared(packet)
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
-    # The index text of a table with merged cells leaves out their addresses. A hit gives them, so that they count too.
     merged = packet.get("kind") == "table" and _ADDRESS.search(text) is not None
+    # The index text of a table leaves out its marks and amounts. A hit gives them, so that they count too. A macro is
+    # searched by the short words for its steps, and its hit gives the code.
     fits = not long and all(
         len(t.encode()) <= size or count_tokens(t) <= size
-        for t in ((primary, text) if merged else (primary,))
+        for t in ((primary, text) if packet.get("kind") != "procedure" and primary != text else (primary,))
     )
     fits = fits and len(set(slide.values())) < 2
     if fits and spot is None:
