@@ -53,7 +53,7 @@ impl Annotations {
 }
 
 /// A reading as the page shows it: its links without their addresses.
-pub(super) fn shown(md: &str) -> Cow<'_, str> {
+pub fn shown(md: &str) -> Cow<'_, str> {
     if md.contains("](") {
         LINK.replace_all(md, "$1")
     } else {

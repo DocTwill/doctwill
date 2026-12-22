@@ -47,7 +47,7 @@ mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_links.rs"]
-mod links;
+pub(super) mod links;
 #[path = "pdf_listed.rs"]
 mod listed;
 #[path = "pdf_merged.rs"]
