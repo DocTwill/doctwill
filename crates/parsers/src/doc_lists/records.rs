@@ -1174,8 +1174,9 @@ pub(super) fn story(doc: &[u8], part: Part) -> Option<(usize, usize)> {
 }
 
 /// Expand resultless visible Word fields (`EQ` phonetic guides/equations and
-/// `MACROBUTTON` display text) in place in the `WordDocument` stream by
+/// the text of buttons) in place in the `WordDocument` stream by
 /// rewriting the trailing instruction slots to `\x14` + display text.
+/// The text of a button can hold fields. Then `\x14` alone goes before it.
 /// Preserves stream length and every CP/FC offset so CHPX/PAPX formatting,
 /// vanished-text blanking, and tracked deletions stay exact.
 pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
@@ -1226,6 +1227,8 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
         all_wide: bool,
         slots: Vec<(usize, u8)>,
         units: Vec<u16>,
+        /// Where the first field in its code begins.
+        nested: Option<usize>,
     }
 
     let boundaries: Vec<usize> = stories.parts.iter().map(|p| p.1).collect();
@@ -1277,11 +1280,15 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
             };
             match unit {
                 0x13 => {
+                    if let Some(top) = stack.last_mut() {
+                        top.nested.get_or_insert(top.units.len());
+                    }
                     stack.push(OpenField {
                         in_result: false,
                         all_wide: true,
                         slots: Vec::new(),
                         units: Vec::new(),
+                        nested: None,
                     });
                 }
                 0x14 => {
@@ -1299,15 +1306,24 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
                     {
                         continue;
                     }
+                    let text = field.nested.and_then(|nested| {
+                        crate::office::fields::button_text(&field.units, nested)
+                    });
                     let instr = String::from_utf16_lossy(&field.units);
-                    let Some(rendered) =
-                        crate::office::fields::format_visible_field(&instr, field.all_wide)
-                    else {
+                    let (slots, rendered) = match text {
+                        // The blank before the text.
+                        Some(text) => (&field.slots[text - 1..text], Some(String::new())),
+                        None => (
+                            &field.slots[..],
+                            crate::office::fields::format_visible_field(&instr, field.all_wide),
+                        ),
+                    };
+                    let Some(rendered) = rendered else {
                         continue;
                     };
                     let out_units: Vec<u16> = rendered.encode_utf16().collect();
                     let needed = match out_units.len().checked_add(1) {
-                        Some(n) if n <= field.slots.len() => n,
+                        Some(n) if n <= slots.len() => n,
                         _ => continue,
                     };
                     if uses.is_none() {
@@ -1318,15 +1334,14 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
                     }
                     let shared = uses.as_deref().unwrap_or_default();
                     if !shared.is_empty()
-                        && field
-                            .slots
+                        && slots
                             .iter()
                             .any(|&(s, w)| shared[s..s + w as usize].contains(&2))
                     {
                         continue;
                     }
-                    let sep_idx = field.slots.len() - needed;
-                    let text_slots = &field.slots[sep_idx + 1..];
+                    let sep_idx = slots.len() - needed;
+                    let text_slots = &slots[sep_idx + 1..];
                     if !text_slots
                         .iter()
                         .zip(&out_units)
@@ -1334,14 +1349,14 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
                     {
                         continue;
                     }
-                    for &(s, w) in &field.slots[..sep_idx] {
+                    for &(s, w) in &slots[..sep_idx] {
                         if w == 1 {
                             doc[s] = b' ';
                         } else {
                             doc[s..s + 2].copy_from_slice(&0x0020u16.to_le_bytes());
                         }
                     }
-                    let (sep_at, sep_w) = field.slots[sep_idx];
+                    let (sep_at, sep_w) = slots[sep_idx];
                     if sep_w == 1 {
                         doc[sep_at] = 0x14;
                     } else {

@@ -258,6 +258,29 @@ def test_a_sign_of_word_97_that_is_underlined_by_itself_is_less_or_equal(tmp_pat
 
 
 @pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize(
+    "line, shown",
+    [
+        # Word 95 wrote the page numbers of a table of contents this way.
+        ("Purpose\t{ GOTOBUTTON _Toc1  { PAGEREF _Toc1 |7}}", "Purpose\t7"),
+        ("See { GOTOBUTTON ZEqn7 \\* MERGEFORMAT { REF ZEqn7 |(2.1)}} too", "See (2.1) too"),
+        ("Press { GOTOBUTTON page2 Go to { REF a |page 2} now} here", "Press Go to page 2 now here"),
+        ("Press { MACROBUTTON Go Page { REF a |two} now} here", "Press Page two now here"),
+        ("Press { GOTOBUTTON page2 Go to page 2} here", "Press Go to page 2 here"),
+        # The target is no text, wherever it comes from, nor is what stands in the code of another field.
+        ("Press { GOTOBUTTON page2 }here", "Press here"),
+        ("Press { GOTOBUTTON { REF a |LEAK} }here", "Press here"),
+        ("Pay { IF { GOTOBUTTON a { REF b |LEAK}} = 1 |no} tax", "Pay no tax"),
+    ],
+)
+def test_the_text_of_a_button_in_word_97_shows_with_the_fields_in_it(tmp_path, wide, line, shown):
+    marks = str.maketrans("{|}", "\x13\x14\x15")
+    path = tmp_path / "button.doc"
+    path.write_bytes(word_97({BODY: [(line.translate(marks) + "\r", b"")]}, ["Times New Roman"], wide))
+    assert doctwill.load(path).content.replace("\\", "").strip() == shown
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
     fonts = [

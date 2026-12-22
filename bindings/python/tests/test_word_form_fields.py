@@ -185,6 +185,14 @@ def fields(line):
         ("Area {= QUOTE ;x²|{= REF a |x²}} here", "Area x² here"),
         ("Area x²{= QUOTE ;x²} here", "Area x² here"),
         ("See {= GOTOBUTTON ZEqnNum7 \\* MERGEFORMAT {= REF ZEqnNum7 |(2.1)}} too", "See (2.1) too"),
+        ("Press {= GOTOBUTTON page2 Go to page 2 ;} here", "Press Go to page 2 here"),
+        ("Press {= MACROBUTTON Go Page {= REF a |two}= now;} here", "Press Page two now here"),
+        # MathType writes the number of an equation this way.
+        (
+            "Eq. {= MACROBUTTON MTPlaceRef \\* MERGEFORMAT {= SEQ MTEqn \\h }=(;{= SEQ MTSec |2}=.;{= SEQ MTEqn |7}=);}",
+            "Eq. (2.7)",
+        ),
+        ("Press {= GOTOBUTTON page2 ;}here", "Press here"),
     ],
 )
 def test_the_code_of_a_field_does_not_show(line, shown):
