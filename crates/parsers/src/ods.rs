@@ -13,7 +13,7 @@ use super::{
     unseen::Unseen,
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Kind, Result, Source};
+use doctwill_core::{Builder, Error, Kind, Result, Source, scripts};
 use roxmltree::Document;
 use std::{cell::OnceCell, collections::BTreeSet};
 
@@ -720,7 +720,7 @@ fn sheet<'a, 's: 'f, 'f>(
                 sheet: name.into(),
                 row: Some(row),
             };
-            let text = format!("Row {row}, column {column}: {text}");
+            let text = format!("Row {row}, column {column}: {}", scripts::tagged(&text));
             let written = room::whole(out, |out| out.block(&text, Kind::Text, source, None))?;
             beyond += usize::from(written.is_some());
             full = written.or(full);
@@ -739,7 +739,9 @@ fn sheet<'a, 's: 'f, 'f>(
         let mut lines = Vec::new();
         collect(styles, &[shape], &mut lines, 0)?;
         let written = room::whole(out, |out| {
-            for line in lines.iter().map(|line| line.trim()) {
+            for line in &lines {
+                let line = scripts::tagged(line);
+                let line = line.trim();
                 if !line.is_empty() {
                     let source = Source::Sheet {
                         sheet: name.into(),
