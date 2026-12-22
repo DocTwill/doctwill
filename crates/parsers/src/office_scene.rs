@@ -9,12 +9,16 @@ use super::{
     slides::{Kind, Shape, scan},
     xml::Tags,
 };
-use crate::{pictures, sheet_media::links};
+use crate::{
+    picture_signs::{File, LEAST, Picture},
+    pictures,
+    sheet_media::links,
+};
 use doctwill_core::{Format, Limits};
 use quick_xml::events::Event;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     rc::Rc,
 };
@@ -40,6 +44,12 @@ pub(super) enum Cover {
     Colour,
     /// The relationship of the picture.
     Picture(String),
+}
+
+impl Cover {
+    fn pictured(&self) -> bool {
+        matches!(self, Self::Picture(_))
+    }
 }
 
 /// The kinds of placeholders that take their place from one another.
@@ -98,6 +108,12 @@ impl Spot {
     fn area(&self) -> f64 {
         let [left, top, right, bottom] = self.sides;
         (right - left).max(0.0) * (bottom - top).max(0.0)
+    }
+
+    /// The share of the slide that it takes.
+    fn share(&self, [width, height]: [f64; 2]) -> f64 {
+        let slide = Space::SLIDE.spot([0.0, 0.0, width, height]);
+        slide.under(self)
     }
 
     /// The share of it that another one covers.
@@ -303,6 +319,8 @@ pub(super) struct Scene {
     /// The pixels that may still be looked through.
     pixels: u64,
     limits: Limits,
+    /// The pictures that show on each slide.
+    pub pictures: HashMap<String, Vec<Picture>>,
 }
 
 impl Scene {
@@ -316,6 +334,7 @@ impl Scene {
             opaque: HashMap::new(),
             pixels: limits.max_pixels.saturating_mul(PICTURES),
             limits,
+            pictures: HashMap::new(),
         }
     }
 
@@ -325,14 +344,72 @@ impl Scene {
         (self.layout, self.images) = (None, None);
     }
 
-    /// The shapes that nobody sees on the slide in hand, by their place in `shapes`.
-    pub fn unseen(&mut self, package: &mut Package<'_>, xml: &str, shapes: &[Shape]) -> Vec<usize> {
+    /// Look at the slide in hand: which of its shapes nobody sees, and which boxes a picture fills, by
+    /// their place in `shapes`. Its pictures are kept.
+    pub fn look(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+    ) -> [Vec<usize>; 2] {
         let Some(size) = *self.size.get_or_insert_with(|| slide_size(package)) else {
-            return Vec::new();
+            return Default::default();
         };
         let spots = self.spots(package, shapes);
+        let gone = self.unseen(package, xml, shapes, &spots, size);
+        let mut filled = Vec::new();
+        let mut pictures = Vec::new();
+        for (at, (shape, spot)) in shapes.iter().zip(&spots).enumerate() {
+            // The picture of an embedded object stands in its frame.
+            let fill = shape.kind == Kind::Text && !shape.filled && shape.cover.pictured();
+            if !fill && !matches!(shape.kind, Kind::Picture | Kind::Other) || gone.contains(&at) {
+                continue;
+            }
+            let (Some(id), Some(spot)) = (shape.id, spot) else {
+                continue;
+            };
+            let share = spot.share(size);
+            if fill && share >= LEAST {
+                filled.push(at);
+            }
+            let file = self.file(package, shape);
+            pictures.push(Picture { id, share, file });
+        }
+        if !pictures.is_empty() {
+            self.pictures.insert(self.part.clone(), pictures);
+        }
+        [gone.into_iter().collect(), filled]
+    }
+
+    /// The file of the picture in a shape.
+    fn file(&mut self, package: &mut Package<'_>, shape: &Shape) -> Option<File> {
+        let Cover::Picture(id) = &shape.cover else {
+            return None;
+        };
+        let part = self.image(package, id)?;
+        let at = package.index_for_name(&part)?;
+        let file = package.zip.by_index_raw(at).ok()?;
+        Some((file.crc32(), file.size()))
+    }
+
+    /// The part that a relationship of the slide in hand names.
+    fn image(&mut self, package: &mut Package<'_>, id: &str) -> Option<String> {
+        let files = self.images.get_or_insert_with(|| {
+            links(&mut package.zip, &self.part, "image").unwrap_or_default()
+        });
+        files.get(id).cloned()
+    }
+
+    fn unseen(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+        spots: &[Option<Spot>],
+        size: [f64; 2],
+    ) -> BTreeSet<usize> {
         let Some(moving) = moving(xml, shapes) else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         let still = |at: usize| !moving[at] && shapes[at].kind != Kind::Group;
         // A line or a box without words says nothing, wherever it stands.
@@ -378,7 +455,7 @@ impl Scene {
                     && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over]))
             });
         }
-        self.keep_title(&mut gone, shapes, &spots);
+        self.keep_title(&mut gone, shapes, spots);
         (0..shapes.len()).filter(|&at| gone[at]).collect()
     }
 
@@ -456,10 +533,7 @@ impl Scene {
             Cover::Colour => return true,
             Cover::Picture(id) => id,
         };
-        let files = self.images.get_or_insert_with(|| {
-            links(&mut package.zip, &self.part, "image").unwrap_or_default()
-        });
-        let Some(file) = files.get(id).cloned() else {
+        let Some(file) = self.image(package, id) else {
             return false;
         };
         if let Some(&known) = self.opaque.get(&file) {

@@ -393,6 +393,43 @@ def test_stacked_header_and_merged_labels(tmp_path):
     assert packet["data"]["merged"] == ["C1:D1", "A3:A6"]
 
 
+def test_cells_of_a_block_without_names_keep_their_places(tmp_path):
+    f = tmp_path / "plain.xlsx"
+    budget = [
+        ["63-00", "Money from funds", 0, 948, None, 948],
+        ["63-01", "- received", None, 948, None, 948],
+        ["69-00", "Taxes", 18, None, None, 18],
+        ["69-05", "other", None, None, 7, 7],
+        [None, "open", None, None, 3, None],
+    ]
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Plain")
+        for r, row in enumerate(budget):
+            sheet.write_row(r, 0, row)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    lines = packet["text"].splitlines()[1:]
+    for line, row in zip(lines, budget, strict=True):
+        cells = [cell.strip() for cell in line.split("|")]
+        assert cells + [""] * (6 - len(cells)) == ["" if v is None else str(v) for v in row]
+    assert lines[1] == "63-01 | - received | | 948 | | 948"
+
+
+def test_a_form_shows_its_few_cells_without_empty_ones(tmp_path):
+    f = tmp_path / "form.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Form")
+        sheet.merge_range("A1:J1", "Order of the northern plant")
+        for r, row in enumerate(
+            [{0: "Name", 3: "Ada"}, {0: "Town", 3: "Oslo", 5: "Zip", 9: 517}, {2: "Mail"}]
+        ):
+            for column, value in row.items():
+                sheet.write(r + 1, column, value)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    assert packet["text"].splitlines()[1:] == ["Name | Ada", "Town | Oslo | Zip | 517", "Mail"]
+
+
 def test_names_beside_a_taller_one_are_no_new_table(tmp_path):
     # Three lines of names. The first names reach down beside the others, and only the last line is all bold.
     f = tmp_path / "t.xlsx"

@@ -1,7 +1,7 @@
 //! XML 1.0 §4.3.3 and Appendix F. Each part may declare its own
 //! encoding. Give all consumers of its XML the same UTF-8 representation,
 //! including the pass that determines which rows and text are visible.
-use super::package::Package;
+use super::{joined::View, package::Package};
 use doctwill_core::{Builder, Error, Format, Result, invalid};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use flate2::{Decompress, FlushDecompress};
@@ -123,9 +123,9 @@ fn cut(head: &[u8]) -> bool {
 }
 
 /// The bytes that hold a part in the file.
-fn held<'a>(file: &'a [u8], part: &ZipFileEntry<'_>) -> Option<&'a [u8]> {
+fn held<'a>(file: View<'a>, part: &ZipFileEntry<'_>) -> Option<&'a [u8]> {
     const LOCAL: usize = 30;
-    let header = file.get(usize::try_from(part.header_start()).ok()?..)?;
+    let header = file.rest(usize::try_from(part.header_start()).ok()?)?;
     let length = |at| Some(u16::from_le_bytes(header.get(at..at + 2)?.try_into().ok()?).into());
     let more: usize = length(26)?;
     let data = header.get(LOCAL + more + length(28)?..)?;
@@ -137,7 +137,7 @@ fn held<'a>(file: &'a [u8], part: &ZipFileEntry<'_>) -> Option<&'a [u8]> {
 /// each of them takes longer than this look: it needs new room to inflate. The links of a package are
 /// checked on the way where they are stored as they are. [`probe`] decides about every other part.
 fn usual(
-    file: &[u8],
+    file: View<'_>,
     part: &ZipFileEntry<'_>,
     name: &str,
     inflate: &mut Decompress,
@@ -223,7 +223,7 @@ pub(super) fn unicode(
     let mut room = remaining;
     // Legacy worksheet controls store XML in VML drawing parts.
     let workbook = matches!(out.doc.metadata.format, Format::Xlsx | Format::Xlsm);
-    let file = package.zip.clone().into_inner().into_inner();
+    let file = package.zip.clone().into_inner();
     let mut inflate = Decompress::new(false);
     for index in 0..package.len() {
         let part = package.by_index_data(index).map_err(invalid)?;
@@ -261,7 +261,7 @@ mod tests {
     /// How many parts of a package need no reader. The reader of each of them must find nothing to change
     /// and give the same links to check.
     fn passed(file: &[u8]) -> usize {
-        let Ok(zip) = ZipArchive::new(Cursor::new(file)) else {
+        let Ok(zip) = ZipArchive::new(file.into()) else {
             return 0;
         };
         let (mut package, mut inflate) = (Package::new(zip), Decompress::new(false));
@@ -273,7 +273,7 @@ mod tests {
                 continue;
             };
             let mut check = |name: &str, xml: &str| told[0].push(format!("{name}: {xml}"));
-            let usual = usual(file, &part, &name, &mut inflate, &mut check);
+            let usual = usual(file.into(), &part, &name, &mut inflate, &mut check);
             let path = std::path::Path::new("a.docx");
             let mut out = Builder::new(path, Format::Docx, &[], Limits::default()).unwrap();
             let mut check = |name: &str, xml: &str| told[1].push(format!("{name}: {xml}"));

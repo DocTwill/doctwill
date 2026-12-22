@@ -116,7 +116,7 @@ pub(super) fn mend(
     faults: &mut Vec<String>,
     notes: &mut String,
 ) -> Result<Option<Vec<u8>>> {
-    let Ok(mut zip) = ZipArchive::new(Cursor::new(source)) else {
+    let Ok(mut zip) = ZipArchive::new(source.into()) else {
         return Ok(None);
     };
     let main = match format {

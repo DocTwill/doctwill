@@ -418,8 +418,7 @@ pub(crate) fn drawn(
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
-    let cut =
-        (session.cut).get_or_insert_with(|| package.as_deref().and_then(crate::office_cut::cut));
+    let cut = (session.cut).get_or_insert_with(|| crate::office_cut::cut(package.as_ref()?.view()));
     if cut.as_ref().is_none_or(|cut| cut.pictures.contains(&key)) {
         let crop = cut.as_ref().and_then(|cut| cut.crops.get(&key));
         let left = crop.map(|crop| read(Some(*crop))).transpose()?.flatten();

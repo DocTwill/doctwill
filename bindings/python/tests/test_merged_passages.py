@@ -46,7 +46,7 @@ def test_a_value_over_several_columns_stands_in_each_of_them(tmp_path):
     assert shown(packet["text"]) == (
         "| Item | Width | Height | Weight |",
         [
-            "| Slab | 0.5 | 0.5 | 0.3 |",
+            "| Slab | 0.5 | ←0.5 | 0.3 |",
             "| Yards of the north |",
             "| Pipe | 0.1 | see the list | see the list |",
             "| Rod | sold out | sold out | sold out |",
@@ -69,7 +69,7 @@ def test_a_merged_value_on_a_slide_leaves_the_cells_behind_it_in_place(tmp_path)
     show.save(tmp_path / "a.pptx")
     (packet,) = passages(tmp_path / "a.pptx")
     assert shown(packet["text"])[1] == [
-        "| Slab | 0.5 | 0.5 | 0.3 |",
+        "| Slab | 0.5 | ←0.5 | 0.3 |",
         "| Rod | sold out | sold out | sold out |",
     ]
 
@@ -211,7 +211,11 @@ def test_empty_rows_above_the_names_of_a_table_leave_no_line(tmp_path):
 
 def test_amounts_in_millions_are_values_and_no_names(tmp_path):
     lines = [["Yearly report", "", "", ""], ["Yard", "First half", "Second half", "Orders"]]
-    lines += [["Rail", "$1.2M", "€3,4 Mio.", "12k"], ["", "$1.5M", "¥120億", "1,235k"], ["Road", "$3B", "3.5萬", "9k"]]
+    lines += [
+        ["Rail", "$1.2M", "€3,4 Mio.", "12k"],
+        ["", "$1.5M", "¥120億", "1,235k"],
+        ["Road", "$3B", "3.5萬", "9k"],
+    ]
     path = word(tmp_path / "a.docx", lines, [(0, 0, 0, 3), (2, 0, 3, 0)])
     (table,) = doctwill.load(path).tables
     assert table["headers"] == ["Yard", "First half", "Second half", "Orders"]
@@ -224,3 +228,27 @@ def test_amounts_in_millions_are_values_and_no_names(tmp_path):
             "| Road | $3B | 3.5萬 | 9k |",
         ],
     )
+
+
+def test_an_amount_over_many_columns_stands_in_each_group_of_columns(tmp_path):
+    # A group can begin inside the merged cell. Whoever reads only this group needs the amount too.
+    kinds = ["weight", "volume", "fuel", "crew", "speed", "price", "wear", "age"]
+    names = [
+        f"The {kind} of the {hold} hold" for hold in ("fore", "main", "aft", "side", "low") for kind in kinds
+    ]
+    rows = [f"Rod {r} | {' | '.join(f'berth {r}{c}' for c in range(40))}" for r in range(9)]
+    path = html(tmp_path / "a.html", f"!Item | !{' | !'.join(names)}", "Slab | 0.5 | 38*7,250 | 0.3", *rows)
+    (item,) = doctwill.ingest(path)
+    (packet,) = item.chunks
+    tables = [part.split("\n") for part in packet["text"].split("\n\n") if "| --- |" in part]
+    assert len(tables) > 1
+    seen = {}
+    for lines in tables:
+        above = lines[next(i for i, line in enumerate(lines) if line.startswith("| --- |")) - 1]
+        slab = next(line for line in lines if line.startswith("| Slab |"))
+        above, slab = ([cell.strip() for cell in line.strip("|").split("|")] for line in (above, slab))
+        seen |= dict(zip(above, slab, strict=True))
+    one = {"Item": "Slab", names[0]: "0.5", names[1]: "7,250", names[39]: "0.3"}
+    assert seen == one | dict.fromkeys(names[2:39], "←7,250")
+    # It is an amount, so the text for a search is without it.
+    assert all("7,250" not in unit["text"] for unit in packet.units)

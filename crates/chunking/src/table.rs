@@ -6,7 +6,7 @@ use crate::{
     titles::Titles,
 };
 use doctwill_core::{
-    Document, Error, Merge, Result, Shown, Source, Table, brief_names, is_amount, is_number,
+    Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount, is_number,
     scripts,
 };
 use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
@@ -980,6 +980,11 @@ impl<'a> Filler<'a> {
             if g > 0 && cells.is_empty() && !(group.open.is_some() && section.is_some()) {
                 continue;
             }
+            // Without a cell of its own it says again what the row above it says.
+            let mut all = labels.iter().chain(cells.iter().copied());
+            if !brief.is_empty() && !self.stacked && !all.any(|cell| cell.row == row.number) {
+                continue;
+            }
             cells.splice(..0, if g == 0 { &labels } else { &brief });
             if cells.is_empty() {
                 continue;
@@ -1081,8 +1086,14 @@ impl<'a> Filler<'a> {
                 false => from,
             };
             out.push_str(&"|  ".repeat(from.saturating_sub(next)));
-            for _ in from..=last {
+            let amount = cell.right > cell.column && Shown::of(&cell.text) == Shown::Number;
+            // A group can begin inside a cell.
+            let begins = cell.column < self.labels || cell.column >= first;
+            for at in from..=last {
                 out.push_str("| ");
+                if amount && !(begins && at == from) {
+                    out.push(SAME);
+                }
                 out.push_str(&cell.text);
                 out.push(' ');
             }
