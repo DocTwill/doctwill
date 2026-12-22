@@ -106,3 +106,15 @@ def test_the_pen_goes_out_of_its_way_for_a_vowel_sign(tmp_path):
     )
     draws = [*page(chars), right(chars, "חברה ", 380, 180), b"BT /R 10 Tf 326 180 Td %s ET" % word]
     assert read(tmp_path, chars, draws)[-1] == normal("חברה כ\u05bc\u05b8בוד")
+
+
+def test_letters_on_one_place_follow_the_other_runs_of_the_page(tmp_path):
+    """The spacing of the letters takes back the whole width of the first one."""
+    face = Face()
+    first, second = face.visual("رأ")
+    shown = kerned(face.visual(LINE)) + b" 0 -20 Td " + kerned(face.visual("س المال وحجم"))
+    shown += b" 104 0 Td -2.8 Tc [" + hexed([first, second]) + b"] TJ"
+    font = composite(extra=b"/ToUnicode 7 0 R", descriptor=b"/W[%d[200]]" % first)
+    path = pdf_page(tmp_path / "forms.pdf", font, shown, {7: face.cmap()})
+    content = doctwill.load(path).content.translate(dict.fromkeys(range(0x2066, 0x206A)))
+    assert " ".join(content.split()) == LINE + " رأس المال وحجم"

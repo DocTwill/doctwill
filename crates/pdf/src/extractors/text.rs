@@ -2439,7 +2439,9 @@ impl TjBuffer {
         sequence: usize,
         in_reversed_chars: bool,
     ) -> (String, bool, bool) {
-        use crate::text::bidi::{logical_run, lone_word, presentation, rtl_letter, visual_order};
+        use crate::text::bidi::{
+            logical_run, lone_word, presentation, rtl_letter, stands_still, visual_order,
+        };
         let text = std::mem::take(&mut self.unicode);
         if self.leftward {
             return (text, true, false);
@@ -2548,7 +2550,7 @@ impl TjBuffer {
                         (c, at - w)
                     })
                     .collect();
-                visual_order(&glyphs)
+                visual_order(&glyphs) || stands_still(&glyphs, self.font_size.abs())
             } else {
                 self.char_widths.iter().all(|w| w.is_finite() && *w > 0.)
             };
@@ -2615,7 +2617,10 @@ impl TjBuffer {
                 self.keep_order = false;
                 return (text, false, true);
             }
-            if self.clusters.is_empty() && widths.as_slice().is_empty() && visual_order(&positions)
+            if self.clusters.is_empty()
+                && widths.as_slice().is_empty()
+                && (visual_order(&positions)
+                    || stands_still(&positions, self.effective_font_size.abs()))
             {
                 candidates.insert(sequence, false);
             }

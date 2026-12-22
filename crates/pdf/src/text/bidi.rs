@@ -193,6 +193,15 @@ pub(crate) fn visual_order(chars_with_x: &[(char, f32)]) -> bool {
     mean.is_finite() && mean > 0. && steady && back * 2 < steps
 }
 
+/// Whether the letters of a run stand on one another, by less than a tenth of
+/// the font size: some producers close a joint up by the spacing of the letters.
+/// Their places then show no direction, and the other runs of the page tell.
+pub(crate) fn stands_still(chars_with_x: &[(char, f32)], size: f32) -> bool {
+    let letters = || chars_with_x.iter().filter(|(c, _)| rtl_letter(*c));
+    let first = letters().next().map_or(0., |(_, x)| *x);
+    letters().nth(1).is_some() && letters().all(|(_, x)| (x - first).abs() < 0.1 * size)
+}
+
 /// A word of a single glyph, such as a lam-alef, with blanks beside it. Its one
 /// origin shows no direction, but the blanks stand where they are painted.
 pub(crate) fn lone_word(chars_with_x: &[(char, f32)]) -> bool {
