@@ -9,9 +9,20 @@ use super::outline::outline;
 use pyo3::{prelude::*, types::PyTuple};
 use roxmltree::{Document, Node};
 
-const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// A namespace as the two editions of the standard call it, the transitional and the strict one.
+type Space = [&'static str; 2];
+const A: Space = [
+    "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "http://purl.oclc.org/ooxml/drawingml/main",
+];
+const P: Space = [
+    "http://schemas.openxmlformats.org/presentationml/2006/main",
+    "http://purl.oclc.org/ooxml/presentationml/main",
+];
+const R: Space = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+];
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const KINDS: [&str; 6] = ["sp", "grpSp", "graphicFrame", "cxnSp", "pic", "contentPart"];
 
@@ -63,21 +74,37 @@ impl<'py> IntoPyObject<'py> for Shape {
 
 type Element<'a, 'x> = Node<'a, 'x>;
 
+fn within(found: Option<&str>, space: Space) -> bool {
+    found.is_some_and(|found| space.contains(&found))
+}
+
+fn is(node: Element<'_, '_>, space: Space, name: &str) -> bool {
+    let tag = node.tag_name();
+    tag.name() == name && within(tag.namespace(), space)
+}
+
 fn all<'a, 'x>(
     node: Element<'a, 'x>,
-    space: &'static str,
+    space: Space,
     name: &'static str,
 ) -> impl Iterator<Item = Element<'a, 'x>> {
-    node.children()
-        .filter(move |child| child.has_tag_name((space, name)))
+    node.children().filter(move |child| is(*child, space, name))
 }
 
 fn first<'a, 'x>(
     node: Element<'a, 'x>,
-    space: &'static str,
+    space: Space,
     name: &'static str,
 ) -> Option<Element<'a, 'x>> {
     all(node, space, name).next()
+}
+
+/// The value of an attribute that names a link. `_deck.py` gives both editions of it one name, so the
+/// last one counts.
+fn link(node: Element<'_, '_>, name: &str) -> Option<String> {
+    let named = node.attributes().filter(|own| own.name() == name);
+    let mut links = named.filter(|own| within(own.namespace(), R));
+    links.next_back().map(|own| own.value().into())
 }
 
 /// A whole number in an attribute, and what stands for a missing one. Nothing for a value that is
@@ -102,7 +129,7 @@ fn shapes(tree: Element<'_, '_>) -> Option<Vec<Shape>> {
     let kind = |node: &Element<'_, '_>| {
         let name = node.tag_name();
         let kind = KINDS.iter().find(|kind| **kind == name.name())?;
-        (name.namespace() == Some(P)).then_some(*kind)
+        within(name.namespace(), P).then_some(*kind)
     };
     tree.children()
         .filter_map(|node| Some((node, kind(&node)?)))
@@ -132,7 +159,7 @@ fn shape(node: Element<'_, '_>, kind: &'static str) -> Option<Shape> {
         .and_then(|frame| Some((first(frame, A, "chOff")?, first(frame, A, "chExt")?)));
     let joined = |name: &'static str| {
         let mut within = node.descendants().filter(|_| kind == "cxnSp");
-        within.find(|node| node.has_tag_name((A, name)))
+        within.find(|node| is(*node, A, name))
     };
     let film = kind == "pic"
         && all(node, P, "nvPicPr")
@@ -182,9 +209,7 @@ fn shape(node: Element<'_, '_>, kind: &'static str) -> Option<Shape> {
             _ => None,
         },
         text: first(node, P, "txBody").map(paragraphs).unwrap_or_default(),
-        image: image
-            .and_then(|image| image.attribute((R, "embed")))
-            .map(Into::into),
+        image: image.and_then(|image| link(image, "embed")),
         shapes: if group { shapes(node)? } else { Vec::new() },
     })
 }
@@ -196,7 +221,7 @@ fn paragraphs(body: Element<'_, '_>) -> String {
         text.push_str(if at == 0 { "" } else { "\n" });
         for item in paragraph
             .children()
-            .filter(|item| item.tag_name().namespace() == Some(A))
+            .filter(|item| within(item.tag_name().namespace(), A))
         {
             match item.tag_name().name() {
                 "r" | "fld" => {
@@ -211,16 +236,9 @@ fn paragraphs(body: Element<'_, '_>) -> String {
     text
 }
 
-/// The outline of a part. Nothing for one with names of the strict edition of the standard, which
-/// `_deck.py` translates.
-fn transitional(xml: &[u8]) -> Option<String> {
-    let text = String::from_utf8(outline(xml)?).ok()?;
-    (!text.contains("purl.oclc.org")).then_some(text)
-}
-
 /// Whether a slide shows, as it says itself, and the shapes that stand directly on it.
 pub(super) fn of_slide(xml: &[u8]) -> Option<(Option<String>, Vec<Shape>)> {
-    let text = transitional(xml)?;
+    let text = String::from_utf8(outline(xml)?).ok()?;
     let part = Document::parse(&text).ok()?;
     let root = part.root_element();
     let mut trees = all(root, P, "cSld").flat_map(|data| all(data, P, "spTree"));
@@ -230,13 +248,11 @@ pub(super) fn of_slide(xml: &[u8]) -> Option<(Option<String>, Vec<Shape>)> {
 
 /// The links to the slides that a presentation lists, in its order. Nothing for any other part.
 pub(super) fn slides(xml: &[u8]) -> Option<Vec<Option<String>>> {
-    let text = transitional(xml)?;
+    let text = String::from_utf8(outline(xml)?).ok()?;
     let part = Document::parse(&text).ok()?;
     let root = part.root_element();
     let slides = all(root, P, "sldIdLst").flat_map(|list| all(list, P, "sldId"));
-    let links = slides.map(|slide| slide.attribute((R, "id")).map(Into::into));
-    root.has_tag_name((P, "presentation"))
-        .then(|| links.collect())
+    is(root, P, "presentation").then(|| slides.map(|slide| link(slide, "id")).collect())
 }
 
 /// The name, kind and target of each link of a part, and whether it leads out of the package.

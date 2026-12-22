@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 from doctwill import _deck
-from test_deck_outline import SPACES
+from test_deck_outline import SPACES, A, P
 from test_office_text import deck, group, picture, shape
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -79,6 +79,34 @@ def test_every_kind_of_shape_is_as_elementtree_gives_it():
     assert slide(part("", "")).show == slide(part("", ""), native=False).show == "1"
 
 
+STRICT = "http://purl.oclc.org/ooxml/"
+EDITIONS = [
+    (P, f"{STRICT}presentationml/main"),
+    (A, f"{STRICT}drawingml/main"),
+    (R, f"{STRICT}officeDocument/relationships"),
+]
+
+
+def strict(xml, editions=EDITIONS):
+    """The same part in the names of the strict edition of the standard, or in some of them."""
+    for old, new in editions:
+        xml = xml.replace(old, new)
+    return xml
+
+
+@pytest.mark.parametrize(
+    "editions", [EDITIONS, EDITIONS[:1], EDITIONS[1:2], EDITIONS[2:], EDITIONS[:2], EDITIONS[1:]]
+)
+def test_the_strict_edition_of_the_standard_names_the_same_shapes(editions):
+    xml = strict(part(SHAPES), editions)
+    assert STRICT in xml
+    read, other = slide(xml), slide(xml, native=False)
+    assert read._element is None and other._element is not None
+    assert (read.show, told(read.shapes)) == (other.show, told(other.shapes))
+    whole = slide(part(SHAPES))
+    assert (read.show, told(read.shapes)) == (whole.show, told(whole.shapes))
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -90,7 +118,6 @@ def test_every_kind_of_shape_is_as_elementtree_gives_it():
         ('rot="-60000"', 'rot="1.0"'),
         ('<a:stCxn id="4"', "<a:stCxn"),
         ("<p:other/>", "<p:other><![CDATA[x]]></p:other>"),
-        ("<p:other/>", '<p:other u="http://purl.oclc.org/ooxml/"/>'),
         ("<p:other/>", "<p:other>"),
     ],
 )
@@ -130,6 +157,8 @@ def test_damaged_and_unusual_parts_are_read_as_elementtree_reads_them():
             ' hidden="0"',
             ' rot="5"',
             ' xmlns:p="u"',
+            f' xmlns:p="{STRICT}presentationml/main"',
+            f' xmlns:a="{STRICT}drawingml/main"',
         ),
         *("<a:p>", "</a:p>", "<a:t>w</a:t>", "<a:t/>", "<a:br/>", "<p:ph/>", "<p:sp/>", "<p:sp>", "</p:sp>"),
         *(
@@ -178,10 +207,9 @@ LINKS = f"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006
 <Relationship Type="t" Target="c.xml"/><Other Id="e" Target="c.xml"/></Relationships>"""
 
 
-STRICT = LINKS.replace(R, "http://purl.oclc.org/ooxml/officeDocument/relationships")
-
-
-@pytest.mark.parametrize("links", [LINKS, STRICT, LINKS.replace("<Other", "<!-- c --><Other"), "<a/>", "<a>"])
+@pytest.mark.parametrize(
+    "links", [LINKS, strict(LINKS), LINKS.replace("<Other", "<!-- c --><Other"), "<a/>", "<a>"]
+)
 def test_the_links_of_a_part_are_as_elementtree_gives_them(links):
     def answer(native):
         package = _deck._Package(
@@ -203,7 +231,6 @@ def test_the_links_of_a_part_are_as_elementtree_gives_them(links):
         ]
 
 
-P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 LISTED = f"""<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldMasterIdLst><p:sldMasterId r:id="m"/></p:sldMasterIdLst>
 <p:sldIdLst><p:sldId id="256" r:id="a"/><p:sldId id="257"/><p:other r:id="x"/><p:sldId r:id="b"/></p:sldIdLst>
 </p:presentation>"""
@@ -223,8 +250,10 @@ STRICT_LINK = '<p:sldId xmlns:s="http://purl.oclc.org/ooxml/officeDocument/relat
         ),
         ("<p:sldIdLst>", "<p:sldIdLst/><p:o>", None, False),
         ("sldIdLst>", "sldLst>", [], True),
-        ('<p:sldId id="257"/>', STRICT_SLIDE, ["a", "c", "b"], False),
-        ('<p:sldId id="257"/>', STRICT_LINK, ["a", "c", "b"], False),
+        ('<p:sldId id="257"/>', STRICT_SLIDE, ["a", "c", "b"], True),
+        ('<p:sldId id="257"/>', STRICT_LINK, ["a", "c", "b"], True),
+        ('<p:sldId id="257"/>', STRICT_LINK.replace("s:id", 'r:id="d" s:id'), ["a", "c", "b"], True),
+        ('<p:sldId id="257"/>', STRICT_LINK.replace("/>", ' r:id="d"/>'), ["a", "d", "b"], True),
         ('<p:sldId id="257"/>', '<!-- c --><p:sldId r:id="c"/>', ["a", "c", "b"], False),
         ("p:presentation", "p:sld", None, False),
         ("</p:presentation>", "", None, False),
