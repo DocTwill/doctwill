@@ -7,7 +7,7 @@ use super::{
     room::{self, End, Gauge, Lost, Merged},
     services::Session,
     unseen::{Unseen, secret},
-    usual_cells::{Sheets, Source},
+    usual_cells::{Next, Sheets},
     visibility::{Hidden, WorksheetIndex, worksheets},
 };
 use calamine::{
@@ -176,10 +176,10 @@ type Styled<'a> = ((u32, u32), (Cell<DataRef<'a>>, usize));
 
 /// The next cell that counts.
 fn styled<'a>(
-    cells: &mut Source<'a, '_>,
+    cells: &mut Next<'_, (Cell<DataRef<'a>>, usize)>,
     counts: impl Fn(&(u32, u32), &DataRef<'_>) -> bool,
 ) -> Result<Option<Styled<'a>>> {
-    while let Some((cell, style)) = cells.next_cell_with_style_id()? {
+    while let Some((cell, style)) = cells()? {
         let at = cell.get_position();
         if counts(&at, cell.get_value()) {
             return Ok(Some((at, (cell, style))));
@@ -201,24 +201,26 @@ fn bold_rows(
     let Some(last) = bold.rows().into_iter().max() else {
         return Ok(bold);
     };
-    let mut cells = usual.cells(book, sheet, hidden)?;
+    let cells = usual.cells(book, sheet, hidden)?;
     let heavy: Vec<_> = cells
         .styles()
         .iter()
         .map(|style| style.font.as_ref().is_some_and(|font| font.is_bold()))
         .collect();
-    let mut read = || styled(&mut cells, |_, value| !hidden.disordered || !blank(value));
-    let mut order = Order::new(moved, hidden.disordered);
-    while let Some(((r, c), (cell, style))) = order.next(&mut read)? {
-        doctwill_core::cancel::check()?;
-        if r > last {
-            break;
+    cells.styled(|cells| {
+        let mut read = || styled(cells, |_, value| !hidden.disordered || !blank(value));
+        let mut order = Order::new(moved, hidden.disordered);
+        while let Some(((r, c), (cell, style))) = order.next(&mut read)? {
+            doctwill_core::cancel::check()?;
+            if r > last {
+                break;
+            }
+            if !blank(cell.get_value()) && !hidden.contains(r, c) {
+                bold.add(r, heavy.get(style).is_some_and(|&heavy| heavy));
+            }
         }
-        if !blank(cell.get_value()) && !hidden.contains(r, c) {
-            bold.add(r, heavy.get(style).is_some_and(|&heavy| heavy));
-        }
-    }
-    Ok(bold)
+        Ok(bold)
+    })
 }
 
 /// Only the value reader drops an unlinked declaration. The original
@@ -510,88 +512,91 @@ fn read(
         let (mut told, mut lacking) = (Vec::new(), Vec::new());
         // The first row with a formula that the list has no room for.
         let mut untold = None;
-        let mut cells = usual.cells(&mut book, name, hidden)?;
+        let cells = usual.cells(&mut book, name, hidden)?;
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
         let before = total;
         let mut gauge = Gauge::cells(&out.limits, total);
         let mut end = None;
-        let mut read = || {
-            while let Some(cell) = cells.next_cell_with_formula_metadata()? {
-                doctwill_core::cancel::check()?;
-                let (r, c) = cell.pos;
-                if c >= bands::MAX_COLUMNS || r >= bands::MAX_ROWS {
-                    return Err(invalid("cell outside spreadsheet bounds"));
+        let mut order = Order::new(&moved, hidden.disordered);
+        cells.formulas(|cells| {
+            let mut read = || {
+                while let Some(cell) = cells()? {
+                    doctwill_core::cancel::check()?;
+                    let (r, c) = cell.pos;
+                    if c >= bands::MAX_COLUMNS || r >= bands::MAX_ROWS {
+                        return Err(invalid("cell outside spreadsheet bounds"));
+                    }
+                    let formula = shared.expression(cell.pos, cell.formula);
+                    if formula.is_none() && matches!(cell.value, DataRef::Empty) {
+                        continue;
+                    }
+                    let above = last.replace(cell.pos);
+                    if !hidden.disordered && above.is_some_and(|above| above >= cell.pos) {
+                        return Err(invalid("duplicate or disordered worksheet cells"));
+                    }
+                    let array = formula.as_ref().and_then(|_| hidden.arrays.get(&cell.pos));
+                    return Ok(Some((cell.pos, (cell.value, formula, array.copied()))));
                 }
-                let formula = shared.expression(cell.pos, cell.formula);
-                if formula.is_none() && matches!(cell.value, DataRef::Empty) {
+                Ok(None)
+            };
+            while let Some(((r, c), (content, formula, array))) = order.next(&mut read)? {
+                let empty = matches!(content, DataRef::Empty);
+                let shows = !blank(&content) || empty && formula.is_some();
+                if hidden.contains(r, c) {
+                    if !shows {
+                        continue;
+                    }
+                    bands.reached(r, hidden);
+                    if hidden.row(r) {
+                        bands.hidden_row(r);
+                    } else {
+                        bands.hidden_column(r, c);
+                    }
                     continue;
                 }
-                let above = last.replace(cell.pos);
-                if !hidden.disordered && above.is_some_and(|above| above >= cell.pos) {
-                    return Err(invalid("duplicate or disordered worksheet cells"));
+                if endless(&content) {
+                    return Err(invalid("a cell holds a number that is none"));
                 }
-                let array = formula.as_ref().and_then(|_| hidden.arrays.get(&cell.pos));
-                return Ok(Some((cell.pos, (cell.value, formula, array.copied()))));
-            }
-            Ok(None)
-        };
-        let mut order = Order::new(&moved, hidden.disordered);
-        while let Some(((r, c), (content, formula, array))) = order.next(&mut read)? {
-            let empty = matches!(content, DataRef::Empty);
-            let shows = !blank(&content) || empty && formula.is_some();
-            if hidden.contains(r, c) {
+                if let Some(f) = formula.as_ref() {
+                    if !shows {
+                        empty_text.insert((r, c));
+                    }
+                    if let Some(book) = &mut session.book {
+                        book.formula(r, c, f, array);
+                    }
+                    if empty {
+                        open.insert((r, c), uncached.beside(f));
+                        if missing.len() + lacking.len() < 1000 {
+                            lacking.push((r, c));
+                        }
+                    }
+                    if session.options.include_formulas && !session.unlisted {
+                        if formulas.len() + told.len() < out.limits.max_blocks {
+                            let cached = || Data::from(content.clone()).to_string();
+                            let cached = (!empty).then(|| scripts::plain(&cached()).into_owned());
+                            let formula = format!("={}", f.trim_start_matches('='));
+                            told.push(((r, c), json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})));
+                        } else {
+                            untold.get_or_insert(r);
+                        }
+                    }
+                }
                 if !shows {
                     continue;
                 }
                 bands.reached(r, hidden);
-                if hidden.row(r) {
-                    bands.hidden_row(r);
-                } else {
-                    bands.hidden_column(r, c);
-                }
-                continue;
-            }
-            if endless(&content) {
-                return Err(invalid("a cell holds a number that is none"));
-            }
-            if let Some(f) = formula.as_ref() {
-                if !shows {
-                    empty_text.insert((r, c));
-                }
-                if let Some(book) = &mut session.book {
-                    book.formula(r, c, f, array);
-                }
-                if empty {
-                    open.insert((r, c), uncached.beside(f));
-                    if missing.len() + lacking.len() < 1000 {
-                        lacking.push((r, c));
-                    }
-                }
-                if session.options.include_formulas && !session.unlisted {
-                    if formulas.len() + told.len() < out.limits.max_blocks {
-                        let cached = || Data::from(content.clone()).to_string();
-                        let cached = (!empty).then(|| scripts::plain(&cached()).into_owned());
-                        let formula = format!("={}", f.trim_start_matches('='));
-                        told.push(((r, c), json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})));
-                    } else {
-                        untold.get_or_insert(r);
-                    }
+                let band = bands.cell(r, c, value(&content));
+                inputs.observe(&mut band.links, r, c, &content, formula.as_deref());
+                total += 1;
+                end = gauge.end(total, r, &behind);
+                if end.is_some() {
+                    break;
                 }
             }
-            if !shows {
-                continue;
-            }
-            bands.reached(r, hidden);
-            let band = bands.cell(r, c, value(&content));
-            inputs.observe(&mut band.links, r, c, &content, formula.as_deref());
-            total += 1;
-            end = gauge.end(total, r, &behind);
-            if end.is_some() {
-                break;
-            }
-        }
+            Ok(())
+        })?;
         put_back(&mut spans, &order.bare);
         if order.again > 0 {
             out.warn(match order.again {
@@ -606,7 +611,6 @@ fn read(
         let below = order.below.into_iter();
         let below = below.filter(|(_, (content, ..))| !blank(content));
         let below: Vec<_> = below.map(|(first, _)| first).collect();
-        drop(cells);
         let end = end.or(hidden.end.map(|row| End {
             row,
             limit: ("max_archive_bytes", out.limits.max_archive_bytes),
@@ -892,14 +896,28 @@ impl Found<'_> {
         opts: &FormatOptions,
         behind: &dyn Fn() -> usize,
     ) -> Result<std::result::Result<(Unseen, usize), End>> {
-        let (name, hidden) = (self.name, self.hidden);
-        let mut cells = usual.cells(book, name, hidden)?;
+        let cells = usual.cells(book, self.name, self.hidden)?;
         if let Some(book) = &mut session.book {
             book.looks(cells.styles());
         }
         let styles = styles(cells.styles());
-        let mut unseen = Unseen::new(self.spans.clone(), secret(hidden, cells.styles()));
+        let mut unseen = Unseen::new(self.spans.clone(), secret(self.hidden, cells.styles()));
         self.below.iter().for_each(|&first| unseen.under(first));
+        cells.styled(|cells| self.tables(out, session, cells, &styles, unseen, opts, behind))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tables(
+        &self,
+        out: &mut Builder,
+        session: &mut Session,
+        cells: &mut Next<'_, (Cell<DataRef<'_>>, usize)>,
+        styles: &[Style],
+        mut unseen: Unseen,
+        opts: &FormatOptions,
+        behind: &dyn Fn() -> usize,
+    ) -> Result<std::result::Result<(Unseen, usize), End>> {
+        let (name, hidden) = (self.name, self.hidden);
         // Where the file states a cell again, the same one counts as in the first reading.
         let counts = |at: &(u32, u32), value: &DataRef<'_>| {
             !hidden.disordered
@@ -907,7 +925,7 @@ impl Found<'_> {
                 || self.open.contains_key(at)
                 || self.empty_text.contains(at)
         };
-        let mut read = || styled(&mut cells, counts);
+        let mut read = || styled(cells, counts);
         let mut order = Order::new(&self.moved, hidden.disordered);
         let mut next = order.next(&mut read)?;
         let mut names = Names::default();
