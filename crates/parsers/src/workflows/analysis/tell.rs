@@ -359,7 +359,10 @@ impl Line<'_> {
             uses.extend(place.somewhere().then(|| ACTIVE.to_owned()));
             return Some((format!("sets {name} to {}", place.columns()), uses));
         }
-        let (text, uses) = self.say(rhs)?;
+        let (text, uses) = match own.last().is_some_and(|word| word.key == "pattern") {
+            true => self.built(Built::Pattern, rhs)?,
+            false => self.say(rhs)?,
+        };
         Some((format!("sets {name} to {text}"), uses))
     }
     /// A cell that Excel looks for, and where it does.
