@@ -80,15 +80,28 @@ impl Shared {
 }
 
 pub(super) fn address(row: u32, mut col: u32) -> String {
-    let mut label = String::new();
+    // From the end: ten digits and seven letters at most.
+    let (mut text, mut at) = ([0; 17], 17);
+    let mut put = |c: u8, more: u32| {
+        at -= 1;
+        text[at] = c + more as u8;
+    };
+    let mut row = row + 1;
     loop {
-        label.insert(0, (b'A' + (col % 26) as u8) as char);
+        put(b'0', row % 10);
+        row /= 10;
+        if row == 0 {
+            break;
+        }
+    }
+    loop {
+        put(b'A', col % 26);
         if col < 26 {
             break;
         }
         col = col / 26 - 1;
     }
-    format!("{label}{}", row + 1)
+    str::from_utf8(&text[at..]).expect("ASCII").to_owned()
 }
 
 /// The place of a cell such as `$B$12`, from zero.
@@ -719,4 +732,30 @@ fn read(
         book.close(visibility, opts.date_system == DateSystem::Date1904);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_count_in_letters_and_from_one() {
+        for (place, name) in [
+            ((0, 0), "A1"),
+            ((8, 25), "Z9"),
+            ((9, 26), "AA10"),
+            ((98, 51), "AZ99"),
+            ((99, 52), "BA100"),
+            ((0, 701), "ZZ1"),
+            ((0, 702), "AAA1"),
+            ((1_048_575, 16_383), "XFD1048576"),
+            ((u32::MAX - 1, u32::MAX), "MWLQKWV4294967295"),
+        ] {
+            assert_eq!(address(place.0, place.1), name);
+        }
+        for column in 0..16_384 {
+            let name = address(column / 7, column);
+            assert_eq!(position(&name), Some((column / 7, column)), "{name}");
+        }
+    }
 }
