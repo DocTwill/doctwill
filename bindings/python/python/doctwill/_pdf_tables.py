@@ -10,6 +10,8 @@ _LABEL = re.compile(
     r"^(?:\d{1,4}\s+)?(?:supplementary\s+)?(?:table|tab\.|表)\s*([a-z]?\s*\d+(?:[.-]\d+)*[a-z]?)\b",
     re.IGNORECASE,
 )
+# What stands before each match of `_LABEL` in the text of a block, so that no other block is cleaned for it.
+_OPENS = re.compile(r"[\s*_#|]*(?:<table|\d|supplementary|table|tab\.|表)", re.IGNORECASE)
 _CONT = re.compile(r"^[\s.:–—-]*[（(]?\s*(?:cont(?:inued|inuation|['’]?d)?\b|續|続|续)", re.IGNORECASE)
 _VERB = re.compile(
     r"^\s+(?:presents?|shows?|reports?|lists?|illustrates?|summarizes?|includes?|contains?|indicates?|is|was|provides?|displays?)\b",
@@ -41,7 +43,7 @@ def _resumes(suffix):
 
 def _markers(rows):
     for i, b in enumerate(rows):
-        if b.kind not in ("table", "text", "normal", "heading", "caption"):
+        if b.kind not in ("table", "text", "normal", "heading", "caption") or not _OPENS.match(b.text):
             continue
         text = _text(b)
         m = _LABEL.match(text)
