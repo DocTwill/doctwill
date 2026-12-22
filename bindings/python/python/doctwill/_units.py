@@ -939,10 +939,10 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
     and one above in turn, while the names and the stretch hold at most `size` tokens and the lines above at most half
     of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
-    sentence end, else between words. Rows above join
-    only from the unit's own table, whose column names the names repeat: a row is never given without them, and a
-    table above is not entered from below. A line of the names that the lines above the unit show already is not
-    repeated. Returns (start, end, names)."""
+    sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
+    table, whose column names the names repeat: a row is never given without them, and a table above is not entered
+    from below. A line of the names that the lines above the unit show already is not repeated. Returns
+    (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
     if len(text) <= _WIDEST * size and measure(text) <= size:
@@ -1031,8 +1031,13 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         # The next line below is longer than what is left: a piece of it, as the fill of a unit takes one.
         stop = min(rest[1], rest[0] + _WIDEST * room)
         cut = next(_pieces(text, rest[0], stop, room - 1, measure))[1]
-        end = sentence_end(text, rest[0] + (cut - rest[0]) // 2, cut)
-        bottom = rest[0] + len(text[rest[0] : end].rstrip()) if end else cut
+        whole = sentence_end(text, rest[0] + (cut - rest[0]) // 2, cut)
+        bottom = rest[0] + len(text[rest[0] : whole].rstrip()) if whole else cut
+    # A title says nothing without the text below it.
+    while bottom < len(text) and (line := text.rfind("\n", end, bottom)) >= 0:
+        if not _announces(text[line + 1 : bottom], measure):
+            break
+        bottom = line
     shown = {line.strip() for line in text[top:start].split("\n")}
     kept = [part for part in names.split("\n") if part.strip() not in shown] if names else []
     if group and text.startswith(group[-1], top) and top < start:

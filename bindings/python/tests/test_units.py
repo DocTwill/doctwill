@@ -133,6 +133,21 @@ def test_a_line_that_announces_nothing_stays_in_the_unit_above(line):
     assert first == f"Manual\n{blocks[0]}\n{line}" and second.startswith(blocks[2])
 
 
+def test_an_excerpt_never_ends_with_the_title_of_the_text_below_it():
+    def given(*lines, size=40):
+        """What an excerpt of `size` words gives for the first of these lines."""
+        text = "\n".join(lines)
+        a, b, _ = _units.widen(text, 0, len(lines[0]), size=size, measure=lambda text: len(text.split()))
+        return text[a:b]
+
+    above, title, below = _sentence(0, 28), "**Valves**", _sentence(1, 28)
+    # The title has room, the text that it announces has none.
+    assert given(above, title, below) == given(above, title, title, below) == above
+    # A piece of that text comes with its title, and so does the last line of the passage.
+    assert given(above, title, below, size=50).startswith(f"{above}\n{title}\nPump P-1 ")
+    assert given(above, title) == f"{above}\n{title}"
+
+
 def test_a_title_above_a_heading_goes_with_the_section_that_it_opens():
     # The unit is half full, so that the heading starts another one.
     blocks = [_sentence(0, 50), "**Part two**", _sentence(1, 20), _sentence(2)]

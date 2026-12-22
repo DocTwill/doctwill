@@ -8,6 +8,9 @@ fits, so that no section loses some of its lines to a table that it does not spe
 A few words that are left between two tables introduce the table below them, however large it is. Where no table
 follows, they go to the one above.
 
+A title that the document does not mark as a heading, such as a bold line, goes with the text or the table below it: no
+table takes it without them, and a table that takes a text also takes the titles right above that text.
+
 The passage stays that of its table, with the table's kind, rows and cells. `places` tells where each block stands.
 """
 
@@ -15,7 +18,8 @@ from __future__ import annotations
 
 from collections import Counter
 
-from ._units import FEW, UNIT, find
+from ._native import count_tokens
+from ._units import FEW, UNIT, _announces, find
 
 
 class _Text:
@@ -27,6 +31,10 @@ class _Text:
     def __init__(self, head, slide, text, ids, sources, places):
         self.head, self.slide, self.text = head, slide, text
         self.ids, self.sources, self.places = ids, sources, places
+
+    def announces(self):
+        """Whether it is a title of what stands below it."""
+        return "\n" not in self.text and _announces(self.text, count_tokens)
 
 
 def beside(parts, lookup, max_size, measure):
@@ -67,10 +75,22 @@ def beside(parts, lookup, max_size, measure):
         j = i + step
         while 0 <= j < len(parts) and parts[j][1] == places[i]:
             if j not in texts:
-                texts[j] = _texts(lookup, *parts[j])
+                texts[j] = paragraphs(lookup, *parts[j])
             if texts[j]:
                 yield texts[j]
             j += step
+
+    def goes_on(i, left):
+        """Whether more of the same place and slide stands below these texts, which stand below table i."""
+        j = next(j for j in range(i + 1, len(parts)) if texts.get(j) is left) + 1
+        if j == len(parts) or parts[j][1] is None:
+            return False
+        source = parts[j][0].sources[0]
+        return left[-1].slide == source.get("slide") and places[i][1:] == (
+            source.get("sheet"),
+            source.get("layout"),
+            source.get("layer"),
+        )
 
     def take(i, step, chosen, limit):
         """Whether table i took these texts, which it does where its passage then has at most `limit` tokens."""
@@ -99,11 +119,17 @@ def beside(parts, lookup, max_size, measure):
         if left is None:
             return False
         chunk, _, head = parts[i]
-        if (left[0].head, left[0].slide) != (head, chunk.sources[0].get("slide")):
-            chosen = slice(None)
+        whole = (left[0].head, left[0].slide) != (head, chunk.sources[0].get("slide"))
+        if step < 0:
+            chosen = slice(0 if whole else len(left) - 1 - titles(left[:-1]), None)
         else:
-            chosen = slice(-1, None) if step < 0 else slice(1)
-        if not take(i, step, left[chosen], UNIT):
+            end = len(left) if whole else 1
+            while end < len(left) and left[end - 1].announces():
+                end += 1
+            if end == len(left) and goes_on(i, left):
+                end -= titles(left)
+            chosen = slice(end)
+        if not left[chosen] or not take(i, step, left[chosen], UNIT):
             return False
         del left[chosen]
         return True
@@ -125,6 +151,13 @@ def beside(parts, lookup, max_size, measure):
             if 0 < size < FEW and take(i, step, chosen, max_size):
                 for part in left:
                     part.clear()
+    # Titles that are left right above a table announce it, whatever its size.
+    for i in tables:
+        left = next(near(i, -1), None)
+        if left and left[-1].slide == parts[i][0].sources[0].get("slide"):
+            chosen = left[len(left) - titles(left) :]
+            if chosen and take(i, -1, chosen, max_size):
+                del left[-len(chosen) :]
 
     out = []
     for i, (chunk, area, head) in enumerate(parts):
@@ -134,16 +167,26 @@ def beside(parts, lookup, max_size, measure):
             if not texts[i]:
                 continue
             if sum(len(text.ids) for text in texts[i]) < len(chunk.block_ids):
-                lines = [text.text for text in texts[i]]
-                ids = [key for text in texts[i] for key in text.ids]
-                sources = [source for text in texts[i] for source in text.sources]
-                body = "\n".join(lines if head is None else [head, *lines])
-                chunk = type(chunk)(body, ids, sources, chunk.parent, chunk.index)
+                chunk = cut(chunk, head, texts[i])
         out.append((chunk, area, head))
     return out
 
 
-def _texts(lookup, chunk, _, head):
+def titles(texts):
+    """How many of the last texts announce what stands below them."""
+    return next((n for n, text in enumerate(reversed(texts)) if not text.announces()), len(texts))
+
+
+def cut(chunk, head, texts):
+    """A chunk with only these of its texts below its heading line."""
+    lines = [text.text for text in texts]
+    ids = [key for text in texts for key in text.ids]
+    sources = [source for text in texts for source in text.sources]
+    body = "\n".join(lines if head is None else [head, *lines])
+    return type(chunk)(body, ids, sources, chunk.parent, chunk.index)
+
+
+def paragraphs(lookup, chunk, _, head):
     """The paragraphs of a chunk: its blocks, where they stand in it one below the other, else all of it as one."""
     body, slide = headless(chunk.text, head), chunk.sources[0].get("slide")
     pieces = [lookup[key].text for key in chunk.block_ids]

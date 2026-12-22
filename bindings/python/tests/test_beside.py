@@ -138,6 +138,58 @@ def test_a_few_lines_between_two_large_tables_join_the_table_below():
     assert [c.places for c in passages(graph)] == [None, None, None]
 
 
+TITLE = "**Le valvole nel 2020**"
+
+
+def test_a_table_leaves_the_title_of_the_text_below_it():
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    graph.add("table", ENERGY, page)
+    graph.add("normal", "Fonte: contatori.", page)
+    graph.add("normal", TITLE, page)
+    after = graph.add("normal", long("Dopo"), page)
+    shared, last = passages(graph)
+    assert shared.text == f"{ENERGY}\nFonte: contatori."
+    assert last.text.startswith(f"{TITLE}\nDopo") and last.block_ids[-1] == after
+    # A title that announces a short text comes with it, and one that announces nothing stays.
+    for texts in ([TITLE, "Sono dodici."], [TITLE]):
+        graph = DocumentGraph("relazione.pdf", "d")
+        for kind, text in (("table", ENERGY), *(("normal", text) for text in texts)):
+            graph.add(kind, text, page)
+        (shared,) = passages(graph)
+        assert shared.text == "\n".join([ENERGY, *texts])
+
+
+def test_a_title_goes_to_the_table_below_it_also_where_the_table_has_little_room():
+    page = {"page": 1}
+    room = UNIT - count_tokens(ENERGY)
+    # Above a paragraph that fills what the table has left.
+    for heads in ((None, None), ("Impianti", "Consumi")):
+        graph = DocumentGraph("relazione.pdf", "d")
+        one, two = (text and graph.add("heading", text, page) for text in heads)
+        before = graph.add("normal", long("Prima"), page, one)
+        graph.add("normal", TITLE, page, one)
+        graph.add("normal", long("Qui", room - 30), page, two)
+        graph.add("table", ENERGY, page, two)
+        first, shared = passages(graph)
+        assert first.block_ids == [before]
+        assert shared.text.removeprefix("Impianti\n").startswith(TITLE)
+        assert shared.text.endswith(ENERGY)
+        assert count_tokens(shared.text) > UNIT - 30
+    # Between two tables of which the second one is nearly a unit, or more.
+    for size in (UNIT - 12, 2 * UNIT):
+        second = "| Valvola | Energia |\n| --- | --- |"
+        while count_tokens(second) < size:
+            second += f"\n| Valvola | {len(second)} |"
+        graph = DocumentGraph("relazione.pdf", "d")
+        graph.add("table", ENERGY, page)
+        graph.add("normal", "**Impianti**", page)
+        graph.add("normal", TITLE, page)
+        graph.add("table", second, page)
+        first, shared = graph.chunks(4096, measure=count_tokens, pack_neighbors=True)
+        assert first.text == ENERGY and shared.text == f"**Impianti**\n{TITLE}\n{second}"
+
+
 def large(name):
     rows = "\n".join(f"| {name} {k} | {k * 37} | {k * 11} |" for k in range(80))
     return f"| {name} | Energia | Acqua |\n| --- | --- | --- |\n{rows}"
