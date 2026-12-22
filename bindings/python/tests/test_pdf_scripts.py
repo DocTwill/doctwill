@@ -6,8 +6,11 @@ Chromium), some with the body's own size (groff, Ghostscript). WeasyPrint sets b
 half an em of their own size off the line, hardly smaller than the text. Labels, marks
 and icons set lower beside a word, the numbers of a scale set below each
 other, a digit set lower after a number and a piece of a longer word are no
-scripts.
+scripts. The words are compared without the marks of their height: those are
+the matter of test_pdf_raised.py.
 """
+
+import re
 
 import doctwill
 import pytest
@@ -59,6 +62,11 @@ def w(text, size):
 
 
 def read(tmp_path, content, link=None):
+    """The text without the marks of raised and lowered runs, which test_pdf_raised.py looks at."""
+    return re.sub(r"</?su[bp]>", "", marked(tmp_path, content, link))
+
+
+def marked(tmp_path, content, link=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -75,7 +83,8 @@ def read(tmp_path, content, link=None):
             b"<</Type/Annot/Subtype/Link/Rect[%.3f %.3f %.3f %.3f]/Border[0 0 0]" % link
             + b"/A<</S/URI/URI(https://example.org/person/1)>>>>"
         )
-    return " ".join(doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content.split())
+    text = doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content
+    return " ".join(text.split())
 
 
 def moved(script_size, shift, body=12):
@@ -387,8 +396,8 @@ def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise)
     marks = [(b"126", 200, 660, b"2"), (b"235", 320, 660, b"3"), (b"10", 200, 636, b"7")]
     runs += [(6.5, x + w(number, 10), y + 10 * rise, mark) for number, x, y, mark in marks]
     text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
-    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
-    assert "|126²|235³|" in content and "|10⁷|20|" in content, content
+    content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
+    assert "|126<sup>2</sup>|235<sup>3</sup>|" in content and "|10<sup>7</sup>|20|" in content, content
 
 
 def test_a_numbered_heading_beside_a_ruled_table_does_not_mix_the_columns(tmp_path):

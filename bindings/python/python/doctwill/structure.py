@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import replace
 from statistics import median
 
-from ._index import heading_text
+from ._index import FIGURES, heading_text
 
 # A heading must be a source block, never a generated summary or a data cell.
 _SCOPE = re.compile(
@@ -651,8 +651,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
             other = title_path(lookup, lookup[key])
             while nodes and (len(other) < len(nodes) or nodes[-1].id != other[len(nodes) - 1].id):
                 nodes.pop()
-        # A table keeps all headings above it, and its own place, where the text beside it shares the passage.
-        first = [lookup[key].kind for key in c.block_ids].index("table") if c.places else 0
+        # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
+        first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
         path = title_path(lookup, lookup[c.block_ids[first]]) if c.places else nodes
         refs = [
             {

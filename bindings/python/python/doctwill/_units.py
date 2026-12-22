@@ -80,8 +80,9 @@ _KEPT_CHARACTERS = 1 << 24
 _ordinary = count_tokens
 
 
-def counter():
-    """count_tokens for one passage, each text counted once while the limits allow; `token_ends` with it."""
+def counter(headings=()):
+    """count_tokens for one passage, each text counted once while the limits allow; `token_ends` with it. A line that is one
+    of the `headings` counts without its signs: a unit is as long as its index text may be, which has none."""
     kept: dict[str, int] = {}
     held = 0
     # Distinct rows often share the same words and punctuation. Reuse
@@ -90,6 +91,8 @@ def counter():
 
     def measure(value):
         nonlocal held
+        if value in headings:
+            value = heading_text(value)
         found = kept.get(value)
         if found is None:
             found = count(value) if value else 0
@@ -157,18 +160,20 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # A passage that shows the text beside its table: the search finds each of them for itself.
     spot = shared(packet)
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
+    marked = getattr(packet, "_headings", ())
+    plain = unsigned(text, marked)
     merged = packet.get("kind") == "table" and _ADDRESS.search(text) is not None
     # The index text of a table leaves out its marks and amounts. A hit gives them, so that they count too. A macro is
     # searched by the short words for its steps, and its hit gives the code.
     fits = not long and all(
         len(t.encode()) <= size or count_tokens(t) <= size
-        for t in ((primary, text) if packet.get("kind") != "procedure" and primary != text else (primary,))
+        for t in ((primary, plain) if packet.get("kind") != "procedure" and primary != plain else (primary,))
     )
     fits = fits and len(set(slide.values())) < 2
     if fits and spot is None:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
-    tokens = measure or counter()
+    tokens = measure or counter(marked)
 
     # A drawing's lettering in its index form, place for place (`ChunkPacket._lettering`): a unit takes its
     # stretch from it, so that a line cut between units is lowered as the whole line is.
@@ -258,12 +263,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
-    # A line without a cited block of its own is context: a heading line, or the header of a table.
+    # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
+    # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
+    headings = () if spans else marked
     context = [
         a < b
         and (
             (i == 0 and headed(packet, text[:b]))
             or bool(spans and owner[i] is None)
+            or text[a:b] in headings
             or (rule is not None and top <= i <= rule)
             or i in marks
             or i in proc_headers
@@ -372,8 +380,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def flush(part=None):
         nonlocal current, used
-        # A stretch without text, such as the empty line after a passage's last line break, is no unit.
-        if current and text[current[0][0] : current[-1][1]].strip():
+        # A stretch without text, such as the empty line after a passage's last line break, is no unit. Nor is the rule
+        # below names that end the unit before it.
+        bare = all(s[5] in headers for s in current)
+        if not bare and text[current[0][0] : current[-1][1]].strip():
             a, b = current[0][0], current[-1][1]
             owners = dict.fromkeys(s[3] for s in current if s[3])
             cited = list(dict.fromkeys(k for key in owners for k in others.get(key, (key,)))) or ids
@@ -443,7 +453,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if i in proc_scopes and not context[i]:
             heading = proc_scopes[i]
         else:
-            own = context[i] and not (i == top and owner[i])
+            # The names of columns are no heading.
+            own = context[i] and i not in marks and not (i == top and owner[i])
             heading = "" if own or tokens(above) > size // 4 else above
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
@@ -509,7 +520,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if context[i] and current and not current[-1][4] and 2 * used >= size:
             if current[-1][5] in titles:
                 carry_heading()
-            else:
+            # Titles alone can fill a unit too.
+            if 2 * used >= size or used + n + 1 > room:
                 flush()
         elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
             # The rule below names that are longer than a unit has no text.
@@ -927,18 +939,21 @@ def _continued(packet, text, lines, table_of, headers):
     return first, last, names
 
 
-def _announces(line, measure):
-    """Whether a line is the title of what follows it: a short heading, or where the document does not mark it as one, a
-    short line that is bold from end to end and no sentence, or one with a colon at its end."""
+def _announces(line, measure, most=UNIT // 2):
+    """Whether a line announces what follows it: a short heading, or where the document does not mark it as one, a short
+    line that is bold from end to end and no sentence, or a paragraph of fewer than `most` tokens with a colon at its
+    end. A longer one says enough by itself, and what it introduces would have little room beside it in a unit."""
     line = line.strip()
     bare = line.rstrip("*_ ")
     if line.startswith("|") or not _LETTER.search(bare):
         return False
-    if not bare.endswith((":", "：")) and heading_text(line) == line:
+    if not bare.endswith((":", "：")):
+        most = FEW
         plain = line.split("**")[::2]
-        if len(plain) < 2 or any(part.strip("*_ ") for part in plain) or bare.endswith(_ENDS):
+        bold = len(plain) > 1 and not any(part.strip("*_ ") for part in plain) and not bare.endswith(_ENDS)
+        if not bold and heading_text(line) == line:
             return False
-    return len(line.encode()) < FEW or measure(line) < FEW
+    return len(line.encode()) < most or measure(line) < most
 
 
 def _pieces(text, a, b, budget, measure):
@@ -1057,7 +1072,7 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         top += 1
     while (line := text.rfind("\n", end, bottom)) >= 0:
         last = text[line + 1 : bottom]
-        if last and (bottom == len(text) or not _announces(last, measure)):
+        if last and (bottom == len(text) or not _announces(last, measure, FEW)):
             break
         bottom = line
     shown = {line.strip() for line in text[top:start].split("\n")}

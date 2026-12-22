@@ -81,7 +81,7 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks
     names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
     place = start if wide else 2 * start | 0x40000000
     if marks:
-        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f")]
+        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign in "\r\f\x07")]
         page += paragraph_page(stops, marks)
         paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
         tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
