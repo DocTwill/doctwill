@@ -63,7 +63,7 @@ pub(super) fn underlined(before: Option<&str>, line: &str, below: &str) -> Optio
 }
 
 /// The texts between the bars of a row, which can also stand at its ends.
-fn cells(line: &str) -> Vec<&str> {
+pub(super) fn cells(line: &str) -> Vec<&str> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let (mut cells, mut from, mut escaped) = (vec![], 0, false);

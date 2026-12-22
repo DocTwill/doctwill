@@ -20,7 +20,7 @@ pub(super) struct Titles<'a> {
 }
 
 fn blank(line: &str) -> bool {
-    line.trim().is_empty()
+    line.trim_start().is_empty()
 }
 
 fn indented(line: &str) -> bool {

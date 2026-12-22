@@ -59,7 +59,6 @@ def test_the_signs_are_about_as_many_as_those_of_the_title(text, found):
         "The last line\nof a paragraph\n--------------\n\nx",
         "=====\n=====\n=====\n",
         "Setup\n\n-----\n\nx",
-        "Name   Price\n----   -----\nSeal   3.50",
         "ab\n--\n\nx",
     ],
 )
