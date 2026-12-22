@@ -616,6 +616,8 @@ pub struct PdfDocument {
     substitute_fonts: Mutex<HashMap<usize, Vec<String>>>,
     /// Borrow tables from the structure tree using a single index.
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
+    /// Tagged tables with merged cells by page, from top to bottom.
+    table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
     /// Page object cache keyed by page index to avoid re-traversing the page tree.
     /// The page tree structure is static (§7.7.3.2), so pages can be safely cached.
     /// Mutex provides interior mutability for `&self` read-path methods (#398).
@@ -1361,6 +1363,7 @@ impl PdfDocument {
             default_off: std::sync::OnceLock::new(),
             substitute_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
+            table_shapes: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
             page_cache_populated: AtomicBool::new(false),
@@ -18724,6 +18727,12 @@ impl PdfDocument {
                         tables.len(),
                         page_index
                     );
+                    let shapes: Vec<_> = tables.iter().filter_map(|t| t.shape()).collect();
+                    if !shapes.is_empty() {
+                        self.table_shapes
+                            .lock_or_recover()
+                            .insert(page_index, shapes);
+                    }
                     return tables;
                 }
             }
@@ -19064,6 +19073,15 @@ impl PdfDocument {
             return Vec::new();
         }
         tables
+    }
+
+    /// The merged cells of the tagged tables in the Markdown of a page. A pipe
+    /// table cannot show them: it has an empty cell for each covered place.
+    pub fn take_table_shapes(&self, page_index: usize) -> Vec<crate::structure::TableShape> {
+        self.table_shapes
+            .lock_or_recover()
+            .remove(&page_index)
+            .unwrap_or_default()
     }
 
     /// Convert a page to Markdown format.

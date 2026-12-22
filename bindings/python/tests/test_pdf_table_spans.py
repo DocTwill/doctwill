@@ -1,6 +1,9 @@
 """Tables that the tags of a PDF state: their cells, their names and the text around them."""
 
+import re
+
 import doctwill
+import pytest
 from test_pdf_characters import stream, write
 
 PAGES = (3, 4)
@@ -66,6 +69,16 @@ def tagged(path, pages, attributes="/A<</O/Table{}>>", extra=None, head=0, after
     return write(path, dict(sorted(objects.items())))
 
 
+def grid(doc, index=0):
+    """The text at every place of a table, also where a merged cell covers it."""
+    places = {}
+    for cell in doc.tables[index]["cells"]:
+        for r in range(cell["row"], cell["row"] + cell["rowspan"]):
+            for c in range(cell["column"], cell["column"] + cell["colspan"]):
+                places[r, c] = cell["text"]
+    return places
+
+
 def values(rows, first=2):
     """Rows of a label and one value for each of the other columns."""
     return [
@@ -74,9 +87,133 @@ def values(rows, first=2):
     ]
 
 
+GROUPED = [
+    [("TH", 0, "Region", "/RowSpan 2"), ("TH", 1, "Winter", "/ColSpan 2"), ("TH", 3, "Summer", "/ColSpan 2")],
+    [("TH", 1, "Coal", ""), ("TH", 2, "Gas", ""), ("TH", 3, "Peat", ""), ("TH", 4, "Wood", "")],
+    *values(["Aldby", "Barrow", "Corley"]),
+]
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        "/A<</O/Table{}>>",
+        "/A[<</O/Layout/Placement/Block>>0<</O/Table/Scope/Column>><</O/Table{}>>1]",
+    ],
+)
+def test_a_value_stands_below_its_group_and_its_name(tmp_path, attributes):
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [GROUPED], attributes), include_table_cells=True)
+    at = grid(doc)
+    assert [at[1, c] for c in range(1, 6)] == ["Region", "Winter", "Winter", "Summer", "Summer"]
+    assert [at[2, c] for c in range(1, 6)] == ["Region", "Coal", "Gas", "Peat", "Wood"]
+    assert [at[4, c] for c in range(1, 6)] == ["Depot Barrow", "31.5", "32.5", "33.5", "34.5"]
+    assert '<th rowspan="2">Region</th><th colspan="2">Winter</th><th colspan="2">Summer</th>' in doc.content
+    assert "<tr><th>Coal</th><th>Gas</th><th>Peat</th><th>Wood</th></tr>" in doc.content
+    assert doc.tables[0]["headers"][3] == "Summer / Peat"
+
+
+def unit_of(path, value):
+    """The search unit that holds a value."""
+    packets = next(iter(doctwill.ingest(path))).chunks
+    texts = [unit["excerpt"] or unit["text"] for packet in packets for unit in packet.units]
+    return next(text for text in texts if value in text)
+
+
+def test_search_units_name_the_group_of_a_value(tmp_path):
+    text = unit_of(tagged(tmp_path / "a.pdf", [GROUPED]), "33.5")
+    assert "Summer" in text and "Peat" in text
+
+
+def test_a_label_that_reaches_over_the_page_break_keeps_the_columns(tmp_path):
+    def row(name, n, label=None):
+        cells = [("TD", 1, name, ""), *(("TD", c, f"{n}{c}.5", "") for c in range(2, 5))]
+        return [("TH", 0, label, "/RowSpan 4"), *cells] if label else cells
+
+    header = [("TH", c, name, "") for c, name in enumerate(["Region", "Depot", "Coal", "Gas", "Peat"])]
+    pages = [
+        [header, row("Aldby", 2, "North"), row("Barrow", 3)],
+        [row("Corley", 4), row("Denham", 5), row("Elmley", 6, "South")],
+    ]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", pages), include_table_cells=True)
+    first = grid(doc)
+    assert [first[3, c] for c in range(1, 6)] == ["North", "Barrow", "32.5", "33.5", "34.5"]
+    # The label ends two rows below the break. Its place stays empty there.
+    assert rows_of(doc) == [
+        ["", "Corley", "42.5", "43.5", "44.5"],
+        ["", "Denham", "52.5", "53.5", "54.5"],
+        ["South", "Elmley", "62.5", "63.5", "64.5"],
+    ]
+
+
+def test_covered_cells_that_the_tags_write_out_do_not_move_the_values(tmp_path):
+    groups = [
+        ("TH", 0, "Region", ""),
+        ("TH", 1, "Winter", "/ColSpan 2"),
+        ("TH", 2, "a", ""),
+        ("TH", 3, "Summer", "/ColSpan 2"),
+        ("TH", 4, "b", ""),
+    ]
+    text = doctwill.load(tagged(tmp_path / "a.pdf", [[groups, *values(["Aldby", "Barrow"])]])).content
+    assert re.search(r"\| Region \| Winter \| a \| Summer \| b \|", text), text
+    assert re.search(r"Depot Aldby\*{0,2} \| 21.5 \| 22.5 \| 23.5 \| 24.5 \|", text), text
+
+
+@pytest.mark.parametrize(
+    "spans", ["/ColSpan 2147483647", "/ColSpan 99999/RowSpan 99999", "/ColSpan -3", "/RowSpan 0"]
+)
+def test_an_absurd_span_costs_no_text(tmp_path, spans):
+    rows = [[("TH", 0, "Region", spans), *GROUPED[1]], *values(["Aldby", "Barrow"])]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [rows]))
+    assert all(word in doc.content for word in ("Region", "Wood", "Depot Barrow", "34.5"))
+    assert len(doc.content) < 5000
+
+
 def rows_of(doc):
     lines = [line for line in doc.content.split("\n") if line.startswith("|") and "---" not in line]
     return [[cell.strip(" *") for cell in line.strip("|").split("|")] for line in lines]
+
+
+def test_a_row_without_its_empty_cells_keeps_its_values_in_their_columns(tmp_path):
+    """Chrome leaves an empty cell out of the tags."""
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    full = [("TD", 0, "Aldby", ""), *(("TD", c, f"2{c}.5", "") for c in range(1, 5))]
+    table = [
+        header,
+        full,
+        [("TD", 0, "Barrow", ""), ("TD", 2, "32.5", ""), ("TD", 4, "34.5", "")],
+        [("TD", 0, "Corley", ""), ("TD", 3, "43.5", "")],
+        [("TD", 0, "All depots", "")],
+        [("TD", 0, "Denham", ""), ("TD", 1, "51.5", ""), ("TD", 2, "52.5", ""), ("TD", 3, "53.5", "")],
+        [("TD", 4, "64.5", "")],
+    ]
+    assert rows_of(doctwill.load(tagged(tmp_path / "a.pdf", [table]))) == [
+        ["Depot", "Coal", "Gas", "Peat", "Wood"],
+        ["Aldby", "21.5", "22.5", "23.5", "24.5"],
+        ["Barrow", "", "32.5", "", "34.5"],
+        ["Corley", "", "", "43.5", ""],
+        ["All depots", "", "", "", ""],
+        ["Denham", "51.5", "52.5", "53.5", ""],
+        ["", "", "", "", "64.5"],
+    ]
+
+
+def test_an_empty_corner_that_the_tags_leave_out_does_not_move_the_names(tmp_path):
+    header = [("TH", c, name, "") for c, name in enumerate(["", "Coal", "Gas", "Peat", "Wood"]) if name]
+    table = [header, *values(["Aldby", "Barrow"])]
+    rows = rows_of(doctwill.load(tagged(tmp_path / "a.pdf", [table])))
+    assert rows[0] == ["", "Coal", "Gas", "Peat", "Wood"]
+    assert rows[1] == ["Depot Aldby", "21.5", "22.5", "23.5", "24.5"]
+
+
+def test_columns_are_found_where_no_row_is_complete(tmp_path):
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
+    later = [
+        [("TD", 0, "Barrow", ""), ("TD", 2, "32.5", ""), ("TD", 4, "34.5", "")],
+        [("TD", 0, "Corley", ""), ("TD", 1, "41.5", ""), ("TD", 3, "43.5", "")],
+    ]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[header, *values(["Aldby", "Boxley"])], later]))
+    rows = rows_of(doc)
+    assert ["Barrow", "", "32.5", "", "34.5"] in rows and ["Corley", "41.5", "", "43.5", ""] in rows, rows
 
 
 def test_a_cell_keeps_every_line_of_its_text(tmp_path):
@@ -142,6 +279,21 @@ def test_a_chinese_mark_in_a_run_of_its_own_stays(tmp_path):
     }
     doc = doctwill.load(write(tmp_path / "a.pdf", objects))
     assert doc.content.strip() == "".join(runs)
+
+
+def test_columns_without_text_are_no_columns(tmp_path):
+    """A title can state more columns than the table has, and a layout can hold empty ones."""
+    title = [("TH", 0, "Stocks in winter", "/ColSpan 6")]
+    header = [("TH", c, name, "") for c, name in enumerate(["Depot", "", "Coal", "Gas"])]
+    rows = [
+        [("TD", 0, name, ""), ("TD", 1, "", ""), ("TD", 2, f"{n}2.5", ""), ("TD", 3, f"{n}3.5", "")]
+        for n, name in enumerate(["Aldby", "Barrow", "Corley"], 2)
+    ]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [[title, header, *rows]]), include_table_cells=True)
+    at = grid(doc)
+    assert {c for _, c in at} == {1, 2, 3}
+    assert [at[2, c] for c in (1, 2, 3)] == ["Depot", "Coal", "Gas"]
+    assert [at[4, c] for c in (1, 2, 3)] == ["Barrow", "32.5", "33.5"]
 
 
 def test_a_word_divided_at_the_end_of_a_line_stays_one_word(tmp_path):

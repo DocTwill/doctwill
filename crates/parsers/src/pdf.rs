@@ -38,6 +38,8 @@ mod figure;
 mod fragments;
 #[path = "pdf_links.rs"]
 mod links;
+#[path = "pdf_merged.rs"]
+mod merged;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
@@ -311,7 +313,7 @@ fn page_text(
     out: &mut Builder,
     spans: &[TextSpan],
     (md, key): (&str, fn(&str) -> String),
-    paint_rows: bool,
+    (paint_rows, mut merged): (bool, merged::Tables),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -364,10 +366,15 @@ fn page_text(
         } else {
             Kind::Text
         };
-        if let Some(rect) = location {
-            bbox(boxes, out.doc.blocks.len(), rect, height);
+        let first = out.doc.blocks.len();
+        if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
+            out.block(paragraph, kind, Source::Page { page }, level)?;
         }
-        out.block(paragraph, kind, Source::Page { page }, level)?;
+        if let Some(rect) = location {
+            for block in first..out.doc.blocks.len() {
+                bbox(boxes, block, rect, height);
+            }
+        }
     }
     Ok(())
 }
@@ -1267,7 +1274,7 @@ fn write(
                         out,
                         &spans,
                         text,
-                        ordered.is_some(),
+                        (ordered.is_some(), merged::Tables::of(pdf, i)),
                         (page, height),
                         &mut desk,
                         &mut boxes,

@@ -89,6 +89,11 @@ When several names and their amounts line up inside one ruled row, `load()` can 
 It can join adjacent parts of a table when the lower part starts with data in the same columns.
 For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
 
+In a tagged PDF the tags give the rows and cells of a table:
+
+- A cell with `/RowSpan` or `/ColSpan` takes these rows and columns, and the table is HTML like every other table with merged cells. Spans that do not agree with the rows are ignored. Where a writer leaves empty cells out of the tags, the place of the others on the page tells their columns.
+- Columns without any text are left out when the whole table stands on one page.
+
 ## Tables over several PDF pages
 
 Each page of a PDF keeps its own table with its own row numbers. When a table goes on over a page break, `read_layout` adds a `continues` relation from the first block of the later part to the last block of the earlier part. With `graph_aided=True`, a passage of the later part carries the caption and the header of the table in `context_nodes`, next to the block and page they come from. Nothing is copied into the text. Where the earlier part has a Markdown header, the context node also carries `names`, its line of column names as the text writes it; the [search units](ingestion.md#search-units) of rows that name no columns of their own repeat that line.
