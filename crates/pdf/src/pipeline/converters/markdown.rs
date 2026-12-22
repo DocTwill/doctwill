@@ -785,6 +785,13 @@ impl MarkdownOutputConverter {
         ) {
             return false;
         }
+        // Modified by DocTwill: a title says something in a longer word or begins with a capital.
+        // Words of up to three small letters alone are syllables of a song, notes in a font of
+        // music or a part of a formula.
+        let small = |word: &str| word.chars().count() < 4 && word.chars().all(char::is_lowercase);
+        if trimmed.split_whitespace().all(small) {
+            return false;
+        }
         // Sentence-length guards: a heading rarely exceeds 20 words and
         // almost never contains a full stop followed by more text (that's
         // a paragraph, even if it happens to be set in a larger font).
@@ -923,7 +930,8 @@ impl MarkdownOutputConverter {
             let hashes = line.bytes().take_while(|&b| b == b'#').count();
             if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
                 let text = line[hashes + 1..].trim();
-                if !Self::is_valid_heading_text(text) && !titles.contains(&letters(text)) {
+                let title = Self::is_valid_heading_text(text) || titles.contains(&letters(text));
+                if !title || marks::signed(text) {
                     // Demote to a plain paragraph line (keep the text verbatim).
                     out.push_str(line[hashes + 1..].trim_start());
                     continue;
@@ -969,10 +977,7 @@ impl MarkdownOutputConverter {
             return None;
         }
         let size_ratio = span.font_size / base_font_size;
-        let is_bold = matches!(
-            span.font_weight,
-            FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold
-        );
+        let is_bold = heavy(span);
         if size_ratio >= 1.8 {
             Some(1)
         } else if size_ratio >= 1.4 {
@@ -1033,19 +1038,27 @@ impl MarkdownOutputConverter {
     /// letters are larger than the text, and it does not end as a sentence does. In much larger
     /// letters it can be as long as the title of a paper. A script without capitals tells less about
     /// its words, so there the letters are much larger too.
+    ///
+    /// Lines in larger letters that are no title together have no level, and none of them is one.
+    /// `near` tells how many letters of the page are about as large and as bold as others, how many
+    /// are larger, and how many it has.
     fn title_of_lines(
         &self,
         spans: &[&OrderedTextSpan],
         places: &[Option<Place>],
         runs: impl Iterator<Item = usize>,
         body: f32,
-    ) -> Option<(String, u8)> {
+        near: impl Fn(f32, bool) -> (usize, usize, usize),
+    ) -> Option<(String, Option<u8>)> {
         let (mut text, mut level, mut lines) = (String::new(), 0, 0);
         let mut last: Option<&TextSpan> = None;
+        let (mut least, mut size, mut bold) = (f32::MAX, 0_f32, true);
         for i in runs {
             let run = &spans[i].span;
-            if run.text.chars().filter(|c| c.is_alphabetic()).count() > 1 {
+            if alphabetic(&run.text) > 1 {
                 level = level.max(Self::level_of_type(run, body)?);
+                (least, size) = (least.min(run.font_size), size.max(run.font_size));
+                bold &= heavy(run);
             }
             lines += usize::from(places[i].is_some());
             let apart = last
@@ -1056,19 +1069,40 @@ impl MarkdownOutputConverter {
             text.push_str(&run.text);
             last = Some(run);
         }
+        if lines < 2 || level == 0 {
+            return None;
+        }
         let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
-        let bare = 2 * bare > text.chars().filter(|c| c.is_alphabetic()).count();
+        let bare = 2 * bare > alphabetic(&text);
         let most = match level {
             1 | 2 if !bare => 40,
-            1 | 2 => 20,
-            3 | 4 if !bare => 20,
-            _ => return None,
+            3 | 4 if bare => 0,
+            _ => 20,
         };
-        let title = lines > 1
-            && !Self::starts_with_bullet(&text)
-            && !sections::stops(&text)
-            && Self::can_be_heading(&text, most);
-        title.then_some((text, level))
+        // The text of a slide is larger than that of the other pages of a file.
+        let own = || {
+            let (alike, larger, all) = near(size, bold);
+            let rest = alike - alike.min(alphabetic(&text));
+            let slide = larger > 0 || rest > paragraphs::TITLE;
+            2 * alike > all && 2 * rest >= alike && slide
+        };
+        // In very large letters the lines are a title too if its rest stands elsewhere.
+        let words = match text.trim().rsplit_once(' ') {
+            Some((words, _)) if level == 1 && super::reads_as_a_sentence_fragment(&text) => words,
+            _ => &text,
+        };
+        // A stop behind words in capitals, or behind a short form such as "e.V.", ends no sentence.
+        let capitals = !bare && !text.contains(char::is_lowercase);
+        let last = text.split_whitespace().next_back().unwrap_or_default();
+        let parts = last.strip_suffix('.').filter(|parts| parts.contains('.'));
+        let short = parts.is_some_and(|p| p.split('.').all(|part| part.chars().count() < 4));
+        // Bold letters tell a title without their size.
+        let title = most > 0
+            && (capitals || short || !sections::stops(&text))
+            && Self::can_be_heading(words, most)
+            && (bold || !own());
+        // A title above a text in large letters has its own size.
+        (title || size <= LIKE * least).then(|| (text, title.then_some(level)))
     }
 
     /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
@@ -1454,31 +1488,66 @@ impl MarkdownOutputConverter {
         let mut turn = Turn::Open;
         let mut second = false;
         let mut running = false;
-        // The end of the lines that go on from each other, and the level of the title that they are.
+        // The end of the lines that go on from each other, the level of the title that they are,
+        // whether they are none, whether they are an item, and whether a tag calls it a heading.
         let mut lines_end = 0;
+        let mut title_end = 0;
         let mut title = None;
+        let mut untitled = false;
+        let mut item = false;
+        let mut misnamed = false;
         let mut titles = HashSet::new();
+        let sizes = std::cell::OnceCell::new();
+        let near = |size, bold| {
+            let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
+            sizes.near(size, bold)
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // The first run of a line can be left out below.
+            let within = title.is_some() && idx < title_end;
             if let Some(place) = places[idx] {
                 let first = idx >= lines_end;
+                let parted = first && (own_lines.contains(&idx) || sections::opens(&sorted, idx));
+                let named = matches!(span.struct_role, Some(StructRole::Heading(_)));
+                // Tags that call an item a heading can do so with each of its lines.
+                let rest = first && misnamed && named && place.on && !parted;
                 if first && config.output.detect_headings {
                     let body = base_font_size;
                     lines_end =
                         self.end_of_lines(&sorted, &places, &own_lines, left_out, idx, body);
                     let runs = (idx..lines_end).filter(|&i| !left_out(i));
-                    title = (!items.contains(idx))
-                        .then(|| self.title_of_lines(&sorted, &places, runs, body))
-                        .flatten()
-                        .map(|(text, level)| {
-                            titles.insert(letters(&text));
-                            level
-                        });
+                    // An item of a list is no title, however large its letters are.
+                    item = rest
+                        || has_item_role(span)
+                        || marks::signed(&span.span.text)
+                        || marks.at(&sorted, idx).is_some()
+                        || lists::behind_sign(&sorted, idx)
+                        || levels.sign(&sorted, idx).is_some();
+                    misnamed = item && named;
+                    let found = (!item && !items.contains(idx))
+                        .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
+                        .flatten();
+                    untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
+                    // Tags can give each line of a title a level of its own. The first one counts.
+                    let tagged = (idx..lines_end).find_map(|i| match sorted[i].struct_role {
+                        Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
+                        _ => None,
+                    });
+                    title = found.and_then(|(text, level)| {
+                        titles.extend(level.map(|_| letters(&text)));
+                        level.map(|level| tagged.unwrap_or(level))
+                    });
+                    // Blanks behind its last word belong to the next line.
+                    let shown =
+                        |i: &usize| !left_out(*i) && !sorted[*i].span.text.trim().is_empty();
+                    title_end = (idx..lines_end).rev().find(shown).map_or(0, |i| i + 1);
                 }
                 // A line that goes on from one that is no title is none either.
-                running = place.running || place.on && !first && current_heading_level.is_none();
-                turn = place.turn;
+                running = place.running
+                    || untitled
+                    || place.on && !parted && current_heading_level.is_none();
+                turn = if rest { Turn::Sure } else { place.turn };
                 second = place.second;
             }
 
@@ -1781,11 +1850,12 @@ impl MarkdownOutputConverter {
             // that set body and heading text in the same point size
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
-                Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
                 // Modified by DocTwill: an item with a sign is no title, and neither is a line of a
-                // longer text, whatever its letters.
-                _ if item_line == Some(marks.line(idx)) => None,
-                _ if title.is_some() && !span.span.text.trim().is_empty() => title,
+                // longer text, whatever its letters. Programs that write the tags by themselves call
+                // the items of a list in large letters headings.
+                _ if item || item_line == Some(marks.line(idx)) => None,
+                Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
+                _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
                     self.printed_level(&sorted, idx, base_font_size)
                 }
@@ -1796,12 +1866,7 @@ impl MarkdownOutputConverter {
             // a markdown `- ` bullet at the start of the line for this
             // span (mirroring `is_bullet_span`/`starts_with_bullet`
             // detection used for untagged docs).
-            let is_list_item_role = matches!(
-                span.struct_role,
-                Some(StructRole::ListItemBody)
-                    | Some(StructRole::ListItem)
-                    | Some(StructRole::ListItemLabel)
-            );
+            let is_list_item_role = has_item_role(span);
 
             // Whether this span's own text already carries an ordered marker
             // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
@@ -2080,7 +2145,9 @@ impl MarkdownOutputConverter {
                 let entry = turn == Turn::Entry && !same_line;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
-                if soft_break || list_item_changed || column_gap || section || entry {
+                let parts = soft_break || list_item_changed || section || entry;
+                // The lines of a title are one, also where a blank stands between them.
+                if column_gap || parts && !(within && current_heading_level == title) {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
@@ -2198,6 +2265,11 @@ impl MarkdownOutputConverter {
                 }
             }
 
+            // Blanks before a title do not tell what its line is.
+            if within && current_line.trim().is_empty() {
+                current_heading_level = span_heading_level;
+            }
+
             // The indentation of an ordered item goes before its number.
             let ordered_line = span_is_ordered
                 && !is_bullet
@@ -2208,10 +2280,8 @@ impl MarkdownOutputConverter {
             }
 
             // Standalone bullet-glyph span → markdown list marker.
-            // Modified by DocTwill: where the tags call an item a heading, it is one.
-            let titled = span_heading_level.is_some();
             if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
-                if !titled && !current_line.ends_with("- ") {
+                if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
@@ -2295,7 +2365,7 @@ impl MarkdownOutputConverter {
                     Some(sign) => words.trim_start_matches(sign).trim_start(),
                     None => words,
                 };
-                if !titled && !current_line.ends_with("- ") {
+                if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
@@ -3463,6 +3533,64 @@ fn fence_monospace_blocks(s: &str) -> String {
     }
     flush_code(&mut code, &mut out);
     out.join("\n\n")
+}
+
+/// Modified by DocTwill: whether the tags of a document say that a run is in an item of a list.
+fn has_item_role(run: &OrderedTextSpan) -> bool {
+    use StructRole::{ListItem, ListItemBody, ListItemLabel};
+    matches!(
+        run.struct_role,
+        Some(ListItem | ListItemBody | ListItemLabel)
+    )
+}
+
+fn alphabetic(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// Modified by DocTwill: letters that differ in size by less than this look alike.
+const LIKE: f32 = 1.08;
+
+fn heavy(span: &TextSpan) -> bool {
+    use FontWeight::{Black, Bold, ExtraBold, SemiBold};
+    matches!(span.font_weight, Bold | Black | ExtraBold | SemiBold)
+}
+
+/// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
+/// letters up to it, first of those that are not bold and then of those that are.
+struct Sizes([Vec<(f32, usize)>; 2]);
+
+impl Sizes {
+    fn of(spans: &[&OrderedTextSpan]) -> Self {
+        let mut found = [Vec::new(), Vec::new()];
+        for run in spans {
+            let size = run.span.font_size;
+            found[usize::from(heavy(&run.span))].push((size, alphabetic(&run.span.text)));
+        }
+        for sizes in &mut found {
+            sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut all = 0;
+            for (_, count) in sizes {
+                all += *count;
+                *count = all;
+            }
+        }
+        Self(found)
+    }
+
+    /// How many letters are about as large as `size` and as bold, how many are larger, and how many
+    /// there are.
+    fn near(&self, size: f32, bold: bool) -> (usize, usize, usize) {
+        let count = |sizes: &[(f32, usize)]| sizes.last().map_or(0, |s| s.1);
+        let below = |sizes: &[(f32, usize)], size: f32| {
+            count(&sizes[..sizes.partition_point(|s| s.0 < size)])
+        };
+        let all: usize = self.0.iter().map(|sizes| count(sizes)).sum();
+        let least: usize = self.0.iter().map(|sizes| below(sizes, LIKE * size)).sum();
+        let same = &self.0[usize::from(bold)];
+        let alike = below(same, LIKE * size) - below(same, size / LIKE);
+        (alike, all - least, all)
+    }
 }
 
 /// The letters and digits of a line of Markdown, without the addresses of its links.
