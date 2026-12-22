@@ -263,14 +263,15 @@ def units(packet, primary=None, size=UNIT, measure=None):
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *wide_titles, *labels}
         groups = {i: names for i, names in groups.items() if top <= i < below}
-    # A line without a cited block of its own is context: a heading line, or the header of a table. Where the places of
-    # the blocks are not known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
+    # A line without a cited block of its own is context: a heading line, or the header of a table. One that takes half a
+    # unit is text, such as a paragraph that the file holds in its heading. Where the places of the blocks are not
+    # known, as in a passage that begins inside a paragraph, the signs of a heading tell it.
     headings = () if spans else marked
     context = [
         a < b
         and (
             (i == 0 and headed(packet, text[:b]))
-            or bool(spans and owner[i] is None)
+            or bool(spans and owner[i] is None and 2 * tokens(text[a:b]) < size)
             or text[a:b] in headings
             or (rule is not None and top <= i <= rule)
             or i in marks
@@ -476,8 +477,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     def filled(i, a, b):
         """The end of the piece of line i, from `a` on, that fills the current unit: whole sentences, or whole cells of a
-        row. A piece of a sentence or cell fills it only where the unit has too few words of its own; otherwise the
-        end is `a`."""
+        row. A piece of a sentence or cell fills it only where the unit has too few words of its own and is not half
+        full of titles; otherwise the end is `a`."""
         left = room - used - 1
         if left < 8:
             return a
@@ -488,7 +489,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if cut == b:
             return b
         own = sum(seg[2] + 1 for seg in current if not seg[4] and seg[5] not in titles)
-        return sentence_end(text, a, cut) or (a if own >= FEW else cut)
+        return sentence_end(text, a, cut) or (a if own >= FEW or 2 * used >= size else cut)
 
     def showing():
         """The slide of the current unit's last block that has one."""
@@ -559,7 +560,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # A heading at the end goes with the text that follows it, with as much of it as there is room for.
             carry_heading()
             if current and used + n + 1 > room:
-                cut = a if context[i] or is_row(i) else filled(i, a, b)
+                cut = a if context[i] or i in titles or is_row(i) else filled(i, a, b)
                 if cut > a:
                     current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
                 flush()

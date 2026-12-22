@@ -119,6 +119,27 @@ def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(
         assert all(count_tokens(index) <= UNIT for index, *_ in found)
 
 
+def test_a_list_of_headings_is_not_cut_inside_one():
+    parts = "seals and filters, valves and hoses, belts and bearings, "
+    blocks = [f"## Pump {i} of the north yard: {parts[: i % 7 * 9]}all of them spare| {i}" for i in range(1700, 1800)]
+    packet = _packet("Numbers", blocks)
+    text, borders = packet["text"], {0, len(packet["text"]) + 1}
+    borders |= {i + 1 for i, c in enumerate(text) if c == "\n"}
+    found = units(packet)
+    assert len(found) > 3
+    assert all(a in borders and b + 1 in borders for _, a, b, *_ in found), [text[a:b][-30:] for _, a, b, *_ in found]
+
+
+def test_a_long_text_that_the_file_holds_in_its_heading_is_no_title():
+    # The first paragraph belongs to the heading, so the passage cites no block for it.
+    title = "# Work of the year › Pumps of the north"
+    packet = _packet(f"{title}\n{' '.join(_sentence(i, 8) for i in range(15))}", [_sentence(i) for i in range(20, 26)])
+    text = packet["text"]
+    (_, _, first, *_), *others = units(packet)
+    assert "valve" in text[:first], text[:first]
+    assert others and all(names.startswith(title) and "valve" not in names for *_, names in others)
+
+
 @pytest.mark.parametrize(
     "title",
     [
