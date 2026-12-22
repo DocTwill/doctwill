@@ -29,10 +29,7 @@ def test_same_word_in_two_shapes_and_two_paragraphs(tmp_path):
     path.write_bytes(deck(a + hidden + b + title, b + a))
     shown = list(spans(path))
     assert [(text, ref["slide"], ref["shape"]) for text, ref in shown] == [
-        (text, slide, id_)
-        for slide in (1, 2)
-        for id_ in (4, 9)
-        for text in ["Entrée", "Valve", "Entrée"]
+        (text, slide, id_) for slide in (1, 2) for id_ in (4, 9) for text in ["Entrée", "Valve", "Entrée"]
     ]
     for _, ref in shown:
         x = 10 if ref["shape"] == 4 else 40
