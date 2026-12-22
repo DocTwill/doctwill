@@ -1473,15 +1473,17 @@ pub(super) enum Better {
 }
 
 impl Better {
-    /// The paragraphs and headings of a page that is better as it was painted.
-    pub fn paragraphs(self) -> Option<String> {
+    /// The paragraphs, the headings and the rows of the tables of a page that is better as it was painted.
+    pub fn lines(self) -> Option<String> {
         let Self::Page(parts) = self else {
             return None;
         };
+        let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
         let text = |part: Part| match part.body {
             Body::Text(text) | Body::Heading(text, 0) => Some(text),
             Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
-            Body::Table(..) | Body::Region(_) => None,
+            Body::Table(rows, _) => Some(rows.iter().map(row).collect::<Vec<_>>().join("\n")),
+            Body::Region(_) => None,
         };
         let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
         Some(texts.join("\n\n"))

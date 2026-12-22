@@ -2,7 +2,7 @@
 //! A page column detector can then split a true row across distant paragraphs.
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
-use super::compose::BULLETS;
+use super::compose::{BULLETS, displayed};
 use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
@@ -10,7 +10,7 @@ use doctwill_pdf::{
     pipeline::converters::{entry, listed},
 };
 use std::collections::{HashMap, HashSet};
-use std::{borrow::Cow, cmp::Reverse, ops::Range};
+use std::{borrow::Cow, cell::LazyCell, cmp::Reverse, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -544,7 +544,9 @@ fn paragraph<'a>(
     })
 }
 
-fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
+/// The rows of tables that the view does not have as rows. `whole` tells whether another reading has these
+/// letters in one line.
+fn bands(rows: &[Line], md: &str, whole: impl Fn(&str) -> bool) -> Option<Vec<bool>> {
     // A row must have aligned witnesses before/after it. Monotonically
     // numbered paragraphs or coincidentally paired prose columns cannot
     // establish a grid by themselves.
@@ -560,7 +562,18 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
     if supported.iter().filter(|&&s| s).count() < 3 {
         return None;
     }
+    // The letters of the view as they follow each other, and with the ends of its lines of text.
     let current = clean_key(md);
+    let mut lines = String::with_capacity(current.len());
+    let mut before = false;
+    for line in md.lines() {
+        let inside = line.trim_start().starts_with('|');
+        if !(before && inside) {
+            lines.push('\n');
+        }
+        lines.push_str(&clean_key(line));
+        before = inside;
+    }
     let mut selected = vec![false; rows.len()];
     let mut i = 0;
     while i < rows.len() {
@@ -570,7 +583,9 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
         }
         let mut end = i;
         let mut count = 0;
-        let mut broken = 0;
+        // Rows that the view tears apart, those that it has in their order but in several lines, and
+        // how many of these the other reading has in one.
+        let (mut broken, mut divided, mut known) = (0, 0, 0);
         for j in i..rows.len() {
             if j > end + 8 || rows[j].axis != rows[i].axis {
                 break;
@@ -582,12 +597,19 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
                 end = j;
                 count += 1;
                 let key = clean_key(&rows[j].string(" "));
-                if key.len() >= 7 && !current.contains(&key) {
+                if key.len() < 7 || lines.contains(&key) {
+                    continue;
+                }
+                if current.contains(&key) {
+                    divided += 1;
+                    known += usize::from(whole(&key));
+                } else {
                     broken += 1;
                 }
             }
         }
-        if count >= 3 && broken >= 2 && (end - i + 1) <= count * 4 {
+        let ended = divided >= 3 && 2 * (broken + divided) >= count && 2 * known < divided;
+        if count >= 3 && (broken >= 2 || ended) && (end - i + 1) <= count * 4 {
             // Keep the physical header with the rows, without guessing a
             // header when the first line is actually continuation data.
             let first = if i > 0 && rows[i - 1].matches(&rows[i]) {
@@ -748,11 +770,18 @@ pub(super) fn recover(
         return None;
     }
     let mut rows = lines(spans, current)?;
-    let mut table = if let Some(table) = bands(&rows, current) {
+    let painted = LazyCell::new(painted);
+    let whole = LazyCell::new(|| {
+        let lines = painted.as_deref().unwrap_or_default().lines();
+        let keys = lines.map(|line| clean_key(&displayed(line)));
+        keys.collect::<Vec<_>>().join("\n")
+    });
+    let whole = |key: &str| whole.contains(key);
+    let mut table = if let Some(table) = bands(&rows, current, whole) {
         table
     } else {
         rows = wrapped(rows);
-        bands(&rows, current)?
+        bands(&rows, current, whole)?
     };
     rows.iter_mut().for_each(Line::sign_amounts);
     // A producer can paint the caption and column labels last. Move that
@@ -797,7 +826,6 @@ pub(super) fn recover(
     }
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
-    let painted = painted();
     let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
@@ -1004,6 +1032,62 @@ mod tests {
                 .any(|c| c.2.contains(|c: char| c.is_ascii_digit())),
             entry: false,
         }
+    }
+
+    /// The rows of a list with a rank, the points, a name, a year and a prize.
+    const RANKS: [[&str; 5]; 5] = [
+        ["1", "99", "Urs Keller", "1955", "100.00"],
+        ["2", "98", "Daniel Gygi", "1958", "80.00"],
+        ["3", "97", "Mario Meier", "1960", "60.00"],
+        ["4", "95", "Hans Kunz", "1968", "40.00"],
+        ["5", "91", "Peter Vogt", "1965", "20.00"],
+    ];
+
+    #[test]
+    fn rows_that_the_view_ends_wrongly_are_those_of_a_table() {
+        let places = [
+            (50., 55.),
+            (80., 90.),
+            (110., 200.),
+            (260., 280.),
+            (400., 430.),
+        ];
+        let row = |(i, texts): (usize, &[&str; 5])| {
+            let cells = places.iter().zip(texts).map(|(&(a, b), &t)| (a, b, t));
+            printed(&cells.collect::<Vec<_>>(), 700. - 14. * i as f32, 9.)
+        };
+        let rows: Vec<_> = RANKS.iter().enumerate().map(row).collect();
+        let whole = RANKS.map(|row| row.join(" "));
+        // The rank of the next row stands at the end of the row before.
+        let text = whole.join(" ");
+        let ends = |ranks: &[&str]| {
+            let cut = |text: String, rank: &&str| {
+                text.replace(&format!("0 {rank} 9"), &format!("0 {rank}\n\n9"))
+            };
+            let first = ranks.iter().fold(text.clone(), cut);
+            let rest = whole.iter().fold(first, |text, row| {
+                text.replace(&format!(" {row}"), &format!("\n\n{row}"))
+            });
+            rest
+        };
+        let view = ends(&["2", "3", "4", "5"]);
+        assert!(
+            view.starts_with("1 99 Urs Keller 1955 100.00 2\n\n98 Daniel"),
+            "{view}"
+        );
+        assert_eq!(bands(&rows, &view, |_| false), Some(vec![true; 5]));
+        // Another reading has the rows of the table.
+        assert_eq!(bands(&rows, &view, |_| true), None);
+        // Two rows alone can be the end of a paragraph.
+        let view = ends(&["2", "3"]);
+        assert_eq!(bands(&rows, &view, |_| false), None, "{view}");
+        for view in [whole.join("\n\n"), whole.join(" ")] {
+            assert_eq!(bands(&rows, &view, |_| false), None);
+        }
+        let table = RANKS
+            .map(|row| format!("| {} |", row.join(" | ")))
+            .join("\n");
+        assert_eq!(bands(&rows, &table, |_| false), None);
     }
 
     #[test]
