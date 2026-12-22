@@ -418,7 +418,7 @@ fn word(runs: &[Run], rows: &Rows, group: &Group) -> Option<(usize, bool)> {
         // The last run that begins before the group, and the first after it.
         let sides = [
             at.checked_sub(1).map(|i| (i, false)),
-            Some((at, true)).filter(|_| at < line.len()),
+            (at < line.len()).then_some((at, true)),
         ];
         // The space up to what follows on this line.
         let next = |em: f32| line.get(at).map(|next| (next.left - group.right) / em);
@@ -1055,7 +1055,7 @@ mod tests {
         let many = |i: usize| {
             let mut span = page(&[("a", 10., 0., 0.)]).remove(0);
             span.bbox.y += (i % 5_000) as f32 * 0.001;
-            span.font_size = if i % 2 == 0 { 10.0 } else { 7.0 };
+            span.font_size = if i.is_multiple_of(2) { 10.0 } else { 7.0 };
             span
         };
         let spans: Vec<TextSpan> = (0..MAX_RUNS).map(many).collect();
