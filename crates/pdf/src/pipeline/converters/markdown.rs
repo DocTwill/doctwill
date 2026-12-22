@@ -180,7 +180,8 @@ fn is_table_separator_line(line: &str) -> bool {
 /// escape the leading `|` as `\|`. Without this, stray header/footer
 /// fragments leak into prose and downstream markdown parsers misread
 /// them as malformed table rows, fragmenting subsequent text.
-fn escape_stray_leading_pipes(s: &str) -> Result<String> {
+/// Modified by DocTwill: so is a line with nothing but a bar.
+fn escape_stray_leading_pipes(s: &str) -> String {
     let lines: Vec<&str> = s.split('\n').collect();
     let mut in_table = vec![false; lines.len()];
 
@@ -188,14 +189,6 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
     // above (header) and below (data rows) that are clearly part of
     // the same table block.
     for (i, line) in lines.iter().enumerate() {
-        // A lone rule can also be synthesized during reflow. There is
-        // no cell or prose to attach it to. Preserve the text-layer
-        // fallback used for pages with isolated rules in the source.
-        if line.trim() == "|" {
-            return Err(crate::error::Error::LayoutAnalysis(
-                "Isolated table delimiter after Markdown reflow".into(),
-            ));
-        }
         if is_table_separator_line(line) {
             in_table[i] = true;
             if i > 0 && lines[i - 1].trim_start().starts_with('|') {
@@ -229,7 +222,7 @@ fn escape_stray_leading_pipes(s: &str) -> Result<String> {
             out.push('\n');
         }
     }
-    Ok(out)
+    out
 }
 
 /// Heuristic for the 2-fragment wrapped-heading case used by
@@ -2732,7 +2725,7 @@ impl MarkdownOutputConverter {
         // escaping, whitespace-only bold-fragment recovery, and
         // exact-duplicate paragraph dedup. These run for both tagged
         // and untagged documents.
-        final_result = escape_stray_leading_pipes(&final_result)?;
+        final_result = escape_stray_leading_pipes(&final_result);
         final_result = coalesce_camelcase_bold_fragments(&final_result);
         // Fuse consecutive monospace (fixed-pitch / code-font) paragraphs into a
         // fenced code block. A `Code` element renders its lines monospace even
@@ -3782,9 +3775,10 @@ fn isolate_a_single_rule_without_slicing_past_it() {
     for s in ["|", "\u{3000}|\t", "||", "|--|", "|:-|語|"] {
         assert!(!is_table_separator_line(s));
     }
-    assert!(escape_stray_leading_pipes("before\n  |\nafter").is_err());
+    let alone = escape_stray_leading_pipes("before\n  |\nafter");
+    assert_eq!(alone, "before\n  \\|\nafter");
     let table = "|A|B|\n|:-|-:|\n|1|2|";
     assert!(is_table_separator_line("|:-|-:|"));
-    assert_eq!(escape_stray_leading_pipes(table).unwrap(), table);
-    assert_eq!(escape_stray_leading_pipes(" |text").unwrap(), " \\|text");
+    assert_eq!(escape_stray_leading_pipes(table), table);
+    assert_eq!(escape_stray_leading_pipes(" |text"), " \\|text");
 }

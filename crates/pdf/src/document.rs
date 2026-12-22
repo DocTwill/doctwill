@@ -19888,11 +19888,6 @@ impl PdfDocument {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
             return Ok(String::new());
         }
-        // A stand-alone rule can get merged into a table during layout.
-        // Signal an ambiguous page so the caller can use the text layer.
-        if base_spans.iter().any(|span| span.text.trim() == "|") {
-            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
-        }
         // Apply caller-specified region filters up front so excluded content is
         // gone from EVERY downstream path — tables, headings, reading order
         // (#609: markdown previously ignored `exclude_regions`/`include_region`,
@@ -19928,6 +19923,14 @@ impl PdfDocument {
         } else {
             Vec::new()
         };
+        // A stand-alone rule can get merged into a table during layout.
+        // Signal an ambiguous page so the caller can use the text layer.
+        // Modified by DocTwill: only then. A bar beside no table, as between
+        // the names of a running foot, takes no layout from its page.
+        let mut cells = (tables.iter().flat_map(|t| &t.rows)).flat_map(|row| &row.cells);
+        if cells.any(|cell| cell.spans.iter().any(|span| span.text.trim() == "|")) {
+            return Err(Error::LayoutAnalysis("Isolated table delimiter".into()));
+        }
 
         let mut spans = base_spans;
         // The header that a page prints again stands in its table now.

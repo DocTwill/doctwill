@@ -168,3 +168,17 @@ def test_indented_single_spaced_paragraph_keeps_line_break(tmp_path):
     out = doctwill.load(page(tmp_path / "indented_para.pdf", content, (595, 842))).content
     assert "points.Although" not in out, out
     assert "points." in out and "Although all sites improved" in out, out
+
+
+def test_a_bar_beside_no_table_takes_no_layout_from_the_page(tmp_path):
+    """The bar between two names in a foot is a run of its own. The page above it keeps its marks."""
+    content = text(51, 740, "Growth of the river", b"F2", 18)
+    for n, y in enumerate(range(700, 560, -14)):
+        words = "The water rose in the spring and fell again before the first days of autumn"
+        content += text(51, y, f"{words}, as in the year {1990 + n}.", size=10)
+    content += text(51, 530, "Later the", size=10) + text(96, 530, "bridge", b"F2", 10)
+    content += text(131, 530, "was closed.", size=10)
+    content += text(51, 40, "Papers on Rivers", size=8) + text(120, 40, "|", b"F2", 8)
+    content += text(130, 40, "Volume 11", size=8)
+    out = doctwill.load(page(tmp_path / "bar.pdf", content, (595, 842))).content
+    assert "# Growth of the river\n" in out and "Later the **bridge** was closed." in out, out
