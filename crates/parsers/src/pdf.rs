@@ -1230,7 +1230,20 @@ fn write(
                         reflowed.push(page);
                     }
                 }
-                let ordered = row_order::recover(&spans, &md, &values);
+                // Tags which completed the view decide the order themselves. The order of a
+                // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
+                let better = |view: &str| {
+                    if tagged || pdf.follows_tags(i) {
+                        return None;
+                    }
+                    let spans = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
+                    let links = notes.links(pdf, i);
+                    let marks = pdf.heading_marks(i);
+                    let geometry = (height, sheet.as_ref());
+                    compose::recover(&spans, view, &marks, &links, &values, geometry)
+                };
+                let whole = || better(&md)?.paragraphs();
+                let ordered = row_order::recover(&spans, &md, &values, whole);
                 if ordered.is_some() {
                     row_pages.push(page);
                 }
@@ -1240,19 +1253,9 @@ fn write(
                 let parted = super::pdf_spaces::restore(pdf, i, &spans, view);
                 let view = parted.as_deref().unwrap_or(view);
                 let accented = super::pdf_accents::attach(pdf, i, view);
-                // Tags which completed the view decide the order themselves. The
-                // runs lack the accents which were put back into the view, but
-                // they have its signs. The order of a trustworthy structure tree
-                // is the reading order (ISO 32000-1, 14.8.2.3.1).
-                let painted = (!tagged && accented.is_none() && !pdf.follows_tags(i))
-                    .then(|| {
-                        let spans = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                        let links = notes.links(pdf, i);
-                        let marks = pdf.heading_marks(i);
-                        let geometry = (height, sheet.as_ref());
-                        compose::recover(&spans, view, &marks, &links, &values, geometry)
-                    })
-                    .flatten();
+                // The runs lack the accents which were put back into the view, but they have its
+                // signs.
+                let painted = (accented.is_none()).then(|| better(view)).flatten();
                 if painted.is_some() && reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
