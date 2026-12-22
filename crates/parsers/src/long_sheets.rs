@@ -8,9 +8,10 @@
 //! whether formulas are kept back. A sheet in which that is not found within the bounds tells
 //! nothing, so all its rows are left out.
 use super::{
+    bands::MAX_ROWS,
     office::{encoding::needs_conversion, names::relationship},
     sheet_media::links,
-    visibility::{Line, Raw, away, local},
+    visibility::{Line, Raw, away, local, merged},
 };
 use doctwill_core::{Limits, Result, cancel, invalid};
 use quick_xml::{
@@ -20,7 +21,7 @@ use quick_xml::{
 use std::{
     collections::{HashMap, HashSet},
     hash::{BuildHasher, RandomState},
-    io::{BufRead, BufReader, Cursor, Read, Take, Write},
+    io::{BufRead, BufReader, Cursor, Read, Seek, Take, Write},
     ops::Range,
     sync::LazyLock,
 };
@@ -50,7 +51,7 @@ fn unread(name: &[u8]) -> bool {
 }
 
 /// The parts of the sheets in the order of the workbook, those that show first.
-fn sheets(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<(String, bool)>> {
+fn sheets<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<(String, bool)>> {
     const WORKBOOK: &str = "xl/workbook.xml";
     let targets = links(zip, WORKBOOK, "worksheet")?;
     let xml = crate::tree::text(zip, WORKBOOK)?;
@@ -71,8 +72,8 @@ fn sheets(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<(String, bool)>> {
 }
 
 /// A copy of the workbook within the limit. Nothing if no sheet that shows can have a row in it.
-pub(super) fn shorten(
-    zip: &mut ZipArchive<Cursor<&[u8]>>,
+pub(super) fn shorten<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
     limits: &Limits,
 ) -> Result<Option<Vec<u8>>> {
     let sheets = sheets(zip)?;
@@ -309,11 +310,17 @@ fn usual<'a>(bytes: &'a [u8], row: &str) -> Option<(Cell, &'a [u8], Range<usize>
 
 /// What stays of the row at hand.
 #[derive(Default)]
-struct Row {
+struct Row<'a> {
     text: Vec<u8>,
     /// Its number, if it says so.
     number: String,
+    /// Its values only tell that it is not empty.
     hidden: bool,
+    /// Its place, counted from one, and the hidden rows so far.
+    at: u32,
+    folded: Vec<Range<u32>>,
+    /// Hidden rows whose values stay, in ascending order.
+    begins: &'a [u32],
     /// Its sheet shows. Of another one, only the rows are of interest.
     shows: bool,
     /// The cell at hand, where it starts, and its value.
@@ -329,19 +336,27 @@ struct Row {
     text_number: Option<Vec<u8>>,
 }
 
-impl Row {
+impl Row<'_> {
     fn begin(&mut self, tag: &BytesStart<'_>) -> Result<()> {
         let line = Line::of(tag)?;
         self.text.clear();
         self.gone.clear();
         self.number = line.number().map_or(String::new(), |n| n.to_string());
-        self.hidden = line.closed;
+        self.at = line.number().unwrap_or(self.at.saturating_add(1));
+        self.hidden = line.closed && self.begins.binary_search(&self.at).is_err();
+        if line.closed && self.at <= MAX_ROWS {
+            match self.folded.last_mut() {
+                Some(rows) if rows.end == self.at => rows.end += 1,
+                Some(rows) if rows.end > self.at => (),
+                _ => self.folded.push(self.at..self.at + 1),
+            }
+        }
         (self.told, self.text_number) = (false, None);
         Ok(())
     }
 
-    /// Nobody can see a cell that holds nothing. In a hidden row, the values only tell that it is
-    /// not empty.
+    /// Nobody can see a cell that holds nothing. Of a hidden row, a value stays that shows that the
+    /// row is not empty.
     fn stays(&mut self, cell: Cell, value: &[u8]) -> bool {
         // Such a cell hides the row that it names together with its own.
         if cell.own != Some(true) {
@@ -437,48 +452,66 @@ impl Row {
     }
 }
 
+/// What is known about a sheet only behind its cells.
+struct After {
+    /// How many bytes stand there.
+    size: u64,
+    /// The hidden rows in which merged areas begin that show further down, from one, in ascending
+    /// order. The texts of these areas stand there.
+    begins: Vec<u32>,
+}
+
 /// A sheet in so much room. Nothing where it is not certain what follows its cells.
-fn shortened(
-    zip: &mut ZipArchive<Cursor<&[u8]>>,
+fn shortened<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
     name: &str,
     room: u64,
     shows: bool,
 ) -> Result<Option<Part>> {
-    // What follows the cells is mostly short. If it is not, a second copy leaves room for all of it.
-    let mut rest = (room / 8).min(FRAME as u64);
-    for _ in 0..2 {
+    // What follows the cells is mostly short, and says nothing about hidden rows. If it is not so, a
+    // second copy, which has no more rows, leaves room for all of it and keeps these rows.
+    let mut after = After {
+        size: (room / 8).min(FRAME as u64),
+        begins: Vec::new(),
+    };
+    for again in [false, true] {
         let Ok(file) = zip.by_name(name) else {
             return Ok(None);
         };
         // The checksum is compared by the read behind the last byte.
         let size = file.size().saturating_add(1);
         let from = BufReader::with_capacity(256 << 10, file.take(size));
-        let mut needed = None;
+        let mut found = None;
         let part = Part::new(name, |out| {
-            needed = copy(from, room.saturating_sub(rest), shows, out)?;
+            let room = room.saturating_sub(after.size);
+            found = copy(from, room, shows, &after.begins, out)?;
             Ok(())
         });
         cancel::check()?;
         // Whatever is wrong with the sheet, it is not told.
-        let (Ok(part), Some(needed)) = (part, needed) else {
+        let (Ok(part), Some(found)) = (part, found) else {
             return Ok(None);
         };
-        if part.size <= room {
+        if part.size <= room && (again || found.begins.is_empty()) {
             return Ok(Some(part));
         }
-        rest = needed;
+        after = After {
+            size: after.size.max(found.size),
+            ..found
+        };
     }
     Ok(None)
 }
 
-/// Copies a sheet row by row: so many bytes, and all that follows the cells. The answer is the length
-/// of the latter, or nothing where the copy is of no use.
+/// Copies a sheet row by row: so many bytes, and all that follows the cells. The values of the hidden
+/// rows in `begins` stay. The answer is nothing where the copy is of no use.
 fn copy<R: Read>(
     mut from: BufReader<Take<R>>,
     room: u64,
     shows: bool,
+    begins: &[u32],
     out: &mut Counted<'_>,
-) -> Result<Option<u64>> {
+) -> Result<Option<After>> {
     if needs_conversion(from.fill_buf()?) {
         return Ok(None);
     }
@@ -511,6 +544,7 @@ fn copy<R: Read>(
     out.write_all(&head)?;
     let mut row = Row {
         shows,
+        begins,
         ..Row::default()
     };
     let (mut full, mut depth, mut tag) = (false, 0usize, true);
@@ -575,7 +609,25 @@ fn copy<R: Read>(
     (&mut rest).take(FRAME as u64 + 1).read_to_end(&mut tail)?;
     out.write_all(&tail)?;
     let whole = tail.len() <= FRAME && rest.fill_buf()?.is_empty() && rest.get_ref().limit() == 1;
-    Ok(whole.then_some(tail.len() as u64))
+    if !whole {
+        return Ok(None);
+    }
+    let mut begins = Vec::new();
+    if shows && !row.folded.is_empty() {
+        let (areas, _) = merged(str::from_utf8(&tail).map_err(invalid)?)?;
+        for area in areas {
+            let (first, last) = (area.start.0 + 1, area.end.0 + 1);
+            let i = row.folded.partition_point(|rows| rows.end <= first);
+            let rows = row.folded.get(i).filter(|rows| rows.contains(&first));
+            begins.extend(rows.filter(|rows| rows.end <= last).map(|_| first));
+        }
+        begins.sort_unstable();
+        begins.dedup();
+    }
+    Ok(Some(After {
+        size: tail.len() as u64,
+        begins,
+    }))
 }
 
 #[cfg(test)]
@@ -588,14 +640,22 @@ mod tests {
         let from = BufReader::with_capacity(buffer, from);
         let mut rest = None;
         let part = Part::new("sheet", |out| {
-            rest = copy(from, room, shows, out)?;
+            rest = copy(from, room, shows, &[], out)?;
             Ok(())
         });
-        let mut package = ZipArchive::new(Cursor::new(part.ok()?.package)).unwrap();
+        let text = text(&mut package(part.ok()?));
+        rest.map(|_| text)
+    }
+
+    fn package(part: Part) -> ZipArchive<Cursor<Vec<u8>>> {
+        ZipArchive::new(Cursor::new(part.package)).unwrap()
+    }
+
+    fn text(package: &mut ZipArchive<Cursor<Vec<u8>>>) -> String {
         let mut text = String::new();
         let mut part = package.by_index(0).unwrap();
         part.read_to_string(&mut text).unwrap();
-        rest.map(|_| text.replace(&*END, "END"))
+        text.replace(&*END, "END")
     }
 
     #[test]
@@ -695,6 +755,36 @@ mod tests {
                 assert!(rest.is_empty() || rest.ends_with("?></sheetData><end/></worksheet>"));
             }
         }
+    }
+
+    #[test]
+    fn the_text_of_an_area_stays_that_shows_further_down() {
+        // Of these rows, only the first value is left.
+        let sheet = |reduced: &[u32]| {
+            let row = |n: u32| {
+                let hidden = if matches!(n, 1 | 5) {
+                    ""
+                } else {
+                    " hidden=\"1\""
+                };
+                let columns = if reduced.contains(&n) { 1 } else { 3 };
+                let cell = |column| format!("<c r=\"{column}{n}\"><v>{n}</v></c>");
+                let cells: String = ["A", "B", "C"][..columns].iter().map(cell).collect();
+                format!("<row r=\"{n}\"{hidden}>{cells}</row>")
+            };
+            let rows: String = (1..=7).map(row).collect();
+            // The first one shows in row 5, the others nowhere.
+            let areas = ["C2:C5", "B3:B4", "C6:D7"].map(|at| format!("<mergeCell ref=\"{at}\"/>"));
+            let areas = areas.concat();
+            format!(
+                "<worksheet><sheetData>{rows}</sheetData><mergeCells>{areas}</mergeCells></worksheet>"
+            )
+        };
+        let whole = sheet(&[]);
+        let whole = Part::new("sheet", |out| Ok(out.write_all(whole.as_bytes())?)).unwrap();
+        let part = shortened(&mut package(whole), "sheet", 10_000, true);
+        let text = text(&mut package(part.unwrap().unwrap()));
+        assert_eq!(text, sheet(&[3, 4, 6, 7]));
     }
 
     #[test]

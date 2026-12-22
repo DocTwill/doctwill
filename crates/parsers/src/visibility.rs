@@ -13,7 +13,7 @@ use quick_xml::{
 use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Cursor, Read},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -116,36 +116,13 @@ impl Hidden {
     fn away(&self, row: u32) -> bool {
         self.unclear || self.rows.contains(&row) || self.end.is_some_and(|end| row >= end)
     }
-    /// The merged areas of the sheet, and the number of those whose place cannot be read. Excel
-    /// opens a sheet without such an area. Nothing when the part after the cells was too long to
-    /// keep.
+    /// The merged areas of the sheet, and the number of those whose place cannot be read. Nothing
+    /// when the part after the cells was too long to keep.
     pub fn merges(&self) -> Result<Option<(Vec<Dimensions>, usize)>> {
-        let (mut merges, mut lost) = (Vec::new(), 0);
-        if self.cut {
-            return Ok(None);
+        match self.cut {
+            true => Ok(None),
+            false => merged(&self.rest).map(Some),
         }
-        if self.rest.contains("mergeCell") {
-            let mut xml = Reader::from_str(&self.rest);
-            // The text begins behind the end of the cells and goes on to the end of the part.
-            xml.config_mut().allow_unmatched_ends = true;
-            loop {
-                match xml.read_event().map_err(invalid)? {
-                    Event::Start(tag) | Event::Empty(tag)
-                        if tag.local_name().as_ref() == "mergeCell" =>
-                    {
-                        let place = tag.try_get_attribute("ref").map_err(invalid)?;
-                        match place.and_then(|place| area(&place.value)) {
-                            Some(area) => merges.push(area),
-                            None => lost += 1,
-                        }
-                    }
-                    Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
-                    Event::Eof => break,
-                    _ => (),
-                }
-            }
-        }
-        Ok(Some((merges, lost)))
     }
     /// Whether the sheet is protected, so that its cells can keep their formulas to themselves.
     pub fn protected(&self) -> bool {
@@ -662,7 +639,7 @@ impl RichSpaces {
     }
 }
 
-fn shared_has_rich_spaces(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str) -> bool {
+fn shared_has_rich_spaces<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str) -> bool {
     let Ok(file) = archive.by_name(part) else {
         return false;
     };
@@ -969,6 +946,33 @@ fn worksheet_end(rest: &str) -> bool {
     }
 }
 
+/// The merged areas in the text behind the cells of a sheet, and the number of those whose place
+/// cannot be read. Excel opens a sheet without such an area.
+pub(super) fn merged(rest: &str) -> Result<(Vec<Dimensions>, usize)> {
+    let (mut merges, mut lost) = (Vec::new(), 0);
+    if !rest.contains("mergeCell") {
+        return Ok((merges, lost));
+    }
+    let mut xml = Reader::from_str(rest);
+    // The text begins behind the end of the cells and goes on to the end of the part.
+    xml.config_mut().allow_unmatched_ends = true;
+    loop {
+        match xml.read_event().map_err(invalid)? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "mergeCell" => {
+                let place = tag.try_get_attribute("ref").map_err(invalid)?;
+                match place.and_then(|place| area(&place.value)) {
+                    Some(area) => merges.push(area),
+                    None => lost += 1,
+                }
+            }
+            Event::End(tag) if tag.local_name().as_ref() == "mergeCells" => break,
+            Event::Eof => break,
+            _ => (),
+        }
+    }
+    Ok((merges, lost))
+}
+
 /// Whether the reader of the cells knows this area. It takes no `$` and no spaces.
 pub(crate) fn plain(place: &str) -> bool {
     let known = |b: u8| b.is_ascii_alphanumeric() || b == b':';
@@ -1016,7 +1020,7 @@ pub(super) fn worksheets(bytes: &[u8]) -> Result<WorksheetIndex> {
     index(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?)
 }
 
-pub(super) fn index(mut archive: ZipArchive<Cursor<&[u8]>>) -> Result<WorksheetIndex> {
+pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<WorksheetIndex> {
     let workbook = crate::tree::text(&mut archive, "xl/workbook.xml")?;
     let rels = crate::tree::text(&mut archive, "xl/_rels/workbook.xml.rels")?;
     if [&workbook, &rels]
@@ -1245,8 +1249,8 @@ pub(super) fn without_unlinked(bytes: &[u8], missing: &mut Vec<String>) -> Resul
 /// A copy of a package for the reader of the cells only, kept in memory. `main` is the new text of
 /// the workbook part, and `edit` gives that of each of the `parts`. All source identities and links
 /// come from the original.
-pub(super) fn rewrite(
-    zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn rewrite<R: Read + Seek>(
+    zip: ZipArchive<R>,
     main: Option<&str>,
     parts: &HashSet<String>,
     edit: impl FnMut(&str, String) -> Result<String>,
@@ -1257,8 +1261,8 @@ pub(super) fn rewrite(
 /// A replacement has already been checked by its own parser. Its
 /// original may end halfway through a UTF-8 character. Never decode
 /// that discarded suffix a second time.
-pub(super) fn replace(
-    mut zip: ZipArchive<Cursor<&[u8]>>,
+pub(super) fn replace<R: Read + Seek>(
+    mut zip: ZipArchive<R>,
     replacement: Option<(&str, &str)>,
     parts: &HashSet<String>,
     mut edit: impl FnMut(&str, String) -> Result<String>,

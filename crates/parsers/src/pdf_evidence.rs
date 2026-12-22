@@ -114,16 +114,35 @@ pub struct Secondary {
     pub large: bool,
 }
 
-/// Whether two texts have the same characters of one kind equally often.
-fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+/// How much more often each character of one kind stands in one text than in
+/// another.
+fn surplus(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> HashMap<char, isize> {
     let mut left = HashMap::new();
     for c in a.chars().filter(&kind) {
-        *left.entry(c).or_insert(0isize) += 1;
+        *left.entry(c).or_insert(0) += 1;
     }
     for c in b.chars().filter(&kind) {
         *left.entry(c).or_insert(0) -= 1;
     }
-    left.values().all(|count| *count == 0)
+    left
+}
+
+/// Whether two texts have the same characters of one kind equally often.
+fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+    surplus(a, b, kind).values().all(|count| *count == 0)
+}
+
+/// Whether a text has every letter and digit of another. It may have more, and in
+/// another order. A reading that lacks some takes a font for another alphabet or
+/// drops letters.
+fn has_letters_of(text: &str, primary: &str) -> bool {
+    let spelled = |s: &str| {
+        let mut s = s.to_owned();
+        super::pdf_ligatures::expand(&mut s);
+        s
+    };
+    let lacking = surplus(&spelled(primary), &spelled(text), |c| c.is_alphanumeric());
+    lacking.values().all(|count| *count <= 0)
 }
 
 fn vocabulary(text: &str) -> HashSet<String> {
@@ -217,7 +236,10 @@ static TAGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?(?:table|t[rdh]|br)\b[^<>]*>").unwrap());
 
 fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
-    if extra.contains('\u{fffd}') || extra.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+    if extra.contains('\u{fffd}')
+        || extra.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || !has_letters_of(extra, primary)
+    {
         return false;
     }
     let words = |s: &str| {
@@ -584,6 +606,18 @@ mod tests {
         // A page without lines of its own, as one written from right to left.
         let hebrew = [run("שלום עולם", 50., 700., 5., 0)];
         assert!(!super::better(&hebrew, "םולש שלום עולם", "שלום עולם"));
+    }
+
+    #[test]
+    fn another_reading_has_every_letter_of_the_first() {
+        let credible = |a: &str, b: &str| super::credible(a, b, false);
+        let page = "Annual report of the harbour office for the fiscal year 2021";
+        let more = format!("{page} Imports of grain and coal by month");
+        assert!(credible(page, &more));
+        assert!(credible(&page.replace("ffi", "ﬃ"), &more));
+        // A font read by another alphabet, and an initial that is lost.
+        assert!(!credible(page, &more.replace('r', "3")));
+        assert!(!credible(page, &more.replace("Annual", "nnual")));
     }
 
     #[test]

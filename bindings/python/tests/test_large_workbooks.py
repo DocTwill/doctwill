@@ -7,6 +7,7 @@ from unittest import mock
 
 import doctwill
 import pytest
+import test_merged_start
 from doctwill import ingestion
 
 xlsxwriter = pytest.importorskip("xlsxwriter")
@@ -226,6 +227,41 @@ def test_a_text_table_ends_where_a_limit_is_reached(tmp_path, name):
     assert warnings == ["Left out the rows from row 41 on: max_blocks (40) is reached."]
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "xls", "ods"])
+def test_a_merged_cell_that_begins_to_show_beyond_the_end_is_left_out(kind, tmp_path):
+    # Beside rows 11 to 20 stands a merged cell, and it shows from row 16 on.
+    cells = {(row, column): f"SEEN-a-{row + 1}-{column}" for row in range(30) for column in range(2)}
+    cells |= {(row, 0): "LEAK" for row in range(10, 15)} | {(10, 3): "SEEN-b-1"}
+    path = tmp_path / f"plan.{kind}"
+    path.write_bytes(getattr(test_merged_start, kind)(cells, [(10, 3, 19, 3)], range(10, 15), ()))
+    whole = doctwill.load(path)
+    shown = [*range(1, 11), *range(16, 31)]
+    assert rows_of(whole.content) == shown and rows_of(whole.content, "b") == [1]
+    assert not whole.warnings and whole.metadata["hidden_content"] == {"rows": 5}
+    ends = set()
+    for limit, values in {
+        "max_cells": range(3, 51),
+        "max_blocks": range(3, len(whole.blocks)),
+        "max_output_bytes": range(150, len(whole.content.encode()), 7),
+    }.items():
+        for value in values:
+            doc = doctwill.load(path, **{limit: value})
+            packets, notes = passages(path, **{limit: value})
+            for told, warnings in ((doc.content, doc.warnings), (str(packets), notes)):
+                rows = rows_of(told)
+                assert rows == shown[: len(rows)] and "LEAK" not in told, (limit, value)
+                assert rows_of(told, "b") == [1] * (16 in rows), (limit, value)
+                # In the passages, rows are no blocks.
+                assert (warnings == []) == (rows == shown), (limit, value)
+                if rows != shown:
+                    first = shown[len(rows)]
+                    reached = f"{limit} ({value}) is reached."
+                    assert warnings == [f"Left out the rows of sheet Report from row {first} on: {reached}"]
+                    ends.add(first)
+            assert set(doc.metadata.get("hidden_content", {})) <= {"rows"}, (limit, value)
+    assert {11, 16, 17} & ends == {16, 17}
+
+
 def test_an_old_workbook_ends_where_a_limit_is_reached(tmp_path):
     xlwt = pytest.importorskip("xlwt")
     path, book = tmp_path / "old.xls", xlwt.Workbook()
@@ -338,6 +374,30 @@ def test_a_package_beyond_the_limit_ends_at_a_row(tmp_path):
     # No room for the sheets at all
     with pytest.raises(doctwill.LimitError, match="max_archive_bytes"):
         doctwill.load(path, max_archive_bytes=4000)
+
+
+def test_a_package_beyond_the_limit_keeps_the_text_of_a_merged_cell_that_begins_hidden(tmp_path):
+    path = tmp_path / "hidden.xlsx"
+    with xlsxwriter.Workbook(path) as book:
+        sheet = book.add_worksheet("Plan")
+        for row in range(2000):
+            hidden = 9 < row < 1990
+            for column in range(8):
+                sheet.write_string(row, column, "LEAK" if hidden else f"SEEN-a-{row + 1}-{column}")
+            if hidden:
+                sheet.set_row(row, None, None, {"hidden": True})
+        # The first one shows from row 1991 on, the second one nowhere.
+        sheet.merge_range(1500, 9, 1992, 9, "SEEN-b-1")
+        sheet.merge_range(1500, 10, 1600, 10, "LEAK too")
+    whole = doctwill.load(path)
+    limit = unpacked(path) // 2
+    doc = doctwill.load(path, max_archive_bytes=limit)
+    assert doc.to_dict() == whole.to_dict() and not doc.warnings
+    packets, warnings = passages(path, max_archive_bytes=limit)
+    assert not warnings
+    for told in (doc.content, str(packets)):
+        assert rows_of(told, "b") == [1] and "LEAK" not in told
+        assert rows_of(told) == [*range(1, 11), *range(1991, 2001)]
 
 
 def test_a_sheet_whose_end_is_too_far_away_is_left_out(tmp_path):

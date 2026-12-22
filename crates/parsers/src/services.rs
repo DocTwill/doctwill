@@ -1,7 +1,9 @@
 //! Optional OCR boundary. The parser owns routing and accounting.
 #[path = "reading.rs"]
 pub(crate) mod reading;
+use crate::digest::Digest;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use bytes::Bytes;
 use doctwill_core::{
     Builder, Document, Error, Options, Picture, Result, Source, callback, invalid,
 };
@@ -384,6 +386,19 @@ impl Services {
             .map(|(doc, _)| doc)
     }
 
+    /// The document before its digest, when that takes longer. Until then the metadata holds an empty
+    /// one, and [`Digest::finish`] gives it.
+    #[doc(hidden)]
+    pub fn begin(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        options: Options,
+    ) -> Result<(Document, Option<Digest>)> {
+        let read = self.read_file(path, bytes, options)?;
+        Ok((read.doc, read.digest))
+    }
+
     /// A separate ingestion view, never stored under the full document's cache key.
     #[doc(hidden)]
     pub fn powerbi_passages(
@@ -408,6 +423,11 @@ impl Services {
         bytes: Vec<u8>,
         options: Options,
     ) -> Result<(Document, Option<Vec<u8>>)> {
+        let read = self.read_file(path, bytes, options)?.settled();
+        Ok((read.doc, read.package))
+    }
+
+    fn read_file(&self, path: &Path, bytes: Vec<u8>, options: Options) -> Result<Read> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
                 "max_input_bytes",
@@ -422,7 +442,6 @@ impl Services {
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
             self.load_as(path, bytes, options, route, package, false)
-                .map(|(doc, package, _)| (doc, package))
         })
     }
 
@@ -451,12 +470,13 @@ impl Services {
             let format = route.format;
             return Err(Error::Unsupported(format!("speaker notes of {format:?}")));
         }
-        doctwill_core::reading(crate::route::label(route.format), || {
+        let read = doctwill_core::reading(crate::route::label(route.format), || {
             self.load_as(path, bytes, options, route, package, true)
-        })
+        });
+        let read = read?.settled();
+        Ok((read.doc, read.package, read.notes))
     }
 
-    #[allow(clippy::type_complexity)]
     fn load_as(
         &self,
         path: &Path,
@@ -465,9 +485,11 @@ impl Services {
         route: crate::Route,
         package: Option<Vec<u8>>,
         notes: bool,
-    ) -> Result<(Document, Option<Vec<u8>>, Vec<(usize, String)>)> {
-        let mut out = Builder::new(path, route.format, &bytes, options.limits)?;
+    ) -> Result<Read> {
+        // The cache finds a document by the digest of its file.
+        let aside = self.cache_dir.is_none() && crate::office::reads(route.format);
         // The original container is the source of the digest and size.
+        let (mut out, bytes, digest) = begun(path, route.format, bytes, options, aside)?;
         let bytes = workbook_input(&mut out, bytes, package);
         if let Some(notice) = route.notice {
             out.warn(notice);
@@ -509,7 +531,12 @@ impl Services {
             fields.insert("cache_hit".into(), json!(true));
             doc.unescaped = unescaped;
             doc.pictures = pictures;
-            return Ok((doc, None, Vec::new()));
+            return Ok(Read {
+                doc,
+                package: None,
+                notes: Vec::new(),
+                digest,
+            });
         }
         let mut session = Session::new(self, options);
         session.notes = notes.then(Vec::new);
@@ -529,7 +556,12 @@ impl Services {
             out.warn("Document cache write failed".into());
         }
         let notes = session.notes.take().unwrap_or_default();
-        Ok((out.doc, session.recovered.map(Into::into), notes))
+        Ok(Read {
+            doc: out.doc,
+            package: session.recovered.map(Into::into),
+            notes,
+            digest,
+        })
     }
 
     /// Reads an XLSX or XLSM file for an index. A passage has at most `size` units of `measure`,
@@ -585,7 +617,7 @@ impl Services {
         if !matches!(format, Format::Xlsx | Format::Xlsm) {
             return Err(Error::Unsupported(format!("passages of {format:?}")));
         }
-        let mut out = Builder::new(path, format, &bytes, options.limits)?;
+        let (mut out, bytes, digest) = begun(path, format, bytes, options, true)?;
         let bytes = if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
             let (_, package) = crate::route::input(path, &bytes, options.limits)?;
             workbook_input(&mut out, bytes, package)
@@ -600,15 +632,57 @@ impl Services {
         let package = (session.recovered.take()).expect("the workbook reader keeps the package");
         session.report(&mut out);
         let book = session.book.take().expect("the reader keeps the book");
-        crate::workbook::describe(out.doc, book, &package, size, measure)
+        let mut book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
+        settle(&mut book.document, digest);
+        Ok(book)
     }
 }
 
+/// A file as it was read, and what a second look at it may need.
+struct Read {
+    doc: Document,
+    package: Option<Vec<u8>>,
+    notes: Vec<(usize, String)>,
+    /// Still to come, for a file that is large.
+    digest: Option<Digest>,
+}
+
+impl Read {
+    fn settled(mut self) -> Self {
+        settle(&mut self.doc, self.digest.take());
+        self
+    }
+}
+
+fn settle(doc: &mut Document, digest: Option<Digest>) {
+    if let Some(digest) = digest {
+        doc.metadata.sha256 = digest.finish();
+    }
+}
+
+/// A document without text, and the bytes for its reader. With `aside` the digest of a large file is
+/// made beside the reader.
+fn begun(
+    path: &Path,
+    format: doctwill_core::Format,
+    bytes: Vec<u8>,
+    options: Options,
+    aside: bool,
+) -> Result<(Builder, Bytes, Option<Digest>)> {
+    let mut out = Builder::undigested(path, format, bytes.len(), options.limits)?;
+    let bytes = Bytes::from(bytes);
+    let digest = aside.then(|| Digest::begin(&bytes)).flatten();
+    if digest.is_none() {
+        out.doc.metadata.sha256 = self::digest(&bytes);
+    }
+    Ok((out, bytes, digest))
+}
+
 /// Charge the verified inner ZIP against the same budget as its parts.
-fn workbook_input(out: &mut Builder, bytes: Vec<u8>, package: Option<Vec<u8>>) -> Vec<u8> {
+fn workbook_input(out: &mut Builder, bytes: Bytes, package: Option<Vec<u8>>) -> Bytes {
     let Some(package) = package else { return bytes };
     out.limits.max_archive_bytes -= package.len().next_multiple_of(16);
-    package
+    package.into()
 }
 
 #[derive(Default)]
@@ -687,7 +761,7 @@ pub(crate) struct Session<'a> {
     /// metafile gives its text.
     pub(crate) cut: Option<Option<crate::office_cut::Cut>>,
     /// The package that `cut` is looked up in, until then.
-    pub(crate) package: Option<bytes::Bytes>,
+    pub(crate) package: Option<crate::office::joined::Joined<bytes::Bytes>>,
     /// The metafiles whose text is not read because parts of it may be hidden.
     pub(crate) drawn_hidden: std::collections::HashSet<String>,
     /// Repairs of a package are behind this pass. It reads what there is.
