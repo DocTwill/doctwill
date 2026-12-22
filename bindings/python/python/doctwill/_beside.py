@@ -268,12 +268,14 @@ def _line_with(body, text):
 def _shared(lookup, chunk, _, head, above, below):
     """The chunk of a table with the texts above and below it, each under its own heading line."""
     own = headless(chunk.text, head)
-    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there.
+    # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there. Several
+    # charts of a slide stand in one chunk: the first one ends where the next begins.
     others = chunk.block_ids[1:]
+    places = _places(lookup, others, own)
+    charts = (a for key, (a, _) in zip(others, places, strict=True) if a and lookup[key].kind in FIGURES)
+    end = len(own[: min(charts, default=len(own))].rstrip("\n"))
     slide = chunk.sources[0].get("slide")
-    table = _Text(
-        head, slide, own, chunk.block_ids, chunk.sources, [(0, len(own)), *_places(lookup, others, own)]
-    )
+    table = _Text(head, slide, own, chunk.block_ids, chunk.sources, [(0, end), *places])
     lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
     for text in (*above, table, *below):
         if lines and text.slide != shown[1]:

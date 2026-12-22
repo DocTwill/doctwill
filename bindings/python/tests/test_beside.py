@@ -588,3 +588,32 @@ def test_a_small_chart_shares_its_passage_with_the_text_of_its_slide(tmp_path, w
     texts = [packet["text"][slice(*unit["span"])] for unit in packet.units]
     assert texts == ([packet["text"]] if words != LONG.strip() else [f"## Yards\n{words}", "\n".join(chart)])
     assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in packet.units)
+
+
+@pytest.mark.parametrize("words", ["", "The yards after the storm.", LONG.strip()])
+def test_each_chart_of_a_slide_is_cited_with_its_own_lines(tmp_path, words):
+    charts, enums, util = (
+        pytest.importorskip(f"pptx.{name}") for name in ("chart.data", "enum.chart", "util")
+    )
+    book = pytest.importorskip("pptx").Presentation()
+    slide = book.slides.add_slide(book.slide_layouts[5])
+    slide.shapes.title.text = "Yards"
+    towns = ("Aldby", "Borve", "Corrie")
+    if words:
+        slide.shapes.add_textbox(*(util.Inches(x) for x in (1, 1.2, 8, 0.6))).text_frame.text = words
+    for n, town in enumerate(towns):
+        data = charts.CategoryChartData()
+        data.categories = [f"{town} east", f"{town} west"]
+        data.add_series(f"Peat of {town}", (n + 11, n + 21))
+        box = (util.Inches(x) for x in (1, 2 + 1.6 * n, 6, 1.5))
+        slide.shapes.add_chart(enums.XL_CHART_TYPE.COLUMN_CLUSTERED, *box, data)
+    book.save(tmp_path / "a.pptx")
+    (item,) = doctwill.ingest(tmp_path / "a.pptx")
+    cited = {}
+    for packet in item.chunks:
+        for entry in packet["evidence"]:
+            span = entry.get("span") or [0, len(packet["text"])]
+            cited.setdefault(packet["text"][slice(*span)], entry)
+    for town in towns:
+        (lines,) = [text for text in cited if f"Peat of {town}" in text]
+        assert not any(other in lines for other in towns if other != town), lines
