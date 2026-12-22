@@ -987,11 +987,16 @@ pub(crate) fn space(a: &Bit, b: &Bit) -> &'static str {
     let (left, right) = (a.text.chars().next_back(), b.text.chars().next());
     let gap = (b.x0 - a.x1) / a.em.max(b.em);
     let ideographs = left.is_some_and(cjk) && right.is_some_and(cjk);
-    // The letter in front of a note is not part of its first word.
+    // The letter or number in front of a note is not part of its first word.
+    // The letters behind the number of an isotope, as in ¹³C, are fewer.
+    let word = |b: &Bit| {
+        let letter = |c: &char| c.is_alphabetic() && !cjk(*c);
+        b.text.chars().take(3).filter(letter).count() == 3
+    };
     let mark = a.em < SMALL * b.em
         && a.y > b.y + 0.17 * b.em
-        && left.is_some_and(char::is_alphabetic)
-        && right.is_some_and(char::is_alphabetic);
+        && (left.is_some_and(char::is_alphabetic) && right.is_some_and(char::is_alphabetic)
+            || left.is_some_and(|c| c.is_ascii_digit()) && word(b));
     if mark || a.after || b.before || gap > if ideographs { 0.5 } else { 0.15 } {
         " "
     } else {

@@ -358,6 +358,21 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
         && head.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Whether a run is the raised number of a note and the next one its text: the
+/// number is no part of the first word. The letters behind the number of an
+/// isotope, as in ¹³C, are fewer.
+pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
+    let (em, number) = (current.font_size, prev.text.trim());
+    let height = prev.bbox.y - current.bbox.y;
+    let letter = |c: &char| c.is_alphabetic() && !is_cjk_char(*c);
+    prev.font_size < em * 0.88
+        && height > em * 0.1
+        && height < em
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+        && current.text.chars().take(3).filter(letter).count() == 3
+}
+
 /// True when a run reads as a piece of a sentence rather than a title.
 ///
 /// The heading predicates are built from typography — font size, weight, word

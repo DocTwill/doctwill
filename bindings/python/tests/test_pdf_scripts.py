@@ -405,3 +405,26 @@ def test_a_numbered_heading_beside_a_ruled_table_does_not_mix_the_columns(tmp_pa
     sides = [word for word in content.split() if word in ("left", "right")]
     assert sides == ["left"] * 33 + ["right"] * 41, content
     assert "2. RESULTS OF THE WORK" in content, content
+
+
+@pytest.mark.parametrize("table", [False, True], ids=["text", "beside-a-table"])
+def test_the_raised_number_of_a_note_keeps_a_blank_before_its_text(tmp_path, table):
+    """The number of a note touches its text; that of an isotope belongs to the letter behind it."""
+    lines = [b"many words of a paragraph stand on this line %02d." % i for i in range(20)]
+    runs = [(11, 72, 600 - 14 * i, line) for i, line in enumerate(lines)]
+    for y, number, text in ((290, b"13", b"for an equal number of pages."), (276, b"13", b"C is a tracer.")):
+        runs += [(6, 72, y + 4, number), (9, 72 + w(number, 6), y, text)]
+    rules = b""
+    if table:
+        rules = b" ".join(b"72 %d m 292 %d l S" % (y, y) for y in (700, 676, 652))
+        rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 182, 292))
+        runs += [
+            (10, 80, 684, b"Element"),
+            (10, 190, 684, b"Weight"),
+            (10, 80, 660, b"Iron"),
+            (10, 190, 660, b"12"),
+        ]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    assert any(number + " for an equal" in content for number in ("13", "¹³")), content
+    assert any(number + "C is a tracer" in content for number in ("13", "¹³")), content
