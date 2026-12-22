@@ -37,8 +37,9 @@ pub(super) struct Letter {
     /// The number of its glyph and of its word in the text.
     pub glyph: usize,
     pub word: usize,
-    /// Its number in the alphabet.
+    /// Its number in the alphabet, and that of the letter it may be drawn like.
     pub id: usize,
+    pub like: usize,
     /// Whether it is a sign such as a full stop. Signs look alike.
     pub sign: bool,
     /// Whether it may have parts beside each other.
@@ -67,6 +68,8 @@ pub(super) struct Row {
 #[derive(Default)]
 pub(super) struct Alphabet {
     ids: HashMap<String, usize>,
+    /// Of each letter, whether it is a sign.
+    signs: Vec<bool>,
     /// The shapes by how many strokes they have: the number and the points.
     like: HashMap<usize, Vec<(usize, Points)>>,
     shapes: usize,
@@ -77,22 +80,33 @@ type Points = SmallVec<[u8; 36]>;
 /// What each shape of a page stands for.
 struct Key {
     letters: Vec<Option<usize>>,
+    /// Whether that is a sign.
+    signs: Vec<bool>,
     /// Shapes that lie at many letters, none of them at a third of its places.
     mixed: Vec<bool>,
 }
 
 impl Alphabet {
-    /// The number of a letter. Capital and small letters often have one shape,
-    /// and a text of capitals is often kept in small letters. An I is often
-    /// drawn like an l or a 1, and an O like a zero.
-    pub fn letter(&mut self, text: &str) -> usize {
-        let new = self.ids.len();
-        let text = match text {
-            "l" | "1" | "|" => "i".to_owned(),
-            "0" => "o".to_owned(),
-            _ => text.to_lowercase(),
+    /// The number of a letter, and that of the one it may be drawn like. Capital
+    /// and small letters often have one shape, and a text of capitals is often
+    /// kept in small letters. An I is often drawn like an l or a 1, and an O
+    /// like a zero.
+    pub fn letter(&mut self, text: &str, sign: bool) -> (usize, usize) {
+        let mut number = |text: String| {
+            let new = self.ids.len();
+            let id = *self.ids.entry(text).or_insert(new);
+            if id == new {
+                self.signs.push(sign);
+            }
+            id
         };
-        *self.ids.entry(text).or_insert(new)
+        let id = number(text.to_lowercase());
+        let like = match text {
+            "l" | "1" | "|" => number("i".to_owned()),
+            "0" => number("o".to_owned()),
+            _ => id,
+        };
+        (id, like)
     }
 
     /// The number of a shape, which is that of the first one like it. It is
@@ -192,20 +206,26 @@ impl Alphabet {
             for (letter, pair) in row.letters.iter().zip(&row.pairs) {
                 if let Some(pair) = pair.filter(|_| letter.drawn) {
                     let shape = row.shapes[pair].1;
-                    *said.entry((shape, letter.id)).or_default() += 1;
+                    *said.entry((shape, letter.like)).or_default() += 1;
                     places[shape] += 1;
                 }
             }
         }
         let mut letters = vec![None; self.shapes];
+        let mut signs = vec![false; self.shapes];
         let mut mixed = vec![true; self.shapes];
         for ((shape, letter), count) in said {
             if count > 1 && count * 2 > places[shape] {
                 letters[shape] = Some(letter);
+                signs[shape] = self.signs[letter];
             }
             mixed[shape] &= count * 3 < places[shape];
         }
-        Key { letters, mixed }
+        Key {
+            letters,
+            signs,
+            mixed,
+        }
     }
 }
 
@@ -240,7 +260,7 @@ impl Seen {
 /// nobody knows.
 fn worth(letter: &Letter, known: Option<usize>) -> i32 {
     match known {
-        Some(id) if id == letter.id => 2,
+        Some(id) if id == letter.like => 2,
         Some(_) => -2,
         None => -1,
     }
@@ -413,7 +433,7 @@ impl Row {
         const SHAPE: u8 = 2;
         let wide = self.shapes.len() + 1;
         let table = (self.letters.len() + 1) * wide;
-        let fine = |i: usize| self.known(i, key) == Some(self.letters[i].id);
+        let fine = |i: usize| self.known(i, key) == Some(self.letters[i].like);
         let done = (0..self.letters.len()).all(fine);
         if done || table > TABLE || !may(table) {
             return;
@@ -465,19 +485,21 @@ impl Row {
 
     /// What the shape of each letter tells: more than nothing if it stands for
     /// the letter, less if it stands for another one. So does a letter that
-    /// comes again in the text without a shape of its own, and half as much a
-    /// shape at many letters. `count` holds nothing before and after.
+    /// comes again in the text without a shape of its own. Half as much tells a
+    /// shape that stands for a sign, or lies at many letters. `count` holds
+    /// nothing before and after.
     fn told(&self, key: &Key, count: &mut [usize]) -> Vec<i32> {
         let drawn = || self.letters.iter().filter(|letter| letter.drawn);
         drawn().for_each(|letter| count[letter.id] += 1);
         let told = self.letters.iter().enumerate().map(|(i, letter)| {
-            let mixed = || self.pairs[i].is_some_and(|pair| key.mixed[self.shapes[pair].1]);
+            let shape = self.pairs[i].map(|pair| self.shapes[pair].1);
             match self.known(i, key) {
                 _ if letter.sign => 0,
-                Some(id) if id == letter.id => 2,
+                Some(id) if id == letter.like => 2,
+                Some(_) if shape.is_some_and(|shape| key.signs[shape]) => -1,
                 Some(_) => -2,
                 None if count[letter.id] > 1 => -2,
-                None => -i32::from(mixed()),
+                None => -i32::from(shape.is_some_and(|shape| key.mixed[shape])),
             }
         });
         let told = told.collect();
@@ -492,7 +514,7 @@ impl Row {
         let (mut count, mut right) = (0, 0);
         for (i, letter) in letters.filter(|(_, letter)| !letter.sign) {
             count += 1;
-            right += usize::from(self.known(i, key) == Some(letter.id));
+            right += usize::from(self.known(i, key) == Some(letter.like));
         }
         right > 0 && right * 4 >= count * 3
     }

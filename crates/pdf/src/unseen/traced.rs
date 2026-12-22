@@ -30,6 +30,13 @@ const MORE: f32 = 0.25;
 /// How far apart a letter is drawn for a second time, in heights of its font. No
 /// letter is as narrow.
 const TWICE: f32 = 0.1;
+/// The largest gap between two strings of one line, in heights of the font. The
+/// cells of a table are further apart.
+const SPACE: f32 = 1.0;
+/// How far a string may lie beside the line of the one before it, in heights of
+/// the font, and how much larger or smaller it may be.
+const OFF: f32 = 0.1;
+const LARGER: f32 = 2.0;
 /// The most parts of a letter. A hatch or the dots of a printed photo have
 /// more at its place.
 const PARTS: usize = 64;
@@ -56,8 +63,9 @@ struct Text {
     area: Area,
     /// The height of its font there.
     size: f32,
-    /// From the page to its own line: along it and up from it, in heights of
-    /// the font.
+    /// From its own line to the page: along it and up from it, in heights of
+    /// the font. And the way back.
+    forth: Matrix,
     back: Matrix,
     /// How wide its letters are made.
     stretch: f32,
@@ -72,6 +80,10 @@ struct Letter {
     place: Area,
     strokes: SmallVec<[usize; 4]>,
 }
+
+/// The strings of a line of text that goes on from one to the next: which text
+/// each one is, and the way from its own line to that of the first one.
+type Line = Vec<(usize, Matrix)>;
 
 /// The texts of a page that nothing paints, and what is drawn at their places.
 pub(super) struct Traced {
@@ -134,11 +146,13 @@ impl Traced {
                 }
                 new.near.add(cell, new.texts.len());
             }
+            let forth = forth(run);
             new.texts.push(Text {
                 run: index,
                 area,
                 size,
-                back: back(run),
+                forth,
+                back: back(&forth),
                 stretch: run.kind.stretch.abs().max(1.0),
                 strokes: Vec::new(),
                 most: (run.count + 2 * BESIDE as usize) * PARTS,
@@ -168,108 +182,180 @@ impl Traced {
         walk: &Walk,
         runs: impl Iterator<Item = usize>,
     ) -> HashMap<usize, Vec<bool>> {
+        let lines = self.lines(walk, runs);
         let mut alphabet = Alphabet::default();
-        let (mut texts, mut rows) = (Vec::new(), Vec::new());
-        for run in runs {
-            if let Some(row) = self.row(walk, run, &mut alphabet) {
-                texts.push(run);
+        let (mut found, mut rows) = (Vec::new(), Vec::new());
+        for line in lines {
+            if let Some(row) = self.row(walk, &line, &mut alphabet) {
+                found.push(line);
                 rows.push(row);
             }
         }
         alphabet.read(&mut rows, |count| walk.may(count));
-        let texts = texts.into_iter().zip(rows).map(|(run, mut row)| {
+        let mut read = HashMap::new();
+        for (line, mut row) in found.into_iter().zip(rows) {
             // What is no letter goes with the one before it.
             row.letters.sort_by_key(|letter| letter.glyph);
             let mut letters = row.letters.iter().peekable();
             let mut last = letters.peek().is_some_and(|letter| letter.read);
-            let glyphs = (0..walk.runs[run].count).map(|glyph| {
-                if let Some(letter) = letters.next_if(|letter| letter.glyph == glyph) {
-                    last = letter.read;
-                }
-                last
-            });
-            (run, glyphs.collect())
-        });
-        texts.collect()
+            let mut first = 0;
+            for (text, _) in line {
+                let run = self.texts[text].run;
+                let count = walk.runs[run].count;
+                let glyphs = (first..first + count).map(|glyph| {
+                    if let Some(letter) = letters.next_if(|letter| letter.glyph == glyph) {
+                        last = letter.read;
+                    }
+                    last
+                });
+                read.insert(run, glyphs.collect());
+                first += count;
+            }
+        }
+        read
     }
 
-    /// The letters of a text and the shapes along it, if there are any. A text
-    /// that has something like a letter at the places of most of its letters is
-    /// drawn as a whole, since the two are often not as wide as each other. Of
-    /// another one the words are where there is something, if they are half of
-    /// it. Some words of a line that nobody sees lie at the figures of a chart.
-    fn row(&self, walk: &Walk, index: usize, alphabet: &mut Alphabet) -> Option<Row> {
-        let run = &walk.runs[index];
-        let text = self.texts.binary_search_by_key(&index, |text| text.run);
-        let text = &self.texts[text.ok()?];
-        let shapes = self.letters(text);
+    /// The lines of some texts of a page at which something is drawn. A word is
+    /// often written in more than one string, since some of its letters are in
+    /// another font.
+    fn lines(&self, walk: &Walk, runs: impl Iterator<Item = usize>) -> Vec<Line> {
+        let mut lines: Vec<Line> = Vec::new();
+        // Where the last string ends, and what lies before the next one. The
+        // width of a letter is often not that of the drawn one.
+        let (mut end, mut last) = (0.0, 0.0);
+        for index in runs {
+            let Ok(text) = self.texts.binary_search_by_key(&index, |text| text.run) else {
+                continue;
+            };
+            let run = &walk.runs[index];
+            if !walk.may(run.count) {
+                break;
+            }
+            let long = run.kind.extent(walk.operands(run)).end / run.em;
+            let line = lines.last_mut().and_then(|line| {
+                let way = self.texts[text].forth.multiply(&self.texts[line[0].0].back);
+                let alike = |size: f32| (1.0 / LARGER..=LARGER).contains(&size);
+                let along =
+                    alike(way.a) && alike(way.d) && way.b.abs() <= OFF && way.f.abs() <= OFF;
+                let near = way.e >= last && way.e - end <= SPACE;
+                (along && near).then_some((line, way))
+            });
+            let way = match line {
+                Some((line, way)) => {
+                    line.push((text, way));
+                    way
+                }
+                None => {
+                    lines.push(vec![(text, Matrix::identity())]);
+                    Matrix::identity()
+                }
+            };
+            end = way.e + way.a * long;
+            last = match run.count {
+                1 => way.e + TWICE,
+                _ => end - ASIDE,
+            };
+        }
+        lines.retain(|line| {
+            let mut texts = line.iter().map(|(text, _)| &self.texts[*text]);
+            texts.any(|text| !text.strokes.is_empty())
+        });
+        lines
+    }
+
+    /// The letters of a line of text and the shapes along it, if there are any.
+    /// A line that has something like a letter at the places of most of its
+    /// letters is drawn as a whole, since the two are often not as wide as each
+    /// other, and so is a string. Of another string the words are where there is
+    /// something, if they are half of it. Some words of a line that nobody sees
+    /// lie at the figures of a chart.
+    fn row(&self, walk: &Walk, line: &Line, alphabet: &mut Alphabet) -> Option<Row> {
+        let shapes = self.letters(walk, line);
         if shapes.is_empty() || !walk.may(shapes.len()) {
             return None;
         }
-        let operands = walk.operands(run);
-        let em = run.em;
-        let mut glyphs = Vec::with_capacity(run.count);
-        let mut letters = Vec::with_capacity(run.count);
+        let mut letters: Vec<alphabet::Letter> = Vec::new();
+        let mut glyphs = Vec::new();
+        let mut strings = Vec::with_capacity(line.len());
         let (mut word, mut end) = (0, None);
-        run.kind.write(operands, |glyph| {
-            let text = run.kind.text(&glyph);
-            let empty = text.as_ref().is_some_and(|text| text.chars().all(empty));
-            if empty || run.kind.blank(&glyph) {
-                glyphs.push(None);
-                end = None;
-                return;
-            }
-            let way = match run.kind.vertical() {
-                true => glyph.step,
-                false => glyph.width,
-            };
-            let (a, b) = (glyph.pen / em, (glyph.pen + way) / em);
-            let place = [a.min(b), a.max(b)];
-            let wide = [place[0] - ASIDE, place[1] + ASIDE];
-            let sign = text.as_ref().is_some_and(|text| !text.contains(tells));
-            let near = at(&shapes, wide).iter().take_while(|_| walk.may(1));
-            let high = |shape: &Letter| shape.place.0[3] - shape.place.0[1] >= LOW;
-            let drawn = near.into_iter().any(|shape| sign || high(shape));
-            let near = end.is_some_and(|end: f32| (a - end).abs() <= GAP);
-            word += usize::from(!near);
-            end = Some(b);
-            letters.push(alphabet::Letter {
-                glyph: glyphs.len(),
-                word,
-                parts: text.as_ref().is_some_and(|text| text.contains(parts)),
-                id: match text {
-                    Some(text) => alphabet.letter(&text),
-                    None => alphabet.letter(&format!("{:?}", glyph.code)),
-                },
-                sign,
-                place,
-                drawn: false,
-                read: false,
+        for (text, way) in line {
+            let run = &walk.runs[self.texts[*text].run];
+            let along = |pen: f32| way.a * pen / run.em + way.e;
+            let first = glyphs.len();
+            run.kind.write(walk.operands(run), |glyph| {
+                let text = run.kind.text(&glyph);
+                let empty = text.as_ref().is_some_and(|text| text.chars().all(empty));
+                if empty || run.kind.blank(&glyph) {
+                    glyphs.push(None);
+                    end = None;
+                    return;
+                }
+                let step = match run.kind.vertical() {
+                    true => glyph.step,
+                    false => glyph.width,
+                };
+                let (a, b) = (along(glyph.pen), along(glyph.pen + step));
+                let place = [a.min(b), a.max(b)];
+                let wide = [place[0] - ASIDE, place[1] + ASIDE];
+                let sign = text.as_ref().is_some_and(|text| !text.contains(tells));
+                let near = at(&shapes, wide).iter().take_while(|_| walk.may(1));
+                let high = |shape: &Letter| shape.place.0[3] - shape.place.0[1] >= LOW;
+                let drawn = near.into_iter().any(|shape| sign || high(shape));
+                let near = end.is_some_and(|end: f32| (a - end).abs() <= GAP);
+                word += usize::from(!near);
+                end = Some(b);
+                let (id, like) = match &text {
+                    Some(text) => alphabet.letter(text, sign),
+                    None => alphabet.letter(&format!("{:?}", glyph.code), sign),
+                };
+                letters.push(alphabet::Letter {
+                    glyph: glyphs.len(),
+                    word,
+                    parts: text.as_ref().is_some_and(|text| text.contains(parts)),
+                    id,
+                    like,
+                    sign,
+                    place,
+                    drawn: false,
+                    read: false,
+                });
+                glyphs.push(Some((wide, drawn)));
             });
-            glyphs.push(Some((wide, drawn)));
-        });
-        let whole = 0..run.count;
-        let words = match drawn(&glyphs[..], &shapes) {
-            true => vec![whole],
-            false => run.words(operands),
-        };
-        let words = words.into_iter();
-        let words: Vec<_> = words
-            .filter(|word| drawn(&glyphs[word.clone()], &shapes))
-            .collect();
-        let shown = words.iter().cloned().flat_map(|word| &glyphs[word]);
-        if shown.flatten().count() * 2 >= letters.len() {
+            strings.push((run, first..glyphs.len()));
+        }
+        let whole = drawn(&glyphs, &shapes);
+        letters.iter_mut().for_each(|letter| letter.drawn = whole);
+        let mut rest = &mut letters[..];
+        for (run, place) in strings.into_iter().filter(|_| !whole) {
+            let first = place.start;
+            let glyphs = &glyphs[place];
+            let count = glyphs.iter().flatten().count();
+            let (own, next) = std::mem::take(&mut rest).split_at_mut(count);
+            rest = next;
+            let string = 0..glyphs.len();
+            let words = match drawn(glyphs, &shapes) {
+                true => vec![string],
+                false => run.words(walk.operands(run)),
+            };
+            let words = words.into_iter();
+            let words: Vec<_> = words
+                .filter(|word| drawn(&glyphs[word.clone()], &shapes))
+                .collect();
+            let shown = words.iter().cloned().flat_map(|word| &glyphs[word]);
+            if shown.flatten().count() * 2 < count {
+                continue;
+            }
             let mut words = words.into_iter().peekable();
-            for letter in &mut letters {
-                while words.next_if(|word| word.end <= letter.glyph).is_some() {}
-                letter.drawn = words
-                    .peek()
-                    .is_some_and(|word| word.contains(&letter.glyph));
+            for letter in own {
+                let glyph = letter.glyph - first;
+                while words.next_if(|word| word.end <= glyph).is_some() {}
+                letter.drawn = words.peek().is_some_and(|word| word.contains(&glyph));
             }
         }
         // Along the line, as the shapes are. A text may run against it, or go on
         // before the place where it began.
         letters.sort_by(|a, b| middle(a.place).total_cmp(&middle(b.place)));
+        let text = &self.texts[line[0].0];
         let shapes = united(&letters, shapes);
         let shapes = shapes.iter().map(|shape| {
             let [x0, _, x1, _] = shape.place.0;
@@ -295,16 +381,38 @@ impl Traced {
         alphabet.shape(letter.strokes.len(), points, |count| walk.may(count))
     }
 
-    /// The letters that are drawn at the place of a text, in their order along
-    /// it. The parts of a letter lie over each other. One is drawn after the
-    /// other, or they are filled: a page that was traced has its lines from top
-    /// to bottom. The thin lines of a pattern are drawn at another time.
-    fn letters(&self, text: &Text) -> Vec<Letter> {
-        if self.unclear || text.strokes.len() >= text.most {
+    /// What lies at the places of the strings of a line, in the order in which it
+    /// was drawn, and where that is along the line.
+    fn strokes(&self, walk: &Walk, line: &Line) -> Vec<(usize, Area)> {
+        let mut strokes = Vec::new();
+        for (text, way) in line {
+            let text = &self.texts[*text];
+            if text.strokes.len() < text.most && walk.may(text.strokes.len()) {
+                let moved = |Area([x0, y0, x1, y1]): Area| {
+                    Area::around([on(way, [x0, y0]), on(way, [x1, y1])])
+                };
+                let own = text.strokes.iter();
+                strokes.extend(own.map(|(stroke, place)| (*stroke, moved(*place))));
+            }
+        }
+        if line.len() > 1 {
+            strokes.sort_by_key(|(stroke, _)| *stroke);
+            strokes.dedup_by_key(|(stroke, _)| *stroke);
+        }
+        strokes
+    }
+
+    /// The letters that are drawn at the place of a line of text, in their order
+    /// along it. The parts of a letter lie over each other. One is drawn after
+    /// the other, or they are filled: a page that was traced has its lines from
+    /// top to bottom. The thin lines of a pattern are drawn at another time.
+    fn letters(&self, walk: &Walk, line: &Line) -> Vec<Letter> {
+        if self.unclear {
             return Vec::new();
         }
+        let text = &self.texts[line[0].0];
         let mut lines: Vec<(usize, Letter)> = Vec::new();
-        for (index, place) in &text.strokes {
+        for (index, place) in &self.strokes(walk, line) {
             let stroke = &self.strokes[*index];
             if stroke.shows.count_ones() < ENOUGH || !text.small(&self.lines[stroke.line]) {
                 continue;
@@ -441,38 +549,42 @@ fn drawn(glyphs: &[Option<([f32; 2], bool)>], letters: &[Letter]) -> bool {
     found > 0 && found.min(along) * 2 >= count && found.max(along) * 4 >= count * 3
 }
 
-/// The way back from the page to the line of a text.
-fn back(run: &Run) -> Matrix {
-    let Matrix { a, b, c, d, e, f } = run.matrix;
+/// The way from the line of a text to the page.
+fn forth(run: &Run) -> Matrix {
+    let em = run.em;
+    let line = match run.kind.vertical() {
+        true => Matrix {
+            a: 0.0,
+            b: em,
+            c: em,
+            d: 0.0,
+            e: -0.5 * em,
+            f: 0.0,
+        },
+        false => Matrix {
+            a: em,
+            b: 0.0,
+            c: 0.0,
+            d: em,
+            e: 0.0,
+            f: run.kind.rise,
+        },
+    };
+    line.multiply(&run.matrix)
+}
+
+/// The way back.
+fn back(forth: &Matrix) -> Matrix {
+    let Matrix { a, b, c, d, e, f } = *forth;
     let size = a * d - b * c;
-    let back = Matrix {
+    Matrix {
         a: d / size,
         b: -b / size,
         c: -c / size,
         d: a / size,
         e: (c * f - d * e) / size,
         f: (b * e - a * f) / size,
-    };
-    let unit = 1.0 / run.em;
-    let line = match run.kind.vertical() {
-        true => Matrix {
-            a: 0.0,
-            b: unit,
-            c: unit,
-            d: 0.0,
-            e: 0.0,
-            f: 0.5,
-        },
-        false => Matrix {
-            a: unit,
-            b: 0.0,
-            c: 0.0,
-            d: unit,
-            e: 0.0,
-            f: -run.kind.rise * unit,
-        },
-    };
-    back.multiply(&line)
+    }
 }
 
 impl Walk<'_> {

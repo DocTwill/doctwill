@@ -1042,6 +1042,28 @@ UNSEEN = {
         + "3 Tr "
         + "".join(_t(72 + 7.2 * n, 600, letter) for n, letter in enumerate("SEEN_DRAWN LINES")),
     ),
+    # Each string alone tells little, and the text is wider than what is drawn.
+    "drawn letters in single strings that are wider": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + "q 0.8 0 0 1 14.4 0 cm "
+        + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES")
+        + "Q 3 Tr "
+        + "".join(
+            f"BT /F2 12 Tf {72 + 7.2 * n:.1f} 600 Td {_hex(letter)} Tj ET\n"
+            for n, letter in enumerate("SEEN_DRAWN LINES AND SEEN_NOTES")
+        ),
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "drawn letters of a word in three strings": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES")
+        + "3 Tr BT /F2 12 Tf 72 600 Td "
+        + "".join(f"{_hex(part)} Tj\n" for part in ("SEEN_DRA", "W", "N LINES AND SEEN_NOTES"))
+        + "ET\n",
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
     "drawn letters in white on black": _behind(
         "60 590 300 30 re f 1 G " + _drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"
     ),
@@ -1124,6 +1146,16 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
+
+
+@pytest.mark.parametrize("wide", [150, 200, 250])
+def test_drawn_letters_are_narrower_than_their_font(tmp_path, wide):
+    # Each letter is a string of its own, and the next one begins before its end.
+    text = "SEEN DRAWN LINES AND SEEN NOTES"
+    strings = (f"BT /F2 12 Tf {72 + 7.2 * n:.1f} 600 Td {_hex(c)} Tj ET\n" for n, c in enumerate(text))
+    content = f"{BODY}{_drawn(72, 600, text)}3 Tr {wide} Tz " + "".join(strings)
+    path = _page(tmp_path / "page.pdf", content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R")
+    assert text in doctwill.load(path).content
 
 
 def test_a_label_painted_twice_keeps_its_words(tmp_path):
