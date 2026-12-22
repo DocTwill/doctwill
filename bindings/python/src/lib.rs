@@ -214,6 +214,7 @@ struct Located<'a> {
 /// document until a passage includes them separately from its text.
 #[derive(serde::Serialize)]
 struct TableLayout<'a> {
+    start_block: usize,
     rows: usize,
     columns: usize,
     merges: bool,
@@ -392,6 +393,7 @@ impl PyDocument {
             .tables
             .iter()
             .map(|table| TableLayout {
+                start_block: table.start_block,
                 rows: table.rows,
                 columns: table.columns,
                 merges: !table.merges.is_empty(),

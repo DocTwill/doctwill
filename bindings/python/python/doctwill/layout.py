@@ -726,8 +726,8 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     stack = []
     previous = None
     graph._native, graph._ids = doc, {}
-    tables = doc._table_layout()
-    table_ids = []
+    tables = {table["start_block"]: (n, table) for n, table in enumerate(doc._table_layout())}
+    table_ids = {}
     blocks = doc._compat_blocks(plain=True)
     if away := aside(meta):
         blocks = [block for block in blocks if block[0] not in away]
@@ -769,11 +769,12 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             attrs["boundary"] = True
-        if kind == "table":
-            n = len(table_ids)
-            source["table_index"] = n
-            attrs["range"] = tables[n]["range"]
-            attrs["parent_cell"] = tables[n].get("parent_cell")
+        # A table without a record is read by its text.
+        number, table = tables.get(index, (None, {})) if kind == "table" else (None, {})
+        if number is not None:
+            source["table_index"] = number
+            attrs["range"] = table["range"]
+            attrs["parent_cell"] = table.get("parent_cell")
         bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
         graph._ids[index] = bid
         if kind == "heading":
@@ -781,10 +782,9 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         if kind == "table":
             if previous and previous.kind == "caption":
                 graph.link(bid, "caption", previous.id)
-            box = attrs["parent_cell"]
-            if box and box["table_index"] < len(table_ids):
-                graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
-            table_ids.append(bid)
+            if (box := attrs.get("parent_cell")) and (owner := table_ids.get(box["table_index"])):
+                graph.link(bid, "inside", owner, row=box["row"], column=box["column"])
+            table_ids[number] = bid
         previous = graph.blocks[-1]
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})
@@ -891,10 +891,10 @@ def _pages(graph, path, ocr, native=None):
         native = loader.load(path, extract_images=True, ocr_images=ocr is not None).native
     blocks = []
     doc = as_document(native, plain=True, blocks=blocks)
-    tables = iter(())
+    tables = {}
     if cut:
         graph._native, graph._ids = native, {}
-        tables = iter(enumerate(native._table_layout()))
+        tables = {table["start_block"]: (n, table) for n, table in enumerate(native._table_layout())}
     if not pdf and doc.metadata.extra.get("incomplete"):
         graph.warnings.extend(doc.metadata.extra["warnings"])
     result = {"content": doc.json_content}
@@ -909,8 +909,8 @@ def _pages(graph, path, ocr, native=None):
         kind = item.get("region") or item["type"].removeprefix("text:")
         text = item["content"] if kind != "image" else ""
         loc = dict(item.get("source", {}))
-        if item["type"] == "table":
-            number, table = next(tables, (0, {}))
+        if item["type"] == "table" and tables:
+            number, table = tables.get(blocks[i], (0, {}))
             if table.get("merges") and kind == "table":
                 loc["table_index"] = number
         loc["page" if pdf else "page_hint"] = item["page"]

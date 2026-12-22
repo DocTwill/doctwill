@@ -29,6 +29,7 @@ from ._native import (
     token_ends,
 )
 from ._row_units import separate_tables
+from ._slide_blocks import aside
 from ._title import lead, title
 from ._units import place
 from ._workflows import add_source, add_workflows
@@ -466,9 +467,16 @@ def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
         # Retry the already parsed native blocks without another OCR call.
         result.status = "partial"
         result.warnings.append("Layout unavailable, using native evidence: " + _named(exc))
-        graph = DocumentGraph(path.name, meta["sha256"])
-        _native_graph(graph, reader_name, None, doc)
-        result.chunks = _packets(doc, graph, size)
+        try:
+            graph = DocumentGraph(path.name, meta["sha256"])
+            _native_graph(graph, reader_name, None, doc)
+            result.chunks = _packets(doc, graph, size)
+        except Exception:  # noqa: BLE001 - what one part of a file upsets does not cost the words of the others
+            graph, away = DocumentGraph(path.name, meta["sha256"]), aside(meta)
+            for index, _, _, source, text in doc._compat_blocks(plain=True):
+                if index not in away:
+                    graph.add("text", text, source)
+            result.chunks = _packets(doc, graph, size)
     if not result.chunks and not linked and not meta.get("incomplete_svg"):
         result.status = "needs_ocr" if any("OCR" in w for w in result.warnings) else "empty"
     elif (

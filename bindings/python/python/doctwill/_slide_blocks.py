@@ -77,7 +77,7 @@ def by_slide(doc):
                 lines.append(blocks[i][-1])
                 i += 1
             reading = Reading("chart", "\n".join(lines), source)
-        elif kind == "table":
+        elif kind == "table" and index in tables:
             number, table = tables[index]
             reading = _table(table, source, text)
             reading.table = number

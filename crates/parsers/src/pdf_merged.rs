@@ -41,7 +41,7 @@ impl Tables {
 }
 
 /// The cells of a pipe table without the line below its header.
-fn fields(text: &str) -> Vec<Vec<String>> {
+pub(crate) fn fields(text: &str) -> Vec<Vec<String>> {
     let row = |line: &&str| !line.trim_matches(['|', '-', ' ']).is_empty() || !line.contains("---");
     text.lines().filter(row).map(cells).collect()
 }

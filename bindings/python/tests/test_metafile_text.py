@@ -254,8 +254,8 @@ def test_the_text_of_a_wmf_in_a_word_file_is_read():
     assert reading["model"] == "WMF text records"
 
 
-def one_page_pdf(text):
-    content = f"BT /F 14 Tf 20 60 Td ({text}) Tj ET"
+def one_page_pdf(text="", content=""):
+    content = content or f"BT /F 14 Tf 20 60 Td ({text}) Tj ET"
     objects = [
         "<</Type/Catalog/Pages 2 0 R>>",
         "<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -1220,3 +1220,70 @@ def test_binary_ppt_withholds_hidden_group_notes_unused_master_tiny_and_stale_me
     assert "SEENpptok" in ing_all and "SEENpptactivemaster" in ing_all
     for leak in ("LEAKppttiny", "LEAKpptgrp", "LEAKpptnotes", "LEAKpptunusedmaster", "LEAKpptstale"):
         assert leak not in ing_all and leak not in units_all, f"leaked {leak} in ingest()"
+
+
+def ruled(rows):
+    """A PDF page with a table between lines."""
+    down, right = 20 * len(rows), 90 * len(rows[0])
+    lines = [f"5 {5 + 20 * n} m {5 + right} {5 + 20 * n} l S" for n in range(len(rows) + 1)]
+    lines += [f"{5 + 90 * n} 5 m {5 + 90 * n} {5 + down} l S" for n in range(len(rows[0]) + 1)]
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            lines.append(f"BT /F 10 Tf {10 + 90 * c} {down - 9 - 20 * r} Td ({text}) Tj ET")
+    return one_page_pdf(content="\n".join(lines))
+
+
+def test_a_table_in_the_pdf_of_a_metafile_is_one_of_the_tables(tmp_path):
+    rows = [["Station", "Trains", "Late"], ["Harbour", "214", "9"], ["Mill Road", "180", "4"]]
+    drawing = emf(multiformats(ruled(rows)), box(10, 10, 300, 60))
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(picture(9)), 0, 0)
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "What comes next"
+    costs = slide.shapes.add_table(2, 2, 0, 0, 3_000_000, 900_000).table
+    costs.cell(0, 0).merge(costs.cell(0, 1))
+    costs.cell(0, 0).text, costs.cell(1, 0).text = "Costs", "Pump"
+    out = io.BytesIO()
+    deck.save(out)
+    page = docx.Document()
+    page.add_paragraph().add_run().add_picture(io.BytesIO(picture(9)))
+    costs = page.add_table(2, 2)
+    costs.cell(0, 0).merge(costs.cell(0, 1)).text = "Costs"
+    costs.cell(1, 0).text = "Pump"
+    text = io.BytesIO()
+    page.save(text)
+    for name, data, folder in (("deck.pptx", out, "ppt"), ("page.docx", text, "word")):
+        path = tmp_path / name
+        path.write_bytes(swapped(data.getvalue(), [("emf", drawing)], folder))
+        doc = doctwill.load(path)
+        grid = (
+            "| Station | Trains | Late |\n| --- | --- | --- |\n| Harbour | 214 | 9 |\n| Mill Road | 180 | 4 |"
+        )
+        assert grid in doc.content
+        assert [(table["rows"], table["columns"]) for table in doc.tables] == [(3, 3), (2, 2)]
+        first = doc.tables[0]
+        kinds = [block["kind"] for block in doc.blocks[first["start_block"] : first["end_block"]]]
+        assert kinds == ["table_header", "table_row", "table_row"]
+        # One picture never costs the rest of a file its passages, and each table keeps its number.
+        (item,) = doctwill.ingest(path)
+        assert item.status == "ok" and not item.warnings
+        assert "| Mill Road | 180 | 4 |" in "\n".join(chunk["text"] for chunk in item.chunks)
+        costs = [chunk["evidence"] for chunk in item.chunks if "Costs" in chunk["text"]]
+        assert {place["table_index"] for places in costs for place in places if "table_index" in place} == {1}
+
+
+def test_what_upsets_the_passages_does_not_cost_the_words(tmp_path, monkeypatch):
+    from doctwill import ingestion
+
+    def upset(*_):
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(ingestion, "_native_graph", upset)
+    monkeypatch.setattr(ingestion, "_pages", upset)
+    path = tmp_path / "page.docx"
+    path.write_bytes(word(("emf", GROUPS)))
+    (item,) = doctwill.ingest(path)
+    text = "\n".join(chunk["text"] for chunk in item.chunks)
+    assert "Before the drawing" in text and "After the drawing" in text
+    assert item.status == "partial" and "IndexError" in item.warnings[0]
