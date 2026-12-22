@@ -77,7 +77,7 @@ For a table in the native reader, a packet of `ingest()` can begin with a sheet 
 
 ## Chunking choices
 
-Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. A long value repeats its range on each fragment. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
+Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. A long value repeats its range on each fragment. A cell as wide as the table is the title of the rows below it, and each fragment and search unit of these rows repeats it. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
 
 PowerPoint uses shape metadata. PDF and Word use recognized table blocks. For XLSX and XLSM, the default layout graph uses the rendered grid when mixed-axis merges match a typed table origin and there are no hidden rows or columns. The separate streaming spreadsheet iterator targets typed records and column labels. It does not reconstruct irregular header matrices. For exact geometry use the cell records.
 

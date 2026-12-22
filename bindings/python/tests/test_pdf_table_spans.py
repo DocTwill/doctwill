@@ -447,6 +447,32 @@ def test_other_words_above_a_later_part_are_no_header(tmp_path, kind):
     assert not any("Oil" in cell for row in rows for cell in row)
 
 
+def excerpts(path):
+    """What each search unit of a file gives to a reader."""
+    packets = next(iter(doctwill.ingest(path))).chunks
+    return [unit["excerpt"] or unit["text"] for packet in packets for unit in packet.units]
+
+
+def test_every_unit_of_a_group_of_rows_has_its_title(tmp_path):
+    """A title over the whole width names the rows below it, up to the next one."""
+    names = [[("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]]
+    title = {name: [("TD", 0, f"Stocks of the {name}", "/ColSpan 5")] for name in ("north", "south")}
+    towns = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton"]
+    towns += ["Hexham", "Ilkley", "Jarrow", "Kendal", "Louth", "Malton", "Norton"]
+    north = values([f"{town} upper and lower yard" for town in towns], 20)
+    south = values([f"{town} harbour and railway yard" for town in towns], 50)
+    path = tagged(tmp_path / "a.pdf", [[*names, title["north"], *north, title["south"], *south]])
+    texts = excerpts(path)
+    assert len(texts) > 3
+    for name, other, rows in (("north", "south", north), ("south", "north", south)):
+        for value in (row[2][2] for row in rows):
+            text = next(text for text in texts if value in text)
+            assert title[name][0][2] in text.split(value)[0], text
+            assert text.split(value)[0].rfind(title[other][0][2]) < text.split(value)[0].rfind(
+                title[name][0][2]
+            )
+
+
 def stock(first, count=3, more=""):
     """A table of depots whose numbers start with `first`."""
     names = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
