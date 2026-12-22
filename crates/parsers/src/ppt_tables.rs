@@ -40,14 +40,11 @@ const FOPT: u16 = 0xF00B;
 const CLIENT_TEXTBOX: u16 = 0xF00D;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const TERTIARY_FOPT: u16 = 0xF122;
-const FLAGS: u16 = 0x03BF;
-const HIDDEN: u32 = 0x0002_0002;
 const IS_TABLE: u16 = 0x039F;
 /// `[MS-ODRAW]` §2.3.21.1 `gtextUNICODE` (WordArt UTF-16LE text) and §2.3.21.16 `fGtext` flags.
 const GTEXT_UNICODE: u16 = 0x00C0;
 const GTEXT_FLAGS: u16 = 0x00FF;
 const MSOSPT_LINE: u16 = 20;
-const ENCRYPTED: u32 = 0xF3D1_C4DF;
 const MAX_EDITS: usize = 1024;
 const MAX_GRID_CELLS: usize = 100_000;
 
@@ -70,11 +67,7 @@ struct TableSpec {
 /// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts.
 pub(crate) fn apply(streams: &DeckStreams, deck: Option<&PptDocument>, ir: &mut DocumentIR) {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
-    if let Some(cu) = current_user
-        && cu.len() >= 16
-        && u16::from_le_bytes([cu[2], cu[3]]) == CURRENT_USER
-        && u32::from_le_bytes([cu[12], cu[13], cu[14], cu[15]]) == ENCRYPTED
-    {
+    if streams.encrypted() {
         return;
     }
     let live = Live::read(main, current_user);
@@ -275,20 +268,7 @@ impl<'a> Live<'a> {
 }
 
 fn shape_is_hidden(body: &[u8]) -> bool {
-    let mut at = 0;
-    while let Some((_, inst, kind, data, next)) = next_record(body, at) {
-        at = next;
-        if matches!(kind, FOPT | 0xF121 | TERTIARY_FOPT) {
-            for entry in data.as_chunks::<6>().0.iter().take(usize::from(inst)) {
-                let id = u16::from_le_bytes([entry[0], entry[1]]) & 0x3FFF;
-                let val = u32::from_le_bytes([entry[2], entry[3], entry[4], entry[5]]);
-                if id == FLAGS && (val & HIDDEN) == HIDDEN {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::ppt_pictures::shape(body).1
 }
 
 fn shape_is_table(body: &[u8]) -> bool {

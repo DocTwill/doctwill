@@ -494,7 +494,12 @@ fn read(
         }
         streams = crate::ppt_pictures::streams(&mut file);
     }
-    let shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
+    let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
+    if let Some(deck) = &mut streams
+        && !crate::ppt_hidden::conceal(&mut bytes, deck, std::mem::take(&mut shapes.covered), out)
+    {
+        return Ok(());
+    }
     let mut labels =
         (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
@@ -514,20 +519,6 @@ fn read(
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
     let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    if streams.is_some() {
-        let outcome = crate::ppt_hidden::conceal(&bytes, out);
-        if outcome.withhold_all {
-            return Ok(());
-        }
-        if let Some(clean) = outcome.bytes {
-            bytes = clean.into();
-            streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
-                .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
-        }
-        if outcome.had_unreadable {
-            streams = None;
-        }
-    }
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
     let mut fixed = names::Fixed::default();
