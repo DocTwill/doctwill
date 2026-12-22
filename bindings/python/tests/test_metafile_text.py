@@ -322,6 +322,14 @@ def silent(data, name="plan.docx"):
     return doc
 
 
+def partly(data, seen):
+    """The file gives the picture's text but for one run, which may be hidden, and says so."""
+    doc = doctwill.load_bytes("plan.docx", data)
+    assert "LEAK" not in doc.content and seen in doc.content
+    assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+    assert doc.metadata["incomplete"]
+
+
 def test_a_cropped_picture_gives_no_text():
     drawing = emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcropped"))
     doc = silent(
@@ -353,19 +361,19 @@ def test_a_cropped_picture_on_a_slide_gives_no_text():
     )
 
 
-def test_text_outside_the_clip_of_a_picture_gives_no_text():
-    inside = emf(font(1, 20), clip(0, 0, 100, 50), run(20, 40, "SEENin"), run(200, 100, "LEAKoutside"))
-    silent(word(("emf", inside)))
+def test_text_outside_the_clip_of_a_picture_stays_out():
+    inside = emf(font(1, 20), clip(0, 0, 100, 70), run(20, 40, "SEENin"), run(200, 100, "LEAKoutside"))
+    partly(word(("emf", inside)), "SEENin")
 
 
-def test_text_in_an_excluded_part_of_a_picture_gives_no_text():
+def test_text_in_an_excluded_part_of_a_picture_stays_out():
     excluded = emf(
         font(1, 20), exclude(150, 75, 320, 160), run(20, 40, "SEENkept"), run(200, 100, "LEAKexcluded")
     )
-    silent(word(("emf", excluded)))
+    partly(word(("emf", excluded)), "SEENkept")
 
 
-def test_text_under_a_saved_clip_gives_no_text():
+def test_text_under_a_saved_clip_stays_out():
     saved = emf(
         font(1, 20),
         emr(33),
@@ -374,17 +382,17 @@ def test_text_under_a_saved_clip_gives_no_text():
         emr(34, pack("i", -1)),
         run(20, 40, "SEENafter"),
     )
-    silent(word(("emf", saved)))
+    partly(word(("emf", saved)), "SEENafter")
 
 
-def test_a_wmf_with_its_own_clip_gives_no_text():
+def test_a_wmf_with_its_own_clip_gives_what_it_shows():
     drawing = wmf(
-        *WFONT, (0x0416, pack("4h", 25, 50, 0, 0)), wtext(10, 20, b"SEENin"), wtext(200, 100, b"LEAKwmf")
+        *WFONT, (0x0416, pack("4h", 60, 130, 0, 0)), wtext(10, 20, b"SEENin"), wtext(200, 100, b"LEAKwmf")
     )
-    silent(word(("wmf", drawing)))
+    partly(word(("wmf", drawing)), "SEENin")
 
 
-def test_white_letters_on_a_white_fill_give_no_text():
+def test_white_letters_on_a_white_fill_stay_out():
     white = emf(
         font(1, 20),
         box(0, 0, 320, 160, 0x80000000),
@@ -393,7 +401,7 @@ def test_white_letters_on_a_white_fill_give_no_text():
         ink(0),
         run(20, 100, "SEENblack"),
     )
-    silent(word(("emf", white)))
+    partly(word(("emf", white)), "SEENblack")
 
 
 def test_black_letters_on_a_black_fill_give_no_text():
@@ -401,9 +409,9 @@ def test_black_letters_on_a_black_fill_give_no_text():
     silent(word(("emf", black)))
 
 
-def test_white_letters_before_anything_is_painted_give_no_text():
+def test_white_letters_before_anything_is_painted_stay_out():
     unpainted = emf(font(1, 20), ink(0xFFFFFF), run(20, 40, "LEAKwhite"), ink(0), run(20, 100, "SEENblack"))
-    silent(word(("emf", unpainted)))
+    partly(word(("emf", unpainted)), "SEENblack")
 
 
 def test_a_clip_of_the_whole_picture_and_letters_on_another_colour_are_read():

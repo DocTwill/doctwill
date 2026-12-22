@@ -1,0 +1,625 @@
+"""Which words of an EMF or WMF picture come out when the drawing clips itself, writes on its own colour or paints
+over its text: each run by where it stands. Every word that the picture hides, or may hide, holds LEAK, and every
+word that it surely shows holds SEEN."""
+
+import io
+
+import doctwill
+import pptx
+import pytest
+from test_metafile_text import (
+    WFONT,
+    box,
+    clip,
+    emf,
+    emr,
+    exclude,
+    font,
+    ink,
+    multiformats,
+    one_page_pdf,
+    pack,
+    picture,
+    run,
+    swapped,
+    wmf,
+    wtext,
+)
+
+FONT = font(1, 20)
+CLEAR = emr(18, pack("I", 1))
+OPAQUE = emr(18, pack("I", 2))
+SAVE, RESTORE = emr(33), emr(34, pack("i", -1))
+BEGIN, END, CLOSE = emr(59), emr(60), emr(61)
+AND, OR, XOR, DIFF, COPY = 1, 2, 3, 4, 5
+WHITE, BLACK, HOLLOW = 0x80000000, 0x80000004, 0x80000005
+
+
+def deck(*drawings):
+    """A slide with these pictures."""
+    file = pptx.Presentation()
+    slide = file.slides.add_slide(file.slide_layouts[6])
+    for i, _ in enumerate(drawings):
+        slide.shapes.add_picture(io.BytesIO(picture(5 + i)), 0, i * 914400)
+    out = io.BytesIO()
+    file.save(out)
+    return swapped(out.getvalue(), drawings, "ppt")
+
+
+def everything(data, folder):
+    """All that comes out of a deck: its text, its passages, their search units and the records."""
+    path = folder / "deck.pptx"
+    path.write_bytes(data)
+    doc = doctwill.load(path)
+    (whole,) = doctwill.ingest(path)
+    records = [str(record) for record in whole.records()]
+    chunks = [str(chunk) for chunk in doctwill.convert(path, to="chunks")]
+    units = [str(unit) for packet in whole.chunks for unit in packet.units]
+    return doc, [doc.content, str(doc.to_dict()), *records, *chunks, *units], records
+
+
+def check(records, folder, kind="emf"):
+    """The drawing gives exactly its words with SEEN."""
+    drawing = emf(FONT, *records) if kind == "emf" else wmf(*WFONT, *records)
+    doc, texts, passages = everything(deck((kind, drawing)), folder)
+    words = b"".join(records if kind == "emf" else [data for _, data in records])
+    for text in texts:
+        assert "LEAK" not in text
+    plain = (
+        words.decode("utf-16-le", "ignore")
+        + words[1:].decode("utf-16-le", "ignore")
+        + words.decode("latin-1")
+    )
+    seen = {f"SEEN{c}" for c in "abcdefgh" if f"SEEN{c}" in plain}
+    for word in seen:
+        assert word in doc.content and any(word in passage for passage in passages), word
+    hidden = "LEAK" in plain
+    assert any("may be hidden" in note for note in doc.warnings) == hidden
+    assert bool(doc.metadata.get("incomplete")) == hidden
+    return doc
+
+
+def points(*pairs):
+    return b"".join(pack("ii", *pair) for pair in pairs)
+
+
+def move(x, y):
+    return emr(27, pack("ii", x, y))
+
+
+def line(x, y):
+    return emr(54, pack("ii", x, y))
+
+
+def polygon(*pairs):
+    return emr(3, pack("4iI", 0, 0, 0, 0, len(pairs)) + points(*pairs))
+
+
+def polyline(kind, *pairs):
+    """A record of lines or curves with small points."""
+    head = pack("4iI", 0, 0, 0, 0, len(pairs))
+    return emr(kind, head + b"".join(pack("hh", *pair) for pair in pairs))
+
+
+def region(mode, *rects):
+    if not rects:
+        return emr(75, pack("II", 0, mode))
+    data = pack("4I4i", 32, 1, len(rects), 16 * len(rects), 0, 0, 320, 160)
+    data += b"".join(pack("4i", *rect) for rect in rects)
+    return emr(75, pack("II", len(data), mode) + data)
+
+
+def path_clip(mode, *figure):
+    return BEGIN + b"".join(figure) + END + emr(67, pack("I", mode))
+
+
+def square(left, top, right, bottom):
+    return move(left, top) + line(right, top) + line(right, bottom) + line(left, bottom) + CLOSE
+
+
+def brush(handle, colour, style=0):
+    return emr(39, pack("IIII", handle, style, colour, 0)) + emr(37, pack("I", handle))
+
+
+def stock(handle):
+    return emr(37, pack("I", handle))
+
+
+def dib(left, top, right, bottom, rop=0xCC0020):
+    """A bitmap of one pixel stretched over a rectangle."""
+    head = pack("IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
+    fields = pack("4i", 0, 0, 0, 0) + pack("6i", left, top, 0, 0, 1, 1)
+    fields += pack("4I", 80, 40, 120, 4) + pack("IIii", 0, rop, right - left, bottom - top)
+    return emr(81, fields + head + b"\xff\xff\xff\0")
+
+
+def narrow(x, y, text, left, top, right, bottom, flags=4):
+    """A run that brings its own rectangle: clipped to it, or painted below its letters."""
+    raw = text.encode("utf-16-le") + bytes(len(text) % 2 * 2)
+    head = pack("4iIff", 0, 0, 319, 159, 1, 1.0, 1.0)
+    head += pack("iiIII", x, y, len(text), 76, flags) + pack("4iI", left, top, right, bottom, 76 + len(raw))
+    return emr(84, head + raw + pack(f"{len(text)}I", *[10] * len(text)))
+
+
+def unmeasured(x, y, text):
+    """A run without the advances of its letters."""
+    raw = text.encode("utf-16-le") + bytes(len(text) % 2 * 2)
+    head = pack("4iIffiiIII4iI", 0, 0, 319, 159, 1, 1.0, 1.0, x, y, len(text), 76, 0, 0, 0, 0, 0, 0)
+    return emr(84, head + raw)
+
+
+CLIPS = {
+    "rectangle": [clip(0, 0, 150, 60), run(20, 20, "SEENa"), run(200, 20, "LEAKa"), run(20, 100, "LEAKb")],
+    "cut in two": [clip(0, 0, 60, 160), run(20, 20, "LEAKa"), run(2, 60, "SEENa")],
+    "two after another": [
+        clip(0, 0, 150, 160),
+        clip(0, 80, 320, 160),
+        run(20, 20, "LEAKa"),
+        run(20, 100, "SEENa"),
+        run(200, 100, "LEAKb"),
+    ],
+    "hole": [
+        exclude(100, 0, 200, 160),
+        run(20, 20, "SEENa"),
+        run(120, 20, "LEAKa"),
+        run(80, 60, "LEAKb"),
+        run(220, 20, "SEENb"),
+    ],
+    "saved": [
+        SAVE,
+        clip(0, 0, 80, 40),
+        run(200, 100, "LEAKa"),
+        SAVE,
+        clip(0, 0, 10, 10),
+        run(10, 10, "LEAKb"),
+        RESTORE,
+        run(10, 10, "SEENa"),
+        RESTORE,
+        run(200, 100, "SEENb"),
+    ],
+    "moved": [
+        clip(0, 0, 100, 50),
+        emr(26, pack("ii", 150, 80)),
+        run(20, 20, "LEAKa"),
+        run(160, 90, "SEENa"),
+    ],
+    "region": [region(COPY, (0, 0, 150, 60)), run(20, 20, "SEENa"), run(200, 20, "LEAKa")],
+    "regions together": [
+        region(COPY, (0, 0, 100, 60)),
+        region(OR, (200, 0, 320, 60)),
+        run(20, 20, "SEENa"),
+        run(120, 20, "LEAKa"),
+        run(220, 20, "SEENb"),
+    ],
+    "region less": [
+        region(COPY, (0, 0, 320, 160)),
+        region(DIFF, (150, 0, 320, 160)),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "region that cannot be told": [
+        region(XOR, (0, 0, 320, 160)),
+        run(20, 20, "LEAKa"),
+        region(COPY),
+        run(20, 60, "SEENa"),
+    ],
+    "region of nothing": [region(COPY, (0, 0, 0, 0)), run(20, 20, "LEAKa")],
+    "meta region stays": [
+        clip(0, 0, 150, 160),
+        emr(28),
+        region(COPY),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "path": [path_clip(COPY, square(0, 0, 150, 60)), run(20, 20, "SEENa"), run(200, 20, "LEAKa")],
+    "path of a polygon": [
+        path_clip(AND, polygon((0, 0), (0, 60), (150, 60), (150, 0))),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "path that repeats a corner": [
+        path_clip(COPY, move(0, 0), polyline(89, (0, 0), (0, 60), (150, 60), (150, 0))),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "path of one line": [
+        path_clip(COPY, polyline(87, (0, 0), (0, 60), (150, 60), (150, 0), (0, 0))),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "path of a curve": [
+        path_clip(COPY, polyline(85, (0, 0), (320, 0), (320, 160), (0, 160))),
+        run(5, 20, "LEAKa"),
+        run(250, 20, "LEAKb"),
+    ],
+    "slanted path": [
+        path_clip(COPY, polygon((0, 0), (320, 0), (0, 160))),
+        run(250, 130, "LEAKa"),
+        run(5, 100, "LEAKb"),
+    ],
+    "path of two squares": [
+        path_clip(COPY, square(0, 0, 100, 60), square(200, 0, 320, 60)),
+        run(120, 20, "LEAKa"),
+    ],
+    "path taken out": [
+        path_clip(DIFF, polygon((100, 0), (200, 0), (150, 160))),
+        run(120, 20, "LEAKa"),
+        run(20, 20, "SEENa"),
+        run(220, 20, "SEENb"),
+    ],
+    "path that was given up": [
+        BEGIN,
+        square(0, 0, 9, 9),
+        emr(68),
+        path_clip(COPY, square(0, 0, 150, 60)),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "own rectangle": [
+        narrow(20, 20, "SEENa", 0, 0, 100, 60),
+        narrow(100, 60, "LEAKa and more", 0, 60, 160, 100),
+        narrow(200, 100, "LEAKb", 0, 100, 50, 140),
+    ],
+    "widths that are not stored": [
+        clip(0, 0, 110, 160),
+        unmeasured(10, 20, "SEENa"),
+        unmeasured(10, 60, "LEAKa mmmm"),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", CLIPS)
+def test_a_clip_leaves_the_words_that_it_surely_shows(name, tmp_path):
+    check(CLIPS[name], tmp_path)
+
+
+def test_a_line_that_the_clip_cuts_keeps_the_runs_before(tmp_path):
+    records = [clip(0, 0, 125, 160), run(10, 20, "SEENa"), run(70, 20, "SEENb"), run(130, 20, "LEAKa")]
+    doc = check(records, tmp_path)
+    assert doc.content == "SEENa SEENb"
+    assert doc.warnings == ["Left out 1 run of text in a picture: it may be hidden."]
+
+
+COLOURS = {
+    "white on white": [
+        CLEAR,
+        box(0, 0, 320, 160, WHITE),
+        ink(0xFFFFFF),
+        run(20, 20, "LEAKa"),
+        ink(0),
+        run(20, 60, "SEENa"),
+    ],
+    "black on black": [CLEAR, box(0, 0, 150, 160, BLACK), run(20, 20, "LEAKa"), run(200, 20, "SEENa")],
+    "black below white": [
+        CLEAR,
+        box(0, 0, 320, 160, BLACK),
+        box(10, 10, 150, 60, WHITE),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+        run(120, 20, "LEAKb"),
+    ],
+    "white on the page": [
+        CLEAR,
+        box(0, 0, 150, 160, BLACK),
+        ink(0xFFFFFF),
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+    "a hollow box": [CLEAR, stock(HOLLOW), emr(43, pack("4i", 0, 0, 320, 160)), run(20, 20, "SEENa")],
+    "a rounded box": [
+        CLEAR,
+        box(0, 0, 320, 160, WHITE),
+        brush(2, 0x800000),
+        emr(44, pack("6i", 10, 10, 150, 60, 20, 20)),
+        ink(0xFFFFFF),
+        run(30, 22, "SEENa"),
+        run(200, 22, "LEAKa"),
+    ],
+    "a triangle that may not reach": [
+        CLEAR,
+        box(0, 0, 320, 160, WHITE),
+        brush(2, 0x800000),
+        polygon((0, 0), (320, 0), (0, 160)),
+        ink(0xFFFFFF),
+        run(250, 130, "LEAKa"),
+    ],
+    "a black path": [
+        CLEAR,
+        stock(BLACK),
+        BEGIN,
+        square(0, 0, 150, 160),
+        END,
+        emr(62, pack("4i", 0, 0, 0, 0)),
+        run(20, 20, "LEAKa"),
+        run(200, 20, "SEENa"),
+    ],
+    "the rectangle of another run": [
+        CLEAR,
+        emr(25, pack("I", 0)),
+        narrow(0, 0, "", 0, 0, 150, 160, 2),
+        run(20, 20, "LEAKa"),
+        run(200, 20, "SEENa"),
+    ],
+    "a background of its own": [
+        box(0, 0, 320, 160, BLACK),
+        run(20, 20, "LEAKa"),
+        OPAQUE,
+        run(20, 60, "SEENa"),
+        emr(25, pack("I", 0)),
+        run(20, 100, "LEAKb"),
+    ],
+    "a pattern": [
+        CLEAR,
+        box(0, 0, 320, 160, BLACK),
+        emr(93, pack("I", 3) + bytes(20)),
+        stock(3),
+        emr(43, pack("4i", 0, 0, 320, 160)),
+        run(20, 20, "LEAKa"),
+    ],
+    "black through a small clip": [
+        CLEAR,
+        SAVE,
+        clip(0, 0, 100, 160),
+        box(0, 0, 320, 160, BLACK),
+        RESTORE,
+        run(20, 20, "LEAKa"),
+        run(200, 20, "SEENa"),
+    ],
+    "white below through a small clip": [
+        CLEAR,
+        box(0, 0, 320, 160, BLACK),
+        SAVE,
+        clip(0, 0, 100, 160),
+        box(0, 0, 320, 160, WHITE),
+        RESTORE,
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", COLOURS)
+def test_letters_come_only_from_another_colour(name, tmp_path):
+    check(COLOURS[name], tmp_path)
+
+
+COVERS = {
+    "box": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), box(0, 0, 150, 160, WHITE)],
+    "one word": [CLEAR, run(20, 20, "the LEAKa"), run(200, 20, "SEENa"), box(60, 0, 110, 160, BLACK)],
+    "line": [CLEAR, run(20, 20, "SEENa"), box(0, 30, 320, 31, BLACK), box(40, 0, 41, 160, BLACK)],
+    "strips": [CLEAR, run(20, 20, "LEAKa"), *[box(0, y, 150, y + 1, WHITE) for y in range(15, 45)]],
+    "polygon": [CLEAR, run(20, 20, "LEAKa"), stock(WHITE), polygon((0, 0), (150, 0), (150, 90), (0, 80))],
+    "curve": [
+        CLEAR,
+        run(20, 20, "SEENa"),
+        run(200, 20, "LEAKa"),
+        stock(WHITE),
+        BEGIN,
+        polyline(85, (180, 10), (320, 10), (320, 90), (180, 90)),
+        END,
+        emr(62, bytes(16)),
+    ],
+    "polygon without corners": [CLEAR, run(20, 20, "SEENa"), stock(WHITE), polygon()],
+    "bitmap": [CLEAR, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), dib(0, 0, 150, 160)],
+    "pattern": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        emr(93, pack("I", 3) + bytes(20)),
+        stock(3),
+        emr(43, pack("4i", 0, 0, 150, 160)),
+    ],
+    "hollow": [CLEAR, run(20, 20, "SEENa"), stock(HOLLOW), emr(43, pack("4i", 0, 0, 150, 160))],
+    "empty path": [
+        CLEAR,
+        run(20, 20, "SEENa"),
+        stock(WHITE),
+        BEGIN,
+        END,
+        emr(62, bytes(16)),
+        emr(62, bytes(16)),
+    ],
+    "path": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        stock(WHITE),
+        BEGIN,
+        square(0, 0, 150, 160),
+        END,
+        emr(62, bytes(16)),
+    ],
+    "blackness": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        emr(76, pack("4i", 0, 0, 0, 0) + pack("4iI", 0, 0, 150, 160, 0x42) + bytes(56)),
+    ],
+    "other words": [OPAQUE, run(20, 20, "LEAKa"), run(20, 20, "SEENa"), run(200, 20, "SEENb")],
+    "blanks": [OPAQUE, run(20, 20, "LEAKa"), run(200, 20, "SEENa"), run(20, 20, "          ")],
+    "blanks without a ground": [CLEAR, run(20, 20, "SEENa"), run(20, 20, "          ")],
+    "signs that cannot be read": [
+        OPAQUE,
+        run(20, 20, "LEAKa"),
+        run(200, 20, "SEENa"),
+        font(3, 20, charset=2),
+        run(20, 20, "0123456789"),
+    ],
+    "clipped away": [
+        CLEAR,
+        run(20, 20, "LEAKa"),
+        run(200, 20, "SEENa"),
+        clip(0, 0, 150, 160),
+        box(0, 0, 320, 160, WHITE),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", COVERS)
+def test_words_that_are_painted_over_stay_out(name, tmp_path):
+    check(COVERS[name], tmp_path)
+
+
+LETTERS = {
+    "filled": [
+        CLEAR,
+        box(0, 0, 320, 160, WHITE),
+        stock(BLACK),
+        BEGIN,
+        run(20, 20, "SEENa"),
+        END,
+        emr(62, bytes(16)),
+    ],
+    "filled white": [CLEAR, box(0, 0, 320, 160, WHITE), BEGIN, run(20, 20, "LEAKa"), END, emr(62, bytes(16))],
+    "drawn": [CLEAR, BEGIN, run(20, 20, "SEENa"), END, emr(64, bytes(16)), run(20, 60, "SEENb")],
+    "given up": [CLEAR, BEGIN, run(20, 20, "LEAKa"), emr(68), run(20, 60, "SEENa")],
+    "never used": [CLEAR, run(20, 60, "SEENa"), BEGIN, run(20, 20, "LEAKa"), END],
+    "a clip": [CLEAR, BEGIN, run(20, 20, "LEAKa"), END, emr(67, pack("I", COPY)), run(20, 60, "LEAKb")],
+    "covered": [
+        CLEAR,
+        stock(BLACK),
+        BEGIN,
+        run(20, 20, "LEAKa"),
+        END,
+        emr(62, bytes(16)),
+        box(0, 0, 150, 160, WHITE),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", LETTERS)
+def test_letters_of_a_path_show_once_it_is_painted(name, tmp_path):
+    check(LETTERS[name], tmp_path)
+
+
+def test_a_run_drawn_twice_is_no_loss(tmp_path):
+    doc = check([OPAQUE, run(20, 20, "SEENa"), run(21, 21, "SEENa")], tmp_path)
+    assert doc.content == "SEENa" and not doc.warnings
+
+
+def plus(*records):
+    data = b"EMF+" + b"".join(records)
+    return emr(70, pack("I", len(data)) + data)
+
+
+def step(kind, flags=0, data=b""):
+    return pack("HHII", kind, flags, 12 + len(data), len(data)) + data
+
+
+DUAL = plus(step(0x4001, 1, pack("4I", 0xDBC01002, 1, 96, 96)))
+
+
+def test_the_clip_of_emf_plus_records_beside_the_others_counts_too(tmp_path):
+    both = [DUAL, clip(0, 0, 150, 160)]
+    words = [run(20, 20, "SEENa"), run(200, 20, "LEAKa")]
+    check([*both, plus(step(0x4032, 0, pack("4f", 0, 0, 150, 160))), *words], tmp_path)
+    # Its own clip alone hides as much.
+    check([DUAL, plus(step(0x4032, 0, pack("4f", 0, 0, 150, 160))), *words], tmp_path)
+    # Twice as large on the page, moved, saved, and by a region and a path.
+    scaled = plus(step(0x402E, 0, pack("2f", 2, 1)), step(0x4032, 0, pack("4f", 0, 0, 75, 160)))
+    check([DUAL, scaled, *words], tmp_path)
+    moved = plus(step(0x4032, 0, pack("4f", 0, 0, 150, 160)), step(0x4035, 0, pack("2f", 170, 0)))
+    check([DUAL, moved, run(20, 20, "LEAKa"), run(200, 20, "SEENa")], tmp_path)
+    saved = plus(step(0x4025, 0, pack("I", 7)), step(0x4032, 0, pack("4f", 0, 0, 9, 9)))
+    back = plus(step(0x4026, 0, pack("I", 7)))
+    check([DUAL, saved, run(20, 20, "LEAKa"), back, run(200, 20, "SEENa")], tmp_path)
+    area = pack("III4f", 0xDBC01002, 0, 0x10000000, 0, 0, 150, 160)
+    check([DUAL, plus(step(0x4008, 0x0405, area), step(0x4034, 5)), *words], tmp_path)
+    corners = pack("8f", 0, 0, 150, 0, 150, 160, 0, 160)
+    path = pack("III", 0xDBC01002, 4, 0) + corners + bytes([0, 1, 1, 0x81])
+    check([DUAL, plus(step(0x4008, 0x0305, path), step(0x4033, 5)), *words], tmp_path)
+    # What cannot be told hides: an ellipse as a path, a container, a record that breaks off.
+    curve = pack("III", 0xDBC01002, 4, 0) + corners + bytes([0, 3, 3, 3])
+    for unknown in (
+        plus(step(0x4008, 0x0305, curve), step(0x4033, 5)),
+        plus(step(0x4028, 0, pack("I", 1))),
+        plus(step(0x4034, 9)),
+        plus(step(0x4032, 0, pack("2f", 0, 0))),
+    ):
+        check([DUAL, unknown, run(20, 20, "LEAKa")], tmp_path)
+    # Without other records beside them, a clip still withholds every word.
+    alone = plus(
+        step(0x4001, 0, pack("4I", 0xDBC01002, 1, 96, 96)), step(0x4032, 0, pack("4f", 0, 0, 150, 160))
+    )
+    check([alone, run(20, 20, "LEAKa"), run(200, 20, "LEAKb")], tmp_path)
+
+
+def rect(left, top, right, bottom):
+    return pack("4h", bottom, right, top, left)
+
+
+SEE_THROUGH = (0x0102, pack("H", 1))
+WMFS = {
+    "rectangle": [(0x0416, rect(0, 0, 150, 60)), wtext(10, 20, b"SEENa"), wtext(200, 20, b"LEAKa")],
+    "hole": [(0x0415, rect(100, 0, 320, 160)), wtext(10, 20, b"SEENa"), wtext(200, 20, b"LEAKa")],
+    "moved": [
+        (0x0416, rect(0, 0, 100, 60)),
+        (0x0220, pack("hh", 60, 150)),
+        wtext(10, 20, b"LEAKa"),
+        wtext(155, 80, b"SEENa"),
+    ],
+    "no region": [
+        (0x0416, rect(0, 0, 9, 9)),
+        wtext(10, 20, b"LEAKa"),
+        (0x012C, pack("H", 0)),
+        wtext(10, 60, b"SEENa"),
+    ],
+    "region": [(0x06FF, bytes(22)), (0x012C, pack("H", 1)), wtext(10, 20, b"LEAKa")],
+    "white on white": [
+        SEE_THROUGH,
+        (0x02FC, pack("HIH", 0, 0xFFFFFF, 0)),
+        (0x012D, pack("H", 1)),
+        (0x041B, rect(0, 0, 150, 160)),
+        (0x0209, pack("I", 0xFFFFFF)),
+        wtext(10, 20, b"LEAKa"),
+        (0x0209, pack("I", 0)),
+        wtext(10, 60, b"SEENa"),
+    ],
+    "covered": [
+        SEE_THROUGH,
+        wtext(10, 20, b"LEAKa"),
+        wtext(200, 20, b"SEENa"),
+        (0x061D, pack("I4h", 0xFF0062, 160, 150, 0, 0)),
+    ],
+    "covered by a polygon": [
+        SEE_THROUGH,
+        wtext(10, 20, b"LEAKa"),
+        (0x0324, pack("H8h", 4, 0, 0, 150, 0, 150, 90, 0, 80)),
+    ],
+    # A brush that is not read keeps its place among the objects: the second font is object 2.
+    "objects": [
+        (0x01F9, bytes(40)),
+        (0x02FB, pack("5h8B", -20, 0, 0, 0, 400, 0, 0, 0, 2, 0, 0, 0, 0) + b"Symbol".ljust(32, b"\0")),
+        (0x012D, pack("H", 0)),
+        wtext(10, 20, b"SEENa"),
+    ],
+}
+
+
+@pytest.mark.parametrize("name", WMFS)
+def test_a_wmf_gives_its_words_run_by_run_too(name, tmp_path):
+    check(WMFS[name], tmp_path, "wmf")
+
+
+def test_a_clip_beside_a_pdf_leaves_the_words_of_the_records(tmp_path):
+    pdf = multiformats(one_page_pdf("LEAK in the PDF"))
+    show = [clip(0, 0, 150, 160), run(20, 20, "SEENa")]
+    doc, texts, _ = everything(deck(("emf", emf(FONT, pdf, *show))), tmp_path)
+    assert doc.content == "SEENa" and not any("LEAK" in text for text in texts)
+    (reading,) = doc.to_dict()["readings"]
+    assert reading["model"] == "EMF text records" and not doc.warnings
+    # Without words of their own, the records leave nothing.
+    doc, texts, _ = everything(deck(("emf", emf(FONT, pdf, show[0]))), tmp_path)
+    assert doc.content == "" and not any("LEAK" in text for text in texts)
+    assert "The text of a picture is not read: parts of it may be hidden." in doc.warnings
+
+
+def test_pictures_count_their_hidden_runs_together(tmp_path):
+    first = emf(
+        FONT, clip(0, 0, 150, 160), run(20, 20, "SEENa"), run(200, 20, "LEAKa"), run(200, 60, "LEAKb")
+    )
+    second = emf(FONT, clip(0, 0, 150, 160), run(20, 20, "SEENb"), run(200, 20, "LEAKc"))
+    third = emf(FONT, clip(0, 0, 150, 160), run(200, 20, "LEAKd"))
+    doc, texts, _ = everything(deck(("emf", first), ("emf", second), ("emf", third)), tmp_path)
+    assert not any("LEAK" in text for text in texts) and doc.content == "SEENa\n\nSEENb"
+    assert doc.warnings == [
+        "Left out 3 runs of text in 2 pictures: they may be hidden.",
+        "The text of a picture is not read: parts of it may be hidden.",
+    ]

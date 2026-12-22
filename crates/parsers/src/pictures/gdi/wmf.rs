@@ -126,44 +126,13 @@ impl Drawing<'_> {
         let id = self.vacant.pop_first().unwrap_or(self.objects.len() as u32);
         self.insert(id, obj)
     }
-    /// While the words are gathered: clips that may hide part of the text, and the
-    /// colours of solid fills.
-    fn watch_wmf(&mut self, k: u32, r: Record<'_>) {
-        match k {
-            0x0416 => {
-                let rect = r.reverse(0).and_then(|p| bounds(p, r.reverse(4)?)).ok();
-                self.clipped(rect, self.matrix().ok());
-            }
-            // Exclude, region and offset clips.
-            0x0415 | 0x012c | 0x0220 => self.hidden = true,
-            // Areas filled with the brush of the context.
-            0x0418 | 0x041b | 0x061c | 0x081a | 0x0830 | 0x0324 | 0x0538 | 0x012b | 0x0419
-            | 0x0548 => self.filled(self.dc.fill),
-            0x0228 => {
-                let brush = r
-                    .word(2)
-                    .ok()
-                    .and_then(|id| self.brush_color(u32::from(id)));
-                self.filled(brush);
-            }
-            0x061d => match r.dword(0).ok() {
-                Some(0x00F0_0021) => self.filled(self.dc.fill),
-                Some(0x0000_0042) => self.filled(Some(Color::BLACK)),
-                Some(0x00FF_0062) => self.filled(Some(Color::WHITE)),
-                _ => (),
-            },
-            _ => (),
-        }
-    }
     fn wmf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
-        if self.pieces.is_some() {
-            self.watch_wmf(k, r);
-        }
+        self.watch_wmf(k, r);
         match k {
             0 | 0x0035 | 0x0234 => (),
             0x001e => self.save()?,
             0x0127 => self.restore(i32::from(r.word(0)? as i16))?,
-            0x0102 => self.dc.opaque = r.word(0)? == 2,
+            0x0102 => (self.dc.opaque, self.dc.told) = (r.word(0)? == 2, true),
             0x0103 => self.dc.mode = u32::from(r.word(0)?),
             0x0104 => self.dc.mix = u32::from(r.word(0)?),
             0x0106 => {
@@ -268,28 +237,11 @@ impl Drawing<'_> {
                     k,
                 )?;
             }
-            _ if self.canvas.is_none() => {
-                // Records that paint lines, areas or pictures.
-                self.inked |= matches!(
-                    k,
-                    0x0228
-                        | 0x0418
-                        | 0x0419
-                        | 0x041b
-                        | 0x061c
-                        | 0x0817
-                        | 0x081a
-                        | 0x0830
-                        | 0x0324
-                        | 0x0325
-                        | 0x0538
-                        | 0x0922
-                        | 0x0940
-                        | 0x0b23
-                        | 0x0b41
-                        | 0x0f43
-                );
-            }
+            // Objects that are not used take their place in the table all the same.
+            0x0142 | 0x01f9 if self.scene.is_some() => self.create(Self::pattern())?,
+            0x06ff if self.scene.is_some() => self.create(Object::Region)?,
+            // Records that paint lines, areas or pictures.
+            _ if self.canvas.is_none() => (),
             0x0415 | 0x0416 | 0x0418 | 0x041b => {
                 let rect = bounds(r.reverse(0)?, r.reverse(4)?)?;
                 let path = if k == 0x0418 {

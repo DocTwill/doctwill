@@ -393,34 +393,42 @@ pub(crate) fn drawn(
         }
         Ok(None) | Err(_) => return Ok(()),
     };
-    // A picture that the file crops or draws at no size, or whose own clip or colours
-    // may hide part of its text, gives no text at all: where each letter stands is not
-    // known exactly, and hidden words must not come out.
-    let hidden = match &said {
-        pictures::Said::Pdf(_, words) | pictures::Said::Lines(words) => words.hidden,
+    // Each run of text gives its words only where the drawing surely shows them. A PDF does
+    // not say where its words stand in the drawing, so a clip or a hidden run beside it
+    // leaves only the records' own words.
+    let (pdf, words) = match &said {
+        pictures::Said::Pdf(data, words) => (Some(data), words),
+        pictures::Said::Lines(words) => (None, words),
     };
     // A picture without words of its own withholds none: no notice, and the file stays whole.
-    // Letters left out for their colour are words that may be seen, so they count.
-    if matches!(&said, pictures::Said::Lines(w)
-        if w.lines.is_empty() && w.unread == 0 && w.withheld == 0 && !w.cut)
+    // Runs left out are words that may be seen, so they count.
+    if pdf.is_none()
+        && words.lines.is_empty()
+        && words.unread == 0
+        && words.hidden == 0
+        && !words.cut
     {
         return Ok(());
     }
-    // Which pictures the file crops or draws at no size is looked up once, at the first
-    // picture with words, so that files without such pictures pay nothing for it.
+    let hidden = words.doubt || words.hidden > 0;
+    let pdf = pdf.filter(|_| !hidden);
+    // A picture that the file crops or draws at no size gives no text at all. Which those are
+    // is looked up once, at the first picture with words, so that files without such pictures
+    // pay nothing for it.
     let package = session.package.take();
     let cut =
         (session.cut).get_or_insert_with(|| package.as_deref().and_then(crate::office_cut::cut));
-    if hidden || cut.as_ref().is_none_or(|cut| cut.contains(&key)) {
+    let nothing = pdf.is_none() && words.lines.is_empty() && hidden && words.unread == 0;
+    if nothing || cut.as_ref().is_none_or(|cut| cut.contains(&key)) {
         session.drawn_hidden.insert(key);
         return Ok(());
     }
     let index = out.doc.readings.len();
     let start = out.doc.blocks.len();
     out.reading = Some(index);
-    let (written, words) = match &said {
-        pictures::Said::Pdf(data, words) => (pdf_text(out, session.options, data, &source), words),
-        pictures::Said::Lines(words) => (Ok(()), words),
+    let written = match pdf {
+        Some(data) => pdf_text(out, session.options, data, &source),
+        None => Ok(()),
     };
     let written = written.and_then(|()| {
         if out.doc.blocks.len() == start && !words.lines.is_empty() {
@@ -431,13 +439,18 @@ pub(crate) fn drawn(
     });
     out.reading = None;
     let records = written?;
-    if records || matches!(said, pictures::Said::Lines(_)) {
+    if records || pdf.is_none() {
+        let left = &mut session.drawn_left;
         if words.unread > 0 {
-            session.drawn_left.0 += words.unread;
-            session.drawn_left.1 += 1;
+            left.unread += words.unread;
+            left.unread_in += 1;
+        }
+        if words.hidden > 0 {
+            left.hidden += words.hidden;
+            left.hidden_in += 1;
         }
         if words.cut && out.doc.blocks.len() > start {
-            session.drawn_left.2 += 1;
+            left.cut += 1;
         }
     }
     if out.doc.blocks.len() == start {
@@ -471,23 +484,32 @@ pub(crate) fn drawn(
 
 /// What the metafile pictures of a document left out of their text, told once.
 pub(crate) fn drawn_report(out: &mut Builder, session: &mut Session) {
-    let (runs, pictures, cut) = std::mem::take(&mut session.drawn_left);
+    let left = std::mem::take(&mut session.drawn_left);
     let some = |n: usize, one: &str, many: &str| match n {
         1 => one.to_owned(),
         n => format!("{n} {many}"),
     };
-    if runs > 0 {
+    if left.unread > 0 {
         out.warn(format!(
             "Left out {} of text in {}: a symbol font or glyph numbers do not say which characters they draw.",
-            some(runs, "1 run", "runs"),
-            some(pictures, "a picture", "pictures")
+            some(left.unread, "1 run", "runs"),
+            some(left.unread_in, "a picture", "pictures")
         ));
         session.incomplete = true;
     }
-    if cut > 0 {
+    if left.cut > 0 {
         out.warn(format!(
             "The text of {} ends early: the records could not be read to the end.",
-            some(cut, "a picture", "pictures")
+            some(left.cut, "a picture", "pictures")
+        ));
+        session.incomplete = true;
+    }
+    if left.hidden > 0 {
+        out.warn(format!(
+            "Left out {} of text in {}: {} may be hidden.",
+            some(left.hidden, "1 run", "runs"),
+            some(left.hidden_in, "a picture", "pictures"),
+            if left.hidden == 1 { "it" } else { "they" }
         ));
         session.incomplete = true;
     }
