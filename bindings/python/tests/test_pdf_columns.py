@@ -136,9 +136,9 @@ def order(*parts):
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["in-turn", "mixed"])
 @pytest.mark.parametrize("gutter", [10, 14, 18])
-@pytest.mark.parametrize("count", [2, 3, 4])
+@pytest.mark.parametrize("count", [2, 3, 4, 5])
 def test_columns_are_read_one_after_the_other(tmp_path, count, gutter, mixed):
-    size = 9 if count < 4 else 7
+    size = {4: 7, 5: 6.5}.get(count, 9)
     texts = prose(count, gutter, 40, size)
     content = t(60, 60, TITLE, 18) + beside(texts, gutter, size=size, mixed=mixed)
     text = doctwill.load(page(tmp_path / "a.pdf", content)).content

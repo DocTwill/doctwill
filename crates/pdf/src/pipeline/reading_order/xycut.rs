@@ -502,7 +502,9 @@ impl XYCutStrategy {
         };
         let two = self.detect_two_column_prose(all_spans, indices, region_kind);
         if let Some(gutter_x) = two.and_then(&mut between) {
-            if let Some((above, below)) = self.find_vertical_split_indexed(all_spans, indices) {
+            // Lines of small letters are no bump in the white here, or columns that stand clear beside each other
+            // are cut into blocks.
+            if let Some((above, below)) = self.find_vertical_split_indexed(all_spans, indices, 0) {
                 log::debug!(
                     "XY-cut: peeling Y-band before column cut, above={} below={}",
                     above.len(),
@@ -615,7 +617,7 @@ impl XYCutStrategy {
             Some(result)
         };
         let try_v = || -> Option<Vec<Vec<usize>>> {
-            let (a, b) = self.find_vertical_split_indexed(all_spans, indices)?;
+            let (a, b) = self.find_vertical_split_indexed(all_spans, indices, self.bump())?;
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
             Some(result)
@@ -1865,7 +1867,8 @@ impl XYCutStrategy {
         // The corridor the cut is taken through: the profile's valley where
         // one was found, or a band the width of the valley floor around a
         // trough between two peaks.
-        let (split_x, corridor) = if let Some((vs, ve, vw)) = self.find_valley(&profile) {
+        let found = self.find_valley(&profile, self.bump());
+        let (split_x, corridor) = if let Some((vs, ve, vw)) = found {
             if vw < self.min_valley_width {
                 return None;
             }
@@ -2454,9 +2457,10 @@ impl XYCutStrategy {
         &self,
         all_spans: &[TextSpan],
         indices: &[usize],
+        bridge: usize,
     ) -> Option<(Vec<usize>, Vec<usize>)> {
         let profile = self.vertical_projection_indexed(all_spans, indices)?;
-        let (valley_start, valley_end, valley_width) = self.find_valley(&profile)?;
+        let (valley_start, valley_end, valley_width) = self.find_valley(&profile, bridge)?;
 
         if valley_width < self.min_valley_width {
             return None;
@@ -2640,6 +2644,12 @@ impl XYCutStrategy {
         })
     }
 
+    /// The largest bump that splits no valley (half the smallest one): a callout box or a small figure in the gutter
+    /// between two columns.
+    fn bump(&self) -> usize {
+        (self.min_valley_width / 2.0).ceil() as usize
+    }
+
     /// Find the widest valley (white space gap) in projection profile.
     ///
     /// Only considers INTERIOR valleys — gaps sandwiched between two
@@ -2647,7 +2657,13 @@ impl XYCutStrategy {
     /// outside the actual content extent) are ignored; they represent
     /// page margins, not column gutters, and picking them would produce
     /// meaningless splits.
-    fn find_valley(&self, profile: &ProjectionProfile) -> Option<(usize, usize, f32)> {
+    ///
+    /// Two valleys with no more than `bridge` between them are one.
+    fn find_valley(
+        &self,
+        profile: &ProjectionProfile,
+        bridge: usize,
+    ) -> Option<(usize, usize, f32)> {
         if profile.density.is_empty() {
             return None;
         }
@@ -2686,13 +2702,6 @@ impl XYCutStrategy {
             valleys.push((valley_start, profile.density.len()));
         }
 
-        // Merge adjacent interior valley segments separated by a narrow
-        // bridge (≤ half the minimum valley width). A callout box or small
-        // figure positioned in the column gutter creates a density bump
-        // that splits what should be a single valley into two fragments.
-        // Bridging re-joins them so the gap is still recognised as a
-        // column boundary.
-        let bridge_limit = (self.min_valley_width / 2.0).ceil() as usize;
         let interior: Vec<(usize, usize)> = valleys
             .into_iter()
             .filter(|&(start, end)| start > first_nonzero && end <= last_nonzero + 1)
@@ -2700,7 +2709,7 @@ impl XYCutStrategy {
         let mut merged: Vec<(usize, usize)> = Vec::with_capacity(interior.len());
         for seg in interior {
             if let Some(last) = merged.last_mut() {
-                if seg.0 <= last.1 + bridge_limit {
+                if seg.0 <= last.1 + bridge {
                     last.1 = last.1.max(seg.1);
                     continue;
                 }
@@ -2906,6 +2915,20 @@ mod tests {
             }
         }
         assert_eq!(told(spans), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn columns_of_small_letters_are_not_cut_into_blocks() {
+        // The lines are lower than a box that the white of a gutter goes around.
+        let mut spans = Vec::new();
+        for (name, x) in [("west", 313.0), ("east", 440.0)] {
+            for row in 0..40 {
+                let y = 700.0 - 11.0 * row as f32;
+                let text = format!("{name} line of a story that goes on");
+                spans.push(span(&text, x, y, 109.0, 7.0, spans.len()));
+            }
+        }
+        assert_eq!(told(spans), ["west", "east"]);
     }
 
     #[test]

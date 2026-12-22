@@ -13870,7 +13870,10 @@ impl PdfDocument {
     /// corpus discriminator PDFs (see `examples/classify_probe.rs`). Returns the
     /// gutter X on accept, else `None` (caller keeps prior behaviour).
     fn classifier_column_gutter(spans: &[crate::layout::TextSpan]) -> Option<f32> {
-        Self::classifier_columns(spans).map(|(gutter, ..)| gutter)
+        let (gutter, left, right) = Self::classifier_columns(spans)?;
+        // A half with a gutter of its own is no column: the page has more than two.
+        let parted = |half: &[usize]| Self::gutter_within(spans, half, 1).is_some();
+        (!parted(&left) && !parted(&right)).then_some(gutter)
     }
 
     /// The same gutter with the spans on its left and on its right.
