@@ -2,6 +2,8 @@
 
 [Research note](STUDY.md) · [Interactive report](report.html) · [All scores](scores.csv) · [Source QA](qa/README.md)
 
+[questions/](questions/README.md) holds the questions, answers and file lists of the five question sets, with scripts to fetch the files, ask and score.
+
 Start with the [reproducible offline suite](rules/README.md). Run `python -I benchmarks/run.py` from the checkout after installing the development build. Pass `--public FOLDER` for 14 checksum-pinned workbooks. The separate `--ocr-report` command summarizes previously recorded optical transcription scores.
 
 To reproduce the recorded offline and complete scores, build the 0.1.1 source at commit `dc077fe`. The current reader can render and divide passages differently, so the replay reports changes from those ledgers. [0.1.1 source](https://github.com/DocTwill/doctwill/commit/dc077fe)
