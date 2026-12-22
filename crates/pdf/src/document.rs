@@ -11067,6 +11067,14 @@ impl PdfDocument {
         crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
     }
 
+    /// Modified by DocTwill: whether the tags name any heading, so that the levels are the author's. Ask
+    /// after the pages have been read.
+    pub fn tags_name_headings(&self) -> bool {
+        let cache = self.structure_content_cache.lock_or_recover();
+        let mut content = cache.iter().flat_map(|pages| pages.values()).flatten();
+        content.any(|item| item.heading_level.is_some())
+    }
+
     /// Page's MCID reading order from the all-pages traversal cache
     /// (`structure_content_cache`, populated once). `build_context` previously
     /// re-walked the whole tree per page (≈ O(pages²) on a tagged document);
