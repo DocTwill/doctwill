@@ -78,7 +78,7 @@ pub(super) fn recover(
 /// Markdown do not count: words cut at the end of a line are joined in one
 /// reading and not in the other. Neither do the signs of a list, which one
 /// reading can show as an item where the other one keeps the sign.
-fn letters(text: &str) -> HashMap<char, usize> {
+pub(super) fn letters(text: &str) -> HashMap<char, usize> {
     let mut count = HashMap::new();
     let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\') || may_mark(*c);
     for c in text.chars().filter(|c| !c.is_whitespace() && !marks(c)) {
@@ -87,7 +87,7 @@ fn letters(text: &str) -> HashMap<char, usize> {
     count
 }
 
-fn key(text: &str) -> String {
+pub(super) fn key(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 

@@ -51,6 +51,8 @@ mod fragments;
 mod gaps;
 #[path = "pdf_grow.rs"]
 mod grow;
+#[path = "pdf_gutters.rs"]
+mod gutters;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_level.rs"]
@@ -1872,7 +1874,7 @@ fn write<'p>(
                 let Finish {
                     ordered,
                     text,
-                    accented,
+                    mut accented,
                     painted,
                 } = match finish {
                     Some((from, finish)) if !tagged && from == md => finish,
@@ -1914,8 +1916,24 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
+                let beside = (!pdf.follows_tags(i))
+                    .then(|| gutters::recover(pdf, i, &spans, view, painted.as_deref()))
+                    .flatten();
+                // The accents of its letters are put back again.
+                let beside = beside.filter(|(text, _)| {
+                    let new = super::pdf_accents::attach(pdf, i, text);
+                    let whole = new.is_some() || accented.is_none();
+                    if whole {
+                        accented = new;
+                    }
+                    whole
+                });
+                let painted = painted.filter(|_| beside.is_none());
+                let (beside, others) = beside.unzip();
+                let view = beside.as_deref().unwrap_or(view);
                 converted.push(page);
-                let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
+                let shapes = shapes.into_iter().chain(others).flatten().collect();
+                let mut merged = merged::Tables::of(pdf, i).with(shapes);
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
                     painted_page(
@@ -1934,7 +1952,7 @@ fn write<'p>(
                         None => (view, clean_key),
                     };
                     // Lines that were written again have the bare signs of their lists.
-                    let again = bare || tagged || ordered || columns.is_some();
+                    let again = bare || tagged || ordered || columns.is_some() || beside.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
                     let pages = || pages;
