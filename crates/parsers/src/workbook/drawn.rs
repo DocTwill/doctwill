@@ -666,6 +666,7 @@ fn chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbook::Measure;
     use doctwill_core::{Builder, Format, Limits};
 
     #[test]
@@ -716,7 +717,8 @@ mod tests {
         out.block("## Pie chart: Wind", Kind::Heading, place, Some(2))
             .unwrap();
         out.field("charts", charts);
-        let mut maker = Maker::new(4096, &|text: &str| text.split_whitespace().count());
+        let words = |text: &str| text.split_whitespace().count();
+        let mut maker = Maker::new(4096, Measure::Own(&words));
         passages(&mut maker, &out.doc, &HashMap::new());
         let said: Vec<_> = maker
             .packets
