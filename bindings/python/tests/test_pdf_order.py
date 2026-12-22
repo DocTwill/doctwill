@@ -682,23 +682,6 @@ BODY = [
 ]
 
 
-def one_paragraph(path, content):
-    """A page whose tags say no more than that all of it is one paragraph."""
-    return write(
-        path,
-        {
-            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
-            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
-            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
-            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
-            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
-            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
-            **FONTS,
-        },
-    )
-
-
 @pytest.mark.parametrize("lines", [1, 2, 3])
 def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
     """Its second line stands between the numbers, as the label of several table rows does."""
@@ -714,7 +697,20 @@ def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
             content += t(90, top, line)
             expected += line
         top += 30
-    text = doctwill.load(one_paragraph(tmp_path / "hang.pdf", content)).content
+    path = write(
+        tmp_path / "hang.pdf",
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
+            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
+            **FONTS,
+        },
+    )
+    text = doctwill.load(path).content
     assert key(text) == key(expected), text
 
 
@@ -742,50 +738,3 @@ def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, m
     words = " ".join(re.sub(r"</?sup>", "", text).replace("*", " ").replace("#", " ").split())
     for line in lines:
         assert line + mark in words, text
-
-
-@pytest.mark.parametrize("heading", ["", "Results of the second year"])
-def test_a_whole_line_between_lines_of_single_words_stays_there(tmp_path, heading):
-    """A line across the words of the next one was taken for the label of several table rows."""
-    paragraphs = [
-        [
-            "The first measure counts the words that both of the texts have,",
-            "and the second one looks at the longest part that they share. It is",
-            "used for summaries in many languages, as it is easy to compute",
-            "and does not ask for more than one text that was written by hand.",
-        ],
-        [
-            "Other measures take the meaning of the words into account, and",
-            "they agree better with the marks that were given by the readers",
-            "of the answers. None of them can tell whether an answer is true,",
-        ],
-        [
-            "We give all of them here, so that a reader may see how far they",
-            "are from each other, and we say for each one what it leaves out.",
-            "The tables at the end of the book have the marks of every reader.",
-        ],
-    ]
-    painted, top, expected = [], 100, ""
-    for number, lines in enumerate(paragraphs):
-        if heading and number == 2:
-            painted.append(t(72, top + 6, heading, size=11, font=b"F2"))
-            expected += heading
-            top += 26
-        for at, line in enumerate(lines):
-            x, words = (72 if at else 90), line.split()
-            if at == 1:
-                painted.append(t(x, top, line))
-            else:
-                blank = (72 + 310 - x - width("".join(words))) / (len(words) - 1)
-                content = b""
-                for i, word in enumerate(words):
-                    content += t(x, top, word, font=(b"F1", b"F2")[i % 2])
-                    x += width(word) + blank
-                painted.append(content)
-            expected += line
-            top += 14
-    # A bar alone on a line calls for the plain text of the page. Its lines are painted from the
-    # last one to the first one, so that only their places say how they follow one another.
-    painted.append(t(300, top + 40, "|"))
-    text, _ = read(tmp_path / "prose.pdf", b"".join(reversed(painted)))
-    assert key(text) == key(expected), text

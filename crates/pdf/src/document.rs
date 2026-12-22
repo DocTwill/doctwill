@@ -2916,25 +2916,6 @@ impl PdfDocument {
         hanging
     }
 
-    /// Modified by DocTwill: whether a run reaches across the fields of the row
-    /// above or below it. The label of several rows stands beside them. A line of
-    /// a paragraph whose other lines are cut into runs reaches across those, and
-    /// so does a title between the rows of a table. `rows` has the runs of the
-    /// dense column from the top down.
-    fn reaches_across(spans: &[crate::layout::TextSpan], rows: &[usize], i: usize) -> bool {
-        // The runs of one row that are looked at.
-        const FIELDS: usize = 64;
-        let (line, em) = (&spans[i].bbox, spans[i].font_size);
-        let at = rows.partition_point(|&j| spans[j].bbox.y > line.y);
-        let crossed = |row: &mut dyn Iterator<Item = &usize>| {
-            let mut row = row.take(FIELDS).map(|&j| &spans[j].bbox).peekable();
-            let y = row.peek().map_or(0.0, |b| b.y);
-            row.take_while(|b| (b.y - y).abs() <= 0.1 * em)
-                .any(|b| line.x < b.x - em && line.right() > b.x + em)
-        };
-        crossed(&mut rows[..at].iter().rev()) || crossed(&mut rows[at..].iter())
-    }
-
     pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
         use std::collections::HashMap;
 
@@ -3089,14 +3070,12 @@ impl PdfDocument {
         // it belongs to has at least two entries inside that range —
         // single-span sparse cells are almost always stray annotations,
         // not labels.
-        let (mut labels, mut across): (Vec<usize>, usize) = (Vec::new(), 0);
-        let mut rows = dense_col.clone();
-        rows.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
+        let mut labels: Vec<usize> = Vec::new();
         for col in &columns {
             if col.len() < 2 || col.len() * 2 >= max_count {
                 continue;
             }
-            let mut in_data: Vec<usize> = col
+            let in_data: Vec<usize> = col
                 .iter()
                 .copied()
                 .filter(|&i| {
@@ -3111,9 +3090,6 @@ impl PdfDocument {
                         && !numbered_excluded.contains(&i)
                 })
                 .collect();
-            let all = in_data.len();
-            in_data.retain(|&i| !Self::reaches_across(spans, &rows, i));
-            across += all - in_data.len();
             if in_data.len() < 2 {
                 continue;
             }
@@ -3123,9 +3099,7 @@ impl PdfDocument {
                 labels.extend(labelled);
             }
         }
-        // Modified by DocTwill: a page with as many lines across the fields as
-        // labels beside them is text with its headings.
-        if labels.is_empty() || across >= labels.len() {
+        if labels.is_empty() {
             return;
         }
 
