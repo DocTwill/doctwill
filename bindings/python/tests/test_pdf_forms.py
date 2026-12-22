@@ -321,7 +321,7 @@ def test_a_row_of_labels_is_no_heading(tmp_path):
     """Two labels beside each other leave room for two answers, however large they are."""
     sentence = "The office keeps what you write down here for as long as the law says it has to."
     words = [HEAD, *((72, 690 - 14 * i, 9, sentence) for i in range(8))]
-    words += [(72, 540, 14, "Signature:"), (300, 540, 14, "Date:"), (72, 500, 14, "Part 4: The house:")]
+    words += [(72, 540, 14, "Signature:          Date:"), (72, 500, 14, "Part 4: The house:")]
     words += [(72, 480 - 14 * i, 9, sentence) for i in range(4)]
     found = lines(form(tmp_path / "labels.pdf", words, []))
     assert "Signature: Date:" in found, found
