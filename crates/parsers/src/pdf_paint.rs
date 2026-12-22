@@ -9,7 +9,7 @@ use crate::pdf_sheet::Blank;
 use doctwill_core::{Shown, is_currency};
 use doctwill_pdf::{
     geometry::{Point, Rect},
-    layout::{TextChar, TextSpan, had_room, line_runs_on, runs_on},
+    layout::{TextChar, TextSpan, had_room, line_runs_on, numbered, runs_on},
 };
 use std::{
     borrow::Cow,
@@ -1144,7 +1144,7 @@ pub(crate) fn wrap(last: &str, next: &str) -> &'static str {
         || matches!(c, '-' | '\u{2010}')
             && end.next().is_some_and(char::is_alphabetic)
             && !crate::pdf_torn::shared(next)
-        || cjk(c) && next.chars().next().is_some_and(cjk)
+        || cjk(c) && next.chars().next().is_some_and(cjk) && !numbered(last, next)
         || unit()
     {
         ""
@@ -1853,6 +1853,7 @@ pub(crate) mod tests {
         assert_eq!(wrap("(mg/k", "g)"), "");
         assert_eq!(wrap("(mg/kg", "daily)"), " ");
         assert_eq!(wrap("中文", "字"), "");
+        assert_eq!(wrap("中文", "（二）字"), " ");
         assert_eq!(wrap("the", "next"), " ");
         // Some producers write a soft hyphen for a hard one: it stays.
         let spans = [

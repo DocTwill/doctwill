@@ -154,6 +154,22 @@ def test_a_sign_that_begins_no_line_takes_its_letter_along(canvas):
         assert TEXT[0][:-2] + "倍」、" + TEXT[1][4:] in text
 
 
+def test_the_number_of_an_item_begins_a_text_of_its_own(canvas):
+    lines = [
+        "この規約は会員の権利と義務を定め、会の運営に役立てるものと",
+        "（２）会費は毎年四月の末日までに会計の係へ納め、領収の書を",
+        "三、総会は年に一度、春の最初の日曜に開き、会の予算と決算を",
+        "確かめる。会の歩みを記した本は平成二十三、四年に出し、平成二十",
+        "五、六年に直した。",
+    ]
+    for i, line in enumerate(lines):
+        show(canvas, LEFT, 640 - 18 * i, line)
+    for text in read(canvas):
+        assert "ものと（２）" not in text and "ものと" in text and "（２）会費" in text
+        assert "の書を三、" not in text and "の書を" in text and "三、総会" in text
+        assert "平成二十五、六年に直した。" in text
+
+
 def ruled(canvas, xs, ys):
     for x in xs:
         canvas.line(x, ys[-1], x, ys[0])

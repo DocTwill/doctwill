@@ -256,7 +256,31 @@ pub(crate) fn needed(text: &str) -> f32 {
 /// Whether a text that ends a line goes on in the next one without a blank. The
 /// page does not show a blank there that the file writes.
 pub fn line_runs_on(line: &str, next: &str) -> bool {
-    ends(line) && next.chars().find(ink).is_some_and(ideographic)
+    ends(line) && next.chars().find(ink).is_some_and(ideographic) && !numbered(line, next)
+}
+
+/// Whether a line begins with the number of an item, as `（２）` or `三、` does: a
+/// text of its own starts there. A number that the line above begins goes on.
+pub fn numbered(line: &str, next: &str) -> bool {
+    let numeral = |c: &char| {
+        matches!(c, '0'..='9' | '０'..='９')
+            || "〇一二三四五六七八九十百壹貳參肆伍陸柒捌玖拾".contains(*c)
+    };
+    let mut chars = next.chars().filter(ink).peekable();
+    let bracket = chars.next_if(|c| matches!(c, '（' | '〔')).is_some();
+    let mut digits = 0;
+    while digits < 4 && chars.next_if(numeral).is_some() {
+        digits += 1;
+    }
+    let closed = match chars.next() {
+        Some('）' | '〕') => bracket,
+        Some('、' | '．') => {
+            let amount = chars.peek().is_some_and(numeral);
+            !bracket && !amount && !line.chars().rev().find(ink).is_some_and(|c| numeral(&c))
+        }
+        _ => false,
+    };
+    (1..4).contains(&digits) && closed
 }
 
 /// Whether the last character of a text is one of these scripts.
