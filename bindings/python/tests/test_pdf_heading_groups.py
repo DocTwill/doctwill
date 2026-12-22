@@ -5,7 +5,7 @@ import pytest
 from test_pdf_paint import canvas
 
 
-def groups(path, *, aside=False, data=False):
+def groups(path, *, aside=False, data=False, rows=14):
     page = canvas(path)
     xs = [48, 160, 260, 360, 460, 560]
     top = 740
@@ -13,7 +13,7 @@ def groups(path, *, aside=False, data=False):
     values = [
         ["Parcelle" if aside else "", "Octobre", "", "Mars", ""],
         ["", "Pluie", "Vent", "Pluie", "Vent"],
-        *[[f"Rang {i}", str(15 + i), str(33 + i), str(12 + i), str(20 + i)] for i in range(14)],
+        *[[f"Rang {i}", str(15 + i), str(33 + i), str(12 + i), str(20 + i)] for i in range(rows)],
     ]
     if data:
         values[1] = ["Lot A", "10", "56", "20", "33"]
@@ -33,7 +33,7 @@ def groups(path, *, aside=False, data=False):
 
 @pytest.mark.parametrize("aside", [False, True])
 def test_a_header_divides_into_its_children(tmp_path, aside):
-    path = groups(tmp_path / "rain.pdf", aside=aside)
+    path = groups(tmp_path / "rain.pdf", aside=aside, rows=28)
     doc = doctwill.load(path, include_table_cells=True)
     (table,) = doc.tables
     assert table["header_rows"] == [1, 2]
