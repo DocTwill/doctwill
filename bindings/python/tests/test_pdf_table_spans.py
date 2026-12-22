@@ -473,6 +473,33 @@ def test_every_unit_of_a_group_of_rows_has_its_title(tmp_path):
             )
 
 
+def ruled(path, parts):
+    """A page without tags. Each part is a line of text or a table with lines around its cells."""
+    y, content = 750, []
+    for part in parts:
+        if isinstance(part, int):
+            y -= part
+        elif isinstance(part, str):
+            y -= 20
+            content.append(f"BT /F 10 Tf 60 {y} Td ({part}) Tj ET")
+            y -= 6
+        else:
+            for row in part:
+                y -= 14
+                for c, text in enumerate(row):
+                    content.append(
+                        f"{60 + 90 * c} {y} 90 14 re S BT /F 9 Tf {63 + 90 * c} {y + 4} Td ({text}) Tj ET"
+                    )
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+        4: stream("\n".join(content).encode()),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+    }
+    return write(path, objects)
+
+
 def stock(first, count=3, more=""):
     """A table of depots whose numbers start with `first`."""
     names = ["Aldby", "Barrow", "Corley", "Denham", "Elsdon", "Formby", "Garton", "Hexham"]
@@ -480,6 +507,62 @@ def stock(first, count=3, more=""):
         [f"{names[n % 8]} {n}{more}", *(f"{first}{n:02}{c}.5" for c in range(1, 5))] for n in range(count)
     ]
     return [["Depot", "Coal", "Gas", "Peat", "Wood"], *rows]
+
+
+def test_every_unit_of_a_table_has_its_caption(tmp_path):
+    caption = "Table 3. Stocks of the northern depots in tonnes, at the end of the winter"
+    path = ruled(
+        tmp_path / "a.pdf",
+        ["The board met in May.", caption, stock(7, 36, " (a, b, c)"), "Prices rose in June."],
+    )
+    texts = [text for text in excerpts(path) if ".5" in text]
+    assert len(texts) > 2 and all(caption in text for text in texts), texts
+    assert doctwill.load(path).content.count(caption) == 1
+
+
+@pytest.mark.parametrize("above", [True, False])
+def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path, above):
+    captions = ["Table 1. Stocks in the north", "Table 2. Stocks in the south", "Table 3. Stocks in the west"]
+    tables = [stock(first, 12) for first in (1, 2, 3)]
+    parts = ["The board met in May and in June."]
+    for caption, table in zip(captions, tables, strict=True):
+        parts += [caption, 6, table] if above else [table, caption, 4]
+    texts = excerpts(ruled(tmp_path / "a.pdf", parts))
+    for first, caption in enumerate(captions, 1):
+        text = next(text for text in texts if f"{first}05{first}.5" in text or f"{first}051.5" in text)
+        assert caption in text and not any(
+            other in text.split("\n")[0] for other in captions if other != caption
+        )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Table 3 shows the stocks of the northern depots at the end of the winter.",
+        "Table 3) and the stocks of the northern depots",
+        "Table 3. Stocks of the northern depots ................ 17",
+        "The stocks of the northern depots are in table 3.",
+    ],
+)
+def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
+    path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
+    texts = [text for text in excerpts(path) if "7301.5" in text]
+    assert len(texts) == 1 and line not in texts[0]
+
+
+def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):
+    parts = ["The board met in May.", stock(1, 8), "Table 2. Stocks in the south"]
+    parts += ["The sheet of the southern depots was lost.", "Table 3. Stocks in the west", 6, stock(3, 8)]
+    texts = excerpts(ruled(tmp_path / "a.pdf", parts))
+    first, last = (next(text for text in texts if value in text) for value in ("1051.5", "3051.5"))
+    assert "Table 2." not in first and "Table 3. Stocks in the west" in last
+
+
+def test_a_caption_far_from_a_table_names_another_one(tmp_path):
+    caption = "Table 3. Stocks of the northern depots in tonnes"
+    path = ruled(tmp_path / "a.pdf", ["The board met in May.", caption, 90, stock(7, 30)])
+    texts = [text for text in excerpts(path) if "7251.5" in text]
+    assert len(texts) == 1 and caption not in texts[0]
 
 
 @pytest.mark.parametrize("angle", ["0 1 -1 0", "0 -1 1 0"])
