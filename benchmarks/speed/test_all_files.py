@@ -146,15 +146,17 @@ TIMES = {"doctwill": 1, "doctwill-ingest": 2, "tika": 3, "xberg": 0.5, "markitdo
 @pytest.fixture
 def results(tmp_path):
     """Three blocks of Word files. One was read twice, the later try with absurd times; one file was left out of the set,
-    one ran out of Docling's time, one is not given to Xberg, and one was timed again."""
+    one ran out of Docling's time, one is not given to Xberg, one is given to nobody, and one was timed again."""
     plan, facts = {}, []
     for b in ("s-docx-000", "b-docx-001", "b-docx-002"):
-        names = [f"{sha(f'{b}{i}')}.docx" for i in range(8)]
+        names = [f"{sha(f'{b}{i}')}.docx" for i in range(9 if b == "b-docx-002" else 8)]
         plan[b] = {"format": "docx", "sample": b[0] == "s", "order": cut.order("docx", 0), "files": names}
         facts += [{"sha256": n[:64], "format": "docx", "skip": []} for n in names]
     gone, late = plan["b-docx-001"]["files"][:2]
     skipped, again = plan["b-docx-002"]["files"][0], plan["s-docx-000"]["files"][0]
+    nobody = plan["b-docx-002"]["files"][-1]
     next(f for f in facts if f["sha256"] == skipped[:64])["skip"] = ["xberg"]
+    next(f for f in facts if f["sha256"] == nobody[:64])["skip"] = list(evaluate.WAYS["docx"])
     (tmp_path / "results").mkdir()
     for b, v in plan.items():
         for later in (0, 1) if b == "b-docx-002" else (0,):
@@ -165,7 +167,7 @@ def results(tmp_path):
                 start |= {"warmup": [1.0, 1.0], "warmup_not_ok": 0}
                 rows.append({"kind": "reader", "engine": e, "block": b, "starts": [start]})
                 for i, n in enumerate(v["files"], 1):
-                    if e == "xberg" and n == skipped:
+                    if n == nobody or e == "xberg" and n == skipped:
                         continue
                     ms = 10.0 * i * TIMES[e] * (1000 if later else 1)
                     r = {"kind": "row", "file": n, "format": "docx", "bytes": 1, "attempt": 1, "engine": e}
@@ -194,7 +196,9 @@ def results(tmp_path):
 
 def test_the_numbers_are_the_ones_that_were_put_in(results):
     got = evaluate.numbers(results.folder, False)
-    assert got["given"]["docx"] == 23 and got["blocks"] == got["blocks_planned"] == 3 and got["machines"] == 3
+    assert got["given"]["docx"] == 23 and got["files_in_blocks"]["docx"] == 24
+    assert sum(got["given_halves"]["docx"].values()) == 23
+    assert got["blocks"] == got["blocks_planned"] == 3 and got["machines"] == 3
     for other, times in TIMES.items():
         if other != "doctwill":
             p = got["pairs"][f"doctwill|{other}|docx"]

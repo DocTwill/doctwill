@@ -119,9 +119,11 @@ $P -I benchmarks/speed/run.py files $O-block --corpus BLOCK --warmup-corpus WARM
 ```
 
 **Rows.** [results/all-files-0.3.2](results/all-files-0.3.2) (11 MB) holds one row for each file and reader: the block,
-a running number, the half, how it ended, milliseconds, processor time, memory and characters. Beside them stand the
-blocks and the processes. The files have no names there, because their closed half is only ever seen in totals. With
-numpy, this makes every ratio, interval, time and memory number of the results page from them:
+a running number, the half, the reader, how it ended, milliseconds, processor time, memory and characters. `attempt` is
+2 for the four times that were taken again because other work ran on the machine, and `disturbed` would mark a time
+taken beside other work; none is left. Beside them stand the blocks and the processes. The files have no names there, so
+that nobody can tell from the rows which files belong to the closed half. With numpy, this makes every ratio, interval,
+time and memory number of the results page from them:
 
 ```sh
 python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.3.2 --out numbers.json
