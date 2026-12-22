@@ -14,6 +14,7 @@ pub mod images;
 pub mod paths;
 pub mod pattern_detector;
 pub mod raised;
+pub(crate) mod scopes;
 
 #[cfg(test)]
 mod form_fonts;

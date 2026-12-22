@@ -8,6 +8,7 @@ use crate::extractors::forms::{has_box, is_field, is_labels};
 use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
+use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::titles::caption;
 use regex::Regex;
@@ -1179,6 +1180,10 @@ impl MarkdownOutputConverter {
                     let mut cell_md = String::new();
                     let mut active_bold = false;
                     let mut active_italic = false;
+                    let edges = cell.spans.iter().map(|s| s.bbox.right());
+                    let edge = edges.fold(f32::MIN, f32::max);
+                    // The last run that is no blank.
+                    let mut last: Option<&TextSpan> = None;
 
                     // Order per-span emit: close-old-markers → inter-span
                     // space → open-new-markers → text. This keeps whitespace
@@ -1220,7 +1225,14 @@ impl MarkdownOutputConverter {
                             // alone and so glued tight-set word pairs like
                             // "Value"+"Aktien" -> "ValueAktien" that the main text
                             // path separates via that same boundary metadata.
-                            let has_gap = if super::spans_are_stacked(prev, span) {
+                            let on = last.is_some_and(|last| {
+                                super::spans_are_stacked(last, span)
+                                    && runs_on_below(last, span, edge)
+                            });
+                            let has_gap = if on {
+                                cell_md.truncate(cell_md.trim_end().len());
+                                false
+                            } else if super::spans_are_stacked(prev, span) {
                                 !super::divided(&prev.text, &span.text)
                             } else {
                                 super::has_horizontal_gap(prev, span) || span.split_boundary_before
@@ -1257,6 +1269,9 @@ impl MarkdownOutputConverter {
                             }
                         }
                         cell_md.push_str(&text);
+                        if !span.text.trim().is_empty() {
+                            last = Some(span);
+                        }
                     }
 
                     // Final close: CommonMark forbids whitespace adjacent
@@ -1520,7 +1535,7 @@ impl MarkdownOutputConverter {
         let mut titles = HashSet::new();
         let sizes = std::cell::OnceCell::new();
         let own = |line: &str, run: &TextSpan| {
-            let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
+            let sizes = sizes.get_or_init(|| Sizes::of(&sorted, &places));
             sizes.of_the_text(line, run)
         };
 
@@ -1545,7 +1560,7 @@ impl MarkdownOutputConverter {
                         let below = || (lines_end..sorted.len()).find(text);
                         let below = || below().map(|i| &sorted[i].span);
                         let own = |size, bold| {
-                            let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
+                            let sizes = sizes.get_or_init(|| Sizes::of(&sorted, &places));
                             sizes.most(size, bold)
                         };
                         sections::titled(runs.clone().map(|i| &sorted[i].span), below, own)
@@ -1962,6 +1977,16 @@ impl MarkdownOutputConverter {
                 })
                 .unwrap_or(true);
 
+            // Modified by DocTwill: a text without blanks has none before the first word of a line
+            // either, where the file sets it in with them.
+            if !same_line && span.span.text.trim().is_empty() {
+                let next = sorted[idx..].iter().take(8).map(|s| s.span.text.as_str());
+                let next = next.into_iter().find(|text| !text.trim().is_empty());
+                if next.is_some_and(|next| line_runs_on(&current_line, next)) {
+                    continue;
+                }
+            }
+
             // Close a soft-hyphen wrap, using the same geometry the text
             // assembler uses. §14.8.2.2.3 makes U+00AD a break offered *inside*
             // a word, and §9.4.2 leaves the glyph positions as the only evidence
@@ -2089,6 +2114,9 @@ impl MarkdownOutputConverter {
                     (span.block_id, prev.block_id),
                     (Some(a), Some(b)) if a == b
                 );
+                // Its column, a tag or a list tells that the text goes on with this line.
+                let told = same_block || goes_on || places[idx].is_none_or(|place| place.on);
+                let full = places[idx].is_none_or(|place| place.full);
                 let plain_para = current_heading_level.is_none()
                     && span_heading_level.is_none()
                     && !is_list_item_role
@@ -2282,6 +2310,8 @@ impl MarkdownOutputConverter {
                             for _ in 0..spacing.min(20) {
                                 current_line.push(' ');
                             }
+                        } else if told && full && line_runs_on(&current_line, &span.span.text) {
+                            current_line.truncate(current_line.trim_end().len());
                         } else if !current_line.trim_end().ends_with('-')
                             && !current_line.ends_with(' ')
                             && !vertical_neighbors(prev, span)
@@ -2354,9 +2384,12 @@ impl MarkdownOutputConverter {
             // for markdown output too.
             let mut text_str = String::new();
             crate::document::PdfDocument::push_span_text(&mut text_str, &span.span);
-            // Modified by DocTwill: the star of a note is no mark of emphasis.
+            // Modified by DocTwill: the star of a note is no mark of emphasis, and no more is one between two
+            // letters or digits, "45*10".
             if span.span.text_rise.abs() >= 0.1 {
                 text_str = text_str.replace('*', super::STAR_SENTINEL);
+            } else if text_str.contains('*') {
+                text_str = super::inner_stars(&text_str, super::STAR_SENTINEL);
             }
 
             // Confirmed inline footnote marker: replace the raw superscript
@@ -3118,6 +3151,96 @@ fn ellipsis(
     matches!(text, "." | "·") && dots <= MAX_DOTS && close
 }
 
+/// Whether a sign stands in formulas only. Dots, stars, dashes, bars and circled
+/// signs of formulas adorn pages as well, and a piece of a large bracket says
+/// nothing by itself.
+fn of_formula(c: char) -> bool {
+    let adorns = matches!(
+        c,
+        '−' | '∕'..='∙' | '∣'..='∦' | '∶' | '∷' | '∼' | '⊕'..='⊡' | '⋄'..='⋆' | '⋮'..='⋱'
+    );
+    let formula = matches!(
+        c,
+        '±' | '∀'..='⋿' | '⌈'..='⌋' | '⟦'..='⟯' | '⨀'..='⫿'
+    );
+    formula && !adorns
+}
+
+/// Runs before and behind a sign that are looked through for the rest of its
+/// formula. Every glyph of a formula can be a run of its own.
+const MAX_RUNS_OF_FORMULA: usize = 64;
+
+/// The runs near a sign, with the sign itself.
+fn around(sorted: &[&OrderedTextSpan], idx: usize) -> std::ops::Range<usize> {
+    idx.saturating_sub(MAX_RUNS_OF_FORMULA)..(idx + MAX_RUNS_OF_FORMULA + 1).min(sorted.len())
+}
+
+/// Whether a sign of formulas that is alone on its line, as the limit of a sum is,
+/// has another one near it. An ornament stands among words.
+fn in_company(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    around(sorted, idx).any(|at| {
+        let sign = |c: char| of_formula(c) || matches!(c, '=' | '+' | '−' | '×');
+        at != idx && sorted[at].span.text.chars().take(256).any(sign)
+    })
+}
+
+/// Whether a fraction or two rows of a matrix stand on one side of a sign: one
+/// part a little higher than the sign, one a little lower, and one of the two so
+/// close that no more than the blank of a sign lies between. The lower part of a
+/// raised fraction can have been set down to the line of its letter.
+fn beside_fraction(sorted: &[&OrderedTextSpan], idx: usize, step: isize) -> bool {
+    let sign = &sorted[idx].span;
+    let em = sign.font_size.max(1.0);
+    // The gap of the next part above and below.
+    let mut gaps = [f32::MAX; 2];
+    for run in &sorted[around(sorted, idx)] {
+        let run = &run.span;
+        let rise = (run.bbox.y - sign.bbox.y) / em;
+        if !(0.3..=1.0).contains(&rise) && !(-1.5..=-0.3).contains(&rise)
+            || !(0.6..=1.3).contains(&(run.font_size / em))
+            || run.rotation_degrees != 0.0
+            || run.text.trim().is_empty()
+        {
+            continue;
+        }
+        let gap = match step < 0 {
+            true => sign.bbox.x - run.bbox.right(),
+            false => run.bbox.x - sign.bbox.right(),
+        };
+        let least = &mut gaps[usize::from(rise < 0.0)];
+        if gap >= -0.3 * em && gap < *least {
+            *least = gap;
+        }
+    }
+    gaps[0].min(gaps[1]) <= 0.7 * em && gaps[0].max(gaps[1]) <= 8.0 * em
+}
+
+/// Whether a sign that need not be one of a formula, as "=" or a bracket, stands
+/// in one: a sign of formulas is beside it on its line, or a fraction is.
+fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let sign = &sorted[idx].span;
+    [-1, 1].into_iter().any(|step| {
+        // Signs that follow each other, as in "= −", have the fraction in common.
+        let mut at = idx;
+        for _ in 0..MAX_SIGNS_BESIDE_WORD {
+            let Some(next) = beside(sorted, sign, at, step) else {
+                break;
+            };
+            let (from, to) = (&sorted[at].span.bbox, &sorted[next].span.bbox);
+            let text = &sorted[next].span.text;
+            if text.chars().any(of_formula) {
+                return true;
+            }
+            let gap = (from.x - to.right()).max(to.x - from.right());
+            if gap > 0.7 * sign.font_size || text.chars().any(char::is_alphanumeric) {
+                break;
+            }
+            at = next;
+        }
+        beside_fraction(sorted, at, step)
+    })
+}
+
 /// Whether the signs of a span belong to the text: a sign that stands on a line
 /// with a word is read with it. An ornament stands alone on its line, or is
 /// part of a drawn row of the same sign, or stands on both sides of a page
@@ -3140,6 +3263,15 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     }
     // The mark of a note or of trade, raised at its word.
     if sign.text_rise.abs() >= 0.1 {
+        return true;
+    }
+    // The sign of a root is the tick of a form as well.
+    if text.contains('√') || text.chars().any(of_formula) && in_company(sorted, idx) {
+        return true;
+    }
+    // Dots and dashes also stand beside the lines of a slanted text, and bars beside those of a
+    // form.
+    if text.chars().all(|c| "=+−×÷<>()[]{}/".contains(c)) && in_formula(sorted, idx) {
         return true;
     }
     // A soft hyphen shows at the end of a line, behind the first half of a word.
@@ -3650,33 +3782,88 @@ fn heavy(span: &TextSpan) -> bool {
     matches!(span.font_weight, Bold | Black | ExtraBold | SemiBold)
 }
 
-/// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
-/// letters up to it and of the small ones among them, first of those that are not bold and then of
-/// those that are, and the number of the letters in each font.
+/// How many letters stand in some paragraphs, and how many of them are small ones and capitals.
+#[derive(Clone, Copy, Default)]
+struct Letters {
+    all: usize,
+    small: usize,
+    large: usize,
+    /// The squares of the letters of each paragraph, added up. They tell whether one of them has
+    /// most of the letters.
+    squares: u64,
+}
+
+impl std::ops::Add for Letters {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            all: self.all + other.all,
+            small: self.small + other.small,
+            large: self.large + other.large,
+            squares: self.squares + other.squares,
+        }
+    }
+}
+
+impl std::ops::Sub for Letters {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            all: self.all - other.all,
+            small: self.small - other.small,
+            large: self.large - other.large,
+            squares: self.squares - other.squares,
+        }
+    }
+}
+
+/// Modified by DocTwill: the sizes of the paragraphs of a page in order, each with the letters of
+/// all up to it, first of those that are not bold and then of those that are, and the number of the
+/// letters in each font. A paragraph with letters of several looks has a part for each.
 struct Sizes<'a> {
-    sizes: [Vec<(f32, usize, usize)>; 2],
+    sizes: [Vec<(f32, Letters)>; 2],
     fonts: HashMap<&'a str, usize>,
 }
 
 impl<'a> Sizes<'a> {
-    fn of(spans: &[&'a OrderedTextSpan]) -> Self {
-        let mut sizes = [Vec::new(), Vec::new()];
+    fn of(spans: &[&'a OrderedTextSpan], places: &[Option<Place>]) -> Self {
+        let mut sizes = [Vec::<(f32, Letters)>::new(), Vec::new()];
         let mut fonts = HashMap::new();
-        for run in spans {
+        // The weight of the letters before a run in its paragraph.
+        let mut before = None;
+        for (run, place) in spans.iter().zip(places) {
             let run = &run.span;
-            let letters = run.text.chars().filter(|c| c.is_alphabetic());
-            let (count, small) = letters.fold((0, 0), |(count, small), c| {
-                (count + 1, small + usize::from(c.is_lowercase()))
-            });
-            sizes[usize::from(heavy(run))].push((run.font_size, count, small));
-            *fonts.entry(font(run)).or_default() += count;
+            if place.is_some_and(|place| !place.on) {
+                before = None;
+            }
+            let mut own = Letters::default();
+            for c in run.text.chars().filter(|c| c.is_alphabetic()) {
+                own.all += 1;
+                own.small += usize::from(c.is_lowercase());
+                own.large += usize::from(c.is_uppercase());
+            }
+            if own.all == 0 {
+                continue;
+            }
+            *fonts.entry(font(run)).or_default() += own.all;
+            let sizes = &mut sizes[usize::from(heavy(run))];
+            let same = before.replace(heavy(run)) == Some(heavy(run));
+            let size = run.font_size;
+            let alike = |last: f32| size <= LIKE * last && last <= LIKE * size;
+            match sizes.last_mut().filter(|(last, _)| same && alike(*last)) {
+                Some((_, part)) => *part = *part + own,
+                None => sizes.push((size, own)),
+            }
         }
         for sizes in &mut sizes {
             sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let (mut all, mut small) = (0, 0);
-            for (_, count, few) in sizes {
-                (all, small) = (all + *count, small + *few);
-                (*count, *few) = (all, small);
+            let mut sum = Letters::default();
+            for (_, part) in sizes {
+                part.squares = (part.all as u64).pow(2);
+                sum = sum + *part;
+                *part = sum;
             }
         }
         Self { sizes, fonts }
@@ -3684,48 +3871,48 @@ impl<'a> Sizes<'a> {
 
     /// How many letters are smaller than `size`.
     fn up_to(&self, size: f32) -> usize {
-        self.sizes.iter().map(|s| below(s, size).0).sum()
+        self.sizes.iter().map(|s| below(s, size).all).sum()
     }
 
-    /// How many letters are about as large as `size` and as bold, and how many small ones are among
-    /// them.
-    fn alike(&self, size: f32, bold: bool) -> (usize, usize) {
+    /// The letters that are about as large as `size` and as bold.
+    fn alike(&self, size: f32, bold: bool) -> Letters {
         let same = &self.sizes[usize::from(bold)];
-        let (to, from) = (below(same, LIKE * size), below(same, size / LIKE));
-        (to.0 - from.0, to.1 - from.1)
+        below(same, LIKE * size) - below(same, size / LIKE)
     }
 
     /// Whether most of the page is about as large as `size` and as bold.
     fn most(&self, size: f32, bold: bool) -> bool {
-        2 * self.alike(size, bold).0 > self.up_to(f32::INFINITY)
+        2 * self.alike(size, bold).all > self.up_to(f32::INFINITY)
     }
 
     /// Whether a line has the letters of the text of its page: most of the page is as large and as
-    /// bold, and most of that stands in other lines. The text of a slide or of a page of a newspaper
-    /// can be larger than that of the other pages, and bold. `run` is one of the line. A font that few
-    /// letters have sets it apart, unless it is an italic one, as that of a caption, and so do
-    /// capitals where the text has small letters.
+    /// bold, and no paragraph has nearly all of that. So the lines of one look are titles all or
+    /// none. The text of a slide or of a page of a newspaper can be larger than that of the other
+    /// pages, and bold. `run` is one of the line. A font that few letters have sets it apart, unless
+    /// it is an italic one, as that of a caption, and so do capitals where the text has small letters.
     fn of_the_text(&self, line: &str, run: &TextSpan) -> bool {
         let [all, least] = [f32::INFINITY, LIKE * run.font_size].map(|size| self.up_to(size));
-        let (alike, small) = self.alike(run.font_size, heavy(run));
-        let letters = alphabetic(line);
-        let rest = alike - alike.min(letters);
-        // The few lines of a cover are its title, in the same letters or not.
-        let more = all > least || rest > paragraphs::TITLE;
+        let alike = self.alike(run.font_size, heavy(run));
+        // The longest of two has less than four fifths of the letters.
+        let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares;
+        // Where nothing is larger, the page is a cover if it has few letters or only capitals.
+        let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
+        let more = all > least || !cover;
         // A short form in capitals is a word as any other.
-        let capitals =
-            letters > 3 && line.contains(char::is_uppercase) && !line.contains(char::is_lowercase);
+        let capitals = alphabetic(line) > 3
+            && line.contains(char::is_uppercase)
+            && !line.contains(char::is_lowercase);
         let font = self.fonts.get(font(run)).copied().unwrap_or(0);
-        let other = 4 * font < alike && alphabetic(&run.text) > 0 && !run.is_italic;
-        let apart = other || capitals && 2 * small > alike;
-        2 * alike > all && 2 * rest >= alike && more && !apart
+        let other = 4 * font < alike.all && alphabetic(&run.text) > 0 && !run.is_italic;
+        let apart = other || capitals && 2 * alike.small > alike.all;
+        2 * alike.all > all && several && more && !apart
     }
 }
 
-/// The letters of the sizes below `size`, and the small ones among them.
-fn below(sizes: &[(f32, usize, usize)], size: f32) -> (usize, usize) {
+/// The letters of the paragraphs that are smaller than `size`.
+fn below(sizes: &[(f32, Letters)], size: f32) -> Letters {
     let last = sizes.partition_point(|s| s.0 < size).checked_sub(1);
-    last.map_or((0, 0), |last| (sizes[last].1, sizes[last].2))
+    last.map_or(Letters::default(), |last| sizes[last].1)
 }
 
 /// The name of the font of a run without the letters that tell the parts of a font apart.

@@ -4,8 +4,9 @@
 use crate::encryption::EncryptionHandler;
 use crate::error::{Error, Result};
 use crate::extractors::raised::Scripts;
+use crate::extractors::scopes::Key;
 use crate::layout::{slanted::body_len, slanted_lines, TextChar, TextSpan};
-use crate::object::{Object, ObjectRef};
+use crate::object::{Held, Object, ObjectRef};
 use crate::parser::parse_object;
 
 use crate::pipeline::{
@@ -891,6 +892,9 @@ pub struct PdfDocument {
     /// (reference and rounded CTM) also checks the inherited font on reuse.
     pub(crate) xobject_spans_cache:
         Mutex<BoundedEntryCache<(ObjectRef, [i64; 6]), crate::extractors::text::FormSpans>>,
+    /// Modified by DocTwill: the work on forms that single pages may do, and the
+    /// pages on which a form was left out since they had none left.
+    form_work: Mutex<(HashMap<usize, usize>, HashSet<usize>)>,
     /// LRU cache of decompressed page content streams, keyed by page index.
     page_content_cache: Mutex<crate::cache::PageContents>,
     /// Contents of pages from before an update (see [`Self::take_over`]).
@@ -1648,6 +1652,7 @@ impl PdfDocument {
             xobject_text_free_cache: Mutex::new(HashSet::new()),
             xobject_stream_cache: Mutex::new(HashMap::new()),
             xobject_stream_cache_bytes: AtomicUsize::new(0),
+            form_work: Mutex::default(),
             xobject_spans_cache: Mutex::new(BoundedEntryCache::new(
                 DEFAULT_XOBJECT_CACHE_MAX_ENTRIES,
             )),
@@ -2241,6 +2246,33 @@ impl PdfDocument {
                 Ok(_) => false,
                 Err(_) => true,
             }
+    }
+
+    /// Let a page do this much work on the forms that it draws (see
+    /// [`FORM_WORK`](crate::extractors::text::FORM_WORK)), if that is more than
+    /// every page may do.
+    pub fn allow_forms(&self, page: usize, work: usize) {
+        self.form_work.lock_or_recover().0.insert(page, work);
+    }
+
+    /// The same for all pages of a document that has them too.
+    pub fn allow_same_forms(&self, other: &Self) {
+        let work = other.form_work.lock_or_recover().0.clone();
+        self.form_work.lock_or_recover().0 = work;
+    }
+
+    pub(crate) fn form_work(&self, page: usize) -> Option<usize> {
+        self.form_work.lock_or_recover().0.get(&page).copied()
+    }
+
+    pub(crate) fn leave_out_forms(&self, page: usize) {
+        self.form_work.lock_or_recover().1.insert(page);
+    }
+
+    /// Whether the text of a page that was read is not whole, since its forms
+    /// were more work than the page may do.
+    pub fn left_out_forms(&self, page: usize) -> bool {
+        self.form_work.lock_or_recover().1.contains(&page)
     }
 
     /// The content of a form, if a reader has unpacked it already.
@@ -7513,6 +7545,10 @@ impl PdfDocument {
             return false; // Different lines - no space needed
         }
 
+        if let Some(on) = crate::text::ideographs::runs_on(prev, current) {
+            return !on;
+        }
+
         // CJK scripts (Chinese, Japanese, Korean) do not use spaces between
         // words. If both the tail of prev and the head of current are CJK characters,
         // inserting a space would produce incorrect tokenisation.
@@ -8942,6 +8978,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: None,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -17498,6 +17535,7 @@ impl PdfDocument {
                 rtl_painted: None,
                 rtl_place: w.rtl_place,
                 rtl_glyphs: None,
+                blank_before: None,
                 mirrored: false,
                 page_rotation_applied: 0,
                 is_invisible: false,
@@ -17531,11 +17569,10 @@ impl PdfDocument {
         use crate::extractors::paths::FillRule;
         use crate::layout::Color;
 
-        let xobject_ref =
-            match extractor.resolve_xobject_ref(name, |ref_obj| self.load_object(ref_obj)) {
-                Some(r) => r,
-                None => return Ok(()),
-            };
+        let xobject_ref = match extractor.resolve_xobject_ref(name, self) {
+            Some(r) => r,
+            None => return Ok(()),
+        };
 
         // Cycle detection
         if !extractor.can_process_xobject(xobject_ref) {
@@ -17544,7 +17581,7 @@ impl PdfDocument {
         extractor.push_xobject(xobject_ref);
 
         // Load XObject
-        let xobject = match self.load_object(xobject_ref) {
+        let xobject = match self.shared_object(xobject_ref) {
             Ok(obj) => obj,
             Err(e) => {
                 extractor.pop_xobject_failed();
@@ -17680,17 +17717,10 @@ impl PdfDocument {
         // parent scope can pick up unrelated sibling forms with colliding
         // names, which turns sibling Form XObjects into a cross-recursive tree
         // (O(N!) traversals and unbounded path accumulation).
-        let saved_scope = if let Some(xobj_resources) = xobject_dict.get("Resources") {
-            let resolved = if let Some(res_ref) = xobj_resources.as_reference() {
-                self.load_object(res_ref)
-                    .unwrap_or_else(|_| xobj_resources.clone())
-            } else {
-                xobj_resources.clone()
-            };
-            Some(extractor.swap_resources(Some(resolved)))
-        } else {
-            None
-        };
+        let saved_scope = xobject_dict.get("Resources").map(|own| {
+            let resolved = || self.resolve_object(own).unwrap_or_else(|_| own.clone());
+            extractor.swap_resources(Key::of(xobject_ref, own), resolved)
+        });
 
         // Remember the marked-content nesting depth on entry so we can drop
         // anything this XObject leaves unbalanced (see truncate below).
@@ -17986,6 +18016,15 @@ impl PdfDocument {
             self.load_object(ref_val)
         } else {
             Ok(obj.clone())
+        }
+    }
+
+    /// Modified by DocTwill: the same without a copy, for those who only look
+    /// at it.
+    pub fn held<'a>(&self, object: &'a Object) -> Result<Held<'a>> {
+        match object.as_reference() {
+            Some(id) => self.shared_object(id).map(Held::Shared),
+            None => Ok(Held::Here(object)),
         }
     }
 
@@ -20208,16 +20247,10 @@ impl PdfDocument {
 
         let content_data = self.cached_page_content(page_index)?;
 
-        let resources = match page_dict.get("Resources") {
-            Some(res) => {
-                if let Some(ref_obj) = res.as_reference() {
-                    Some(self.load_object(ref_obj)?)
-                } else {
-                    Some(res.clone())
-                }
-            }
-            None => None,
-        };
+        // Modified by DocTwill: nothing is copied to be read. A page can draw
+        // a form a hundred thousand times, and name thousands of others.
+        let resources = page_dict.get("Resources").map(|own| self.held(own));
+        let resources = resources.transpose()?;
 
         let operators = if may_draw_pictures(&content_data) {
             match parse_content_stream_images_only(&content_data) {
@@ -20230,27 +20263,13 @@ impl PdfDocument {
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
         let scope = std::cell::OnceCell::new();
-        let cs_map = self.scope_color_spaces(&scope, resources.as_ref());
+        let cs_map = self.scope_color_spaces(&scope, resources.as_deref());
 
         // Pre-resolve the XObject dictionary once
-        let xobject_dict = if let Some(ref res) = resources {
-            if let Some(res_dict) = res.as_dict() {
-                if let Some(xobj_entry) = res_dict.get("XObject") {
-                    let resolved = if let Some(ref_obj) = xobj_entry.as_reference() {
-                        self.load_object(ref_obj)?
-                    } else {
-                        xobj_entry.clone()
-                    };
-                    resolved.as_dict().cloned()
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let names = resources.as_deref().and_then(Object::as_dict);
+        let names = names.and_then(|entries| entries.get("XObject"));
+        let names = names.map(|names| self.held(names)).transpose()?;
+        let xobject_dict = names.as_deref().and_then(Object::as_dict);
 
         let mut handles = Vec::new();
         let mut ctm_stack = vec![crate::content::Matrix::identity()];
@@ -20276,7 +20295,7 @@ impl PdfDocument {
                     }
                 }
                 Operator::Do { name } => {
-                    if let Some(ref xobj_dict_map) = xobject_dict {
+                    if let Some(xobj_dict_map) = xobject_dict {
                         let ctm = ctm_stack
                             .last()
                             .copied()
@@ -20284,7 +20303,7 @@ impl PdfDocument {
                         if let Ok(mut more) = self.collect_handles_from_do(
                             &name,
                             xobj_dict_map,
-                            resources.as_ref(),
+                            resources.as_deref(),
                             &scope,
                             ctm,
                             &mut paint_order,
@@ -20337,11 +20356,7 @@ impl PdfDocument {
         };
 
         let xobject_ref_opt = xobject_ref_obj.as_reference();
-        let xobject = if let Some(ref_obj) = xobject_ref_opt {
-            self.load_object(ref_obj)?
-        } else {
-            xobject_ref_obj.clone()
-        };
+        let xobject = self.held(xobject_ref_obj)?;
         let xobj_dict = match xobject.as_dict() {
             Some(d) => d,
             None => return Ok(Vec::new()),
@@ -20378,7 +20393,7 @@ impl PdfDocument {
                     self.collect_image_handles_from_form_xobject(
                         ref_obj,
                         &xobject,
-                        parent_res,
+                        (parent_res, xobject_dict),
                         ctm,
                         paint_order,
                         xobject_stack,
@@ -20408,7 +20423,7 @@ impl PdfDocument {
         &'s self,
         xobject_ref: crate::object::ObjectRef,
         xobject: &Object,
-        parent_resources: &Object,
+        (parent_resources, parent_xobjects): (&Object, &HashMap<String, Object>),
         parent_ctm: crate::content::Matrix,
         paint_order: &mut usize,
         xobject_stack: &mut Vec<crate::object::ObjectRef>,
@@ -20433,30 +20448,16 @@ impl PdfDocument {
         };
 
         // Form's own Resources (fallback to the parent's resources if absent).
-        let form_resources = if let Some(form_res) = xobj_dict.get("Resources") {
-            if let Some(ref_obj) = form_res.as_reference() {
-                self.load_object(ref_obj)?
-            } else {
-                form_res.clone()
-            }
-        } else {
-            parent_resources.clone()
-        };
+        let own = xobj_dict.get("Resources").map(|own| self.held(own));
+        let own = own.transpose()?;
 
         // Pre-resolve the XObject dictionary for *this* Form's Resources.
-        let form_xobject_dict = if let Some(res_dict) = form_resources.as_dict() {
-            if let Some(xobj_entry) = res_dict.get("XObject") {
-                let resolved = if let Some(ref_obj) = xobj_entry.as_reference() {
-                    self.load_object(ref_obj)?
-                } else {
-                    xobj_entry.clone()
-                };
-                resolved.as_dict().cloned()
-            } else {
-                None
-            }
-        } else {
-            None
+        let names = own.as_deref().and_then(Object::as_dict);
+        let names = names.and_then(|entries| entries.get("XObject"));
+        let names = names.map(|names| self.held(names)).transpose()?;
+        let (form_resources, form_xobject_dict) = match &own {
+            Some(own) => (&**own, names.as_deref().and_then(Object::as_dict)),
+            None => (parent_resources, Some(parent_xobjects)),
         };
 
         // Form's own transformation matrix (default identity).
@@ -20538,7 +20539,7 @@ impl PdfDocument {
                 }
 
                 Operator::Do { name } => {
-                    if let Some(ref xobj_d) = form_xobject_dict {
+                    if let Some(xobj_d) = form_xobject_dict {
                         let current_ctm = ctm_stack
                             .last()
                             .copied()
@@ -20546,7 +20547,7 @@ impl PdfDocument {
                         if let Ok(mut more) = self.collect_handles_from_do(
                             &name,
                             xobj_d,
-                            Some(&form_resources),
+                            Some(form_resources),
                             &scope,
                             current_ctm,
                             paint_order,
@@ -20562,7 +20563,7 @@ impl PdfDocument {
                         .last()
                         .copied()
                         .unwrap_or_else(crate::content::Matrix::identity);
-                    let cs_map = self.scope_color_spaces(&scope, Some(&form_resources));
+                    let cs_map = self.scope_color_spaces(&scope, Some(form_resources));
                     if let Some(h) = image_handle_from_inline(
                         self,
                         &dict,

@@ -228,6 +228,7 @@ impl Labels {
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
         }
+        let expanded = old::expand(&mut doc);
         let withheld = old::conceal(&mut doc);
         self.conflict = withheld.is_none() && old::may_hide(&doc);
         let withheld = withheld.unwrap_or_default();
@@ -238,7 +239,7 @@ impl Labels {
             said.map(|(props, first)| guesses::Said::of(props, *first))
                 .collect(),
         );
-        if language.is_some() || withheld.any {
+        if language.is_some() || expanded || withheld.any {
             self.text = Some((doc, withheld));
         }
     }

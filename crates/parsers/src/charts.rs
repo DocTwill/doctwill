@@ -14,7 +14,7 @@ pub(crate) use office::{Exchange, StandIns};
 pub(crate) use sheets::Sheets;
 
 use crate::{
-    display::{self, Style},
+    display::{self, Style, decoded},
     sheet_media::links,
     visibility::flagged,
 };
@@ -301,7 +301,7 @@ impl<'a> Formats<'a> {
             return None;
         }
         let style = self.parsed.entry(code);
-        let style = style.or_insert_with(|| Style::new(code, None));
+        let style = style.or_insert_with(|| Style::new(&decoded(code), None));
         Some(&*style).filter(|style| !matches!(style, Style::General))
     }
 

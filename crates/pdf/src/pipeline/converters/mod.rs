@@ -29,6 +29,7 @@ use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
+use crate::text::ideographs::runs_on;
 
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
@@ -605,6 +606,9 @@ pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
         if matches!((p, c), ('\u{AC00}'..='\u{D7A3}', '\u{AC00}'..='\u{D7A3}')) {
             return gap > threshold;
         }
+        if let Some(on) = runs_on(prev, current) {
+            return !on;
+        }
         let p_cjk = is_cjk_char(p);
         let c_cjk = is_cjk_char(c);
         if (p_cjk || is_fullwidth_or_math_op(p)) && (c_cjk || is_fullwidth_or_math_op(c)) {
@@ -804,6 +808,23 @@ pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
 /// text of a page is put together. A heading loses its emphasis, but not the
 /// mark of its note. No text has this character: it is none of Unicode.
 pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
+
+/// Modified by DocTwill: a text with another sign for each single star between two letters or digits,
+/// "45*10". Such a star is no mark of emphasis.
+pub fn inner_stars(text: &str, sign: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    let mut signs = text.chars().peekable();
+    while let Some(c) = signs.next() {
+        let letters = [before, signs.peek().copied()];
+        match c == '*' && letters.iter().all(|c| c.is_some_and(char::is_alphanumeric)) {
+            true => out.push_str(sign),
+            false => out.push(c),
+        }
+        before = Some(c);
+    }
+    out
+}
 
 /// Post-process rendered text to merge key-value pairs that were split across
 /// lines due to column-based reading order.
