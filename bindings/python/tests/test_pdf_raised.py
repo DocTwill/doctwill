@@ -79,6 +79,10 @@ def read(tmp_path, *content):
         ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup> Department of History"),
         ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
         ([body(b"the loss V"), down(b"out"), body(b" is")], "the loss V<sub>out</sub> is"),
+        (
+            [body(b"the tRNA"), up(b"His"), body(b" and Kup"), down(b"DMR_40"), body(b" of")],
+            "the tRNA<sup>His</sup> and Kup<sub>DMR_40</sub> of",
+        ),
         # a word of its own keeps its blank
         ([body(b"Ann Smith"), up(b"Director", 8, 3), body(b" of")], "Ann Smith <sup>Director</sup> of"),
     ],
@@ -93,6 +97,7 @@ def read(tmp_path, *content):
         "before",
         "apart",
         "index",
+        "words",
         "title",
     ],
 )

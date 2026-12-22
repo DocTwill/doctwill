@@ -239,7 +239,7 @@ use std::sync::{Arc, Weak};
 #[path = "drop_initial.rs"]
 mod drop_initial;
 #[path = "scripts.rs"]
-pub(super) mod scripts;
+mod scripts;
 
 /// Source of a space decision in the unified pipeline.
 ///

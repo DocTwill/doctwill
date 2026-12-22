@@ -10,7 +10,7 @@
 //! are: a wrong mark is worse than none.
 use crate::pdf_stars::Stars;
 use doctwill_core::{Block, Document, Kind, Source, scripts};
-use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
+use doctwill_pdf::extractors::raised::{Script, Scripts, letters, plain, unseen};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
@@ -611,9 +611,8 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
             return None;
         }
         // The space right before the run goes, but none inside the signs and
-        // none before a word: "TERT High", "Ann Smith Director".
-        let own = content[text.clone()].trim_start_matches('*');
-        if !own_word(&content[..word], std::iter::once(own)) {
+        // none before a title.
+        if !title(&content[..word], content[text.clone()].trim_start_matches('*')) {
             let blank = blank.trim_end_matches(|c| filler(c) && !unseen(c));
             space = word + blank.trim_end_matches(unseen).len()..word + blank.len();
         }
@@ -624,6 +623,16 @@ fn mark(content: &str, run: &Script, word: usize, text: Range<usize>) -> Option<
         raised: run.raised,
         cut: (0, 0),
     })
+}
+
+/// Whether a small word is one of its own beside the word before it, as the
+/// title behind a name is, "Ann Smith Director": it begins with a capital
+/// behind small letters. All others belong to the word: tRNA^His, TAC_DPPH.
+fn title(before: &str, own: &str) -> bool {
+    let small = |c: Option<char>| c.is_some_and(char::is_lowercase);
+    let (mut word, mut own) = (before.chars().rev(), own.chars());
+    let capital = own.next().is_some_and(char::is_uppercase);
+    capital && small(own.next()) && small(own.next()) && small(word.next()) && small(word.next())
 }
 
 /// Write the marks into the content, and move the blocks with it.
