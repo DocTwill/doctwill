@@ -6,9 +6,16 @@
 //! text, the tables, the search passages and the pages drawn for OCR agree. A
 //! form can show elsewhere what it hides here, so the page gets a copy of it
 //! under a new name.
+//!
+//! The text of a field or a note stands in its entries and once more in its
+//! appearance. If a part of the appearance is hidden, a stamp that looks the
+//! same takes its place. It has no text but that of its appearance.
 use super::{pdf_update::Update, services::Session};
 use doctwill_core::{Builder, cancel, quietly};
-use doctwill_pdf::{PdfDocument, ShownForm, ShownPage, object::Object};
+use doctwill_pdf::{
+    PdfDocument, ShownForm, ShownPage,
+    object::{Object, ObjectRef},
+};
 
 /// Entries that describe the data of a stream as the file holds it.
 const DATA: [&str; 7] = [
@@ -108,6 +115,11 @@ fn replaced(
             let resources = with(&mut update, shown.resources, shown.forms)?;
             page.insert("Resources".into(), resources);
         }
+        if !shown.notes.is_empty() {
+            let notes = pdf.resolve_object(page.get("Annots")?).ok()?;
+            let notes = stamped(&mut update, notes, shown.notes)?;
+            page.insert("Annots".into(), notes);
+        }
         update.replace(ids[index], &Object::Dictionary(page));
     }
     update.open(pages)
@@ -123,23 +135,58 @@ fn with(update: &mut Update, resources: Object, forms: Vec<ShownForm>) -> Option
     else {
         return None;
     };
-    for form in forms {
-        let Object::Stream { mut dict, .. } = update.pdf.load_object(form.source).ok()? else {
-            return None;
-        };
-        for key in DATA {
-            dict.remove(key);
-        }
-        if !form.forms.is_empty() {
-            let resources = with(update, form.resources, form.forms)?;
-            dict.insert("Resources".into(), resources);
-        }
-        let id = update.add(&Object::Stream {
-            dict,
-            data: form.content.into(),
-        });
-        drawn.insert(form.name, Object::Reference(id));
+    for mut form in forms {
+        let name = std::mem::take(&mut form.name);
+        drawn.insert(name, Object::Reference(written(update, form)?));
     }
     resources.insert("XObject".into(), Object::Dictionary(drawn));
     Some(Object::Dictionary(resources))
+}
+
+fn written(update: &mut Update, form: ShownForm) -> Option<ObjectRef> {
+    let Object::Stream { mut dict, .. } = update.pdf.load_object(form.source).ok()? else {
+        return None;
+    };
+    for key in DATA {
+        dict.remove(key);
+    }
+    if !form.forms.is_empty() {
+        let resources = with(update, form.resources, form.forms)?;
+        dict.insert("Resources".into(), resources);
+    }
+    Some(update.add(&Object::Stream {
+        dict,
+        data: form.content.into(),
+    }))
+}
+
+/// The annotations of a page with stamps in the place of some. Without an
+/// appearance nothing is left of one.
+fn stamped(
+    update: &mut Update,
+    notes: Object,
+    changed: Vec<(usize, Option<ShownForm>)>,
+) -> Option<Object> {
+    let Object::Array(mut notes) = notes else {
+        return None;
+    };
+    for (index, look) in changed.into_iter().rev() {
+        let note = update.pdf.resolve_object(notes.get(index)?).ok()?;
+        let Some(look) = look else {
+            notes.remove(index);
+            continue;
+        };
+        let look = Object::Reference(written(update, look)?);
+        let kept = ["Rect", "F", "OC"].into_iter();
+        let kept = kept.filter_map(|key| Some((key, note.as_dict()?.get(key)?.clone())));
+        let own = [
+            ("Type", Object::Name("Annot".into())),
+            ("Subtype", Object::Name("Stamp".into())),
+            ("AP", Object::Dictionary([("N".into(), look)].into())),
+        ];
+        let stamp = kept.chain(own).map(|(key, value)| (key.into(), value));
+        let stamp = update.add(&Object::Dictionary(stamp.collect()));
+        notes[index] = Object::Reference(stamp);
+    }
+    Some(Object::Array(notes))
 }

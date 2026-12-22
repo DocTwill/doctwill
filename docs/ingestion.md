@@ -298,6 +298,8 @@ The reader follows the drawing of each page and leaves out text that is
 - cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
 - smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, over letters that are drawn as lines, or on a page that shows nothing else.
 
+Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing.
+
 What the drawing alone does not tell counts as shown. Light text over a photo is read even where the photo is as light as the text, and so is text under a picture, as in a scan that lies over its words. If a drawing is too large to follow to its end, text that may be hidden is left out, and the warning `Page 3: the drawing is too large to tell which text shows.` says so. A page that cannot be written again without its hidden text is not read, also with a warning.
 
 ### Worksheets that are damaged in places

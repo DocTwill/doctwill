@@ -17,6 +17,10 @@
 //! mode 3) are the text layer of a scan where one of these lies at their place,
 //! where the letters are drawn as lines, or where the page shows nothing else,
 //! as after its pictures were taken out. Elsewhere nothing shows them.
+//!
+//! Annotations are drawn over the content of the page. A black box laid over a
+//! name hides it, and the value of a field is as hidden as the glyphs of its
+//! appearance.
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::extractors::text::spaced_script;
@@ -30,8 +34,9 @@ use crate::optional_content::{
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
 use memchr::memmem;
+use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
-use shape::{bands, cells, count_cells, on, outline, Area, Clip, Grid, Point, Shape};
+use shape::{bands, cells, corners, count_cells, on, outline, Area, Clip, Grid, Point, Shape};
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -39,6 +44,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod notes;
 mod scan;
 mod shape;
 
@@ -72,6 +78,9 @@ pub struct ShownPage {
     pub resources: Object,
     /// Forms that the new content draws.
     pub forms: Vec<ShownForm>,
+    /// Annotations with hidden text: their places in the list of the page, in
+    /// order, and their appearances without that text. None without one.
+    pub notes: Vec<(usize, Option<ShownForm>)>,
     /// How many strings were left out, in whole or in part.
     pub withheld: usize,
     /// The drawing is too large to tell which text shows. Text that may be
@@ -81,7 +90,8 @@ pub struct ShownPage {
 
 /// A form without the text that it does not show at one of its places.
 pub struct ShownForm {
-    /// A name that the resources around it do not have.
+    /// A name that the resources around it do not have. Empty for the
+    /// appearance of an annotation.
     pub name: String,
     /// The form as the file holds it.
     pub source: ObjectRef,
@@ -94,15 +104,17 @@ impl PdfDocument {
     /// The page without the text that it does not show, or `None` when all of
     /// its text shows.
     pub fn shown_page(&self, page: usize) -> Option<ShownPage> {
-        let content = self.cached_page_content(page).ok()?;
-        if memmem::find(&content, b"BT").is_none() && memmem::find(&content, b"Do").is_none() {
+        let content = self.cached_page_content(page).unwrap_or_default();
+        let entries = self.get_page(page).ok()?;
+        let drawings = drawings(self, &entries);
+        let without = |op: &[u8]| memmem::find(&content, op).is_none();
+        if drawings.is_empty() && without(b"BT") && without(b"Do") {
             return None;
         }
-        let resources = self.get_page_resources(page).ok()?;
+        let resources = self.get_page_resources(page).unwrap_or(Object::Null);
         let (x0, y0, x1, y1) = self.get_page_visible_box(page).ok()?;
         let area = Area([x0, y0, x1, y1]);
-        let unit = self.get_page(page).ok();
-        let unit = unit.and_then(|page| number(page.as_dict()?.get("UserUnit")?));
+        let unit = entry(self, &entries, "UserUnit").as_ref().and_then(number);
         let unit = unit.filter(|unit| *unit > 0.0).unwrap_or(1.0);
         let scope = Rc::new(Scope::new(resources, None));
         let read = |traced: Option<Vec<Point>>| {
@@ -111,12 +123,13 @@ impl PdfDocument {
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
                 scope: Rc::clone(&scope),
-                drawn: None,
+                drawn: Drawn::Page,
             });
             walk.read(0, State::new(area), 0);
             walk
         };
-        let walk = read(None);
+        let mut walk = read(None);
+        walk.annotate(&drawings);
         let traced = match walk.asks_for_lines() {
             true => read(Some(Vec::new())).traced,
             false => None,
@@ -437,6 +450,22 @@ fn number(object: &Object) -> Option<f32> {
         Object::Real(v) => Some(*v as f32),
         _ => None,
     }
+}
+
+/// The numbers of an array.
+fn parts(doc: &PdfDocument, list: &Object) -> Option<Vec<f32>> {
+    let list = doc.resolve_object(list).ok()?;
+    let value = |part: &Object| number(&doc.resolve_object(part).ok()?);
+    list.as_array()?.iter().map(value).collect()
+}
+
+/// The matrix of a form.
+fn matrix(doc: &PdfDocument, form: &Object) -> Option<Matrix> {
+    let found = parts(doc, &entry(doc, form, "Matrix")?)?;
+    let &[a, b, c, d, e, f] = &found[..] else {
+        return None;
+    };
+    Some(Matrix { a, b, c, d, e, f })
 }
 
 fn space(doc: &PdfDocument, object: &Object) -> Option<Space> {
@@ -789,12 +818,23 @@ impl State {
     }
 }
 
-/// A content stream as it is drawn, on the page or by a form.
+/// A content stream as it is drawn.
 struct Frame {
     content: Arc<Vec<u8>>,
     scope: Rc<Scope>,
+    drawn: Drawn,
+}
+
+/// What a content stream belongs to.
+#[derive(Clone)]
+enum Drawn {
+    Page,
     /// The form, the frame that draws it, and the operands of `Do` there.
-    drawn: Option<(ObjectRef, usize, Range<usize>)>,
+    Form(ObjectRef, usize, Range<usize>),
+    /// The appearance of an annotation.
+    Note(ObjectRef),
+    /// What a viewer makes up for an annotation without one.
+    Made,
 }
 
 #[derive(Clone, Copy)]
@@ -976,6 +1016,7 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
+    notes: Vec<Note>,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1004,6 +1045,7 @@ impl<'d> Walk<'d> {
             runs: Vec::new(),
             known: 0,
             replaced: Vec::new(),
+            notes: Vec::new(),
             last: None,
             off: 0,
             traced: None,
@@ -1689,25 +1731,31 @@ impl<'d> Walk<'d> {
         if dict.get("Subtype").and_then(Object::as_name) != Some("Form") {
             return self.picture(state);
         }
-        if depth >= DEPTH {
-            return;
+        if depth < DEPTH {
+            let drawn = Drawn::Form(id, frame, operands);
+            self.form(id, &form, state.clone(), drawn, Some(scope), depth);
         }
-        let Some(content) = form_content(doc, &form, id) else {
+    }
+
+    /// Follow a form as it is drawn in a state.
+    fn form(
+        &mut self,
+        id: ObjectRef,
+        form: &Object,
+        mut inner: State,
+        drawn: Drawn,
+        outer: Option<Rc<Scope>>,
+        depth: usize,
+    ) {
+        let doc = self.doc;
+        let (Some(dict), Some(content)) = (form.as_dict(), form_content(doc, form, id)) else {
             return;
         };
-        let list = |key| {
-            let list = entry(doc, &form, key)?;
-            let value = |v: &Object| number(&doc.resolve_object(v).ok()?);
-            list.as_array()?
-                .iter()
-                .map(value)
-                .collect::<Option<Vec<_>>>()
-        };
-        let mut inner = state.clone();
-        if let Some(&[a, b, c, d, e, f]) = list("Matrix").as_deref() {
-            inner.matrix = Matrix { a, b, c, d, e, f }.multiply(&inner.matrix);
+        if let Some(own) = matrix(doc, form) {
+            inner.matrix = own.multiply(&inner.matrix);
         }
-        if let Some(&[x0, y0, x1, y1]) = list("BBox").as_deref() {
+        let bounds = entry(doc, form, "BBox").and_then(|bounds| parts(doc, &bounds));
+        if let Some(&[x0, y0, x1, y1]) = bounds.as_deref() {
             let sides = corners(Area([x0, y0, x1, y1])).into_iter();
             let line = sides.map(|p| on(&inner.matrix, p)).collect();
             inner.clip.add(Shape::new(vec![line], false));
@@ -1719,10 +1767,10 @@ impl<'d> Walk<'d> {
             (inner.fill_alpha, inner.stroke_alpha) = (1.0, 1.0);
             (inner.mixed, inner.masked) = (false, false);
         }
-        let scope = match entry(doc, &form, "Resources") {
-            None => scope,
-            Some(own) => {
-                let new = || Rc::new(Scope::new(own, Some(scope)));
+        let scope = match (entry(doc, form, "Resources"), outer) {
+            (None, Some(outer)) => outer,
+            (own, outer) => {
+                let new = || Rc::new(Scope::new(own.unwrap_or(Object::Null), outer));
                 Rc::clone(self.scopes.entry(id).or_insert_with(new))
             }
         };
@@ -1730,7 +1778,7 @@ impl<'d> Walk<'d> {
         self.frames.push(Frame {
             content,
             scope,
-            drawn: Some((id, frame, operands)),
+            drawn,
         });
         let last = self.last.take();
         self.read(index, inner, depth + 1);
@@ -1821,7 +1869,15 @@ impl<'d> Walk<'d> {
         let layer = self.runs.iter().any(|run| run.layer);
         let lines = (!layer || self.shows()).then_some((corners, &traced));
         let runs = self.runs.iter();
-        let missing: Vec<_> = runs.map(|run| self.missing(run, lines)).collect();
+        let mut missing: Vec<_> = runs.map(|run| self.missing(run, lines)).collect();
+        for note in self.notes.iter().filter(|note| note.whole) {
+            let gone =
+                |gone: &Option<Vec<bool>>| gone.as_ref().is_some_and(|gone| !gone.contains(&false));
+            let missing = &mut missing[note.runs.clone()];
+            if !missing.iter().all(gone) {
+                missing.fill(None);
+            }
+        }
         let withheld = missing.iter().flatten().count();
         if withheld == 0 {
             return None;
@@ -1846,12 +1902,16 @@ impl<'d> Walk<'d> {
                 cuts[mark.frame].push((mark.bytes.clone(), text));
             }
         }
+        let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
+        let notes = Vec::from_iter(self.notes.iter().filter(hidden));
+        let mut looks: HashMap<usize, ShownForm> = HashMap::new();
         let mut forms: Vec<Vec<ShownForm>> = Vec::new();
         forms.resize_with(self.frames.len(), Vec::new);
         // A form comes after the frame that draws it.
         for (index, frame) in self.frames.iter().enumerate().rev() {
             let mut changes = std::mem::take(&mut cuts[index]);
-            if changes.is_empty() && index > 0 {
+            let whole = index == 0 || notes.iter().any(|note| note.frame == Some(index));
+            if changes.is_empty() && !whole {
                 continue;
             }
             changes.sort_by_key(|(range, _)| range.start);
@@ -1867,14 +1927,32 @@ impl<'d> Walk<'d> {
             content.extend_from_slice(&frame.content[at..]);
             let resources = frame.scope.resources.clone();
             let inner = std::mem::take(&mut forms[index]);
-            let Some((source, parent, operands)) = frame.drawn.clone() else {
-                return Some(ShownPage {
-                    content,
-                    resources,
-                    forms: inner,
-                    withheld,
-                    unclear: !self.may(0),
-                });
+            let (source, parent, operands) = match frame.drawn.clone() {
+                Drawn::Form(source, parent, operands) => (source, parent, operands),
+                Drawn::Note(source) => {
+                    let look = ShownForm {
+                        name: String::new(),
+                        source,
+                        content,
+                        resources,
+                        forms: inner,
+                    };
+                    looks.insert(index, look);
+                    continue;
+                }
+                Drawn::Made => continue,
+                Drawn::Page => {
+                    let mut look = |note: &Note| looks.remove(&note.frame?);
+                    let notes = notes.into_iter().map(|note| (note.index, look(note)));
+                    return Some(ShownPage {
+                        content,
+                        resources,
+                        forms: inner,
+                        notes: notes.collect(),
+                        withheld,
+                        unclear: !self.may(0),
+                    });
+                }
             };
             let around = &self.frames[parent].scope;
             let taken = |name: &String| around.drawn(self.doc, name).is_some();
@@ -1899,9 +1977,4 @@ impl<'d> Walk<'d> {
 fn bits(spots: &[Point; 9], mut holds: impl FnMut(Point) -> bool) -> u16 {
     let spots = spots.iter().enumerate();
     spots.fold(0, |bits, (i, spot)| bits | u16::from(holds(*spot)) << i)
-}
-
-fn corners(area: Area) -> Vec<Point> {
-    let [x0, y0, x1, y1] = area.0;
-    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }

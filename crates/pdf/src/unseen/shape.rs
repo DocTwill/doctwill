@@ -80,6 +80,11 @@ impl Area {
     }
 }
 
+pub(super) fn corners(area: Area) -> Vec<Point> {
+    let [x0, y0, x1, y1] = area.0;
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
 /// The columns and the rows of a grid over a page that an area touches.
 fn touched(page: Area, area: Area) -> [Range<usize>; 2] {
     let area = area.common(&page).0;

@@ -15,7 +15,8 @@ Covers:
   d. Render mode 3 (3 Tr) OCR text painted over an image stays SEEN.
   e. Text that the page paints but does not show: in the colour of what lies
      under it, under a shape painted later, clipped away, outside the crop box
-     or as small as dots.
+     or as small as dots. The same for the text of fields, notes and stamps,
+     and for text under shapes that annotations draw.
 """
 
 import re
@@ -585,6 +586,114 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     content, *others = UNSEEN[name]
     path = _page(tmp_path / "page.pdf", content, *others)
     words = [word.decode() for word in re.findall(rb"SEEN_\w+|LEAK", path.read_bytes())]
+    _assert_no_leak(path, [word for word in words if word != "LEAK"])
+    counted = doctwill.load(path).metadata.get("hidden_content", {})
+    assert ("text" in counted) == ("LEAK" in words), counted
+
+
+RECT = "/Rect[72 600 300 620]"
+FIELD = "/Subtype/Widget/FT/Tx/T(a)/V(%s)" + RECT
+FREE = "/Subtype/FreeText/Contents(%s)" + RECT
+STAMP = "/Subtype/Stamp" + RECT
+BLUE = "0 0 0.5 rg 0 0 228 20 re f "
+BLACK = "0 g 0 0 228 20 re f"
+UNDER = _t(74, 605, "LEAK") + _t(320, 605, "SEEN_beside")
+LABEL = _t(74, 605, "SEEN_label")
+
+
+def _look(text, y=5, size=10):
+    return _t(2, y, text, size)
+
+
+# What the page draws, and its annotations: the entries of each, and its appearance if it has one.
+NOTES = {
+    "a white value": ("", (FIELD % "LEAK", "1 g " + _look("LEAK"))),
+    "a white value on blue": ("", (FIELD % "SEEN_value", BLUE + "1 g " + _look("SEEN_value"))),
+    "a blue value on blue": ("", (FIELD % "LEAK", BLUE + _look("LEAK"))),
+    "a value in dots": ("", (FIELD % "LEAK", _look("LEAK", size=0.3))),
+    "two lines in a field for one": (
+        "",
+        (FIELD % "SEEN_one\\nLEAK", "q 1 1 226 18 re W n " + _look("SEEN_one") + _look("LEAK", -9) + "Q "),
+    ),
+    "a value under a box": ("", (FIELD % "LEAK", _look("LEAK")), ("/Subtype/Square" + RECT, BLACK)),
+    "a field outside the crop box": (CROP, (FIELD % "LEAK", _look("LEAK"))),
+    "a white choice": (
+        "",
+        ("/Subtype/Widget/FT/Ch/T(a)/V(a)/Opt[[(a)(LEAK)][(b)(LEAK)]]" + RECT, "1 g " + _look("LEAK")),
+    ),
+    "a list with one line cut off": (
+        "",
+        (
+            "/Subtype/Widget/FT/Ch/T(a)/V(a)/Opt[[(a)(SEEN_one)][(b)(b)][(c)(c)]]" + RECT,
+            _look("SEEN_one") + _look("other", -9),
+        ),
+    ),
+    "a white button": (
+        "",
+        ("/Subtype/Widget/FT/Btn/Ff 65536/T(a)/MK<</CA(LEAK)>>" + RECT, "1 g " + _look("LEAK")),
+    ),
+    "values without an appearance": (
+        "",
+        (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)",),
+        (FIELD.replace("600 300 620", "560 300 580") % "SEEN_a" + "/DA(/F1 10 Tf 1 g)/MK<</BG[0 0 0.5]>>",),
+        (FIELD.replace("600 300 620", "520 300 540") % "SEEN_b" + "/DA(/F1 0 Tf 0 g)",),
+        (FIELD.replace("600 300 620", "480 300 500") % "LEAK" + "/DA(/F1 0.2 Tf 0 g)",),
+    ),
+    "a white value that the appearance lacks": ("", (FIELD % "LEAK" + "/DA(/F1 10 Tf 1 g)", "")),
+    "a note in white and a note in red": (
+        "",
+        (FREE % "LEAK", "1 g " + _look("LEAK")),
+        (FREE.replace("600 300 620", "560 300 580") % "SEEN_red", "1 0 0 rg " + _look("SEEN_red")),
+    ),
+    "a note cut off": ("", (FREE % "SEEN_one LEAK", _look("SEEN_one") + _t(300, 5, "LEAK"))),
+    "a white stamp and a red one": (
+        "",
+        (STAMP, "1 g " + _look("LEAK")),
+        (STAMP.replace("600 300 620", "560 300 580"), "1 0 0 rg " + _look("SEEN_red")),
+    ),
+    "a word under a box": (UNDER, ("/Subtype/Square" + RECT, BLACK)),
+    "a word under a box without an appearance": (UNDER, ("/Subtype/Square/IC[0 0 0]" + RECT,)),
+    "a word under a circle": (UNDER, ("/Subtype/Circle/IC[0 0 0]/Rect[40 560 200 650]",)),
+    "a word under a polygon": (
+        UNDER,
+        ("/Subtype/Polygon/IC[0 0 0]/Vertices[60 590 60 620 200 625 200 590]" + RECT,),
+    ),
+    "a word under a pen": (UNDER, ("/Subtype/Ink" + RECT, "16 w 0 10 m 228 10 l S")),
+    "a label under a value": (
+        UNDER,
+        (FIELD % "SEEN_value", "1 g 0 0 228 20 re f 0 g " + _look("SEEN_value")),
+    ),
+    # These hide nothing.
+    "a mark drawn as a dot": (
+        LABEL,
+        ("/Subtype/Widget/FT/Btn/T(a)/V/Yes/Rect[320 640 340 660]", "0 g 0 0 228 20 re f"),
+    ),
+    "a value drawn as lines": (
+        "",
+        (FIELD % "SEEN_lines" + "/DA(/F1 10 Tf 0 g)", "0 g 20 4 m 26 4 l 23 14 l h f 112 4 4 12 re f"),
+    ),
+    "a frame": (LABEL, ("/Subtype/Square/C[1 0 0]" + RECT,)),
+    "a glass": (LABEL, ("/Subtype/Square/IC[0 0 0]/CA 0.3" + RECT,)),
+    "a mark": (LABEL, ("/Subtype/Highlight" + RECT, "1 1 0 rg 0 0 228 20 re f")),
+    "an empty field": (LABEL, ("/Subtype/Widget/FT/Tx/T(a)" + RECT, "/Tx BMC EMC")),
+}
+
+
+@pytest.mark.parametrize("name", NOTES)
+def test_what_lies_over_the_page_counts_as_drawn(tmp_path, name):
+    content, *notes = NOTES[name]
+    page, content = (content, "") if content == CROP else ("", content)
+    page = page.replace("[100 100", "[320 100")
+    refs, more = [], {}
+    for number, (entries, *look) in zip(range(20, 40, 2), notes):
+        refs.append(f"{number} 0 R")
+        if look:
+            entries += f"/AP<</N {number + 1} 0 R>>"
+            more[number + 1] = _form(look[0], "0 0 228 20")
+        more[number] = f"<</Type/Annot/F 4{entries}>>"
+    page += f"/Annots[{' '.join(refs)}]"
+    path = _page(tmp_path / "notes.pdf", _t(330, 690, "SEEN_first") + content, page=page, more=more)
+    words = [word.decode() for word in re.findall(rb"SEEN_[a-z]+|LEAK", path.read_bytes())]
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
