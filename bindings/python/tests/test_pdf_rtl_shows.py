@@ -129,6 +129,36 @@ def test_the_runs_of_a_line_beside_a_bar(tmp_path, bar):
     assert "חברה Android 12 שנתי (Rose)." in found
 
 
+def test_the_line_above_a_ruled_table_stays_whole(tmp_path):
+    line = [("B", "טבלה "), ("L", "02"), ("B", ": "), ("R", "דוח שנתי ("), ("L", "Rose"), ("R", ", ילדים)")]
+    rows = [["שלום", "עולם"], ["חברה", "חדש"]]
+    chars = letters([line, *([("R", text)] for row in rows for text in row)])
+    draws = [b"%d 160 m %d 240 l S" % (x, x) for x in (60, 220, 380)]
+    draws += [b"60 %d m 380 %d l S" % (y, y) for y in (160, 200, 240)]
+    for row, cells in enumerate(rows):
+        draws += [right(chars, text, x, 216 - 40 * row) for text, x in zip(cells, (372, 212), strict=True)]
+    x = 380
+    for font, text in line:
+        x -= 6 * len(text)
+        draws.append(show(chars, text if font == "L" else text[::-1], x, 260, font=font))
+    assert "טבלה 02: דוח שנתי (Rose, ילדים)" in read(tmp_path, chars, draws)
+
+
+def test_the_number_of_an_item_in_a_cell_comes_first(tmp_path):
+    chars = letters([[("R", "1. דוח שנתי חדש שלום עולם")]])
+    draws = [b"%d 160 m %d 240 l S" % (x, x) for x in (60, 220, 380)]
+    draws += [b"60 %d m 380 %d l S" % (y, y) for y in (160, 200, 240)]
+    draws += [
+        show(chars, ".1", 360, 226, font="B"),
+        right(chars, " דוח שנתי", 360, 226),
+        right(chars, "חדש", 372, 212),
+        right(chars, "שלום", 212, 216),
+        right(chars, "עולם", 372, 176),
+        right(chars, "שלום", 212, 176),
+    ]
+    assert "1. דוח שנתי חדש" in " ".join(read(tmp_path, chars, draws)).replace("*", "")
+
+
 def test_a_stop_behind_the_latin_word_of_a_heading(tmp_path):
     """The same words stand on the page a second time without a stop, so it cannot be put back from the glyphs."""
     chars = letters([[("R", text)] for text in [*HEBREW, "TOT."]])

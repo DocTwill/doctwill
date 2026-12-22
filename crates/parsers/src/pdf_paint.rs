@@ -1323,16 +1323,27 @@ pub(crate) fn lines_text(lines: Vec<Piece>) -> String {
 
 // Lines of one field. The paint order only counts if it leads down the field.
 fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
+    // The library has put the words of right-to-left text in order.
+    let place = |p: &Piece| p.bits[0].span.rtl_place;
     let down = |a: &Piece, b: &Piece| {
         let drop = (a.y - b.y) / a.em.max(b.em);
-        drop > 0.4 || drop > -0.4 && b.x0 > a.x0
+        let after = match place(a).zip(place(b)) {
+            Some((a, b)) => b >= a,
+            None => b.x0 > a.x0,
+        };
+        drop > 0.4 || drop > -0.4 && after
     };
     if !lines.windows(2).all(|w| down(&w[0], &w[1])) {
         lines.sort_by(|a, b| b.y.total_cmp(&a.y));
         let mut from = 0;
         for i in 1..=lines.len() {
             if i == lines.len() || lines[from].y - lines[i].y > 0.4 * lines[from].em {
-                lines[from..i].sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                let line = &mut lines[from..i];
+                if line.iter().all(|p| place(p).is_some()) {
+                    line.sort_by_key(place);
+                } else {
+                    line.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+                }
                 from = i;
             }
         }
