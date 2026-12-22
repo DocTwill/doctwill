@@ -8,7 +8,7 @@ use super::{
     columns::{self, Grid},
     compose::Body,
     heads::Rules,
-    paint::{self, Cell, Piece, Row, cell_text},
+    paint::{self, Cell, Piece, Row, cell_text, cjk},
     weave,
 };
 use crate::ruled::subrows::amount;
@@ -48,6 +48,10 @@ fn level(a: &Piece, b: &Piece) -> bool {
 /// Whether some lines stand on one baseline.
 fn beside(lines: &[Piece]) -> bool {
     lines.windows(2).any(|w| level(&w[0], &w[1]))
+}
+
+fn first_word<'p>(line: &'p Piece) -> &'p str {
+    line.bits[0].text.split_whitespace().next().unwrap_or("")
 }
 
 impl<'a, 'b> Drawn<'a, 'b> {
@@ -225,7 +229,10 @@ impl<'a, 'b> Drawn<'a, 'b> {
     /// The pairs of rows in one drawn cell, and how many of these are surely no lines of fields that
     /// wrap.
     fn signs(&self, rows: &[Row]) -> (usize, usize) {
-        let pairs = rows.windows(2).filter_map(|w| self.ended(&w[0], &w[1]));
+        let alone = rows.len() == 2;
+        let pairs = rows
+            .windows(2)
+            .filter_map(|w| self.ended(&w[0], &w[1], alone));
         pairs.fold((0, 0), |(all, sure), ended| {
             (all + 1, sure + usize::from(ended))
         })
@@ -297,27 +304,37 @@ impl<'a, 'b> Drawn<'a, 'b> {
 
     /// Whether the texts that two rows have in the same drawn cells are fields of their own and not
     /// the lines of one that wraps: numbers below each other, texts beside each other, or a line
-    /// behind which the next word would have fitted. `None` if a rule parts the rows.
-    fn ended(&self, above: &Row, below: &Row) -> Option<bool> {
+    /// behind which the next word would have fitted. For two rows `alone`, numbers in one column are
+    /// not enough, because a label that wraps can have two of them: another field has to begin with
+    /// figures or with the same word in both rows, or to end before its cell does. Chinese and
+    /// Japanese labels are broken anywhere. `None` if a rule parts the rows.
+    fn ended(&self, above: &Row, below: &Row, alone: bool) -> Option<bool> {
         let (first, second) = (self.texts(above), self.texts(below));
-        let mut shared = false;
+        let (mut shared, mut alike, mut numbers) = (0, 0, false);
         for (home, next) in &second {
             let Some(own) = first.get(home) else {
                 continue;
             };
-            shared = true;
-            let number = |c: &Cell| c.lines.len() == 1 && amount(&c.lines[0].text());
-            if own.len() > 1 || next.len() > 1 || number(own[0]) && number(next[0]) {
+            if own.len() > 1 || next.len() > 1 {
                 return Some(true);
             }
+            shared += 1;
+            let number = |c: &Cell| c.lines.len() == 1 && amount(&c.lines[0].text());
+            if number(own[0]) && number(next[0]) {
+                (alike, numbers) = (alike + 1, true);
+                continue;
+            }
             let (last, line) = (&own[0].lines[own[0].lines.len() - 1], &next[0].lines[0]);
-            let word = line.bits[0].text.split_whitespace().next().unwrap_or("");
+            let (before, word) = (first_word(&own[0].lines[0]), first_word(line));
+            let figure = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+            alike += usize::from(before == word || figure(before) && figure(word));
             let width = last.x1 - last.x0 + 0.5 * line.em * word.chars().count() as f32;
-            if self.room(*home) - width > 1.5 * line.em {
+            let anywhere = alone && word.contains(cjk);
+            if !anywhere && self.room(*home) - width > 1.5 * line.em {
                 return Some(true);
             }
         }
-        shared.then_some(false)
+        (shared > 0).then_some(numbers && (!alone || alike > 1 || alike == shared))
     }
 
     /// The rows and columns that the paint shows.
