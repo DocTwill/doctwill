@@ -1213,6 +1213,7 @@ fn render_table(
     if depth > nesting::DEPTH {
         return Err(Error::Limit("table nesting", nesting::DEPTH));
     }
+    columns::level(table);
     let mut nested = Vec::new();
     let mut charts = Vec::new();
     let mut alt_chunks = Vec::new();
