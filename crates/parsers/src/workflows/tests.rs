@@ -717,6 +717,133 @@ End Sub"#,
 }
 
 #[test]
+fn passwords_stay_untold_wherever_a_macro_uses_them() {
+    // Each text with a flower is a password or a user. Nothing but its place says so.
+    let module = |name: &str, code: &str, form: bool| project::Module {
+        name: name.into(),
+        code: code.into(),
+        standard: !form,
+        form,
+    };
+    let modules = [
+        module(
+            "Doors",
+            r#"Public Const KNOCK = "tulip one"
+Public Door As String
+Sub ByVariable()
+k = "tulip two"
+Worksheets("Data").Unprotect k
+MsgBox k
+Range("A1").Value = k & "x"
+MsgBox KNOCK
+MsgBox "Ready one"
+End Sub
+Sub ByPlace()
+f = "tulip three"
+Set wb = Workbooks.Open("Report.xlsx", , , , f)
+MsgBox f
+g = "tulip four"
+ActiveWorkbook.SaveAs "Copy.xlsx", 51, g
+MsgBox g
+u = "rose one"
+p = "tulip five"
+conn.Open source, u, p
+MsgBox u & " is " & p
+link = "Ready two"
+rs.Open query, link, adOpenStatic
+MsgBox link
+End Sub
+Sub ByHelper()
+q = "tulip six"
+Release q, "Ready three"
+Release "tulip seven", "Ready four"
+If Fits("tulip eight") Then Range("A2").Value = 1
+MsgBox q
+End Sub
+Sub Release(a, note)
+Again a
+MsgBox note
+End Sub
+Sub Again(b)
+Worksheets("Data").Protect b
+End Sub
+Function Fits(c)
+Worksheets("Data").Unprotect c
+Fits = True
+End Function
+Sub ByConstant()
+Worksheets("Data").Unprotect KNOCK
+Worksheets("Data").Unprotect "tulip nine"
+Door = "tulip ten"
+Worksheets("Data").Protect Door
+End Sub
+Sub ByQuestion()
+s = InputBox("Please enter the password")
+If s = "tulip eleven" Then Range("A3").Value = 1
+n = InputBox("How many rows?")
+If n = "Ready five" Then Range("A4").Value = 1
+If Range("B1").Value = "tulip nine" Then Range("A5").Value = 1
+x = Decrypt("tulip twelve", 5)
+MsgBox x
+End Sub"#,
+            false,
+        ),
+        module(
+            "Entrance",
+            r#"Private Sub Enter_Click()
+If TextBox1.Value = "rose two" And TextBox2.Text = "tulip thirteen" Then
+Range("A1").Value = 1
+Else
+MsgBox "Wrong password"
+End If
+t = Trim(TextBox2.Text)
+If t = "tulip fourteen" Then Range("A2").Value = 1
+Select Case TextBox2.Text
+Case "tulip fifteen"
+Range("A3").Value = 1
+End Select
+If TextBox3.Value = 47110815 Then Range("A5").Value = 1
+person = TextBox4.Value
+Worksheets("Data").Range("B2").Value = "Ready seven " & person
+End Sub
+Private Sub Look_Click()
+If TextBox3.Value = "Ready six" Then Range("A4").Value = 1
+End Sub"#,
+            true,
+        ),
+    ];
+    let context = Context {
+        forms: ["entrance".to_owned()].into(),
+        ..Context::default()
+    };
+    let (mut items, _) = analysis::procedures(&modules, &context, MAX_PART).unwrap();
+    describe::describe(&mut items, &context, MAX_PART).unwrap();
+    let all = serde_json::to_string(&items).unwrap();
+    for secret in ["tulip", "rose"] {
+        let at = all.find(secret);
+        assert!(
+            at.is_none(),
+            "{}",
+            &all[at.unwrap().saturating_sub(300)..][..340]
+        );
+    }
+    assert!(!all.contains("47110815"), "{all}");
+    for seen in ["one", "two", "three", "four", "five", "six", "seven"] {
+        assert!(
+            all.contains(&format!("Ready {seen}")),
+            "Ready {seen} in {all}"
+        );
+    }
+    for seen in [
+        "if TextBox1 is a text that is not shown and TextBox2 is a text that is not shown",
+        "“Ready seven ” & person to",
+        "calls Release with a value that is not shown and “Ready four”",
+    ] {
+        assert!(all.contains(seen), "{seen} in {all}");
+    }
+}
+
+#[test]
 fn mail_requires_both_known_outlook_objects_and_hides_recipients() {
     let p = read(
         r#"Sub Notify()

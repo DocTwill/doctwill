@@ -65,7 +65,7 @@ The passage of a macro tells its steps in the order of the code: what each condi
 - Nothing is guessed and no macro runs. When a part of an expression is not understood, the whole expression stays out: `if the condition holds`, `to a value that has no words here`. The passage lists the lines where that happens.
 - A step that only sets a variable is told when another step uses the variable, or when another procedure sees it.
 - What Excel does by itself when a macro has written something is not told, for example that the text `1/7` in a cell becomes a date.
-- Text in quotes is screened: paths, addresses and words that look like credentials stay out, also when the code puts them together from pieces. So do values of variables and parameters with names such as `password`, `pw` or `strPin`, and of variables that the macro uses to unlock a sheet.
+- Text in quotes is screened: paths, addresses and words that look like credentials stay out, also when the code puts them together from pieces. So do values of variables and parameters with names such as `password`, `pw` or `strPin`, and whatever the macro uses as a password: the variable, constant or text with which it unlocks a sheet, opens or saves a protected file or logs on. Where a macro speaks of a password, the text that it compares with what people type stays out too.
 
 #### The source code of macros
 

@@ -180,8 +180,8 @@ pub(super) struct Teller<'a> {
     pub used: HashSet<String>,
     /// All texts in quotes, one behind the other. The code may have cut a word into pieces.
     quotes: String,
-    /// Variables that the macro gives to something that asks for a password.
-    secrets: &'a HashSet<String>,
+    /// How often the words name something that people type.
+    typed: usize,
 }
 
 type Told = Option<Said>;
@@ -200,14 +200,14 @@ impl<'a> Teller<'a> {
             module,
             used: HashSet::new(),
             quotes: String::new(),
-            secrets: &places.secrets,
+            typed: 0,
         }
     }
     /// Whether the words may be shown as a whole. One name or text that has to stay private hides
     /// everything beside it, because what stands there can be the secret.
     pub fn open(&self) -> bool {
         let hidden = |name: &String| {
-            name != super::analysis::ACTIVE && (private(name) || self.secrets.contains(name))
+            name != super::analysis::ACTIVE && (private(name) || self.places.values.secret(name))
         };
         (self.quotes.is_empty() || public(&self.quotes)) && !self.used.iter().any(hidden)
     }
@@ -226,7 +226,8 @@ impl<'a> Teller<'a> {
     }
     /// What `Select Case` compares with its entries.
     pub fn subject(&mut self, t: &Words) -> Option<String> {
-        Some(self.all(t, 0)?.within(Level::Where))
+        let subject = self.all(t, 0)?.within(Level::Where);
+        (self.typed == 0 || !self.places.login).then_some(subject)
     }
     /// What the subject has to be for the entries of one `Case`.
     pub fn cases(&mut self, x: &str, t: &Words) -> Option<String> {
@@ -271,9 +272,24 @@ impl<'a> Teller<'a> {
         if depth > DEPTH {
             return None;
         }
+        let before = self.typed;
         let (mut left, mut i) = self.operand(t, depth)?;
         while let Some(strong) = strength(t.key(i)).filter(|&s| s >= least) {
-            let (right, n) = self.expression(&t[i + 1..], strong + 1, depth + 1)?;
+            let between = self.typed;
+            let (mut right, n) = self.expression(&t[i + 1..], strong + 1, depth + 1)?;
+            // What people type where a macro speaks of a password is compared with one.
+            if self.places.login && matches!(t.key(i), "=" | "<>" | "like") {
+                let typed = [
+                    (between > before, &mut right),
+                    (self.typed > between, &mut left),
+                ];
+                for (typed, other) in typed {
+                    let digits = other.text.bytes().all(|c| c.is_ascii_digit());
+                    if typed && (other.text.contains('“') || digits && other.text.len() > 2) {
+                        *other = atom("a text that is not shown")?;
+                    }
+                }
+            }
             left = pair(t.key(i), left, right)?;
             i += 1 + n;
         }
@@ -313,7 +329,11 @@ impl<'a> Teller<'a> {
             }
             "string literal" => {
                 let text = quoted(t.raw(0))?;
-                self.quotes.push_str(text.trim_matches(['“', '”']));
+                let plain = text.trim_matches(['“', '”']);
+                if self.places.values.kept.texts.contains(plain) {
+                    return None;
+                }
+                self.quotes.push_str(plain);
                 Some((atom(text)?, 1))
             }
             "date literal" => Some((atom(t.raw(0).trim_matches('#'))?, 1)),
@@ -394,6 +414,7 @@ impl<'a> Teller<'a> {
             }
         }
         let declared = self.places.holds(key);
+        self.typed += usize::from(self.places.typed.contains(key));
         // `x Is Nothing` asks about the variable, not about the cell that it holds.
         if t.key(1) == "is" && identifier(t.raw(0)) && constant(key).is_none() {
             self.used.insert(key.to_owned());
@@ -420,6 +441,7 @@ impl<'a> Teller<'a> {
                 _ => None,
             };
             if let Some(said) = said {
+                self.typed += usize::from(matches!(t.key(at + 1), "value" | "text"));
                 self.used.insert(name.to_lowercase());
                 return Some((said, at + 2));
             }
@@ -432,11 +454,14 @@ impl<'a> Teller<'a> {
             if declared.is_none() && self.symbols.lookup(self.module, key).is_none() {
                 return Some((self.function(key, &args, depth)?, inner));
             }
-            let parts: Option<Vec<_>> = args
-                .iter()
-                .map(|arg| Some(self.all(arg, depth + 1)?.value().text))
-                .collect();
-            let parts = parts?.join(", ");
+            let called = declared.map_or_else(|| self.symbols.lookup(self.module, key), |_| None);
+            let parts = args.iter().enumerate().map(|(at, arg)| {
+                match called.is_some_and(|called| self.symbols.asks(called, at)) {
+                    true => Some("a value that is not shown".to_owned()),
+                    false => Some(self.all(arg, depth + 1)?.value().text),
+                }
+            });
+            let parts = parts.collect::<Option<Vec<_>>>()?.join(", ");
             self.used.insert(key.to_owned());
             let text = match declared {
                 Some(Held::List) => format!("the entry of {} for {parts}", t.raw(0)),
@@ -479,6 +504,7 @@ impl<'a> Teller<'a> {
         if let Some(value) = self.places.values.constants.get(key)
             && public(value)
             && !private(t.raw(0))
+            && !self.places.values.secret(key)
         {
             let number = value.bytes().all(|c| c.is_ascii_digit() || c == b'.');
             let value = match number {
@@ -823,7 +849,7 @@ impl<'a> Teller<'a> {
 }
 
 /// The arguments of a call. A named one has no place in a list, so that it leaves the call untold.
-fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
+pub(super) fn list<'t, 'a>(mut t: &'t Words<'a>) -> Vec<&'t Words<'a>> {
     let mut all = vec![];
     while !t.is_empty() {
         let first = t.first_arg();
