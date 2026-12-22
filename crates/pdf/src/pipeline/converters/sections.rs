@@ -18,6 +18,26 @@ const COLONS: [char; 2] = [':', '：'];
 const UNITS: &str = "年月日時时分秒週周人名回件個个円元歳岁階層层度点枚冊本台組组題题";
 const SPANS: &str = "間间前後后以目末初頃中号年";
 
+/// The words for a table and a picture in languages that number them as they number a section:
+/// "1. Taulukko" is Finnish for "Table 1".
+const COUNTED: &[&str] = &[
+    "taulukko",
+    "kuvio",
+    "kuva",
+    "táblázat",
+    "ábra",
+    "kép",
+    "tabel",
+    "joonis",
+    "tabula",
+    "attēls",
+    "lentelė",
+    "pav",
+    "paveikslas",
+    "taula",
+    "irudia",
+];
+
 /// A larger number without a full stop is that of a house or counts what is named behind it:
 /// "100 Domain Drive". Hardly a document has as many chapters.
 const CHAPTERS: usize = 99;
@@ -86,7 +106,7 @@ fn capitals(text: &str) -> bool {
 /// None without a number, and where the words behind it say that it numbers no section. A title
 /// goes on with a capital or in a script that has none, a quantity with its unit ("4.2 days"). A
 /// day goes on with its month and year ("12 March 2021"), a verse with the short name of its book
-/// ("1 Sam. 16"). A step or a clause ends as a sentence does ("1. Open the lid."), unless it is set
+/// ("1 Sam. 16"), and in some languages a caption with its word ("1. Taulukko"). A step or a clause ends as a sentence does ("1. Open the lid."), unless it is set
 /// in capitals.
 pub fn numbered_title(text: &str) -> Option<&str> {
     let number = number(text.trim())?;
@@ -106,7 +126,11 @@ pub fn numbered_title(text: &str) -> Option<&str> {
     let date = digits && (year.len() == 4 || month.chars().count() == 1);
     let short = bare && month.ends_with('.');
     let many = bare && count(text).is_some_and(|n| n > CHAPTERS);
-    let value = number.parts == 1 && (date || short || many) || bare && counted(title);
+    // Behind the word for a table stands nothing, or a sign.
+    let label = month.trim_end_matches(['.', ':']);
+    let ends = year.is_empty() || label.len() < month.len();
+    let caption = ends && COUNTED.contains(&label.to_lowercase().as_str());
+    let value = number.parts == 1 && (date || short || many) || bare && counted(title) || caption;
     (opens && !stops && !title.ends_with(PAUSES) && !sentence && !value).then_some(title)
 }
 
@@ -708,6 +732,8 @@ mod tests {
     #[test]
     fn a_title_stands_behind_the_number_of_its_section() {
         for (line, title) in [
+            ("3 Algorithm", "Algorithm"),
+            ("1. Taulukko ja kuva", "Taulukko ja kuva"),
             ("2. General Profile of Firms", "General Profile of Firms"),
             ("3 Results of the Survey", "Results of the Survey"),
             ("2.1 Method of Work", "Method of Work"),
@@ -785,6 +811,8 @@ mod tests {
             "1 Sam. 16: 14 - end",
             "1. Open the lid.",
             "1.1 The Supplier shall deliver the goods;",
+            "1. Taulukko",
+            "2 Kuva: Laivat satamassa",
             "J. Smith",
             "I Have a Dream",
             "A Small Step",
