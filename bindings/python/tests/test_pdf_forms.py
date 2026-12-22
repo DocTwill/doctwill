@@ -376,3 +376,12 @@ def test_small_words_beside_a_title_are_no_part_of_it(tmp_path):
     words = [(300, 740, 28, "Notice"), *((72, 690 - 14 * i, 10, f"Line {i} of the letter stands here for all to read.") for i in range(8))]
     read = lines(form(tmp_path / "beside.pdf", words, [field], more={40: sign}))
     assert "# Notice" in read and "Signed by Marit Solheim Date: 2021.02.15" in read
+
+def test_a_note_stays_apart_from_the_field_before_it(tmp_path):
+    fields = [
+        text(72, 696, 64, "Place: Athens", look=60),
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[136.6 696 220 712]/DA(/Helv 10 Tf 0 g)/Contents(Number: 258)>>",
+    ]
+    look_of_field = look("BT /F 10 Tf 2 4 Td (Place: Athens) Tj ET", 64)
+    read = " ".join(lines(form(tmp_path / "note.pdf", [HEAD], fields, more={60: look_of_field})))
+    assert "Place: Athens Number: 258" in read

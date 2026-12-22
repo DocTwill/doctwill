@@ -445,8 +445,13 @@ impl Beside {
         // A sign without room between two words is as wide as a thin blank.
         let least = 0.2 * size;
         let left = start.max(from).min((to - least).max(start.min(to)));
-        // The next field can begin where this one ends.
-        let room = (room - GAP * size).max(wide);
+        // The next words can begin where this field ends, or the ones in it do.
+        let own = if mark.side == Side::Label {
+            wide
+        } else {
+            wide - GAP * size
+        };
+        let room = (room - GAP * size).max(own);
         let right = (left + room).min(to).max(left + least);
         let letter = wide.min(right - left) / n.max(1) as f32;
         let mut widths = vec![letter; n];
