@@ -181,14 +181,15 @@ impl<'a> Tags<'a> {
     }
 }
 
-fn kind(tag: &str) -> &str {
+/// The name of a tag, with the slash of an end tag.
+pub(super) fn kind(tag: &str) -> &str {
     let tag = tag.trim_matches(['<', '>']);
     let end = tag.find(|c: char| c.is_whitespace()).unwrap_or(tag.len());
     tag[..end].trim_end_matches('/')
 }
 
 /// The value of an attribute as it is written.
-fn value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = tag;
     loop {
         rest = &rest[rest.find(name)? + name.len()..];
