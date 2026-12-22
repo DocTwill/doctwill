@@ -223,3 +223,27 @@ def test_links_are_found_in_every_form(tmp_path):
     found = re.findall(r"\[([^\]]*)\]\(([^)]*)\)", text)
     starts = {"scheme": "http://www.example.org/"}
     assert found == [(f"Read the {name}", starts.get(name, "https://example.org/") + name) for name in names]
+
+
+def test_links_beside_a_ruled_table_stay(tmp_path):
+    """A page with a drawn table is read in another way than a page of text. Its links are the same."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "table.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+    canvas.setFont("Helvetica", 10)
+    start, words = "The tides of all harbours stand in ", "the yearly list"
+    canvas.drawString(72, 700, start + words + " of the pilots.")
+    left = 72 + stringWidth(start, "Helvetica", 10)
+    right = left + stringWidth(words, "Helvetica", 10)
+    canvas.linkURL("https://example.org/tides", (left, 698, right, 709), relative=0, thickness=0)
+    rows = [("Harbour", "Boats", "Pilots"), ("North", "41", "7"), ("South", "38", "5"), ("West", "12", "2")]
+    canvas.grid([72, 172, 272, 372], [660 - 20 * n for n in range(5)])
+    for n, row in enumerate(rows):
+        for k, cell in enumerate(row):
+            canvas.drawString(76 + 100 * k, 646 - 20 * n, cell)
+    canvas.save()
+    doc = doctwill.load(path)
+    assert len(doc.tables) == 1
+    assert f"{start}[{words}](https://example.org/tides) of the pilots." in doc.content

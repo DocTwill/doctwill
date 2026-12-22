@@ -1693,7 +1693,7 @@ fn write<'p>(
                 let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
                 let ctx = compose::Context {
                     regions: &areas,
-                    links: &Default::default(),
+                    links: &notes.links(pdf, i),
                     view: Some(&md),
                     marks: Some(&pdf.heading_marks(i)),
                     height,
