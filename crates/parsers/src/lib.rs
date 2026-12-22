@@ -80,6 +80,7 @@ mod ppt95;
 mod ppt_outline;
 mod ppt_pictures;
 mod ppt_tables;
+mod printed;
 mod properties;
 pub mod route;
 mod ruled;
@@ -270,9 +271,14 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                     } else {
                         text
                     };
-                    doctwill_layout::text(out, text, format == Format::Md)?;
                     if format == Format::Md {
+                        doctwill_layout::text(out, text, true)?;
                         properties::front_matter(out, text);
+                    } else if let Some((text, margins)) = printed::clear(text) {
+                        doctwill_layout::text(out, &text, false)?;
+                        out.field("page_furniture", margins);
+                    } else {
+                        doctwill_layout::text(out, text, false)?;
                     }
                 }
                 Format::Json | Format::Jsonl => {
