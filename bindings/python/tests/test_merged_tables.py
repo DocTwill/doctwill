@@ -178,3 +178,65 @@ def test_the_rule_of_a_grid_is_no_row():
         doc = doctwill.load_bytes("ways.html", page, table_style=style)
         assert rows_of(doc.render("html")) == [["Ways"], ["-", "---"]]
         assert doc.render("text") == "Ways\n-\t---\n"
+
+
+ARROWS = [
+    ["Key", "Meaning", "Note"],
+    ["←", "back one", "a"],
+    ["→", "forward", "b"],
+    ["↓", "down", "→"],
+    ["Sum ⊕", "↓", "→"],
+]
+
+
+@pytest.mark.parametrize("ext", ("html", "csv", "md", "docx", "pptx", "xlsx"))
+def test_arrows_of_the_file_stay_in_their_cells(tmp_path, ext):
+    """The Markdown grid style has the same signs in the places that a merged cell covers."""
+    path = tmp_path / f"keys.{ext}"
+    if ext == "html":
+        rows = ("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in ARROWS)
+        path.write_text(f"<table>{''.join(rows)}</table>", encoding="utf-8")
+    elif ext == "csv":
+        path.write_text("\n".join(",".join(row) for row in ARROWS), encoding="utf-8")
+    elif ext == "md":
+        lines = [f"| {' | '.join(row)} |" for row in ARROWS]
+        path.write_text("\n".join([lines[0], "| --- | --- | --- |", *lines[1:]]), encoding="utf-8")
+    elif ext == "xlsx":
+        with pytest.importorskip("xlsxwriter").Workbook(path) as book:
+            sheet = book.add_worksheet()
+            for r, row in enumerate(ARROWS):
+                sheet.write_row(r, 0, row)
+    elif ext == "docx":
+        doc = pytest.importorskip("docx").Document()
+        table = doc.add_table(len(ARROWS), 3)
+        for r, row in enumerate(ARROWS):
+            for c, cell in enumerate(row):
+                table.cell(r, c).text = cell
+        doc.save(path)
+    else:
+        deck = pytest.importorskip("pptx").Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        table = slide.shapes.add_table(len(ARROWS), 3, 0, 0, 6000000, 3000000).table
+        for r, row in enumerate(ARROWS):
+            for c, cell in enumerate(row):
+                table.cell(r, c).text = cell
+        deck.save(path)
+    doc = doctwill.load(path)
+    assert rows_of(doc.render("html")) == ARROWS
+    assert [line.split("\t") for line in doc.render("text").split("\n") if "\t" in line] == ARROWS
+    cells = re.findall(r"<cell[^>]*>(.*?)</cell>", doc.render("xml"))
+    assert cells == [cell for row in ARROWS for cell in row]
+
+
+def test_signs_of_merged_cells_beside_arrows_of_the_file():
+    page = (
+        '<table><tr><td colspan="2">Ways</td><td>→</td><td>Key</td></tr>'
+        '<tr><td rowspan="2"></td><td>→</td><td>↓</td><td>Up ⊕</td></tr>'
+        '<tr><td>↓</td><td rowspan="1" colspan="2">↓</td></tr></table>'
+    )
+    doc = doctwill.load_bytes("keys.html", page.encode(), table_style="markdown_grid")
+    assert "| Ways ⊕ | → | → | Key |" in doc.content
+    assert "| ↓ | ↓ | ↓ ⊕ | → |" in doc.content
+    assert rows_of(doc.render("html")) == [["Ways", "→", "Key"], ["", "→", "↓", "Up ⊕"], ["↓", "↓"]]
+    styled = doctwill.load_bytes("keys.html", page.encode())
+    assert rows_of(styled.render("html")) == rows_of(doc.render("html"))

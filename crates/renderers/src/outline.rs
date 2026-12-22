@@ -788,17 +788,23 @@ impl<'a> Walker<'a> {
                         {
                             fields.truncate(n as usize);
                         }
-                        for (c, field) in fields.into_iter().enumerate() {
-                            let field = field.trim();
-                            // Positions a span covers, as the Markdown grid style writes them.
-                            if field == "↓" || field == "→" {
+                        // The Markdown grid style has a sign behind the words of a merged cell and in
+                        // each other place of it. Everywhere else these signs are words of the file.
+                        let mut reached = 0;
+                        for (column, field) in (1..).zip(fields) {
+                            let mut field = field.trim();
+                            let merge = merges.get(&(r, column)).copied();
+                            let above = covered.get(column).is_some_and(|last| *last >= r);
+                            if merge.is_some() {
+                                field = field.strip_suffix('⊕').map_or(field, str::trim_end);
+                            } else if (column <= reached || above) && matches!(field, "↓" | "→")
+                            {
                                 continue;
                             }
-                            let field = field.strip_suffix(" ⊕").unwrap_or(field);
-                            let (rowspan, colspan) =
-                                merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
+                            let (rowspan, colspan) = merge.unwrap_or((1, 1));
+                            reached = reached.max(column + colspan.max(1) - 1);
                             let text = pipe_text(field, self.marks);
-                            cells.push((c + 1, rowspan, colspan, text));
+                            cells.push((column, rowspan, colspan, text));
                         }
                     }
                 }
