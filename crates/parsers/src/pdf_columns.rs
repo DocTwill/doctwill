@@ -5,6 +5,7 @@
 //! so an unsound grid degrades to plain lines instead of misplaced values.
 use super::compose::Body;
 use super::covers::{self, Edges};
+use super::grow;
 use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
 use doctwill_core::{Merge, Shown, is_currency};
@@ -660,15 +661,7 @@ pub(super) fn items(rows: &[Row]) -> usize {
 
 // Dotted leaders tie a page number to its title.
 fn leader(r: &Row) -> bool {
-    r.cells
-        .iter()
-        .flat_map(|c| &c.lines)
-        .flat_map(|l| &l.bits)
-        .any(|b| {
-            ["....", ". . .", "……", "____"]
-                .iter()
-                .any(|d| b.text.contains(d))
-        })
+    r.cells.iter().any(grow::leads) && !grow::accounts(r)
 }
 
 /// The first run of rows with several fields. A few lines in between, such
@@ -955,6 +948,7 @@ fn handed(rows: &mut [Row]) {
 /// A label can wrap before the rest of its row is painted. The other fields
 /// then start beside an earlier line of the label, or beside its centre.
 pub(super) fn settle<'a>(mut rows: Vec<Row<'a>>) -> Vec<Row<'a>> {
+    rows.iter_mut().for_each(grow::cut);
     rows.iter_mut().for_each(priced);
     handed(&mut rows);
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());

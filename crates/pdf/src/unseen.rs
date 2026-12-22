@@ -49,6 +49,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use traced::Traced;
 
+mod alphabet;
 mod notes;
 mod scan;
 mod shape;
@@ -2167,15 +2168,14 @@ impl<'d> Walk<'d> {
             && self.shows()
     }
 
-    /// The glyphs of a run that do not show, if there are any. `bare` is a page
-    /// that shows nothing but its layer.
-    fn missing(&self, index: usize, bare: bool, traced: Option<&Traced>) -> Option<Vec<bool>> {
-        let run = &self.runs[index];
+    /// Which glyphs of a run are spaces, if it may have others that do not show,
+    /// and whether it is read where it shows. A layer is where it lies over a
+    /// picture, and on a `bare` page, that shows nothing else.
+    fn spaces(&self, run: &Run, bare: bool) -> Option<(Vec<bool>, bool)> {
         if run.points.is_none() && !run.layer {
             return None;
         }
-        // Spaces go with the word before them.
-        let mut blank = Vec::new();
+        let mut blank = Vec::with_capacity(run.count);
         let (mut letters, mut pictured) = (0, 0);
         run.kind.write(self.operands(run), |glyph| {
             blank.push(run.kind.blank(&glyph));
@@ -2186,14 +2186,36 @@ impl<'d> Walk<'d> {
                 pictured += usize::from(self.pictured(&place, |picture| picture.holds(middle)));
             }
         });
-        let read = !run.layer || pictured * 2 >= letters || bare;
-        let drawn = match traced.filter(|_| !read) {
-            Some(traced) => traced.read(self, index),
-            None => vec![read; run.count],
-        };
+        Some((blank, !run.layer || pictured * 2 >= letters || bare))
+    }
+
+    /// The glyphs of each run that do not show, if there are any.
+    fn missing(&self, traced: Option<&Traced>) -> Vec<Option<Vec<bool>>> {
+        let bare = self.runs.iter().any(|run| run.layer) && !self.shows();
+        let spaces = self.runs.iter().map(|run| self.spaces(run, bare));
+        let spaces: Vec<_> = spaces.collect();
+        let asked = spaces.iter().enumerate().filter_map(|(run, spaces)| {
+            let read = spaces.as_ref()?.1;
+            (!read).then_some(run)
+        });
+        let drawn = traced
+            .map(|traced| traced.read(self, asked))
+            .unwrap_or_default();
+        let missing = spaces.into_iter().enumerate().map(|(run, spaces)| {
+            let (blank, read) = spaces?;
+            self.gone(&self.runs[run], &blank, |glyph| {
+                read || drawn.get(&run).is_some_and(|drawn| drawn[glyph])
+            })
+        });
+        missing.collect()
+    }
+
+    /// The glyphs of a run that do not show, if there are any. Spaces go with
+    /// the word before them.
+    fn gone(&self, run: &Run, blank: &[bool], read: impl Fn(usize) -> bool) -> Option<Vec<bool>> {
         let shows = |i: usize| {
             let points = run.points.as_ref().map_or(ALL, |points| points[i]);
-            drawn[i] && points.count_ones() >= ENOUGH
+            read(i) && points.count_ones() >= ENOUGH
         };
         let first = blank.iter().position(|blank| !blank)?;
         let mut last = !shows(first);
@@ -2335,9 +2357,7 @@ impl<'d> Walk<'d> {
             }
         }
         self.join_copies();
-        let bare = self.runs.iter().any(|run| run.layer) && !self.shows();
-        let runs = 0..self.runs.len();
-        let mut missing: Vec<_> = runs.map(|run| self.missing(run, bare, traced)).collect();
+        let mut missing = self.missing(traced);
         for note in self.notes.iter().filter(|note| note.whole) {
             let gone =
                 |gone: &Option<Vec<bool>>| gone.as_ref().is_some_and(|gone| !gone.contains(&false));

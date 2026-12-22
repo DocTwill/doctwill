@@ -1,10 +1,12 @@
 """Rows that end their cells a little apart, as word processors let them, are rows of one table."""
 
 import io
+import struct
 import zipfile
 
 import doctwill
 import pytest
+from test_word_binary import BODY, word_97
 
 
 def rtf(rows):
@@ -53,7 +55,43 @@ def odt(rows):
     return out.getvalue()
 
 
-WRITERS = {"rtf": rtf, "odt": odt}
+IN_TABLE = struct.pack("<HB", 0x2416, 1)
+
+
+def row_end(ends, texts):
+    """The end of a row in a Word file: its edges, and twenty bytes for each cell. In a column where a text begins with
+    v, a merge down begins, and None goes on with it."""
+    flags = [0x20 if text is None else 0x60 * text.startswith("v") for text in texts]
+    edges = struct.pack(f"<B{len(ends) + 1}h", len(ends), 0, *(round(20 * end) for end in ends))
+    return edges, b"".join(struct.pack("<H18x", flag) for flag in flags)
+
+
+def doc(rows, end=row_end):
+    """The same as a file of Word 97. A row of a table in a cell stands as a list before the texts of that cell."""
+    text, marks = "", []
+
+    def add(ends, texts, depth):
+        nonlocal text
+        inner = struct.pack("<Hi", 0x6649, depth)
+        for cell in texts:
+            if isinstance(cell, list):
+                for row in cell:
+                    add(*row, depth + 1)
+                cell = ""
+            text += (cell or "") + "\r\x07"[depth == 1]
+            marks.append(IN_TABLE + inner + struct.pack("<HB", 0x244B, depth > 1))
+        edges, cells = end(ends, ["" if isinstance(cell, list) else cell for cell in texts])
+        size = struct.pack("<HH", 0xD608, len(edges + cells) + 1)
+        text += "\r\x07"[depth == 1]
+        marks.append(IN_TABLE + inner + struct.pack("<HB", 0x244C, depth > 1) + size + edges + cells)
+
+    for row in rows:
+        add(*row, 1)
+    marks = [(0, mark) for mark in [*marks, b""]]
+    return word_97({BODY: [(text + "End.\r", b"")]}, styles=[(0, "Normal")], marks=marks)
+
+
+WRITERS = {"rtf": rtf, "odt": odt, "doc": doc}
 
 
 @pytest.fixture(params=WRITERS)
@@ -128,3 +166,65 @@ def test_an_edge_in_the_middle_of_a_cell_is_an_edge_of_its_own(read):
     )
     assert columns == 4
     assert (cells["Harbour"], cells["4712"]) == ((1, 1, 1, 2), (2, 2, 1, 2))
+
+
+def test_edges_on_both_sides_of_the_place_that_most_rows_have(read):
+    rows = [([100, 200, 300], ["Yard", "Plan", "Actual"])]
+    for n in range(12):
+        moved = 100 + 30 * (n % 3 - 1) * (n % 4 == 0)
+        rows.append(([moved, 200, 300], [f"Berth {n}", f"{4700 + n}", f"{5700 + n}"]))
+    columns, cells, passages = read(rows)
+    assert columns == 3
+    assert (cells["Berth 0"], cells["4708"]) == ((2, 1, 1, 1), (10, 2, 1, 1))
+    assert "| Berth 8 | 4708 | 5708 |" in passages
+
+
+def loaded(tmp_path, data):
+    """The tables of a Word file: their columns, and their cells as `read` gives them."""
+    (tmp_path / "table.doc").write_bytes(data)
+    tables = doctwill.load(tmp_path / "table.doc", include_table_cells=True).tables
+    places = ("row", "column", "rowspan", "colspan")
+    return [
+        (table["columns"], {c["text"]: tuple(c[at] for at in places) for c in table["cells"] if c["text"]})
+        for table in tables
+    ]
+
+
+def test_a_label_merged_down_keeps_its_rows_in_a_word_file(tmp_path):
+    rows = [
+        ([110, 225, 340], ["Yard", "Plan", "Actual"]),
+        ([150, 250, 350], ["vMainz", "4711", "4712"]),
+        ([150, 250, 350], [None, "4721", "4722"]),
+        ([140, 240, 340], ["Gdansk", "4731", "4732"]),
+    ]
+    ((columns, cells),) = loaded(tmp_path, doc(rows))
+    assert columns == 3
+    assert (cells["vMainz"], cells["4721"], cells["4732"]) == ((2, 1, 2, 1), (3, 2, 1, 1), (4, 3, 1, 1))
+
+
+def test_a_table_in_a_cell_of_a_word_file_has_edges_of_its_own(tmp_path):
+    inner = [([100, 200], ["Crane", "Tons"]), ([120, 200], ["North", "4731"])]
+    rows = [([220, 400], ["Yard", "Plan"]), ([250, 400], [inner, "4711"]), ([250, 400], ["Gdansk", "4721"])]
+    outer, nested = loaded(tmp_path, doc(rows))
+    assert (outer[0], outer[1]["4711"], outer[1]["4721"]) == (2, (2, 2, 1, 1), (3, 2, 1, 1))
+    assert (nested[0], nested[1]["Tons"], nested[1]["4731"]) == (2, (1, 2, 1, 1), (2, 2, 1, 1))
+
+
+@pytest.mark.parametrize("damage", ["cells", "edges"])
+def test_a_row_of_a_word_file_that_says_too_little_keeps_its_cells(tmp_path, damage):
+    def end(ends, texts):
+        edges, cells = row_end(ends, texts)
+        if texts[0] != "Mainz":
+            return edges, cells
+        # Word may leave the last cells out. A row that names more edges than it has is damaged.
+        return (edges, cells[:20]) if damage == "cells" else (b"\x3f" + edges[1:], b"")
+
+    rows = [
+        ([110, 225, 340], ["Yard", "Plan", "Actual"]),
+        ([150, 250, 340], ["Mainz", "4711", "4712"]),
+        ([150, 250, 340], ["Gdansk", "4721", "4722"]),
+    ]
+    ((columns, cells),) = loaded(tmp_path, doc(rows, end))
+    assert set(cells) == {text for _, texts in rows for text in texts}
+    if damage == "cells":
+        assert (columns, cells["4711"], cells["4712"]) == (3, (2, 2, 1, 1), (2, 3, 1, 1))
