@@ -281,6 +281,38 @@ is dated where it stands.
       509 of them so that no maker has more than 1 % of the files of a format, and 46 because the file or its maker
       already stands in our own sets.
 
+14. **The reference for Excel files is made again.** *Added on 22 December, 22:30, after the scores of 0.3.2 and before
+    any total with the new reference:* what a person sees in a workbook is taken from LibreOffice, which writes each
+    sheet as it shows it ([CONDITIONS.md](CONDITIONS.md), 16 December). For the 104,049 public files it did so on 18
+    December, on a rented machine on which the language setting `en_US.UTF-8` was not installed. That reference has a
+    fault and is made again. **The result is published whatever it is, and replaces every number that rests on the old
+    reference, in every text.**
+    - **What was wrong.** Without this setting LibreOffice loses every sheet whose name has a character outside plain
+      ASCII, such as `Лист1` or `Übersicht`: it writes no file for the sheet, or one under a garbled name that our
+      program did not find. The program then took the lost sheet for an empty one. Of the 22,400 workbooks, 3,333 have
+      only such names; they had no reference, so their words counted for no reader. In 2,092 others the reference
+      lacked one visible sheet or more, and words that a reader rightly gave from these sheets counted as not really
+      there. Another 358 workbooks, most of them large, had no reference either, although some or all of their sheets
+      have plain names. The reason was not recorded. The likely one is that the machine gave each program 8 GiB of
+      memory at most: on our own machine, without that limit, LibreOffice wrote the sheets of 210 of the first 211
+      that we tried, and took about five times as much memory for them as for others.
+    - **The fault hits every reader,** because all were measured against this one reference. Their readings of the
+      files are not touched, nor are failures, times, memory and the words of a file's own XML that a reader leaves
+      out without a notice.
+    - **What is repaired.** [seen.py](seen.py) stops where the setting is missing. A visible sheet that LibreOffice did
+      not write is now an error: such a workbook has no reference, counts for no reader and is counted.
+    - **What is made again.** The references of all workbooks, also of those with plain names, by the same version of
+      LibreOffice (24.2.7.2) and by the same program but for this repair. The 346 workbooks on which LibreOffice ran
+      into the limit of 600 seconds are not tried again and stay without a reference. Where the new reference differs
+      from the old one, the new one counts, and the results say how often and why.
+    - **What is counted again.** Every reader, and both calls of 0.3.2 and of 0.3.1, from the texts that they gave on
+      18, 21 and 22 December. No file is read again.
+    - **Where the fault is not.** The references of the benchmark's own 6,605 files were made on another machine that
+      has the setting: the 135 workbooks among them with such names were made again and came out the same, byte for
+      byte. The files of set B are measured on their plain text, which is taken without LibreOffice. PDF, Word and
+      PowerPoint files do not pass through this step, and no words are counted in the public files of the other
+      formats (DOC, XLS, PPT, DWG and DXF).
+
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
 before any total existed". Rule 11 itself (19:42) came before every score.
