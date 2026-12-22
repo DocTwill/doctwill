@@ -47,7 +47,10 @@ fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
         {
             return false;
         }
-        let words = row.cells.iter().flat_map(|c| &c.spans);
+        let mut words: Vec<_> = row.cells.iter().flat_map(|c| &c.spans).collect();
+        if line.rtl_place.is_some() {
+            words.sort_by_key(|word| word.rtl_place);
+        }
         let b = line.bbox;
         // Every word must be on this line and within its printed measure.
         let mut glyphs = line.text.chars().filter(|c| !c.is_whitespace());
@@ -89,7 +92,10 @@ impl<'a> CellWords<'a> {
         let mut words: Vec<_> = line
             .filter(|word| b.contains_point(&word.bbox.center()))
             .collect();
-        words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        match run.rtl_place {
+            Some(_) => words.sort_by_key(|word| word.rtl_place),
+            None => words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x)),
+        }
         let letters = |text: &'a str| text.chars().filter(|c| !c.is_whitespace());
         let run = run.text.chars().filter(|c| !c.is_whitespace());
         run.eq(words.iter().flat_map(|word| letters(&word.text)))
@@ -3297,6 +3303,14 @@ fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
     }
     let prev_right = prev.span.bbox.x + prev.span.bbox.width;
     let cur_left = current.span.bbox.x;
+    if let (Some(from), Some(to)) = (prev.span.rtl_place, current.span.rtl_place) {
+        // The run that is read next can stand on either side of this one, and
+        // the next line begins at the other end of the column.
+        let gap = (cur_left - prev_right).max(prev.span.bbox.x - current.span.bbox.right());
+        let down = prev.span.bbox.y - current.span.bbox.y;
+        let wraps = down > font_size * 0.5 && down < font_size * 2.0;
+        return from.0 != to.0 && !wraps && gap > (font_size * 3.0).max(30.0);
+    }
 
     // Right-to-left text reads with *decreasing* X, so the backward-X "column
     // wrap" heuristic below (which assumes left-to-right flow) is inverted for
