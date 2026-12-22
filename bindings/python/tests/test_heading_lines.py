@@ -1,10 +1,22 @@
-"""A passage shows a heading with its signs, as `load()` does."""
+"""A passage shows a heading with its signs, as `load()` does, and each slide begins with its title."""
 
 import doctwill
 import pytest
+from pptx import Presentation
 
 COAL = "The depot at Aldby stores coal for the winter, and the yard behind it holds peat."
 WOOD = "Wood comes by rail in the autumn and is dried in three barns near the river."
+
+
+def deck(path, slides):
+    book = Presentation()
+    for title, text in slides:
+        slide = book.slides.add_slide(book.slide_layouts[5 if title else 6])
+        if title:
+            slide.shapes.title.text = title
+        slide.shapes.add_textbox(0, 2000000, 8000000, 900000).text_frame.text = text
+    book.save(path)
+    return path
 
 
 @pytest.mark.parametrize(
@@ -26,3 +38,24 @@ def test_a_heading_line_has_the_signs_of_its_level(tmp_path, name, text):
     ((index, _),) = item.records()
     assert index.split("\n") == [line.lstrip("# ") for line in shown]
     assert [unit["text"] for unit in packet.units] == [index]
+
+
+def test_each_slide_begins_with_its_title(tmp_path):
+    slides = [("Yards", COAL), ("Yards", WOOD), ("", "Nobody asks."), ("Barns", "Three.")]
+    (item,) = doctwill.ingest(deck(tmp_path / "yards.pptx", slides))
+    (packet,) = item.chunks
+    # An empty line parts two slides, so that no text seems to belong to the title of the slide before.
+    slides = [f"## Yards\n{COAL}", f"## Yards\n{WOOD}", "Nobody asks.", "## Barns\nThree."]
+    assert packet["text"] == "\n\n".join(slides)
+    # Each slide is a search unit of its own, with its title.
+    assert [packet["text"][slice(*unit["span"])] for unit in packet.units] == slides
+    assert [unit["text"] for unit in packet.units] == [slide.removeprefix("## ") for slide in slides]
+
+
+def test_an_excerpt_ends_neither_with_a_heading_nor_with_an_empty_line(tmp_path):
+    slides = [(f"Yard {n}", f"{COAL} {n}. " * (4 + n % 5)) for n in range(40)]
+    (item,) = doctwill.ingest(deck(tmp_path / "yards.pptx", slides))
+    ends = {unit["excerpt"].split("\n")[-1][:9] for packet in item.chunks for unit in packet.units}
+    assert ends == {"The depot"}
+    starts = {unit["excerpt"].split("\n")[0][:7] for packet in item.chunks for unit in packet.units}
+    assert starts == {"## Yard"}

@@ -478,6 +478,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
 
     for i, (a, b) in enumerate(lines):
+        if a == b and slide and owner[i] is None:
+            # The empty line between two slides is part of neither.
+            continue
         n = tokens(text[a:b])
         if i and i in (top, below):
             flush()
@@ -1049,9 +1052,12 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
         cut = next(_pieces(text, rest[0], stop, room - 1, measure))[1]
         whole = sentence_end(text, rest[0] + (cut - rest[0]) // 2, cut)
         bottom = rest[0] + len(text[rest[0] : whole].rstrip()) if whole else cut
-    # A title says nothing without the text below it.
-    while bottom < len(text) and (line := text.rfind("\n", end, bottom)) >= 0:
-        if not _announces(text[line + 1 : bottom], measure):
+    # A title says nothing without the text below it, and an empty line at the edge nothing at all.
+    while top < start and text[top] == "\n":
+        top += 1
+    while (line := text.rfind("\n", end, bottom)) >= 0:
+        last = text[line + 1 : bottom]
+        if last and (bottom == len(text) or not _announces(last, measure)):
             break
         bottom = line
     shown = {line.strip() for line in text[top:start].split("\n")}

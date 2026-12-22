@@ -69,6 +69,7 @@ def join(graph, chunks, max_size, measure):
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
     out, lines, told = [], [], set()
+    # The heading line of the last part, and its slide: each slide begins with its title, below an empty line.
     area_of_last = previous = None
     budget = LineBudget(measure, max_size)
 
@@ -80,7 +81,10 @@ def join(graph, chunks, max_size, measure):
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
     for n, (chunk, area, head, announced) in enumerate(parts):
         if area is not None and area == area_of_last:
-            extra = _rest(chunk.text, area, lines[0], previous == head and head, told)
+            slide = chunk.sources[0].get("slide")
+            extra = _rest(chunk.text, area, lines[0], previous == (head, slide) and head, told)
+            if slide != previous[1]:
+                extra = f"\n{extra}"
             # Titles leave the passage where the text below them fits below them, but not here.
             below = parts[n + 1] if announced else None
             text = _rest(below[0].text, area, "", below[2] == head and head, told) if below else ""
@@ -110,11 +114,11 @@ def join(graph, chunks, max_size, measure):
                         sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
                     rows = None
-                previous = head
+                previous = head, chunk.sources[-1].get("slide")
                 continue
         finish()
         out.append(chunk)
-        area_of_last, previous = area, head
+        area_of_last, previous = area, (head, chunk.sources[-1].get("slide"))
         lines = [chunk.text]
         told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
         budget.clear()
