@@ -4,6 +4,7 @@ reader was scored against it (CONDITIONS.md, 16 December 2026)."""
 import hashlib
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -466,6 +467,28 @@ def test_a_workbook_shows_its_cells_as_libreoffice_shows_them_and_counts_what_it
     assert stored == sorted(["123456789012345", "0.1234567890123", "45000", "#SPILL!", "", "123", "10"])
     assert "Err:502" in kinds["left"]
     assert set(kinds) == {"cells", "white", "left"}
+
+
+def test_a_cell_or_a_row_without_an_address_follows_the_one_before_it(tmp_path):
+    rows = (
+        '<cols><col min="3" max="3" width="9" hidden="1"/></cols><sheetData>'
+        f'<row r="1"><c r="A1" {sst("Alpha")}</c><c r="B1" s="1"><v>1234.5</v></c>'
+        f'<c r="C1" {sst("Hidden col text")}</c><c r="D1" {sst("Far")}</c></row>'
+        f'<row r="2" hidden="1"><c r="A2" {sst("Hidden row text")}</c></row>'
+        f'<row r="3"><c r="A3"/><c r="B3" {sst("Offset")}</c></row>'
+        f'<row r="7"><c r="A7" {sst("Cell words")}</c><c r="B7"><v>5</v></c></row>'
+        f'<row r="8"><c r="A8" {sst("Last words")}</c></row></sheetData>'
+    )
+    # The address is optional: some programs write none for the cells, some none for the rows that follow each other.
+    cells = re.sub(r'<c r="[A-Z]+[0-9]+"', "<c", rows)
+    both = re.sub(r'<row r="[1238]"', "<row", cells)
+    assert len({rows, cells, both}) == 3
+    for i, body in enumerate((rows, cells, both)):
+        kinds, left = build(
+            workbook_file(tmp_path / f"{i}.xlsx", [("Data", "", sheet(body))]), "xlsx", tmp_path
+        )
+        assert kinds["cells"].split("\n") == ["Alpha\t1,234.50\tFar", "Offset", "Cell words\t5", "Last words"]
+        assert left == {}
 
 
 def three_languages(path):
