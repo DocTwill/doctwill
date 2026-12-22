@@ -562,6 +562,30 @@ def test_raised_text_in_the_cells_of_a_workbook(inline, tmp_path):
     ]
 
 
+def test_conversions_of_a_workbook_with_raised_text(tmp_path):
+    rows = (opendocument.row(*map(spans, row)) for row in ROWS)
+    ods = opendocument.package("ods", opendocument.table(*rows), OPEN_STYLES)
+    for name, data in (
+        ("a.xlsx", xlsx(ROWS)),
+        ("a.xls", xls(ROWS)),
+        ("a.xml", excel_2003(ROWS)),
+        ("a.ods", ods),
+    ):
+        path = tmp_path / name
+        path.write_bytes(data)
+        assert "Sales\t1,234²\nRate^(a)\t56^(a)\nSO₄²⁻\t10⁻⁶" in doctwill.convert(path, to="text")
+        for form in ("html", "xml"):
+            text = doctwill.convert(path, to=form)
+            assert ">10<sup>3</sup></" in text and ">CO<sub>2</sub> in air</" in text and "&lt;" not in text
+    # A tag that a cell itself holds is a text.
+    path = tmp_path / "b.xlsx"
+    path.write_bytes(xlsx([["Tag", "Area"], ["m&lt;sup>2&lt;/sup> *a*", "10^3^ &lt;br>\n&amp;lt;"]]))
+    assert "m<sup>2</sup> *a*\t10³ <br> &lt;" in doctwill.convert(path, to="text")
+    text = doctwill.convert(path, to="html")
+    assert ">m&lt;sup&gt;2&lt;/sup&gt; *a*</td>" in text
+    assert ">10<sup>3</sup> &lt;br&gt;<br>&amp;lt;</td>" in text
+
+
 def test_raised_text_in_a_workbook_with_a_long_list_of_texts():
     files = zipfile.ZipFile(io.BytesIO(xlsx([["Area", "10^3^ m^2^"]])))
     files = {name: files.read(name).decode() for name in files.namelist()}
