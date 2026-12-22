@@ -386,6 +386,11 @@ WIDE_FONT = {
 }
 
 
+def _wide(x, y, text):
+    """The same with a font of two bytes for each letter, and the words where the test finds them."""
+    return f"% {text}\nBT /F2 12 Tf {x} {y} Td {_hex(text)} Tj ET\n"
+
+
 def _named_cmap(name, ordering, first):
     """A font that only the name of its CMap describes. The widths of the letters are given from the CID `first` on."""
     return {
@@ -396,6 +401,12 @@ def _named_cmap(name, ordering, first):
         "/Descent -200/CapHeight 700/StemV 80>>",
     }
 
+
+# The same font without a width for all letters. Those of each letter are in an object of their own.
+LISTED_FONT = WIDE_FONT | {
+    7: WIDE_FONT[7].replace("/DW 600", "/W[32 10 0 R]"),
+    10: f"[{'500 ' * 95}]",
+}
 
 # As wide as the page if a letter takes half of the size, and twice as wide if it takes all of it.
 LONG_LINE = " ".join(
@@ -440,6 +451,7 @@ def _pieces(x, y, text, count=8):
 
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
+SHEET = "1 g 0 0 612 792 re f 0 g\n"
 STRIPS = [f"60 {590 + i * 0.5} 400 0.5 re f\n" for i in range(60)]
 LINES = "".join(f"{10 + i % 500} {20 + i % 300} m {15 + i % 500} {25 + i % 300} l S\n" for i in range(9000))
 CROP = "/CropBox[100 100 500 700]"
@@ -522,9 +534,7 @@ UNSEEN = {
         "/ColorSpace<</C[/Indexed[/Lab<</WhitePoint[.9642 1 .8249]/Range[-128 127 -128 127]>>]1<FF8080268080>]>>",
     ),
     "letters that the name of a CMap tells": (
-        BODY
-        + f"BT /F2 12 Tf 72 600 Td <{_hex(LONG_LINE)}> Tj ET\n"
-        + f"BT /F2 12 Tf 595 580 Td <{_hex('LEAK_off')}> Tj ET\n",
+        BODY + _wide(72, 600, LONG_LINE) + _wide(595, 580, "LEAK_off"),
         "",
         "",
         _named_cmap("UniCNS-UCS2-H", "CNS1", 1),
@@ -537,6 +547,15 @@ UNSEEN = {
         "",
         "",
         _named_cmap("90ms-RKSJ-H", "Japan1", 231),
+        "",
+        "0 0 612 792",
+        "/F2 6 0 R",
+    ),
+    "letters with their widths in an object of their own": (
+        BODY + _wide(72, 600, LONG_LINE) + _wide(595, 580, "LEAK_off"),
+        "",
+        "",
+        LISTED_FONT,
         "",
         "0 0 612 792",
         "/F2 6 0 R",
@@ -759,6 +778,47 @@ UNSEEN = {
         + "q 92 0 520 792 re W n\n"
         + _t(72, 600, "SEEN_halves")
         + "Q\n",
+    ),
+    "a scan on a white sheet over its text": (
+        BODY + SHEET + "q 612 0 0 792 0 -0.4 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a scan in strips on a white sheet over its text": (
+        BODY + SHEET + "".join(f"q 612 0 0 99 0 {693 - 99 * i} cm /X1 Do Q\n" for i in range(8)),
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a black bar under the white sheet of a scan": (
+        BODY
+        + _t(72, 600, "LEAK_barred")
+        + "0 g 70 595 200 20 re f\n"
+        + SHEET
+        + "q 612 0 0 792 0 0 cm /X1 Do Q\n",
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "pictures on a white sheet over an old page": (
+        _t(72, 600, "LEAK_old")
+        + _t(72, 200, "LEAK_older")
+        + SHEET
+        + "q 612 0 0 300 0 450 cm /X1 Do Q q 612 0 0 200 0 100 cm /X1 Do Q\n"
+        + _t(72, 400, "SEEN_new"),
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
+    "a picture that shines through on a white sheet over an old page": (
+        _t(72, 600, "LEAK_old") + SHEET + "q 612 0 0 792 0 0 cm /X1 Do Q\n" + _t(72, 400, "SEEN_new"),
+        FORM,
+        "",
+        {
+            6: _picture(200).replace(b"/DeviceGray", b"/DeviceGray/SMask 7 0 R", 1),
+            7: _picture(100),
+        },
     ),
     "an address across the edge": (
         BODY

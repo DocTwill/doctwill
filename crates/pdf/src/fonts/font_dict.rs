@@ -12,6 +12,7 @@ use crate::fonts::cmap::LazyCMap;
 use crate::fonts::TrueTypeCMap;
 use crate::layout::text_block::FontWeight;
 use crate::object::{Object, ObjectRef};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -2488,7 +2489,7 @@ impl FontInfo {
         } else {
             std::borrow::Cow::Borrowed(cidfont_dict)
         };
-        let cid_widths = Self::parse_cid_widths(&resolved_cidfont_dict, base_font);
+        let cid_widths = Self::parse_cid_widths(doc, &resolved_cidfont_dict, base_font);
 
         if cid_widths.is_some() {
             log::debug!(
@@ -2525,7 +2526,8 @@ impl FontInfo {
         } else {
             resolved_cidfont_dict.clone()
         };
-        let cid_vertical_metrics = Self::parse_cid_vertical_metrics(&resolved_for_w2, base_font);
+        let cid_vertical_metrics =
+            Self::parse_cid_vertical_metrics(doc, &resolved_for_w2, base_font);
         let cid_default_vertical_metrics = Self::parse_dw2(&resolved_for_w2);
         if cid_vertical_metrics.is_some() {
             log::debug!(
@@ -2873,6 +2875,21 @@ fn wrap_cff_in_opentype(cff_data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Widths that are read for one font, four for each of the CIDs that there are.
+/// A list can be named any number of times.
+const METRICS: usize = 4 << 16;
+
+/// A list in /W or /W2, which may be an object of its own.
+fn listed<'a>(doc: &PdfDocument, given: &'a Object, left: &mut usize) -> Cow<'a, Object> {
+    let id = given.as_reference().filter(|_| *left > 0);
+    let Some(Ok(list)) = id.map(|id| doc.load_object(id)) else {
+        return Cow::Borrowed(given);
+    };
+    let count = list.as_array().map_or(1, Vec::len);
+    *left = left.saturating_sub(count.max(1));
+    Cow::Owned(list)
+}
+
 impl FontInfo {
     /// Parse CIDFont /W array for glyph widths.
     ///
@@ -2986,6 +3003,7 @@ impl FontInfo {
     /// Returns `None` when `/W2` is absent or empty, allowing callers to skip
     /// the HashMap allocation entirely on horizontal fonts.
     fn parse_cid_vertical_metrics(
+        doc: &PdfDocument,
         cidfont_dict: &HashMap<String, Object>,
         base_font: &str,
     ) -> Option<HashMap<u16, VerticalMetrics>> {
@@ -2997,6 +3015,7 @@ impl FontInfo {
         }
 
         let mut metrics: HashMap<u16, VerticalMetrics> = HashMap::new();
+        let mut left = METRICS;
         let mut i = 0;
 
         while i < w2_array.len() {
@@ -3018,7 +3037,7 @@ impl FontInfo {
                 break;
             }
 
-            match &w2_array[i] {
+            match listed(doc, &w2_array[i], &mut left).as_ref() {
                 Object::Array(triples) => {
                     // Form A: c [ w1y v_x v_y w1y v_x v_y … ]
                     // Walk the inner array in groups of three. A triple is
@@ -3141,6 +3160,7 @@ impl FontInfo {
     }
 
     fn parse_cid_widths(
+        doc: &PdfDocument,
         cidfont_dict: &HashMap<String, Object>,
         base_font: &str,
     ) -> Option<NumberMap<u16, f32>> {
@@ -3152,6 +3172,7 @@ impl FontInfo {
         }
 
         let mut widths: NumberMap<u16, f32> = NumberMap::default();
+        let mut left = METRICS;
         let mut i = 0;
 
         while i < w_array.len() {
@@ -3177,7 +3198,7 @@ impl FontInfo {
             // Second element is either:
             // - An array of widths (format: c [w1 w2 ...])
             // - An integer CID end (format: cfirst clast w)
-            match &w_array[i] {
+            match listed(doc, &w_array[i], &mut left).as_ref() {
                 Object::Array(width_array) => {
                     // Format: c [w1 w2 ... wn]
                     for (j, width_obj) in width_array.iter().enumerate() {

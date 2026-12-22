@@ -883,6 +883,12 @@ impl State {
     }
 }
 
+/// The place of a picture.
+fn on_square(matrix: &Matrix) -> Vec<Point> {
+    let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    square.map(|p| on(matrix, p)).to_vec()
+}
+
 /// A content stream as it is drawn.
 struct Frame {
     content: Arc<Vec<u8>>,
@@ -1119,6 +1125,9 @@ struct Sequence {
     replaced: Option<Replaced>,
 }
 
+/// A run, its points without and with the ground, and its core.
+type Hidden = (usize, Option<Vec<u16>>, Option<Vec<u16>>, Area);
+
 struct Walk<'d> {
     doc: &'d PdfDocument,
     page: Area,
@@ -1143,6 +1152,10 @@ struct Walk<'d> {
     known: usize,
     replaced: Vec<Replaced>,
     notes: Vec<Note>,
+    /// What a shape as large as the page hid, as it was before, and the part of
+    /// the page that pictures have covered since then.
+    sheet: Vec<Hidden>,
+    scan: Area,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1173,6 +1186,8 @@ impl<'d> Walk<'d> {
             known: 0,
             replaced: Vec::new(),
             notes: Vec::new(),
+            sheet: Vec::new(),
+            scan: Area::NONE,
             last: None,
             off: 0,
             traced: None,
@@ -1438,8 +1453,7 @@ impl<'d> Walk<'d> {
     }
 
     fn picture(&mut self, state: &State) {
-        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let shape = Shape::new(vec![square.map(|p| on(&state.matrix, p)).to_vec()], false);
+        let shape = Shape::new(vec![on_square(&state.matrix)], false);
         self.paint(shape, (Ink::Unknown, state.marks()[0].1), state);
     }
 
@@ -1554,9 +1568,17 @@ impl<'d> Walk<'d> {
         under.retain(|run| self.runs[*run].core.meets(&paint.area));
         under.sort_unstable();
         under.dedup();
+        let sheet = paint.covers(&self.most());
+        if sheet {
+            self.scan = Area::NONE;
+        }
         for index in under {
             let run = &self.runs[index];
             let core = run.core;
+            if sheet {
+                let before = (index, run.cut.clone(), run.points.clone(), core);
+                self.sheet.push(before);
+            }
             let free = if paint.covers(&core) {
                 vec![0; run.count]
             } else {
@@ -1852,6 +1874,48 @@ impl<'d> Walk<'d> {
         }
     }
 
+    /// The page without its edges.
+    fn most(&self) -> Area {
+        let [x0, y0, x1, y1] = self.page.0;
+        let (w, h) = ((x1 - x0) * 0.05, (y1 - y0) * 0.05);
+        Area([x0 + w, y0 + h, x1 - w, y1 - h])
+    }
+
+    /// A picture as large as the page is a scan of it. What the page has under
+    /// it, and under a sheet that is painted before it, is its text layer.
+    fn uncover(&mut self, state: &State, id: ObjectRef) {
+        let through = state.mixed || state.masked || state.mixed_group;
+        if self.sheet.is_empty() || self.off > 0 || through || state.marks()[0].1 < 1.0 {
+            return;
+        }
+        let picture = self.doc.load_object(id);
+        let picture = picture.as_ref().ok().and_then(Object::as_dict);
+        let masks = |dict: &HashMap<String, Object>| {
+            let set = |key| {
+                dict.get(key)
+                    .is_some_and(|mask| *mask != Object::Boolean(false))
+            };
+            ["SMask", "Mask", "ImageMask"].into_iter().any(set)
+        };
+        let shape = Shape::new(vec![on_square(&state.matrix)], false);
+        if picture.is_none_or(masks) || !shape.plain || state.clip.cuts.is_some() {
+            return;
+        }
+        // Many scans are painted in strips.
+        let new = shape.area.common(&state.clip.area);
+        let (Area(a), Area(b)) = (self.scan, new);
+        let same = |i: usize| (a[i] - b[i]).abs() < 1.0 && (a[i + 2] - b[i + 2]).abs() < 1.0;
+        let touch = |i: usize| a[i] <= b[i + 2] + 1.0 && b[i] <= a[i + 2] + 1.0;
+        let goes_on = same(0) && touch(1) || same(1) && touch(0);
+        self.scan = if goes_on { self.scan.join(&new) } else { new };
+        if self.scan.covers(&self.most()) {
+            for (index, cut, points, core) in std::mem::take(&mut self.sheet) {
+                let run = &mut self.runs[index];
+                (run.cut, run.points, run.core) = (cut, points, core);
+            }
+        }
+    }
+
     /// Whether text stands out from strips that cover most of its place. Old
     /// printer drivers draw a shading in this way.
     fn striped(&self, core: &Area, marks: &[Mark]) -> bool {
@@ -1873,6 +1937,7 @@ impl<'d> Walk<'d> {
             return;
         };
         if !doc.is_form_xobject(id) {
+            self.uncover(state, id);
             return self.picture(state);
         }
         let Ok(form) = doc.load_object(id) else {
