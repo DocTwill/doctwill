@@ -1710,7 +1710,9 @@ def test_a_running_line_whose_letters_have_no_width_leaves(tmp_path):
         10: bare,
     }
     for n in pages:
-        lines = b"".join(b"(Item %d.%d of the minutes of the harbour board.) Tj T*\n" % (n, i) for i in range(30))
+        lines = b"".join(
+            b"(Item %d.%d of the minutes of the harbour board.) Tj T*\n" % (n, i) for i in range(30)
+        )
         shown = b"BT /F1 10 Tf 14 TL 72 700 Td\n%sET\n" % lines
         shown += b"BT /F2 8 Tf 10 20 Td (Downloaded from the quarry library on 5 May) Tj ET\n"
         objects[n + 3] = stream(shown)
