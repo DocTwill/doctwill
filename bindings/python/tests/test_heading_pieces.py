@@ -62,3 +62,19 @@ def test_a_table_below_another_keeps_its_names_merged_over_names(tmp_path):
     [names] = [line for text in texts for line in text.splitlines() if "Treatment Hours" in line]
     assert names.startswith("About Day | About Visit | About Nurse | Findings Pulse")
     assert "Ward | Beds | Free\nward 1 | 21 | 1" in "\n".join(texts)
+
+
+def test_a_label_merged_over_rows_stays_beside_its_values(tmp_path):
+    def fill(sheet, look):
+        sheet.write_row(0, 0, ["Unit", "Shift"], look)
+        sheet.write(0, 2, "Tasks")
+        sheet.write(1, 0, 41)
+        sheet.merge_range(2, 1, 4, 1, "Early shift")
+        for row, task in enumerate(["Open the doors", "Wake the patients", "Bring the tea"], 2):
+            sheet.write(row, 2, task)
+        sheet.write_row(5, 1, ["Late shift", "Lock the doors"])
+
+    texts = passages(workbook(tmp_path, fill))
+    [table] = [text for text in texts if "Wake the patients" in text]
+    line = next(line for line in table.splitlines() if "Wake the patients" in line)
+    assert "Early shift" in line and "Late shift" in table and "Lock the doors" in table

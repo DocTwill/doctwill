@@ -9,6 +9,7 @@ use super::{
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
+use calamine::Dimensions;
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
@@ -464,8 +465,17 @@ impl<'a> Cutter<'a, '_> {
         }
     }
 
+    /// Whether a label that is merged over some rows has several of them right beside it.
+    fn reaches(&self, merge: &Dimensions) -> bool {
+        let ((top, left), (bottom, right)) = (merge.start, merge.end);
+        let beside = |&row: &u32| self.sheet.at(row, right + 1).is_some();
+        self.sheet.at(top, left).is_some_and(is_label)
+            && (top..=bottom).take(64).filter(beside).nth(1).is_some()
+    }
+
     /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
-    /// reaches across, and the right side has labels of its own.
+    /// reaches across, no label at the left names some rows at the right, and these have labels of
+    /// their own.
     fn seam(&self, lines: &[Line<'a>], top: usize, runs: &[Run]) -> Option<(u32, u32)> {
         let mut filled = std::collections::BTreeSet::new();
         for line in lines {
@@ -490,7 +500,10 @@ impl<'a> Cutter<'a, '_> {
         seams.into_iter().find(|&(left, right)| {
             let crossed = runs.iter().any(|r| r.left <= left && r.right >= right)
                 || self.block.merges.iter().any(|m| {
-                    m.start.1 <= left && m.end.1 >= right && m.start.0 <= last && m.end.0 >= first
+                    m.start.1 <= left
+                        && m.start.0 <= last
+                        && m.end.0 >= first
+                        && (m.end.1 >= right || m.end.1 + 1 == right && self.reaches(m))
                 });
             if crossed {
                 return false;
