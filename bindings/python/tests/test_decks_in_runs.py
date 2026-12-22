@@ -11,6 +11,7 @@ import zipfile
 import pytest
 from PIL import Image
 from pptx import Presentation
+from pptx.oxml import parse_xml
 from pptx.util import Emu, Inches
 
 SLIDES = 24
@@ -76,12 +77,10 @@ def deck():
 
 def shape(number, words):
     """A text on a layout that is no placeholder."""
-    from pptx.oxml import parse_xml
-
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     return parse_xml(
         f'<p:sp xmlns:p="{P}" xmlns:a="{a}"><p:nvSpPr><p:cNvPr id="{number}" name="Own"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
-        f'<p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></p:txBody></p:sp>'
+        f"<p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>{words}</a:t></a:r></a:p></p:txBody></p:sp>"
     )
 
 
@@ -115,8 +114,14 @@ CASES = {
     "broken off": ({slide(9): lambda text: text[: len(text) // 2]}, ()),
     "no markup": ({slide(20): lambda text: "nothing"}, ()),
     "listed twice": ({"ppt/presentation.xml": lambda text: again(text)}, ()),
-    "part missing": ({"ppt/_rels/presentation.xml.rels": lambda text: text.replace("slide11.xml", "slide99.xml")}, ()),
-    "without links": ({"ppt/presentation.xml": lambda text: re.sub(r'(<p:sldId [^>]*) r:id="[^"]*"', r"\1", text)}, ()),
+    "part missing": (
+        {"ppt/_rels/presentation.xml.rels": lambda text: text.replace("slide11.xml", "slide99.xml")},
+        (),
+    ),
+    "without links": (
+        {"ppt/presentation.xml": lambda text: re.sub(r'(<p:sldId [^>]*) r:id="[^"]*"', r"\1", text)},
+        (),
+    ),
     "one comment on two slides": (
         {f"ppt/slides/_rels/slide{n}.xml.rels": commented for n in (2, 23)},
         [
@@ -136,25 +141,30 @@ def again(text):
 
 
 def read(path, on):
-    run = subprocess.run([sys.executable, "-c", READ, str(path), on], capture_output=True, text=True, timeout=100, check=True)
+    run = subprocess.run(
+        [sys.executable, "-c", READ, str(path), on], capture_output=True, text=True, timeout=100, check=True
+    )
     return json.loads(run.stdout)
 
 
-@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="a process cannot be bound to one processor here")
+@pytest.mark.skipif(
+    not hasattr(os, "sched_setaffinity"), reason="a process cannot be bound to one processor here"
+)
 @pytest.mark.parametrize("case", CASES)
 def test_a_deck_says_the_same_on_one_processor(tmp_path, case):
     path = tmp_path / "deck.pptx"
     data = deck()
     with zipfile.ZipFile(io.BytesIO(data)) as package:
-        markup = sum(item.file_size for item in package.infolist() if item.filename.startswith("ppt/slides/slide"))
+        markup = sum(
+            item.file_size for item in package.infolist() if item.filename.startswith("ppt/slides/slide")
+        )
     assert markup > 200_000
     parts, more = CASES[case]
     path.write_bytes(change(data, parts, more))
     one, all_ = read(path, "one"), read(path, "all")
-    assert one == all_
+    assert one == all_ and "error" not in one
     if case == "sound":
         text = one["text"]
-        assert one["heard"] == [] or "error" not in one
         assert text.count("On every layout") == 1
         order = [text.index(words) for words in ("Title 0", "Slide 23 says", "Layout 5", "Layout 6")]
         assert order == sorted(order)
