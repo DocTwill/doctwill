@@ -57,6 +57,19 @@ impl Labels {
         Some(())
     }
 
+    #[cfg(test)]
+    pub fn of(pages: usize) -> Self {
+        Self {
+            pages,
+            ..Self::default()
+        }
+    }
+
+    /// The number of pages of the document.
+    pub fn pages(&self) -> usize {
+        self.pages
+    }
+
     fn number(&self, page: usize) -> Option<usize> {
         let end = self.ranges.partition_point(|&(i, _)| i <= page);
         let &(index, start) = self.ranges.get(end.checked_sub(1)?)?;
