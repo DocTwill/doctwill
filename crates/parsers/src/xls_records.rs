@@ -565,8 +565,8 @@ pub(super) struct Shown {
     narrow: Vec<u16>,
     /// The charts, pictures and shapes with text.
     objects: Vec<Object>,
-    /// The notes with their cells.
-    pub notes: Vec<((u16, u16), String)>,
+    /// What somebody wrote about cells.
+    pub notes: Vec<Note>,
     /// Where the records of the sheet begin, and what kind of sheet they say it is.
     pub start: usize,
     pub kind: Option<u16>,
@@ -577,6 +577,14 @@ pub(super) struct Shown {
     pub code_name: Option<String>,
     /// The row and column of each cell with a text in `Records::raised`, and its number there.
     raised: Vec<(u16, u16, u32)>,
+}
+
+/// What somebody wrote about a cell.
+pub(super) struct Note {
+    pub cell: (u16, u16),
+    /// Who wrote it, as files name them from Excel 97 on. The text often begins with that name too.
+    pub author: Option<String>,
+    pub text: String,
 }
 
 impl Hiding for Shown {
@@ -613,12 +621,28 @@ struct SingleStyles {
 }
 
 impl Shown {
+    /// A note before Excel 97. A long text goes on in further records, which name no cell.
+    fn note(&mut self, data: &[u8], page: Page) {
+        let head = word(data, 0).zip(word(data, 2)).zip(word(data, 4));
+        let Some((cell, size)) = head else {
+            return;
+        };
+        let end = data.len().min(6 + usize::from(size));
+        let text = page.letters(&data[6..end]);
+        if cell.0 != u16::MAX {
+            let author = None;
+            self.notes.push(Note { cell, author, text });
+        } else if let Some(note) = self.notes.last_mut() {
+            note.text.push_str(&text);
+        }
+    }
+
     /// Reads the records of a sheet up to its end, or nothing if they do not come to one. In a file
     /// from before Excel 5 the number formats stand among them.
     fn read(
         stream: &[u8],
         at: &mut usize,
-        biff: Biff,
+        (biff, page): (Biff, Page),
         chart: bool,
         mut single: Option<&mut SingleStyles>,
     ) -> Option<Self> {
@@ -628,10 +652,6 @@ impl Shown {
         let mut art = Art::new(chart);
         let mut embedded = None;
         let mut formats = 0;
-        let page = match biff {
-            Biff::Single => Page::of(stream),
-            _ => Page::default(),
-        };
         loop {
             let start = *at;
             let (tag, data) = record(stream, at)?;
@@ -686,6 +706,8 @@ impl Shown {
                         chart.record(tag, data, stream, start, at, biff);
                     }
                 }
+                // NOTE. Before Excel 97 it holds the text itself.
+                0x001c if biff != Biff::Unicode => sheet.note(data, page),
                 0x00ec | CONTINUE | 0x005d | 0x007f | TXO | 0x001c => {
                     art.record(tag, data, stream, start, at, biff)
                 }
@@ -1013,8 +1035,8 @@ impl Records {
         }
         self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
-        let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
-        else {
+        let version = (Biff::Single, self.page);
+        let Some(mut sheet) = Shown::read(bytes, &mut at, version, false, Some(&mut styles)) else {
             return;
         };
         self.date1904 = styles.date1904;
@@ -1150,7 +1172,8 @@ impl Records {
             }
             let kind = word(&whole(stream, &mut at, data), 2);
             let biff = if wide { Biff::Unicode } else { Biff::Bytes };
-            let Some(sheet) = Shown::read(stream, &mut at, biff, kind == Some(0x0020), None) else {
+            let (version, chart) = ((biff, self.page), kind == Some(0x0020));
+            let Some(sheet) = Shown::read(stream, &mut at, version, chart, None) else {
                 whole_file = false;
                 break;
             };
@@ -1401,7 +1424,7 @@ mod tests {
         let short = |version, tag, data: &[u8]| {
             let stream = [entry(tag, data), entry(EOF, &[])].concat();
             let mut at = 0;
-            Shown::read(&stream, &mut at, version, false, None)
+            Shown::read(&stream, &mut at, (version, Page::default()), false, None)
                 .unwrap()
                 .short_cells
         };

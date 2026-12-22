@@ -5,7 +5,7 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::{is_amount, is_covered, scripts, signs};
+use doctwill_core::{is_amount, is_covered, scripts};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -15,7 +15,7 @@ pub(super) const GAP: &str = "  ";
 /// Returns a passage without its layout marks and amounts, in linear time.
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
-///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
+///   escapes a table needs (`\|`, `\*`, `<br>`) are undone.
 /// - A cell that only holds an amount or a dash is dropped, and so is `←` or `↑`, the sign that a
 ///   merged cell covers it. The names of the columns stay, and so do years, dates, codes such as
 ///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
@@ -394,6 +394,14 @@ type Escapes = &'static [(&'static str, &'static str)];
 const CELL: Escapes = &[
     ("\\\\", "\\"),
     ("\\|", "|"),
+    ("\\*", "*"),
+    ("\\_", "_"),
+    ("\\`", "`"),
+    ("\\~", "~"),
+    ("\\[", "["),
+    ("\\]", "]"),
+    ("\\<", "<"),
+    ("\\&", "&"),
     ("&lt;", "<"),
     ("&gt;", ">"),
     ("&amp;", "&"),
@@ -443,11 +451,13 @@ pub(super) fn plain(text: &str) -> String {
     out
 }
 
-/// A text as a cell of a Markdown row. The tags of raised and lowered text stay.
+/// A text as a cell of a Markdown row, with the tags of raised and lowered text. No reader of Markdown
+/// gets it: `plain` and `plain_rows` undo the rest.
 pub(super) fn escape(text: &str) -> String {
     let text = scripts::untagged(text);
     let text = text.replace('\\', "\\\\").replace('|', "\\|");
-    scripts::tagged(&signs::escaped(&text)).into_owned()
+    let text = text.replace('&', "\\&").replace('<', "\\<");
+    scripts::tagged(&text).into_owned()
 }
 
 /// A line of prose.

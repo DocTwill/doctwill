@@ -2447,11 +2447,10 @@ impl MarkdownOutputConverter {
             let linkified = match span.link_uri.as_deref() {
                 Some(uri) if super::is_safe_link_uri(uri) => {
                     let words = text.trim();
-                    let link = format!(
-                        "[{}]({})",
-                        words,
-                        uri.replace(' ', "%20").replace(')', "%29")
-                    );
+                    // Modified by DocTwill: an open bracket without its partner
+                    // ends the link for a reader of Markdown (CommonMark 6.3).
+                    let uri = uri.replace(' ', "%20").replace('(', "%28");
+                    let link = format!("[{}]({})", words, uri.replace(')', "%29"));
                     // Modified by DocTwill: the spaces at the ends of the run stay
                     // outside the link, where they part its words from the words
                     // beside it ("visit [cancer.org.au](...)", not "visitcancer").
