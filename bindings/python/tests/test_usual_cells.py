@@ -128,6 +128,32 @@ def test_a_sheet_that_several_threads_read(tmp_path, old, new):
     assert rows == sorted(rows)
 
 
+def test_a_formula_for_many_cells_reads_as_one_in_each(tmp_path):
+    files = made()
+
+    def formula(row):
+        # The last place goes over the edge of the sheet and on at its other side.
+        edge = (1_048_573 + row - 2) % 1_048_576 + 1
+        return f"E{row}*2+$E$2+SUM(B{row}:C$2)+LOG10(D{row})+'E 1'!E{row}+A{edge}+LEN(\"E2\")"
+
+    def shared(row):
+        if row > 2:
+            return '<f t="shared" si="0"/>'
+        return f'<f t="shared" ref="F2:F400" si="0">{formula(row)}</f>'
+
+    cells = files[SHEET].decode()
+    said = []
+    for write in (shared, lambda row: f"<f>{formula(row)}</f>"):
+        text, count = re.subn(r"<f>E(\d+)\*2</f>", lambda cell: write(int(cell[1])), cells)
+        assert count == 399
+        said.append(compared({**files, SHEET: text.encode()}, tmp_path / "pumps.xlsx"))
+    assert said[0] == said[1]
+    # A passage tells it once for all of its rows, except where it goes over the edge.
+    formulas = [f for chunk in said[0][3] for f in chunk.get("program", {}).get("formulas", [])]
+    places = [f.get("range", f["cell"]) for f in formulas if f["cell"].startswith("F")]
+    assert places[0] == "F2:F4" and places[1].startswith("F5:F") and len(places) < 60
+
+
 def test_styles_that_name_no_format(tmp_path):
     files = made()
     text, count = re.subn(rb'(<cellXfs [^>]*>)<xf [^>]*/>', rb"\1<xf/>", files["xl/styles.xml"])

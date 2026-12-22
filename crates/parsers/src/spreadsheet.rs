@@ -9,6 +9,7 @@ use super::{
     unseen::{Unseen, secret},
     usual_cells::{Next, Sheets},
     visibility::{Hidden, WorksheetIndex, worksheets},
+    workbook::Template,
 };
 use calamine::{
     Cell, Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxFormulaMetadata,
@@ -29,51 +30,41 @@ pub(super) type Book<'a> = Xlsx<Cursor<&'a [u8]>>;
 /// which really are separate formulas, but leave array results as values.
 #[derive(Default)]
 struct Shared {
-    templates: HashMap<usize, Template>,
+    /// By their number in the file: the area of the cells, a number that no other one has, and the
+    /// formula. ISO 29500-1 §18.3.1.40: si links a cell to the master that contains the expression.
+    /// Its range can begin at an overwritten cell.
+    templates: HashMap<usize, (Dimensions, u32, Template)>,
+    count: u32,
     missing: usize,
 }
 
-struct Template {
-    area: Dimensions,
-    // ISO 29500-1 §18.3.1.40: si links a cell to the master that
-    // contains the expression. Its range can begin at an overwritten cell.
-    master: (u32, u32),
-    formula: String,
-}
-
 impl Shared {
+    /// The formula of a cell, and the number of the template of which it is a copy like others, or 0.
     fn expression(
         &mut self,
         at: (u32, u32),
         formula: Option<XlsxFormulaMetadata>,
-    ) -> Option<String> {
+    ) -> Option<(String, u32)> {
         let formula = formula?;
         match formula {
-            XlsxFormulaMetadata::Normal { formula } => return Some(formula),
+            XlsxFormulaMetadata::Normal { formula } => return Some((formula, 0)),
             XlsxFormulaMetadata::Shared {
                 shared_index,
                 range: Some(area),
                 formula,
             } => {
-                self.templates.insert(
-                    shared_index,
-                    Template {
-                        area,
-                        master: at,
-                        formula: formula.clone(),
-                    },
-                );
-                return Some(formula);
+                self.count += 1;
+                let template = Template::new(formula.clone(), at);
+                self.templates
+                    .insert(shared_index, (area, self.count, template));
+                return Some((formula, 0));
             }
             XlsxFormulaMetadata::SharedDerived { shared_index } => {
-                if let Some(template) = self.templates.get(&shared_index)
-                    && template.area.contains(at.0, at.1)
+                if let Some((area, number, template)) = self.templates.get(&shared_index)
+                    && area.contains(at.0, at.1)
                 {
-                    return Some(super::workbook::translated(
-                        &template.formula,
-                        template.master,
-                        at,
-                    ));
+                    let (formula, alike) = template.at(at);
+                    return Some((formula, if alike { *number } else { 0 }));
                 }
             }
             _ => (),
@@ -542,6 +533,7 @@ fn read(
                 Ok(None)
             };
             while let Some(((r, c), (content, formula, array))) = order.next(&mut read)? {
+                let (formula, template) = formula.unzip();
                 let empty = matches!(content, DataRef::Empty);
                 let shows = !blank(&content) || empty && formula.is_some();
                 if hidden.contains(r, c) {
@@ -564,7 +556,7 @@ fn read(
                         empty_text.insert((r, c));
                     }
                     if let Some(book) = &mut session.book {
-                        book.formula(r, c, f, array);
+                        book.formula((r, c), f, array, template.unwrap_or(0));
                     }
                     if empty {
                         open.insert((r, c), uncached.beside(f));
