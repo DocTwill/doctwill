@@ -143,3 +143,29 @@ def test_the_interval_of_a_difference_is_narrow_when_readers_fail_on_the_same_fi
     assert low < 47 < high and high - low > 15
     gap, low, high = found["tika"]["gap"]
     assert gap == pytest.approx(3) and 0 <= low < 3 < high < 8
+
+
+def test_pages_of_one_document_are_drawn_together():
+    pytest.importorskip("numpy")
+    found = module("public_intervals")
+    names = {
+        "SERFF_CA_random_pages 1_page2526": "SERFF_CA_random_pages 1",
+        "2025-annual-report_page46": "2025-annual-report",
+        "1a458e0324657e28_p16": "1a458e0324657e28",
+        "ppt4-2026-08-14_page1": "ppt4-2026-08-14",
+        "report_p10_page1": "report",
+        "filled__australia--03_Form80--p14__typed": "filled__australia--03_Form80",
+        "text_multicolumns__2col": "text_multicolumns__2col",
+        "dense_table_238": "dense_table_238",
+    }
+    assert {n: found.document(n) for n in names} == names
+
+
+def test_a_draw_takes_whole_documents_and_leaves_out_what_the_benchmark_does_not_count():
+    np = pytest.importorskip("numpy")
+    found = module("public_intervals")
+    times = found.drawn(["a", "a", "b", "c"], np.random.default_rng(1))
+    assert (times[:, 0] == times[:, 1]).all() and (times[:, 1:].sum(axis=1) == 3).all()
+    values = np.array([1.0, np.nan, 0.0, 0.5])
+    assert found.means(values) == pytest.approx(0.5)
+    assert found.means(values, np.array([[2, 2, 1, 0]], dtype=np.float32)) == pytest.approx(2 / 3)
