@@ -1324,6 +1324,10 @@ impl MarkdownOutputConverter {
             true => sections::Items::of(&sorted, base_font_size),
             false => sections::Items::default(),
         };
+        let own_lines = match config.output.detect_headings {
+            true => sections::own_lines(&sorted),
+            false => Default::default(),
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // Skip artifacts (pagination, headers, footers) unless the
@@ -1857,7 +1861,7 @@ impl MarkdownOutputConverter {
                 // Modified by DocTwill: the title of a section can stand right above the title of
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
-                let section = numbered && !same_line;
+                let section = numbered && !same_line || own_lines.contains(&idx);
                 if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap || section
                 {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
