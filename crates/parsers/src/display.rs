@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 /// Excel's last day, 9999-12-31, is 2,958,465.
 const DAYS: std::ops::Range<f64> = 0.0..2_958_466.0;
 const LAST_DAY: f64 = 2_958_465.0;
+/// Below it a number holds every whole number.
+const TWO_53: f64 = 9_007_199_254_740_992.0;
 
 pub(super) enum Style {
     General,
@@ -42,7 +44,119 @@ pub(super) struct Section {
     /// The section shows a year, a month, a day or a weekday.
     calendar: bool,
     rule: Rule,
+    plain: Option<Plain>,
     format: NumberFormat,
+}
+
+/// The usual section of digits: `#` and `0` in one piece, between texts that are always the same.
+/// The renderer makes a text of each digit and joins them, which took most of the time of a sheet
+/// of amounts. This writes the digits that the renderer would, in one go.
+struct Plain {
+    before: String,
+    after: String,
+    /// Digits in front of the point at least, and decimals.
+    least: usize,
+    places: usize,
+    grouped: bool,
+    percent: usize,
+}
+
+impl Plain {
+    fn new(parts: &[FormatPart]) -> Option<Self> {
+        use FormatPart::{DecimalPoint, Digit, ThousandsSeparator};
+        let digit = |p: &FormatPart| matches!(p, Digit(_) | DecimalPoint | ThousandsSeparator);
+        let from = parts.iter().position(digit)?;
+        let to = parts.iter().rposition(digit)? + 1;
+        let mut halves = parts[from..to].split(|p| matches!(p, DecimalPoint));
+        let (whole, decimals) = (halves.next()?, halves.next());
+        // A comma groups between two digits. Elsewhere it divides.
+        if !matches!(whole, [Digit(_)] | [Digit(_), .., Digit(_)])
+            || halves.next().is_some()
+            || decimals.is_some_and(<[_]>::is_empty)
+        {
+            return None;
+        }
+        let (mut least, mut grouped) = (0, false);
+        for part in whole {
+            match part {
+                Digit(DigitPlaceholder::Zero) => least += 1,
+                Digit(DigitPlaceholder::Hash) if least == 0 => (),
+                ThousandsSeparator => grouped = true,
+                _ => return None,
+            }
+        }
+        let decimals = decimals.unwrap_or_default();
+        let zero = |p: &FormatPart| matches!(p, Digit(DigitPlaceholder::Zero));
+        if decimals.len() > 10 || !decimals.iter().all(zero) {
+            return None;
+        }
+        let text = |part: &FormatPart| match part {
+            FormatPart::Literal(s) | FormatPart::EscapedLiteral(s) => Some(s.clone()),
+            FormatPart::Locale(locale) => Some(locale.currency.clone().unwrap_or_default()),
+            FormatPart::Percent => Some("%".into()),
+            FormatPart::Skip(_) => Some(" ".into()),
+            FormatPart::Fill(_) => Some(String::new()),
+            _ => None,
+        };
+        let percent = |p: &&FormatPart| matches!(p, FormatPart::Percent);
+        Some(Self {
+            before: parts[..from].iter().map(text).collect::<Option<_>>()?,
+            after: parts[to..].iter().map(text).collect::<Option<_>>()?,
+            least,
+            places: decimals.len(),
+            grouped,
+            percent: parts.iter().filter(percent).count(),
+        })
+    }
+
+    /// The text of a number that is not negative, or nothing where only the renderer knows it.
+    fn write(&self, n: f64, options: &FormatOptions) -> Option<String> {
+        if options.fill_count > 0 {
+            return None;
+        }
+        // In the steps of the renderer, for others could round to another digit.
+        let unit = 10f64.powi(self.places as i32);
+        let (whole, mut decimals) = if self.places == 0 && n.fract() == 0.0 && n < TWO_53 {
+            let hundredfold = |n: u64, _| n.saturating_mul(100);
+            ((0..self.percent).fold(n as u64, hundredfold), 0)
+        } else {
+            let scaled = (0..self.percent).fold(n, |n, _| n * 100.0);
+            let rounded = (scaled * unit).round() / unit;
+            let decimals = (rounded.fract() * unit).round();
+            (rounded.trunc() as u64, decimals as u64)
+        };
+        if decimals >= unit as u64 && decimals > 0 {
+            return None;
+        }
+        // The digits from the last one on. A leading zero is no digit unless the format asks for it.
+        let (mut digits, mut count, mut rest) = ([b'0'; 20], 0, whole);
+        while rest > 0 {
+            digits[count] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            count += 1;
+        }
+        let length = count.max(self.least);
+        let room = length + length / 3 + self.places + 1;
+        let mut text = String::with_capacity(self.before.len() + room + self.after.len());
+        text.push_str(&self.before);
+        for place in (0..length).rev() {
+            text.push(char::from(*digits.get(place).unwrap_or(&b'0')));
+            if self.grouped && place > 0 && place % 3 == 0 {
+                text.push(options.locale.thousands_separator);
+            }
+        }
+        if self.places > 0 {
+            text.push(options.locale.decimal_separator);
+            let mut digits = [b'0'; 10];
+            for digit in digits[..self.places].iter_mut().rev() {
+                *digit += (decimals % 10) as u8;
+                decimals /= 10;
+            }
+            text.extend(digits[..self.places].iter().map(|&digit| char::from(digit)));
+        }
+        text.push_str(&self.after);
+        Some(text)
+    }
 }
 
 enum Rule {
@@ -195,6 +309,10 @@ impl Section {
             matches!(p, FormatPart::DatePart(d)
                 if !matches!(d, Hour | Hour2 | Minute | Minute2 | Second | Second2 | SubSecond(_)))
         });
+        let plain = match rule {
+            Rule::Fixed(..) if section.condition().is_none() => Plain::new(parts),
+            _ => None,
+        };
         Some(Self {
             condition: section.condition(),
             // Also in quotes: `"($"#,##0.00\)` writes the parenthesis itself.
@@ -205,6 +323,7 @@ impl Section {
             marks: marks(parts),
             calendar,
             rule,
+            plain,
             format,
         })
     }
@@ -623,7 +742,10 @@ fn number(n: f64, sections: &[Section], options: &FormatOptions) -> String {
         }
         Rule::Fixed(places, power, _) => {
             let shown = half_up(size, places + power);
-            section.format.format(shown, options)
+            let plain = section.plain.as_ref();
+            plain
+                .and_then(|plain| plain.write(shown, options))
+                .unwrap_or_else(|| section.format.format(shown, options))
         }
         // The renderer rounds the binary value, and the one of 9.995 lies just below the tie. Less
         // than half a unit of the fifteenth digit moves it to the tie that a reader sees.
@@ -975,6 +1097,136 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn plain_digits_are_those_of_the_renderer() {
+        let plain = [
+            "0",
+            "#",
+            "00000",
+            "##00",
+            "#,##0",
+            "#,###",
+            "#,000",
+            "0,000",
+            "#,#",
+            "0.0",
+            "0.00",
+            "#.00",
+            "#,##0.00",
+            "#,##0.0000000000",
+            "0%",
+            "0.00%",
+            "#,##0.0%",
+            "%0",
+            "0%%",
+            "$#,##0.00",
+            "#,##0.00 €",
+            "[Red]0.00",
+            "[$€-407] #,##0.00",
+            "\"CHF \"#,##0.00",
+            "0\\-",
+            "#,##0_)",
+            "_(* #,##0.00_)",
+            "_-* #,##0\\ _€_-",
+            "\\(#,##0.00\\)",
+            "(0.0%)",
+            "0.000\"é\"",
+        ];
+        let other = [
+            "0.0#",
+            "#,##0.##",
+            "0.",
+            "?0",
+            "0#",
+            "0,",
+            "0.0,",
+            "#,##0,,\"M\"",
+            "00-00",
+            ".00",
+            "0 0",
+            "0.00 0",
+            "0.?",
+            "0,.0",
+            ",0",
+            "[<5]0.0",
+            "0.00000000000",
+        ];
+        // The renderer takes its time without optimization.
+        let rounds = if cfg!(debug_assertions) { 200 } else { 50_000 };
+        let options = FormatOptions::default();
+        let mut random = 1_u64;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random
+        };
+        let codes = plain.map(|code| (code, true)).into_iter();
+        for (code, is_plain) in codes.chain(other.map(|code| (code, false))) {
+            let (code, bare) = split(code).remove(0);
+            let section = Section::new(&code, &bare).unwrap();
+            assert_eq!(section.plain.is_some(), is_plain, "{code}");
+            let Rule::Fixed(places, power, _) = section.rule else {
+                panic!("{code}");
+            };
+            let Some(plain) = &section.plain else {
+                continue;
+            };
+            let same = |n: f64| {
+                if !n.is_finite() || n * 10f64.powi(places + power) >= 1e15 {
+                    return;
+                }
+                for n in [n, half_up(n, places + power)] {
+                    let expected = section.format.format(n, &options);
+                    assert_eq!(plain.write(n, &options), Some(expected), "{code} {n:?}");
+                }
+            };
+            for n in [
+                0.0,
+                0.05,
+                0.5,
+                0.95,
+                0.995,
+                0.999_999_999_99,
+                1.0,
+                9.5,
+                99.995,
+                999.5,
+            ] {
+                same(n);
+                same(n * 1e6);
+            }
+            for n in [
+                1e9,
+                1e12,
+                1e14,
+                1e15 - 1.0,
+                f64::MIN_POSITIVE,
+                f64::from_bits(1),
+            ] {
+                same(n);
+            }
+            for _ in 0..rounds {
+                let n = next();
+                // Whole numbers, amounts, ties, and any others of each size.
+                let unit = 10f64.powi((n % 13) as i32);
+                let digits = (next() >> (11 + n % 50)) as f64;
+                same(digits);
+                same(digits / unit);
+                same((digits + 0.5) / unit);
+                same(f64::from_bits(next() >> 1));
+                same((next() >> 11) as f64 / TWO_53 * unit);
+            }
+        }
+        // Whoever asks for a fill gets it from the renderer.
+        let filled = FormatOptions {
+            fill_count: 2,
+            ..Default::default()
+        };
+        let section = Section::new("*-0", "0").unwrap();
+        assert_eq!(section.plain.unwrap().write(5.0, &filled), None);
     }
 
     #[test]
