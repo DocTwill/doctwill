@@ -128,7 +128,11 @@ pub(super) fn frames(
     grids: impl Iterator<Item = (Vec<Edge>, Vec<Edge>)>,
     texts: &[Text],
 ) -> Vec<Frame> {
-    let mut parts: Vec<Frame> = grids.enumerate().map(|(n, g)| Frame::of(n, g)).collect();
+    // The second line of a double rule is no part.
+    let grids = grids
+        .enumerate()
+        .filter(|(_, (_, upright))| !upright.is_empty());
+    let mut parts: Vec<Frame> = grids.map(|(n, g)| Frame::of(n, g)).collect();
     // Those of the same width from the top down.
     let width = |f: &Frame| ((f.left / 3.).round(), (f.right / 3.).round());
     parts.sort_by(|a, b| {

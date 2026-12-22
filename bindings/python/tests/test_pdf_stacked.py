@@ -7,10 +7,12 @@ from test_pdf_paint import rows
 
 @pytest.mark.parametrize("walls", [[130], [*SIDES, *WALLS]])
 def test_a_title_over_all_columns_parts_no_table(tmp_path, walls):
-    # Every level rule goes over the whole width, and the upright rules leave out the titles.
+    # Every level rule goes over the whole width, a double one stands above each title, and the upright
+    # rules leave out the titles.
     lines = [line(NAMES), [(183, "Trained alone")], *map(line, BODY[:2]), [(183, "Trained together")]]
     lines += map(line, BODY[2:])
-    level = [(n, *SIDES) for n in range(8)]
+    double = [n + 2 / STEP for n in (1, 4)]
+    level = [(n, *SIDES) for n in [*range(8), *double]]
     upright = [(x, first, last) for x in walls for first, last in [(0, 1), (2, 4), (5, 7)]]
     doc = load(draw(tmp_path / "titles.pdf", lines, level, upright))
     assert [r for r in rows(doc.content) if len(r) == 5] == [NAMES, *BODY]
