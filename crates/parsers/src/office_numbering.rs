@@ -250,8 +250,17 @@ fn level(text: &str) -> Option<usize> {
     text.parse().ok().filter(|&i| i < LEVELS)
 }
 
+/// Whether a style of this name or identifier is one of Word's headings, such
+/// as `heading 1` or `Heading1`.
+fn names_heading(name: &str) -> bool {
+    let name = name.trim();
+    let number = name.get(7..).and_then(|number| number.trim().parse().ok());
+    number.is_some_and(|n: usize| (1..=LEVELS).contains(&n))
+        && name[..7].eq_ignore_ascii_case("heading")
+}
+
 /// The run to insert at each numbered paragraph of `body`, or `None` when they
-/// need more than `available` bytes.
+/// need more than `available` bytes. Numbered headings leave their list.
 /// `skipped` gets a warning for each part too large to read.
 pub(super) fn markers(
     package: &mut Package<'_>,
@@ -339,22 +348,64 @@ pub(super) fn markers(
         let Some(label) = lists.next(&paragraph) else {
             continue;
         };
-        // The properties end with a tag such as `</w:pPr>`.
-        let end = body.get(..at).and_then(|text| text.rsplit_once("</"));
-        let Some((prefix, _)) = end.and_then(|(_, tag)| tag.split_once("pPr")) else {
-            continue;
-        };
-        let run = format!(
-            "<{prefix}r><{prefix}t xml:space=\"preserve\">{OPEN}{}{CLOSE}</{prefix}t></{prefix}r>",
-            escape(&label)
-        );
-        let Some(left) = available.checked_sub(run.len() as u64) else {
+        if !show(body, at, &label, &mut edits, &mut available) {
             return Ok(None);
-        };
-        available = left;
-        edits.push((at..at, run));
+        }
+        // The shared reader takes all that follows an item in its list for items
+        // too. The number is written, so a heading needs no list.
+        if lists.heads(&paragraph) && !belongs(body, at, "0", 0, &mut edits, &mut available) {
+            return Ok(None);
+        }
     }
     Ok(Some(edits))
+}
+
+/// The start of the tag that ends the properties of a paragraph at `at`, such
+/// as `</w:pPr>`, and the prefix of its name.
+fn closing(body: &str, at: usize) -> Option<(usize, &str)> {
+    let (before, tag) = body.get(..at)?.rsplit_once("</")?;
+    Some((before.len(), tag.split_once("pPr")?.0))
+}
+
+/// Put a label in front of the paragraph whose properties end at `at`. `false`
+/// if `available` does not hold it.
+fn show(body: &str, at: usize, label: &str, edits: &mut Edits, available: &mut u64) -> bool {
+    let Some((_, prefix)) = closing(body, at) else {
+        return true;
+    };
+    let run = format!(
+        "<{prefix}r><{prefix}t xml:space=\"preserve\">{OPEN}{}{CLOSE}</{prefix}t></{prefix}r>",
+        escape(label)
+    );
+    insert(edits, available, at, run)
+}
+
+/// Make the paragraph whose properties end at `at` an item of `list`, or of none
+/// if that is `0`. The last setting counts, so the one it has may stay. `false`
+/// if `available` does not hold it.
+fn belongs(
+    body: &str,
+    at: usize,
+    list: &str,
+    level: usize,
+    edits: &mut Edits,
+    available: &mut u64,
+) -> bool {
+    let Some((end, prefix)) = closing(body, at) else {
+        return true;
+    };
+    let place = format!(
+        "<{prefix}numPr><{prefix}ilvl {prefix}val=\"{level}\"/>\
+         <{prefix}numId {prefix}val=\"{list}\"/></{prefix}numPr>"
+    );
+    insert(edits, available, end, place)
+}
+
+fn insert(edits: &mut Edits, available: &mut u64, at: usize, text: String) -> bool {
+    let left = available.checked_sub(text.len() as u64);
+    *available = left.unwrap_or_default();
+    edits.push((at..at, text));
+    left.is_some()
 }
 
 pub(super) fn reader(xml: &str) -> Tags<'_> {
@@ -383,6 +434,10 @@ pub(super) struct Properties {
     style: Option<String>,
     list: Option<String>,
     level: Option<usize>,
+    /// It has an outline level, as headings do.
+    outline: bool,
+    /// A style has the name of a heading.
+    heading: bool,
     /// A tracked change deletes the paragraph mark or the row.
     pub(super) removed: bool,
     pub(super) hidden: bool,
@@ -397,6 +452,10 @@ impl Properties {
                     "pStyle" | "basedOn" => out.style = setting(&tag),
                     "numId" => out.list = setting(&tag),
                     "ilvl" => out.level = setting(&tag).as_deref().and_then(level),
+                    "outlineLvl" => {
+                        out.outline = setting(&tag).as_deref().and_then(level).is_some();
+                    }
+                    "name" => out.heading = setting(&tag).as_deref().is_some_and(names_heading),
                     "del" | "moveFrom" => out.removed = true,
                     "vanish" => out.hidden = is_on(setting(&tag).as_deref()),
                     _ => {}
@@ -538,6 +597,26 @@ impl Lists {
         };
         let mut styled = self.styles.values().filter_map(|s| s.list.as_deref());
         styled.any(numbered) || values(body, "numId").any(|(id, _)| numbered(&id))
+    }
+
+    /// Whether the shared reader takes `paragraph` for a heading: by its outline
+    /// level or that of its styles, or by the name of its style.
+    fn heads(&self, paragraph: &Properties) -> bool {
+        let Some(own) = paragraph.style.as_deref() else {
+            return paragraph.outline;
+        };
+        let mut style = self.styles.get(own);
+        let named = names_heading(own) || style.is_some_and(|style| style.heading);
+        let mut found = paragraph.outline || named;
+        for _ in 0..STYLES {
+            let Some(this) = style.filter(|_| !found) else {
+                break;
+            };
+            found = this.outline;
+            let base = this.style.as_deref();
+            style = base.and_then(|name| self.styles.get(name));
+        }
+        found
     }
 
     /// Count `paragraph` and return its label with the space that follows it.
