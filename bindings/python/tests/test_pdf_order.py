@@ -627,3 +627,28 @@ def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
     painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
     doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
     assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())
+
+
+INVITATION = [
+    ("Date:", ["Tuesday, the seventh of April"]),
+    ("Time:", ["half past five: social hour", "half past six: dinner", "half past seven: talk"]),
+    ("Place:", ["Colarusso in Moosic", "4500 Birney Avenue, at the second light"]),
+    ("Speaker:", ["George Roberts, engineer of the district", "Department of Transportation, Dunmore"]),
+    ("Program:", ["State of the district and its bridges"]),
+    ("Price:", ["25 dollars for each person", "Guests who do not come may be charged"]),
+]
+
+
+@pytest.mark.parametrize("font", [b"F1", b"F2"])
+def test_labels_stay_with_their_texts_in_letters_of_every_weight(tmp_path, font):
+    """Labels in a column of their own are no column of text, and bold letters change no order."""
+    labels, texts, top = b"", b"", 200
+    for label, lines in INVITATION:
+        labels += t(43, top, label, 10, font)
+        for line in lines:
+            texts += t(151, top, line, 10)
+            top += 12
+        top += 10
+    text = doctwill.load(page(tmp_path / "invitation.pdf", labels + texts)).content
+    told = " ".join(" ".join([label, *lines]) for label, lines in INVITATION)
+    assert re.findall(r"\w+", text) == re.findall(r"\w+", told)

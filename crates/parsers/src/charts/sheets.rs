@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     office::{pictures::written, sheet_title},
+    room,
     sheet_media::{attribute, corner, links, moves_with_cells},
     spreadsheet::address,
     visibility::{Folds, Hidden, away, hides},
@@ -170,6 +171,7 @@ impl<'a> Sheets<'a> {
             out.warn(format!("Charts on sheet {sheet} skipped: {error}"));
             Vec::new()
         });
+        let mut lost = None;
         for frame in frames {
             if !self.charts.contains_key(&frame.part) {
                 let chart = load(&mut self.zip, &frame.part, self.dates, &mut self.book)
@@ -190,7 +192,14 @@ impl<'a> Sheets<'a> {
                 sheet: sheet.into(),
                 row: frame.from.map(|(row, _)| row as usize + 1),
             };
-            chart.emit(out, &source, Some(&frame.place(sheet)), None)?;
+            let place = frame.place(sheet);
+            let written = |out: &mut _| chart.emit(out, &source, Some(&place), None);
+            if let Some(limit) = room::whole(out, written)? {
+                lost.get_or_insert((0, limit)).0 += 1;
+            }
+        }
+        if let Some((count, limit)) = lost {
+            room::missing(out, "chart", &format!("sheet {sheet}"), count, limit);
         }
         Ok(())
     }
@@ -226,13 +235,22 @@ impl<'a> Sheets<'a> {
             Vec::new()
         });
         let mut names = Vec::new();
+        let mut lost = None;
         for (name, part) in sheets {
+            let begin = out.place();
             if markers {
                 out.mark("sheet", worksheets + names.len() + 1);
             }
-            sheet_title(out, &name, markers)?;
+            if let Some(limit) = room::whole(out, |out| sheet_title(out, &name, markers))? {
+                out.back(begin);
+                lost.get_or_insert((name, 0, limit)).1 += 1;
+                continue;
+            }
             self.emit(out, &name, &part, None)?;
             names.push(name);
+        }
+        if let Some((first, count, limit)) = lost {
+            room::left_out(out, &first, count, limit);
         }
         Ok(names)
     }

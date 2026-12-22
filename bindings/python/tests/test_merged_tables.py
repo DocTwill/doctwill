@@ -84,14 +84,17 @@ def test_line_breaks_keep_words_apart(tmp_path):
     assert any("| North region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
 
 
-def test_covered_expansion_respects_limits(tmp_path):
+def test_an_area_past_the_limit_is_left_out_of_the_table(tmp_path):
     xlsxwriter = pytest.importorskip("xlsxwriter")
     path = tmp_path / "large.xlsx"
     with xlsxwriter.Workbook(path) as book:
         sheet = book.add_worksheet()
         sheet.merge_range("A1:F30", "Activity")
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load(path, max_cells=100, include_table_cells=True)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert [(m["rowspan"], m["colspan"]) for m in doc.tables[0]["merges"]] == [(30, 6)] and not doc.warnings
+    doc = doctwill.load(path, max_cells=100, include_table_cells=True)
+    assert "Activity" in doc.content and not doc.tables[0]["merges"]
+    assert doc.warnings == ["The tables show a merged area as single cells: max_cells (100) is reached."]
 
 
 def test_replay_long_merged_value_repeats_range():
