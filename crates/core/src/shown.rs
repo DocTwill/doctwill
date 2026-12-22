@@ -52,15 +52,27 @@ impl Shown {
 }
 
 /// Stands before an amount that is merged over several columns, in each of them but its first: one
-/// amount must not look like several.
+/// amount must not look like several. Alone in a cell it says that the cell at the left reaches here.
 pub const SAME: char = '←';
 
-/// Whether a cell holds nothing but an amount, or a dash in its place. Amounts tell the rows of a
-/// table apart, not its subject, and there are many of them, so a text for an encoder is better
-/// without. Years, dates and codes such as `007` are no amounts, and neither is a whole number in
-/// the `first` cell of a row: it is often the key. Other numbers of orders or parts look like
-/// amounts. A search for words in the whole text finds them.
+/// Alone in a cell it says that the cell above reaches here.
+pub const ABOVE: char = '↑';
+
+/// Whether a cell holds nothing but the sign that another one covers it.
+pub fn is_covered(cell: &str) -> bool {
+    let mut signs = cell.trim().chars();
+    matches!(signs.next(), Some(SAME | ABOVE)) && signs.next().is_none()
+}
+
+/// Whether a cell holds nothing but an amount, or a dash or the sign of a merged cell in its place.
+/// Amounts tell the rows of a table apart, not its subject, and there are many of them, so a text for
+/// an encoder is better without. Years, dates and codes such as `007` are no amounts, and neither is
+/// a whole number in the `first` cell of a row: it is often the key. Other numbers of orders or parts
+/// look like amounts. A search for words in the whole text finds them.
 pub fn is_amount(cell: &str, first: bool) -> bool {
+    if is_covered(cell) {
+        return true;
+    }
     let again = cell.strip_prefix(SAME);
     let again = again.filter(|cell| Shown::of(cell) == Shown::Number);
     let cell = again.unwrap_or(cell);
@@ -293,7 +305,7 @@ fn number(text: &str) -> bool {
 mod tests {
     use super::{
         Shown::{self, *},
-        is_amount, is_currency,
+        is_amount, is_covered, is_currency,
     };
 
     #[test]
@@ -494,10 +506,18 @@ mod tests {
     fn an_amount_over_several_columns_is_one_in_each_of_them() {
         assert!(is_amount("←0.5", false) && is_amount("←0.5", true) && is_amount("←$1,200", false));
         assert!(is_amount("←7", false) && !is_amount("←7", true));
-        assert!(
-            !is_amount("←2024", false) && !is_amount("←North", false) && !is_amount("←", false)
-        );
+        assert!(!is_amount("←2024", false) && !is_amount("←North", false));
         assert!(!is_amount("←←0.5", false));
+    }
+
+    #[test]
+    fn the_sign_of_a_merged_cell_says_nothing_of_its_own() {
+        for sign in ["←", "↑", " ← "] {
+            assert!(is_covered(sign) && is_amount(sign, false) && is_amount(sign, true));
+        }
+        for text in ["", "→", "←←", "↑ 5", "←0.5", "North ↑"] {
+            assert!(!is_covered(text), "{text}");
+        }
     }
 
     #[test]
