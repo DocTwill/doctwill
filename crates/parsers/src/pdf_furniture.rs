@@ -41,7 +41,10 @@ use std::sync::LazyLock;
 
 #[path = "pdf_folios.rs"]
 mod folios;
+#[path = "pdf_page_numbers.rs"]
+mod numbers;
 pub(super) use folios::Labels;
+use numbers::{alone, parted, phrase, single, value};
 
 /// The margins of a page: the top and the bottom 12 % of its height, a
 /// little more than the usual margin of an inch.
@@ -108,93 +111,8 @@ const MAX_TAGGED: usize = 32;
 /// paragraph. A number alone can open any paragraph.
 const MIN_LETTERS: usize = 3;
 
-/// Roman numbers up to 39, as front matter counts its pages, in one case.
-const ROMAN: &str =
-    r"(?:x{1,3}(?:ix|iv|v?i{0,3})|ix|iv|v?i{1,3}|v|X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|V?I{1,3}|V)";
-/// Digits, perhaps after the letter of a part, as in "S77".
-const DIGITS: &str = r"(?:[A-Z]?\d{1,4})";
-/// The word "page" and its short forms in the languages of the documents.
-const WORD: &str = r"(?:pages?|p\.|pg\.?|seite|s\.|side|sida|strana|str\.|página|pág\.|pagina|pag\.|стр\.|страница|slide)";
-/// "of" in "page 2 of 9".
-const OF: &str = r"(?:of|/|\||de|von|ze?|из|sur|di|af|av|van)";
-/// Dashes, bars and dots around a page number, with the hyphens of East Asian
-/// fonts.
-const SIGNS: &str = r"\s\-\u{2010}-\u{2015}\u{2212}\u{FF0D}|•·";
-/// Bars and dots that part a page number from the words of its line.
-const BARS: &str = r"|•·\u{2502}\u{2758}\u{25AA}\u{25A0}";
-/// Dashes before and behind a page number, as in "- 3 -".
-const DASH: &str = r"[\-\u{2010}-\u{2015}\u{2212}\u{FF0D}]";
-
-/// A line that is only a page number, perhaps with its word and the count of
-/// the pages, between dashes or bars. Letters from the north of Europe set
-/// the count in brackets: "2 (16)", and Word sets "3 | P a g e".
-static FOLIO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)^[{SIGNS}\[(]*(?:{WORD}[{SIGNS}:]*)?(?:第\s*)?(?-i:{DIGITS}|{ROMAN})(?:\s*[页頁])?(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\)|\s*\|\s*(?:p ?a ?g ?e|{WORD}))?[{SIGNS}\])]*$"
-    ))
-    .unwrap()
-});
-
-/// A page number in a run of its own at one end of a line, perhaps with its
-/// word or the count of the pages: "12", "Page 3", "1/9", "1 (9)", "- 3 -".
-/// Not in brackets, which hold the number of an equation or of a reference.
-static END: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)^(?:{WORD}[{SIGNS}:]*)?(?-i:{DIGITS}|{ROMAN})(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?$|^{DASH}\s*(?-i:{DIGITS}|{ROMAN})\s*{DASH}$"
-    ))
-    .unwrap()
-});
-
-/// "Page 4" or "Page 4 of 9" at the start or the end of a line, with the
-/// number of the page.
-static PHRASE: LazyLock<Regex> = LazyLock::new(|| {
-    let count = format!(r"(?:\s*{OF}\s*\d{{1,5}}|\s*\(\d{{1,5}}\))?");
-    let phrase = format!(r"{WORD}[{SIGNS}:]*(\d{{1,4}}){count}");
-    Regex::new(&format!(r"(?i)^{phrase}\s|\s{phrase}[{SIGNS}]*$")).unwrap()
-});
-
-/// A page number at the start or the end of a line, parted from its words by
-/// a bar or a dot, by more than one space or by the dashes around it: the
-/// first and the third group at the start, the others at the end.
-static PARTED: LazyLock<Regex> = LazyLock::new(|| {
-    let number = format!(r"({DIGITS}|{ROMAN})");
-    let dashed = format!(r"({DASH}\s?(?:{DIGITS}|{ROMAN})\s?{DASH})");
-    Regex::new(&format!(
-        r"^{number}(?:\s*[{BARS}]\s|\s{{2,}}|\t)\S|\S(?:\s[{BARS}]\s*|\s{{2,}}|\t){number}$|^{dashed}\s+\S|\S\s+{dashed}$"
-    ))
-    .unwrap()
-});
-
-/// The number that `PARTED` finds in a line, and whether it is at the end.
-fn parted(line: &str) -> Option<(bool, Range<usize>)> {
-    let c = PARTED.captures(line)?;
-    let at = |i: usize| c.get(i).map(|m| m.range());
-    let end = at(2).or(at(4)).map(|range| (true, range));
-    end.or(at(1).or(at(3)).map(|range| (false, range)))
-}
-
 /// A link in Markdown, of which the data keeps the words.
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]\n]*)\]\([^)\s]*\)").unwrap());
-
-/// Words in bold or italic type. A star inside a word, as in "13984*06", is
-/// one of the text.
-static STRONG: LazyLock<Regex> = LazyLock::new(|| {
-    let words = r"([^*\s](?:[^*]*[^*\s])?)";
-    Regex::new(&format!(
-        r"\*\*\*{words}\*\*\*|\*\*{words}\*\*|\B\*{words}\*\B"
-    ))
-    .unwrap()
-});
-
-/// The value of a page number written in digits, as "12", "S7" or "3 of 9".
-fn value(number: &str) -> Option<usize> {
-    let digits: String = number
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
-}
 
 /// The large number of an activity or a chapter, which counts on too. Only a
 /// page that has its own number at its foot tells it from that.
@@ -204,7 +122,7 @@ fn exercise(number: &str, size: f32, text: f32, page: usize) -> bool {
 
 /// The number in a line that is only a page number, perhaps with its word and the count of the pages.
 pub(crate) fn page_number(line: &str) -> Option<usize> {
-    FOLIO.is_match(line).then(|| value(line)).flatten()
+    alone(line).then(|| value(line)).flatten()
 }
 
 /// Two boxes on one line: they share at least half the height of the lower.
@@ -321,14 +239,13 @@ impl<'a> Row<'a> {
     /// closes a table ends with its number in bold.
     fn numbered(&self, larger: bool) -> Option<(bool, Option<usize>)> {
         let text = self.text.trim();
-        if let Some(c) = PHRASE.captures(text) {
-            let number = c.get(1).or_else(|| c.get(2));
-            return Some((true, number.and_then(|n| value(n.as_str()))));
+        if let Some((_, number)) = phrase(text) {
+            return Some((true, number));
         }
         let bold = self.bold();
         let apart =
             |a: &TextSpan, b: &TextSpan| b.bbox.x - (a.bbox.x + a.bbox.width) >= QUAD * self.size;
-        let number = |s: &TextSpan| self.level(s) && END.is_match(s.text.trim());
+        let number = |s: &TextSpan| self.level(s) && single(s.text.trim());
         match self.spans.as_slice() {
             [.., a, b] if number(b) && apart(a, b) => (!bold).then(|| (true, value(&b.text))),
             [a, b, ..] if number(a) && apart(a, b) => (!bold && !larger).then_some((false, None)),
@@ -346,7 +263,7 @@ impl<'a> Row<'a> {
         self.text.split_once(' ').is_some_and(|(word, n)| {
             word.chars().all(char::is_alphabetic)
                 && n.parse::<usize>().is_ok()
-                && !FOLIO.is_match(&self.text)
+                && !alone(&self.text)
                 && self.numbered(false).is_none()
                 && self.rect.x <= next.rect.x + PLACE
                 && next.rect.x < self.rect.right()
@@ -394,7 +311,7 @@ impl<'a> Row<'a> {
         let year = text.parse::<usize>();
         let year = year.is_ok_and(|n| (1900..2100).contains(&n) && n != page + 1);
         let exercise = numbered && self.bare() && exercise(text, self.size, wide, page);
-        if cue.said || FOLIO.is_match(text) && !(year && !cue.counts) && !exercise {
+        if cue.said || alone(text) && !(year && !cue.counts) && !exercise {
             // A number that stays the same from page to page stands at an
             // axis or over a column. A page number counts on.
             cue.again = cue.said || cue.counts;
@@ -435,7 +352,7 @@ impl<'a> Row<'a> {
         let year = |n: &str| n.parse().is_ok_and(|n: usize| (1900..2100).contains(&n));
         let short = |n: &str| n.len() < 5 && !year(n);
         let few = letters == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none();
-        if FOLIO.is_match(text) || few {
+        if alone(text) || few {
             let number = value(text);
             let named = letters > 1 && number.is_some();
             return if !only || named || number == Some(1) || self.marked() {
@@ -473,16 +390,15 @@ impl<'a> Row<'a> {
         let number = |i: usize| {
             let text = runs[i].text.trim();
             let year = value(text).is_some_and(|n| (1900..2100).contains(&n) && n != page + 1);
-            last > 0 && FOLIO.is_match(text) && !year
+            last > 0 && alone(text) && !year
         };
         let gap = |i: usize| {
             let (a, b) = (&runs[i].bbox, &runs[i + 1].bbox);
             b.x - (a.x + a.width) >= QUAD * self.size
         };
         let parted = parted(text);
-        let (at, apart) = if let Some(phrase) = PHRASE.find(text) {
-            let start = phrase.end() - phrase.as_str().trim_start().len();
-            (start..start + phrase.as_str().trim().len(), true)
+        let (at, apart) = if let Some((at, _)) = phrase(text) {
+            (at, true)
         } else if number(last) && (gap(last - 1) || !number(0) || !gap(0)) {
             let start = text.len() - runs[last].text.trim().len();
             (start..text.len(), gap(last - 1) || parted.is_some())
@@ -576,7 +492,7 @@ impl<'a> Row<'a> {
 
     /// The line has nothing but numbers, or is a page number.
     fn bare(&self) -> bool {
-        !self.text.chars().any(char::is_alphabetic) || FOLIO.is_match(self.text.trim())
+        !self.text.chars().any(char::is_alphabetic) || alone(self.text.trim())
     }
 }
 
@@ -1136,7 +1052,7 @@ fn repeated<'a>(
             let level = marks.iter().filter(|o| (o.y - mark.y).abs() <= PLACE);
             let mut level = level.map(|o| margins.pages(o, false) < 2).peekable();
             // A label over the page number is no text either.
-            let lines = marks.iter().filter(|o| !FOLIO.is_match(&o.key));
+            let lines = marks.iter().filter(|o| !alone(&o.key));
             let mut steps = lines.map(|o| inward * (mark.y - o.y));
             level.peek().is_some() && level.all(|own| own) && steps.any(|s| next.contains(&s))
         });
@@ -1312,10 +1228,46 @@ impl<'t> Shown<'t> {
     }
 }
 
+/// A text without the stars around its words in bold or italic type. A star
+/// inside a word, as in "13984*06", is one of the text.
+fn unstarred(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let stars = |at: usize| text[at..].len() - text[at..].trim_start_matches('*').len();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let blank = char::is_whitespace;
+    let mut done = 0;
+    while let Some(at) = text[done..].find('*') {
+        let open = done + at + stars(done + at);
+        let Some(length) = text[open..].find('*') else {
+            break;
+        };
+        let close = open + length;
+        let words = &text[open..close];
+        // As many on both sides. A single one stands at the edge of a word.
+        let many = stars(done + at).min(stars(close)).min(3);
+        let inside = text[..open - many].ends_with(word) || text[close + many..].starts_with(word);
+        let strong = !words.starts_with(blank) && !words.ends_with(blank);
+        if strong && (many > 1 || !inside) {
+            out.push_str(&text[done..open - many]);
+            out.push_str(words);
+            done = close + many;
+        } else {
+            out.push_str(&text[done..close]);
+            done = close;
+        }
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
 /// The words of a paragraph without its Markdown.
 fn plain(text: &str) -> String {
-    let text = LINK.replace_all(text, "$1");
-    let mut text = STRONG.replace_all(&text, "$1$2$3").replace("\\|", "|");
+    let text = if text.contains("](") {
+        LINK.replace_all(text, "$1")
+    } else {
+        text.into()
+    };
+    let mut text = unstarred(&text).replace("\\|", "|");
     super::pdf_ligatures::expand(&mut text);
     let words = text.split_whitespace().map(|w| w.trim_matches('*'));
     // The signs of a heading and of a block of code.
@@ -1425,9 +1377,7 @@ impl Furniture {
         // of the sheet number. Leave ordinary running lines alone.
         let read = |r: &&Row| r.text.chars().any(char::is_alphanumeric);
         let own = |r: &Row| {
-            r.y - visible.y <= BAND * height
-                && FOLIO.is_match(&r.text)
-                && value(&r.text) == Some(page + 1)
+            r.y - visible.y <= BAND * height && alone(&r.text) && value(&r.text) == Some(page + 1)
         };
         let numbered =
             !placed && (rows.iter().rev().find(read).is_some_and(own) || tagged.iter().any(own));
