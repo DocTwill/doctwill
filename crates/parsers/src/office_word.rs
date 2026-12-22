@@ -92,15 +92,17 @@ pub(super) fn prepare(
     // Remove hidden pictures and text-bearing shapes before lifting boxes,
     // joining vanished paragraphs, numbering lists or rewriting links so
     // nothing inside a hidden shape alters numbering or overlaps later edits.
+    found.styles = crate::word_pictures::Styles::read(package);
     let hidden_cuts =
-        crate::word_pictures::hidden(package, &xml, &mut found.pictures, &mut found.shapes);
+        crate::word_pictures::hidden(&found.styles, &xml, &mut found.pictures, &mut found.shapes);
     let xml = if hidden_cuts.is_empty() {
         xml
     } else {
         rewritten = true;
         package::splice(&xml, hidden_cuts)
     };
-    let ff_cuts = form_fields(&xml);
+    let mut ff_cuts = form_fields(&xml);
+    ff_cuts.extend(super::fields::codes(&xml));
     let xml = if ff_cuts.is_empty() {
         xml
     } else {
@@ -115,7 +117,6 @@ pub(super) fn prepare(
     });
     rewritten |= lifted.is_some();
     let xml = lifted.unwrap_or(xml);
-    found.styles = crate::word_pictures::Styles::read(package);
     let concealed = super::heads::conceal(&xml, &found.styles);
     rewritten |= concealed.is_some();
     let xml = concealed.unwrap_or(xml);
@@ -125,6 +126,7 @@ pub(super) fn prepare(
     let xml = joined.unwrap_or(xml);
     let notes = crate::word_pictures::notes(
         package,
+        &found.styles,
         &mut found.pictures,
         &mut found.shapes,
         &mut found.lost,
@@ -151,6 +153,7 @@ pub(super) fn prepare(
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
         let mut ff_cuts = form_fields(&xml);
+        ff_cuts.extend(super::fields::codes(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         let xml = if ff_cuts.is_empty() {
             xml

@@ -501,11 +501,16 @@ pub struct FontInfo {
     /// The selected byte encoding is a substitute for a missing one.
     pub(crate) substituted: bool,
     /// Text slots identified in a TeX Type 3 bitmap font.
-    tex_slots: Option<HashMap<u8, String>>,
+    pub(super) tex_slots: Option<HashMap<u8, String>>,
     /// Width-proven OpenType `post` Format 1.0 GID mapping for unembedded
     /// Type0 Identity-H CIDFontType2 fonts without `/ToUnicode`.
     standard_tt_gids: StandardTrueTypeGids,
     pub(super) blank_procedures: Vec<u8>,
+    /// The forms of the glyphs of a Type 3 font that only numbers them.
+    pub(super) drawn_glyphs: HashMap<u8, super::glyph_likeness::Form>,
+    /// The order of the glyphs, if they prove one. It is looked for when a code
+    /// has no text by any other way.
+    pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
     /// Font weight from FontDescriptor (400 = normal, 700 = bold)
@@ -864,9 +869,9 @@ fn dvips_slot(name: &str) -> Option<u8> {
 pub(crate) fn may_have_tex_slots(differences: &[Object]) -> bool {
     differences.iter().any(|item| {
         item.as_reference().is_some()
-            || item
-                .as_name()
-                .is_some_and(|name| tex_slot(name).is_some() || dvips_slot(name) == Some(b'a'))
+            || item.as_name().is_some_and(|name| {
+                super::shown_glyphs::is_numbered(name) || dvips_slot(name) == Some(b'a')
+            })
     })
 }
 
@@ -2147,6 +2152,11 @@ impl FontInfo {
         } else {
             Vec::new()
         };
+        let drawn_glyphs = if subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none() {
+            super::shown_glyphs::drawn_forms(doc, font_dict, &diff_glyph_names, &widths, first_char)
+        } else {
+            HashMap::new()
+        };
         substituted |= simple
             && !has_font_program
             && !symbolic
@@ -2165,6 +2175,8 @@ impl FontInfo {
         let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
+            drawn_glyphs,
+            glyph_order: std::sync::OnceLock::new(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
@@ -2705,6 +2717,25 @@ impl FontInfo {
             }
         }
         (has_font_program, None)
+    }
+}
+
+/// Put the list of the tables of a TrueType or OpenType program in the order of
+/// their names. The format asks for this order (OpenType 1.9, "Table Directory"),
+/// and a reader that looks for a table by halving the list finds none without it.
+/// Some writers leave the tables as they come.
+pub(crate) fn sort_tables(program: &mut [u8]) {
+    let is_font = |start: &[u8]| matches!(start, [0, 1, 0, 0] | b"true" | b"OTTO");
+    let Some((start, rest)) = program.split_at_mut_checked(12) else {
+        return;
+    };
+    let count = usize::from(u16::from_be_bytes([start[4], start[5]]));
+    let Some(list) = rest.get_mut(..16 * count).filter(|_| is_font(&start[..4])) else {
+        return;
+    };
+    let (records, _) = list.as_chunks_mut::<16>();
+    if !records.is_sorted_by_key(|record| [record[0], record[1], record[2], record[3]]) {
+        records.sort_by_key(|record| [record[0], record[1], record[2], record[3]]);
     }
 }
 
@@ -4982,6 +5013,7 @@ impl FontInfo {
         let result = self
             .char_to_unicode_uncached(char_code, width)
             .or_else(|| self.blank_for_width(char_code, width))
+            .or_else(|| self.text_by_order(char_code, width))
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
@@ -5038,7 +5070,7 @@ impl FontInfo {
     }
 
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
-    fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
+    pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
         // map does not invalidate the encoding of the remaining codes.
         if self.unicode_identity {
@@ -5773,7 +5805,7 @@ fn is_ligature_char(c: char) -> bool {
 /// assert_eq!(expand_ligature_char('ﬂ'), Some("fl"));
 /// assert_eq!(expand_ligature_char('A'), None);
 /// ```ignore
-fn expand_ligature_char(c: char) -> Option<&'static str> {
+pub(super) fn expand_ligature_char(c: char) -> Option<&'static str> {
     match c {
         'ﬀ' => Some("ff"),  // U+FB00
         'ﬁ' => Some("fi"),  // U+FB01

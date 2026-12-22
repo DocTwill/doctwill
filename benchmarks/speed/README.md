@@ -97,14 +97,20 @@ files timed earlier on 22 December were read that way. What is new here:
   Times are only compared within a block.
 - **Warm-up.** Every process first reads up to 200 files of the same format, for at most 60 seconds (`--warm-seconds`).
   They are the same files in the same order for every reader. None of them is in the block, and no time of them counts.
+  At the head of each list stands a file of middling size, so that the time to the first document is that of a typical
+  file; for PDF it has 137 KB and 7 pages.
 - **Not given again.** A file that a reader did not finish in the earlier reading of all files, whose failures the
-  results page counts, is not given to it (`skip` in the block's list of files). The limit is 300 seconds a file.
-- **Machines.** About 100 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a
+  results page counts, is not given to it (`skip` in the block's list of files). No reader had finished 27 of the files,
+  so 104,022 were read here. The limit is 300 seconds a file.
+- **Machines.** 100 rented AWS `m7i.2xlarge` (8 vCPU on 4 cores, 32 GiB, no graphics card) in Tokyo, one file at a
   time. A block that was interrupted was read again whole on another machine.
 - **Threads.** Every reader runs in one process with its own default. DocTwill reads PDFs of four or more pages on up to
-  4 threads and every other file on one. Docling gets 4, which is its own default and, as one for each physical core, its
-  own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread, beside
-  the threads of its Java runtime. MarkItDown and PyMuPDF4LLM start as many as they are built to.
+  4 threads and every other file on one. Docling gets 4, which is its own default and, as one for each physical core,
+  its own recommendation; it starts LibreOffice for DOC, PPT and XLS. Xberg takes up to 8. Tika parses on one thread,
+  beside the threads of its Java runtime. MarkItDown and PyMuPDF4LLM run models in ONNX Runtime, which by itself takes
+  one thread for each physical core and model. On the 25,350 PDFs from which all got text, this many of the 8 hardware
+  threads were busy on average: `load()` 1.4, `ingest()` 1.4, Tika 1.6, Xberg 1.3, MarkItDown 2.1, Docling 2.8,
+  PyMuPDF4LLM 6.5.
 - **Numbers.** [evaluate.py](evaluate.py) compares two readers over the files from which both got text, and draws the
   blocks again 10,000 times for the interval that holds the middle 95 % of the ratios.
 
@@ -112,6 +118,17 @@ files timed earlier on 22 December were read that way. What is new here:
 $P -I benchmarks/speed/run.py files $O-block --corpus BLOCK --warmup-corpus WARM_FILES_OF_THE_FORMAT --warm-seconds 60 \
    --envs target/bench/envs --home target/bench/home --engines READERS_IN_THE_ORDER_OF_THE_BLOCK --passes 1 \
    --docling-device cpu --memory-gib 26 --min-free-gib 2 --probe 5 --wait-quiet --settle 10
+```
+
+**Rows.** [results/all-files-0.3.2](results/all-files-0.3.2) (11 MB) holds one row for each file and reader: the block,
+a running number, the half, the reader, how it ended, milliseconds, processor time, memory and characters. `attempt` is
+2 for the four times that were taken again because other work ran on the machine, and `disturbed` would mark a time
+taken beside other work; none is left. Beside them stand the blocks and the processes. The files have no names there, so
+that nobody can tell from the rows which files belong to the closed half. With numpy, this makes every ratio, interval,
+time and memory number of the results page from them:
+
+```sh
+python benchmarks/speed/evaluate.py numbers benchmarks/speed/results/all-files-0.3.2 --out numbers.json
 ```
 
 ## Comparing engines

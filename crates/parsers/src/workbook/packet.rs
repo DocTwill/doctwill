@@ -5,7 +5,7 @@ use super::{
     words::spoken,
 };
 use crate::spreadsheet::address;
-use doctwill_core::shorter_names;
+use doctwill_core::{scripts, shorter_names};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -196,7 +196,7 @@ impl Book {
         let sheet = &self.sheets[entry.sheet as usize];
         let cell = &sheet.cells[entry.cell as usize];
         let value = sheet.value(cell, self.dates);
-        let shown = sheet.shown(cell);
+        let shown = sheet.plain(cell);
         CellView {
             address: address(cell.row, cell.column),
             shown: (cell.kind != Kind::Missing && value != shown).then_some(shown),
@@ -235,6 +235,27 @@ pub(super) fn placed(text: &str, lead: usize, cells: &str) -> String {
     match text.split_at(lead) {
         ("", rest) => format!("{cells}\n{rest}").trim_end().to_owned(),
         (sheet, rest) => format!("{sheet}!{cells}{rest}"),
+    }
+}
+
+/// Where a text can end that has room up to `end`: outside of raised text, unless it begins with it.
+fn outside(text: &str, end: usize) -> usize {
+    match scripts::border(text, end) {
+        0 => end,
+        border => border,
+    }
+}
+
+/// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
+fn searched(packet: &mut Packet) {
+    let index = scripts::typed_of(packet.index.as_deref().unwrap_or(&packet.text));
+    if let Cow::Owned(index) = index {
+        packet.index = Some(index);
+    }
+    for unit in &mut packet.units {
+        if let Cow::Owned(text) = scripts::typed_of(&unit.text) {
+            unit.text = text;
+        }
     }
 }
 
@@ -301,6 +322,8 @@ pub(super) struct Maker<'m> {
     /// codes are no more to read than one of sentences.
     pub unit: usize,
     pub stretch: usize,
+    /// Whether there are tags around raised and lowered text.
+    pub tagged: bool,
     measure: &'m dyn Fn(&str) -> usize,
     tally: Tally<'m>,
     ids: usize,
@@ -314,6 +337,7 @@ impl<'m> Maker<'m> {
             budget: size.saturating_mul(8).max(4096).saturating_sub(FIXED),
             unit: UNIT.min(size),
             stretch: 2 * UNIT,
+            tagged: false,
             measure,
             tally: Tally::new(measure),
             ids: 0,
@@ -323,6 +347,11 @@ impl<'m> Maker<'m> {
     pub fn id(&mut self) -> String {
         self.ids += 1;
         format!("g{}", self.ids)
+    }
+
+    /// Note whether a text that is not that of a cell has tags around raised and lowered text.
+    pub fn saw(&mut self, text: &str) {
+        self.tagged |= matches!(scripts::untagged(text), Cow::Owned(_));
     }
 
     pub fn count(&self, text: &str) -> usize {
@@ -350,10 +379,20 @@ impl<'m> Maker<'m> {
         }
     }
 
+    /// What a long cell shows, in parts of this size. Where a raised text in it is longer than one of
+    /// them, the parts have the `plain` form, for no part would have both of its tags.
+    pub fn cell_parts<'t>(&self, shown: &'t str, plain: &'t str, room: usize) -> Vec<&'t str> {
+        let parts = self.parts(shown, room);
+        match parts.iter().all(|part| scripts::whole(part)) {
+            true => parts,
+            false => self.parts(plain, room),
+        }
+    }
+
     /// A cell appears in the passage, its index, and the evidence.
     /// When escaping alone exhausts that share, cut on character
     /// boundaries so even runs of control characters stay recoverable.
-    pub fn cell_parts<'t>(&self, text: &'t str, room: usize) -> Vec<&'t str> {
+    fn parts<'t>(&self, text: &'t str, room: usize) -> Vec<&'t str> {
         let allowance = (self.budget / 3)
             .saturating_sub(self.size.saturating_sub(room))
             .max(6);
@@ -378,10 +417,8 @@ impl<'m> Maker<'m> {
                 }
                 end += c.len_utf8();
             }
-            let n = self
-                .tally
-                .reach(&rest[..end], room)
-                .max(rest.chars().next().unwrap().len_utf8());
+            let n = self.tally.reach(&rest[..end], room);
+            let n = outside(rest, n).max(rest.chars().next().unwrap().len_utf8());
             let (part, tail) = rest.split_at(n);
             pieces.push(part);
             rest = tail;
@@ -492,7 +529,12 @@ impl<'m> Maker<'m> {
                 used = 0;
             }
             if cost > room {
-                let pieces = self.cut(line, room);
+                let mut pieces = self.cut(line, room);
+                let plain;
+                if !pieces.iter().all(|piece| scripts::whole(piece)) {
+                    plain = scripts::plain_of(line);
+                    pieces = self.cut(&plain, room);
+                }
                 texts.extend(pieces.into_iter().map(|piece| (start(piece), i..i + 1)));
                 continue;
             }
@@ -548,7 +590,7 @@ impl<'m> Maker<'m> {
             })
             .or_else(|| head.rfind(char::is_whitespace).filter(|&i| i >= least))
             .unwrap_or(end);
-        end.max(text.chars().next().map_or(1, char::len_utf8))
+        outside(text, end).max(text.chars().next().map_or(1, char::len_utf8))
     }
 
     /// Cuts a passage into units below the same head. Each line has its words for a search and its
@@ -790,6 +832,9 @@ impl<'m> Maker<'m> {
                 }
             }
             packet.units = units;
+        }
+        if self.tagged {
+            packets.iter_mut().for_each(searched);
         }
         self.packets = packets;
     }

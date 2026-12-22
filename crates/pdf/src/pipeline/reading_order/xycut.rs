@@ -2800,7 +2800,23 @@ impl ReadingOrderStrategy for XYCutStrategy {
         // each wrapped heading as a single atomic block. When no
         // headings are found we use the original index-only path that
         // avoids span clones during recursion.
-        let heading_runs = self.find_heading_runs(&spans);
+        let mut heading_runs = self.find_heading_runs(&spans);
+        // Modified by DocTwill: no column begins between a label and its field.
+        let labelled = crate::extractors::forms::with_labels(&spans);
+        if !labelled.is_empty() {
+            let taken = heading_runs.iter().flat_map(|run| &run.span_indices);
+            let taken: std::collections::HashSet<usize> = taken.copied().collect();
+            let free = |run: &Vec<usize>| !run.iter().any(|i| taken.contains(i));
+            heading_runs.extend(
+                labelled
+                    .into_iter()
+                    .filter(free)
+                    .map(|span_indices| HeadingRun {
+                        combined_bbox: union_bboxes(&spans, &span_indices),
+                        span_indices,
+                    }),
+            );
+        }
 
         let index_groups: Vec<Vec<usize>> = if heading_runs.is_empty() {
             let indices: Vec<usize> = (0..spans.len()).collect();

@@ -35,6 +35,8 @@ pub enum Span<'a> {
 pub enum Marks {
     /// Text that was never Markdown: plain text, delimited data, code, drawings.
     None,
+    /// The same with tags around raised and lowered text, as in a workbook.
+    Scripts,
     /// Markdown written by a reader or by a person.
     Markdown,
 }
@@ -46,8 +48,29 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
     match marks {
         Marks::None if text.is_empty() => Vec::new(),
         Marks::None => vec![Span::Text(Cow::Borrowed(text))],
+        Marks::Scripts => match scripts::untagged(text) {
+            Cow::Borrowed(_) => spans(text, Marks::None),
+            Cow::Owned(marked) => owned(scripted(&marked)),
+        },
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
     }
+}
+
+/// The spans of a text with [marks](scripts) around raised and lowered text and no other signs.
+pub fn scripted(text: &str) -> Vec<Span<'_>> {
+    let parts = scripts::parts(text).filter(|(_, text)| !text.is_empty());
+    parts
+        .map(|(script, text)| {
+            let text = Span::Text(Cow::Borrowed(text));
+            match script {
+                Some(script) => Span::Script {
+                    raised: script == Script::Raised,
+                    text: vec![text],
+                },
+                None => text,
+            }
+        })
+        .collect()
 }
 
 /// The same spans, no longer tied to the text they were read from.
@@ -620,6 +643,18 @@ mod tests {
             ]
         );
         assert_eq!(spans("x*y", Marks::None), vec![Span::Text("x*y".into())]);
+        let raised = |text: &'static str| Span::Script {
+            raised: true,
+            text: vec![Span::Text(text.into())],
+        };
+        assert_eq!(
+            spans("*x* m<sup>2</sup><br> <sup>", Marks::Scripts),
+            vec![
+                Span::Text("*x* m".into()),
+                raised("2"),
+                Span::Text("<br> <sup>".into())
+            ]
+        );
         assert_eq!(
             spans("a&lt;", Marks::Markdown),
             vec![Span::Text("a<".into())]

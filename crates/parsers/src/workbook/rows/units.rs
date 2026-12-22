@@ -255,7 +255,7 @@ impl<'a> Frame<'a> {
             let mut words = String::new();
             if let Ok(at) = row.cells.binary_search_by_key(&column, |&(i, _)| i) {
                 let cell = row.cells[at].1;
-                if column >= labels || table.sheet.shown(cell).len() > REPEAT {
+                if column >= labels || table.sheet.plain(cell).len() > REPEAT {
                     self.say(&mut words, column, cell, !row.loose, true);
                 }
             }
