@@ -822,6 +822,11 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         document.pdf.reuse_header_spans();
     }
     let pdf = &document.pdf;
+    if steady {
+        let read = |i: usize| pdf.header_page(i);
+        let find = |read: &mut dyn FnMut(usize) -> _| pdf.find_running_headers(read);
+        super::pdf_ahead::in_order(pages, steady, read, find).map_err(invalid)?;
+    }
     let estimate = session.options.estimate_ocr && !session.media();
     let ruled = !session.ocr() && !estimate;
     let cells = out.limits.max_cells;

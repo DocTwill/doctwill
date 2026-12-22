@@ -336,6 +336,10 @@ struct RawPage {
     glyphs: Option<Vec<TextChar>>,
 }
 
+/// Modified by DocTwill: a page as the pass for running headers reads it, if
+/// it can be read, and whether a later pass can use it again.
+pub struct HeaderPage(Option<(RawPage, bool)>);
+
 /// A pending page is handed to the caller only once. After merging
 /// a page may have many fewer spans than the buffer originally held.
 struct PendingPage {
@@ -16087,6 +16091,33 @@ impl PdfDocument {
                 return Ok(std::sync::Arc::clone(map));
             }
         }
+        self.look_for_running_headers(Some(current_page), &mut |page| match page {
+            page if page == current_page => HeaderPage(self.extract_spans_raw(page, 0).ok()),
+            page => self.header_page(page),
+        })
+    }
+
+    /// Modified by DocTwill: read a page for [`Self::find_running_headers`].
+    /// Threads may read several pages at once where the order of the pages
+    /// cannot change the fonts.
+    pub fn header_page(&self, page: usize) -> HeaderPage {
+        let room = self.pending_spans.lock_or_recover().glyph_room();
+        HeaderPage(self.extract_spans_raw(page, room).ok())
+    }
+
+    /// Modified by DocTwill: look through all pages for running headers and
+    /// footers before the first page needs them. `read` is asked for each page
+    /// once, in their order.
+    pub fn find_running_headers(&self, read: &mut dyn FnMut(usize) -> HeaderPage) -> Result<()> {
+        self.look_for_running_headers(None, read).map(|_| ())
+    }
+
+    /// `current` is a page that the caller has read already.
+    fn look_for_running_headers(
+        &self,
+        current: Option<usize>,
+        read: &mut dyn FnMut(usize) -> HeaderPage,
+    ) -> Result<std::sync::Arc<std::collections::HashMap<String, RunningArtifactSignature>>> {
         let page_count = self.page_count()?;
         if page_count < 2 {
             let empty = std::sync::Arc::new(std::collections::HashMap::new());
@@ -16124,7 +16155,7 @@ impl PdfDocument {
             String,
             Vec<(usize, crate::geometry::Rect, String)>,
         > = std::collections::HashMap::new();
-        let mut pending = PendingSpans {
+        *self.pending_spans.lock_or_recover() = PendingSpans {
             remaining: PendingSpans::LIMIT,
             ..Default::default()
         };
@@ -16132,14 +16163,8 @@ impl PdfDocument {
         // page, for the size of the text of the document.
         let mut sizes: std::collections::HashMap<i32, usize> = std::collections::HashMap::new();
         for pi in 0..page_count {
-            let room = if pi == current_page {
-                0
-            } else {
-                pending.glyph_room()
-            };
-            let (RawPage { spans, glyphs, .. }, reusable) = match self.extract_spans_raw(pi, room) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Some((RawPage { spans, glyphs, .. }, reusable)) = read(pi).0 else {
+                continue;
             };
             let (page_width, page_height) = match self.get_page_media_box(pi) {
                 Ok((_, _, w, h)) if h > 0.0 => (w, h),
@@ -16201,7 +16226,8 @@ impl PdfDocument {
                     .or_default()
                     .insert(literal.clone());
             }
-            if self.reuse_header_spans && reusable && pi != current_page {
+            if self.reuse_header_spans && reusable && current != Some(pi) {
+                let mut pending = self.pending_spans.lock_or_recover();
                 pending.keep(pi, spans, glyphs);
             }
             if !has_body_content {
@@ -16266,7 +16292,6 @@ impl PdfDocument {
                 )
             })
             .collect();
-        *self.pending_spans.lock_or_recover() = pending;
         let signatures = std::sync::Arc::new(signatures);
         *self.running_artifact_signatures.lock_or_recover() =
             Some(std::sync::Arc::clone(&signatures));
@@ -21945,6 +21970,36 @@ mod header_pass_tests {
             control.extract_chars(1).unwrap()
         );
         assert!(doc.pending_spans.lock_or_recover().pages.is_empty());
+    }
+
+    #[test]
+    fn headers_found_before_the_first_page_read_each_page_once() {
+        let open = || {
+            let mut pdf = sample();
+            pdf.reuse_header_spans();
+            pdf
+        };
+        let (ahead, control) = (open(), open());
+        // Other threads may be done with a later page first.
+        let mut pages: Vec<_> = (0..3).rev().map(|page| ahead.header_page(page)).collect();
+        let mut asked = Vec::new();
+        let mut next = |page| {
+            asked.push(page);
+            pages.pop().unwrap()
+        };
+        ahead.find_running_headers(&mut next).unwrap();
+        assert_eq!(asked, [0, 1, 2]);
+        assert_eq!(ahead.pending_spans.lock_or_recover().pages.len(), 3);
+        for page in 0..3 {
+            assert_eq!(read(&ahead, page), read(&control, page));
+            assert_eq!(
+                ahead.extract_chars(page).unwrap(),
+                control.extract_chars(page).unwrap()
+            );
+        }
+        assert_eq!(ahead.band_runs(), control.band_runs());
+        assert_eq!(ahead.text_size(), control.text_size());
+        assert!(ahead.pending_spans.lock_or_recover().pages.is_empty());
     }
 
     #[test]
