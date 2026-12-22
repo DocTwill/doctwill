@@ -64,11 +64,11 @@ def test_a_stand_in_does_not_hide_a_formula(tmp_path: Path, stand_in):
 
 
 def test_a_correction_replaces_the_text_drawn(tmp_path: Path):
-    lines = [*LINES, "Wkh rxwormhi gvtirgh wkh jvrxq"]
+    lines = [*LINES, "The out1ook depends on the group"]
     named = [*tags(range(len(LINES))), (0, b"/ActualText(The outlook depends on the group)/K 8")]
     text = doctwill.load(document(tmp_path / "a.pdf", [lines], named)).content
     assert text.count("The outlook depends on the group") == 1
-    assert "Wkh" not in text
+    assert "out1ook" not in text
 
 
 def test_complete_tags_decide_the_order(tmp_path: Path):

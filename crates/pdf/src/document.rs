@@ -786,6 +786,9 @@ pub struct PdfDocument {
     pub(crate) without_fields: Mutex<HashSet<usize>>,
     /// Modified by DocTwill: how many filled fields a viewer hides, by page.
     pub(crate) hidden_fields: Mutex<HashMap<usize, usize>>,
+    /// Modified by DocTwill: how many replacement texts of the tags say more than
+    /// their glyphs, by page.
+    declined_texts: Mutex<HashMap<usize, usize>>,
     /// Modified by DocTwill: whether the file says that it has a form.
     pub(crate) has_form: std::sync::OnceLock<bool>,
     /// The first rows of tagged tables that go on over the page, by the number
@@ -1571,6 +1574,7 @@ impl PdfDocument {
             tag_ordered: Mutex::default(),
             without_fields: Mutex::default(),
             hidden_fields: Mutex::default(),
+            declined_texts: Mutex::default(),
             has_form: std::sync::OnceLock::new(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
@@ -10185,7 +10189,8 @@ impl PdfDocument {
             .struct_tree_marked()
             .map(|t| self.cached_mcid_order_for_page(&t, page_index as u32))
             .unwrap_or_default();
-        let actions = Self::actualtext_actions_for_page(
+        let actions = self.actualtext_actions_for_page(
+            page_index,
             Some(&idx),
             &mcid_order,
             |scope, m| present.contains(&(scope.clone(), m)),
@@ -10529,7 +10534,8 @@ impl PdfDocument {
             .struct_tree_marked()
             .map(|t| self.cached_mcid_order_for_page(&t, page_index as u32))
             .unwrap_or_default();
-        let actions = Self::actualtext_actions_for_page(
+        let actions = self.actualtext_actions_for_page(
+            page_index,
             Some(&idx),
             &mcid_order,
             |scope, m| present.contains(&(scope.clone(), m)),
@@ -10608,6 +10614,8 @@ impl PdfDocument {
     }
 
     fn actualtext_actions_for_page<F: Fn(&crate::structure::McidScope, u32) -> bool>(
+        &self,
+        page: usize,
         idx: Option<&crate::structure::ActualTextIndex>,
         mcid_order: &[(crate::structure::McidScope, u32)],
         visible: F,
@@ -10657,6 +10665,7 @@ impl PdfDocument {
 
         // Walk entries and assign actions per consecutive same-
         // replacement run.
+        let mut declined = 0;
         let mut i = 0usize;
         while i < entries.len() {
             let repl_opt = entries[i].2;
@@ -10704,6 +10713,15 @@ impl PdfDocument {
                         break;
                     }
                 }
+                // Modified by DocTwill: nobody sees the replacement itself, so
+                // one that says more than the glyphs do is not read.
+                if emit_pick.is_some()
+                    && crate::replacement::Glyphs::of_text(&run_glyphs).say_less_than(repl)
+                {
+                    declined += 1;
+                    i = j;
+                    continue;
+                }
                 for entry in &entries[i..j] {
                     if mc_wins.contains(&entry.1) {
                         // MC-scope wins: do not touch this MCID at all.
@@ -10731,7 +10749,17 @@ impl PdfDocument {
 
             i = j;
         }
+        if declined > 0 {
+            self.declined_texts.lock_or_recover().insert(page, declined);
+        }
         out
+    }
+
+    /// Modified by DocTwill: how many replacement texts of the tags of a page say
+    /// more than their glyphs show. They are known once the page is read.
+    pub fn declined_texts(&self, page: usize) -> usize {
+        let declined = self.declined_texts.lock_or_recover();
+        declined.get(&page).copied().unwrap_or(0)
     }
 
     /// The marked content of a page that stands beside what follows it by
@@ -10938,7 +10966,8 @@ impl PdfDocument {
                     .push_str(&joined);
             }
         }
-        let actions = Self::actualtext_actions_for_page(
+        let actions = self.actualtext_actions_for_page(
+            page_index,
             at_index.as_deref(),
             &mcid_order,
             |scope, m| bucket_for(&(scope.clone(), m)).is_some(),

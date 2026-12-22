@@ -9,6 +9,7 @@ use super::cff_glyph::{CffPlaces, Draws};
 use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
 use super::outline_edges::Outlines;
 use super::truetype_cmap::mac_roman_to_unicode;
+use crate::replacement::is_small;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -275,6 +276,30 @@ impl FontInfo {
             None => 1.0 / Glyphs::new(program)?.em,
         };
         Some(size.map(|side| side * unit))
+    }
+
+    /// Whether a glyph that says no letter is as large as one. Its sign tells where
+    /// nothing else does.
+    pub(crate) fn has_shape(
+        &self,
+        code: u16,
+        width: usize,
+        paints: impl FnOnce() -> Option<bool>,
+    ) -> bool {
+        let drawn = self.subtype == "Type3";
+        let inked = if drawn {
+            paints()
+        } else {
+            self.inked(code, width)
+        };
+        match inked {
+            Some(false) => false,
+            Some(true) if !drawn => self.has_room(code, width, 1),
+            _ => {
+                let text = self.glyph_text(code.into(), width);
+                text.is_none_or(|text| !text.chars().all(is_small))
+            }
+        }
     }
 
     /// Whether the glyph for a code is large enough for a number of letters.

@@ -687,12 +687,12 @@ UNSEEN = {
         + "/Span<</ActualText(LEAK_white)>>BDC 1 g\n"
         + _t(72, 600, "abc")
         + "EMC 0 g /Span<</ActualText(SEEN_black)>>BDC\n"
-        + _t(72, 580, "xyz")
+        + _t(72, 580, "5EEN_black")
         + "EMC\n",
     ),
     "a replacement in the structure tree": (
         "/P<</MCID 0>>BDC " + BODY + "EMC /Span<</MCID 1>>BDC 1 g " + _t(72, 600, "abc") + "EMC 0 g "
-        "/Span<</MCID 2>>BDC " + _t(72, 580, "xyz") + "EMC\n",
+        "/Span<</MCID 2>>BDC " + _t(72, 580, "5EEN_tree") + "EMC\n",
         "",
         "/StructParents 0",
         TREE,

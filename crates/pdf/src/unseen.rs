@@ -31,10 +31,12 @@ use crate::fonts::unicode_decode::TextCharIter;
 use crate::fonts::{FontInfo, PageFont};
 use crate::object::{Object, ObjectRef};
 use crate::optional_content::{
-    annotation_is_excluded, resolve_and_check_ocg_excluded, resolve_bdc_properties,
+    annotation_is_excluded, decode_pdf_text_string, resolve_and_check_ocg_excluded,
+    resolve_bdc_properties,
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
+use crate::replacement::Glyphs;
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
@@ -70,6 +72,8 @@ const REST: usize = 16;
 /// Letters of a page of text. A title or the foot of a page that a photo covers
 /// has some tens of them, the text layer of a scan a thousand or more.
 const LAYER: usize = 200;
+/// How far from a letter its next part begins, against the height of the font.
+const NEXT: f32 = 0.3;
 /// The width in points of a line that text can lie on or under.
 const BAND: f32 = 3.0;
 /// Pixels in the height of a font below which a picture cannot show its letters.
@@ -387,10 +391,11 @@ struct Look {
 }
 
 /// What matters here of the properties of a marked sequence.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Property {
     hidden: bool,
-    replaced: bool,
+    /// The text that stands for its glyphs.
+    replaced: Option<Rc<str>>,
     id: Option<i64>,
 }
 
@@ -537,11 +542,13 @@ impl Scope {
     fn property(&self, doc: &PdfDocument, operands: &[u8]) -> Property {
         let layer = name(tag(operands)).as_deref() == Some("OC");
         let inline = memchr::memchr(b'<', operands);
-        if inline.is_some() && !layer && memmem::find(operands, b"ActualText").is_none() {
+        // A name can be written with the numbers of its letters.
+        let named = memmem::find(operands, b"ActualText").is_some() || operands.contains(&b'#');
+        if inline.is_some() && !layer && !named {
             return Property::default();
         }
         if let Some(known) = self.properties.borrow().get(operands) {
-            return *known;
+            return known.clone();
         }
         let list = match inline {
             Some(at) => crate::parser::parse_object(&operands[at..])
@@ -561,12 +568,15 @@ impl Scope {
             let off = doc.default_off();
             Property {
                 hidden: layer && resolve_and_check_ocg_excluded(&list, resources, Some(doc), off),
-                replaced: dict.contains_key("ActualText"),
+                replaced: dict.get("ActualText").map(|text| {
+                    let text = text.as_string().map(decode_pdf_text_string);
+                    text.unwrap_or_default().into()
+                }),
                 id: dict.get("MCID").and_then(Object::as_integer),
             }
         });
         let key = operands.to_vec();
-        self.properties.borrow_mut().insert(key, found);
+        self.properties.borrow_mut().insert(key, found.clone());
         found
     }
 }
@@ -1265,7 +1275,13 @@ struct Replaced {
     /// The operands and the operator that open it.
     bytes: Range<usize>,
     id: Option<i64>,
+    text: Rc<str>,
     runs: Range<usize>,
+    /// The operators that show text, also blanks.
+    shows: Range<usize>,
+    /// The run of the operator before it, and where its own last one begins.
+    before: Option<usize>,
+    at: Point,
 }
 
 /// An open marked sequence.
@@ -1307,6 +1323,10 @@ struct Walk<'d> {
     written: Grid,
     runs: Vec<Run>,
     known: usize,
+    /// How many operators showed a text so far, where the last one begins, and its
+    /// run if it is not blank.
+    shows: usize,
+    shown: (Point, Option<usize>),
     replaced: Vec<Replaced>,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
@@ -1351,6 +1371,8 @@ impl<'d> Walk<'d> {
             written: Grid::default(),
             runs: Vec::new(),
             known: 0,
+            shows: 0,
+            shown: ([0.0; 2], None),
             replaced: Vec::new(),
             notes: Vec::new(),
             sheet: Vec::new(),
@@ -1503,14 +1525,18 @@ impl<'d> Walk<'d> {
                 b"BDC" => {
                     let found = scope.property(doc, args);
                     self.off += usize::from(found.hidden);
-                    let runs = self.runs.len()..self.runs.len();
+                    let (runs, shows) = (self.runs.len(), self.shows);
                     sequences.push(Sequence {
                         hidden: found.hidden,
-                        replaced: found.replaced.then_some(Replaced {
+                        replaced: found.replaced.map(|text| Replaced {
                             frame,
                             bytes,
                             id: found.id,
-                            runs,
+                            text,
+                            runs: runs..runs,
+                            shows: shows..shows,
+                            before: self.shown.1,
+                            at: [0.0; 2],
                         }),
                     });
                 }
@@ -1529,7 +1555,8 @@ impl<'d> Walk<'d> {
     fn close(&mut self, sequence: Sequence) {
         self.off -= usize::from(sequence.hidden);
         if let Some(mut replaced) = sequence.replaced {
-            replaced.runs.end = self.runs.len();
+            (replaced.runs.end, replaced.shows.end) = (self.runs.len(), self.shows);
+            replaced.at = self.shown.0;
             self.replaced.push(replaced);
         }
     }
@@ -1869,7 +1896,12 @@ impl<'d> Walk<'d> {
         let matrix = state.text.multiply(&state.matrix);
         let (x, y) = if vertical { (0.0, end) } else { (end, 0.0) };
         state.text = Matrix::translation(x, y).multiply(&state.text);
-        if !inked || self.off > 0 {
+        if self.off > 0 {
+            return;
+        }
+        self.shows += 1;
+        self.shown = (on(&matrix, [0.0; 2]), inked.then_some(self.runs.len()));
+        if !inked {
             return;
         }
         if self.traced.is_some() {
@@ -2615,6 +2647,74 @@ impl<'d> Walk<'d> {
         }
     }
 
+    /// Whether the replacement text of a marked sequence says more than its glyphs
+    /// show. One without glyphs is not read.
+    fn says_more(&self, mark: &Replaced, missing: &[Option<Vec<bool>>]) -> bool {
+        if mark.shows.is_empty() {
+            return false;
+        }
+        // Many marks can have one text, and stand within each other.
+        let runs = &self.runs[mark.runs.clone()];
+        let glyphs = || runs.iter().map(|run| run.count).sum();
+        if !self.may(mark.text.len() + runs.len()) || !self.may(glyphs()) {
+            return true;
+        }
+        let said = letters(&mark.text);
+        if said == 0 {
+            return false;
+        }
+        if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing) {
+            return false;
+        }
+        let mut glyphs = Glyphs::default();
+        for run in runs {
+            run.kind.write(self.operands(run), |glyph| {
+                let text = run.kind.text(&glyph);
+                let (code, width) = (glyph.value, glyph.code.len());
+                if text.as_ref().is_some_and(|text| letters(text) > 0) {
+                    glyphs.count += 1;
+                } else if run.kind.font.as_ref().is_none_or(|font| {
+                    self.may(LOOK)
+                        && font.has_shape(code, width, || run.kind.paints(self.doc, code))
+                }) {
+                    glyphs.count += 1;
+                    glyphs.other += 1;
+                }
+                glyphs
+                    .text
+                    .extend(text.iter().flat_map(|text| text.chars()));
+            });
+        }
+        glyphs.say_less_than(&mark.text)
+    }
+
+    /// Whether a mark stands at the letter that is drawn right before it, as the
+    /// rest of a ligature does, and the dot of a letter. Both together say no more
+    /// than a ligature can.
+    fn goes_on(&self, mark: &Replaced, said: usize, missing: &[Option<Vec<bool>>]) -> bool {
+        let before = mark.before.and_then(|index| self.runs.get(index));
+        let Some(run) = before.filter(|run| self.may(run.count)) else {
+            return false;
+        };
+        let gone = mark.before.and_then(|index| missing[index].as_ref());
+        let (mut last, mut next) = (None, 0);
+        run.kind.write(self.operands(run), |glyph| {
+            let count = run.kind.text(&glyph).map_or(0, |text| letters(&text));
+            if count > 0 {
+                let seen = gone.is_none_or(|gone| gone.get(next) == Some(&false));
+                last = seen.then(|| (count, run.spots(&glyph)));
+            }
+            next += 1;
+        });
+        last.is_some_and(|(count, spots)| {
+            let Area([x0, y0, x1, y1]) = Area::around(spots);
+            let near = run.em.abs() * NEXT;
+            let near = near * (run.matrix.c.powi(2) + run.matrix.d.powi(2)).sqrt();
+            let area = Area([x0 - near, y0 - near, x1 + near, y1 + near]);
+            count + said <= FEW && area.holds(mark.at)
+        })
+    }
+
     fn finish(
         mut self,
         scanned: &[Option<Vec<bool>>],
@@ -2636,12 +2736,18 @@ impl<'d> Walk<'d> {
                 missing.fill(None);
             }
         }
-        if missing.iter().flatten().count() == 0 {
+        // A replacement text would still say what its glyphs did.
+        let marks = self.replaced.iter().filter_map(|mark| {
+            let gone = missing[mark.runs.clone()].iter().any(Option::is_some);
+            (gone || self.says_more(mark, &missing)).then_some((mark, gone))
+        });
+        let marks: Vec<_> = marks.collect();
+        if marks.is_empty() && missing.iter().flatten().count() == 0 {
             return None;
         }
         let pairs = self.runs.iter().zip(&missing);
         let withheld = pairs.filter(|(run, gone)| gone.is_some() && !run.copy);
-        let withheld = withheld.count();
+        let withheld = withheld.count() + marks.iter().filter(|(_, gone)| !gone).count();
         // What to write in place of parts of each frame.
         let mut cuts: Vec<Vec<(Range<usize>, Vec<u8>)>> = vec![Vec::new(); self.frames.len()];
         for (run, gone) in self.runs.iter().zip(&missing) {
@@ -2650,17 +2756,14 @@ impl<'d> Walk<'d> {
                 cuts[run.frame].push((run.bytes.clone(), text));
             }
         }
-        // A replacement text would still say what the glyphs did.
-        for mark in &self.replaced {
-            if missing[mark.runs.clone()].iter().any(Option::is_some) {
-                let content = &self.frames[mark.frame].content;
-                let mut text = tag(&content[mark.bytes.clone()]).to_vec();
-                text.extend(match mark.id {
-                    Some(id) => format!(" <</MCID {id}>> BDC").into_bytes(),
-                    None => b" BMC".to_vec(),
-                });
-                cuts[mark.frame].push((mark.bytes.clone(), text));
-            }
+        for (mark, _) in marks {
+            let content = &self.frames[mark.frame].content;
+            let mut text = tag(&content[mark.bytes.clone()]).to_vec();
+            text.extend(match mark.id {
+                Some(id) => format!(" <</MCID {id}>> BDC").into_bytes(),
+                None => b" BMC".to_vec(),
+            });
+            cuts[mark.frame].push((mark.bytes.clone(), text));
         }
         let hidden = |note: &&Note| missing[note.runs.clone()].iter().any(Option::is_some);
         let notes = Vec::from_iter(self.notes.iter().filter(hidden));
