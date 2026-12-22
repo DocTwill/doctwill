@@ -3,9 +3,11 @@
 import io
 import struct
 import zipfile
+from itertools import pairwise
 
 import doctwill
 import pytest
+from test_office_text import paragraph, word
 from test_word_binary import BODY, word_97
 
 
@@ -91,7 +93,25 @@ def doc(rows, end=row_end):
     return word_97({BODY: [(text + "End.\r", b"")]}, styles=[(0, "Normal")], marks=marks)
 
 
-WRITERS = {"rtf": rtf, "odt": odt, "doc": doc}
+def docx(rows):
+    """The same as a DOCX file, with a column for each edge. None is a place that a row leaves out."""
+    ends = sorted({0, *(end for row, _ in rows for end in row)})
+    widths = (round(20 * (end - start)) for start, end in pairwise(ends))
+    body = "<w:tblGrid>" + "".join(f'<w:gridCol w:w="{width}"/>' for width in widths) + "</w:tblGrid>"
+    for row, texts in rows:
+        cells = left = ""
+        for i, (start, end, text) in enumerate(zip([0, *row], row, texts, strict=False)):
+            wide = ends.index(end) - ends.index(start)
+            if text is None:
+                left += f'<w:grid{"After" if i else "Before"} w:val="{wide}"/>'
+                continue
+            size = f'<w:tcW w:w="{round(20 * (end - start))}" w:type="dxa"/><w:gridSpan w:val="{wide}"/>'
+            cells += f"<w:tc><w:tcPr>{size}</w:tcPr>{paragraph(text)}</w:tc>"
+        body += f"<w:tr><w:trPr>{left}</w:trPr>{cells}</w:tr>"
+    return word(f"<w:tbl>{body}</w:tbl>{paragraph('End.')}")
+
+
+WRITERS = {"rtf": rtf, "odt": odt, "doc": doc, "docx": docx}
 
 
 @pytest.fixture(params=WRITERS)
@@ -179,10 +199,10 @@ def test_edges_on_both_sides_of_the_place_that_most_rows_have(read):
     assert "| Berth 8 | 4708 | 5708 |" in passages
 
 
-def loaded(tmp_path, data):
+def loaded(tmp_path, data, name="table.doc"):
     """The tables of a Word file: their columns, and their cells as `read` gives them."""
-    (tmp_path / "table.doc").write_bytes(data)
-    tables = doctwill.load(tmp_path / "table.doc", include_table_cells=True).tables
+    (tmp_path / name).write_bytes(data)
+    tables = doctwill.load(tmp_path / name, include_table_cells=True).tables
     places = ("row", "column", "rowspan", "colspan")
     return [
         (table["columns"], {c["text"]: tuple(c[at] for at in places) for c in table["cells"] if c["text"]})
@@ -228,3 +248,18 @@ def test_a_row_of_a_word_file_that_says_too_little_keeps_its_cells(tmp_path, dam
     assert set(cells) == {text for _, texts in rows for text in texts}
     if damage == "cells":
         assert (columns, cells["4711"], cells["4712"]) == (3, (2, 2, 1, 1), (2, 3, 1, 1))
+
+
+def test_a_row_of_a_docx_file_may_leave_out_places(tmp_path):
+    rows = [
+        ([8, 110, 225, 328, 340], [None, "Yard", "Plan", "Actual", None]),
+        ([100, 210, 340], ["Mainz", "4711", "4712"]),
+        ([100, 210, 340], ["Gdansk", "4721", "4722"]),
+        ([100, 210, 340], [None, "4731", "4732"]),
+        ([100, 210, 340], ["Oslo", "4741", None]),
+    ]
+    ((columns, cells),) = loaded(tmp_path, docx(rows), "table.docx")
+    assert columns == 3
+    assert (cells["Yard"], cells["Actual"], cells["4712"]) == ((1, 1, 1, 1), (1, 3, 1, 1), (2, 3, 1, 1))
+    # This one begins a whole column later.
+    assert (cells["4731"], cells["4732"]) == ((4, 2, 1, 1), (4, 3, 1, 1))
