@@ -13,7 +13,7 @@ use super::{
 };
 use crate::folders;
 use calamine::Dimensions;
-use doctwill_core::{Merge, Shown};
+use doctwill_core::{Merge, Shown, scripts};
 use doctwill_renderers::Header;
 use std::{borrow::Cow, ops::Range};
 
@@ -151,12 +151,13 @@ impl<'a> Table<'a> {
     }
 }
 
-/// How many bytes each name has in common with the start of another one that is not the same. Nothing
-/// where all of them have room everywhere.
+/// How many bytes each name has in common with the start of another one that is not the same, with
+/// marks for the tags of raised text. Nothing where all of them have room everywhere.
 fn alike(names: &[String]) -> Vec<usize> {
     if names.iter().all(|name| name.len() <= LONG) {
         return Vec::new();
     }
+    let names: Vec<_> = names.iter().map(|name| scripts::untagged(name)).collect();
     let mut order: Vec<_> = (0..names.len()).collect();
     order.sort_by_key(|&i| &names[i]);
     let mut alike = vec![0; names.len()];
@@ -175,27 +176,31 @@ fn alike(names: &[String]) -> Vec<usize> {
 
 /// The start of a long name, and its end or what comes after the bytes that another begins with.
 fn without_middle(name: &str, most: usize, alike: usize) -> String {
+    let start = clip(name, most / 3);
+    let room = most.saturating_sub(start.len() + 1);
+    // No tag is cut in two where a mark stands for it.
+    let marks = scripts::untagged(name);
+    let Some(tail) = marks.len().checked_sub(room) else {
+        return clip(name, most);
+    };
+    let name = &*marks;
     let border = |mut at: usize| {
         while !name.is_char_boundary(at) {
             at -= 1;
         }
         at
     };
-    let start = clip(name, most / 3);
-    let room = most.saturating_sub(start.len() + 1);
     let differs = border(alike);
     let word = name[..differs].rfind(' ').map_or(0, |space| space + 1);
     let differs = if word > most / 3 { word } else { differs };
-    let end = border(name.len() - room);
+    let end = border(tail);
     if end > differs {
-        return format!("{start} {}", clip(&name[differs..], room));
+        return format!("{start} {}", clip(&scripts::tagged(&name[differs..]), room));
     }
     let next = name[end..differs].find(' ');
     let next = next.filter(|_| !name[..end].ends_with(' '));
-    format!(
-        "{start} {}",
-        &name[end + next.map_or(0, |space| space + 1)..]
-    )
+    let rest = &name[end + next.map_or(0, |space| space + 1)..];
+    format!("{start} {}", scripts::tagged(rest))
 }
 
 fn is_year(cell: &Cell) -> bool {
@@ -320,7 +325,7 @@ impl<'a> Reader<'a, '_> {
         let bytes: usize = lines
             .iter()
             .flat_map(|l| l.cells)
-            .map(|c| self.sheet.shown(c).len())
+            .map(|c| self.sheet.plain(c).len())
             .sum();
         lines.len() <= 4
             && table.header.is_empty()
@@ -554,7 +559,7 @@ impl<'a> Reader<'a, '_> {
         }
         let mut header = Header::default();
         for line in lines.iter().take(Header::ROWS) {
-            let cell = |&column| cell_at(line, column).map_or("", |cell| self.sheet.shown(cell));
+            let cell = |&column| cell_at(line, column).map_or("", |cell| self.sheet.plain(cell));
             header.row(table.columns.iter().map(cell));
         }
         let last = lines[lines.len().min(Header::ROWS) - 1].row;
@@ -584,7 +589,7 @@ impl<'a> Reader<'a, '_> {
         let value = |cell: &Cell| match cell.kind {
             Kind::Number | Kind::Date => true,
             Kind::Text => matches!(
-                Shown::of(self.sheet.shown(cell)),
+                Shown::of(self.sheet.plain(cell)),
                 Shown::Number | Shown::Date
             ),
             _ => false,
@@ -611,7 +616,7 @@ impl<'a> Reader<'a, '_> {
     /// `of Hospitals`.
     fn names_with(&self, table: &Table<'_>, line: &Line<'_>, next: &Line<'_>) -> bool {
         let goes_on = |cell: &Cell| {
-            self.sheet.shown(cell).len() <= 24
+            self.sheet.plain(cell).len() <= 24
                 && cell_at(next, cell.column).is_some_and(|below| self.alike(cell, below))
         };
         line.cells[0].column != table.columns[0]
@@ -750,7 +755,7 @@ impl<'a> Reader<'a, '_> {
                 continue;
             };
             named += 1;
-            short &= self.sheet.shown(name).chars().take(81).count() <= 80;
+            short &= self.sheet.plain(name).chars().take(81).count() <= 80;
             let below: Vec<_> = body.iter().filter_map(|l| cell_at(l, column)).collect();
             if below.is_empty() {
                 continue;

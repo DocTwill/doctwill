@@ -7,7 +7,7 @@
 //!
 //! Example content stream:
 
-use crate::content::inline_image::inline_data;
+use crate::content::inline_image::{inline_data, InlinePictures};
 use crate::content::operators::{Operator, TextElement};
 use crate::error::Result;
 use crate::lexer::name_text;
@@ -567,10 +567,12 @@ pub fn parse_content_stream_text_only(data: &[u8]) -> Result<Vec<Operator>> {
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1602,10 +1604,12 @@ where
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1761,10 +1765,12 @@ where
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, _)) => input = rest2,
-                    Err(_) => input = rest,
-                },
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, _)) => input = rest2,
+                        Err(_) => input = rest,
+                    }
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1869,13 +1875,15 @@ pub fn parse_content_stream_images_only(data: &[u8]) -> Result<Vec<Operator>> {
                     input = rest;
                     inside_text = true;
                 }
-                ScanResult::InlineImage { rest } => match parse_inline_image(rest) {
-                    Ok((rest2, op)) => {
-                        operators.push(op);
-                        input = rest2;
+                ScanResult::InlineImage { rest } => {
+                    match parse_inline_image(rest, &literals.pictures) {
+                        Ok((rest2, op)) => {
+                            operators.push(op);
+                            input = rest2;
+                        }
+                        Err(_) => input = rest,
                     }
-                    Err(_) => input = rest,
-                },
+                }
                 ScanResult::NeedFullParse {
                     operand_start,
                     after_op,
@@ -1974,6 +1982,7 @@ fn scan_to_et(data: &[u8]) -> Option<&[u8]> {
 fn parse_operator_with_operands<'a>(
     input: &'a [u8],
     mut operand: impl FnMut(&'a [u8]) -> IResult<&'a [u8], Object>,
+    pictures: &InlinePictures,
 ) -> IResult<&'a [u8], Operator> {
     // Collect operands until we hit an operator name.
     // SmallVec<[Object; 6]>: stack-allocated for <= 6 operands (covers all
@@ -2006,7 +2015,7 @@ fn parse_operator_with_operands<'a>(
             // Special handling for inline images (BI...ID...EI sequence)
             if op_name == "BI" {
                 // Parse inline image: BI <dict entries> ID <binary data> EI
-                return parse_inline_image(rest);
+                return parse_inline_image(rest, pictures);
             }
 
             let op = build_operator(op_name, operands);
@@ -2514,7 +2523,10 @@ fn get_array(operands: &[Object], index: usize) -> Option<&Vec<Object>> {
 /// for "EI" could appear in the image data itself. Per spec, EI must be:
 /// - Preceded by whitespace (space, tab, CR, LF)
 /// - Followed by whitespace or end of stream
-fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
+fn parse_inline_image<'a>(
+    input: &'a [u8],
+    pictures: &InlinePictures,
+) -> IResult<&'a [u8], Operator> {
     let mut dict = HashMap::new();
     let mut remaining = input;
 
@@ -2560,7 +2572,7 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
 
     // Step 2: Find the end of the data by the entries and by what follows
     let entries = 0..input.len() - remaining.len() - 2;
-    let found = inline_data(input, entries).ok_or_else(|| {
+    let found = pictures.data(input, entries).ok_or_else(|| {
         nom::Err::Error(nom::error::Error::new(
             remaining,
             nom::error::ErrorKind::Tag,
@@ -2746,6 +2758,7 @@ struct LiteralRecovery {
     no_angle: usize,
     // Where the next '>' stands, counted from the end.
     angle: usize,
+    pictures: InlinePictures,
 }
 
 impl LiteralRecovery {
@@ -2803,12 +2816,14 @@ impl LiteralRecovery {
         }
         // Keep the ordinary operand loop unchanged. Only a stream that
         // already failed needs a lookup at each following operand.
+        let pictures = std::mem::take(&mut self.pictures);
         let result =
             if self.containers.is_empty() && self.no_angle == 0 && self.unmatched.is_empty() {
-                parse_operator_with_operands(input, parse_object)
+                parse_operator_with_operands(input, parse_object, &pictures)
             } else {
-                parse_operator_with_operands(input, |s| self.operand(s))
+                parse_operator_with_operands(input, |s| self.operand(s), &pictures)
             };
+        self.pictures = pictures;
         if let Err(nom::Err::Error(err) | nom::Err::Failure(err)) = &result {
             self.record_failure(input, err.input);
         }

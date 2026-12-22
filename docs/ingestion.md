@@ -343,7 +343,8 @@ If the reader cannot determine which rows or columns are hidden, it suppresses a
 For XML parts loaded into a tree, the reader permits the larger of 4 MiB and 100 times the stored size. Trees are capped at 4,000,000 nodes. The [package and input limits](loaders.md#limits-for-office-and-opendocument-packages) also apply.
 
 - A part that only adds to the text is left out with a warning that names the bound, such as `xl/charts/chart1.xml skipped: exceeded xml_part_bytes (6246600)`. This covers charts and their text boxes, automatic numbers and list styles, the shape order of a slide, common styles, pictures in cells, text boxes and controls of worksheets, names, and document properties. The rest of the document is read.
-- A required XML tree, such as the body of an OpenDocument file or the workbook index, can cause a `LimitError` for `xml_part_bytes` or `xml_nodes`.
+- The body of an ODS file ends at a row, and a warning names the first missing one: `Left out the rows of sheet Deliveries from row 249994 on: xml_nodes (4000000) is reached.` There is room for about 250,000 rows of five columns. The sheets behind that row still get a part of it.
+- Another required XML tree, such as the body of an ODT or ODP file or the workbook index, can cause a `LimitError` for `xml_part_bytes` or `xml_nodes`.
 - A slide or a Word body beyond the bounds goes to the shared Office reader as the file stores it. That reader refuses a part of more than 64 MiB that deflates more than 1,000 times, and the refusal still applies.
 
 ### Reading table evidence

@@ -131,6 +131,7 @@ pub(crate) fn describe(
     measure: &dyn Fn(&str) -> usize,
 ) -> Result<Workbook> {
     let mut maker = Maker::new(size, measure);
+    maker.tagged = book.tagged;
     let mut structured = structured::Tables::default();
     let marks = marks::read(&book, bytes, &mut structured);
     let sheets = book.sheets.iter().zip(&marks);

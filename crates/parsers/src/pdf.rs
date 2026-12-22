@@ -48,6 +48,8 @@ mod grow;
 mod heads;
 #[path = "pdf_links.rs"]
 mod links;
+#[path = "pdf_listed.rs"]
+mod listed;
 #[path = "pdf_merged.rs"]
 mod merged;
 pub use merged::page_table;
@@ -62,6 +64,7 @@ mod titled;
 #[path = "pdf_weave.rs"]
 mod weave;
 
+use listed::Listed;
 pub(crate) use merged::fields as rows;
 
 static PAGE: LazyLock<Regex> =
@@ -666,7 +669,7 @@ fn around(spans: &[TextSpan], regions: &[ruled::Region]) -> Vec<(Rect, String)> 
         items.push((rect, text.trim().to_owned()));
     }
     items.extend(rest);
-    items
+    listed::joined(items)
 }
 
 /// What the library reads of a page before anything is decided about it.
@@ -685,6 +688,9 @@ struct View<'p> {
     text: String,
     /// Why the second reader is asked for another text.
     doubt: Option<Doubt>,
+    /// The items of its lists in the first view, and whether the text is another one.
+    listed: Listed,
+    bare: bool,
     /// Whether the text is that of the second reader.
     recovered: bool,
     settled: Option<Settled>,
@@ -723,10 +729,14 @@ impl<'p> View<'p> {
             (sheet, Some(all), rules)
         });
         let mut plain = false;
+        let (mut listed, mut bare) = (Listed::default(), true);
         let text = if regions.as_ref().is_some_and(|v| !v.is_empty()) {
             String::new()
         } else if let Some(markdown) = markdown_page(pdf, i, &Default::default(), rules) {
-            preserve_text(pdf, i, &spans, markdown)
+            listed = Listed::of(&markdown);
+            let text;
+            (text, bare) = preserve_text(pdf, i, &spans, markdown);
+            text
         } else {
             plain = true;
             pdf.body_text(i).map_err(invalid)?
@@ -741,7 +751,7 @@ impl<'p> View<'p> {
         let finish = notes
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|notes| {
-                let view = (&*text, size, sheet.as_ref());
+                let view = (&*text, &listed, size, sheet.as_ref());
                 // The caller meets a failure at its own turn, if it gets there.
                 quietly(|| Finish::ahead(pdf, i, &spans, view, cells, notes)).ok()?
             });
@@ -757,6 +767,8 @@ impl<'p> View<'p> {
             regions,
             text,
             doubt,
+            listed,
+            bare,
             recovered: false,
             settled: None,
             plain,
@@ -891,7 +903,7 @@ impl Finish {
         pdf: &PdfDocument,
         i: usize,
         spans: &[TextSpan],
-        (md, tagged): (&str, bool),
+        (md, listed, tagged): (&str, &Listed, bool),
         values: &pdf_numbers::Values,
         geometry: (f32, Option<&Sheet>),
         notes: &links::Annotations,
@@ -905,7 +917,7 @@ impl Finish {
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
-            compose::recover(&spans, view, &marks, &links, values, geometry)
+            compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
         let whole = || better(md)?.paragraphs();
         let ordered = row_order::recover(spans, md, values, whole);
@@ -931,7 +943,7 @@ impl Finish {
         pdf: &PdfDocument,
         i: usize,
         spans: &[TextSpan],
-        (text, size, sheet): (&str, (f32, f32), Option<&Sheet>),
+        (text, listed, size, sheet): (&str, &Listed, (f32, f32), Option<&Sheet>),
         cells: usize,
         notes: &links::Annotations,
     ) -> Option<(String, Self)> {
@@ -949,7 +961,8 @@ impl Finish {
         restore_lines(spans, visual, &mut md, size.0, &values);
         repair_fields(pdf, i, spans, visual, &mut md);
         let geometry = (size.1, sheet);
-        let finish = Self::of(pdf, i, spans, (&md, false), &values, geometry, notes);
+        let view = (&*md, listed, false);
+        let finish = Self::of(pdf, i, spans, view, &values, geometry, notes);
         Some((md, finish))
     }
 }
@@ -1366,6 +1379,8 @@ fn write<'p>(
             regions,
             text: md,
             doubt: _,
+            listed,
+            mut bare,
             recovered: second,
             settled,
             plain,
@@ -1585,6 +1600,7 @@ fn write<'p>(
             if settled.reflowed {
                 reflowed.push(page);
             }
+            bare |= second || settled.recovered || settled.reflowed;
             let Settled {
                 text: mut md,
                 mut regions,
@@ -1644,7 +1660,8 @@ fn write<'p>(
                     Some((from, finish)) if !tagged && from == md => finish,
                     _ => {
                         let geometry = (height, sheet.as_ref());
-                        Finish::of(pdf, i, &spans, (&md, tagged), &values, geometry, notes)
+                        let view = (&*md, &listed, tagged);
+                        Finish::of(pdf, i, &spans, view, &values, geometry, notes)
                     }
                 };
                 if ordered {
@@ -1693,10 +1710,14 @@ fn write<'p>(
                     )?;
                 } else {
                     // Accents put back on their letters are found without them.
-                    let text: (&str, fn(&str) -> String) = match &accented {
+                    let (view, key): (&str, fn(&str) -> String) = match &accented {
                         Some(accented) => (accented, super::pdf_accents::key),
                         None => (view, clean_key),
                     };
+                    // Lines that were written again have the bare signs of their lists.
+                    let again = bare || tagged || ordered || columns.is_some();
+                    let items = again.then(|| listed.mark(view)).flatten();
+                    let text = (items.as_deref().unwrap_or(view), key);
                     converted.push(page);
                     page_text(
                         out,
@@ -1714,6 +1735,7 @@ fn write<'p>(
                     regions: &areas,
                     links: &Default::default(),
                     view: Some(&md),
+                    listed: &listed,
                     marks: Some(&pdf.heading_marks(i)),
                     height,
                     blanks: blanks(sheet.as_ref()),
@@ -2346,7 +2368,8 @@ fn markdown_page(
 // Markdown layout inference can lose fields on dense forms. Select the
 // alternative native text view only if it preserves more original content.
 // Counts are per page so repeated digits on other pages cannot hide a loss.
-fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String) -> String {
+// Tells also whether these are the bare lines of that view.
+fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String) -> (String, bool) {
     // A lone symbol can be the whole page. Markdown can discard it as
     // ornament. Require agreement with the native reading and exclude
     // artifacts before keeping the span's own text.
@@ -2358,11 +2381,12 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
             .extract_text(page)
             .is_ok_and(|s| s.trim() == span.text.trim())
     {
-        return span.text.trim().to_owned();
+        return (span.text.trim().to_owned(), false);
     }
     let mut expected = HashMap::new();
     let mut total = 0usize;
-    for span in spans {
+    // The letter "o" alone is the sign of an item, for which the view has a dash.
+    for span in spans.iter().filter(|s| s.text.trim() != "o") {
         for c in span.text.chars().filter(|c| c.is_alphanumeric()) {
             *expected.entry(c).or_insert(0usize) += 1;
             total += 1;
@@ -2400,7 +2424,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
                 && missing(&plain) <= lost
                 && super::pdf_evidence::keeps_words(&md, &plain)
             {
-                return plain;
+                return (plain, false);
             }
         }
     }
@@ -2424,7 +2448,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
         if values.improves(&md, &text)
             && super::pdf_numbers::Values::in_text(&md).missing(&text) == 0
         {
-            return text.trim().to_string();
+            return (text.trim().to_string(), true);
         }
     }
     let nums = super::pdf_evidence::NumberShape::of(&md);
@@ -2432,7 +2456,7 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
         nums.digits >= 80 && nums.isolated >= 10 && md.chars().any(|c| matches!(c, '一'..='鿿'));
     let check_missing = lost >= 4 && lost * 100 >= total;
     if !check_runs && !check_missing {
-        return md;
+        return (md, false);
     }
     if let Ok(text) = pdf.body_text(page)
         && ((check_missing && missing(&text) * 2 < lost)
@@ -2440,14 +2464,14 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
                 && nums.fragmented_against(&super::pdf_evidence::NumberShape::of(&text))
                 && missing(&text) <= lost + 1))
     {
-        return text
+        let lines: Vec<_> = text
             .lines()
             .map(str::trim_end)
             .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            .collect();
+        return (lines.join("\n\n"), true);
     }
-    md
+    (md, false)
 }
 
 #[cfg(test)]
@@ -2520,6 +2544,7 @@ mod tests {
             spans,
             sheet,
             text,
+            listed,
             finish,
             ..
         } = view(0, Some(&notes));
@@ -2531,7 +2556,7 @@ mod tests {
             &pdf,
             0,
             &spans,
-            (&from, false),
+            (&from, &listed, false),
             &values,
             (800., sheet.as_ref()),
             &notes,

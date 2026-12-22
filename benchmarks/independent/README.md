@@ -25,15 +25,15 @@ the repository. Neither the data nor any reader's output is committed.
 - **Scorer.** `python -m olmocr.bench.benchmark --dir OUT --bootstrap_samples 1000` of the pinned commit, unchanged.
   Its whole output is kept in `OUT/score.txt`. The overall score is its own: the mean of the per-category pass rates,
   with a 95% bootstrap interval.
-- **Split.** The development split takes the pages whose page file's SHA-256 starts with 0–3: 330 of the 1,403 pages.
-  Only these were looked at test by test before the final run. The pages are not new to DocTwill, though: the last work on
-  the layout of PDF pages was chosen partly by the categories of all pages, and it measured the total over all pages at
-  each step (36.5 before that work, 39.5 after it). The final run scores all pages with the frozen build.
+- **Pages.** The results use all 1,403 pages and the released version of every reader. The pages are not new to
+  DocTwill: the work on the layout of PDF pages was chosen partly by the categories of all pages, and it measured the
+  total over all pages at each step.
 
 ## What a reader without OCR cannot pass
 
 - *Old scans* and *Old scans math* are scanned pages, pictures with no text layer. No reader here gives any text for
-  them, and their tests fail for every reader.
+  them, and their tests fail for every reader, except the few that check that a text is absent: an empty page passes
+  those. So *Old scans* gives every reader the same low score.
 - *ArXiv* tests check formulas by rendering the reader's LaTeX with KaTeX. A reader of the PDF text layer gives the
   formula's characters, not LaTeX. Most of these tests fail for every reader here, by design of the test.
 
@@ -62,41 +62,25 @@ others.
 
 That README also lists intermediate olmOCR versions.
 
-## Results on the development split
+## Results
 
-These are the 330 development pages, with 1,547 tests from the benchmark's files and one baseline per page. Scores are
-the scorer's own: the share of tests passed per category, and overall the mean of the categories with its 95%
-bootstrap interval. DocTwill is the be8a2a7 reader. Docling ran on CUDA, the device its timing check found faster.
+The scores of the six readers, per category and overall, stand on the
+[results page](../../docs/results.md#layout-of-pdf-pages-olmocr-bench). Both they and the published ones above cover all
+1,403 pages, ours without OCR, the published ones read by OCR or vision models. Two things help to read them:
 
-| Reader | ArXiv | Old scans math | Tables | Old scans | Headers & footers | Multi column | Long tiny text | Base | Overall |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Docling 2.159.0 | 0.0 | 0.0 | 57.2 | 12.5 | **90.9** | **70.7** | **72.6** | 91.7 | **49.5 ± 2.0** |
-| DocTwill | 0.0 | 0.0 | **60.4** | 12.5 | 34.7 | 57.1 | 52.6 | 91.4 | 38.6 ± 2.3 |
-| PyMuPDF4LLM 2.2 | 0.0 | 0.0 | 56.3 | 12.5 | 35.8 | 63.4 | 43.2 | 91.7 | 37.9 ± 2.2 |
-| Xberg 1.5.5 | **26.5** | 0.0 | 35.1 | 12.5 | 38.1 | 54.1 | 42.1 | 91.1 | 37.4 ± 2.2 |
-| Apache Tika 3.3.1 | 0.0 | 0.0 | 0.5 | 12.5 | 39.8 | 58.5 | 68.4 | **92.0** | 34.0 ± 1.9 |
-| MarkItDown 0.1.10 | 0.0 | 0.0 | 25.2 | 12.5 | 32.4 | 41.5 | 37.9 | **92.0** | 30.2 ± 2.3 |
-
-- **Docling leads overall.** It leads in headers and footers (90.9 against DocTwill's 34.7) and in multi-column pages
-  (70.7 against 57.1). Its layout model drops running heads and page numbers, which these tests require to be
-  absent. DocTwill keeps them as text.
-- **DocTwill leads in tables (60.4)** and is second overall. Its interval overlaps those of PyMuPDF4LLM and Xberg.
-- **Xberg is the only reader that passes ArXiv tests (26.5).** It writes the formulas of the PDF text layer as LaTeX.
-- **Old scans give 12.5 for every reader.** The scanned pages give no text, and 9 of their 72 tests check that a
-  text is absent, which an empty page passes. 27 to 29 pages give no text for each reader. Those pages fail their
-  baseline test, so Base is about 92 for all.
-
-These figures cover 330 pages without OCR. The published ones cover all 1,403 pages, read by OCR or vision models.
-The final run scores all pages with the frozen build; their totals were also measured during the work on the layout
-(see Split).
+- **Headers & footers.** These tests require running heads and page numbers to be absent. Docling's layout model drops
+  them. DocTwill leaves out those that the file's tags or its pages prove, and lists them in
+  `metadata["page_furniture"]`.
+- **ArXiv.** Xberg writes the formulas of the PDF text layer as LaTeX and is the only reader here that passes some of
+  these tests.
 
 ## Commands
 
 ```bash
 bash benchmarks/independent/setup.sh                       # scorer env, Chromium for KaTeX, data at the pinned revision
 P=target/bench/envs/controller/bin/python                  # from benchmarks/speed/setup.sh
-O=~/code/doctwill/dist/runs/bench/olmocr-dev
-$P -I benchmarks/independent/olmocr_bench.py prepare ~/code/doctwill/dist/independent/olmOCR-bench/bench_data $O --split dev
+O=~/code/doctwill/dist/runs/bench/olmocr
+$P -I benchmarks/independent/olmocr_bench.py prepare ~/code/doctwill/dist/independent/olmOCR-bench/bench_data $O --split all
 $P -I benchmarks/independent/olmocr_bench.py convert $O --envs target/bench/envs --home target/bench/home
 PLAYWRIGHT_BROWSERS_PATH=target/bench/playwright \
   $P -I benchmarks/independent/olmocr_bench.py score $O --scorer target/bench/envs/olmocr/bin/python
