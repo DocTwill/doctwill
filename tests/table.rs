@@ -348,7 +348,11 @@ fn a_small_table_needs_no_measure_and_is_cut_the_same() {
                 measure: &measure,
                 bytes,
             };
-            let style = Style { lead: "Plan", rule };
+            let style = Style {
+                lead: "Plan",
+                rule,
+                ..Style::default()
+            };
             let all = (0..doc.tables.len()).map(|at| table_pieces(&doc, at, &room, style).unwrap());
             let all = all.flatten().map(|p| (p.text, p.index, p.blocks));
             all.collect::<Vec<_>>()
@@ -458,4 +462,51 @@ fn hostile_tables_take_bounded_time_and_room() {
             .iter()
             .all(|text| text.starts_with("a | b") || text.starts_with("| a"))
     );
+}
+
+/// The caller of a table that goes on over pages knows its caption, which can stand below it, and the
+/// table that names its columns.
+#[test]
+fn a_caller_can_give_the_caption_and_the_table_with_the_names() {
+    let first = "<tr><th>Depot</th><th>Coal<br>(t)</th></tr><tr><td>Aldby</td><td>17</td></tr>";
+    let later: String = (1..=90)
+        .map(|n| format!("<tr><td>Depot {n}</td><td>{n}5</td></tr>"))
+        .collect();
+    let long = "Coal in the depots, counted by hand ".repeat(6);
+    let caption = long.trim();
+    let page = format!("<table>{first}</table><p>.</p><table>{later}</table><p>{caption}</p>");
+    let doc = load("a.html", &page);
+    let below = doc.tables[1].end_block;
+    assert_eq!(doc.plain_text(below).unwrap(), caption);
+    let measure = str::len;
+    let room = Room {
+        size: 900,
+        measure: &measure,
+        bytes: true,
+    };
+    let style = Style {
+        lead: "Yards",
+        rule: true,
+        lines: true,
+        caption: Some(below),
+        names: Some(0),
+    };
+    let pieces = table_pieces(&doc, 1, &room, style).unwrap();
+    assert!(pieces.len() > 1);
+    let names = "| Depot | Coal (t) |\n| --- | --- |\n";
+    for (n, piece) in pieces.iter().enumerate() {
+        // One passage gives the whole of a long caption and cites it, the others its start.
+        let shown = if n == 0 {
+            caption
+        } else {
+            piece.text.lines().nth(1).unwrap()
+        };
+        assert!(caption.starts_with(shown.trim_end_matches('…')));
+        let first: Vec<_> = piece.text.splitn(5, '\n').take(4).collect();
+        assert_eq!(first.join("\n") + "\n", format!("Yards\n{shown}\n{names}"));
+        assert_eq!(piece.blocks.contains(&below), n == 0);
+        assert!(piece.text.len() <= 900);
+    }
+    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+    assert!((1..=90).all(|n| text.matches(&format!("| Depot {n} |")).count() == 1));
 }
