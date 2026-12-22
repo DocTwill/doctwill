@@ -74,6 +74,8 @@ def test_a_hidden_name_never_discloses_its_target_or_chain(tmp_path):
     found, packets = formulas(path, "Front")
     assert [i.get("hidden") for i in found["A1"]["inputs"]] == [True] * 3
     data = json.dumps([dict(p) for p in packets] + [p.units for p in packets])
+    # The digest of the file can have these digits by chance.
+    data = data.replace(packets[0]["document"]["sha256"], "")
     for word in ("J8", "J9", "4690", "4567", "129.45", "Source"):
         assert word not in data
 
@@ -153,7 +155,9 @@ def test_hidden_structured_inputs_keep_only_what_the_formula_says(tmp_path):
     assert found["A1"]["inputs"][0]["hidden"] is True
     assert "Rate" not in found["A1"]["words"]
     assert not any("range" in i for i in found["A3"].get("inputs", []))
-    assert not any(x in json.dumps([dict(p) for p in packets]) for x in ("4147", "9827", "D3:D4"))
+    # The digest of the file can have these digits by chance.
+    data = json.dumps([dict(p) for p in packets]).replace(packets[0]["document"]["sha256"], "")
+    assert not any(x in data for x in ("4147", "9827", "D3:D4"))
 
 
 def test_hidden_names_are_not_resolved_in_validation_or_overviews(tmp_path):

@@ -172,11 +172,20 @@ pub(super) fn open_lines(spans: &mut Vec<TextSpan>, spacing_after: &HashMap<usiz
     if signs.is_empty() {
         return;
     }
+    // A line that is drawn twice is opened once, for the signs of both copies.
+    let copies = copies(spans, signs.keys().copied().collect());
+    for (copy, line) in &copies {
+        if let Some(more) = signs.remove(copy) {
+            signs.entry(*line).or_default().extend(more);
+        }
+    }
     let whole = std::mem::take(spans);
     spans.reserve(whole.len() + signs.len());
     for (j, span) in whole.into_iter().enumerate() {
         let Some(mut signs) = signs.remove(&j) else {
-            spans.push(span);
+            if !copies.contains_key(&j) {
+                spans.push(span);
+            }
             continue;
         };
         signs.sort_by(|a, b| a.gap.cmp(&b.gap).then(a.left.total_cmp(&b.left)));
@@ -223,6 +232,41 @@ pub(super) fn open_lines(spans: &mut Vec<TextSpan>, spacing_after: &HashMap<usiz
     }
 }
 
+/// Whether two runs are one that a program draws twice, as many do to make it
+/// bold, or once for its outline and once for its filling. The copy stands off
+/// by less than any letter is wide.
+fn twice(a: &TextSpan, b: &TextSpan) -> bool {
+    let near = a.font_size * SCRIPT_TOUCH;
+    a.text == b.text && (a.bbox.x - b.bbox.x).abs() <= near && (a.bbox.y - b.bbox.y).abs() <= near
+}
+
+/// The copies of the `opened` lines, each with the line that stays.
+fn copies(spans: &[TextSpan], mut opened: Vec<usize>) -> HashMap<usize, usize> {
+    opened.sort_unstable();
+    let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut out = HashMap::new();
+    // One text can stand at many places of a page.
+    let like = |lines: &[usize], i: usize| {
+        let mut near = lines.iter().rev().take(TRIES);
+        near.find(|&&j| twice(&spans[i], &spans[j])).copied()
+    };
+    for &i in &opened {
+        let lines = lines.entry(&*spans[i].text).or_default();
+        match like(lines, i) {
+            Some(line) => _ = out.insert(i, line),
+            None => lines.push(i),
+        }
+    }
+    for (i, span) in spans.iter().enumerate() {
+        if let Some(lines) = lines.get(&*span.text) {
+            if let Some(line) = like(lines, i).filter(|_| opened.binary_search(&i).is_err()) {
+                out.insert(i, line);
+            }
+        }
+    }
+    out
+}
+
 /// Signs on signs on signs: no page sets them deeper.
 const DEEP: usize = 8;
 
@@ -241,7 +285,10 @@ const OFF_LINE: f32 = 0.1;
 /// beside the word that it is set at, and no index or ending of it: both have
 /// letters enough. Small letters behind capitals are an ending or an index,
 /// as in XVIème.
-fn own_word<'a>(before: &str, runs: impl Iterator<Item = &'a str>) -> bool {
+pub(in crate::extractors) fn own_word<'a>(
+    before: &str,
+    runs: impl Iterator<Item = &'a str>,
+) -> bool {
     let ends = |letters: &mut dyn Iterator<Item = char>| {
         let letters: Vec<char> = letters.take(WORD).collect();
         let all =
@@ -289,11 +336,15 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             if base_of[first].is_some_and(|base| {
                 off(base) > spans[base].font_size * OFF_LINE && own_word(&spans[base].text, runs)
             }) {
-                let run = &mut spans[first];
-                if run.char_widths.len() == run.text.chars().count() {
-                    run.char_widths.insert(0, 0.0);
+                let copy = |&&i: &&usize| twice(&spans[i], &spans[first]);
+                let same = side.iter().take_while(copy).count();
+                for &i in &side[..same] {
+                    let run = &mut spans[i];
+                    if run.char_widths.len() == run.text.chars().count() {
+                        run.char_widths.insert(0, 0.0);
+                    }
+                    run.text.insert(0, ' ');
                 }
-                run.text.insert(0, ' ');
             }
         }
         let [lower, upper] = sides;
@@ -386,7 +437,11 @@ fn join(spans: &mut [TextSpan], runs: &mut [usize]) -> bool {
     runs.sort_by(|&a, &b| spans[a].bbox.x.total_cmp(&spans[b].bbox.x));
     let mut whole = spans[runs[0]].clone();
     let mut known = whole.char_widths.len() == whole.text.chars().count();
-    for run in runs[1..].iter().map(|&i| &spans[i]) {
+    for pair in runs.windows(2) {
+        let run = &spans[pair[1]];
+        if twice(&spans[pair[0]], run) {
+            continue;
+        }
         if run.mcid != whole.mcid || run.mcid_scope != whole.mcid_scope {
             return false;
         }

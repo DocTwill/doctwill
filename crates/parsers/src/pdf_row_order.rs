@@ -131,6 +131,9 @@ fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
     a.1.min(b.1) - a.0.max(b.0)
 }
 
+/// The most titles to look at, and the most lines of one.
+const TITLES: usize = 32;
+const TITLE_LINES: usize = 8;
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
@@ -394,6 +397,41 @@ fn paragraphs(view: &str) -> Vec<(String, &str)> {
     known
 }
 
+/// The titles of several lines whose lines do not stand one below the other among these: each is
+/// written whole at its first line, and its other lines are left out. `free` tells which lines are
+/// none of a table.
+fn titles<'a>(
+    lines: &[(String, String)],
+    free: &[bool],
+    views: [&'a str; 2],
+) -> HashMap<usize, &'a str> {
+    let mut found: HashMap<usize, &str> = HashMap::new();
+    let headings = views.into_iter().flat_map(str::lines);
+    let headings = headings.map(str::trim).filter(|line| line.starts_with('#'));
+    for title in headings.take(TITLES) {
+        let key = bare(unmarked(title));
+        let mut rest = key.as_str();
+        let mut parts = Vec::new();
+        while !rest.is_empty() && parts.len() < TITLE_LINES {
+            let begins = |&i: &usize| !lines[i].0.is_empty() && rest.starts_with(&lines[i].0);
+            let new = |i: &usize| free[*i] && !found.contains_key(i) && !parts.contains(i);
+            let next = (0..lines.len()).filter(begins).filter(new);
+            let Some(next) = next.max_by_key(|&i| lines[i].0.len()) else {
+                break;
+            };
+            rest = &rest[lines[next].0.len()..];
+            parts.push(next);
+        }
+        let apart = parts.windows(2).any(|pair| pair[1] != pair[0] + 1);
+        if rest.is_empty() && apart {
+            let first = parts.iter().min().copied();
+            found.extend(parts.into_iter().map(|i| (i, "")));
+            found.extend(first.map(|i| (i, title)));
+        }
+    }
+    found
+}
+
 /// The paragraph that begins with the first of these lines and ends with one of them, and how many
 /// lines it has.
 fn paragraph<'a>(
@@ -545,18 +583,31 @@ pub(super) fn recover(
     let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
+    // The lines above the first row with columns are none of the table.
+    let mut above = true;
+    let free = rows.iter().zip(&table).map(|(row, &inside)| {
+        above = !inside || above && row.cells.len() < 2;
+        above
+    });
+    let views = [current, painted.as_deref().unwrap_or_default()];
+    let titles = titles(&lines, &free.collect::<Vec<_>>(), views);
     let plain = |from: usize, to: usize, text: &mut String| {
         let mut at = from;
         let mut last = "";
         while at < to {
-            let found = known.iter().find_map(|k| paragraph(&lines[at..to], k));
-            let (paragraph, count) = found.unwrap_or((&lines[at].1, 1));
-            if at > from {
+            let title = titles.get(&at).map(|&title| (title, 1));
+            let known = || known.iter().find_map(|k| paragraph(&lines[at..to], k));
+            let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
+            at += count;
+            if paragraph.is_empty() {
+                continue;
+            }
+            if !last.is_empty() {
                 let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
                 text.push_str(if list { "\n" } else { "\n\n" });
             }
             text.push_str(paragraph);
-            (last, at) = (paragraph, at + count);
+            last = paragraph;
         }
     };
     let mut text = String::new();

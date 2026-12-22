@@ -9,7 +9,6 @@ use crate::{
     visibility::Hidden,
 };
 use calamine::{DataRef, Dimensions, ExcelDateTimeType, HorizontalAlignment, Style};
-use doctwill_core::{Error, Result};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -119,6 +118,8 @@ pub(crate) struct Sheet {
     pub shapes: Vec<Shape>,
     /// The blocks of the document that hold the charts of this sheet.
     pub drawn: Range<usize>,
+    /// The first row that is missing because a limit is reached.
+    pub end: Option<u32>,
 }
 
 impl Sheet {
@@ -299,8 +300,8 @@ pub(crate) struct Book {
     pub looks: Vec<Look>,
     pub dates: Dates,
     pub hidden: HashMap<String, Hidden>,
-    /// Bytes of text and of formulas that this can still take.
-    text_left: usize,
+    /// The bytes of text so far, and those of formulas that this can still take.
+    used: usize,
     code_left: usize,
     /// Per-workbook bound on the extra descriptions of formulas.
     pub(super) description_limit: usize,
@@ -343,7 +344,6 @@ impl Book {
         // Positions are kept in 32 bits.
         let limit = limit.min(u32::MAX as usize);
         Self {
-            text_left: limit,
             code_left: limit,
             description_limit: limit,
             ..Default::default()
@@ -368,7 +368,13 @@ impl Book {
         self.sheets.last_mut().expect("a sheet is being read")
     }
 
+    /// `array_end` is the last cell that an array formula fills. Where a merged area hides the first
+    /// one, the result shows further on, and that can be outside of what the formula fills.
     pub fn formula(&mut self, row: u32, column: u32, text: &str, array_end: Option<(u32, u32)>) {
+        let array_end = array_end.map(|end| match row <= end.0 && column <= end.1 {
+            true => end,
+            false => (row, column),
+        });
         let text = folders::formula(text.trim_start_matches('='));
         // The cell keeps its sign of a formula without the text.
         let text = match self.code_left.checked_sub(text.len()) {
@@ -412,18 +418,43 @@ impl Book {
         });
     }
 
-    /// A cell in reading order, with the text that the sheet shows for it.
+    /// The bytes that the texts of the cells take so far.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    /// Takes back the cells of the sheet that is being read, to read them again.
+    pub fn again(&mut self) {
+        let sheet = self.open();
+        let used = std::mem::take(&mut sheet.text).len();
+        (sheet.cells, sheet.blocks) = Default::default();
+        (sheet.merged, sheet.stored) = Default::default();
+        self.used -= used;
+    }
+
+    /// Ends the sheet that is being read above this row.
+    pub fn end(&mut self, row: u32) {
+        let sheet = self.open();
+        sheet.formulas.retain(|formula| formula.row < row);
+        sheet.end = Some(row);
+    }
+
+    /// Where the formulas of the sheet that is being read stand.
+    pub fn formulas(&self) -> impl Iterator<Item = (u32, u32)> {
+        let sheet = self.sheets.last().expect("a sheet is being read");
+        sheet.formulas.iter().map(|f| (f.row, f.column))
+    }
+
+    /// A cell in reading order, with the text that the sheet shows for it. The caller sees to it
+    /// that all texts together stay below 4 GiB.
     pub fn cell(
         &mut self,
         (row, column): (u32, u32),
         value: &DataRef<'_>,
         style: usize,
         shown: &str,
-    ) -> Result<()> {
-        self.text_left = self
-            .text_left
-            .checked_sub(shown.len())
-            .ok_or(Error::Limit("max_output_bytes", u32::MAX as usize))?;
+    ) {
+        self.used += shown.len();
         let (kind, number) = match value {
             DataRef::Int(n) => (Kind::Number, *n as f64),
             DataRef::Float(n) => (Kind::Number, *n),
@@ -456,7 +487,6 @@ impl Book {
             number,
         });
         sheet.text.push_str(shown);
-        Ok(())
     }
 
     /// Leaves out the formulas of the sheet that was read last whose cells do not tell them.
