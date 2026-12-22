@@ -9,6 +9,7 @@ import doctwill
 import pytest
 import test_office_text as office
 import test_word_2003 as word_2003
+from doctwill.layout import _split
 
 ROWS = [
     ["Quantity^1^", "Area, m^2^"],
@@ -262,3 +263,19 @@ def test_the_names_of_columns_in_every_passage_of_a_table(tmp_path):
     assert all(text.count(f"| Vessel {n} | {n}00<sup>{n}</sup> |") == 1 for n in range(500))
     for packet in result.chunks:
         assert "<su" not in json.dumps([unit["text"] for unit in packet.units])
+
+
+def test_an_exponent_stays_with_its_number_where_a_text_is_cut(tmp_path):
+    powers = [f"{n}0<sup>{n + 100}</sup>" for n in range(10, 400)]
+    path = tmp_path / "powers.html"
+    places = " ".join(f"a<sub>{n} of {n}</sub>" for n in range(300))
+    path.write_text(f"<h1>Powers</h1><p>{'*'.join(powers)}</p><p>{places}</p>")
+    [result] = doctwill.ingest(path, chunk_size=300)
+    texts = [packet["text"] for packet in result.chunks]
+    excerpts = [unit.get("excerpt") or "" for packet in result.chunks for unit in packet.units]
+    assert len(texts) > 4 and len(excerpts) > 20
+    for text in (*texts, *excerpts):
+        assert re.sub(r"\b\d+0<sup>\d+</sup>|\ba<sub>(\d+) of \1</sub>", "", text).strip("# Powers*\n") == ""
+    # A text that is all raised is cut where it must be.
+    parts = list(_split("<sup>" + "1" * 200 + "</sup>", "", 50, len))
+    assert "".join(parts) == "<sup>" + "1" * 200 + "</sup>" and len(parts) == 5

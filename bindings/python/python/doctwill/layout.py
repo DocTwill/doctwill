@@ -679,11 +679,15 @@ class DocumentGraph:
 _LINK = re.compile(r"!?\[(?:[^\[\]\n]|\[[^\[\]\n]*\]\([^()\n]*\))*\]\((?:[^()\n]|\([^()\n]*\))*\)")
 # The most characters of a link behind a cut: more than most programs allow a web address.
 _LONGEST_LINK = 4096
+# Raised or lowered text with the number or the letters before it, such as `10<sup>12</sup>`
+_SCRIPT = re.compile(r"[^\W_]*<(su[bp])>[^<\n]*</\1>")
+_LONGEST_SCRIPT = 256
 
 
 def _boundary(text, end):
     """Where to cut `text` so that at most `end` characters stand before the cut: behind the last word there,
-    but before a link and not inside it. The cut stays in the second half, so a longer link is cut."""
+    but before a link and not inside it. The cut stays in the second half, so a longer link is cut. An exponent
+    stays with its number: `10<sup>1` says neither 10 nor 10¹²."""
     half = end // 2
     space = max(text.rfind(c, half, end) for c in (" ", "\n", "。"))
     end = space + 1 if space >= 0 else end
@@ -693,6 +697,10 @@ def _boundary(text, end):
                 break
             if link.end() > end and link.start():
                 return link.start()
+    if text.find("<su", max(0, end - _LONGEST_SCRIPT), end) >= 0:
+        for script in _SCRIPT.finditer(text, max(0, end - _LONGEST_SCRIPT), end + _LONGEST_SCRIPT):
+            if script.start() < end < script.end() and script.start():
+                return script.start()
     return end
 
 
