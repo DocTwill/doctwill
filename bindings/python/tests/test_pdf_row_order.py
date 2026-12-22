@@ -363,6 +363,37 @@ def test_the_lines_around_a_table_keep_the_order_of_the_page(tmp_path, order):
     ]
 
 
+def test_a_title_that_one_reading_has_whole_is_not_written_in_pieces(tmp_path):
+    """The unit of the table is painted after the first line of the title and stands below the last one."""
+    path = tmp_path / "cargo.pdf"
+    page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
+    title = ["Cargo of the Ships", "Northern and Southern Harbours", "Reported by the Pilots"]
+    for i, line in enumerate(title, 1):
+        page.setFont("Helvetica-Bold", 15)
+        page.drawCentredString(306, 790 - 18 * i, line)
+        if i == 1:
+            page.setFont("Helvetica-Oblique", 7)
+            page.drawCentredString(306, 722, "All weights in thousands of tons")
+    rows = [["", *(str(2011 + k) for k in range(7))]]
+    for i in range(15):
+        rows.append([f"Boat {i + 1} of the fleet", *(f"{11 + i},{137 + 31 * k}" for k in range(7))])
+    page.setFont("Helvetica", 6)
+    pitch = page.stringWidth("11,137", "Helvetica", 6) + 5.4
+    for i, row in enumerate(rows):
+        page.drawString(40, 710 - 9 * i, row[0])
+        # Two rows of three are one run with wide blanks between the values.
+        run = row[1:] if i % 3 else []
+        blank = 5.4 - page.stringWidth(" ", "Helvetica", 6)
+        page.drawString(570 - 7 * pitch, 710 - 9 * i, " ".join(run), wordSpace=blank)
+        for k, value in enumerate(row[1:] if not run else []):
+            page.drawString(570 - pitch * (7 - k), 710 - 9 * i, value)
+    page.save()
+    doc = doctwill.load(path)
+    assert tables(doc.content) == [rows]
+    heads = [line.lstrip("# ") for line in doc.content.split("\n") if line.startswith("#")]
+    assert heads == [" ".join(title)]
+
+
 def test_the_second_pass_of_a_row_stands_in_the_blanks_of_the_first(tmp_path):
     """The points go into the blanks before the last value, and the town in small type stands a little higher."""
     path = tmp_path / "race.pdf"
