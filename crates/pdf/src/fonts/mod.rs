@@ -18,6 +18,7 @@ pub mod font_dict; // Private module - only used internally by font_dict
 
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
+pub(crate) mod known_texts;
 /// Adobe predefined CIDFont base-name registry for substitution when the PDF
 /// references one of the Adobe-Japan1 / Adobe-GB1 / Adobe-CNS1 / Adobe-Korea1
 /// faces (Ryumin-Light, GothicBBB-Medium, STSong-Light, …) without embedding

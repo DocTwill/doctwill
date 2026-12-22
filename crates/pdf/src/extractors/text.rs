@@ -2904,9 +2904,8 @@ fn letter_spacing(array: &[TextElement], font: Option<&FontInfo>) -> Option<f32>
                     pending = 0.0;
                     // An unassigned slot advances the pen but provides
                     // no letter to measure tracking between words.
-                    let text = font
-                        .and_then(|f| f.text_for_width(u32::from(code), bytes))
-                        .unwrap_or_default();
+                    let text = font.and_then(|f| f.glyph_text(u32::from(code), bytes));
+                    let text = text.as_deref().unwrap_or_default();
                     if !text.is_empty() && text.chars().all(char::is_whitespace) {
                         gap += font.map_or(0.0, |f| f.width_for_code(code, bytes));
                         spaced = true;
@@ -3576,7 +3575,7 @@ impl<'doc> TextExtractor<'doc> {
                     count += 1;
                     if n == 1
                         && code == 32
-                        && font.is_none_or(|f| f.text_for_width(32, n).as_deref() == Some(" "))
+                        && font.is_none_or(|f| f.glyph_text(32, n).as_deref() == Some(" "))
                     {
                         has_space = true;
                     }
@@ -11478,22 +11477,19 @@ impl<'doc> TextExtractor<'doc> {
             let text_matrix = state.text_matrix;
 
             // Get Unicode string using font mapping
-            let unicode_string = if let Some(font) = font {
+            let known = font.and_then(|font| font.glyph_text(char_code as u32, nbytes));
+            let mut ascii = [0; 4];
+            let unicode_string: &str = match (&known, font) {
+                (Some(text), _) => text,
                 // Only a CID or a declared replacement character is a
                 // blank glyph for layout. An unassigned simple-font byte
                 // still advances but supplies no additional position.
-                font.text_for_width(char_code as u32, nbytes)
-                    .unwrap_or_else(|| {
-                        if font.subtype == "Type0" {
-                            "\u{fffd}".to_owned()
-                        } else {
-                            String::new()
-                        }
-                    })
-            } else if char_code < 256 && (char_code as u8).is_ascii() {
-                (char_code as u8 as char).to_string()
-            } else {
-                "?".to_string()
+                (None, Some(font)) if font.subtype == "Type0" => "\u{fffd}",
+                (None, Some(_)) => "",
+                (None, None) if char_code < 256 && (char_code as u8).is_ascii() => {
+                    (char_code as u8 as char).encode_utf8(&mut ascii)
+                }
+                (None, None) => "?",
             };
 
             // Calculate character position in user space
@@ -11564,21 +11560,18 @@ impl<'doc> TextExtractor<'doc> {
             let height_device_space = effective_font_size;
             let rotation_degrees = combined_char.b.atan2(combined_char.a).to_degrees();
 
-            // Guard against malformed fonts
-            let unicode_string = if unicode_string.chars().count() > 8 {
-                unicode_string.chars().next().unwrap_or('?').to_string()
-            } else {
-                unicode_string
-            };
-
             // Process each character in the expanded string (ligatures)
-            let char_count = unicode_string.chars().count();
+            let mut char_count = unicode_string.chars().count();
+            // Guard against malformed fonts
+            if char_count > 8 {
+                char_count = 1;
+            }
             let char_width_device = if char_count > 0 {
                 glyph_width_device_space / char_count as f32
             } else {
                 glyph_width_device_space
             };
-            for (char_index, unicode_char) in unicode_string.chars().enumerate() {
+            for (char_index, unicode_char) in unicode_string.chars().take(char_count).enumerate() {
                 let should_skip = unicode_char == '\0'
                     || (unicode_char.is_control()
                         && unicode_char != '\t'

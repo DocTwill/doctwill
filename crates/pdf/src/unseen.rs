@@ -25,6 +25,7 @@ use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
+use crate::fonts::known_texts::GlyphText;
 use crate::fonts::unicode_decode::TextCharIter;
 use crate::fonts::FontInfo;
 use crate::object::{Object, ObjectRef};
@@ -36,7 +37,9 @@ use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColo
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
-use shape::{bands, cells, corners, count_cells, on, outline, Area, Clip, Grid, Point, Shape};
+use shape::{
+    bands, cells, corners, count_cells, on, outline, straight, Area, Clip, Grid, Point, Shape,
+};
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -610,13 +613,13 @@ impl Type {
     }
 
     /// The characters of a glyph, if the font tells them.
-    fn text(&self, glyph: &Glyph) -> Option<String> {
+    fn text(&self, glyph: &Glyph) -> Option<GlyphText> {
         let font = self.font.as_ref()?;
-        font.text_for_width(glyph.value.into(), glyph.code.len())
+        font.glyph_text(glyph.value.into(), glyph.code.len())
     }
 
     fn blank(&self, glyph: &Glyph) -> bool {
-        let white = |text: String| text.chars().all(char::is_whitespace);
+        let white = |text: GlyphText| text.chars().all(char::is_whitespace);
         glyph.code == b" " || self.text(glyph).is_some_and(white)
     }
 
@@ -923,7 +926,7 @@ struct Letter {
     /// The first run that paints it.
     run: usize,
     code: SmallVec<[u8; 4]>,
-    text: Option<String>,
+    text: Option<GlyphText>,
     /// Two of its nine points.
     ends: [Point; 2],
     /// The texts that hold it, and where it stands in them.
@@ -1444,7 +1447,9 @@ impl<'d> Walk<'d> {
                 };
                 self.paint(Shape::new(bands(&lines, width), false), mark, state);
             } else if strokes && !state.dashed && path.len() < 80 {
-                self.hatch(&outline(path, &matrix), width, marks[1], state);
+                if let Some(line) = straight(path, &matrix) {
+                    self.hatch(line, width, marks[1], state);
+                }
             }
         }
         if let Some(even_odd) = clip {
@@ -1856,9 +1861,7 @@ impl<'d> Walk<'d> {
 
     /// Lines that lie side by side from one height to another, or from one side
     /// to another, are the strips of a shading.
-    fn hatch(&mut self, lines: &[Vec<Point>], width: f32, mark: Mark, state: &State) {
-        let [line] = lines else { return };
-        let &[a, b] = &line[..] else { return };
+    fn hatch(&mut self, [a, b]: [Point; 2], width: f32, mark: Mark, state: &State) {
         let across = usize::from(a[1] == b[1]);
         if a[across] != b[across] {
             return;
@@ -2184,7 +2187,7 @@ impl<'d> Walk<'d> {
         for (run, text) in &texts {
             let mut text = text.iter().map(|letter| &letters[*letter]);
             let given = |letter: &Letter| {
-                let blank = |text: &String| text.chars().all(char::is_whitespace);
+                let blank = |text: &GlyphText| text.chars().all(char::is_whitespace);
                 shows(letter.shown) || letter.text.as_ref().is_some_and(blank)
             };
             self.runs[*run].copy = text.all(given);

@@ -602,6 +602,8 @@ pub struct FontInfo {
     /// cascade. `Arc<Mutex<…>>` keeps `FontInfo: Clone` (clones share the memo).
     pub type0_unicode_memo:
         std::sync::Arc<std::sync::Mutex<NumberMap<(u32, usize), Option<String>>>>,
+    /// Modified by DocTwill: the same without a lock, for [`Self::glyph_text`].
+    pub(crate) known_texts: std::sync::Arc<super::known_texts::KnownTexts>,
     /// Pre-computed byte→width lookup for simple (non-Type0) fonts.
     /// Index by byte value (0-255). Built lazily on first advance_position call.
     /// Eliminates per-byte bounds check and subtraction in get_glyph_width.
@@ -2199,6 +2201,7 @@ impl FontInfo {
             multi_char_map: diff_multi_char_map,
             byte_to_char_table: std::sync::OnceLock::new(),
             type0_unicode_memo: Default::default(),
+            known_texts: Default::default(),
             byte_to_width_table: std::sync::OnceLock::new(),
             weight_memo: std::sync::OnceLock::new(),
             italic_memo: std::sync::OnceLock::new(),
@@ -4949,6 +4952,17 @@ impl FontInfo {
             memo.insert(key, result.clone());
         }
         result
+    }
+
+    /// Modified by DocTwill: [`Self::text_for_width`] without a lock and a
+    /// copy, once a code was asked for.
+    pub(crate) fn glyph_text(
+        &self,
+        char_code: u32,
+        width: usize,
+    ) -> Option<super::known_texts::GlyphText> {
+        let ask = || self.text_for_width(char_code, width);
+        self.known_texts.text(char_code, width, ask)
     }
 
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
