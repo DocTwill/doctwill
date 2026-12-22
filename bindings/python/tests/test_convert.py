@@ -361,7 +361,7 @@ def test_convert_all_names_what_it_could_not_read(tmp_path):
     assert items["big.bin"].warnings == [
         (
             "big.bin is beyond a reading limit (exceeded max_input_bytes (67108864)); "
-            "doctwill.Loader takes larger limits."
+            "give a larger one, for example limits={'max_input_bytes': 134217728}."
         )
     ]
     [huge] = doctwill.convert_all(sparse(tmp_path / "huge.zip"))

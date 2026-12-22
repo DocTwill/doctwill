@@ -34,6 +34,8 @@ The input can be a path, bytes, a binary file, a directory, a ZIP, TAR, TGZ or T
 
 For macro workbooks, `include_macro_source=True` adds the VBA source of each macro behind its description. It is off by default because [source code can hold secrets](industry.md#the-source-code-of-macros).
 
+`limits` changes the [reading limits](loaders.md#loader-options) by their names, for example `limits={"max_blocks": 3_000_000}`.
+
 `workers` accepts 1 through 64. Use one for an OCR callback that requires serial access. `max_batch_bytes` defaults to 256 MiB for active inputs and queued results including workbook packets. Python builds layouts and evidence in delivery order. See [batch memory and closing](loaders.md#reading-many-files) for what can exceed this budget and how to stop early.
 
 ## Text to embed and text to cite
