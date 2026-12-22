@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -651,6 +652,10 @@ def test_the_kinds_have_the_roles_of_the_conditions():
         assert {k for k, role in seen.KINDS[fmt].items() if role == seen.NEUTRAL} == neutral[fmt]
     assert seen.KINDS["xlsm"] == seen.KINDS["xlsx"]
     assert seen.KINDS["pdf"] == {"text": seen.MAIN, "unseen": seen.UNSEEN}  # unseen words leave the text
+    exempt = {(fmt, k) for fmt in seen.FORMATS for k, role in seen.KINDS[fmt].items() if role == seen.EXEMPT}
+    assert exempt == {
+        ("pptx", "covered")
+    }  # covered words of a slide are neutral (rule 17 of CONDITIONS-033.md)
 
 
 # Faults of the rule found after the first scores (16 December 2026), each tested here before its repair
@@ -1250,6 +1255,138 @@ def test_pptx_slide_numbers_are_page_numbers_and_layout_shapes_that_the_slide_co
     assert words(kinds, "master") == ["Narrow", "mark", "Faint", "mark", "Logo", "mark", "Open", "mark"]
 
 
+def png(alpha):
+    """A picture of 2 by 2 pixels, the last with the given opacity (255: no clear pixel)."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    picture = Image.new("RGBA", (2, 2), (200, 200, 200, 255))
+    picture.putpixel((1, 1), (200, 200, 200, alpha))
+    picture.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_text_wholly_under_a_later_shape_of_the_slide_is_neutral(tmp_path):
+    """Rule 17 of CONDITIONS-033.md. A slide of 1,000 by 1,000: every box of text stands alone in a field of its own."""
+    ns = f'xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" xmlns:c="{C}"'
+    solid = "<a:solidFill><a:srgbClr val='FFFFFF'/></a:solidFill>"
+
+    def box(x, y, cx, cy, turn=0):
+        turned = f" rot='{turn}'" if turn else ""
+        return f"<a:xfrm{turned}><a:off x='{x}' y='{y}'/><a:ext cx='{cx}' cy='{cy}'/></a:xfrm>"
+
+    def text(words, *at, wrap="square", turn=0):
+        return (
+            f"<p:sp><p:nvSpPr><p:cNvPr id='1' name='t'/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{box(*at, turn=turn)}"
+            f"</p:spPr><p:txBody><a:bodyPr wrap='{wrap}'/>{para(words)}</p:txBody></p:sp>"
+        )
+
+    def block(*at, fill=solid):
+        return (
+            f"<p:sp><p:nvSpPr><p:cNvPr id='2' name='b'/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{box(*at)}"
+            f"<a:prstGeom prst='rect'><a:avLst/></a:prstGeom>{fill}</p:spPr></p:sp>"
+        )
+
+    def picture(link, *at, change=""):
+        return (
+            f"<p:pic><p:nvPicPr><p:cNvPr id='3' name='p'/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip "
+            f"r:embed='{link}'>{change}</a:blip></p:blipFill><p:spPr>{box(*at)}<a:prstGeom prst='rect'><a:avLst/>"
+            "</a:prstGeom></p:spPr></p:pic>"
+        )
+
+    def frame(link, *at):
+        place = box(*at).replace("a:xfrm", "p:xfrm")
+        return (
+            f"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='4' name='c'/><p:cNvGraphicFramePr/><p:nvPr/>"
+            f"</p:nvGraphicFramePr>{place}<a:graphic><a:graphicData uri='{C}'><c:chart r:id='{link}'/>"
+            "</a:graphicData></a:graphic></p:graphicFrame>"
+        )
+
+    def group(content, at, child):
+        inside = (
+            f"<a:chOff x='{child[0]}' y='{child[1]}'/><a:chExt cx='{child[2]}' cy='{child[3]}'/></a:xfrm>"
+        )
+        return (
+            "<p:grpSp><p:nvGrpSpPr><p:cNvPr id='5' name='g'/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>"
+            f"{box(*at).replace('</a:xfrm>', inside)}</p:grpSpPr>{content}</p:grpSp>"
+        )
+
+    clear = "<a:clrChange><a:clrFrom><a:srgbClr val='FFFFFF'/></a:clrFrom></a:clrChange>"
+    content = (
+        picture("rJpeg", 0, 0, 1000, 1000)  # a picture below everything hides nothing
+        + text("under block", 10, 10, 80, 80)
+        + text("half under", 110, 10, 80, 80)
+        + text("under png", 210, 10, 80, 80)
+        + text("clear png", 310, 10, 80, 80)
+        + text("clear colour", 410, 10, 80, 80)
+        + text("long line", 510, 10, 80, 80, wrap="none")  # runs out of its box
+        + text("on top", 610, 210, 80, 80)
+        + text("turned text", 710, 45, 80, 10, turn=5400000)  # upright on the slide: from 10 to 90
+        + frame("rHidden", 10, 510, 80, 80)
+        + frame("rShown", 110, 510, 80, 80)
+        + group(
+            text("grouped words", 0, 0, 8, 8) + text("beside slide", 200, 0, 8, 8),
+            (10, 210, 1000, 80),
+            (0, 0, 100, 8),
+        )
+        + block(0, 0, 100, 100)
+        + block(100, 0, 50, 100)
+        + picture("rFull", 200, 0, 100, 100)
+        + picture("rClear", 300, 0, 100, 100)
+        + picture("rJpeg", 400, 0, 100, 100, change=clear)
+        + block(500, 0, 100, 100)
+        + block(600, 200, 5, 5)
+        + block(700, 30, 100, 40)  # as wide as the turned text before its turn, but not as high as after it
+        + block(0, 500, 100, 100)
+        + block(0, 200, 100, 100)
+    )
+    parts = {
+        "ppt/presentation.xml": f"<p:presentation {ns}><p:sldIdLst><p:sldId id='256' r:id='rId2'/></p:sldIdLst>"
+        "<p:sldSz cx='1000' cy='1000'/></p:presentation>",
+        "ppt/_rels/presentation.xml.rels": relationships(("rId2", "slide", "slides/slide1.xml")),
+        "ppt/slides/slide1.xml": f"<p:sld {ns}><p:cSld><p:spTree>{content}</p:spTree></p:cSld></p:sld>",
+        "ppt/slides/_rels/slide1.xml.rels": relationships(
+            ("rJpeg", "image", "../media/image1.jpeg"),
+            ("rFull", "image", "../media/image2.png"),
+            ("rClear", "image", "../media/image3.png"),
+            ("rHidden", "chart", "../charts/chart1.xml"),
+            ("rShown", "chart", "../charts/chart2.xml"),
+        ),
+        "ppt/media/image1.jpeg": "not a real picture",
+        "ppt/media/image2.png": png(255),
+        "ppt/media/image3.png": png(0),
+        "ppt/charts/chart1.xml": chart("Hidden title"),
+        "ppt/charts/chart2.xml": chart("Shown title"),
+    }
+    path = package(tmp_path / "covered.pptx", parts)
+    kinds, _ = build(path, "pptx", tmp_path)
+    assert kinds["covered"].split("\n") == [
+        "under block",
+        "under png",
+        "grouped words",
+        "beside slide",
+        "Hidden title",
+    ]
+    # the main kinds are as before
+    assert "under block" in kinds["slides"] and "Hidden title" in kinds["charts"]
+    assert seen.exempt(path, "pptx") == {"covered": kinds["covered"]}
+    # a reader that writes these words and one that leaves them out are counted alike
+    tokens = {k: seen.words(t) for k, t in kinds.items()}
+    whole = [t for k in ("slides", "charts") for t in tokens[k]]
+    short = list((Counter(whole) - Counter(tokens["covered"])).elements())
+    for printed in (whole, short):
+        row = seen.measure(tokens, "pptx", printed)
+        assert (row["recall"], row["precision"], row["expected"]) == (1.0, 1.0, len(short))
+    assert seen.measure(tokens, "pptx", whole)["excused"] == len(whole) - len(short)
+    assert (
+        seen.measure(tokens, "pptx", [*whole, "block"])["precision"] < 1
+    )  # once more than the slide holds it
+    old = seen.measure(tokens, "pptx", short, as_032=True)
+    assert (old["expected"], old["matched"]) == (len(whole), len(short))
+
+
 def test_a_number_under_a_conditional_number_format_is_left_out_and_its_forms_are_neutral(tmp_path):
     styles = STYLES.replace(
         "</styleSheet>",
@@ -1435,6 +1572,43 @@ def test_a_pdf_reader_is_scored_against_the_seen_words_and_charged_for_words_nob
     old = seen.measure(tokens, "pdf", printed, old=True)
     assert (old["expected"], old["matched"], old["precision"], old["unseen_printed"]) == (5, 5, 1.0, "")
     assert old["order_expected"] == 3
+
+
+def test_the_marks_that_0_3_2_did_not_know_are_no_words(tmp_path):
+    """Rule 16 of CONDITIONS-033.md."""
+    import json
+    import zlib
+
+    text = "CO<sub>2</sub> is <!-- picture:\na chart --> here<!--" + "x" * 600 + "--> now"
+    assert seen.words(text) == ["co", "2", "is", "here", "now"]
+    assert seen.words(text, as_032=True) == [
+        "co",
+        "sub",
+        "2",
+        "sub",
+        "is",
+        "picture",
+        "a",
+        "chart",
+        "here",
+        "x" * 600,
+        "now",
+    ]
+    reference = tmp_path / "a.pdf.json.z"
+    reference.write_bytes(zlib.compress(json.dumps({"kinds": {"text": "CO2 is here now"}}).encode()))
+    body = zlib.compress(text.encode())
+    (tmp_path / "a.pdf.z").write_bytes(body)
+    job = (
+        "a.pdf",
+        "pdf",
+        str(reference),
+        {"doctwill": (tmp_path, hashlib.sha256(text.encode()).hexdigest())},
+    )
+    (new,), (old,) = seen.score_file((*job, False)), seen.score_file((*job, False, True))
+    assert (new["precision"], new["reported"]) == (1.0, 5) and (old["reported"], old["shown_matched"]) == (
+        11,
+        5,
+    )
 
 
 def test_version_a_is_the_first_rule_with_the_last_repair(tmp_path):

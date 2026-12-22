@@ -29,3 +29,37 @@ and what was known then. Nothing here changes a number of 0.3.2.
       place the file does not say, or that stands in a turned group. This leaves out 51 tables in 20 of the 9,452 PPTX
       files. Only two of them, in one file, have pairs: 34 of the 5,807 of the format. 505 files have pairs, as
       before.
+16. **Marks of HTML are no words.** *Written on 23 December 2026, 05:20, together with rule 17.* Neither of the
+    two is blind: the results of 0.3.2 were final, and three unreleased states of the next version had been counted
+    by the rules of 0.3.2, as a rehearsal, on 19,442 of the 104,049 public files. Before the words of a text are
+    counted, and before it is cut into windows for the search, the marks of HTML leave it, for every reader. The list
+    of these marks had `<sup>` but not `<sub>`, so that `CO<sub>2</sub>` gave the words co, sub, 2, sub; and a comment
+    (`<!-- … -->`) was a mark only up to 500 characters in one line. Now `<sub>` is in the list, and a comment is a
+    mark up to 20,000 characters, over any number of lines.
+    - **It helps DocTwill,** which will write `<sub>` in PDF files too, **and Xberg,** which does so already. On the
+      6,538 PDF files of the rehearsal the words that are really there rise by 0.25 points for DocTwill and by 0.14 for
+      Xberg. The other four write these marks in a handful of files.
+    - **The answers.** The windows of a text change where it has such a mark: in up to one of twenty texts of Xberg's,
+      and in a handful of the others'. The model is asked again wherever a request has changed, for every reader.
+17. **Text under a later shape of the slide.** *Written on 23 December 2026, 05:20.* The reference of a PPTX file took
+    every box of a slide for text that a person sees, even one that lies wholly under a picture or a filled box drawn
+    after it. It asked what lies underneath only for the shapes of layouts and masters. Such text is neutral now, for
+    every reader: whoever leaves it out misses nothing, and whoever writes it invents nothing.
+    - **What hides it:** one later shape whose box holds the whole box of the text and which, by the file, lets nothing
+      through. That is a rectangle with a solid fill without transparency, a JPEG picture, or a picture in another
+      format without one clear pixel; not turned, not cut to another outline, not made see-through. A box that does
+      not wrap its lines and was not fitted to them counts with the whole width of the slide, because its text may run
+      out of it.
+    - **Neutral as well** are a chart that lies so, and a shape in a group that lies wholly beside the slide while its
+      group does not. Single shapes and whole groups beside the slide have been out of the reference from the beginning.
+    - **Counted as before** are a placeholder whose place stands only in the layout, and the shapes of a turned group:
+      the program does not work out where they lie.
+    - **It helps DocTwill,** which will leave such text out and say how much it left out. In the rehearsal 117 of 2,366
+      PPTX files had such text, 23,957 words. The rule raises the words found of DocTwill's next version by 0.7 points.
+      Those of the other readers move by 0.02 points at most, their words really there by 0.12.
+
+**Both values.** `seen.py score --as-032` counts without rules 16 and 17; on the 8,904 PDF and PPTX files of the
+rehearsal it gave the numbers of 0.3.2 again, file by file. Wherever the results page gives the words found or the words
+really there, it gives the value by the rules of 0.3.2 as well, for every reader. The model answers once, from windows
+cut by rule 16. The search without the model is run both ways, and the page says in how many questions its result
+changes.
