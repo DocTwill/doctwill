@@ -10,7 +10,12 @@ import pytest
 import test_office_text as office
 import test_opendocument as opendocument
 import test_word_2003 as word_2003
+from doctwill._native import _plain_scripts
+from doctwill._units import widen
 from doctwill.layout import _split
+from test_package_xml import LINKS, parts
+from test_part_bounds import pack
+from test_sheet_shapes import RELATIONSHIP, book
 
 ROWS = [
     ["Quantity^1^", "Area, m^2^"],
@@ -136,6 +141,43 @@ def odp(rows, before=""):
     return "a.odp", opendocument.package("odp", page, OPEN_STYLES)
 
 
+def rich(text):
+    """The runs of a text in a cell of Excel."""
+    looks = {"sup": "superscript", "sub": "subscript"}
+    look = '<rPr><b/><vertAlign val="{}"/></rPr>'.format
+    return "".join(f"<r>{look(looks[kind]) if kind else ''}<t>{part}</t></r>" for part, kind in pieces(text))
+
+
+def xlsx(rows, inline=False, **more):
+    """A workbook with these texts, each as the content of its cell or in the list that all sheets share."""
+    texts = [text for row in rows for text in row]
+    place = iter(range(len(texts)))
+
+    def cell(name, text):
+        number = next(place)
+        if text.isdigit():
+            return f'<c r="{name}"><v>{text}</v></c>'
+        if text.startswith("="):
+            formula, result = text[1:].split("=")
+            return f'<c r="{name}" t="str"><f>{formula}</f><v>{result}</v></c>'
+        if inline:
+            return f'<c r="{name}" t="inlineStr"><is>{rich(text)}</is></c>'
+        return f'<c r="{name}" t="s"><v>{number}</v></c>'
+
+    lines = (
+        f'<row r="{n}">{"".join(cell(f"{chr(65 + i)}{n}", text) for i, text in enumerate(row))}</row>'
+        for n, row in enumerate(rows, 1)
+    )
+    files = parts(book(rows="".join(lines), **more))
+    if not inline:
+        link = f'<Relationship Id="texts" Type="{RELATIONSHIP}/sharedStrings" Target="sharedStrings.xml"/>'
+        files[LINKS] = files[LINKS].decode().replace("</Relationships>", f"{link}</Relationships>")
+        items = "".join(f"<si>{rich(text)}</si>" for text in texts)
+        space = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        files["xl/sharedStrings.xml"] = f'<sst xmlns="{space}">{items}</sst>'
+    return pack(files)
+
+
 FORMATS = [docx, xml_2003, html, rtf, pptx, odt, odp]
 
 
@@ -193,7 +235,9 @@ def test_raised_text_in_merged_cells(tmp_path):
         assert "Volume, m<sup>3</sup>" in packet["text"]
         for unit in packet.units:
             lines = unit["text"].split("\n")
-            assert "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            assert (
+                "<su" not in unit["text"] and "Halls of 10^3 m2" in lines[0] and "Volume, m3" in unit["text"]
+            )
     assert "Hall 7  7,000^a + 10^7" in result.chunks[0].units[0]["text"]
 
 
@@ -208,7 +252,9 @@ def test_the_brackets_of_a_name_stay(tmp_path):
     assert all(text.startswith("Volumes_(old)\n") for text in units)
 
 
-@pytest.mark.parametrize(("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")])
+@pytest.mark.parametrize(
+    ("title", "typed"), [("Events by group<sup>a</sup>", "group^a"), ("Losses in m<sup>3</sup>", "m3")]
+)
 def test_a_title_with_a_raised_figure_stands_once_in_a_text_for_a_search(title, typed, tmp_path):
     rows = "".join(f"<tr><td>Hall {n}</td><td>{n},000</td></tr>" for n in range(9))
     path = tmp_path / "a.html"
@@ -324,19 +370,28 @@ def test_raised_text_in_the_spans_and_links_of_an_opendocument_file():
         return f'<text:a {opendocument.XLINK} xlink:href="https://example.org/a">{text}</text:a>'
 
     cited = "<text:note-citation>1</text:note-citation>"
-    note = f"<text:note>{cited}<text:note-body>{opendocument.p(spans('In m^3^'))}</text:note-body></text:note>"
+    note = (
+        f"<text:note>{cited}<text:note-body>{opendocument.p(spans('In m^3^'))}</text:note-body></text:note>"
+    )
     remark = f"<office:annotation>{opendocument.p(spans('Not H~2~O'))}</office:annotation>"
     lines = {
         # A part of a raised text is raised too, unless it says that it stands on the line.
         "10" + span("Up", "1" + span("Bold", "2")) + " t": "10<sup>12</sup> t",
         "m" + span("Up", "2" + span("Flat", " of") + " a") + " hall": "m<sup>2</sup> of <sup>a</sup> hall",
         # No mark is left of raised text that holds nothing.
-        "One" + span("Up", "") + " two" + span("Up", " ") + "three" + span("Up", "<text:s/>"): "One two three",
+        "One"
+        + span("Up", "")
+        + " two"
+        + span("Up", " ")
+        + "three"
+        + span("Up", "<text:s/>"): "One two three",
         "Paid 56" + span("Up", link("2")) + " and " + link(spans("10^3^")): (
             "Paid 56[<sup>2</sup>](https://example.org/a) and [10<sup>3</sup>](https://example.org/a)"
         ),
         # The mark of a note says itself what it is.
-        "Paid 7" + span("Up", note) + remark: "Paid 7[^1]\n\n[^1]: In m<sup>3</sup>\n\n**Comment:** Not H<sub>2</sub>O",
+        "Paid 7"
+        + span("Up", note)
+        + remark: "Paid 7[^1]\n\n[^1]: In m<sup>3</sup>\n\n**Comment:** Not H<sub>2</sub>O",
     }
     more = style("Flat", "0% 100%") + style("Bold", more="")
     body = "".join(map(opendocument.p, lines))
@@ -362,7 +417,9 @@ def test_common_styles_raise_the_text_of_an_opendocument_file(own, common, expec
 
 def test_raised_text_in_headings_lists_and_slides():
     heading = f'<text:h text:outline-level="1">{spans("Halls of 10^3^ m^2^")}</text:h>'
-    items = opendocument.entries(opendocument.entry(spans("CO~2~")), opendocument.entry(spans("On the 7^th^")))
+    items = opendocument.entries(
+        opendocument.entry(spans("CO~2~")), opendocument.entry(spans("On the 7^th^"))
+    )
     content = opendocument.load("odt", heading + items, OPEN_STYLES).content
     assert content.startswith("# Halls of 10<sup>3</sup> m<sup>2</sup>\n")
     assert "- CO<sub>2</sub>\n- On the 7th" in content
@@ -435,3 +492,104 @@ def test_an_exponent_stays_with_its_number_where_a_text_is_cut(tmp_path):
     # A text that is all raised is cut where it must be.
     parts = list(_split("<sup>" + "1" * 200 + "</sup>", "", 50, len))
     assert "".join(parts) == "<sup>" + "1" * 200 + "</sup>" and len(parts) == 5
+    # An excerpt does not take a part of it.
+    text = "Area\n<sup>" + "as of " * 60 + "</sup>"
+    assert widen(text, 0, 4, size=40) == (0, 4, "")
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_raised_text_in_the_cells_of_a_workbook(inline, tmp_path):
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(xlsx(ROWS, inline))
+    doc = doctwill.load(path, include_table_cells=True)
+    assert doc.content == f"# Plan\n\n{MARKDOWN}"
+    [table] = doc.tables
+    assert table["headers"] == VALUES[0]
+    assert [cell["text"] for cell in table["cells"]] == [text for row in VALUES for text in row]
+
+    [result] = doctwill.ingest(path)
+    [packet] = result.chunks
+    rows = [line.strip("| ") for line in MARKDOWN.split("\n") if "---" not in line]
+    # A list of two columns without a header
+    assert packet["text"].split("\n") == ["Plan!A1:B5", *(row.replace(" | ", ": ") for row in rows)]
+    # Values are plain, and a search finds them as people type them.
+    cells = packet["data"]["cells"]
+    assert [cell["value"] for cell in cells] == [text for row in VALUES for text in row]
+    assert all("shown" not in cell for cell in cells)
+    assert packet["index_text"].split("\n") == [
+        "Plan",
+        "Quantity^1 | Area, m2",
+        "CO2 in air | 10^3",
+        "Sales | 1,234^2",
+        "Rate^a | 56^a",
+        "SO42- | 10^-6",
+    ]
+
+
+def test_a_workbook_repeats_the_names_of_its_columns_with_their_tags(tmp_path):
+    names = ["Station", "Area, m^2^", "Output^1^", "CO~2~ in air"]
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(xlsx([names, *([f"Station {n}", str(n), str(n * 7), str(n * 9)] for n in range(1, 90))]))
+    typed = ["Station", "Area, m²", "Output¹", "CO₂ in air"]
+    assert doctwill.load(path).tables[0]["headers"] == typed
+    [result] = doctwill.ingest(path, chunk_size=300)
+    assert len(result.chunks) > 3
+    for packet in result.chunks:
+        assert (
+            "Station | Area, m<sup>2</sup> | Output<sup>1</sup> | CO<sub>2</sub> in air\n" in packet["text"]
+        )
+        fields = {cell["field"] for cell in packet["data"]["cells"] if "field" in cell}
+        assert fields <= set(typed) and len(fields) >= 3
+        assert "Area, m2" in packet["index_text"] and "<" not in packet["index_text"]
+        assert all("<" not in unit["text"] for unit in packet.units)
+
+
+def test_formulas_name_the_cells_with_raised_text(tmp_path):
+    path = tmp_path / "a.xlsx"
+    rows = [
+        ["Station", "Area, m^2^", "Rate"],
+        ["A^(a)^", "17", "=B2*2=34"],
+        ["CO~2~", "23", "=SUM(B2:B3)=40"],
+    ]
+    path.write_bytes(xlsx([*rows, ["D", "29", "=A2=A"]]))
+    [result] = doctwill.ingest(path)
+    said = result.chunks[1]
+    assert (
+        said["text"]
+        == """\
+Plan › Formulas
+A<sup>(a)</sup> · Rate (C2) = Area, m<sup>2</sup> (B2) × 2
+C2: =B2*2 → 34, from B2 = 17
+Rate (C3) = sum of Area, m<sup>2</sup> (B2:B3: A<sup>(a)</sup>, CO<sub>2</sub>)
+C3: =SUM(B2:B3) → 40, from B2 = 17, B3 = 23
+D · Rate (C4) = Station (A2)
+C4: =A2 → A, from A2 = A<sup>(a)</sup>"""
+    )
+    for text in (said["index_text"], *(unit["text"] for unit in said.units)):
+        assert "A^a · Rate = Area, m2 × 2\nRate = sum of Area, m2 (A^a, CO2)" in text
+
+
+def test_a_long_cell_of_a_workbook_is_not_cut_inside_raised_text(tmp_path):
+    long = "".join(f"10^{n}^ kg of CO~2~ and\nm^2^ " for n in range(100, 160))
+    raised, small = ("Remark ^" + "in small print " * n + "^ behind it" for n in (6, 9))
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(xlsx([["Remark", "Text"], ["1", long], ["2", raised], ["3", small]]))
+    letters = re.compile(r"[\s^()]").sub
+    expected = {"B2": _plain_scripts(tagged(long)), "B3": raised, "B4": small}
+    for size in range(24, 60):
+        [result] = doctwill.ingest(path, chunk_size=size)
+        cells = [cell for packet in result.chunks for cell in packet["data"]["cells"]]
+        for name, text in expected.items():
+            parts = [cell["value"] for cell in cells if cell["cell"] == name]
+            assert letters("", "".join(parts)) == letters("", text)
+            assert len(parts) > 1 or name != "B2"
+        for packet in result.chunks:
+            for text in (packet["text"], *(unit["excerpt"] for unit in packet.units)):
+                assert "<" not in re.sub(r"<(su[bp])>[^<]+</\1>", "", text)
+
+
+def test_a_cell_with_a_raised_blank_is_empty():
+    rows = [["Station", "Area"], ["A", "^ ^"], ["^ ^", "17"], ["B", "19"]]
+    for name, data in [("a.xlsx", xlsx(rows))]:
+        content = doctwill.load_bytes(name, data).content
+        assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name

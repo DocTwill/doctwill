@@ -11,7 +11,7 @@ use super::{
 use calamine::{
     Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxFormulaMetadata,
 };
-use doctwill_core::{Builder, Error, Result, invalid};
+use doctwill_core::{Builder, Error, Result, invalid, scripts};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use serde_json::{Value, json};
 use std::{
@@ -487,7 +487,8 @@ fn read(
                     let entry = if session.unlisted {
                         Value::Null
                     } else {
-                        let cached = (!empty).then(|| Data::from(content.clone()).to_string());
+                        let cached = || Data::from(content.clone()).to_string();
+                        let cached = (!empty).then(|| scripts::plain(&cached()).into_owned());
                         let formula = format!("={}", f.trim_start_matches('='));
                         json!({"sheet": name, "cell": address(r, c), "formula": formula, "cached": cached})
                     };
