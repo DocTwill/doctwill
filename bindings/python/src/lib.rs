@@ -1150,6 +1150,15 @@ fn _plain_index_rows<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, Py
     project(text, doctwill::plain_index_rows)
 }
 
+/// Column names that take at most `room` tokens as a row of a Markdown table, shortened where they
+/// need more, or None without room for all of them.
+#[pyfunction]
+fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec<String>> {
+    let names: Vec<_> = names.iter().map(|name| &**name).collect();
+    let fits = |names: &[String]| count(&format!("| {} |", names.join(" | "))) <= room;
+    py.detach(|| doctwill::shorter_names(&names, fits))
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1213,6 +1222,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(_shorter_names, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;

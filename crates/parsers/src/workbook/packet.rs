@@ -4,6 +4,7 @@ use super::{
     tally::Tally,
 };
 use crate::spreadsheet::address;
+use doctwill_core::shorter_names;
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -596,15 +597,33 @@ impl<'m> Maker<'m> {
         open
     }
 
-    /// The names above a stretch as far as there is room, the nearest ones first.
+    /// A line of column names that takes at most this much, shortened where it takes more. None
+    /// without room for all of them.
+    pub fn shorter(&self, names: &str, room: usize) -> Option<String> {
+        let own: Vec<_> = names.split(" | ").collect();
+        let fits = |names: &[String]| self.count(&names.join(" | ")) <= room;
+        Some(shorter_names(&own, fits)?.join(" | "))
+    }
+
+    /// The names above a stretch as far as there is room, the nearest ones first. Those of the
+    /// columns leave the titles above them up to a third of it.
     fn names(&self, names: &str) -> String {
         if names.len() <= NAMES || self.count(names) <= NAMES {
             return names.to_owned();
         }
+        let (titles, columns) = names.rsplit_once('\n').unwrap_or(("", names));
+        let most = NAMES - 1 - self.line(titles).min(NAMES / 3);
+        let brief = columns.contains(" | ").then(|| {
+            let beside = self.shorter(columns, most);
+            beside.or_else(|| self.shorter(columns, NAMES - 1))
+        });
+        let brief = brief.flatten();
+        let columns = brief.as_deref().unwrap_or(columns);
         let mut room = NAMES;
-        let lines = names.rsplit('\n').filter(|line| {
+        let lines = [columns].into_iter().chain(titles.rsplit('\n'));
+        let lines = lines.filter(|line| {
             let cost = self.line(line);
-            let fits = cost <= room;
+            let fits = (1..=room).contains(&cost);
             room -= if fits { cost } else { 0 };
             fits
         });

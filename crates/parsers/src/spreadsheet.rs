@@ -127,8 +127,9 @@ fn value<'a>(cell: &'a DataRef<'_>) -> bands::Value<'a> {
         DataRef::SharedString(text) => bands::Value::Text(text),
         DataRef::Int(n) => bands::Value::Number(*n as f64),
         DataRef::Float(n) => bands::Value::Number(*n),
-        DataRef::DateTime(_) | DataRef::DateTimeIso(_) | DataRef::DurationIso(_) => {
-            bands::Value::Date
+        DataRef::DateTime(date) => bands::Value::Date(date.as_f64().to_bits()),
+        DataRef::DateTimeIso(text) | DataRef::DurationIso(text) => {
+            bands::Value::Date(bands::mark(text))
         }
         _ => bands::Value::Other,
     }
