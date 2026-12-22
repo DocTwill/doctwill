@@ -11,9 +11,13 @@
 //! Any other entry stays as the file holds it. Whatever else a header says is copied, so a reader
 //! that compares the two finds what it always found.
 //!
+//! The list of the styles that a document does not use is blank in the part that is held: no reader
+//! asks for it, and in most documents it is longer than the styles themselves.
+//!
 //! Where nobody asked for the pictures, a photo gives way to a few bytes in the same manner. The
 //! shared reader inflated every one, held it and made a copy for each place that shows it.
 use libdeflater::Decompressor;
+use memchr::{memchr, memmem};
 use office_oxide::ir::{DocumentIR, Element};
 use std::{
     collections::{HashMap, HashSet},
@@ -303,13 +307,70 @@ impl Parts {
             let (file, part) = to.bytes.split_at_mut(start);
             let length = inflate.deflate_decompress(entry.data(file), part);
             if length == Ok(entry.size) && crc32fast::hash(part) == entry.crc {
-                to.stored(entry.record, at, entry.crc, entry.size);
+                let mut crc = entry.crc;
+                if name(file, self.directory + entry.record) == Some(b"word/styles.xml")
+                    && let Some(unused) = latent(part)
+                {
+                    part[unused].fill(b' ');
+                    crc = crc32fast::hash(part);
+                }
+                to.stored(entry.record, at, crc, entry.size);
             } else {
                 to.bytes.truncate(at);
             }
         }
         to.finish()
     }
+}
+
+/// The entries of the table that says how Word lists the styles it knows and the document does not have
+/// (ISO 29500-1, 17.7.4.6). Nothing unless they are all of the plain form that every reader passes
+/// over: a table with anything else in it stays as it is.
+fn latent(styles: &[u8]) -> Option<Range<usize>> {
+    const LONGEST: usize = 64 << 10;
+    const ENTRY: &[u8] = b"<w:lsdException";
+    const SAID: [&[u8]; 6] = [
+        b"w:name=\"",
+        b"w:locked=\"",
+        b"w:semiHidden=\"",
+        b"w:unhideWhenUsed=\"",
+        b"w:qFormat=\"",
+        b"w:uiPriority=\"",
+    ];
+    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let from = memmem::find(styles, b"<w:latentStyles ")?;
+    let start = from + memchr(b'>', &styles[from..])? + 1;
+    let rest = &styles[start..styles.len().min(start + LONGEST)];
+    let table = &rest[..memmem::find(rest, b"</w:latentStyles>")?];
+    // Checked for all of them at once: no letter beyond ASCII, no reference and no control character.
+    let plain = |ok, b: &u8| ok & (matches!(b, b' '..=b'~') & (*b != b'&') | space(b));
+    let behind_a_tag = styles[..from].trim_ascii_end().ends_with(b">");
+    if !behind_a_tag || styles[start - 2] == b'/' || !table.iter().fold(true, plain) {
+        return None;
+    }
+    let (mut left, mut entries) = (table.trim_ascii_start(), 0);
+    while !left.is_empty() {
+        left = left.strip_prefix(ENTRY)?;
+        entries += 1;
+        let mut said = [false; SAID.len()];
+        loop {
+            let next = left.trim_ascii_start();
+            if let Some(behind) = next.strip_prefix(b"/>") {
+                left = behind.trim_ascii_start();
+                break;
+            }
+            let known = SAID.iter().position(|name| next.starts_with(name))?;
+            // Two of one name, or two without a space between them, are not XML.
+            if next.len() == left.len() || std::mem::replace(&mut said[known], true) {
+                return None;
+            }
+            let value = &next[SAID[known].len()..];
+            left = &value[memchr(b'"', value)? + 1..];
+        }
+    }
+    // None within a value either.
+    let tags = table.iter().filter(|b| **b == b'<').count();
+    (entries > 0 && tags == entries).then_some(start..start + table.len())
 }
 
 /// What is left of a photo that nobody looks at: its first bytes, its checksum and its length. So two
@@ -593,6 +654,63 @@ mod tests {
         assert!(!new.has_overlapping_entries().unwrap());
         // Nothing is left to hold.
         assert!(find(&held).is_none());
+    }
+
+    #[test]
+    fn only_a_plain_table_of_unused_styles_is_blank() {
+        const NAME: &str = "word/styles.xml";
+        let entry = r#"<w:lsdException w:name="heading 1" w:uiPriority="9"/>"#;
+        let table = |entries: &str| {
+            format!(
+                "<w:styles><w:docDefaults/><w:latentStyles w:count=\"2\">{entries}</w:latentStyles>\
+                 <w:style w:styleId=\"A\"><w:name w:val=\"賬\"/></w:style></w:styles>"
+            )
+        };
+        let read = |name: &str, styles: &str| {
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(styles.as_bytes()).unwrap();
+            let file = zip.finish().unwrap().into_inner();
+            let held = find(&file).unwrap().hold(file);
+            told(&held).remove(0).2
+        };
+        for entries in [
+            entry.repeat(2),
+            format!("\r\n  {entry}\n\t<w:lsdException\n w:locked=\"0\"  />\n"),
+        ] {
+            let styles = table(&entries);
+            assert_eq!(read(NAME, &styles), table(&" ".repeat(entries.len())));
+            let lines = |styles: &str| styles.replace("><w:latent", ">\r\n  <w:latent");
+            let blank = lines(&table(&" ".repeat(entries.len())));
+            assert_eq!(read(NAME, &lines(&styles)), blank);
+            let quoted = styles.replace("><w:latent", "=\"<w:latent");
+            assert_eq!(read(NAME, &quoted), quoted);
+            assert_eq!(read("word/other.xml", &styles), styles);
+        }
+        for entries in [
+            "",
+            " ",
+            &format!("{entry}x"),
+            &format!("{entry}<!-- -->"),
+            &format!("{entry}<w:lsdException w:name=\"a\"></w:lsdException>"),
+            &entry.replace("heading 1", "合計"),
+            &entry.replace("heading 1", "a &amp; b"),
+            &entry.replace("heading 1", "a < b"),
+            &entry.replace("heading 1", "\u{1}"),
+            &entry.replace("\" w:", "\"w:"),
+            &entry.replace("w:uiPriority", "w:name"),
+            &entry.replace("w:uiPriority", "w:vanish"),
+            &entry.replace("w:uiPriority", "xmlns:w"),
+            &entry.replace("w:lsdException", "w:lsdExceptions"),
+            &entry.replace("/>", ">"),
+            &entry.replace("\"/>", ""),
+            &entry.repeat(1300),
+        ] {
+            let styles = table(entries);
+            assert_eq!(read(NAME, &styles), styles, "{entries:.200}");
+        }
+        let alone = table("").replace("\"></w:latentStyles>", "\"/>") + entry + "</w:latentStyles>";
+        assert_eq!(read(NAME, &alone), alone);
     }
 
     #[test]
