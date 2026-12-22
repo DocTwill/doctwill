@@ -12,6 +12,7 @@ from pathlib import Path
 
 from doctwill.core.base import UnsupportedFormatError
 
+from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
 from .layers import EmbeddingLayer, embedding_layers
@@ -102,12 +103,15 @@ class DocumentGraph:
     # page shows only in its text.
     _tables = ()
     _shown = {}  # noqa: RUF012
+    # By the ID of a table, the short line between its title and itself.
+    _lines = {}  # noqa: RUF012
     # The heading lines in its passages that have the signs of their level.
     _headings = frozenset()
 
     def __getstate__(self):
         """The native document stays in its process. Without it, tables are cut like their text."""
-        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables", "_shown", "_headings")}
+        own = ("_native", "_tables", "_shown", "_lines", "_headings")
+        return {k: v for k, v in vars(self).items() if k not in own}
 
     def _table(self, block):
         """The size and the rows of names of a table that the native code cuts, else None."""
@@ -249,12 +253,19 @@ class DocumentGraph:
                 parents.add(ancestor)
                 ancestor = lookup[ancestor].parent
         captions = {r["source"]: lookup[r["target"]] for r in self.relations if r["type"] == "caption"}
+        # A table without text, such as the frame of a picture, has no passage, so its title stays in the text.
         captions = {
             k: v
             for k, v in captions.items()
-            if lookup[k].text and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
+            if lookup[k].text
+            and not self._blank(lookup[k])
+            and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
+        # A table that the native code cuts shows the line below its title, too.
+        cut = {k for k in self._lines if k in captions and self._table(lookup[k])}
+        under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
+        attached.update(b.id for b in under.values())
         if pack_neighbors:
             titles = self._titles(captions, attached)
             captions.update(titles)
@@ -445,8 +456,8 @@ class DocumentGraph:
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
             if b.kind == "table" and self._table(b):
-                caption = captions.get(b.id)
-                parts = self._cut_table(b, heading, lookup, max_size, measure, caption, naming.get(b.id))
+                title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
+                parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
                 if heading.split("\n", 1)[0] in self._headings:
                     # A caption can stand behind the heading, on its line.
@@ -454,9 +465,12 @@ class DocumentGraph:
                     self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
-                if caption and caption.id not in shown:
-                    whole = _split(caption.text, "", max_size, measure)
-                    parts[:0] = [LayoutChunk(t, [caption.id], [caption.source], b.parent, 0) for t in whole]
+                parts[:0] = [
+                    LayoutChunk(text, [t.id], [t.source], b.parent, 0)
+                    for t in title
+                    if t.id not in shown
+                    for text in _split(t.text, "", max_size, measure)
+                ]
                 for part in parts:
                     part.index = len(chunks)
                     chunks.append(part)
@@ -560,7 +574,8 @@ class DocumentGraph:
                         rest = "\n".join(body_lines[consumed:])
                         if rest and measure(prefix + preamble + "\n" + rest[:1]) <= max_size // 4:
                             split_body, split_prefix = rest, prefix + preamble + "\n"
-                    for part in _split(split_body, split_prefix, max_size, measure):
+                    prose = b.kind not in LITERAL
+                    for part in _split(split_body, split_prefix, max_size, measure, sentences=prose):
                         lines.append(part)
                         members.append(b)
                         if first_row:
@@ -632,22 +647,23 @@ class DocumentGraph:
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
         return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
 
-    def _cut_table(self, b, lead, lookup, max_size, measure, caption=None, names=None):
+    def _cut_table(self, b, lead, lookup, max_size, measure, title=(), names=None):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
-        cites what it shows from above the table, such as a caption or a title in a table of its own. `names`
-        is the ID of the part that names the columns of a later part."""
+        cites what it shows from above the table, such as a caption or a title in a table of its own. `title`
+        holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part."""
         count = None if getattr(measure, "_byte_bound", False) else measure
         native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
         if self._numbers is not None:
             names = names and self._table(lookup[names])["headers"]
-            beside = {"lines": True, "caption": caption and self._numbers[caption.id], "names": names}
+            blocks = [self._numbers[t.id] for t in title]
+            beside = {"lines": True, "caption": blocks or None, "names": names}
         if index is None:
             from ._native import _page_table
 
             # The caption is the first block of a document that holds nothing else but the table.
-            native, index = _page_table(b.text, caption and caption.text), 0
-            if caption:
-                ids, beside["caption"] = {0: caption.id}, 0
+            native, index = _page_table(b.text, title[0].text if title else None), 0
+            if title:
+                ids, beside["caption"] = {0: title[0].id}, [0]
         counter, unit = getattr(measure, "_counter", None), getattr(measure, "_unit", 0)
         parts = native._table_passages(index, max_size, lead, count, counter, unit=unit, **beside)
         chunks = []
@@ -820,6 +836,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
+    from ._slide_blocks import aside
     from .structure import Lines, is_entry
 
     try:
@@ -829,11 +846,13 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     graph.warnings.extend(doc.warnings)
     meta = doc.metadata
     stack = []
-    previous = None
     graph._native, graph._ids, graph._tables = doc, {}, doc._table_layout()
-    tables = graph._tables
-    table_ids = []
+    # A table is known by the block that it begins with.
+    records = {table["start_block"]: n for n, table in enumerate(graph._tables)}
+    table_ids = {}
     blocks = doc._compat_blocks(plain=True)
+    if away := aside(meta):
+        blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)
     lines = Lines((kind, source, text) for _, kind, _, source, text in blocks)
     # Prose read from a picture keeps its earlier kind, and with it its category.
@@ -845,7 +864,6 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
         while spoken and (source["type"] == "document" or source.get("slide", 0) > spoken[-1][0]):
             number, note = spoken.pop()
             graph.add("notes", note, {"type": "notes", "slide": number})
-            previous = graph.blocks[-1]
         if kind == "text" and index in read:
             kind = "ocr"
         attrs = {"numeric_field": True} if index in fields else {}
@@ -874,27 +892,26 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             attrs["boundary"] = True
-        if kind == "table":
-            n = len(table_ids)
-            source["table_index"] = n
-            attrs["range"] = tables[n]["range"]
-            attrs["parent_cell"] = tables[n].get("parent_cell")
-            if _unnamed(tables[n]):
+        # A table without a record is read by its text.
+        number = records.get(index) if kind == "table" else None
+        if number is not None:
+            table = graph._tables[number]
+            source["table_index"] = number
+            attrs["range"] = table["range"]
+            attrs["parent_cell"] = table.get("parent_cell")
+            if _unnamed(table):
                 attrs["unnamed"] = True
         bid = graph.add(kind, text, source, stack[-1][1] if stack else None, **attrs)
         graph._ids[index] = bid
         if kind == "heading":
             stack.append((level, bid))
         if kind == "table":
-            if previous and previous.kind == "caption":
-                graph.link(bid, "caption", previous.id)
-            box = attrs["parent_cell"]
-            if box and box["table_index"] < len(table_ids):
-                graph.link(bid, "inside", table_ids[box["table_index"]], row=box["row"], column=box["column"])
-            table_ids.append(bid)
-        previous = graph.blocks[-1]
+            if (box := attrs.get("parent_cell")) and (owner := table_ids.get(box["table_index"])):
+                graph.link(bid, "inside", owner, row=box["row"], column=box["column"])
+            table_ids[number] = bid
     for number, note in reversed(spoken):
         graph.add("notes", note, {"type": "notes", "slide": number})
+    _link_titles(graph, doc, graph._ids)
     if meta["format"] in ("xml", "html", "md", "txt"):
         from ._references import resolve
 
@@ -1005,6 +1022,7 @@ def _pages(graph, path, ocr, native=None):
         loader = UnifiedDocumentLoader(ocr_provider=ocr)
         native = loader.load(path, extract_images=True, ocr_images=ocr is not None).native
     doc = as_document(native, plain=True)
+    ids = {}
     if not pdf and doc.metadata.extra.get("incomplete"):
         graph.warnings.extend(doc.metadata.extra["warnings"])
     result = {"content": doc.json_content}
@@ -1057,13 +1075,14 @@ def _pages(graph, path, ocr, native=None):
             graph._shown[block] = table
         if graph._numbers is not None:
             graph._ids[item["block"]], graph._numbers[block] = block, item["block"]
+        ids[item["block"]] = block
         if kind == "heading":
             stack.append(_Heading(level, block, item["page"], box))
             if box:
                 stack[-1].look(near)
         if box and kind != "image":
             near.append(box)
-        if last and last.source.get("page", last.source.get("page_hint")) == item["page"]:
+        if pdf and last and last.source.get("page") == item["page"]:
             if kind == "caption" and last.kind in {"image", "table", "image_description"}:
                 graph.link(last.id, "caption", block)
             elif last.kind == "caption" and kind in {"table", "image", "image_description"}:
@@ -1078,6 +1097,19 @@ def _pages(graph, path, ocr, native=None):
             getattr(doc.metadata, "table_continuations", ()),
             getattr(doc.metadata, "table_parts", ()),
         )
+    else:
+        _link_titles(graph, native, ids)
+
+
+def _link_titles(graph, native, ids):
+    """Give each table and picture its title. Which one that is, above it or below, the reader tells from all
+    titles of the document."""
+    graph._lines = {}
+    for shown, title, line in native._titles():
+        if shown in ids and title in ids:
+            graph.link(ids[shown], "caption", ids[title])
+            if line in ids:
+                graph._lines[ids[shown]] = ids[line]
 
 
 def _word_pages(graph, path):
@@ -1121,10 +1153,11 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
         with path.open("rb") as stream:
             return stream.read((64 << 20) + 1)
 
+    numbers = {}
     if native is not None:
         # The passages of a deck name the values of a table as those of the other formats do. A graph that
         # was read by itself keeps the plain rows of its blocks.
-        graph._native, graph._ids, graph._tables = native, {}, native._table_layout()
+        graph._native, graph._ids, graph._tables = native, numbers, native._table_layout()
     else:
         loader = Loader(include_table_cells=True)
         if include_notes:
@@ -1226,8 +1259,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
                 if _unnamed(graph._tables[block.table]):
                     attrs = {**attrs, "unnamed": True}
             bid = graph.add(block.kind, block.text, source, parent, **attrs)
-            if graph._native is not None:
-                graph._ids[block.index] = bid
+            numbers[block.index] = bid
             if "shape" in source:
                 ids[source["shape"]] = bid
             if block.kind == "heading":
@@ -1257,6 +1289,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
     # without a readable shape tree still has its native slide citation.
     for blocks in readings.values():
         write(blocks)
+    _link_titles(graph, native, numbers)
 
 
 def _merged_worksheets(path, native=None):

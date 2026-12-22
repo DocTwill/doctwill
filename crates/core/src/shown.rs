@@ -17,25 +17,37 @@ pub enum Shown {
 
 impl Shown {
     pub fn of(text: &str) -> Self {
+        Self::read(text).0
+    }
+
+    /// The kind, and the value and its raised text where one stands behind it.
+    fn read(text: &str) -> (Self, Option<(&str, &str)>) {
         let text = text.trim();
         let mark = |c| dash(c) || space(c) || matches!(c, '.' | '…' | '*');
         if text.chars().map(plain).all(mark) {
-            return Self::Nothing;
+            return (Self::Nothing, None);
         }
         // No date, amount or number is this long.
         if text.len() > 64 {
-            return Self::Text;
+            return (Self::Text, None);
         }
-        let text = &*latin(text);
-        match () {
-            _ if !text.contains(|c: char| c.is_ascii_digit()) => Self::Text,
-            _ if text.len() == 4 && text.parse().is_ok_and(|n| (1900..=2100).contains(&n)) => {
+        let shown = &*latin(text);
+        let kind = match () {
+            _ if !shown.contains(|c: char| c.is_ascii_digit()) => Self::Text,
+            _ if shown.len() == 4 && shown.parse().is_ok_and(|n| (1900..=2100).contains(&n)) => {
                 Self::Year
             }
-            _ if date(text) => Self::Date,
-            _ if number(text) => Self::Number,
-            _ => Self::Text,
-        }
+            _ if date(shown) => Self::Date,
+            _ if number(shown) => Self::Number,
+            _ => {
+                let raised = unraised(text);
+                return match raised.map(|(value, _)| Self::of(value)) {
+                    None | Some(Self::Nothing) => (Self::Text, None),
+                    Some(kind) => (kind, raised),
+                };
+            }
+        };
+        (kind, None)
     }
 }
 
@@ -52,9 +64,18 @@ pub fn is_amount(cell: &str, first: bool) -> bool {
     let again = cell.strip_prefix(SAME);
     let again = again.filter(|cell| Shown::of(cell) == Shown::Number);
     let cell = again.unwrap_or(cell);
-    match Shown::of(cell) {
-        Shown::Number => !first || !digits(&latin(cell.trim())),
-        kind => kind == Shown::Nothing,
+    match Shown::read(cell) {
+        // `10^3` and `2^n` are what people look for. Behind another amount a raised number is the
+        // mark of a note.
+        (Shown::Number, Some((value, mark)))
+            if value == "10" || mark.contains(char::is_alphabetic) =>
+        {
+            false
+        }
+        (Shown::Number, raised) => {
+            !first || !digits(&latin(raised.map_or(cell.trim(), |(value, _)| value)))
+        }
+        (kind, _) => kind == Shown::Nothing,
     }
 }
 
@@ -76,6 +97,26 @@ pub fn is_currency(cell: &str) -> bool {
 
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A value and the raised text behind it, the mark of a note or an exponent, in each of the forms of
+/// [`scripts`](crate::scripts): `1,234²`, `56^(a)`, `10^3` and `5<sup>2</sup>`.
+fn unraised(text: &str) -> Option<(&str, &str)> {
+    match text.as_bytes().last()? {
+        b'0'..=b'9' => {
+            let value = text.trim_end_matches(|c: char| c.is_ascii_digit());
+            let value = value.strip_suffix('-').unwrap_or(value).strip_suffix('^')?;
+            Some((value, &text[value.len() + 1..]))
+        }
+        b')' => (text.rsplit_once('^')).filter(|(_, mark)| mark.starts_with('(')),
+        b'>' => text.strip_suffix("</sup>")?.rsplit_once("<sup>"),
+        0x80.. => {
+            let raised = |c| matches!(c, '²' | '³' | '¹' | '\u{2070}'..='\u{207e}');
+            let end = text.trim_end_matches(raised).len();
+            (end < text.len()).then(|| text.split_at(end))
+        }
+        _ => None,
+    }
 }
 
 /// The zeros of the scripts in use that have digits of their own. One to nine follow each.
@@ -310,6 +351,12 @@ mod tests {
                     "+ 1.5 %",
                     "$(1,200)",
                     "(5.0)%",
+                    // With the mark of a note, or an exponent
+                    "1,234²",
+                    "56^(a)",
+                    "5.0% ⁽¹⁾",
+                    "$ 12<sup>a, b</sup>",
+                    "10^-3",
                     // A point of a list, and halves of a bracket that a page has in two cells
                     "1)",
                     "(1,234",
@@ -353,6 +400,13 @@ mod tests {
                     "E5",
                     "5E",
                     "1 234,",
+                    "^(1)",
+                    "²",
+                    "x²",
+                    "Net<sup>2</sup>",
+                    "2^n",
+                    "1,234^",
+                    "- ²",
                     "n/a",
                     "1-5%",
                     "1.2.1.1",
@@ -429,6 +483,11 @@ mod tests {
         assert!(!is_amount("2024", false) && !is_amount("007", false) && !is_amount("Net", true));
         assert!(is_amount("-", false) && is_amount("…", true));
         assert!(is_amount("१२३४", false) && !is_amount("१२३४", true) && is_amount("－", true));
+        assert!(is_amount("1,234^2", true) && is_amount("56²", false) && !is_amount("56²", true));
+        for power in ["10³", "10^-3", "10<sup>3</sup>", "2^(n)", "2<sup>n</sup>"] {
+            assert_eq!(Shown::of(power), Shown::Number);
+            assert!(!is_amount(power, false), "{power}");
+        }
     }
 
     #[test]

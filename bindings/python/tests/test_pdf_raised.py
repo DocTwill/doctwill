@@ -1,0 +1,167 @@
+"""Raised and lowered runs of a PDF keep their height as `<sup>` and `<sub>`.
+
+"10" with a small 3 above the line is no 103, and 1,234 with the mark of a note
+is no 1,2342. A run is marked where the page leaves no doubt: it is smaller than
+the word it touches or raised by the file itself (`Ts`, ISO 32000-1, 9.3.7), and
+stands off its line. Fractions, ordinals, small capitals, labels and letters
+that the page also shows on the line stay as they are.
+"""
+
+import doctwill
+import pytest
+from test_pdf_scripts import DESCRIPTOR, FONT, stream, w, write
+
+BODY = 12
+
+
+def runs(x, y, *parts, size=BODY):
+    """One line from left to right. A part is a text, or (text, size, rise), or
+    (text, size, rise, gap) with an empty space before it."""
+    out = []
+    for part in parts:
+        text, own, rise, gap = (*part, 0) if len(part) == 3 else part
+        x += gap
+        out.append(b"BT /F1 %g Tf 1 0 0 1 %.3f %.3f Tm (%s) Tj ET" % (own, x, y + rise, text))
+        x += w(text.replace(b"\\", b""), own)
+    return b"\n".join(out)
+
+
+def body(text):
+    return (text, BODY, 0)
+
+
+def up(text, size=7, rise=4, gap=0):
+    return (text, size, rise, gap)
+
+
+def down(text, size=7, rise=-2, gap=0):
+    return (text, size, rise, gap)
+
+
+def load(tmp_path, *content, **options):
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R"
+        b"/Resources<</Font<</F1 5 0 R>>>>>>",
+        4: stream(b"\n".join(content)),
+        5: FONT,
+        6: DESCRIPTOR,
+    }
+    return doctwill.load(str(write(tmp_path / "raised.pdf", objects)), **options)
+
+
+def read(tmp_path, *content):
+    return " ".join(load(tmp_path, *content).content.split())
+
+
+@pytest.mark.parametrize(
+    ("line", "wanted"),
+    [
+        ([body(b"about 10"), up(b"3"), body(b" cells")], "about 10<sup>3</sup> cells"),
+        ([body(b"a field of 25 m"), up(b"2"), body(b" of sand")], "25 m<sup>2</sup> of sand"),
+        ([body(b"at 1650 cm"), up(b"-1"), body(b" there")], "1650 cm<sup>-1</sup> there"),
+        (
+            [body(b"with CO"), down(b"2"), body(b" and H"), down(b"2"), body(b"O")],
+            "with CO<sub>2</sub> and H<sub>2</sub>O",
+        ),
+        (
+            [body(b"of biomolecules."), up(b"147"), body(b" Their form")],
+            "biomolecules.<sup>147</sup> Their form",
+        ),
+        ([body(b"a sum of 1,234"), up(b"2"), body(b" dollars")], "1,234<sup>2</sup> dollars"),
+        (
+            [body(b"John Miller"), up(b"1,2,*"), body(b" and Ann Lee"), up(b"1")],
+            "John Miller<sup>1,2,*</sup> and Ann Lee<sup>1</sup>",
+        ),
+        ([up(b"3"), body(b"Department of History, Example")], "<sup>3</sup>Department of History"),
+        ([up(b"3"), body(b" Department of History, Example")], "<sup>3</sup> Department of History"),
+    ],
+    ids=["power", "unit", "negative", "formula", "note", "amount", "authors", "before", "apart"],
+)
+def test_a_run_off_the_line_is_marked(tmp_path, line, wanted):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert wanted in text, text
+
+
+def test_a_rise_that_the_file_sets_is_marked_at_any_size(tmp_path):
+    for size in (7, 12):
+        text = read(
+            tmp_path,
+            b"BT /F1 12 Tf 72 700 Td (about 10) Tj /F1 %d Tf 4 Ts (3) Tj "
+            b"/F1 12 Tf 0 Ts ( cells were seen) Tj ET" % size,
+        )
+        assert "about 10<sup>3</sup> cells" in text, text
+
+
+def test_an_index_and_the_exponent_behind_it_are_two_runs(tmp_path):
+    # ReportLab changes only the rise between them.
+    text = read(
+        tmp_path,
+        b"BT /F1 12 Tf 72 700 Td (the ion SO) Tj -2 Ts /F1 8 Tf (4) Tj 4 Ts (2-) Tj "
+        b"0 Ts /F1 12 Tf ( was found) Tj ET",
+    )
+    assert "SO<sub>4</sub><sup>2-</sup> was" in text, text
+
+
+def test_a_mark_in_a_cell(tmp_path):
+    rules = b"".join(
+        b"%d %d m %d %d l S\n" % at
+        for at in [(72, y, 372, y) for y in (600, 630, 660, 690)] + [(x, 600, x, 690) for x in (72, 222, 372)]
+    )
+    doc = load(
+        tmp_path,
+        rules,
+        runs(80, 670, body(b"Area")),
+        runs(230, 670, body(b"Size in m"), up(b"2")),
+        runs(80, 640, body(b"North")),
+        runs(230, 640, body(b"12.3"), up(b"a")),
+        runs(80, 610, body(b"South")),
+        runs(230, 610, body(b"45.6")),
+    )
+    text = doc.content
+    assert "Size in m<sup>2</sup>" in text and "12.3<sup>a</sup>" in text, text
+    for block in doc.blocks:
+        own = text.encode()[block["start"] : block["end"]].decode()
+        assert own.count("<su") == own.count("</su") and own == own.strip(), text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # an ordinal
+        [body(b"on the 7"), up(b"th"), body(b" of May in 1")],
+        # fractions, with a slash and without
+        [body(b"add 2 "), up(b"1"), body(b"/"), down(b"2", rise=-1), body(b" cups of milk")],
+        [
+            body(b"add 2"),
+            up(b"1", rise=4, gap=1.5),
+            down(b"2", rise=-4, gap=-w(b"1", 7)),
+            body(b" cups of milk"),
+        ],
+        # small capitals stand on the line
+        [body(b"by J"), up(b"OHN", 9, 0), body(b" and S"), up(b"MITH", 9, 0)],
+        # a label beside a word, not at it
+        [body(b"Total sum"), up(b"net", 7, 4, 6), body(b" of the year")],
+        # a line of small print behind a large word
+        [body(b"Total"), up(b"all sums in thousands of dollars", 7, 4)],
+    ],
+    ids=["ordinal", "fraction", "stacked", "capitals", "label", "line"],
+)
+def test_other_small_runs_stay_plain(tmp_path, line):
+    text = read(tmp_path, runs(72, 700, *line))
+    assert "<su" not in text, text
+
+
+def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
+    raised = [body(b"we saw 10"), up(b"3"), body(b" cells")]
+    text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"we saw 103 cells")))
+    assert "<su" not in text, text
+    # What stands beside them tells them apart.
+    text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"they took 103 mice")))
+    assert "we saw 10<sup>3</sup> cells" in text and "took 103 mice" in text, text
+
+
+def test_stars_of_emphasis_are_no_marks(tmp_path):
+    text = read(tmp_path, runs(72, 700, body(b"a value of 0.45"), up(b"***"), body(b" here")))
+    assert "0.45<sup>***</sup> here" in text, text

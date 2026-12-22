@@ -3,6 +3,7 @@
 import json
 
 import doctwill
+import pytest
 from doctwill._index import passage
 from doctwill._join import join
 from doctwill._native import count_tokens
@@ -550,3 +551,40 @@ def test_an_empty_table_beside_text_adds_nothing_to_the_search(tmp_path):
     path.write_text("Nazwisko i imię\n\n|  |  |\n| --- | --- |\n|  |  |\n\nPodpis\n", encoding="utf-8")
     (doc,) = doctwill.ingest(path)
     assert [p["index_text"] for p in doc.chunks] == ["Nazwisko i imię\nPodpis"]
+
+
+LONG = (
+    "The yards were counted at the end of each month by two people, one of whom wrote and the other called out. "
+    * 3
+)
+
+
+@pytest.mark.parametrize("words", ["Coal by yard, in tonnes", LONG.strip()])
+def test_a_small_chart_shares_its_passage_with_the_text_of_its_slide(tmp_path, words):
+    """Alone, a chart says little: which numbers stand at which names, but not of what."""
+    charts, enums, util = (
+        pytest.importorskip(f"pptx.{name}") for name in ("chart.data", "enum.chart", "util")
+    )
+    book = pytest.importorskip("pptx").Presentation()
+    slide = book.slides.add_slide(book.slide_layouts[5])
+    slide.shapes.title.text = "Yards"
+    slide.shapes.add_textbox(0, 1600000, 8000000, 400000).text_frame.text = words
+    data = charts.CategoryChartData()
+    data.categories = ["Aldby", "Borve"]
+    data.add_series("May", (420, 95))
+    box = (util.Inches(1), util.Inches(3), util.Inches(6), util.Inches(3))
+    slide.shapes.add_chart(enums.XL_CHART_TYPE.COLUMN_CLUSTERED, *box, data)
+    book.save(tmp_path / "yards.pptx")
+    (item,) = doctwill.ingest(tmp_path / "yards.pptx")
+    (packet,) = item.chunks
+    title, text, *chart = packet["text"].split("\n")
+    assert (title, text) == ("## Yards", words)
+    assert chart[0].startswith("Column chart") and "| Aldby | 420 |" in chart
+    assert (packet["kind"], packet["context"]) == ("chart", ["Yards"])
+    # Each block is cited with its kind and its place, so the numbers are told from the text beside them.
+    shown = {e["kind"]: packet["text"][slice(*e["span"])] for e in packet["evidence"]}
+    assert shown == {"text": words, "chart": "\n".join(chart)}
+    # The search finds a longer text for itself, as beside a table.
+    texts = [packet["text"][slice(*unit["span"])] for unit in packet.units]
+    assert texts == ([packet["text"]] if words != LONG.strip() else [f"## Yards\n{words}", "\n".join(chart)])
+    assert all("Yards" in unit["text"] and "#" not in unit["text"] for unit in packet.units)

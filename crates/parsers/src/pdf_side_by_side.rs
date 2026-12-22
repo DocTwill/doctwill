@@ -9,7 +9,7 @@
 //! before a line that stands above them.
 
 use super::{links, paint, quietly};
-use doctwill_pdf::{PdfDocument, layout::TextSpan};
+use doctwill_pdf::{PdfDocument, layout::TextSpan, pipeline::converters::may_mark};
 use std::collections::HashMap;
 
 /// Lines of a page that are compared with each other. The largest page of a
@@ -60,10 +60,11 @@ pub(super) fn recover(
 
 /// How often a text holds each character. Blanks, hyphens and the marks of
 /// Markdown do not count: words cut at the end of a line are joined in one
-/// reading and not in the other.
+/// reading and not in the other. Neither do the signs of a list, which one
+/// reading can show as an item where the other one keeps the sign.
 fn letters(text: &str) -> HashMap<char, usize> {
     let mut count = HashMap::new();
-    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\');
+    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\') || may_mark(*c);
     for c in text.chars().filter(|c| !c.is_whitespace() && !marks(c)) {
         *count.entry(c).or_default() += 1;
     }

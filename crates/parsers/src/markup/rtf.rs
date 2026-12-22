@@ -2,12 +2,15 @@
 mod destinations;
 mod table;
 mod text;
-use super::{Plan, elements::signs, html::hashes};
+use super::{Plan, html::hashes};
 use crate::services::Session;
-use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid};
+use doctwill_core::{
+    Builder, Error, Kind, Limits, Result, Source, invalid,
+    scripts::{self, Script},
+};
 use std::{collections::HashSet, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
-use text::{Font, Look, Run, Script, charset, decode, prose, sign, target, words, words_of};
+use text::{Font, Look, Run, charset, decode, prose, sign, target, words, words_of};
 
 /// Groups inside of each other. Word writes about twenty.
 const MAX_DEPTH: usize = 10_000;
@@ -570,7 +573,7 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         above = depth;
         let start = out.start_block()?;
         out.append(&"    ".repeat(depth.unwrap_or(0)))?;
-        out.append(&text)?;
+        out.append(&scripts::tagged(&text))?;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -1396,9 +1399,9 @@ impl Reader<'_> {
                 }
             }
             (_, "deleted") => self.state.look.deleted = on,
-            (_, "super") => self.state.look.script = if on { Script::Raised } else { Script::Base },
-            (_, "sub") => self.state.look.script = if on { Script::Lowered } else { Script::Base },
-            (_, "nosupersub") => self.state.look.script = Script::Base,
+            (_, "super") => self.state.look.script = on.then_some(Script::Raised),
+            (_, "sub") => self.state.look.script = on.then_some(Script::Lowered),
+            (_, "nosupersub") => self.state.look.script = None,
             (_, "plain") => {
                 // The link of a field result is no character format.
                 self.state.char_hidden = None;
@@ -1775,8 +1778,8 @@ impl Reader<'_> {
             }
             "msup" | "msub" | "mden" if body => {
                 let (start, end) = match word {
-                    "msup" => signs("sup"),
-                    "msub" => signs("sub"),
+                    "msup" => ("^{", "}"),
+                    "msub" => ("_{", "}"),
                     _ => ("/(", ")"),
                 };
                 self.put(start);
