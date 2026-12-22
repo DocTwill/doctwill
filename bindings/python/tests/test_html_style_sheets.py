@@ -71,6 +71,12 @@ def read(name, html):
             '<p class="off">LEAK</p>',
         ),
         (".a{color:red; &:hover{color:blue}} .off{display:none}", '<p class="off">LEAK</p>'),
+        # The line for the list of an inbox without `display`: from Outlook and from all others
+        ("", '<div style="max-height:0; overflow:hidden; mso-hide:all;" aria-hidden="true">LEAK</div>'),
+        (
+            "",
+            '<span style="mso-hide:all;font-size:0;max-height:0px;overflow:hidden !important">LEAK <b>LEAK</b></span>',
+        ),
     ],
 )
 @pytest.mark.parametrize("name", ["page.html", "mail.eml"])
@@ -131,6 +137,13 @@ def test_what_a_rule_hides_stays_out(name, css, body, tmp_path):
             "</style><style id=a>.a{display:none}</style><script>document.getElementById('a').remove()</script><style>",
             '<b class="a">SEEN</b>',
         ),
+        # A button that only Outlook shows in another way, a menu that is folded, and a box with a height
+        (
+            "",
+            '<a style="mso-hide:all;color:#fff">SEEN</a><div style="max-height:0;overflow:hidden">SEEN</div>',
+        ),
+        ("", '<div style="max-height:0;overflow:hidden;mso-hide:all;max-height:40px">SEEN</div>'),
+        ("", '<div style="max-height:0;mso-hide:all">SEEN</div>'),
         # A sheet that ends too early
         (".a{display:none", '<b class="b">SEEN</b>'),
         (".b{color:red} .a{display", '<b class="a">SEEN</b>'),
