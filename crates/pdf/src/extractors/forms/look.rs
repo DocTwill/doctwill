@@ -3,6 +3,7 @@
 //! What a reader sees of a field is its appearance (ISO 32000-1, 12.5.5): a number with its
 //! currency, a long text broken into lines, a signature with its day. The value of the field can
 //! be written in another way, and it has no lines.
+use super::beside::letters;
 use super::{Dict, Words, TURNED};
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
@@ -26,7 +27,7 @@ pub(super) struct Line {
 }
 
 /// A run of an appearance as it lies on the page.
-struct Run {
+pub(super) struct Run {
     text: String,
     degrees: f32,
     from: (f32, f32),
@@ -66,6 +67,18 @@ impl PdfDocument {
         place: &Rect,
         most: &mut usize,
     ) -> Vec<Line> {
+        let lines = self.painted_runs(page, widget, place, most);
+        lines.into_iter().filter_map(line).collect()
+    }
+
+    /// The runs of these lines.
+    pub(super) fn painted_runs(
+        &self,
+        page: usize,
+        widget: &Dict,
+        place: &Rect,
+        most: &mut usize,
+    ) -> Vec<Vec<Run>> {
         let Some((runs, form)) = self.appearance_runs(page, widget, most) else {
             return Vec::new();
         };
@@ -108,9 +121,9 @@ impl PdfDocument {
                 place.y + (at.y - area.y) * high,
             )
         };
-        let on_page = |run: TextSpan| {
-            let (x, y) = (run.bbox.x, run.bbox.y);
+        let on_page = |run: &TextSpan, text: String, x: f32, wide: f32| {
             let (sin, cos) = run.rotation_degrees.to_radians().sin_cos();
+            let y = run.bbox.y;
             let (from, right, up) = (at(x, y), at(x + cos, y + sin), at(x - sin, y + cos));
             let (along, across) = (
                 (right.0 - from.0, right.1 - from.1),
@@ -120,19 +133,29 @@ impl PdfDocument {
             let right_angle = (degrees / 90.0).round() * 90.0;
             let near = (degrees - right_angle).abs() < 5.0;
             Run {
-                text: run.text,
+                text,
                 degrees: match right_angle {
                     -180.0 if near => 180.0,
                     _ if near => right_angle + 0.0,
                     _ => degrees,
                 },
                 from,
-                length: run.bbox.width * along.0.hypot(along.1),
+                length: wide * along.0.hypot(along.1),
                 size: run.font_size * across.0.hypot(across.1),
             }
         };
+        let words = |run: TextSpan| -> Vec<Run> {
+            let words = at_blanks(&run).into_iter();
+            words
+                .map(|(text, left, right)| on_page(&run, text, left, right - left))
+                .collect()
+        };
         let mut lines: Vec<Vec<Run>> = Vec::new();
-        for run in runs.into_iter().filter(|run| run.wmode == 0).map(on_page) {
+        for run in runs
+            .into_iter()
+            .filter(|run| run.wmode == 0)
+            .flat_map(words)
+        {
             if !run.shown(place) || run.text.trim().is_empty() {
                 continue;
             }
@@ -146,8 +169,58 @@ impl PdfDocument {
                 _ => lines.push(vec![run]),
             }
         }
-        lines.into_iter().filter_map(line).collect()
+        lines
     }
+}
+
+/// The text of a run with its ends, or its parts where several blanks lie between them.
+fn at_blanks(run: &TextSpan) -> Vec<(String, f32, f32)> {
+    if run.rotation_degrees != 0.0 || !run.text.contains("  ") {
+        return vec![(run.text.clone(), run.bbox.x, run.bbox.right())];
+    }
+    let edges = letters(run);
+    let mut parts = Vec::new();
+    let (mut part, mut from, mut blanks) = (String::new(), 0, 0);
+    for (at, c) in run.text.chars().enumerate() {
+        if c.is_whitespace() {
+            blanks += 1;
+            continue;
+        }
+        if blanks > 1 && !part.is_empty() {
+            parts.push((std::mem::take(&mut part), edges[from], edges[at - blanks]));
+        }
+        if part.is_empty() {
+            from = at;
+        } else if blanks == 1 {
+            part.push(' ');
+        }
+        blanks = 0;
+        part.push(c);
+    }
+    parts.push((part, edges[from], edges[edges.len() - 1 - blanks]));
+    parts
+}
+
+/// The words of a note of one line, apart where somebody typed blanks up to the next place of the
+/// form. Else its lines.
+pub(super) fn typed_words(mut lines: Vec<Vec<Run>>) -> Vec<Line> {
+    if let [only] = &mut lines[..] {
+        if only.iter().all(|run| run.degrees == 0.0) {
+            only.sort_by(|a, b| safe_float_cmp(a.from.0, b.from.0));
+            let runs = std::mem::take(only);
+            lines.clear();
+            let mut end = f32::NEG_INFINITY;
+            for run in runs {
+                let near = run.from.0 - end <= run.size;
+                end = end.max(run.from.0 + run.length);
+                match lines.last_mut() {
+                    Some(line) if near => line.push(run),
+                    _ => lines.push(vec![run]),
+                }
+            }
+        }
+    }
+    lines.into_iter().filter_map(line).collect()
 }
 
 fn line(runs: Vec<Run>) -> Option<Line> {

@@ -136,6 +136,32 @@ fn one_of_two(fields: &mut Vec<Field>) {
     fields.retain(|_| !gone.next().unwrap_or(false));
 }
 
+/// Put the words of a note together again where the page prints none between them.
+fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
+    fields.dedup_by(|next, last| {
+        if next.note.is_none() || next.note != last.note {
+            return false;
+        }
+        let (a, b) = (last.place, next.place);
+        let between = Rect::from_points(a.right(), a.y, b.x.max(a.right()), a.y + a.height);
+        let (Shows::Words(words), Shows::Words(more)) = (&mut last.shows, &next.shows) else {
+            return false;
+        };
+        if has_word(&between) {
+            return false;
+        }
+        words.text = format!("{} {}", words.text, more.text);
+        words.across = Some((a.x, b.right()));
+        last.place = Rect::from_points(
+            a.x,
+            a.y.min(b.y),
+            b.right(),
+            (a.y + a.height).max(b.y + b.height),
+        );
+        true
+    });
+}
+
 /// Whether a run is what a field shows.
 pub fn is_field(run: &TextSpan) -> bool {
     run.font_name == FIELD_FONT
@@ -233,6 +259,7 @@ impl PdfDocument {
         one_of_two(&mut fields);
         let named = self.tagged_fields(page);
         let mut beside = Beside::of(spans);
+        join_typed(&mut fields, |between| beside.has_word(spans, between));
         let mut marks = Vec::new();
         for Field {
             place,
@@ -337,23 +364,35 @@ impl PdfDocument {
         note: &Dict,
         place: &Rect,
         looks: &mut usize,
-    ) -> Option<(Rect, Words)> {
-        let mut lines = self.painted_lines(page, note, place, looks);
+    ) -> Vec<(Rect, Words)> {
+        let lines = self.painted_runs(page, note, place, looks);
         if lines.len() > MAX_TYPED {
-            return None;
+            return Vec::new();
         }
+        let one = lines.len() == 1;
+        let mut lines = look::typed_words(lines);
         let text = note.get("Contents").map(|text| self.resolve_object(text));
         let text = text.and_then(|text| Self::name_or_text(&text.ok()?));
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
-        let mut words = look::in_one_piece(lines)?;
-        if let Some(text) = text.filter(|_| same != Some(Match::Same)) {
-            words.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            words.painted = false;
-        }
-        let ((left, right), size) = (words.across?, words.size);
-        let (low, high) = (words.last - 0.8 * size, words.middle + 0.5 * size);
-        Some((Rect::from_points(left, low, right, high), words))
+        let own = same.is_none_or(|same| same == Match::Same);
+        let words: Vec<_> = if one && own {
+            let words = lines.into_iter().map(|line| look::in_one_piece(vec![line]));
+            words.flatten().collect()
+        } else {
+            let mut words = look::in_one_piece(lines);
+            if let (Some(words), Some(text), false) = (&mut words, text, own) {
+                words.text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                words.painted = false;
+            }
+            words.into_iter().collect()
+        };
+        let placed = |words: Words| {
+            let ((left, right), size) = (words.across?, words.size);
+            let (low, high) = (words.last - 0.8 * size, words.middle + 0.5 * size);
+            Some((Rect::from_points(left, low, right, high), words))
+        };
+        words.into_iter().filter_map(placed).collect()
     }
 
     /// What the fields in the margins of a page show, for the search for its running lines.
@@ -394,7 +433,7 @@ impl PdfDocument {
             .and_then(|page| self.resolve_object(page.as_dict()?.get("Annots")?).ok());
         let notes = notes.as_ref().and_then(Object::as_array);
         let (mut stale, mut any, mut looks, mut hidden) = (None, false, MAX_LOOKS, 0);
-        let read = |(number, note): (usize, &Object)| {
+        let read = |(number, note): (usize, &Object)| -> Option<Vec<Field>> {
             let id = note.as_reference();
             let note = self.resolve_object(note).ok()?;
             let widget = note.as_dict()?;
@@ -419,24 +458,25 @@ impl PdfDocument {
                 return None;
             }
             if typed {
-                let (place, words) = self.typed(page, widget, &place, &mut looks)?;
-                return Some(Field {
+                let words = self.typed(page, widget, &place, &mut looks).into_iter();
+                let field = |(place, words)| Field {
                     place,
                     content: None,
                     shows: Shows::Words(words),
                     note: Some(number),
-                });
+                };
+                return Some(words.map(field).collect());
             }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
-            Some(Field {
+            Some(vec![Field {
                 shows: self.shows(page, widget, &place, stale, &mut looks)?,
                 content: id.and_then(field_content),
                 place,
                 note: None,
-            })
+            }])
         };
-        let notes = notes.into_iter().flatten().enumerate().filter_map(read);
-        let fields = notes.take(MAX_FIELDS).collect();
+        let notes = notes.into_iter().flatten().enumerate();
+        let fields = notes.filter_map(read).flatten().take(MAX_FIELDS).collect();
         if !any {
             self.without_fields.lock_or_recover().insert(page);
         }

@@ -160,6 +160,13 @@ impl Beside {
         on_page_words.contains(&own)
     }
 
+    /// Whether the page prints a word at a place.
+    pub fn has_word(&self, spans: &[TextSpan], place: &Rect) -> bool {
+        let covered = self.covered(spans, place);
+        let word = |part: &Covered| text(&spans[part.run], part).contains(char::is_alphanumeric);
+        covered.iter().any(word)
+    }
+
     /// Whether a run goes on with the word of another one that ends where it begins.
     fn goes_on(&self, spans: &[TextSpan], run: usize, from: f32) -> bool {
         let (y, size) = (spans[run].bbox.y, spans[run].font_size);
@@ -803,7 +810,7 @@ fn text(run: &TextSpan, part: &Covered) -> String {
 }
 
 /// The left edges of the letters of a run and the right edge of the last one.
-fn letters(run: &TextSpan) -> Vec<f32> {
+pub(super) fn letters(run: &TextSpan) -> Vec<f32> {
     let n = run.text.chars().count();
     let sum: f32 = run.char_widths.iter().sum();
     let even = run.char_widths.len() != n || sum.is_nan() || sum <= 0.0;

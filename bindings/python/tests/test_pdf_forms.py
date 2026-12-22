@@ -764,6 +764,28 @@ def test_words_typed_onto_a_form_stand_behind_their_labels(tmp_path):
     assert read == "Application Address: 12 Mill Lane Postcode: 3 3 7 0 Town: Oslo Remarks of the office"
 
 
+def test_words_typed_between_printed_ones_stand_at_their_places(tmp_path):
+    """One note can fill several cells of a line: its writer typed blanks up to the next one."""
+    words = [HEAD, (72, 690, 10, "Order:"), (150, 690, 10, "A"), (200, 690, 10, "Y")]
+    words += [(72, 660, 10, "Town:"), (72, 630, 10, "Remarks of the office")]
+    note = (
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[108 {y} 288 {top}]/DA(/Helv 10 Tf 0 g)"
+        "/Contents({text})/AP<</N {number} 0 R>>>>"
+    )
+    notes = [
+        note.format(y=686, top=700, text="D            2P1        N", number=60),
+        note.format(y=656, top=670, text="Oslo          0150", number=61),
+    ]
+    looks = {
+        60: look(
+            "BT /F 10 Tf 2 4 Td (D            ) Tj 60 0 Td (2P1        ) Tj 50 0 Td (N) Tj ET", 180, 14
+        ),
+        61: look("BT /F 10 Tf 2 4 Td (Oslo          0150) Tj ET", 180, 14),
+    }
+    read = said(form(tmp_path / "cells.pdf", words, notes, more=looks))
+    assert read == "Application Order: D A 2P1 Y N Town: Oslo 0150 Remarks of the office"
+
+
 def test_two_boxes_laid_over_each_other_are_one(tmp_path):
     words = [HEAD, (92, 700, 10, "Adult"), (150, 700, 10, "Child"), (210, 700, 10, "Guest")]
     fields = []
