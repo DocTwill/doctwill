@@ -17928,6 +17928,16 @@ impl PdfDocument {
         base.hash(&mut hasher);
 
         if let Some(d) = font_obj.as_dict() {
+            // Modified by DocTwill: two fonts may share only if they agree in all
+            // that `FontInfo::from_dict` reads. The glyphs of a Type 3 font are
+            // drawings of its own, under a matrix of its own (§9.6.5).
+            if d.get("Subtype").and_then(Object::as_name) == Some("Type3") {
+                font_ref.hash(&mut hasher);
+            }
+            if let Some(name @ Object::Name(_)) = d.get("ToUnicode") {
+                Self::hash_pdf_object_deterministic(name, &mut hasher);
+            }
+
             // /ToUnicode stream BYTES — the decisive discriminator. The cheap
             // hash folds only this stream's reference; folding its content is
             // what stops same-named, differently-mapped fonts from colliding
@@ -17954,10 +17964,15 @@ impl PdfDocument {
             // encodings still dedup.
             if let Some(enc) = d.get("Encoding") {
                 if let Some(enc_obj) = self.resolve_indirect_for_hash(enc) {
+                    // Modified by DocTwill: a CMap of the font's own (§9.7.5.3).
+                    if matches!(enc_obj, Object::Stream { .. }) {
+                        Self::hash_pdf_object_deterministic(&enc_obj, &mut hasher);
+                        self.fold_stream_bytes(enc, &mut hasher);
+                    }
                     if let Some(enc_dict) = enc_obj.as_dict() {
                         20u8.hash(&mut hasher);
-                        if let Some(Object::Name(base)) = enc_dict.get("BaseEncoding") {
-                            base.hash(&mut hasher);
+                        if let Some(base) = enc_dict.get("BaseEncoding") {
+                            Self::hash_pdf_object_deterministic(base, &mut hasher);
                         }
                         if let Some(diffs) = enc_dict.get("Differences") {
                             if let Some(diffs_obj) = self.resolve_indirect_for_hash(diffs) {
@@ -18004,13 +18019,34 @@ impl PdfDocument {
             if let Some(fd) = d.get("FontDescriptor") {
                 if let Some(fd_obj) = self.resolve_indirect_for_hash(fd) {
                     self.fold_font_program(&fd_obj, 18, &mut hasher);
+                    // Modified by DocTwill: the other entries that count.
+                    let entries = fd_obj.as_dict();
+                    for key in [
+                        "FontName",
+                        "FontWeight",
+                        "Flags",
+                        "StemV",
+                        "Ascent",
+                        "Descent",
+                    ] {
+                        let entry = entries.and_then(|entries| entries.get(key));
+                        Self::hash_pdf_object_deterministic(
+                            entry.unwrap_or(&Object::Null),
+                            &mut hasher,
+                        );
+                    }
                 }
             }
 
-            if let Some(Object::Array(arr)) = d.get("DescendantFonts") {
+            // Modified by DocTwill: the array can be an object of its own.
+            let descendants = d
+                .get("DescendantFonts")
+                .and_then(|fonts| self.resolve_indirect_for_hash(fonts));
+            if let Some(Object::Array(arr)) = &descendants {
                 // Domain separator for the descendant section.
                 11u8.hash(&mut hasher);
                 for item in arr {
+                    Self::hash_pdf_object_deterministic(item, &mut hasher);
                     let resolved = match item {
                         Object::Reference(r) => self.load_object(*r).ok(),
                         Object::Dictionary(_) => Some(item.clone()),
