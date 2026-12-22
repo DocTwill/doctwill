@@ -67,6 +67,7 @@ pub(super) fn arrange(
         .collect();
     let mut parts = HashMap::new();
     let mut numbers = None;
+    let mut long = false;
     for name in names {
         let diagram = name.starts_with("ppt/diagrams/");
         let xml = match package::text(package, &name) {
@@ -81,8 +82,12 @@ pub(super) fn arrange(
             }
             xml => xml?,
         };
+        let short = xml.as_deref().and_then(package::shortened);
+        let mut drawn = short.is_some();
+        long |= drawn;
+        let xml = short.or(xml);
         let signs = xml.as_deref().and_then(draw_signs);
-        let mut drawn = signs.is_some();
+        drawn |= signs.is_some();
         let mut xml = signs.or(xml);
         if name.starts_with("ppt/slides/")
             && let Some(text) = &xml
@@ -180,6 +185,10 @@ pub(super) fn arrange(
             parts.insert(name, EMPTY.into());
         }
     }
+    // A program that writes placeholders in the long form does so in every part.
+    if long {
+        shorten_layouts(package, &mut parts);
+    }
     Ok(parts)
 }
 
@@ -218,6 +227,27 @@ fn slide_numbers(package: &mut Package<'_>) -> HashMap<String, String> {
     let (first, parts) = super::silent::slide_parts(package).unwrap_or_default();
     let numbers = (0..).map(|place| first.saturating_add(place).to_string());
     parts.into_iter().zip(numbers).collect()
+}
+
+/// Give the layouts and masters their placeholders in the short form.
+#[cold]
+fn shorten_layouts(package: &mut Package<'_>, parts: &mut HashMap<String, String>) {
+    let of_layout = |name: &str| {
+        name.ends_with(".xml")
+            && (name.starts_with("ppt/slideLayouts/") || name.starts_with("ppt/slideMasters/"))
+    };
+    let names = package.file_names().filter_map(|name| name.ok());
+    let names: Vec<_> = names
+        .filter(|name| of_layout(name))
+        .map(|name| name.into_owned())
+        .collect();
+    for name in names {
+        if let Ok(Some(xml)) = package::text(package, &name)
+            && let Some(short) = package::shortened(&xml)
+        {
+            parts.insert(name, short);
+        }
+    }
 }
 
 /// A slide whose fields for its number show it. The words that the file keeps for such a field are those
