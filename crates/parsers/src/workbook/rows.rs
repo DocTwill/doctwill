@@ -144,6 +144,8 @@ struct Frame<'a> {
     cost: usize,
     /// Whether each value has the name of its column.
     paired: bool,
+    /// Whether the cells of a table without names keep their places.
+    grid: bool,
     told: &'a RefCell<Told>,
 }
 
@@ -209,6 +211,7 @@ pub(super) fn passages(
             .collect(),
         cost: maker.count(name),
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
+        grid: is_grid(table),
         told,
     };
     let groups = frame.groups(maker);
@@ -216,6 +219,14 @@ pub(super) fn passages(
     for (n, (group, lines)) in groups.iter().zip(frame.shares(&groups, &under)).enumerate() {
         frame.write(maker, group, &lines, &under, n == 0);
     }
+}
+
+/// Whether a table has no names and at least half of its cells are filled, so that a value is known
+/// by its place in the row. In a form the places say nothing.
+fn is_grid(table: &Table<'_>) -> bool {
+    let cells: usize = table.lines.iter().map(|line| line.cells.len()).sum();
+    let columns = table.columns.len();
+    table.headers().is_empty() && columns > 2 && cells * 2 >= table.lines.len() * columns
 }
 
 /// The sheet and the titles of a table in one line, and the titles alone.
@@ -329,7 +340,7 @@ impl<'a> Frame<'a> {
     /// remark or a figure of its own, so that nothing says the header speaks about it.
     fn is_loose(&self, i: usize) -> bool {
         let lines = &self.table.lines;
-        let gap = |i: usize| i < lines.len() && lines[i].row > lines[i - 1].row + 1;
+        let gap = |i: usize| i < lines.len() && lines[i].at > lines[i - 1].at + 1;
         i > self.table.body
             && !self.table.headers().is_empty()
             && lines[i].cells.len() * 2 < self.table.columns.len()
@@ -448,16 +459,14 @@ impl<'a> Frame<'a> {
     ) -> (String, Vec<Place>) {
         let table = self.table;
         let (mut text, mut places) = (String::new(), Vec::with_capacity(line.cells.len()));
-        let mut named = !table.headers().is_empty() && !loose;
+        let named = !table.headers().is_empty() && !loose;
         let filled = group
             .iter()
             .filter(|&&i| cell_at(line, table.columns[i]).is_some())
             .count();
         // Most cells of the row are empty, so that the values name their columns themselves.
         let sparse = named && (self.paired || (group.len() > 3 && filled * 5 < group.len() * 2));
-        if sparse {
-            named = false;
-        }
+        let placed = self.grid || named && !sparse;
         let sheet = table.sheet;
         let pairs = table.columns.len() == 2
             && table.headers().is_empty()
@@ -474,7 +483,7 @@ impl<'a> Frame<'a> {
                     .filter(|text| text.len() <= REPEAT)
                     .unwrap_or_default(),
             };
-            if value.is_empty() && !named {
+            if value.is_empty() && !placed {
                 continue;
             }
             if value.is_empty() {
@@ -485,7 +494,7 @@ impl<'a> Frame<'a> {
                 continue;
             }
             empty = 0;
-            if !text.is_empty() || (n > 0 && named) {
+            if !text.is_empty() || (n > 0 && placed) {
                 text.push_str(if pairs && !text.ends_with(':') {
                     ": "
                 } else if pairs {

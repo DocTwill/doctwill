@@ -11,6 +11,12 @@ use std::borrow::Cow;
 /// So much text shows its encoding.
 const ENOUGH: usize = 64 << 10;
 
+/// The code page of the Macintosh for Central Europe, and its letters from 0x80 on. `encoding_rs`
+/// does not have it, `office_oxide` does.
+const CENTRAL: u16 = 10029;
+const CENTRAL_LETTERS: &str = "ÄĀāÉĄÖÜáąČäčĆćéŹźĎíďĒēĖóėôöõúĚěü†°Ę£§•¶ß®©™ę¨≠ģĮįĪ≤≥īĶ∂∑łĻļĽľĹĺŅ\
+    ņŃ¬√ńŇ∆«»…\u{a0}ňŐÕőŌ–—“”‘’÷◊ōŔŕŘ‹›řŖŗŠ‚„šŚśÁŤťÍŽžŪÓÔūŮÚůŰűŲųÝýķŻŁżĢˇ";
+
 /// The encoding of a code page (MS-XLS 2.4.52), and whether `office_oxide` knows it too. Excel 2 to 4
 /// number the pages of Windows and the Macintosh in a way of their own.
 fn known(page: u16) -> Option<(&'static Encoding, bool)> {
@@ -45,7 +51,8 @@ fn known(page: u16) -> Option<(&'static Encoding, bool)> {
 /// How the bytes of a workbook become letters.
 #[derive(Clone, Copy)]
 pub(super) struct Page {
-    encoding: &'static Encoding,
+    /// Nothing for the one that has its letters here.
+    encoding: Option<&'static Encoding>,
     /// Whether `office_oxide` reads the texts of the cells in this encoding.
     there: bool,
 }
@@ -53,7 +60,7 @@ pub(super) struct Page {
 impl Default for Page {
     fn default() -> Self {
         Self {
-            encoding: WINDOWS_1252,
+            encoding: Some(WINDOWS_1252),
             there: true,
         }
     }
@@ -75,13 +82,16 @@ impl Page {
             let start = match tag {
                 0x0042 => {
                     let page = data.first_chunk().map(|&page| u16::from_le_bytes(page));
-                    match page {
-                        // The page of a table that Excel for the Macintosh made in Poland or Hungary.
-                        Some(10029) => return Self::default(),
-                        page => match page.and_then(known) {
-                            Some((encoding, there)) => return Self { encoding, there },
-                            None => continue,
-                        },
+                    match page.and_then(known) {
+                        Some((encoding, there)) => {
+                            let encoding = Some(encoding);
+                            return Self { encoding, there };
+                        }
+                        None if page == Some(CENTRAL) => {
+                            let (encoding, there) = (None, true);
+                            return Self { encoding, there };
+                        }
+                        None => continue,
                     }
                 }
                 // LABEL, RSTRING, BOUNDSHEET, and STRING for the result of a formula
@@ -100,7 +110,7 @@ impl Page {
         match texts.is_empty() {
             true => Self::default(),
             false => Self {
-                encoding: guess_encoding(&texts),
+                encoding: Some(guess_encoding(&texts)),
                 there: false,
             },
         }
@@ -108,7 +118,14 @@ impl Page {
 
     /// The letters of these bytes.
     pub fn letters(self, bytes: &[u8]) -> String {
-        self.encoding.decode_without_bom_handling(bytes).0.into()
+        let letter = |&byte: &u8| match byte.checked_sub(0x80) {
+            None => Some(byte.into()),
+            Some(at) => CENTRAL_LETTERS.chars().nth(at.into()),
+        };
+        match self.encoding {
+            Some(encoding) => encoding.decode_without_bom_handling(bytes).0.into(),
+            None => bytes.iter().filter_map(letter).collect(),
+        }
     }
 
     /// The text that `office_oxide` was to read.
@@ -173,6 +190,16 @@ mod tests {
             assert_eq!(page.text(&raw(&bytes)), text);
             assert_eq!(page.text("Bolt 12"), "Bolt 12");
         }
+    }
+
+    #[test]
+    fn the_macintosh_of_central_europe() {
+        assert_eq!(CENTRAL_LETTERS.chars().count(), 128);
+        let bytes = b"\xfcadowno\xe6\x8d, \x84rkusz, Bolt";
+        let stream = [record(0x0042, &10029u16.to_le_bytes()), label(bytes)].concat();
+        let page = Page::of(&stream);
+        assert_eq!(page.letters(bytes), "Ładowność, Ąrkusz, Bolt");
+        assert_eq!(page.letters(b"\x80\xca\xff"), "Ä\u{a0}ˇ");
     }
 
     /// The library has read these, so nothing is read again.

@@ -7,8 +7,9 @@ use super::types::{StructChild, StructElem, StructTreeRoot, StructType};
 use crate::document::PdfDocument;
 use crate::error::Error;
 use crate::object::Object;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use std::time::Duration;
 
@@ -135,11 +136,39 @@ fn decode_pdf_text_string(bytes: &[u8]) -> String {
     }
 }
 
+/// Modified by DocTwill: an object that is looked at where it stands in another
+/// one, or where the document keeps it. A tree has an object for each paragraph
+/// and cell of a document, so none is copied to be read.
+enum Held<'a> {
+    Here(&'a Object),
+    Shared(Arc<Object>),
+}
+
+impl Held<'_> {
+    fn into_owned(self) -> Object {
+        match self {
+            Self::Here(object) => object.clone(),
+            Self::Shared(object) => Arc::unwrap_or_clone(object),
+        }
+    }
+}
+
+impl Deref for Held<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Self::Here(object) => object,
+            Self::Shared(object) => object,
+        }
+    }
+}
+
 /// Helper function to resolve an object (handles both direct objects and references).
-fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Cow<'a, Object>, Error> {
+fn resolve_object<'a>(document: &PdfDocument, obj: &'a Object) -> Result<Held<'a>, Error> {
     match obj {
-        Object::Reference(obj_ref) => document.load_object(*obj_ref).map(Cow::Owned),
-        _ => Ok(Cow::Borrowed(obj)),
+        Object::Reference(obj_ref) => document.shared_object(*obj_ref).map(Held::Shared),
+        _ => Ok(Held::Here(obj)),
     }
 }
 
@@ -260,7 +289,7 @@ fn parse_structure_tree_inner(
     if let Some(k_obj) = struct_tree_dict.get("K") {
         let k_obj = resolve_object(document, k_obj)?;
 
-        match k_obj.as_ref() {
+        match &*k_obj {
             Object::Array(arr) => {
                 // Multiple root elements
                 for elem_obj in arr {
@@ -335,7 +364,7 @@ fn structure_object<'a>(
     document: &PdfDocument,
     obj: &'a Object,
     visited: &mut HashSet<u32>,
-) -> Result<Option<Cow<'a, Object>>, Error> {
+) -> Result<Option<Held<'a>>, Error> {
     let mut value = resolve_object(document, obj)?;
     while let Some(dict) = value.as_dict() {
         if dict.get("Type").and_then(Object::as_name) != Some("OBJR") {
@@ -347,10 +376,10 @@ fn structure_object<'a>(
         if !visited.insert(reference.id) {
             return Ok(None);
         }
-        let Ok(next) = document.load_object(reference) else {
+        let Ok(next) = document.shared_object(reference) else {
             return Ok(None);
         };
-        value = Cow::Owned(next);
+        value = Held::Shared(next);
     }
     Ok(Some(value))
 }
@@ -506,7 +535,7 @@ fn parse_struct_elem(
         // Load it here while we still have the reference ID, insert into visited,
         // and short-circuit if it has already been visited.
         if let Object::Reference(r) = k_obj_raw {
-            let k_resolved = match document.load_object(*r) {
+            let k_resolved = match document.shared_object(*r) {
                 Ok(obj) => obj,
                 Err(e) => {
                     log::warn!("Failed to load /K reference {}: {}", r.id, e);
@@ -613,7 +642,7 @@ fn parse_k_children(
 
                 let child_obj = resolve_object(document, child_obj)?;
 
-                match child_obj.as_ref() {
+                match &*child_obj {
                     Object::Integer(mcid) => {
                         // Bare integer MCID — page's own content stream.
                         if parent.page != Some(ABSENT_PAGE) {
@@ -662,7 +691,7 @@ fn parse_k_children(
                             continue;
                         }
                         // Resolve indirect reference and try to parse as StructElem
-                        match document.load_object(*obj_ref) {
+                        match document.shared_object(*obj_ref) {
                             Ok(resolved) => {
                                 if let Some(child_elem) = parse_struct_elem(
                                     document,
@@ -735,7 +764,7 @@ fn parse_k_children(
                 return Ok(());
             }
             // Resolve indirect reference and try to parse as StructElem
-            match document.load_object(*obj_ref) {
+            match document.shared_object(*obj_ref) {
                 Ok(resolved) => {
                     if let Some(child_elem) = parse_struct_elem(
                         document,
@@ -1028,7 +1057,7 @@ fn resolve_mcr_scope(
         }
     };
 
-    let stm_obj = match document.load_object(stm_ref) {
+    let stm_obj = match document.shared_object(stm_ref) {
         Ok(o) => o,
         Err(e) => {
             log::debug!(
@@ -1042,7 +1071,7 @@ fn resolve_mcr_scope(
     };
 
     // For both streams and dictionaries, locate the dict-half.
-    let stream_dict: &HashMap<String, Object> = match &stm_obj {
+    let stream_dict: &HashMap<String, Object> = match &*stm_obj {
         Object::Stream { dict, .. } => dict,
         Object::Dictionary(d) => d,
         _ => {
@@ -1158,7 +1187,7 @@ mod tests {
             PdfDocument::from_bytes(pdf).unwrap()
         };
         let result = resolve_object(&doc, &obj).unwrap();
-        assert!(matches!(result, Cow::Borrowed(v) if std::ptr::eq(v, &obj)));
+        assert!(matches!(result, Held::Here(v) if std::ptr::eq(v, &obj)));
     }
 
     fn minimal_test_doc() -> PdfDocument {

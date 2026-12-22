@@ -1,5 +1,5 @@
 //! Charts in XLSX, PPTX and DOCX packages that are built part by part.
-use doctwill::{Document, Kind, Loader, Source};
+use doctwill::{Document, Kind, Loader, Room, Source, Style, Titles, passages, table_pieces};
 use std::{
     fmt::Display,
     io::{Cursor, Write},
@@ -799,11 +799,13 @@ fn a_chart_without_values_invents_none() {
         .replace("<c:v>7</c:v>", "<c:v> </c:v>");
     let nothing = space("<c:plotArea><c:lineChart/></c:plotArea>");
     let doc = workbook(&[empty, nothing]).load("empty.xlsx");
-    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. Series: Output. \
-        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n# Plan B";
+    // The names along its axis show, and the cells beside them stay empty.
+    let expected = "## Column chart: Plan\n\nChart 1, Data!C23:J38. \
+        The file stores no values for this chart. Categories: Data!$A$2:$A$3. Values: Output Data!$B$2:$B$3.\n\n\
+        | Category | Output |\n| --- | --- |\n| North |  |\n| South |  |\n\n# Plan B";
     assert!(doc.content.contains(expected), "{}", doc.content);
     assert_eq!(doc.content.matches("chart").count(), 2);
-    assert_eq!(doc.tables.len(), 2);
+    assert_eq!(doc.tables.len(), 3);
 }
 
 #[test]
@@ -1316,6 +1318,150 @@ fn a_word_chart_leaves_no_trace_in_the_text_around_it() {
         chart("Four"),
     ];
     assert_eq!(doc.content, expected.join("\n\n"));
+}
+
+/// The titles of the tables stand above them or below, all in the same way. That of a chart stands
+/// below, and the chart keeps its own line where the author wrote no title.
+#[test]
+fn tables_and_charts_in_word_have_their_own_titles() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let cell = |text: &str| format!("<w:tc>{}</w:tc>", line(text));
+    let table = |town: &str| {
+        let row = |cells: [&str; 2]| format!("<w:tr>{}</w:tr>", cells.map(cell).concat());
+        format!(
+            "<w:tbl>{}{}</w:tbl>",
+            row(["Town", "Boats"]),
+            row([town, "5"])
+        )
+    };
+    let chart = |id| format!("<w:p><w:r>{}</w:r></w:p>", drawing(CHART, id));
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let charts = [("chart", simple("Output")), ("chart", simple("Input"))];
+    let room = Room {
+        size: 1000,
+        measure: &str::len,
+        bytes: true,
+    };
+    for above in [true, false] {
+        let titled = |title: &str, table: String| match above {
+            true => line(title) + &table,
+            false => table + &line(title),
+        };
+        let body = [
+            text.clone(),
+            titled("Table 1: Boats in the north", table("Alba")),
+            titled("Table 2: Boats in the south", table("Brest")),
+            text.clone(),
+            chart(1),
+            line("Figure 1: Fish by region"),
+            text.clone(),
+            chart(2),
+            text.clone(),
+        ];
+        let doc = word(&body.concat(), &charts).load("titles.docx");
+        let own = [
+            "Table 1: Boats in the north",
+            "Table 2: Boats in the south",
+            "Figure 1: Fish by region",
+            "Column chart: Input",
+        ];
+        assert_eq!(doc.tables.len(), own.len());
+        for (at, title) in own.iter().enumerate() {
+            let pieces = table_pieces(&doc, at, &room, Style::default()).unwrap();
+            assert!(pieces[0].text.starts_with(title), "{}", pieces[0].text);
+        }
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        for (town, title) in [("Alba", own[0]), ("Brest", own[1])] {
+            let shown = all.iter().find(|p| p.text.contains(town)).unwrap();
+            assert!(shown.text.contains(title), "{}", shown.text);
+        }
+    }
+}
+
+/// "Table 1" can stand alone, with its words in the next paragraph. The table shows both above its
+/// rows, in this order, and no passage has them after it. The same holds for a title below its table.
+#[test]
+fn a_table_shows_all_of_its_title_above_its_rows() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let row = |cells: [&str; 2]| {
+        let cells = cells.map(|text| format!("<w:tc>{}</w:tc>", line(text)));
+        format!("<w:tr>{}</w:tr>", cells.concat())
+    };
+    let table = format!(
+        "<w:tbl>{}{}</w:tbl>",
+        row(["Town", "Boats"]),
+        row(["Alba", "5"])
+    );
+    let text = line("The boats were counted in spring, when all lay in the harbour.");
+    let two = [line("Table 1"), line("Boats in the north"), table.clone()].concat();
+    let below = [table, line("Table 1: Boats in the north")].concat();
+    for (body, title) in [
+        (two, "Table 1 Boats in the north"),
+        (below, "Table 1: Boats in the north"),
+    ] {
+        let doc = word(&[text.clone(), body, text.clone()].concat(), &[]).load("lines.docx");
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        let at = texts.iter().position(|text| text.contains("Alba")).unwrap();
+        assert!(texts[at].starts_with(title), "{texts:?}");
+        let later = texts[at + 1..].concat();
+        assert!(!later.contains("Boats in the north"), "{texts:?}");
+        let counted = texts.iter().filter(|text| text.contains("The boats were"));
+        assert_eq!(counted.count(), 2);
+    }
+}
+
+/// The frame of a picture is a table without text. It has no passage, so its title stays in the text.
+#[test]
+fn a_table_without_text_divides_nothing() {
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let frame = "<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>".to_owned();
+    let title = line("Figure 1: The harbour");
+    for part in [[frame.clone(), title.clone()], [title, frame]] {
+        let body = [line("All boats lay there."), part.concat(), line("In May.")].concat();
+        let doc = word(&body, &[]).load("frame.docx");
+        assert_eq!((doc.tables.len(), Titles::read(&doc).pairs.len()), (1, 1));
+        let all = passages(&doc, 160, 160, 0).unwrap();
+        let texts: Vec<_> = all.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["All boats lay there.\nFigure 1: The harbour\nIn May."]
+        );
+        let room = Room {
+            size: 1000,
+            measure: &str::len,
+            bytes: true,
+        };
+        let pieces = table_pieces(&doc, 0, &room, Style::default()).unwrap();
+        assert!(pieces.is_empty());
+    }
+}
+
+/// One chart without values that a document shows many times, each with a title.
+#[test]
+fn many_charts_without_values_and_their_titles_take_bounded_time() {
+    const MANY: usize = 20_000;
+    let plot = "<c:plotArea><c:barChart><c:barDir val=\"col\"/></c:barChart></c:plotArea>";
+    let chart = space(&format!("{}{plot}", title("Boats")));
+    let drawn = drawing(CHART, 1);
+    let shown = |n| {
+        format!("<w:p><w:r>{drawn}</w:r></w:p><w:p><w:r><w:t>Figure {n}: Boats</w:t></w:r></w:p>")
+    };
+    let body: String = (1..=MANY).map(shown).collect();
+    let doc = word(&body, &[("chart", chart)]).load("many.docx");
+    assert!(doc.tables.is_empty());
+    assert_eq!(text_of(&doc, Kind::Caption).len(), 2 * MANY);
+    // On a busy machine one slow reading says nothing.
+    let quick = |_| {
+        let start = Instant::now();
+        let titles = Titles::read(&doc);
+        let quick = start.elapsed().as_millis() < 1500;
+        // Each title stands right below its chart.
+        assert_eq!(titles.pairs.len(), MANY);
+        assert!(titles.pairs.iter().all(|pair| pair.title == pair.shown + 1));
+        quick
+    };
+    assert!((0..5).any(quick));
 }
 
 #[test]

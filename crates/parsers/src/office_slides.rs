@@ -10,6 +10,7 @@
 use super::package::{self, Edits, Package};
 use super::scene::{Cover, Family, Scene};
 use super::xml::Tags;
+use crate::picture_signs::Picture;
 use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
@@ -48,6 +49,9 @@ pub(super) struct Concealed {
     pub guessed: bool,
 }
 
+/// The changed parts of a deck, and the pictures of each slide in the order of the deck.
+type Arranged = (HashMap<String, String>, Vec<Vec<Picture>>);
+
 /// Prepare every slide part, keeping only the ones needing a change.
 /// `skipped` gets a warning for each slide too large to read, and for each one
 /// that counts as hidden because nobody can tell what of it shows.
@@ -57,7 +61,7 @@ pub(super) fn arrange(
     hidden: &mut Concealed,
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
-) -> Result<HashMap<String, String>> {
+) -> Result<Arranged> {
     let names: Vec<String> = package
         .file_names()
         .filter_map(|name| name.ok())
@@ -151,7 +155,7 @@ pub(super) fn arrange(
             let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
             let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
-            scene.part.clone_from(&name);
+            scene.enter(&name);
             let mut stage = Some((&mut scene, &mut *package));
             if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
                 let mut changed = drawn || updated.is_some();
@@ -196,7 +200,14 @@ pub(super) fn arrange(
     if long {
         shorten_layouts(package, &mut parts);
     }
-    Ok(parts)
+    let mut pages = Vec::new();
+    if !scene.pictures.is_empty()
+        && let Some((_, order)) = super::silent::slide_parts(&mut package.zip)
+    {
+        let pictures = |part| scene.pictures.get(part).cloned().unwrap_or_default();
+        pages.extend(order.iter().map(pictures));
+    }
+    Ok((parts, pages))
 }
 
 fn unclear(name: &str) -> String {
@@ -1658,8 +1669,9 @@ fn quiet(xml: &str) -> Option<(Range<usize>, String, bool)> {
 pub(super) struct Shape {
     /// Where it stands in the part.
     pub span: Range<usize>,
-    /// The number that an animation names it by.
+    /// The number that an animation names it by, and where the element with it stands.
     pub id: Option<u32>,
+    named: Range<usize>,
     /// The placeholder that it is, and its number in the layout.
     pub holder: Option<(Family, Option<u32>)>,
     /// How far it is turned, in 60,000ths of a degree, and whether it is mirrored across and over.
@@ -1676,6 +1688,8 @@ pub(super) struct Shape {
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     pub filled: bool,
+    /// Where its text stands.
+    body: Option<Range<usize>>,
     /// Where its properties as part of a slide begin, unless it is a placeholder.
     plain: Option<Range<usize>>,
     /// Whether it shows the number of its slide, and whether other words.
@@ -1731,6 +1745,7 @@ enum Role {
     Names,
     Transform,
     Title,
+    Body,
     /// A field for the number of the slide.
     Number,
     Text(bool),
@@ -1878,7 +1893,20 @@ fn slide(
     // What nobody sees was drawn with the rest and says how the slide was made.
     let from_below = count > 1 && upward(&shapes);
     if let Some((scene, package)) = stage {
-        for at in scene.unseen(package, xml, &shapes) {
+        let [unseen, pictured] = scene.look(package, xml, &shapes);
+        for at in pictured {
+            // The shared reader passes over a box without words, but not one that somebody described and
+            // that has no place for words.
+            edits.extend(shapes[at].body.clone().map(|body| (body, String::new())));
+            let named = shapes[at].named.clone();
+            let tag = &xml[named.clone()];
+            let name = tag.find(|c: char| c.is_ascii_whitespace() || "/>".contains(c));
+            if let (Some(name), false) = (name, tag.contains("descr=")) {
+                let place = named.start + name;
+                edits.push((place..place, " descr=\" \"".to_owned()));
+            }
+        }
+        for at in unseen {
             let shape = &mut shapes[at];
             match shape.kind {
                 Kind::Picture => pictures += 1,
@@ -2066,6 +2094,7 @@ fn begin(
                 *hidden = Some(value.as_deref().is_some_and(crate::visibility::flagged));
                 if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
                     shape.id = attribute("id").and_then(|id| id.trim().parse().ok());
+                    shape.named = start..end;
                 }
             }
             Role::Other
@@ -2093,6 +2122,7 @@ fn begin(
                 _ => Role::Other,
             }
         }
+        "txBody" if matches!(open[parent].role, Role::Shape { .. }) => Role::Body,
         "fld" if attribute("type").as_deref() == Some("slidenum") => Role::Number,
         "t" => Role::Text(false),
         _ => Role::Other,
@@ -2196,6 +2226,11 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
             found.edits.push((start..end, String::new()));
         }
         Role::Transform => found.positions.push((start..end, String::new())),
+        Role::Body => {
+            if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at)) {
+                shape.body = Some(start..end);
+            }
+        }
         // A group or picture suspends the outer shape just as a nested text shape does.
         Role::Title | Role::Text(true) => {
             let number = matches!(

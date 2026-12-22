@@ -5,6 +5,7 @@ mod cad;
 mod charts;
 mod data;
 mod data_tables;
+mod digest;
 mod display;
 mod dxf;
 #[cfg(test)]
@@ -20,6 +21,8 @@ mod visibility;
 mod workflows;
 pub mod worksheet;
 mod xls;
+#[doc(hidden)]
+pub mod xls_book;
 mod xls_filepass;
 mod xls_flat;
 mod xls_outline;
@@ -29,10 +32,13 @@ mod xls_records;
 pub use cad::lettering;
 pub use data::{Records, Rows};
 #[doc(hidden)]
+pub use digest::Digest;
+#[doc(hidden)]
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
 pub use pdf::page_table;
+pub use picture_signs::unread as unread_pictures;
 pub use services::Scope;
 pub use unseen::unseen;
 
@@ -40,6 +46,7 @@ mod markup;
 mod media;
 mod media_files;
 mod mend;
+mod merged_start;
 mod pdf;
 mod pdf_accents;
 mod pdf_actual;
@@ -64,6 +71,7 @@ mod pdf_lines;
 mod pdf_numbers;
 mod pdf_parts;
 mod pdf_points;
+mod pdf_raised;
 mod pdf_second;
 mod pdf_sheet;
 mod pdf_side;
@@ -71,12 +79,14 @@ mod pdf_signs;
 mod pdf_spaces;
 mod pdf_table_tags;
 mod pdf_tags;
+mod pdf_titles;
 mod pdf_torn;
 mod pdf_unseen;
 mod pdf_update;
 mod pdf_upright;
 mod pdf_wrapped;
 pub mod picture;
+mod picture_signs;
 mod pictures;
 mod powerbi;
 #[doc(hidden)]
@@ -116,9 +126,9 @@ pub use route::Route;
 pub use services::{Answer, Recognizer, Services, Tesseract};
 pub use to_png::to_png;
 
-fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> Result<()> {
+fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut services::Session) -> Result<()> {
     #[cfg(test)]
-    if bytes == b"Simulated internal reader failure" {
+    if bytes == b"Simulated internal reader failure"[..] {
         panic!("private document contents");
     }
     let options = session.options;
@@ -135,7 +145,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             | Format::Jsonl
             | Format::Xml
     ) {
-        if session.services.encoding.is_none()
+        let bytes = Vec::from(bytes);
+        let text = if session.services.encoding.is_none()
             && let Some((name, le)) = route::utf32_bom(&bytes)
         {
             out.field("encoding", name);
@@ -214,7 +225,8 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
                 decoded
             };
             text_damage::gaps(out, decoded)
-        }
+        };
+        text.into()
     } else {
         bytes
     };
@@ -223,24 +235,14 @@ fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut services::Session) -> 
             powerbi::parse(out, &bytes, options.location_markers, false)?;
         }
         Format::Dxf | Format::Dwg => {
-            cad::parse(out, bytes, session.services.encoding.as_deref())?;
+            cad::parse(out, bytes.into(), session.services.encoding.as_deref())?;
             if session.ocr() {
                 media::linked(out, session);
             }
         }
-        Format::Pdf => pdf::parse(out, bytes, session)?,
+        Format::Pdf => pdf::parse(out, bytes.into(), session)?,
         f if f.is_picture() => media::standalone(out, session, &bytes)?,
-        Format::Docx
-        | Format::Pptx
-        | Format::Xlsx
-        | Format::Xlsm
-        | Format::Doc
-        | Format::Ppt
-        | Format::Pps
-        | Format::Xls
-        | Format::Odt
-        | Format::Odp
-        | Format::Ods => office::parse(out, bytes, session).map_err(|error| {
+        f if office::reads(f) => office::parse(out, bytes, session).map_err(|error| {
             // All Office streams come from the bytes already in memory.
             // A failed checksum or decompression is a document error.
             match error {

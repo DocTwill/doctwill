@@ -5,6 +5,15 @@ const SHORTEST: usize = 6;
 /// Words with fewer characters than this are no gain when they go.
 const GAIN: usize = 4;
 
+/// The names, with `…` for the words that each has in common with the one before it: those at its
+/// start and, with `ends`, also those that both end with.
+pub fn brief_names(names: &[&str], ends: bool) -> Vec<String> {
+    let words = names.iter().map(|name| name.split_whitespace().collect());
+    let words: Vec<Vec<_>> = words.collect();
+    let name = |i: usize| brief(&words[i], if i > 0 { &words[i - 1] } else { &[] }, ends);
+    (0..words.len()).map(name).collect()
+}
+
 /// Column names that together have room, by `fits`. Where they need more, `…` stands for the words
 /// that a name has in common with the name before it: first those at its start, as in `2023 / Plan`
 /// and `… Actual`, then also those at its end. If that is not enough, the longest names end early.
@@ -14,13 +23,9 @@ pub fn shorter_names(names: &[&str], fits: impl Fn(&[String]) -> bool) -> Option
     if fits(&own) {
         return Some(own);
     }
-    let words: Vec<Vec<_>> = (names.iter())
-        .map(|name| name.split_whitespace().collect())
-        .collect();
     let mut short = Vec::new();
     for ends in [false, true] {
-        let name = |i: usize| brief(&words[i], if i > 0 { &words[i - 1] } else { &[] }, ends);
-        short = (0..words.len()).map(name).collect();
+        short = brief_names(names, ends);
         if fits(&short) {
             return Some(short);
         }

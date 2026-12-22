@@ -55,7 +55,8 @@ def look(draw, width, height=16):
 
 
 def lines(path):
-    return [line for line in doctwill.load(path).content.splitlines() if line.strip()]
+    """The lines of the Markdown. One that begins with a box is an item of a list."""
+    return [line.removeprefix("- ") for line in doctwill.load(path).content.splitlines() if line.strip()]
 
 
 @pytest.mark.parametrize(

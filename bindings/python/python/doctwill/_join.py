@@ -19,7 +19,7 @@ import re
 import unicodedata
 
 from ._beside import beside, cut, headless, paragraphs, titles
-from ._index import _ADDRESS
+from ._index import _ADDRESS, heading_text
 from ._line_budget import LineBudget
 from ._merged import title_lines
 from ._native import count_tokens
@@ -69,7 +69,8 @@ def join(graph, chunks, max_size, measure):
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
     out, lines, told = [], [], set()
-    area_of_last = previous = None
+    # The heading line of the last part, and its slide: each slide begins with its title, below an empty line.
+    area_of_last = previous = named = None
     budget = LineBudget(measure, max_size)
 
     def finish():
@@ -80,9 +81,15 @@ def join(graph, chunks, max_size, measure):
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
     for n, (chunk, area, head, announced) in enumerate(parts):
         if area is not None and area == area_of_last:
-            extra = _rest(chunk.text, area, lines[0], previous, head, told)
+            if named is None:
+                named = _last_names(lines[0]) if area[0] == "part" else ""
+            slide = chunk.sources[0].get("slide")
+            extra = _rest(chunk.text, area, lines[0], previous == (head, slide) and head, told, named)
+            if slide != previous[1]:
+                extra = f"\n{extra}"
             # Titles leave the passage where the text below them fits below them, but not here.
-            text = _rest(parts[n + 1][0].text, area, "", head, parts[n + 1][2], told) if announced else ""
+            below = parts[n + 1] if announced else None
+            text = _rest(below[0].text, area, "", below[2] == head and head, told) if below else ""
             leaves = (
                 announced
                 and measure(f"{chunk.text}\n{text}") <= max_size
@@ -97,6 +104,7 @@ def join(graph, chunks, max_size, measure):
                 lines.append(extra)
                 if area[0] == "part":
                     told.update(title_lines(extra))
+                    named = _last_names(extra) or named
                 for key, source in zip(chunk.block_ids, chunk.sources, strict=True):
                     if key not in seen:
                         seen.add(key)
@@ -109,13 +117,14 @@ def join(graph, chunks, max_size, measure):
                         sources[0] = {**sources[0], "last_row": chunk.sources[0]["last_row"]}
                 else:
                     rows = None
-                previous = head
+                previous = head, chunk.sources[-1].get("slide")
                 continue
         finish()
         out.append(chunk)
-        area_of_last, previous = area, head
+        area_of_last, previous = area, (head, chunk.sources[-1].get("slide"))
         lines = [chunk.text]
         told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
+        named = None
         budget.clear()
     finish()
     for i, chunk in enumerate(out):
@@ -181,16 +190,23 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
-    whole = " › ".join(reversed(path))
-    if "\n" in whole:
-        return next((x for x in (whole, *path) if chunk.text.startswith(x + "\n")), None)
-    line, newline, _ = chunk.text.partition("\n")
-    return line if newline and (line == whole or line in path) else None
+    whole, text = " › ".join(reversed(path)), heading_text(chunk.text)
+    head = next((x for x in (whole, *path) if text.startswith(x + "\n")), None)
+    return head and chunk.text[: len(chunk.text) - len(text) + len(head)]
 
 
-def _rest(text, area, first, previous, head, told):
-    """The text of the next part without the leading context that the passage gives already. `told` are the titles over
-    the whole width of a table that stand in the passage: they name the rows below them up to the next one."""
+def _last_names(text):
+    """The line above the last rule line of the Markdown tables in a text, which names the columns of the rows at its
+    end, or ""."""
+    at = text.rfind("\n| --- |")
+    return text[text.rfind("\n", 0, at) + 1 : at] if at > 0 else ""
+
+
+def _rest(text, area, first, head, told, named=""):
+    """The text of the next part without the leading context that the passage gives already: `head` is its heading line
+    where the part above has the same one. `told` are the titles over the whole width of a table that stand in the
+    passage: they name the rows below them up to the next one. `named` is the line with the names of the columns of its
+    last rows: the part of another group of columns keeps its own, below an empty line, which ends the rows above."""
     if area[0] == "part":
         lines = text.split("\n")
         # Parts of one table repeat its heading and header. Stop after a Markdown rule: a data row
@@ -200,8 +216,12 @@ def _rest(text, area, first, previous, head, told):
         while same < min(len(lines), len(shown)) - 1 and lines[same] == shown[same]:
             same += 1
             if _RULE.fullmatch(shown[same - 1].strip()):
+                if named and same > 1 and shown[same - 2] != named:
+                    same -= 2
                 break
+        if same + 1 < len(lines) and lines[same].startswith("|") and _RULE.fullmatch(lines[same + 1].strip()):
+            return "\n".join(["", *lines[same:]])
         while same < len(lines) - 1 and lines[same] in told:
             same += 1
         return "\n".join(lines[same:])
-    return headless(text, head) if head == previous else text
+    return headless(text, head) if head else text

@@ -3,7 +3,7 @@ use crate::{
     picture,
     pictures::{self, Page, png},
 };
-use doctwill_core::{Builder, Error, Format, Kind, Result, Source};
+use doctwill_core::{Builder, Document, Error, Format, Kind, Result, Source, Table};
 use image::{DynamicImage, metadata::Orientation};
 use std::ops::Range;
 
@@ -418,8 +418,7 @@ pub(crate) fn drawn(
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
-    let cut =
-        (session.cut).get_or_insert_with(|| package.as_deref().and_then(crate::office_cut::cut));
+    let cut = (session.cut).get_or_insert_with(|| crate::office_cut::cut(package.as_ref()?.view()));
     if cut.as_ref().is_none_or(|cut| cut.pictures.contains(&key)) {
         let crop = cut.as_ref().and_then(|cut| cut.crops.get(&key));
         let left = crop.map(|crop| read(Some(*crop))).transpose()?.flatten();
@@ -564,6 +563,8 @@ fn pdf_text(
         data,
         out.limits,
     )?;
+    inner.table_style = out.table_style;
+    inner.include_table_cells = out.include_table_cells;
     match crate::pdf::parse(&mut inner, data.to_vec(), &mut session) {
         Ok(()) => (),
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
@@ -574,36 +575,49 @@ fn pdf_text(
     if inner.doc.metadata.fields.get("page_count") != Some(&serde_json::Value::from(1u64)) {
         return Ok(());
     }
+    let mut tables = std::mem::take(&mut inner.doc.tables).into_iter().peekable();
     let doc = &inner.doc;
-    let mut table = String::new();
-    for block in &doc.blocks {
-        let text = doc
-            .content
-            .get(block.start..block.end)
-            .unwrap_or_default()
-            .trim();
-        let row = matches!(block.kind, Kind::Table | Kind::TableHeader | Kind::TableRow);
-        if row {
-            if !table.is_empty() {
-                table.push('\n');
-            }
-            table.push_str(text);
+    let mut next = 0;
+    while let Some(block) = doc.blocks.get(next) {
+        if let Some(table) = tables.next_if(|table| table.start_block == next) {
+            next = table.end_block.max(next + 1);
+            recorded(out, doc, table, source)?;
             continue;
         }
-        if !table.is_empty() {
-            out.block(
-                &std::mem::take(&mut table),
-                Kind::Table,
-                source.clone(),
-                None,
-            )?;
-        }
-        if !text.is_empty() {
+        let text = (doc.content.get(block.start..block.end)).unwrap_or_default();
+        let text = text.trim();
+        if block.kind == Kind::Table {
+            // A page keeps such a table as text. Every other document has a record of each.
+            doctwill_renderers::grid(out, &crate::pdf::rows(text), Vec::new(), source.clone())?;
+        } else if !text.is_empty() {
             out.block(text, block.kind, source.clone(), block.level)?;
         }
+        next += 1;
     }
-    if !table.is_empty() {
-        out.block(&table, Kind::Table, source.clone(), None)?;
+    Ok(())
+}
+
+/// A table of the document inside a picture, with its record.
+fn recorded(out: &mut Builder, doc: &Document, mut table: Table, source: &Source) -> Result<()> {
+    let first = out.doc.blocks.len();
+    let blocks = (doc.blocks.get(table.start_block..table.end_block)).unwrap_or_default();
+    let mut at = None;
+    for block in blocks {
+        match at {
+            // Whatever stands between two rows.
+            Some(at) => out.append(doc.content.get(at..block.start).unwrap_or("\n"))?,
+            None if !out.doc.content.is_empty() => out.append("\n\n")?,
+            None => (),
+        }
+        let start = out.start_block()?;
+        out.append((doc.content.get(block.start..block.end)).unwrap_or_default())?;
+        out.finish_block(start, block.kind, source.clone(), block.level)?;
+        at = Some(block.end);
+    }
+    if !blocks.is_empty() {
+        table.source = source.clone();
+        (table.start_block, table.end_block) = (first, out.doc.blocks.len());
+        out.doc.tables.push(table);
     }
     Ok(())
 }

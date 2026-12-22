@@ -3,8 +3,8 @@
 //! the text of the part that is left, or none where that part cannot be told.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Cursor;
 
+use crate::office::joined::View;
 use roxmltree::Node;
 use zip::ZipArchive;
 
@@ -52,8 +52,8 @@ pub(crate) fn both(a: Option<Crop>, b: Option<Crop>) -> Option<Crop> {
 /// The metafiles that some place of the package crops or draws at no size. `None` when a
 /// part that shows pictures, or such a picture, cannot be read: then the file cannot say,
 /// and no metafile of it gives its text.
-pub(crate) fn cut(package: &[u8]) -> Option<Cut> {
-    let mut zip = ZipArchive::new(Cursor::new(package)).ok()?;
+pub(crate) fn cut(package: View<'_>) -> Option<Cut> {
+    let mut zip = ZipArchive::new(package).ok()?;
     let mut parts = Vec::new();
     for name in zip.file_names() {
         let name = name.ok()?;
