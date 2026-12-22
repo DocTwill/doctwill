@@ -39,7 +39,7 @@ use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
 use shape::{bands, cells, corners, count_cells, on, outline, Area, Clip, Grid, Point, Shape};
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -63,8 +63,8 @@ const BAND: f32 = 3.0;
 const DEPTH: usize = 32;
 /// Comparisons for one page, so that no drawing takes more than a fraction of
 /// a second. Text that is not told from its ground by then is taken out. The
-/// largest of 3,468 public pages needs a seventh of them.
-const PATIENCE: usize = 50_000_000;
+/// largest page seen, of a printed magazine, needs 240 million of them.
+const PATIENCE: usize = 400_000_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
 /// An outline with more points is first reduced to those near a text.
@@ -309,11 +309,20 @@ struct Property {
     id: Option<i64>,
 }
 
+/// The widths of the glyphs of a font, where the file does not give them for
+/// the codes of the text.
+enum Widths {
+    Text(HashMap<String, f32>),
+    Codes([f32; 256]),
+}
+
 /// The resources that names in a content stream stand for.
 struct Scope {
     resources: Object,
     outer: Option<Rc<Scope>>,
+    parts: RefCell<HashMap<&'static str, Rc<Object>>>,
     fonts: OnceCell<HashMap<String, Arc<FontInfo>>>,
+    widths: RefCell<HashMap<String, Option<Rc<Widths>>>>,
     drawn: OnceCell<HashMap<String, ObjectRef>>,
     spaces: RefCell<HashMap<String, Space>>,
     looks: RefCell<HashMap<String, Look>>,
@@ -325,12 +334,25 @@ impl Scope {
         Self {
             resources,
             outer,
+            parts: RefCell::default(),
             fonts: OnceCell::new(),
+            widths: RefCell::default(),
             drawn: OnceCell::new(),
             spaces: RefCell::default(),
             looks: RefCell::default(),
             properties: RefCell::default(),
         }
+    }
+
+    /// One of the dictionaries of the resources. It can hold thousands of
+    /// names, so it is read only once.
+    fn part(&self, doc: &PdfDocument, key: &'static str) -> Rc<Object> {
+        if let Some(known) = self.parts.borrow().get(key) {
+            return Rc::clone(known);
+        }
+        let found = Rc::new(entry(doc, &self.resources, key).unwrap_or(Object::Null));
+        self.parts.borrow_mut().insert(key, Rc::clone(&found));
+        found
     }
 
     fn fonts(&self, doc: &PdfDocument) -> &HashMap<String, Arc<FontInfo>> {
@@ -340,6 +362,17 @@ impl Scope {
             let _ = doc.load_fonts(&self.resources, &mut loaded);
             loaded.get_font_set().into_iter().collect()
         })
+    }
+
+    fn widths(&self, name: &str, font: &FontInfo) -> Option<Rc<Widths>> {
+        if let Some(known) = self.widths.borrow().get(name) {
+            return known.clone();
+        }
+        let codes = || font.substitute_widths().map(Widths::Codes);
+        let found = font.widths_by_text().map(Widths::Text);
+        let found = found.or_else(codes).map(Rc::new);
+        self.widths.borrow_mut().insert(name.into(), found.clone());
+        found
     }
 
     fn drawn(&self, doc: &PdfDocument, name: &str) -> Option<ObjectRef> {
@@ -366,9 +399,13 @@ impl Scope {
             "DeviceRGB" | "CalRGB" => Space::Rgb,
             "DeviceCMYK" => Space::Cmyk,
             "Pattern" => Space::Pattern,
-            _ => entry(doc, &self.resources, "ColorSpace")
-                .and_then(|spaces| space(doc, spaces.as_dict()?.get(name)?))
-                .unwrap_or(Space::Gray),
+            _ => {
+                let spaces = self.part(doc, "ColorSpace");
+                let given = spaces.as_dict().and_then(|spaces| spaces.get(name));
+                given
+                    .and_then(|given| space(doc, given))
+                    .unwrap_or(Space::Gray)
+            }
         };
         self.spaces.borrow_mut().insert(name.into(), found.clone());
         found
@@ -378,8 +415,7 @@ impl Scope {
         if let Some(known) = self.looks.borrow().get(name) {
             return *known;
         }
-        let states = entry(doc, &self.resources, "ExtGState");
-        let state = states.and_then(|states| entry(doc, &states, name));
+        let state = entry(doc, &self.part(doc, "ExtGState"), name);
         let value = |key| entry(doc, state.as_ref()?, key);
         let mode = value("BM").and_then(|mode| match mode {
             Object::Array(modes) => modes.first()?.as_name().map(str::to_owned),
@@ -413,7 +449,13 @@ impl Scope {
             None => name(operands).map(|name| Object::Name(name.into())),
         };
         let found = list.map_or_else(Property::default, |list| {
-            let resources = Some(&self.resources);
+            // Only the entry that is meant.
+            let all = self.part(doc, "Properties");
+            let own = |name: &str| Some((name.to_owned(), all.as_dict()?.get(name)?.clone()));
+            let own = list.as_name().and_then(own).into_iter().collect();
+            let own = HashMap::from([("Properties".to_owned(), Object::Dictionary(own))]);
+            let resources = &Object::Dictionary(own);
+            let resources = Some(resources);
             let dict = resolve_bdc_properties(&list, resources, Some(doc)).unwrap_or_default();
             let off = doc.default_off();
             Property {
@@ -512,6 +554,7 @@ fn form_content(doc: &PdfDocument, form: &Object, id: ObjectRef) -> Option<Arc<V
 #[derive(Clone)]
 struct Type {
     font: Option<Arc<FontInfo>>,
+    widths: Option<Rc<Widths>>,
     /// Where a font is named that draws its glyphs (9.6.4).
     drawn: Option<Rc<(Rc<Scope>, String)>>,
     size: f32,
@@ -525,10 +568,11 @@ struct Type {
 impl Type {
     fn select(&mut self, doc: &PdfDocument, scope: &Rc<Scope>, name: &str) {
         let mut scope = Some(scope);
-        (self.font, self.drawn) = (None, None);
+        (self.font, self.widths, self.drawn) = (None, None, None);
         while let Some(here) = scope {
             if let Some(font) = here.fonts(doc).get(name) {
                 self.font = Some(Arc::clone(font));
+                self.widths = here.widths(name, font);
                 if font.subtype == "Type3" {
                     self.drawn = Some(Rc::new((Rc::clone(here), name.to_owned())));
                 }
@@ -546,8 +590,8 @@ impl Type {
     fn coloured(&self, doc: &PdfDocument) -> bool {
         let read = || {
             let (scope, name) = &**self.drawn.as_ref()?;
-            let fonts = entry(doc, &scope.resources, "Font")?;
-            let glyphs = entry(doc, &entry(doc, &fonts, name)?, "CharProcs")?;
+            let font = entry(doc, &scope.part(doc, "Font"), name)?;
+            let glyphs = entry(doc, &font, "CharProcs")?;
             let mut glyphs: Vec<_> = glyphs.as_dict()?.iter().collect();
             glyphs.sort_unstable_by_key(|(name, _)| *name);
             Some(glyphs.iter().take(8).any(|(_, glyph)| {
@@ -573,10 +617,18 @@ impl Type {
         glyph.code == b" " || self.text(glyph).is_some_and(white)
     }
 
+    /// The widths of a simple font.
+    fn table(&self) -> Option<&[f32; 256]> {
+        match self.widths.as_deref() {
+            Some(Widths::Codes(table)) => Some(table),
+            _ => self.font.as_deref().map(FontInfo::get_byte_to_width_table),
+        }
+    }
+
     /// Where the text of an operator begins and ends, and where it stops the
     /// pen. The font has one byte for each glyph and writes to the right.
     fn measure(&self, operands: &[u8], font: Option<&FontInfo>) -> Extent {
-        let widths = font.map(FontInfo::get_byte_to_width_table);
+        let widths = self.table();
         let unit = self.size * font.map_or(0.001, |font| font.font_matrix_a);
         let mut found = Extent::default();
         let mut pen = 0.0;
@@ -636,7 +688,7 @@ impl Type {
         let stretch = if vertical { 1.0 } else { self.stretch };
         let unit = self.size * font.map_or(0.001, |font| font.font_matrix_a);
         let simple = font.filter(|font| font.subtype != "Type0");
-        let widths = simple.map(FontInfo::get_byte_to_width_table);
+        let widths = simple.and_then(|_| self.table());
         let (mut pen, mut shift) = (0.0, 0.0);
         for piece in pieces(operands) {
             let text = match piece {
@@ -670,7 +722,7 @@ impl Type {
                     for (value, length) in TextCharIter::new(&text, Some(font)) {
                         let width = match vertical {
                             true => font.vertical_for_code(value, length).w1y,
-                            false => advance(font, value, length),
+                            false => self.advance(font, value, length),
                         };
                         write(value, &text[at..at + length], width);
                         at += length;
@@ -686,22 +738,31 @@ impl Type {
         }
         pen
     }
-}
 
-/// The width of a glyph of a composite font. Where the file gives none, a
-/// viewer takes 1000 (9.7.4.3), and the library what most letters have.
-fn advance(font: &FontInfo, code: u16, length: usize) -> f32 {
-    if !font.has_explicit_dw {
-        let id = match &font.code_to_cid {
-            Some(map) => map.cid_for_width(code, length).unwrap_or(0),
-            None => code,
+    /// The width of a glyph of a composite font. Where the file gives none, a
+    /// viewer takes 1000 (9.7.4.3), and the library what most letters have.
+    fn advance(&self, font: &FontInfo, code: u16, length: usize) -> f32 {
+        let other = match font.has_explicit_dw {
+            true => font.cid_default_width,
+            false => 1000.0,
         };
-        let widths = font.cid_widths.as_ref();
-        if widths.is_none_or(|widths| !widths.contains_key(&id)) {
-            return 1000.0;
+        if let Some(Widths::Text(widths)) = self.widths.as_deref() {
+            let text = font.composite_text(code.into(), length);
+            let width = text.and_then(|text| widths.get(&text).copied());
+            return width.unwrap_or(other);
         }
+        if !font.has_explicit_dw {
+            let id = match &font.code_to_cid {
+                Some(map) => map.cid_for_width(code, length).unwrap_or(0),
+                None => code,
+            };
+            let widths = font.cid_widths.as_ref();
+            if widths.is_none_or(|widths| !widths.contains_key(&id)) {
+                return other;
+            }
+        }
+        font.width_for_code(code, length)
     }
-    font.width_for_code(code, length)
 }
 
 /// Where a text lies on its line.
@@ -773,6 +834,7 @@ impl State {
     fn new(page: Area) -> Self {
         let kind = Type {
             font: None,
+            widths: None,
             drawn: None,
             size: 0.0,
             after: 0.0,
@@ -847,6 +909,20 @@ enum Show {
     Spaced(f32, f32),
 }
 
+/// A letter that a clip may cut.
+struct Letter {
+    code: SmallVec<[u8; 4]>,
+    text: Option<String>,
+    /// Two of its nine points.
+    ends: [Point; 2],
+    /// The runs that paint it at this place, and where it stands in them.
+    copies: SmallVec<[(usize, usize); 2]>,
+    /// Which of its points one of the clips leaves.
+    cut: u16,
+    /// The same after words are made whole.
+    shown: u16,
+}
+
 /// What one text-showing operator shows.
 struct Run {
     frame: usize,
@@ -869,7 +945,7 @@ struct Run {
     /// The same as the clip leaves it, before words are made whole. None for
     /// text that no clip cuts.
     cut: Option<Vec<u16>>,
-    /// Another run at the same place gives the letters of this one.
+    /// Other runs at the same place give all letters that this one loses.
     copy: bool,
     /// Not painted: the text layer of a scan, or hidden text.
     layer: bool,
@@ -880,30 +956,6 @@ struct Run {
 }
 
 impl Run {
-    /// Whether another run with the same operands paints the same letters at
-    /// the same place. Two fonts of one name may give them other letters.
-    fn repeats(&self, other: &Run, operands: &[u8]) -> bool {
-        let (a, b) = (&self.matrix, &other.matrix);
-        let close = |a: f32, b: f32, by: f32| (a - b).abs() <= by;
-        let letters = |kind: &Type| {
-            let mut letters = Vec::new();
-            kind.write(operands, |glyph| letters.push(kind.text(&glyph)));
-            letters.into_iter().collect::<Option<Vec<_>>>()
-        };
-        let font = match (&self.kind.font, &other.kind.font) {
-            (Some(font), Some(other)) if Arc::ptr_eq(font, other) => true,
-            _ => letters(&self.kind).is_some_and(|text| Some(text) == letters(&other.kind)),
-        };
-        let line = (a.c * a.c + a.d * a.d).sqrt();
-        let same = [(a.a, b.a), (a.b, b.b), (a.c, b.c), (a.d, b.d)];
-        font && self.count == other.count
-            && self.layer == other.layer
-            && close(self.em, other.em, 0.01 * self.em.abs())
-            && same.iter().all(|(a, b)| close(*a, *b, 0.01 * line))
-            && close(a.e, b.e, 0.05 * self.size())
-            && close(a.f, b.f, 0.05 * self.size())
-    }
-
     /// The height of the font on the page.
     fn size(&self) -> f32 {
         let at = &self.matrix;
@@ -935,22 +987,32 @@ impl Run {
         }
         // Where words start: after a space or a gap, and at each letter of a
         // script without spaces or of a font that does not tell its letters.
-        let mut starts = Vec::new();
+        let (mut starts, mut signs) = (Vec::new(), Vec::new());
         let (mut end, mut alone) = (0.0, true);
         self.kind.write(operands, |glyph| {
             let parts = |c: char| c.is_whitespace() || !spaced_script(c);
             let text = self.kind.text(&glyph);
-            let single = text.is_none_or(|text| text.contains(parts));
+            let single = text.as_ref().is_none_or(|text| text.contains(parts));
             let gap = (glyph.pen - end).abs() > 0.3 * self.em.abs();
-            if alone || single || gap {
-                starts.push(starts.len());
-            } else {
-                starts.push(starts[starts.len() - 1]);
-            }
+            starts.push(alone || single || gap);
+            signs.push(text.filter(|text| !text.contains(char::is_alphanumeric)));
             (end, alone) = (glyph.pen + glyph.width, single);
         });
-        for word in starts.chunk_by(|a, b| a == b) {
-            let word = word[0]..word[0] + word.len();
+        // A row of dots from a word to the next column is no part of the word.
+        let mut at = 0;
+        for row in signs.chunk_by(|a, b| a.is_some() && a == b) {
+            if row.len() > 3 {
+                starts[at] = true;
+                if let Some(next) = starts.get_mut(at + row.len()) {
+                    *next = true;
+                }
+            }
+            at += row.len();
+        }
+        at = 0;
+        for word in starts.chunk_by(|_, next| !next) {
+            let word = at..at + word.len();
+            at = word.end;
             let shown = points[word.clone()].iter().filter(|p| shows(p)).count();
             let most = shown * 2 > word.len();
             if fill || !most {
@@ -1045,6 +1107,8 @@ struct Walk<'d> {
     met: SmallVec<[(Colour, usize, bool); 8]>,
     /// Strips too thin to be a paint.
     strips: Vec<(Area, Mark)>,
+    /// The last line that was drawn alone.
+    line: Area,
     /// The paints, those among them that may be a picture, and the runs that
     /// lie in each cell of the page. The runs come in when they are asked for,
     /// `known` of them so far.
@@ -1077,6 +1141,7 @@ impl<'d> Walk<'d> {
             paints: Vec::new(),
             met: SmallVec::new(),
             strips: Vec::new(),
+            line: Area::NONE,
             painted: Grid::default(),
             pictures: Grid::default(),
             written: Grid::default(),
@@ -1339,6 +1404,8 @@ impl<'d> Walk<'d> {
                     false => marks[1],
                 };
                 self.paint(Shape::new(bands(&lines, width), false), mark, state);
+            } else if strokes && !state.dashed && path.len() < 80 {
+                self.hatch(&outline(path, &matrix), width, marks[1], state);
             }
         }
         if let Some(even_odd) = clip {
@@ -1741,6 +1808,26 @@ impl<'d> Walk<'d> {
         })
     }
 
+    /// Lines that lie side by side from one height to another, or from one side
+    /// to another, are the strips of a shading.
+    fn hatch(&mut self, lines: &[Vec<Point>], width: f32, mark: Mark, state: &State) {
+        let [line] = lines else { return };
+        let &[a, b] = &line[..] else { return };
+        let across = usize::from(a[1] == b[1]);
+        if a[across] != b[across] {
+            return;
+        }
+        let mut area = Area::around([a, b]);
+        area.0[across] -= width / 2.0;
+        area.0[across + 2] += width / 2.0;
+        let last = std::mem::replace(&mut self.line, area);
+        let near = |i: usize| (area.0[i] - last.0[i]).abs();
+        let moved = near(across);
+        if near(1 - across) < 1.0 && near(3 - across) < 1.0 && moved > 0.0 && moved <= width + 0.1 {
+            self.strips.push((area.common(&state.clip.area), mark));
+        }
+    }
+
     /// Whether text stands out from strips that cover most of its place. Old
     /// printer drivers draw a shading in this way.
     fn striped(&self, core: &Area, marks: &[Mark]) -> bool {
@@ -1901,57 +1988,107 @@ impl<'d> Walk<'d> {
     }
 
     /// A page that is painted in parts, each through a clip of its own, holds
-    /// the text on the border once for each part. What one of the copies shows
-    /// is seen, so they are judged together, and one keeps the letters. Here
-    /// words are not made whole: a later paint may hide the rest of them.
+    /// the text on the border once for each part, or only the letters that the
+    /// part meets. What one of the copies shows is seen, so the copies of a
+    /// letter are judged together, and one keeps it. Here words are not made
+    /// whole: a later paint may hide the rest of them.
     fn join_copies(&mut self) {
-        let mut copies: BTreeMap<_, Vec<usize>> = BTreeMap::new();
-        for (index, run) in self.runs.iter().enumerate() {
-            if run.cut.iter().flatten().any(|points| *points > 0) {
-                let (step, at) = (0.1 * run.size(), &run.matrix);
-                let place = [at.e, at.f].map(|at| (at / step).round() as i32);
-                let copies = copies.entry((place, self.operands(run)));
-                copies.or_default().push(index);
-            }
+        let shows = |points: u16| points.count_ones() >= ENOUGH;
+        let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
+        // The runs that a clip cuts, and their letters.
+        let mut texts = Vec::new();
+        let cut = || self.runs.iter().map(|run| run.cut.as_deref());
+        if cut().flatten().flatten().all(|points| *points == 0) {
+            return;
         }
-        let shows = |points: &u16| points.count_ones() >= ENOUGH;
-        let shown = |run: &Run| run.points.iter().flatten().filter(|p| shows(p)).count();
-        let mut joined = Vec::new();
-        for mut rest in copies.into_values() {
-            while let [first, _, ..] = rest[..] {
-                if !self.may(4 * rest.len()) {
-                    return;
-                }
-                let first = &self.runs[first];
-                let (same, others): (Vec<_>, _) = rest
-                    .into_iter()
-                    .partition(|copy| self.runs[*copy].repeats(first, self.operands(first)));
-                rest = others;
-                let mut points = vec![0; first.count];
-                let add = |points: &mut [u16], more: &Option<Vec<u16>>| {
-                    let pairs = points.iter_mut().zip(more.iter().flatten());
-                    pairs.for_each(|(points, more)| *points |= more);
+        for (index, cut) in cut().enumerate() {
+            let (Some(cut), run) = (cut, &self.runs[index]) else {
+                continue;
+            };
+            let reach = 0.05 * run.size();
+            let mut text = Vec::with_capacity(run.count);
+            run.kind.write(self.operands(run), |glyph| {
+                let spots = run.spots(&glyph);
+                let new = Letter {
+                    code: SmallVec::from_slice(glyph.code),
+                    text: run.kind.text(&glyph),
+                    ends: [spots[0], spots[8]],
+                    copies: SmallVec::new(),
+                    cut: 0,
+                    shown: 0,
                 };
-                let copies = || same.iter().map(|copy| &self.runs[*copy]);
-                copies().for_each(|copy| add(&mut points, &copy.cut));
-                first.complete(self.operands(first), &mut points, false);
-                copies().for_each(|copy| add(&mut points, &copy.points));
-                joined.push((same, points));
-            }
+                let repeats = |known: &Letter| {
+                    let other = &self.runs[known.copies[0].0];
+                    let font = match (&run.kind.font, &other.kind.font) {
+                        (Some(font), Some(other)) => Arc::ptr_eq(font, other),
+                        _ => false,
+                    };
+                    let same = font && known.code == new.code;
+                    let mut ends = known.ends.iter().zip(&new.ends);
+                    (same || known.text.is_some() && known.text == new.text)
+                        && run.layer == other.layer
+                        && ends.all(|(a, b)| (0..2).all(|i| (a[i] - b[i]).abs() <= reach))
+                };
+                let [x, y] = spots[4];
+                let around = [[x - reach, y - reach], [x + reach, y + reach]];
+                let known = cells(self.page, Area::around(around))
+                    .flat_map(|(cell, _)| places.at(cell))
+                    .take_while(|_| self.may(1))
+                    .find(|known| repeats(&letters[*known]));
+                let letter = known.unwrap_or(letters.len());
+                if known.is_none() {
+                    letters.push(new);
+                    let place = Area::around([spots[4]]);
+                    cells(self.page, place).for_each(|(cell, _)| places.add(cell, letter));
+                }
+                letters[letter].copies.push((index, text.len()));
+                letters[letter].cut |= cut[text.len()];
+                text.push(letter);
+            });
+            texts.push((index, text));
         }
-        for (same, points) in joined {
-            let most = same.iter().map(|copy| shown(&self.runs[*copy])).max();
-            let more = Some(points.iter().filter(|p| shows(p)).count()) > most;
-            let mut points = Some(points);
-            for copy in same {
-                let run = &mut self.runs[copy];
-                let keeps = points.is_some() && Some(shown(run)) == most;
-                run.copy = !keeps;
-                let found = if keeps { points.take() } else { None };
-                if more {
-                    run.points = Some(found.unwrap_or_else(|| vec![0; run.count]));
+        if !self.may(letters.len()) {
+            return;
+        }
+        // How many letters each run can give, and whether its clip hides what
+        // another copy shows. Equal copies stay as they are.
+        let mut runs = vec![(0, false); self.runs.len()];
+        for (index, text) in &texts {
+            let run = &self.runs[*index];
+            let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
+            let own = run.cut.iter().flatten();
+            let part = own.zip(&points).any(|(own, all)| own != all);
+            run.complete(self.operands(run), &mut points, false);
+            let own = run.points.iter().flatten();
+            for ((letter, points), own) in text.iter().zip(points).zip(own) {
+                letters[*letter].shown |= points | own;
+            }
+            runs[*index].1 = part;
+        }
+        for (index, text) in &texts {
+            let shown = text.iter().filter(|letter| shows(letters[**letter].shown));
+            runs[*index].0 = shown.count();
+        }
+        for letter in &letters {
+            let copies = letter.copies.iter().map(|(run, _)| *run);
+            let part = copies.clone().any(|run| runs[run].1);
+            let most = copies.rev().max_by_key(|run| runs[*run].0);
+            for &(run, place) in &letter.copies {
+                if part || letter.copies.len() == 1 {
+                    let points = if most == Some(run) { letter.shown } else { 0 };
+                    if let Some(own) = &mut self.runs[run].points {
+                        own[place] = points;
+                    }
                 }
             }
+        }
+        for (index, text) in &texts {
+            let mut text = text.iter().map(|letter| &letters[*letter]);
+            let given = |letter: &Letter| {
+                let blank = |text: &String| text.chars().all(char::is_whitespace);
+                shows(letter.shown) || letter.text.as_ref().is_some_and(blank)
+            };
+            self.runs[*index].copy = text.all(given);
         }
     }
 

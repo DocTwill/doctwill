@@ -5037,7 +5037,66 @@ impl FontInfo {
         None
     }
 
-    fn composite_text(&self, code: u32, width: usize) -> Option<String> {
+    /// The widths by code of the standard font that a viewer takes for a simple
+    /// font without widths and without glyphs of its own.
+    pub(crate) fn substitute_widths(&self) -> Option<[f32; 256]> {
+        let own = self.widths.is_some() || self.embedded_font_data.is_some();
+        if own || matches!(self.subtype.as_str(), "Type0" | "Type3") {
+            return None;
+        }
+        if self.classify_std14().is_some() || symbol_face(&self.base_font).is_some() {
+            return None;
+        }
+        let name = self.base_font.to_ascii_lowercase();
+        // Table 121: fixed pitch, serif and symbolic.
+        let flag = |bit: i32| self.flags.is_some_and(|flags| flags & bit != 0);
+        if flag(4) && !flag(32) {
+            return None;
+        }
+        let is_courier = flag(1) || name.contains("courier");
+        let is_times = !is_courier && (flag(2) || name.contains("times"));
+        let is_bold = name.contains("bold");
+        let is_italic = name.contains("italic") || name.contains("oblique");
+        let std14 = Std14Flags {
+            is_times,
+            is_courier,
+            is_bold,
+            is_bold_italic: is_bold && is_italic,
+            is_helvetica: !is_times && !is_courier,
+            is_italic,
+        };
+        let width = |code: usize| match is_courier {
+            true => Some(600.0),
+            false => self.std14_width(std14, is_times, is_bold, code as u8),
+        };
+        Some(std::array::from_fn(|code| {
+            width(code).unwrap_or(self.default_width)
+        }))
+    }
+
+    /// The widths by character, for a predefined CMap that only its name tells.
+    /// The widths are given for CIDs, and what the two have in common is the
+    /// character that a code and a CID stand for (9.7.5.2).
+    pub(crate) fn widths_by_text(&self) -> Option<HashMap<String, f32>> {
+        let named = matches!(&self.encoding, Encoding::Standard(name)
+            if !matches!(name.as_str(), "Identity-H" | "Identity-V"));
+        if !named || self.subtype != "Type0" || self.code_to_cid.is_some() {
+            return None;
+        }
+        let ordering = &self.cid_system_info.as_ref()?.ordering;
+        let mut cids: Vec<_> = self.cid_widths.as_ref()?.iter().collect();
+        // The letters of common width come before those of half a width.
+        cids.sort_unstable_by_key(|(cid, _)| **cid);
+        let mut found = HashMap::new();
+        for (&cid, &width) in cids {
+            if let Some(text) = super::cid_mappings::lookup(ordering, cid) {
+                found.entry(text).or_insert(width);
+            }
+        }
+        (!found.is_empty()).then_some(found)
+    }
+
+    pub(crate) fn composite_text(&self, code: u32, width: usize) -> Option<String> {
         if let Some(encoding) = &self.code_to_cid {
             return self.cid_text(encoding.cid_for_width(u16::try_from(code).ok()?, width)?);
         }
