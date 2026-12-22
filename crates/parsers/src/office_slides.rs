@@ -8,9 +8,10 @@
 //! into text boxes may list them from the bottom up; it is read by place, each
 //! group as one shape.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Scene};
+use super::scene::{Cover, Family, Scene, Shared};
 use super::xml::Tags;
 use crate::symbol_fonts::{self, Font};
+use crate::threads;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -24,6 +25,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     ops::Range,
+    sync::OnceLock,
 };
 
 /// A slide that does not show and holds nothing.
@@ -48,6 +50,21 @@ pub(super) struct Concealed {
     pub guessed: bool,
 }
 
+/// What came of one part of a presentation.
+#[derive(Default)]
+struct Arranged {
+    parts: HashMap<String, String>,
+    skipped: Vec<String>,
+    hidden: Concealed,
+    /// The part as it was, if it plays a sound or a film.
+    plays: Option<String>,
+    /// Its placeholders stood there in the long form.
+    long: bool,
+}
+
+/// For as many bytes of slides one more thread pays.
+const EACH: u64 = 96 << 10;
+
 /// Prepare every slide part, keeping only the ones needing a change.
 /// `skipped` gets a warning for each slide too large to read, and for each one
 /// that counts as hidden because nobody can tell what of it shows.
@@ -58,138 +75,49 @@ pub(super) fn arrange(
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
 ) -> Result<HashMap<String, String>> {
-    let names: Vec<String> = package
-        .file_names()
-        .filter_map(|name| name.ok())
-        .filter(|name| {
-            name.ends_with(".xml")
-                && (name.starts_with("ppt/slides/")
-                    || name.starts_with("ppt/diagrams/")
-                    || name.starts_with("ppt/notesSlides/"))
-        })
-        .map(|name| name.into_owned())
-        .collect();
-    let mut parts = HashMap::new();
-    let mut numbers = None;
-    let mut long = false;
-    let mut scene = Scene::new(*limits);
-    for name in names {
-        let diagram = name.starts_with("ppt/diagrams/");
-        let xml = match package::text(package, &name) {
-            Err(error @ Error::Limit(..)) => {
-                let step = if diagram {
-                    "Line breaks"
-                } else {
-                    "Shape order"
-                };
-                skipped.push(format!("{step} of {name} skipped: {error}"));
-                None
-            }
-            xml => xml?,
+    let (mut names, mut size) = (Vec::new(), 0_u64);
+    for at in 0..package.len() {
+        let Ok(part) = package.by_index_data(at) else {
+            continue;
         };
-        let short = xml.as_deref().and_then(package::shortened);
-        let mut drawn = short.is_some();
-        long |= drawn;
-        let xml = short.or(xml);
-        let signs = xml.as_deref().and_then(draw_signs);
-        drawn |= signs.is_some();
-        let mut xml = signs.or(xml);
-        if name.starts_with("ppt/slides/")
-            && let Some(text) = &xml
-            && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+        let Ok(name) = part.name() else { continue };
+        if name.ends_with(".xml")
+            && (name.starts_with("ppt/slides/")
+                || name.starts_with("ppt/diagrams/")
+                || name.starts_with("ppt/notesSlides/"))
         {
-            let numbers = numbers.get_or_insert_with(|| slide_numbers(package));
-            let own = numbers.get(&name);
-            if let Some(updated) = own.and_then(|own| number(text, own)) {
-                (xml, drawn) = (Some(updated), true);
-            }
+            size = size.saturating_add(part.size());
+            names.push(name.into_owned());
         }
-        if !name.starts_with("ppt/slides/") && !diagram {
-            if let Some(mut text) = xml {
-                let mut changed = drawn;
-                if let Some(updated) = super::names::canonical(&text) {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = resolve_alternate_content(&text, limits)? {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = spoken(&text, &name, skipped, hidden) {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = enrich_slide_xml(&text, limits)? {
-                    text = updated;
-                    changed = true;
-                }
-                if changed {
-                    parts.insert(name, text);
-                }
-            }
-            continue;
-        }
-        if diagram {
-            if let Some(text) = xml {
-                let updated = prepare_diagram(&text, limits, false)?;
-                if let Some(updated) = updated.or(drawn.then_some(text)) {
-                    parts.insert(name, updated);
-                }
-            }
-            continue;
-        }
-        if let Some(text) = &xml {
-            media.slide(package, limits, &name, text);
-        }
-        if let Some(text) = xml {
-            let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
-            let zero_ole_spids = if has_ole {
-                zero_size_ole_spids(&text)
-            } else {
-                Some(std::collections::HashSet::new())
-            };
-            let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
-            let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
-            let backup = needs_post.then(|| text.clone());
-            scene.enter(&name);
-            let mut stage = Some((&mut scene, &mut *package));
-            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
-                let mut changed = drawn || updated.is_some();
-                let mut body = updated.or(backup);
-                if let Some(ref current) = body
-                    && let Some(enriched) = enrich_slide_xml(current, limits)?
-                {
-                    body = Some(enriched);
-                    changed = true;
-                }
-                if pictures
-                    && let Some(ref current) = body
-                    && let Some(dotted) = super::bullets::dots(current)
-                {
-                    body = Some(dotted);
-                    changed = true;
-                }
-                if let Some(ref current) = body
-                    && let Some(ref zero_spids) = zero_ole_spids
-                    && let Some((patched_slide, rels_path, patched_rels)) =
-                        attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
-                {
-                    body = Some(patched_slide);
-                    parts.insert(rels_path, patched_rels);
-                    changed = true;
-                }
-                if changed && let Some(body) = body {
-                    parts.insert(name, body);
-                }
-                continue;
-            }
-        }
-        // A slide that cannot be followed stays as stored, for the shared reader to judge. That
-        // one would tell what the slide hides.
-        if conceals(package.by_name(&name).map_err(invalid)?)? {
-            skipped.push(unclear(&name));
-            hidden.guessed = true;
-            parts.insert(name, EMPTY.into());
+    }
+    let numbers = OnceLock::new();
+    let zip = &package.zip;
+    let ask = |shared: &Shared, threads: usize| {
+        let hand = || (Package::new(zip.clone()), Scene::new(shared));
+        threads::each(names.len(), threads, hand, |(package, scene), at| {
+            let done = one(names[at].clone(), package, scene, &numbers, limits)?;
+            Ok::<_, Error>((done, package.broken, package.transcode))
+        })
+    };
+    let shared = Shared::new(*limits);
+    let threads = usize::try_from(size / EACH).unwrap_or(usize::MAX);
+    let mut done = ask(&shared, threads);
+    if let Some(shared) = shared.again().filter(|_| threads > 0) {
+        done = ask(&shared, 0);
+    }
+    let mut parts = HashMap::new();
+    let mut long = false;
+    for (name, (done, broken, transcode)) in names.iter().zip(done?) {
+        package.broken |= broken;
+        package.transcode |= transcode;
+        parts.extend(done.parts);
+        skipped.extend(done.skipped);
+        hidden.shapes += done.hidden.shapes;
+        hidden.pictures += done.hidden.pictures;
+        hidden.guessed |= done.hidden.guessed;
+        long |= done.long;
+        if let Some(xml) = done.plays {
+            media.slide(package, limits, name, &xml);
         }
     }
     // A program that writes placeholders in the long form does so in every part.
@@ -197,6 +125,142 @@ pub(super) fn arrange(
         shorten_layouts(package, &mut parts);
     }
     Ok(parts)
+}
+
+/// Prepare one part.
+fn one(
+    name: String,
+    package: &mut Package<'_>,
+    scene: &mut Scene<'_>,
+    numbers: &OnceLock<HashMap<String, String>>,
+    limits: &doctwill_core::Limits,
+) -> Result<Arranged> {
+    let mut done = Arranged::default();
+    let Arranged {
+        parts,
+        skipped,
+        hidden,
+        plays,
+        long,
+    } = &mut done;
+    let diagram = name.starts_with("ppt/diagrams/");
+    let xml = match package::text(package, &name) {
+        Err(error @ Error::Limit(..)) => {
+            let step = if diagram {
+                "Line breaks"
+            } else {
+                "Shape order"
+            };
+            skipped.push(format!("{step} of {name} skipped: {error}"));
+            None
+        }
+        xml => xml?,
+    };
+    let short = xml.as_deref().and_then(package::shortened);
+    let mut drawn = short.is_some();
+    *long |= drawn;
+    let xml = short.or(xml);
+    let signs = xml.as_deref().and_then(draw_signs);
+    drawn |= signs.is_some();
+    let mut xml = signs.or(xml);
+    if name.starts_with("ppt/slides/")
+        && let Some(text) = &xml
+        && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+    {
+        let numbers = numbers.get_or_init(|| slide_numbers(package));
+        let own = numbers.get(&name);
+        if let Some(updated) = own.and_then(|own| number(text, own)) {
+            (xml, drawn) = (Some(updated), true);
+        }
+    }
+    if !name.starts_with("ppt/slides/") && !diagram {
+        if let Some(mut text) = xml {
+            let mut changed = drawn;
+            if let Some(updated) = super::names::canonical(&text) {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = resolve_alternate_content(&text, limits)? {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = spoken(&text, &name, skipped, hidden) {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = enrich_slide_xml(&text, limits)? {
+                text = updated;
+                changed = true;
+            }
+            if changed {
+                parts.insert(name, text);
+            }
+        }
+        return Ok(done);
+    }
+    if diagram {
+        if let Some(text) = xml {
+            let updated = prepare_diagram(&text, limits, false)?;
+            if let Some(updated) = updated.or(drawn.then_some(text)) {
+                parts.insert(name, updated);
+            }
+        }
+        return Ok(done);
+    }
+    *plays = (xml.as_ref())
+        .filter(|xml| crate::media_files::plays(package, &name, xml))
+        .cloned();
+    if let Some(text) = xml {
+        let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
+        let zero_ole_spids = if has_ole {
+            zero_size_ole_spids(&text)
+        } else {
+            Some(std::collections::HashSet::new())
+        };
+        let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
+        let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
+        let backup = needs_post.then(|| text.clone());
+        scene.enter(&name);
+        let mut stage = Some((&mut *scene, &mut *package));
+        if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
+            let mut changed = drawn || updated.is_some();
+            let mut body = updated.or(backup);
+            if let Some(ref current) = body
+                && let Some(enriched) = enrich_slide_xml(current, limits)?
+            {
+                body = Some(enriched);
+                changed = true;
+            }
+            if pictures
+                && let Some(ref current) = body
+                && let Some(dotted) = super::bullets::dots(current)
+            {
+                body = Some(dotted);
+                changed = true;
+            }
+            if let Some(ref current) = body
+                && let Some(ref zero_spids) = zero_ole_spids
+                && let Some((patched_slide, rels_path, patched_rels)) =
+                    attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
+            {
+                body = Some(patched_slide);
+                parts.insert(rels_path, patched_rels);
+                changed = true;
+            }
+            if changed && let Some(body) = body {
+                parts.insert(name, body);
+            }
+            return Ok(done);
+        }
+    }
+    // A slide that cannot be followed stays as stored, for the shared reader to judge. That
+    // one would tell what the slide hides.
+    if conceals(package.by_name(&name).map_err(invalid)?)? {
+        skipped.push(unclear(&name));
+        hidden.guessed = true;
+        parts.insert(name, EMPTY.into());
+    }
+    Ok(done)
 }
 
 fn unclear(name: &str) -> String {
@@ -704,7 +768,7 @@ fn prepare(
     skipped: &mut Vec<String>,
     hidden: &mut Concealed,
     limits: &doctwill_core::Limits,
-    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
+    stage: &mut Option<(&mut Scene<'_>, &mut Package<'_>)>,
 ) -> Result<quick_xml::Result<Option<String>>> {
     let loose = package::ampersands(&xml);
     let mut renamed = loose.is_some();
@@ -1863,7 +1927,7 @@ fn worded(piece: &str, placeholders: bool) -> bool {
 fn slide(
     xml: &str,
     hidden: &mut Concealed,
-    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
+    stage: &mut Option<(&mut Scene<'_>, &mut Package<'_>)>,
 ) -> quick_xml::Result<Option<String>> {
     let (found, shows) = scan(xml)?;
     let Slide {
