@@ -159,6 +159,32 @@ def test_word_sound_at_its_paragraph():
     assert sound["format"] == "wav" and hidden == {"hidden": True}
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b'/audio"', b'/audi&#111;"'),  # an escape in the type
+        (b'"rels/audio"', b"'rels/audio'"),
+        (b"", b"\xef\xbb\xbf"),  # a byte order mark
+    ],
+)
+def test_word_sound_whatever_its_relationship_looks_like(before, after):
+    files = parts(word_sound())
+    path = "word/_rels/document.xml.rels"
+    links = files[path].replace(OFFICE.encode(), b"rels")
+    assert before in links
+    files[path] = links.replace(before, after, 1)
+    sound, hidden = doctwill.load_bytes("word.docx", archive(files)).metadata["media"]
+    assert sound["format"] == "wav" and hidden == {"hidden": True}
+
+
+def test_a_folder_named_media_makes_no_picture_a_recording():
+    files = parts(word_sound())
+    path = "word/_rels/document.xml.rels"
+    files[path] = files[path].replace(b'/audio"', b'/image"')
+    assert b"media/data" in files[path]
+    assert "media" not in doctwill.load_bytes("word.docx", archive(files)).metadata
+
+
 def sheet_sound():
     pic = '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="23" name="Clip"/><a:audioFile r:link="rId1"/></xdr:nvPicPr></xdr:pic>'
     data = workbook(

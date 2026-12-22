@@ -6,10 +6,8 @@
 //! it, so that nothing reads, extracts or describes them. Deleted and
 //! moved-away runs are left to the shared reader, which never reads them, and
 //! are not hidden content.
-use quick_xml::{
-    Reader,
-    events::{BytesStart, Event},
-};
+use crate::{media_files::MEDIA, office::xml::Tags};
+use quick_xml::events::{BytesStart, Event};
 use roxmltree::Node;
 use std::{
     collections::HashMap,
@@ -117,8 +115,8 @@ enum Role {
     Other,
 }
 
-struct Open {
-    name: String,
+struct Open<'a> {
+    name: &'a str,
     role: Role,
     start: usize,
     /// How many pictures the part had before the element began.
@@ -141,7 +139,7 @@ fn says_hidden(tag: &BytesStart<'_>) -> bool {
 }
 
 /// Mark the element at `at` to be taken out, unless it or what holds it is.
-fn cut(open: &mut [Open], at: usize) {
+fn cut(open: &mut [Open<'_>], at: usize) {
     if !open[..=at].iter().any(|element| element.cut) {
         open[at].cut = true;
     }
@@ -218,22 +216,20 @@ fn hidden_objects<R: Read + Seek>(
     count: &mut usize,
     media: bool,
 ) -> Cuts {
-    if !["drawing", "pict", "object"]
-        .iter()
-        .any(|t| xml.contains(t))
+    let any = |words: &[&str]| crate::media_files::names(xml, words);
+    // Only what holds a picture is taken out.
+    if !any(&["drawing", "pict", "object"])
+        || !(any(&["blip", "imagedata"]) || media && any(&MEDIA))
     {
         return Vec::new();
     }
     let styles = Styles::read(package);
-    let direct = ["vanish", "hidden", "visibility"]
-        .iter()
-        .any(|t| xml.contains(t));
-    if !direct && !styles.can_hide() {
+    if !any(&["vanish", "hidden", "visibility"]) && !styles.can_hide() {
         return Vec::new();
     }
-    let mut reader = Reader::from_str(xml);
-    let (mut open, mut edits): (Vec<Open>, Vec<_>) = (Vec::new(), Vec::new());
-    let (mut pictures, mut taken) = (0usize, 0usize);
+    let mut reader = Tags::new(xml, true);
+    let (mut open, mut edits): (Vec<Open<'_>>, Vec<_>) = (Vec::new(), Vec::new());
+    let (mut pictures, mut taken, mut holders) = (0usize, 0usize, 0usize);
     loop {
         let start = reader.buffer_position() as usize;
         // Markup that this pass cannot read stays with the shared reader.
@@ -248,6 +244,7 @@ fn hidden_objects<R: Read + Seek>(
                 let Some(element) = open.pop() else {
                     return Vec::new();
                 };
+                holders -= usize::from(element.role == Role::Holder);
                 if element.cut && pictures > element.pictures {
                     edits.push((element.start..end, String::new()));
                     taken += 1;
@@ -257,11 +254,12 @@ fn hidden_objects<R: Read + Seek>(
             Event::Eof => break,
             _ => continue,
         };
-        let name = tag.local_name().as_ref().to_owned();
+        let name = &xml[start + 1..][..tag.name().as_ref().len()];
+        let name = name.split_once(':').map_or(name, |(_, local)| local);
         let parent = open.len().checked_sub(1);
         let parent_role = parent.map(|p| &open[p].role);
         let mut role = Role::Other;
-        match name.as_str() {
+        match name {
             "p" => role = Role::Paragraph(None),
             "pPr" if matches!(parent_role, Some(Role::Paragraph(_))) => {
                 role = Role::ParagraphProperties;
@@ -286,7 +284,7 @@ fn hidden_objects<R: Read + Seek>(
                     ..
                 }) = parent.and_then(|p| p.checked_sub(1)).map(|r| &mut open[r])
                 {
-                    match name.as_str() {
+                    match name {
                         "vanish" => *vanish = Some(on(given.as_deref())),
                         _ => *style = styles.hides(given.as_deref()),
                     }
@@ -298,12 +296,7 @@ fn hidden_objects<R: Read + Seek>(
                 role = Role::Holder;
             }
             "blip" | "imagedata" => pictures += 1,
-            "audioFile" | "videoFile" | "quickTimeFile" | "wavAudioFile" | "media" | "snd"
-            | "sndTgt"
-                if media =>
-            {
-                pictures += 1
-            }
+            _ if media && MEDIA.contains(&name) => pictures += 1,
             "docPr" if says_hidden(tag) => {
                 if let Some(at) = open.iter().rposition(|o| o.role == Role::Holder) {
                     cut(&mut open, at);
@@ -333,13 +326,14 @@ fn hidden_objects<R: Read + Seek>(
         }
         // A VML shape that does not show: the picture element that holds it
         // goes with it, or the shape alone when it is one of a group.
-        let invisible = attribute(tag, "style").is_some_and(|style| {
-            let style: String = style.split_whitespace().collect();
-            style.to_ascii_lowercase().contains("visibility:hidden")
-        });
+        let invisible = holders > 0
+            && attribute(tag, "style").is_some_and(|style| {
+                let style: String = style.split_whitespace().collect();
+                style.to_ascii_lowercase().contains("visibility:hidden")
+            });
         let mut own_cut = false;
-        if invisible && open.iter().any(|o| o.role == Role::Holder) {
-            match parent.filter(|p| matches!(open[*p].name.as_str(), "pict" | "object")) {
+        if invisible {
+            match parent.filter(|p| matches!(open[*p].name, "pict" | "object")) {
                 Some(p) => cut(&mut open, p),
                 None => own_cut = !open.iter().any(|o| o.cut),
             }
@@ -361,6 +355,7 @@ fn hidden_objects<R: Read + Seek>(
             own_cut |= hidden && !open.iter().any(|o| o.cut);
         }
         if !empty {
+            holders += usize::from(role == Role::Holder);
             open.push(Open {
                 name,
                 role,
