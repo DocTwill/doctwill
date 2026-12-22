@@ -12216,11 +12216,15 @@ impl PdfDocument {
                     next.char != ' ' && next.origin_x + next.advance_width * 0.5 < end
                 })
         };
-        let run: Vec<&TextChar> = (0..rest.len())
-            .filter(|&i| !gap(i))
-            .take(n)
-            .map(|i| rest[i])
-            .collect();
+        // A move beside a painted blank widens it. The text has one of them.
+        let single = !text.windows(2).any(|pair| pair == [' ', ' ']);
+        let mut run: Vec<&TextChar> = Vec::with_capacity(n);
+        for i in 0..rest.len() {
+            let wider = single && rest[i].char == ' ' && run.last().is_some_and(|c| c.char == ' ');
+            if run.len() < n && !wider && !gap(i) {
+                run.push(rest[i]);
+            }
+        }
         if run.len() < n {
             return false;
         }
