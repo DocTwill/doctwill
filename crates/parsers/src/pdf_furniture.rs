@@ -1810,6 +1810,11 @@ impl Desk {
         self.page.take(text, rect)
     }
 
+    /// Whether a box of the page is the first copy of a running line, which stays in the text.
+    pub fn first_copy(&self, at: &Rect) -> bool {
+        self.page.first.iter().any(|(_, line)| holds(line, at))
+    }
+
     /// Keep what another rule took out of the margins of the page.
     pub fn aside(&mut self, header: bool, text: &str) {
         self.page.keep(header, text);

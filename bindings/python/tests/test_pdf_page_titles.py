@@ -209,6 +209,43 @@ def test_a_title_keeps_the_level_of_its_tag_beside_a_ruled_table(tmp_path):
     assert len(around) == 2 and "heading" not in around
 
 
+@pytest.mark.parametrize("apart", [False, True], ids=["one tag", "a tag for each line"])
+def test_a_title_of_two_lines_keeps_the_level_of_its_tag(tmp_path, apart):
+    # Its letters alone would make it a title of the first level.
+    lines = [(45, 747, 18, True, "Metals that the Ports"), (45, 725, 18, True, "of the North Sold")]
+    title = [("H3", lines[:1]), ("H2", lines[1:])] if apart else [("H3", lines)]
+    pages = [[("H1", [(45, 747, 18, True, "COPPER")]), paragraph(720, 6)], [*title, paragraph(700, 6)]]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page) for page in pages])).content
+    assert [line for line in content.split("\n") if line.startswith("#")] == [
+        "# COPPER",
+        "### Metals that the Ports of the North Sold",
+    ]
+
+
+def test_items_that_the_tags_call_headings_are_items(tmp_path):
+    items = ["Bread for the villages", "Wheels for the mills", "Letters for the port"]
+    titles = [("H1", [(45, 747 - 24 * n, 18, True, f"- {words}")]) for n, words in enumerate(items)]
+    page = [*titles, paragraph(640, 6)]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    assert "#" not in content
+    assert [line for line in content.split("\n") if line.startswith("- ")] == [
+        f"- **{words}**" for words in items
+    ]
+
+
+def test_every_line_of_an_item_that_the_tags_call_a_heading_is_the_item(tmp_path):
+    lines = [
+        (45, 747, "- The council of the port asks that"),
+        (60, 725, "nobody pays for the bread"),
+        (45, 703, "- Letters for the ships that leave in the winter"),
+        (45, 660, "Harbour"),
+    ]
+    page = [*(("H1", [(x, y, 18, True, words)]) for x, y, words in lines), paragraph(630, 6)]
+    content = doctwill.load(tagged(tmp_path / "tagged.pdf", [("", page)])).content
+    items = ["The council of the port asks that nobody pays for the bread", lines[2][2][2:]]
+    assert content.startswith(f"- **{items[0]}**\n- **{items[1]}**\n\n# Harbour\n")
+
+
 def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_path):
     def said(y, lead, words):
         return "P", [(45, y, 10, True, lead), (45 + round(width(lead)) + 8, y, 10, False, words)]
@@ -247,6 +284,33 @@ def test_a_title_stands_before_the_text_that_runs_across_the_page_below_it(tmp_p
         and "COPPER" not in tin
         and copper.startswith("# COPPER\n")
     )
+
+
+def test_a_title_does_not_pass_the_line_at_the_foot_of_two_facing_pages(tmp_path):
+    page = canvas(tmp_path / "facing.pdf")
+    page.setPageSize((1224, 792))
+    title(page, 60, 700, "A WALK ALONG", 30)
+    title(page, 60, 664, "THE LOWER RIVER", 30)
+    title(page, 60, 30, "18", 9)
+    page.setFont("Helvetica", 9)
+    page.drawString(74, 30, "| Summer | the letters of the valley")
+    page.drawString(1100, 30, "The valley |")
+    title(page, 1150, 30, "19", 9)
+    page.setFont("Times-Italic", 9)
+    page.drawString(60, 640, "told by the clerk of the harbour")
+    y = text(page, 660, 700, 14, 160, 17)
+    title(page, 660, y - 8, "The mills of the lower", 12)
+    title(page, 660, y - 22, "river and their wheels", 12)
+    text(page, 660, y - 40, 32, 160, 25)
+    y = text(page, 840, 700, 22, 160, 31)
+    title(page, 840, y - 8, "Bread of the nine villages", 12)
+    text(page, 840, y - 26, 26, 160, 5)
+    page.save()
+    content = doctwill.load(tmp_path / "facing.pdf").content
+    places = [
+        content.index(words) for words in ("A WALK", next(lines(1, 160, 17)), "The mills of", "Bread of")
+    ]
+    assert places == sorted(places)
 
 
 def test_a_list_of_contents_does_not_draw_a_title_to_itself(tmp_path):
