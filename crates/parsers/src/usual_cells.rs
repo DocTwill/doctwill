@@ -41,13 +41,17 @@ const WORTH: usize = 16 << 10;
 const MANY: usize = 512 << 10;
 const OTHERS: usize = 3;
 const PIECE: usize = 128 << 10;
+/// Calamine keeps the shared texts as well. A larger table, or one so many times larger than the cells
+/// that use it, is not worth to be kept twice.
+const TEXTS: u64 = 64 << 20;
+const TIMES: u64 = 16;
 
 /// Opens the sheets of a workbook.
 pub(super) struct Sheets<'a> {
     bytes: &'a [u8],
-    /// The part of the shared texts, and whether a sheet needs it.
+    /// The part of the shared texts, and the size of the cells that use it.
     shared: Option<String>,
-    needed: bool,
+    needed: u64,
     is_1904: bool,
     table: OnceCell<Option<Table<'a>>>,
     gave_up: &'a cell::Cell<bool>,
@@ -63,11 +67,14 @@ impl<'a> Sheets<'a> {
         book: &Book<'_>,
         gave_up: &'a cell::Cell<bool>,
     ) -> Self {
-        let needs = |sheet: &Hidden| sheet.cells.is_some() && sheet.uses_strings;
+        let needs = |sheet: &Hidden| {
+            let cells = sheet.cells.as_ref().filter(|_| sheet.uses_strings);
+            cells.map_or(0, |cells| cells.span.len() as u64)
+        };
         Self {
             bytes,
             shared,
-            needed: sheets.values().any(needs),
+            needed: sheets.values().map(needs).sum(),
             is_1904: book.has_1904_epoch(),
             table: OnceCell::new(),
             gave_up,
@@ -88,7 +95,8 @@ impl<'a> Sheets<'a> {
         let own = usual.and_then(|usual| {
             let table = || Table::new(self, calamine.styles());
             let table = self.table.get_or_init(table).as_ref()?;
-            table.cells(&sheet.part, usual)
+            let texts = !sheet.uses_strings || table.strings.is_some();
+            texts.then(|| table.cells(&sheet.part, usual)).flatten()
         });
         Ok(Source {
             calamine,
@@ -204,7 +212,8 @@ impl<'a, 'b> Source<'a, 'b> {
 struct Table<'a> {
     bytes: &'a [u8],
     package: ZipArchive<Cursor<&'a [u8]>>,
-    strings: Strings,
+    /// The shared texts, if a sheet needs them and they are not too long.
+    strings: Option<Strings>,
     /// For each style whether its numbers are dates or lengths of time.
     clocks: Vec<Option<ExcelDateTimeType>>,
     is_1904: bool,
@@ -238,17 +247,21 @@ impl<'a> Table<'a> {
         let mut table = Self {
             bytes: sheets.bytes,
             package,
-            strings: Strings::default(),
+            strings: None,
             clocks: Vec::new(),
             is_1904: sheets.is_1904,
         };
         table.clocks = table.clocks(styles)?;
-        if sheets.needed {
+        if sheets.needed > 0 {
             let part = sheets.shared.as_deref()?;
             if !part.eq_ignore_ascii_case(STRINGS) {
                 return None;
             }
-            table.strings = Strings::read(table.part(part)?)?;
+            let size = table.package.clone().by_name(part).ok()?.size();
+            if size <= TEXTS.min(TIMES * sheets.needed) {
+                // One that is longer than it says ends too early, and then nothing comes of it.
+                table.strings = Some(Strings::read(table.part(part)?.take(size))?);
+            }
         }
         Some(table)
     }
@@ -296,7 +309,7 @@ impl<'a> Table<'a> {
             }
             (_, Some("")) => DataRef::Empty,
             (Kind::Shared, Some(text)) => {
-                DataRef::SharedString(self.strings.get(text.parse().ok()?)?)
+                DataRef::SharedString(self.strings.as_ref()?.get(text.parse().ok()?)?)
             }
             (Kind::Truth, Some(text)) => DataRef::Bool(text == "1"),
             (Kind::Number, Some(text)) => {
@@ -1156,6 +1169,10 @@ mod tests {
         // A cell of another form
         let other = "<c t='s'><v>1</v></c>";
         assert_eq!(tried(other, strings, same), (false, false));
+        // A table that is much longer than the cells is not kept twice, and other sheets do without it.
+        let long = format!("<sst>{}</sst>", "<si><t>a</t></si>".repeat(30_000));
+        assert_eq!(tried(text, &long, same), (false, false));
+        assert_eq!(tried("<c><v>1.25</v></c>", &long, same), (true, false));
         // Another part with the same name for calamine, and another place of the workbook
         let twin = |name: &'static str| {
             move |bytes| {
