@@ -13,6 +13,8 @@ const DEPTH: usize = 8;
 const SENTENCE: usize = 60;
 /// Rows of sums or codes above the names, at most.
 const SUMS: usize = 3;
+/// A text stands out from its column where a value would do so in one of this many columns, or in fewer.
+const CHANCE: usize = 8;
 
 /// Only mark lower tiers when a named span divides into named children
 /// at every step. A title, a merged body row or an empty group cannot do so.
@@ -231,6 +233,21 @@ fn alike(a: &str, b: &str) -> bool {
         })
     }
     folded(a).eq(folded(b))
+}
+
+/// Whether a text differs from all texts below it in its column more than one of them would. It is
+/// shorter or longer than each, as one of `n` values is in two of `n` columns, or most of the others
+/// come again and it does not.
+fn stands_out_from(text: &str, below: &[&str]) -> bool {
+    let size = |text: &str| text.chars().count();
+    let (own, n) = (size(text), below.len() + 1);
+    if below.is_empty() || below.iter().any(|other| alike(text, other)) {
+        return false;
+    }
+    let ends =
+        below.iter().all(|other| size(other) > own) || below.iter().all(|other| size(other) < own);
+    let once = |text: &&&str| below.iter().filter(|other| alike(text, other)).count() == 1;
+    ends && 2 * CHANCE <= n || (below.iter().filter(once).count() + 1) * CHANCE <= n
 }
 
 /// Whether a text is longer than a name and a sentence ends in it.
@@ -479,6 +496,9 @@ impl<'a> Lines<'a> {
     /// least, is a value of its column: a colon between a label and its text, a box to tick, the same unit in each row, or
     /// the same words with other numbers. A text above numbers is a name. Below other names it takes no more values than
     /// names.
+    ///
+    /// A column can also say its name in each row, as a link or a button does. Then most texts of the row stand out from
+    /// what is below them, which those of a row of data hardly ever do.
     fn holds_values(&self, row: usize, below_names: bool) -> bool {
         let own = self.own(row);
         let name = |cell: &Cell| {
@@ -486,7 +506,7 @@ impl<'a> Lines<'a> {
                 .ok()
         };
         let same = |cell: &Cell| name(cell).is_some_and(|at| self.text(own[at]) == self.text(cell));
-        let mut found = vec![(0, 0); own.len()];
+        let mut below = vec![Vec::new(); own.len()];
         for line in (row + 1..self.cells.len()).map(|row| self.own(row)) {
             // The whole header comes again, as on each page of a report.
             if line.len() > 1 && line.iter().all(|cell| same(cell)) {
@@ -494,22 +514,32 @@ impl<'a> Lines<'a> {
             }
             for cell in line {
                 if let Some(at) = name(cell) {
-                    found[at].0 += usize::from(alike(self.text(own[at]), self.text(cell)));
-                    found[at].1 += 1;
+                    below[at].push(self.text(cell));
                 }
             }
         }
-        let value = |(name, (same, all)): (&&Cell, (usize, usize))| {
+        let value = |(name, below): (&&Cell, &Vec<&str>)| {
+            let text = self.text(name);
+            let same = below.iter().filter(|other| alike(text, other)).count();
             let words = matches!(name.kind, Shown::Text | Shown::Nothing);
-            (words && same > 1 && same * 4 >= all).then(|| self.text(name))
+            (words && same > 1 && same * 4 >= below.len()).then_some(text)
         };
         // Columns that hold nothing can all say so with the same word.
-        let mut values: Vec<_> = own.iter().zip(found).filter_map(value).collect();
+        let mut values: Vec<_> = own.iter().zip(&below).filter_map(value).collect();
         values.sort_unstable();
         values.dedup();
         let above = self.above(row, row + 1);
-        let names = above.filter(|(_, what)| *what == Above::Name).count();
-        !values.is_empty() && values.len() + usize::from(below_names) > names
+        let names: Vec<_> = above
+            .filter(|(_, what)| *what == Above::Name)
+            .map(|(column, _)| column)
+            .collect();
+        if values.is_empty() || values.len() + usize::from(below_names) <= names.len() {
+            return false;
+        }
+        let stands_out = |(name, below): &(&&Cell, &Vec<&str>)| {
+            names.contains(&name.column) || stands_out_from(self.text(name), below)
+        };
+        own.iter().zip(&below).filter(stands_out).count() * 2 <= own.len()
     }
 
     /// Whether a row names columns although values stand above it: its words differ, and three of

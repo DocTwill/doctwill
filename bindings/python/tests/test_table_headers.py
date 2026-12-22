@@ -206,6 +206,44 @@ def test_rows_that_are_no_header(tmp_path, rows, header):
     assert "|".join(filter(None, names)) == "|".join(filter(None, rows[(header or [1])[0] - 1].split("|")))
 
 
+WORDS = "harbour orchard lantern ladder kettle meadow canyon ribbon saddle falcon garnet island juniper marble".split()
+ASKED = [f"Is the {a} of the {b} dry" for a in WORDS[:6] for b in WORDS[6:11]]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # A link or a button says the same in every row, and so does the name of its column.
+        ["Area|Question|State|More info"]
+        + [f"{('Net', 'Disk', 'Door')[n % 3]}|{asked}?|{'open' if n % 4 else 'shut'}|More info" for n, asked in enumerate(ASKED)],
+        ["No.|Name of the seller|Company|Edit|Delete"]
+        + [f"{n + 100}|{a.title()} {n}|The {asked[7:]} company|Edit|Delete" for n, (a, asked) in enumerate(zip(WORDS * 3, ASKED))],
+        ["Rule|2012|2013|2014|Source"]
+        + [f"{asked}|{'Yes' if n % 2 else 'No'}|{'Yes' if n % 3 else 'No'}|Yes|Source" for n, asked in enumerate(ASKED)],
+        # One of the two values of a column is its name too.
+        ["Task|Owner|Done"]
+        + [f"{asked}|{('Ann', 'Bob', 'Cem')[n % 3]}|{'Done' if n % 2 else 'Open'}" for n, asked in enumerate(ASKED)],
+    ],
+)
+def test_a_column_that_says_its_name_in_its_rows_leaves_the_names_alone(tmp_path, rows):
+    assert read(tmp_path, rows) == (rows[0].split("|"), [1])
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # No text of the first row differs from those below it.
+        [f"{asked}|{WORDS[n % 9]}|dry" for n, asked in enumerate(ASKED)],
+        # The shortest text of a column is still one of its values: one such column is no row of names.
+        ["Alt F4|Exit", *(f"Alt F{n + 5}|{asked}" for n, asked in enumerate(ASKED))],
+        # A short table has too few rows to tell.
+        ["Sun|Leave|dry", "Thursday|Paint the shed|dry", "Saturday|Count the ropes|dry", "Wednesday|Mend the nets|dry"],
+    ],
+)
+def test_a_row_of_data_that_differs_by_chance_is_no_row_of_names(tmp_path, rows):
+    assert read(tmp_path, rows)[1] == []
+
+
 def test_merged_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"
