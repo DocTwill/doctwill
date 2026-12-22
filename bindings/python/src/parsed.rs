@@ -6,12 +6,7 @@ use doctwill::{
     Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
     route, workbook::Workbook,
 };
-use pyo3::{
-    exceptions::PyStopIteration,
-    prelude::*,
-    pybacked::PyBackedBytes,
-    types::{PyBytes, PyList},
-};
+use pyo3::{exceptions::PyStopIteration, prelude::*, pybacked::PyBackedBytes, types::PyList};
 use std::path::{Path, PathBuf};
 
 enum Read {
@@ -98,14 +93,15 @@ impl Parsed {
                 .powerbi_passages(Path::new(&name), &bytes, loader.options)?;
             (Read::Document(Box::new(doc)), None)
         } else if is_book {
-            let (book, package) = loader.services.workbook_with_package(
+            let measure = workbook::measure();
+            let book = (loader.services).workbook(
                 Path::new(&name),
                 bytes,
                 loader.options,
                 size,
-                &workbook::measure(),
+                &measure,
             )?;
-            (Read::Workbook(Box::new(book)), Some(package))
+            (Read::Workbook(Box::new(book)), None)
         } else if let Some(original) = package {
             let (doc, recovered) =
                 loader
@@ -228,16 +224,14 @@ impl Parsed {
                 (book.document, Some((packets, book.lost)))
             }
         };
-        let package = match self.package {
-            Some(data) if packets.is_none() => Some(super::deck::Archive::package(py, data)?),
-            Some(data) => Some(PyBytes::new(py, &data).into_any()),
-            None => None,
-        };
+        let package = self
+            .package
+            .map(|data| super::deck::Archive::package(py, data));
         Ok((
             self.name,
             self.notice,
             PyDocument(document),
-            package,
+            package.transpose()?,
             packets,
             self.notes,
         ))

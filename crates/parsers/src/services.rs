@@ -530,20 +530,6 @@ impl Services {
         size: usize,
         measure: &dyn Fn(&str) -> usize,
     ) -> Result<crate::workbook::Workbook> {
-        self.workbook_with_package(path, bytes, options, size, measure)
-            .map(|(book, _)| book)
-    }
-
-    /// Keep the same package for callers that also read the worksheet layout.
-    #[doc(hidden)]
-    pub fn workbook_with_package(
-        &self,
-        path: &Path,
-        bytes: Vec<u8>,
-        options: Options,
-        size: usize,
-        measure: &dyn Fn(&str) -> usize,
-    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
         doctwill_core::reading("workbook", || {
             self.read_workbook(path, bytes, options, size, &|text| {
                 callback(|| measure(text))
@@ -558,7 +544,7 @@ impl Services {
         options: Options,
         size: usize,
         measure: &dyn Fn(&str) -> usize,
-    ) -> Result<(crate::workbook::Workbook, Vec<u8>)> {
+    ) -> Result<crate::workbook::Workbook> {
         use doctwill_core::Format;
         let format = Format::detect(path)?;
         if !matches!(format, Format::Xlsx | Format::Xlsm) {
@@ -575,15 +561,10 @@ impl Services {
         let limit = options.limits.max_output_bytes;
         session.book = Some(crate::workbook::Book::new(limit));
         super::parse(&mut out, bytes, &mut session)?;
-        let package: Vec<u8> = session
-            .recovered
-            .take()
-            .expect("the workbook reader keeps the package")
-            .into();
+        let package = (session.recovered.take()).expect("the workbook reader keeps the package");
         session.report(&mut out);
         let book = session.book.take().expect("the reader keeps the book");
-        let book = crate::workbook::describe(out.doc, book, &package, size, measure)?;
-        Ok((book, package))
+        crate::workbook::describe(out.doc, book, &package, size, measure)
     }
 }
 

@@ -327,7 +327,7 @@ def _named(exc):
     return kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
 
-def _workbook(name, reader_name, data, size, notices, doc, packets, lost):
+def _workbook(name, reader_name, size, notices, doc, packets, lost):
     """Passages of a workbook. The native reader writes those of the sheets and says what is missing."""
     meta = doc.metadata
     chunks = [ChunkPacket(packet, size, units) for packet, units in packets]
@@ -388,7 +388,7 @@ def _one(
             include_macro_source=include_macro_source,
         )
         doc, packets, lost = loader._workbook(reader_name.name, data, size)
-        return _workbook(name, reader_name, data, size, notices, doc, packets, lost)
+        return _workbook(name, reader_name, size, notices, doc, packets, lost)
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
@@ -401,7 +401,7 @@ def _one(
 
 def _ingested(name, reader_name, doc, data, book, size, ocr, notices, notes=()):
     if book is not None:
-        return _workbook(name, reader_name, data, size, notices, doc, *book)
+        return _workbook(name, reader_name, size, notices, doc, *book)
     path = Path(name)
     meta = doc.metadata
     result = IngestedDocument(
