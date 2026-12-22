@@ -71,7 +71,7 @@ cropped and turned by 90, 180 and 270 degrees, a form, a page that is only a pic
 - opendataloader-bench: a failure is an empty text and stays in the count.
 - ParseBench 2: a failure has no result. The package then scores an empty page, and 0 on layout.
 - A time-out, a stop for memory or a crash counts only when it happens twice: such a file is read once more with few
-  other jobs on the machine, for every reader alike. (Added on 22 December 2026, 22:14 Taipei time, because other work
+  other jobs on the machine, for every reader alike. (Added on 22 December 2026, 22:13 Taipei time, because other work
   runs on the same machine. No reading had ended this way until then: opendataloader-bench and the Office files were
   read by all their readers, ParseBench 2 by five of six, and Docling was still reading it.)
 - The page gives the number of failures for each reader.

@@ -1,5 +1,6 @@
 """The hand-over to the public benchmarks, on made-up answers: python -m pytest benchmarks/independent/test_public_benchmarks.py"""
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -169,3 +170,24 @@ def test_a_draw_takes_whole_documents_and_leaves_out_what_the_benchmark_does_not
     values = np.array([1.0, np.nan, 0.0, 0.5])
     assert found.means(values) == pytest.approx(0.5)
     assert found.means(values, np.array([[2, 2, 1, 0]], dtype=np.float32)) == pytest.approx(2 / 3)
+
+
+def test_an_office_file_is_kept_only_with_our_checksum(tmp_path, monkeypatch):
+    files, asked = module("office_files"), []
+    monkeypatch.setattr(files, "PAUSE", 0)
+
+    def download(url, path):
+        asked.append(url)
+        path.write_bytes(url.rsplit("/", 1)[-1].encode())
+        return "gone" not in url, "HTTP 404" if "gone" in url else None
+
+    row = {"file": "a.docx", "sha256": hashlib.sha256(b"ours").hexdigest(), "archived": ""}
+    for _ in range(2):
+        assert files.fetch(row, "https://x/ours", download, tmp_path) is None
+    assert asked == ["https://x/ours"]  # a file that is there is only checked
+    assert "checksum" in files.fetch(row | {"file": "b.docx"}, "https://x/newer", download, tmp_path)
+    assert files.fetch(row | {"file": "c.docx"}, "https://x/gone", download, tmp_path) == "HTTP 404"
+    archived = row | {"file": "d.docx", "archived": "20250101000000"}
+    assert files.fetch(archived, "https://x/ours", download, tmp_path) is None
+    assert asked[-1] == "https://web.archive.org/web/20250101000000id_/https://x/ours"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.docx", "d.docx"]

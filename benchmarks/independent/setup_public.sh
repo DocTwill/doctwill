@@ -1,12 +1,13 @@
 #!/bin/bash
 # The environments, scorers and data of the public benchmarks in benchmarks/independent/PUBLIC-BENCHMARKS.md.
 #
-#   bash benchmarks/independent/setup_public.sh TARGET [readers] [opendataloader] [parsebench]
+#   bash benchmarks/independent/setup_public.sh TARGET [readers] [opendataloader] [parsebench] [office]
 #
 # Everything goes below TARGET; nothing is changed in the benchmarks. `readers` installs the six readers with the setup
 # script and the pins of the timing run (benchmarks/speed/setup.sh), DocTwill from its published wheel. `opendataloader`
 # and `parsebench` fetch each benchmark at its fixed revision and install its scorer with the versions of its own lock
-# file. Run it again to repair: finished parts are kept.
+# file. `office` fetches the programs, questions and files of Microsoft's benchmark (3.1 GB), a Tika server and the
+# answering model's tokenizer; the model itself runs elsewhere. Run it again to repair: finished parts are kept.
 set -euo pipefail
 W=$(cd "$(dirname "$0")/../.." && pwd)
 T=${1:?give a target folder}
@@ -23,6 +24,9 @@ PB_REPO=https://github.com/run-llama/ParseBench
 PB_COMMIT=09780b9130c55c89f9973491929803cdf09fee96
 PB_DATA=llamaindex/ParseBench-2
 PB_REVISION=861fc05269f23628d3089921c0274d719491f233
+OCB_REPO=https://github.com/microsoft/OfficeComprehensionBench
+OCB_COMMIT=af9a3e15b36718fa049193ca93bf226df0a9a1ea
+OCB_DATA=https://huggingface.co/datasets/microsoft/OfficeComprehensionBenchmark/resolve/f0af07f52481e7b2ad7381fcbbfd6c7a5204841d/data
 
 readers() {
   local name hash
@@ -75,11 +79,32 @@ snapshot_download('$PB_DATA', repo_type='dataset', revision='$PB_REVISION', loca
   find "$T/parsebench-2" -name '*.test.json' | wc -l | sed 's/^/cases: /'
 }
 
+download() {  # download SHA256 FILE URL
+  [ -f "$2" ] || curl -fsSL --retry 3 -o "$2" "$3"
+  echo "$1  $2" | sha256sum -c -
+}
+
+office() {
+  local py=$T/envs/office/bin/python
+  checkout "$OCB_REPO" "$OCB_COMMIT" "$T/OfficeComprehensionBench"
+  [ -x "$py" ] || uv venv -q --python 3.12 "$T/envs/office"
+  uv pip install -q --python "$py" --exclude-newer 2026-12-23 pandas pyarrow requests python-dotenv 'tokenizers<1'
+  mkdir -p "$T/office/queries"
+  download 099ef42b6ba1af99c0f2cf84cd09051b4c47a7f7855ebfa932a9ad4d89450394 "$T/office/questions.parquet" "$OCB_DATA/ocb_qna_data.parquet"
+  download e4b717e0b15725ca356b21c6c6804a770b6596002b1f4aae1592483d69e863d8 "$T/office/sources.parquet" "$OCB_DATA/ocb_source_urls.parquet"
+  download 755d252de43a1995151db3a25c825332d2f27371272c41459bb5b78e21b028bd "$T/office/tika-server.jar" \
+    https://repo1.maven.org/maven2/org/apache/tika/tika-server-standard/3.3.1/tika-server-standard-3.3.1.jar
+  download 0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3 "$T/office/tokenizer.json" \
+    https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/tokenizer.json
+  (cd "$T/OfficeComprehensionBench" && "$py" -I generate_query_ndjson.py --parquet "$T/office/questions.parquet" --output-dir "$T/office/queries")
+  "$py" -I "$W/benchmarks/independent/office_files.py" "$T/OfficeComprehensionBench" "$T/office/sources.parquet" "$T/office/files"
+}
+
 parts=("$@")
-[ ${#parts[@]} -gt 0 ] || parts=(readers opendataloader parsebench)
+[ ${#parts[@]} -gt 0 ] || parts=(readers opendataloader parsebench office)
 for part in "${parts[@]}"; do
   case $part in
-    readers | opendataloader | parsebench) "$part" ;;
+    readers | opendataloader | parsebench | office) "$part" ;;
     *) echo "unknown part $part" >&2; exit 2 ;;
   esac
 done
