@@ -68,9 +68,11 @@ impl Room<'_> {
             let next = text.char_indices().nth(count);
             next.map_or(text.len(), |(at, _)| at)
         };
-        // The unit can be a character or a token of several. A few steps find the place.
+        // The unit can be a character or a token of several. A few steps find the place: a guess by
+        // the size of the last one, which can come near from the wrong side for long, and then the
+        // middle of what is left.
         let (mut best, mut over, mut count) = (1, usize::MAX, room.max(1));
-        for _ in 0..12 {
+        for step in 0..12 {
             let size = (self.measure)(&text[..end(count)]);
             if size <= room {
                 best = best.max(count);
@@ -80,8 +82,11 @@ impl Room<'_> {
             } else {
                 over = over.min(count);
             }
-            count =
-                (count.saturating_mul(room) / size.max(1)).clamp(best + 1, over.max(best + 2) - 1);
+            count = match step % 2 == 1 && over < usize::MAX {
+                true => best.midpoint(over),
+                false => count.saturating_mul(room) / size.max(1),
+            };
+            count = count.clamp(best + 1, over.max(best + 2) - 1);
             if count >= over {
                 break;
             }
@@ -274,6 +279,9 @@ struct Open {
     size: usize,
     /// Whether the names of the columns stand in it.
     named: bool,
+    /// So many blocks of titles stand in it, if it shows nothing else but names that the next one says
+    /// again.
+    titles: Option<usize>,
     /// The rows below the names, and where the last of them stand that go with those to come.
     rows: usize,
     mark: Option<Mark>,
@@ -919,6 +927,12 @@ impl<'a> Filler<'a> {
     /// One of the first rows, up to the names of the columns.
     fn head(&mut self, row: &Row) {
         let names = self.head.contains(&row.number);
+        let inside = |cell: &Cell| {
+            let text = index::plain(&cell.text);
+            let mut names = self.names[cell.column..=cell.right].iter();
+            names.any(|name| name.contains(text.trim()))
+        };
+        let inside = names && row.filled().all(inside);
         if self.same {
             let index = match names {
                 false => self.index(row.filled()),
@@ -926,7 +940,7 @@ impl<'a> Filler<'a> {
                 true => String::new(),
             };
             let line = self.line(row.text, index);
-            return self.put(row.block, &line, names, names);
+            return self.put(row.block, &line, names, names, inside);
         }
         if row.filled().next().is_none() {
             // An empty row says nothing above the names either.
@@ -935,12 +949,7 @@ impl<'a> Filler<'a> {
             }
             return;
         }
-        let inside = |cell: &Cell| {
-            let text = index::plain(&cell.text);
-            let mut names = self.names[cell.column..=cell.right].iter();
-            names.any(|name| name.contains(text.trim()))
-        };
-        if names && row.filled().all(inside) {
+        if inside {
             // Each group shows the names above its first row.
             for group in &mut self.groups {
                 group.header.push(row.block);
@@ -965,17 +974,17 @@ impl<'a> Filler<'a> {
             if whole && let Some((_, rule)) = self.groups[0].names.text.split_once('\n') {
                 text = text + "\n" + rule;
             }
-            self.put(row.block, &self.room.line(text, index), names, whole);
+            self.put(row.block, &self.room.line(text, index), names, whole, false);
         }
     }
 
-    /// Adds one of the first rows. `names` is true for a row that names columns, and `whole` if no
-    /// other line has to do that in this passage.
-    fn put(&mut self, block: usize, line: &Line, names: bool, whole: bool) {
+    /// Adds one of the first rows. `names` is true for a row that names columns, `whole` if no other
+    /// line has to do that in this passage, and `again` if each passage says all of it again.
+    fn put(&mut self, block: usize, line: &Line, names: bool, whole: bool, again: bool) {
         let limit = self.room.size + 1;
         if line.size > limit {
             self.finish(0);
-            return self.cut(0, block, &line.text);
+            return self.cut(0, block, &line.text, usize::from(names));
         }
         let full = |open: &Open| open.size + line.size > limit;
         if self.groups[0].open.as_ref().is_some_and(full) {
@@ -983,8 +992,13 @@ impl<'a> Filler<'a> {
         }
         let mut open = match self.groups[0].open.take() {
             Some(open) => open,
-            None => self.titled(usize::from(names), line.size),
+            None => {
+                let open = self.titled(usize::from(names), line.size);
+                let titles = Some(open.blocks.len());
+                Open { titles, ..open }
+            }
         };
+        open.titles = open.titles.filter(|_| again);
         open.add(line);
         open.blocks.push(block);
         open.columns.clear();
@@ -1113,9 +1127,10 @@ impl<'a> Filler<'a> {
             let mut moved = None;
             if !fits {
                 moved = self.moved(&row, size);
+                self.take_back(g);
                 self.finish(g);
             }
-            if self.groups[g].names.size + size > limit {
+            if self.titled_size(g) + size > limit {
                 self.spread(g, row.block, &cells, &text);
                 continue;
             }
@@ -1150,6 +1165,27 @@ impl<'a> Filler<'a> {
         }
     }
 
+    /// Drops an open passage that shows no row, but only the titles and the names, which the next one
+    /// says again above its first row.
+    fn take_back(&mut self, g: usize) {
+        let open = &mut self.groups[g].open;
+        let Some(titles) = open
+            .as_ref()
+            .and_then(|open| open.titles.filter(|_| open.rows == 0))
+        else {
+            return;
+        };
+        let mut above = open.take().unwrap_or_default().blocks;
+        self.groups[g].header = above.split_off(titles);
+        self.above = above;
+    }
+
+    /// The size of the titles and the names above the first row of a passage.
+    fn titled_size(&self, g: usize) -> usize {
+        let below = self.stacked && self.groups.iter().any(|group| group.open.is_some());
+        self.groups[g].names.size + if below { 0 } else { self.titles[1].size }
+    }
+
     /// The rows at the end of the open passage that go with this row, which has no room there, and the
     /// outermost of them. The next passage begins with them, so that no cut parts a question from its
     /// answers or a title from its rows. They are a small part of a passage: both are well filled.
@@ -1163,7 +1199,8 @@ impl<'a> Filler<'a> {
             .mark
             .filter(|mark| mark.rows > 0 && (mark.titles || more))?;
         let moved = open.size - mark.size;
-        let fits = group.names.size + moved + size <= self.room.size + 1;
+        let above = self.titles[1].size + group.names.size;
+        let fits = above + moved + size <= self.room.size + 1;
         (fits && moved <= self.room.size / 4).then(|| (mark.level, open.split(mark)))
     }
 
@@ -1347,7 +1384,7 @@ impl<'a> Filler<'a> {
     /// column and all below the labels of the row.
     fn spread(&mut self, g: usize, block: usize, cells: &[&Cell], text: &str) {
         if self.names.is_empty() {
-            return self.cut(g, block, text);
+            return self.cut(g, block, text, 1);
         }
         let quarter = self.room.size / 4;
         if self.whole.is_some() {
@@ -1387,16 +1424,17 @@ impl<'a> Filler<'a> {
             blocks.append(&mut self.groups[g].header);
         }
         blocks.push(block);
-        let begin = || Open {
+        let begin = |blocks: Vec<usize>| Open {
             text: above.text.clone(),
             index: above.index.clone(),
-            blocks: blocks.clone(),
+            blocks,
             columns: above.columns.clone(),
             size: above.size,
             named: true,
             ..Open::default()
         };
-        let mut open = begin();
+        // The first part shows what stands above the row, and the others only repeat it.
+        let mut open = begin(blocks);
         let mut done = Vec::new();
         for (name, text, amount, columns) in &fields {
             let mut rest = text.as_str();
@@ -1411,7 +1449,7 @@ impl<'a> Filler<'a> {
                 if open.size + size > limit {
                     let left = limit.saturating_sub(open.size);
                     if open.size > above.size && (above.size + size <= limit || left < quarter) {
-                        done.push(mem::replace(&mut open, begin()));
+                        done.push(mem::replace(&mut open, begin(vec![block])));
                         continue;
                     }
                     end = self.room.cut(rest, left.saturating_sub(self.room.of(name)));
@@ -1432,16 +1470,15 @@ impl<'a> Filler<'a> {
         done.into_iter().for_each(|open| self.push(g, open));
     }
 
-    /// Shows a line that is too long in parts, with nothing else.
-    fn cut(&mut self, g: usize, block: usize, mut text: &str) {
+    /// Shows a line that is too long in parts, each below the titles.
+    fn cut(&mut self, g: usize, block: usize, mut text: &str, own: usize) {
         while !text.is_empty() {
-            let (part, rest) = text.split_at(self.room.cut(text, self.room.size));
-            let open = Open {
-                text: part.into(),
-                blocks: vec![block],
-                columns: self.columns(g),
-                ..Open::default()
-            };
+            let mut open = self.titled(own, self.room.size / 2);
+            let room = self.room.size.saturating_sub(open.size);
+            let (part, rest) = text.split_at(self.room.cut(text, room));
+            open.push(part, &index::plain_rows(part), 0);
+            open.blocks.push(block);
+            open.columns = self.columns(g);
             self.push(g, open);
             text = rest;
         }
@@ -1541,7 +1578,7 @@ impl<'a> Filler<'a> {
                 continue;
             }
             if names.size > self.room.size + 1 {
-                self.cut(g, blocks[0], &names.text);
+                self.cut(g, blocks[0], &names.text, 1);
                 continue;
             }
             let mut open = self.titled(1, names.size);
