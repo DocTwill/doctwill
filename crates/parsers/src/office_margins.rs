@@ -71,6 +71,11 @@ pub(super) fn prepare(
             xml = package::splice(&xml, cut);
             edited = true;
         }
+        let ff_cuts = super::word::form_fields(&xml);
+        if !ff_cuts.is_empty() {
+            xml = package::splice(&xml, ff_cuts);
+            edited = true;
+        }
         let joined = marks::join(&xml, &mut found.hidden);
         edited |= joined.is_some();
         let mut xml = joined.unwrap_or(xml);

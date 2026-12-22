@@ -95,6 +95,13 @@ pub(super) fn prepare(
         rewritten = true;
         package::splice(&xml, hidden_cuts)
     };
+    let ff_cuts = form_fields(&xml);
+    let xml = if ff_cuts.is_empty() {
+        xml
+    } else {
+        rewritten = true;
+        package::splice(&xml, ff_cuts)
+    };
     // The text boxes of list items follow their paragraph, as those of others.
     let lifted = memchr::memmem::find(xml.as_bytes(), b"txbxContent").and_then(|_| {
         let sheet = package::text(package, "word/styles.xml").ok().flatten();
@@ -130,6 +137,13 @@ pub(super) fn prepare(
         let chunked = found.chunks.rewrite(package, &name, &xml, limits)?;
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
+        let ff_cuts = form_fields(&xml);
+        let xml = if ff_cuts.is_empty() {
+            xml
+        } else {
+            changed = true;
+            package::splice(&xml, ff_cuts)
+        };
         // Notes and comments hold links as the body does, nested ones too.
         let links = nested_links(&xml);
         changed |= !links.is_empty();
@@ -348,6 +362,175 @@ fn nested_links(xml: &str) -> Edits {
             _ => {}
         }
     }
+}
+
+/// Remove shadowed `<w:default>` elements inside legacy `<w:ffData>` form
+/// fields before `office_oxide` reads them:
+/// - For `<w:textInput>`, `office_oxide` emits `<w:default>` on the `begin`
+///   run even when the field carries a visible cached result between
+///   `separate` and `end`, doubling or prepending the old default to the value.
+/// - For `<w:ddList>`, ECMA-376 places `<w:result>` before `<w:default>`, so
+///   `office_oxide` lets `<w:default>` overwrite `<w:result>` unless removed.
+pub(super) fn form_fields(xml: &str) -> Edits {
+    if memchr::memmem::find(xml.as_bytes(), b"ffData").is_none() {
+        return Edits::new();
+    }
+    #[derive(Default)]
+    struct FieldFrame {
+        in_result: bool,
+        has_result_text: bool,
+        text_default: Option<Range<usize>>,
+    }
+    let mut edits = Edits::new();
+    let mut reader = Tags::new(xml, true);
+    let mut fields: Vec<FieldFrame> = Vec::new();
+    let mut ff_depth = 0usize;
+    let mut in_text_input = false;
+    let mut in_dd_list = false;
+    let mut dd_has_result = false;
+    let mut dd_default: Option<Range<usize>> = None;
+    let mut default_start: Option<usize> = None;
+    let mut deleted_depth = 0usize;
+    let mut in_rpr = false;
+    let mut run_vanished = false;
+    let mut in_t = false;
+
+    let attr_val = |tag: &quick_xml::events::BytesStart<'_>, key: &str| -> Option<String> {
+        let mut attrs = tag.attributes();
+        attrs.with_checks(false);
+        let found = attrs
+            .flatten()
+            .find(|a| a.key.local_name().as_ref() == key)?;
+        Some(quick_xml::escape::unescape(&found.value).ok()?.into_owned())
+    };
+
+    loop {
+        let from = reader.buffer_position() as usize;
+        let event = match reader.read_event() {
+            Ok(ev) => ev,
+            Err(_) => return Edits::new(),
+        };
+        let to = reader.buffer_position() as usize;
+        match event {
+            Event::Start(ref tag) | Event::Empty(ref tag) => {
+                let empty = matches!(event, Event::Empty(_));
+                let name = tag.local_name();
+                match name.as_ref() {
+                    "r" => {
+                        run_vanished = false;
+                        in_rpr = false;
+                    }
+                    "rPr" if !empty => in_rpr = true,
+                    "vanish" if in_rpr => {
+                        run_vanished = numbering::is_on(attr_val(tag, "val").as_deref());
+                    }
+                    "del" | "moveFrom" if !empty => deleted_depth += 1,
+                    "t" if !empty => in_t = true,
+                    "fldChar" => match attr_val(tag, "fldCharType").as_deref() {
+                        Some("begin") => fields.push(FieldFrame::default()),
+                        Some("separate") => {
+                            if let Some(top) = fields.last_mut() {
+                                top.in_result = true;
+                            }
+                        }
+                        Some("end") => {
+                            if let Some(done) = fields.pop()
+                                && done.has_result_text
+                                && let Some(range) = done.text_default
+                            {
+                                edits.push((range, String::new()));
+                            }
+                        }
+                        _ => {}
+                    },
+                    "ffData" if !empty => ff_depth += 1,
+                    "textInput" if ff_depth > 0 && !empty => in_text_input = true,
+                    "ddList" if ff_depth > 0 && !empty => {
+                        in_dd_list = true;
+                        dd_has_result = false;
+                        dd_default = None;
+                    }
+                    "result" if in_dd_list => {
+                        if attr_val(tag, "val")
+                            .as_deref()
+                            .is_some_and(|v| v.trim().parse::<usize>().is_ok())
+                        {
+                            dd_has_result = true;
+                        }
+                    }
+                    "default" if in_text_input || in_dd_list => {
+                        if empty {
+                            if in_text_input && let Some(top) = fields.last_mut() {
+                                top.text_default = Some(from..to);
+                            } else if in_dd_list {
+                                dd_default = Some(from..to);
+                            }
+                        } else {
+                            default_start = Some(from);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(ref text) if in_t && deleted_depth == 0 && !run_vanished => {
+                if !text.xml10_content().trim().is_empty() {
+                    for frame in fields.iter_mut().rev() {
+                        if frame.in_result {
+                            frame.has_result_text = true;
+                        }
+                    }
+                }
+            }
+            Event::CData(ref text) if in_t && deleted_depth == 0 && !run_vanished => {
+                if !text.xml10_content().trim().is_empty() {
+                    for frame in fields.iter_mut().rev() {
+                        if frame.in_result {
+                            frame.has_result_text = true;
+                        }
+                    }
+                }
+            }
+            Event::GeneralRef(_) if in_t && deleted_depth == 0 && !run_vanished => {
+                for frame in fields.iter_mut().rev() {
+                    if frame.in_result {
+                        frame.has_result_text = true;
+                    }
+                }
+            }
+            Event::End(ref tag) => match tag.local_name().as_ref() {
+                "rPr" => in_rpr = false,
+                "del" | "moveFrom" => deleted_depth = deleted_depth.saturating_sub(1),
+                "t" => in_t = false,
+                "ffData" => {
+                    ff_depth = ff_depth.saturating_sub(1);
+                    if ff_depth == 0 {
+                        in_text_input = false;
+                        in_dd_list = false;
+                    }
+                }
+                "textInput" => in_text_input = false,
+                "ddList" => {
+                    if dd_has_result && let Some(range) = dd_default.take() {
+                        edits.push((range, String::new()));
+                    }
+                    in_dd_list = false;
+                }
+                "default" => {
+                    if let Some(start) = default_start.take() {
+                        if in_text_input && let Some(top) = fields.last_mut() {
+                            top.text_default = Some(start..to);
+                        } else if in_dd_list {
+                            dd_default = Some(start..to);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    edits
 }
 
 /// The Office IR stores rows as a list of cells. Word also permits omitted
