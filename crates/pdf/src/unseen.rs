@@ -316,7 +316,7 @@ struct Property {
 /// the codes of the text.
 enum Widths {
     Text(HashMap<String, f32>),
-    Codes([f32; 256]),
+    Codes(Box<[f32; 256]>),
 }
 
 /// The resources that names in a content stream stand for.
@@ -371,7 +371,7 @@ impl Scope {
         if let Some(known) = self.widths.borrow().get(name) {
             return known.clone();
         }
-        let codes = || font.substitute_widths().map(Widths::Codes);
+        let codes = || font.substitute_widths().map(Box::new).map(Widths::Codes);
         let found = font.widths_by_text().map(Widths::Text);
         let found = found.or_else(codes).map(Rc::new);
         self.widths.borrow_mut().insert(name.into(), found.clone());
