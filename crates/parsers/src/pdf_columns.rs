@@ -829,6 +829,33 @@ fn leader(r: &Row) -> bool {
     r.cells.iter().any(grow::leads) && !grow::accounts(r)
 }
 
+/// The rows from `start` to `end` without a numbered title above the table and the notes below it.
+/// Their words begin beside the columns of the table, as those of its own numbered rows do not.
+fn unnumbered(rows: &[Row], start: usize, end: usize) -> (usize, usize) {
+    let all = (start, end + 1);
+    let second = |r: &Row| r.cells.get(1).map(|c| c.x0);
+    let plain = rows[start..=end].iter().filter(|r| !numbered(r));
+    let mut columns: Vec<f32> = plain.filter_map(second).collect();
+    columns.sort_by(f32::total_cmp);
+    let own = |j: &usize| {
+        let near = 0.3 * rows[*j].em();
+        second(&rows[*j]).is_some_and(|x| {
+            let at = columns.partition_point(|c| *c < x - near);
+            !numbered(&rows[*j]) || columns.get(at).is_some_and(|c| *c < x + near)
+        })
+    };
+    let Some(first) = (start..=end).find(own) else {
+        return all;
+    };
+    let last = (first..=end).rfind(own).unwrap_or(first);
+    let less = (first, last) != (start, end) && first < last;
+    if less && !listing(&rows[start..=end]) {
+        (first, last + 1)
+    } else {
+        all
+    }
+}
+
 /// The first run of rows with several fields. A few lines in between, such
 /// as the label of a section, belong to it, but a caption begins another
 /// table.
@@ -871,20 +898,7 @@ pub(super) fn band(rows: &[Row]) -> Option<(usize, usize)> {
             }
         }
         if count >= 2 && count * 5 >= (end + 1 - start) * 2 {
-            let all = Some((start, end + 1));
-            // A numbered title above a table and the notes below it are no rows of it.
-            let own = |j: &usize| solid(&rows[*j]) && !numbered(&rows[*j]);
-            let Some(first) = (start..=end).find(own) else {
-                return all;
-            };
-            let last = (first..=end).rfind(own).unwrap_or(first);
-            let less = (first, last) != (start, end) && first < last;
-            let some = Some((first, last + 1));
-            return if less && !listing(&rows[start..=end]) {
-                some
-            } else {
-                all
-            };
+            return Some(unnumbered(rows, start, end));
         }
         from = end + 1;
     }
@@ -1322,6 +1336,14 @@ mod tests {
         ];
         assert_eq!(table(&[&[title][..], &own].concat()), rows);
         assert_eq!(table(&[&own[..], &notes].concat()), rows);
+        // The words of these stand in the second column of the table.
+        let parts: [&[(&str, f32)]; 4] = [
+            &[("(1)", 72.), ("The town and the county", 290.)],
+            &[("(2)", 72.), ("The people who live there", 290.)],
+            &[("Rest", 72.), ("All the others", 290.)],
+            &[("Whole", 72.), ("The region", 290.)],
+        ];
+        assert_eq!(table(&parts).len(), 4);
     }
 
     #[test]
