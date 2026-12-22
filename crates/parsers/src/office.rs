@@ -16,6 +16,8 @@ mod fields;
 mod heads;
 #[path = "office_held.rs"]
 pub(crate) mod held;
+#[path = "office_joined.rs"]
+pub(crate) mod joined;
 #[path = "office_links.rs"]
 mod links;
 #[path = "office_main.rs"]
@@ -65,6 +67,7 @@ mod word;
 pub(crate) mod xml;
 use crate::{charts::Exchange, services::Session};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
+use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
@@ -94,13 +97,30 @@ pub(super) fn package_limit(limits: &doctwill_core::Limits) -> usize {
     })
 }
 
-pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
+/// The formats that are read here.
+pub fn reads(format: Format) -> bool {
+    matches!(
+        format,
+        Format::Docx
+            | Format::Pptx
+            | Format::Xlsx
+            | Format::Xlsm
+            | Format::Doc
+            | Format::Ppt
+            | Format::Pps
+            | Format::Xls
+            | Format::Odt
+            | Format::Odp
+            | Format::Ods
+    )
+}
+
+pub fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut Session) -> Result<()> {
     if !bytes.starts_with(b"PK\x03\x04") {
         session.settled = true;
-        return read(out, bytes.into(), session, true);
+        return read(out, bytes, session, true);
     }
     session.settled = false;
-    let bytes = bytes::Bytes::from(bytes);
     session.file = Some(bytes.clone());
     let before = out.doc.warnings.len();
     let result = read(out, bytes, session, true);
@@ -113,16 +133,14 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     }
 }
 
-/// Add to the buffer of a package. It starts with the file, which is kept for a second attempt. A
+/// Hold the parts of a workbook in the buffer of its file: the readers of its cells want one piece. A
 /// second hold on the buffer would copy it, so the file is found again in the new one.
-fn extend(
-    bytes: bytes::Bytes,
-    session: &mut Session,
-    add: impl FnOnce(Vec<u8>) -> Vec<u8>,
-) -> bytes::Bytes {
-    let file = session.file.take_if(|file| file.as_ptr() == bytes.as_ptr());
-    let length = file.map(|file| file.len());
-    let bytes = bytes::Bytes::from(add(bytes.into()));
+fn together(file: bytes::Bytes, parts: &held::Parts, session: &mut Session) -> bytes::Bytes {
+    let first = session
+        .file
+        .take_if(|first| first.as_ptr() == file.as_ptr());
+    let length = first.map(|first| first.len());
+    let bytes = bytes::Bytes::from(parts.hold_together(file));
     if let Some(length) = length {
         session.file = Some(bytes.slice(..length));
     }
@@ -131,17 +149,19 @@ fn extend(
 
 fn read(
     out: &mut Builder,
-    mut bytes: bytes::Bytes,
+    file: bytes::Bytes,
     session: &mut Session,
     original: bool,
 ) -> Result<()> {
     #[cfg(test)]
-    if bytes.as_ref() == b"PK\x03\x04test first pass" {
+    if file.as_ref() == b"PK\x03\x04test first pass" {
         panic!("failed before recovery");
     }
     let format = out.doc.metadata.format;
-    let size = bytes.len();
-    let mut aligned = None;
+    let size = file.len();
+    let mut bytes = Joined::from(file);
+    let mut aligned: Option<Joined<_>> = None;
+    let mut photos = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
     let mut chunks = altchunk::Chunks::default();
@@ -158,9 +178,9 @@ fn read(
             | Format::Odp
             | Format::Ods
     ) {
-        let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+        let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
         let mut package = package::Package::new(zip);
-        if crate::route::embedded(&bytes, package.offset()) {
+        if crate::route::embedded(&bytes.file, package.offset()) {
             return Err(invalid("missing outer ZIP directory"));
         }
         let limit = package_limit(&out.limits);
@@ -183,7 +203,7 @@ fn read(
             // A timestamp disagreement can surface on the last sheet.
             if original && matches!(format, Format::Xlsx | Format::Xlsm) {
                 let time = |at: u64, start| {
-                    bytes
+                    (bytes.file)
                         .get(usize::try_from(at).ok()?..)?
                         .get(start..start + 4)
                 };
@@ -211,7 +231,7 @@ fn read(
         // A damaged, unused local header can also look like a timestamp
         // mismatch. If the copy cannot be verified, keep the original
         // and let the normal reader check the parts it actually opens.
-        if times && let Ok(Some(copy)) = package::align_times(&mut package, &bytes) {
+        if times && let Ok(Some(copy)) = package::align_times(&mut package, &bytes.file) {
             drop(package);
             drop(bytes);
             return read(out, copy.into(), session, true);
@@ -226,10 +246,17 @@ fn read(
             return read(out, copy.into(), session, true);
         }
         // From here on several passes and the shared reader open the same parts.
-        if office && let Some(parts) = held::find(&bytes) {
+        if office && let Some(parts) = held::find(&bytes.file) {
             drop(package);
-            bytes = extend(bytes, session, |bytes| parts.hold(bytes));
-            let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+            bytes = match format {
+                Format::Docx | Format::Pptx => parts.hold(bytes.file),
+                _ => together(bytes.file, &parts, session).into(),
+            };
+            // Without OCR or `extract_images` nobody looks at a photo.
+            if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
+                photos = Some(held::Photos::look(&bytes));
+            }
+            let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
         }
         check |= crate::properties::package(out, &mut package.zip);
@@ -255,22 +282,23 @@ fn read(
                 let parts = $parts;
                 // Keep the previous error order for parts awaiting a Unicode repair.
                 if package.transcode && !parts.is_empty() {
-                    aligned = Some(package::replace(&mut package, &parts)?);
+                    aligned = Some(package::replace(&mut package, &parts)?.into());
                 }
                 if package.transcode {
                     recover!();
                 } else if !parts.is_empty() {
                     let broken = package.broken
-                        && !(format == Format::Pptx && package::goes_on(&bytes[..size], &parts));
+                        && !(format == Format::Pptx
+                            && package::goes_on(&bytes.file[..size], &parts));
                     if let Some(places) = held::places(&mut package, &parts) {
                         drop(package);
                         // Stored media still refers to offsets in the original
-                        // members. Add before sharing any slices with readers.
-                        bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
-                        let zip = ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?;
+                        // members. They are the same in the new package.
+                        bytes = places.put(bytes, &parts);
+                        let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
                         package = package::Package::new(zip);
                     } else {
-                        aligned = Some(package::replace(&mut package, &parts)?);
+                        aligned = Some(package::replace(&mut package, &parts)?.into());
                     }
                     package.broken = broken;
                 }
@@ -293,7 +321,7 @@ fn read(
             let index = index?;
             if index.sheets.values().any(|sheet| sheet.uses_strings)
                 && let Some(part) = index.shared_part.as_ref()
-                && strings::damaged(&mut package.zip, &bytes, part)?
+                && strings::damaged(&mut package.zip, &bytes.file, part)?
             {
                 let mut names: Vec<_> = index
                     .sheets
@@ -308,7 +336,7 @@ fn read(
                 ));
                 session.incomplete = true;
             }
-            let result = crate::spreadsheet::xlsx(out, &bytes, index, session);
+            let result = crate::spreadsheet::xlsx(out, &bytes.file, index, session);
             // The value reader opens shared strings and styles after
             // checking sheet visibility. A different encoding there can
             // still prevent the workbook from opening.
@@ -322,7 +350,7 @@ fn read(
             // The description pass must see the same parts and visibility
             // decisions as the cell reader, including any XML conversion.
             if result.is_ok() && session.book.is_some() {
-                session.recovered = Some(bytes);
+                session.recovered = Some(bytes.file);
             }
             return result;
         }
@@ -503,25 +531,23 @@ fn read(
             return crate::odf::parse(out, Some(pictures), &xml, &styles, &formulas, markers);
         }
         // The chart reader needs a new directory only after a rewrite.
-        let length = aligned.as_ref().map_or(bytes.len(), Vec::len);
+        let length = aligned.as_ref().unwrap_or(&bytes).len();
         let archive = if let Some(copy) = &aligned {
-            ZipArchive::new(Cursor::new(copy.as_slice())).map_err(invalid)?
+            ZipArchive::new(copy.view()).map_err(invalid)?
         } else {
             package.zip
         };
         match (session.charts.prepare(out, archive, length), aligned.take()) {
-            (Some(Exchange::Copy(copy)), _) => aligned = Some(copy),
+            (Some(Exchange::Copy(copy)), _) => aligned = Some(copy.into()),
             (Some(Exchange::Parts(places, parts)), Some(copy)) => {
                 aligned = Some(places.put(copy, &parts));
             }
-            (Some(Exchange::Parts(places, parts)), None) => {
-                bytes = extend(bytes, session, |bytes| places.put(bytes, &parts));
-            }
+            (Some(Exchange::Parts(places, parts)), None) => bytes = places.put(bytes, &parts),
             (None, copy) => aligned = copy,
         }
     }
     if !matches!(format, Format::Docx | Format::Pptx) {
-        crate::properties::compound(out, &bytes);
+        crate::properties::compound(out, &bytes.file);
     }
     media.report(out, session, &bytes);
     let kind = match format {
@@ -548,13 +574,15 @@ fn read(
     let records = match kind {
         Office::Xls => {
             let (records, clear) =
-                crate::xls_records::Records::workbook(&bytes, session.media(), true);
-            aligned = clear;
+                crate::xls_records::Records::workbook(&bytes.file, session.media(), true);
+            aligned = clear.map(Joined::from);
             Some(records)
         }
         _ => None,
     };
-    let mut bytes = aligned.map(bytes::Bytes::from).unwrap_or(bytes);
+    let mut package = aligned.unwrap_or(bytes);
+    // The older formats are no packages: they stand in the first piece alone.
+    let bytes = &mut package.file;
     let mut streams = None;
     if kind == Office::Ppt
         && let Ok(mut file) = CfbReader::new(Cursor::new(&bytes[..]))
@@ -566,43 +594,43 @@ fn read(
     }
     let mut shapes = crate::ppt_pictures::Shapes::read(streams.as_mut());
     if let Some(deck) = &mut streams
-        && !crate::ppt_hidden::conceal(&mut bytes, deck, std::mem::take(&mut shapes.covered), out)
+        && !crate::ppt_hidden::conceal(bytes, deck, std::mem::take(&mut shapes.covered), out)
     {
         return Ok(());
     }
     let mut labels =
-        (kind == Office::Doc).then(|| doc_lists::Labels::read(&bytes, out.limits.max_output_bytes));
+        (kind == Office::Doc).then(|| doc_lists::Labels::read(bytes, out.limits.max_output_bytes));
     if let Some(labels) = &mut labels {
-        let mut original = Vec::<u8>::from(bytes);
+        let mut original = Vec::<u8>::from(std::mem::take(bytes));
         labels.conceal(&mut original, out);
-        bytes = original.into();
+        *bytes = original.into();
     }
     if let Some(old) = &streams
-        && let Some(padded) = crate::ppt_outline::pad(&bytes, &old.main)
+        && let Some(padded) = crate::ppt_outline::pad(bytes, &old.main)
     {
-        bytes = padded.into();
+        *bytes = padded.into();
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
-    // Without OCR or `extract_images` nobody looks at a photo.
     let mut whole = None;
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
-        let length = bytes.len();
-        bytes = extend(bytes, session, held::thin);
-        whole = (bytes.len() > length).then(|| bytes.slice(..length));
+        let length = package.more.len();
+        package = held::thin(package, photos.take());
+        whole = (package.more.len() > length)
+            .then(|| Joined::new(package.file.clone(), package.more.slice(..length)));
     }
     // Which metafiles the file crops or draws at no size is looked up when a picture first
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
-    session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| bytes.clone());
-    let deck = (kind == Office::Pptx).then(|| bytes.clone());
-    let doc_bytes = (kind == Office::Doc).then(|| bytes.clone());
+    session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| package.clone());
+    let deck = (kind == Office::Pptx).then(|| package.clone());
+    let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes =
-        (kind == Office::Xls && session.options.include_workflows).then(|| bytes.clone());
+        (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
-    let mut document = names::open(bytes, kind, &settings, name, &mut fixed)?;
+    let mut document = names::open(package, kind, &settings, name, &mut fixed)?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
     if !fixed.lost.is_empty() && !session.settled && salvage::fresh(out, session) {
         return Err(invalid(mend::SKIPPED));
@@ -913,7 +941,7 @@ fn read(
     }
     crate::media::drawn_report(out, session);
     if let Some(deck) = &deck {
-        silent.backdrops(deck);
+        silent.backdrops(deck.view());
     }
     silent.report(out, session, &mut writer, slides)
 }
@@ -922,7 +950,7 @@ fn read(
 /// and says so. A document that may come near is read again as it was before its photos gave way.
 fn tree(
     document: &mut office_oxide::Document,
-    whole: Option<bytes::Bytes>,
+    whole: Option<Joined<bytes::Bytes>>,
     kind: Office,
     settings: &office_oxide::options::ParseOptions,
     name: &str,

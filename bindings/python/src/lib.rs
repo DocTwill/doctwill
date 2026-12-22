@@ -1,6 +1,7 @@
 //! PyO3 only translates options, errors and on-demand views. Parsing stays off the GIL.
 mod deck;
 mod json_size;
+mod loaded;
 mod memory;
 mod o200k;
 mod o200k_tables;
@@ -16,6 +17,7 @@ mod worksheet;
 use doctwill::{
     Answer, BatchOptions, Document, Error, Loader, Recognizer, Records, Rows, Tesseract,
 };
+use loaded::Loaded;
 use pyo3::types::{PyBytes, PyList, PyString};
 use pyo3::{
     create_exception,
@@ -317,10 +319,10 @@ type TablePassage = (
 /// A parsed file. The Markdown in content and the block offsets refer to the same rendering.
 /// Use to_dict() to serialize the model and to_agent() for a structured evidence inventory.
 #[pyclass(name = "Document", module = "doctwill", frozen)]
-struct PyDocument(Document, OnceLock<doctwill::Titles>);
+struct PyDocument(Loaded, OnceLock<doctwill::Titles>);
 impl PyDocument {
-    fn new(doc: Document) -> Self {
-        Self(doc, OnceLock::new())
+    fn new(doc: impl Into<Loaded>) -> Self {
+        Self(doc.into(), OnceLock::new())
     }
     /// Which title belongs to which table, for the whole document at once.
     fn titles(&self) -> &doctwill::Titles {
@@ -331,12 +333,12 @@ impl PyDocument {
 impl PyDocument {
     /// Markdown text of the document.
     #[getter]
-    fn content(&self) -> &str {
-        &self.0.content
+    fn content<'py>(&self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.0.early(|doc| PyString::new(py, &doc.content))
     }
     /// Whether the text is empty or white space, without copying it to Python.
     fn _blank(&self) -> bool {
-        self.0.content.trim().is_empty()
+        self.0.early(|doc| doc.content.trim().is_empty())
     }
     /// File identity and format-specific fields, including hidden_content counts when applicable.
     #[getter]
@@ -346,7 +348,7 @@ impl PyDocument {
     /// Reader notices, including partial results that need review.
     #[getter]
     fn warnings(&self) -> Vec<String> {
-        self.0.warnings.clone()
+        self.0.early(|doc| doc.warnings.clone())
     }
     /// Blocks in reading order. The half-open start and end offsets count UTF-8 bytes in content.
     #[getter]
@@ -484,7 +486,7 @@ impl PyDocument {
     }
     /// Return a dictionary of the document model, including warnings and requested inventories.
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        view(py, &self.0)
+        view(py, &*self.0)
     }
     /// Render the data already read as markdown, text, html, xml or json.
     /// The default output limit is 128 MiB. Request any additional inventories when loading.
@@ -750,8 +752,8 @@ impl PyLoader {
     }
     /// Read one local file. Inspect Document.warnings for omissions.
     fn load(&self, py: Python<'_>, path: PathBuf) -> PyResult<PyDocument> {
-        py.detach(move || self.0.load(path))
-            .map(PyDocument::new)
+        py.detach(move || self.0.begin(path))
+            .map(|(doc, digest)| PyDocument::new(Loaded::new(doc, digest)))
             .map_err(exception)
     }
     /// Return one PNG byte string per picture or PDF page, using this loader's limits.
