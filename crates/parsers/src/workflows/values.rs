@@ -15,8 +15,57 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
+/// Words for a password in what a macro tells or asks people.
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"(?i)pass[ _-]?(word|wd|phrase|code)|\b(pwd|pin|clave|log[ -]?[io]n)\b|credential|密[碼码]|口令|パスワード|kennwort|passwort|mot de passe|contraseña|пароль|\bsenha\b|암호"
+).unwrap()
+});
+
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Whether a text speaks of a password.
+pub(super) fn asks(text: &str) -> bool {
+    ASKS.is_match(text)
+}
+
+/// From which argument on a call can take a user, a key or a password. Only its name is known, so
+/// that all objects with such a method count together: `Open` belongs to a workbook, to a document,
+/// to a connection and to a request to the web.
+pub(super) fn asked(call: &str, args: &Words) -> usize {
+    match call {
+        "protect" | "unprotect" | "unprotectsharing" | "logon" | "connect" | "setcredentials" => 0,
+        "protectsharing" | "createworkspace" | "opendsobject" | "opencurrentdatabase" => 1,
+        "saveas" | "saveas2" | "opendatabase" | "mapnetworkdrive" | "connectserver" => 2,
+        // Behind its text a connection takes a user and a password. In that place the others take
+        // something that is true or false, or a constant of Office such as `adOpenStatic`.
+        "open" => {
+            let third = args.arg("", 2);
+            let raw = third.raw(0);
+            let office = ["ad", "db", "xl", "vb", "wd", "mso"].iter().any(|kind| {
+                let rest = raw.strip_prefix(kind);
+                rest.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+            });
+            let name = super::lex::identifier(raw)
+                && !matches!(third.key(0), "true" | "false" | "nothing");
+            match third.key(0) == "string literal" || name && !office {
+                true => 1,
+                false => 3,
+            }
+        }
+        _ if call.contains("crypt") => 0,
+        _ => usize::MAX,
+    }
+}
+
+/// What a whole project uses as passwords.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// Variables and constants that modules declare outside of their procedures.
+    pub names: HashSet<String>,
+    pub texts: HashSet<String>,
 }
 
 pub(super) fn safe(s: &str) -> bool {
@@ -157,6 +206,10 @@ pub(super) struct Values {
     pub constants: HashMap<String, String>,
     /// Constants whose value has no words here.
     pub unknown: HashSet<String>,
+    /// Variables of this procedure whose value is a password, by what the macro does with them.
+    pub secrets: HashSet<String>,
+    /// The same for all procedures.
+    pub kept: std::rc::Rc<Kept>,
 }
 
 impl Values {
@@ -175,7 +228,14 @@ impl Values {
             .ok()?
             .checked_mul(sign)
     }
+    /// Whether a variable or a constant, in lower case, is used as a password.
+    pub fn secret(&self, name: &str) -> bool {
+        self.secrets.contains(name) || self.kept.names.contains(name)
+    }
     fn get(&self, k: &str) -> Option<&str> {
+        if self.secret(k) {
+            return None;
+        }
         self.local
             .get(k)
             .or_else(|| self.constants.get(k))
@@ -219,7 +279,11 @@ impl Values {
             let n = match (t.key(0), t.key(1), t.key(2)) {
                 ("string literal", _, _) => {
                     let raw = t.raw(0);
-                    value.push_str(&raw[1..raw.len() - 1].replace("\"\"", "\""));
+                    let text = raw[1..raw.len() - 1].replace("\"\"", "\"");
+                    if self.kept.texts.contains(&text) {
+                        return None;
+                    }
+                    value.push_str(&text);
                     1
                 }
                 ("thisworkbook", ".", "path") if file => {
