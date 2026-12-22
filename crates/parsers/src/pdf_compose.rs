@@ -1,5 +1,5 @@
 //! Compose a page from its painted groups: paragraphs, headings and tables.
-use super::{arrange, clean_key, columns, paint, weave};
+use super::{arrange, clean_key, columns, covers::Edges, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
@@ -75,6 +75,8 @@ pub(super) struct Context<'a> {
     pub height: f32,
     /// The glyphs without text of the page.
     pub blanks: &'a [crate::pdf_sheet::Blank],
+    /// The lines and boxes that the page draws.
+    pub boxes: &'a [crate::pdf_sheet::Area],
 }
 
 struct Line<'a, 'b> {
@@ -413,6 +415,9 @@ struct Composer<'c> {
     headings: HashMap<String, u8>,
     body: f32,
     height: f32,
+    boxes: &'c [crate::pdf_sheet::Area],
+    /// The edges of the boxes, for each writing direction with a table.
+    edges: HashMap<i8, Edges>,
     parts: Vec<Part>,
     /// How the texts among the parts look, with their first letters.
     looks: HashMap<usize, (Look, String)>,
@@ -652,11 +657,13 @@ impl Composer<'_> {
         }
     }
 
-    fn table(&mut self, rows: &[Row]) -> bool {
+    fn table(&mut self, rows: &[Row], axis: i8) -> bool {
         let divided = columns::divided(rows);
         let rows = divided.as_deref().unwrap_or(rows);
+        let edges = self.edges.entry(axis);
+        let edges = edges.or_insert_with(|| Edges::of(self.boxes, axis));
         // Fields are plain text, as in the tables of the first view.
-        let Some(grid) = columns::grid(rows, paint::cell_text) else {
+        let Some(grid) = columns::grid(rows, edges, paint::cell_text) else {
             return false;
         };
         // A sentence beside a sentence is no evidence: another reading can
@@ -733,6 +740,7 @@ impl Composer<'_> {
     }
 
     fn group(&mut self, g: Group) {
+        let axis = g.axis;
         let rows = columns::settle(g.rows);
         if let Some(columns) = prose(&rows) {
             for column in &columns {
@@ -758,7 +766,7 @@ impl Composer<'_> {
                 if from > at {
                     self.text(&rows[at..from]);
                 }
-                if !self.table(&rows[from..end]) {
+                if !self.table(&rows[from..end], axis) {
                     self.text(&rows[from..end]);
                 }
                 at = end;
@@ -892,6 +900,8 @@ fn compose<'a>(
         headings,
         body: body_size(&pieces),
         height: ctx.height,
+        boxes: ctx.boxes,
+        edges: HashMap::new(),
         parts: Vec::new(),
         looks: HashMap::new(),
         numbered: Vec::new(),
@@ -1267,7 +1277,7 @@ pub(super) fn recover(
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
-    (height, blanks): (f32, &[crate::pdf_sheet::Blank]),
+    (height, sheet): (f32, Option<&crate::pdf_sheet::Sheet>),
 ) -> Option<Better> {
     let ctx = Context {
         regions: &[],
@@ -1275,7 +1285,8 @@ pub(super) fn recover(
         view: Some(view),
         marks: Some(marks),
         height,
-        blanks,
+        blanks: sheet.map_or(&[], |s| &s.blanks),
+        boxes: sheet.map_or(&[], |s| s.boxes()),
     };
     let before = displayed(view);
     let first = rows_of_view(&before);
@@ -1332,6 +1343,7 @@ pub(super) fn keeps_lines(
         marks: None,
         height,
         blanks,
+        boxes: &[],
     };
     let rows = |text: &str| rows_of_view(&displayed(text));
     let (before, after) = (rows(view), rows(reading));
@@ -1587,6 +1599,7 @@ mod tests {
             marks: None,
             height: 40. * ROWS as f32,
             blanks: &[],
+            boxes: &[],
         };
         let read = |plain: &Plain| {
             let took = || {
@@ -1679,6 +1692,7 @@ mod tests {
             marks: None,
             height: 792.,
             blanks: &[],
+            boxes: &[],
         };
         let (mut tables, mut text) = (Vec::new(), Vec::new());
         for part in read(spans, &ctx).unwrap().0 {
@@ -1853,6 +1867,58 @@ mod tests {
         let mut labels = Vec::new();
         table(&mut labels, 750., 40.);
         assert_eq!(bodies(&labels).0, [want()]);
+    }
+
+    #[test]
+    fn the_sign_of_a_currency_stands_in_the_field_of_its_amount() {
+        // The signs at the left edge of each column, and the amounts at the right edge.
+        let sheet = |before: bool| {
+            let mut spans = Vec::new();
+            let mut put = |text: &'static str, x: f32, y: f32| {
+                let n = spans.len();
+                spans.push(run(text, x, y, 5., n));
+            };
+            let rows = [
+                ("Loans", ["30,336", "6,792"], true),
+                ("Fees", ["(440)", "22"], false),
+                ("Sales", ["1,045", "-"], false),
+                ("Sum", ["30,941", "6,814"], true),
+            ];
+            for (i, (label, amounts, signs)) in rows.into_iter().enumerate() {
+                let y = 700. - 14. * i as f32;
+                put(label, 72., y);
+                for (amount, right) in amounts.into_iter().zip([320., 420.]) {
+                    if signs && before {
+                        put("$", right - 60., y);
+                    }
+                    put(amount, right - 5. * amount.len() as f32, y);
+                    if signs && !before {
+                        put("€", right + 12., y);
+                    }
+                }
+            }
+            bodies(&spans).0
+        };
+        let table =
+            |rows: [[&str; 3]; 4]| vec![rows.map(|row| row.map(String::from).to_vec()).to_vec()];
+        assert_eq!(
+            sheet(true),
+            table([
+                ["Loans", "$ 30,336", "$ 6,792"],
+                ["Fees", "(440)", "22"],
+                ["Sales", "1,045", "-"],
+                ["Sum", "$ 30,941", "$ 6,814"],
+            ])
+        );
+        assert_eq!(
+            sheet(false),
+            table([
+                ["Loans", "30,336 €", "6,792 €"],
+                ["Fees", "(440)", "22"],
+                ["Sales", "1,045", "-"],
+                ["Sum", "30,941 €", "6,814 €"],
+            ])
+        );
     }
 
     #[test]
