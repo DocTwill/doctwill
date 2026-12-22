@@ -263,6 +263,7 @@ When text is missing, inspect the warnings, status and any `hidden_content` coun
 - A phrase that a PDF links line by line is one Markdown link. Where two link areas cover a line, the one that covers more of it gives the address.
 - Word tables that are nested more than 32 levels deep are read as paragraphs of the cell around them, so their text is kept.
 - In a DOCX or DOC file, a paragraph in the style `Title` is a heading of level 1, unless more than four of them stand in a row. One in the style `Subtitle` stays text.
+- In a DOC file where no paragraph has an outline level of its own, lines can also be headings by their look: the first line of the document if it is short, and lines in capital letters. Lines without a letter and lines of a table of contents stay text.
 - A drop cap of a DOCX file is read with its word: `Once`, not `O` and `nce`.
 - In a DOCX or DOC file, a paragraph in the style `Caption` that stands next to a table goes into the passages of that table, in any language.
 - Word text follows the accepted-revisions view where supported. Deleted and hidden text is left out. A paragraph whose mark is deleted, or hidden with nothing else that shows, runs into the next paragraph, so a list item that Word does not show takes no line and no number.

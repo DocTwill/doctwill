@@ -6,6 +6,7 @@
 mod boxes;
 mod dense;
 mod forms;
+mod guesses;
 mod levels;
 mod notes;
 mod old;
@@ -40,6 +41,10 @@ pub(super) struct Labels {
     notes: notes::Notes,
     forms: forms::Forms,
     boxes: boxes::Boxes,
+    /// Whether each paragraph of the body with text says that it is a heading, if that is known.
+    stated: Option<Vec<bool>>,
+    /// Walk the text even if the file needs nothing else from it.
+    thorough: bool,
 }
 
 #[derive(Default)]
@@ -123,6 +128,7 @@ impl Labels {
             && !boxed
             && !may_hide
             && notes.references.is_empty()
+            && !self.thorough
         {
             self.keep(doc, &table, Default::default(), expanded);
             return Some(());
@@ -133,6 +139,7 @@ impl Labels {
         let data = file.open_stream("Data").unwrap_or_default();
         self.forms = forms::Forms::mark(&mut doc, &table, &data).unwrap_or_default();
         let expanded = expanded || self.forms.any();
+        let mut stated = Vec::new();
         let complete = records::paragraphs(
             &mut doc,
             &table,
@@ -141,6 +148,9 @@ impl Labels {
             &mut anchors,
             &mut notes,
             |kind, story, props, visible, hidden| {
+                if visible && kind == Part::Body {
+                    stated.push(props.title || props.outline.is_some_and(|level| level < 9));
+                }
                 if !numbered || *available == 0 {
                     return Some(());
                 }
@@ -185,6 +195,7 @@ impl Labels {
             },
         );
         if let Some(withheld) = complete {
+            self.stated = Some(stated);
             self.boxes = std::mem::take(&mut anchors.boxes);
             self.pictures = anchors.resolve(&doc, &table, &data);
             if withheld.conflict {
@@ -210,6 +221,8 @@ impl Labels {
 
     /// The text of a file before Word 97, in the right language and without what Word hides.
     fn before_97(&mut self, mut doc: Vec<u8>) {
+        // The shared reader does not read the styles of these files.
+        self.stated = Some(Vec::new());
         let language = records::word6_lid(&doc);
         if let Some(lid) = language {
             doc[6..8].copy_from_slice(&lid.to_le_bytes());
@@ -272,12 +285,22 @@ impl Labels {
     }
 
     /// Gives the marks that the authors of the notes chose.
-    pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder) -> Marks {
+    pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
         self.boxes.apply(ir, out);
         self.symbols.show(ir);
         self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
+        guesses::correct(ir, || {
+            self.stated.take().or_else(|| {
+                let mut again = Self {
+                    thorough: true,
+                    ..Self::default()
+                };
+                again.collect(bytes, &mut 0)?;
+                again.stated
+            })
+        });
         let mut slots: [Slots<'_>; 7] = Default::default();
         for (index, section) in ir.sections.iter_mut().enumerate() {
             if !self.title_pages.get(index).copied().unwrap_or(false) {
