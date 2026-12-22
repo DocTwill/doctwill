@@ -308,12 +308,12 @@ PARAMETER = 'meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=
         ),
         # What Power Query writes when somebody clicks through folders.
         (
-            [
-                'Orders = let S = Folder.Contents("D:\\Plans"), #"D:\\Plans\\_Zebra" = '
-                'S{[#"Folder Path"="D:\\Plans\\",Name="Zebra"]}[Content] in #"D:\\Plans\\_Zebra"'
-            ],
-            'let S = Folder.Contents("[folder]"), #"[folder]" = '
-            'S{[#"Folder Path"="[folder]",Name="[folder]"]}[Content] in #"[folder]"',
+            ['A = Folder.Contents("D:\\"){[#"Folder Path"="D:\\",Name="Zebra"]}[Content]'],
+            'Folder.Contents("[folder]"){[#"Folder Path"="[folder]",Name="[folder]"]}[Content]',
+        ),
+        (
+            ['A = let #"D:\\_Zebra" = Folder.Contents("D:\\"){[Name="Zebra"]}[Content] in #"D:\\_Zebra"'],
+            'let #"[folder]" = Folder.Contents("[folder]"){[Name="[folder]"]}[Content] in #"[folder]"',
         ),
         (
             ['Orders = Folder.Files("C:\\Users\\maria.zebra" & "\\")'],
