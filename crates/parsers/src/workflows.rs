@@ -17,7 +17,7 @@ use places::{BELOW, Context};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{Cursor, Read},
     sync::LazyLock,
 };
@@ -271,7 +271,7 @@ pub(super) fn name(fields: &mut BTreeMap<String, Value>, names: Option<&dyn Name
         .and_then(Value::as_array_mut);
     let mut known = HashMap::new();
     for procedure in procedures.into_iter().flatten() {
-        let mut heads = BTreeMap::<String, std::collections::BTreeSet<u32>>::new();
+        let mut heads = BTreeMap::<String, BTreeSet<u32>>::new();
         let mut called = |sheet: &str, columns: (u32, u32), rows: (u32, u32)| {
             let names = names.filter(|_| columns.0 == columns.1)?;
             let key = (sheet.to_owned(), columns.0, rows);
@@ -316,6 +316,76 @@ pub(super) fn name(fields: &mut BTreeMap<String, Value>, names: Option<&dyn Name
                 ));
             }
         }
+    }
+}
+
+/// How the start of a function by the cells that call it begins.
+pub(super) const CALCULATES: &str = "when Excel calculates ";
+
+/// Tell which cells start the functions of the macros: `cells` gives the words for them, by the
+/// number that a function has here. Excel finds it by its name alone or behind its module.
+pub(super) fn used(
+    fields: &mut BTreeMap<String, Value>,
+    cells: impl FnOnce(&HashMap<String, usize>) -> BTreeMap<usize, String>,
+) {
+    let Some(flows) = fields.get_mut("workflows") else {
+        return;
+    };
+    // The module of a sheet can hold a function of the same name, which no cell can call.
+    let sheets: BTreeSet<String> = (flows["code_names"].as_object().into_iter())
+        .flat_map(|names| names.keys().cloned())
+        .collect();
+    let Some(procedures) = flows.get_mut("procedures").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // A name that several functions have leads to none of them.
+    let mut functions: HashMap<String, Option<usize>> = HashMap::new();
+    for (i, procedure) in procedures.iter().enumerate() {
+        let (Some("function"), Some(module), Some(name)) = (
+            procedure["kind"].as_str(),
+            procedure["module"].as_str(),
+            procedure["name"].as_str(),
+        ) else {
+            continue;
+        };
+        if sheets.contains(module) {
+            continue;
+        }
+        for name in [
+            name.to_lowercase(),
+            format!("{module}.{name}").to_lowercase(),
+        ] {
+            functions
+                .entry(name)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(i));
+        }
+    }
+    let functions: HashMap<_, _> = functions
+        .into_iter()
+        .filter_map(|(name, found)| Some((name, found?)))
+        .collect();
+    if functions.is_empty() {
+        return;
+    }
+    for (i, places) in cells(&functions) {
+        let procedure = &mut procedures[i];
+        let start = format!("{CALCULATES}{places}");
+        if let Value::String(text) = &mut procedure["description"] {
+            let head = text.find('\n').unwrap_or(text.len());
+            let line = "\nStarts ";
+            if text[head..].starts_with(line) {
+                let end = text[head + 1..].find('\n');
+                let end = end.map_or(text.len(), |end| head + 1 + end);
+                text.insert_str(end, &format!(" or {start}"));
+            } else {
+                text.insert_str(head, &format!("{line}{start}"));
+            }
+        }
+        if let Value::Array(triggers) = &mut procedure["triggers"] {
+            triggers.push(json!(start));
+        }
+        procedure["entry"] = json!(true);
     }
 }
 

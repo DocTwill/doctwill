@@ -127,6 +127,57 @@ def test_a_passage_cites_its_macro_and_its_formula(tmp_path):
         assert chunk["cite"] != "work.xlsm", chunk
 
 
+def test_a_function_says_which_cells_call_it_and_a_search_finds_it_by_their_names(tmp_path):
+    writer = pytest.importorskip("xlsxwriter")
+    code = (
+        "Public Function KvAdj(q, t)\r\nKvAdj = q * 1.07 ^ (t - 20)\r\nEnd Function\r\n"
+        "Function Max(a, b)\r\nIf a > b Then Max = a Else Max = b\r\nEnd Function\r\n"
+        "Function Unasked(a)\r\nUnasked = a + 1\r\nEnd Function\r\n"
+        "Function Elsewhere(a)\r\nElsewhere = a - 1\r\nEnd Function"
+    )
+    (tmp_path / "vba.bin").write_bytes(project(code, "Pumps"))
+    path = tmp_path / "pumps.xlsm"
+    with writer.Workbook(path) as made:
+        made.add_vba_project(str(tmp_path / "vba.bin"))
+        sheet = made.add_worksheet("Pump test")
+        bold = made.add_format({"bold": True})
+        sheet.write_row("A1", ["Run", "Flow", "Oil temperature", "Flow at 20 degrees", "Larger flow"], bold)
+        for row in range(2, 6):
+            sheet.write_row(row - 1, 0, [f"R-{row}", 10 * row, 20 + row])
+            sheet.write_formula(row - 1, 3, f"=KvAdj(B{row},C{row})", None, 11.5 * row)
+            sheet.write_formula(row - 1, 4, f"=MAX(B{row},D{row})", None, 11.5 * row)
+        # The same function without a name for its cell, in a hidden row and on a hidden sheet.
+        sheet.write_formula("H9", "=Pumps.KvAdj(B2,30)", None, 39.3)
+        sheet.write("A12", "LEAKrow")
+        sheet.write_formula("D12", '=KvAdj(LEN("LEAKtext"),1)', None, 1)
+        sheet.set_row(11, None, None, {"hidden": True})
+        # A function of another file with a name that a macro has as well.
+        sheet.write_formula("K9", "='[tools.xlam]Any'!Elsewhere(B2)", None, 19)
+        store = made.add_worksheet("LEAKsheet")
+        store.write("A1", "LEAKhead", bold)
+        store.write_formula("A2", "=KvAdj(1,2)", None, 1)
+        store.hide()
+
+    (doc,) = doctwill.ingest(path)
+    macros = [(text, p) for text, p in doc.records() if p["kind"] == "procedure"]
+    # The one that cells call has a passage of its own, the others are too short for one.
+    ((index, called),) = [(text, p) for text, p in macros if "Macro Pumps.KvAdj" in p["text"]]
+    assert called["text"].split("\n")[:3] == [
+        "Macro Pumps.KvAdj (lines 1–3) · function",
+        "Starts when Excel calculates Flow at 20 degrees (D2:D5), H9 on sheet Pump test",
+        "Gets q and t",
+    ]
+    assert "Flow at 20 degrees" in index and "D2:D5" not in index
+    # The overview lists what starts by itself, such as an event, and no function of the cells.
+    (overview,) = [p["text"] for _, p in doc.records() if p["kind"] == "workbook"]
+    assert "KvAdj" not in overview and "4 macros in Pumps" in overview
+    others = "\n".join(p["text"] for _, p in macros if p is not called)
+    assert all(f"Macro Pumps.{name} (" in others for name in ("Max", "Unasked", "Elsewhere"))
+    assert "Starts" not in others
+    units = [unit for p in doc.chunks for unit in p.units]
+    assert "LEAK" not in json.dumps([*map(dict, doc.chunks), units, doc.warnings])
+
+
 @pytest.mark.parametrize("state", ["hidden", "veryHidden"])
 def test_sheet_code_is_read_without_disclosing_the_sheet(tmp_path, state):
     code = (

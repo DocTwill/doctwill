@@ -220,7 +220,7 @@ D4: =B4*C4 → 8.00
 | `prose` | `workbook` | An optional opening overview of visible sheets, named cells, dependencies, controls and macro triggers. |
 | `prose` | `note` | Notes or comments with visible cell addresses in `evidence`. Names in the comment text remain. The separate author list is omitted. |
 | `prose` | `rule` | Data validation, enabled messages and whether Excel blocks an invalid entry. Evidence cites a cell or range. Hidden dependencies can limit the description. |
-| `program` | `procedure` | Macro descriptions with `module`, `procedure` and source `lines` in the evidence. A resolved button can appear here with its procedure. |
+| `program` | `procedure` | Macro descriptions with `module`, `procedure` and source `lines` in the evidence. A resolved button can appear here with its procedure. A function that formulas call names their cells: `Starts when Excel calculates Flow at 20 degrees (D2:D5) on sheet Pump test`. |
 | `program` | `control` | A control whose target could not be resolved. Evidence gives the `sheet`, `control` label and `cell` when known. |
 
 For procedures and controls, inspect `program.nodes` for source locations, summaries, references and call targets. A node can have an `unresolved` count even when the document status is `ok`. Find referenced cell values in the row packets. The [agent API](agent-output.md#a-single-chunk) can also return resolved controls separately.
