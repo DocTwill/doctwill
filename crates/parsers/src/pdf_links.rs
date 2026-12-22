@@ -7,6 +7,7 @@ use doctwill_pdf::{
     object::{Object, ObjectRef},
 };
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -56,6 +57,13 @@ impl Annotations {
         }
         links
     }
+}
+
+/// A reading without the addresses of its links, and these addresses.
+pub(super) fn apart(md: &str) -> (Cow<'_, str>, HashSet<&str>) {
+    let addresses = LINK.captures_iter(md).filter_map(|m| m.get(2));
+    let addresses = addresses.map(|address| address.as_str()).collect();
+    (LINK.replace_all(md, "$1"), addresses)
 }
 
 /// One link for the words of a phrase that lead to one address. A file gives

@@ -385,6 +385,21 @@ pub fn decode_name_escapes(name: &str) -> String {
     result
 }
 
+/// The name that some bytes behind a slash stand for. The key of a resource
+/// and the operand that asks for it are written apart, and the same name can be
+/// `/A#20B` in one place and hold a byte beyond ASCII in the other: whoever
+/// compares names takes this one.
+pub fn name_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(name) => decode_name_escapes(name),
+        // One character for each byte, as for the escaped ones.
+        Err(_) => {
+            let name: String = bytes.iter().copied().map(char::from).collect();
+            decode_name_escapes(&name)
+        }
+    }
+}
+
 /// Parse a name starting with /.
 ///
 /// Names are identifiers starting with / (PDF Ref 1.7, Section 3.2.4).
@@ -407,15 +422,12 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
                 )
             }),
             |bytes| {
-                // Convert to str - names should be ASCII or encoded with #XX
-                let name_str = std::str::from_utf8(bytes).unwrap_or("");
-
                 // SPEC COMPLIANCE: PDF Spec ISO 32000-1:2008, Section 7.3.5
                 // requires decoding #XX escape sequences in names.
                 //
                 // Empty names (e.g., "/ ") are technically invalid per spec but
                 // we allow them in lenient mode for compatibility with malformed PDFs.
-                Token::Name(decode_name_escapes(name_str))
+                Token::Name(name_text(bytes))
             },
         ),
     )
