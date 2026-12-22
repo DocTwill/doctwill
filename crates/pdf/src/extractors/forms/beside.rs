@@ -40,7 +40,7 @@ pub(super) struct Mark {
     pub content: Option<(McidScope, u32)>,
     pub side: Side,
     /// Typed onto the page, where any word far away can stand on its line by chance.
-    pub typed: bool,
+    pub note: Option<usize>,
     /// Where the strokes or blanks begin and end that the page prints for it.
     pub room: Option<(f32, f32)>,
 }
@@ -309,7 +309,7 @@ impl Beside {
             // letters that somebody typed onto them.
             let signs: Vec<char> = run.text.chars().collect();
             while let Some((part, n)) = cuts.next_if(|(part, _)| part.run == i) {
-                let typed = marks[n].typed;
+                let typed = marks[n].note.is_some();
                 let stroke = |at: &usize| {
                     matches!(signs[*at], '_' | '.' | '…') || typed && signs[*at] == '|'
                 };
@@ -347,10 +347,10 @@ impl Beside {
 
     /// The run whose line a field shares: the nearest one at its side. Words above, below or
     /// under a field stand on lines of their own.
-    fn anchor(&self, spans: &[TextSpan], mark: &Mark) -> Option<usize> {
+    pub fn anchor(&self, spans: &[TextSpan], mark: &Mark) -> Option<usize> {
         let (place, line) = (&mark.place, &mark.words);
         let (mut left, mut right) = (place.x, place.right());
-        if let Some((from, to)) = mark.room.filter(|_| mark.typed) {
+        if let Some((from, to)) = mark.room.filter(|_| mark.note.is_some()) {
             (left, right) = (left.min(from), right.max(to));
         }
         // The middle of the letters beside a field lies between its lower and its upper edge.
@@ -369,7 +369,7 @@ impl Beside {
                 return None;
             }
             let gap = before.max(after);
-            if mark.typed && gap > LABEL * run.font_size {
+            if mark.note.is_some() && gap > LABEL * run.font_size {
                 return None;
             }
             let aside = gap > -0.25 * run.bbox.width.min(right - left).max(run.font_size);
