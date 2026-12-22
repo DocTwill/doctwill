@@ -68,6 +68,13 @@ def test_a_dash_that_stands_for_no_amount_is_no_item(tmp_path: Path):
     assert not [line for line in lines if line.startswith("-")]
 
 
+def test_a_dash_without_words_below_an_item_is_no_item(tmp_path: Path):
+    runs = [*body(72, BEFORE), *body(88, "•"), *body(88, "Repairs of the year", x=90)]
+    runs += [*body(104, "-", "-", "-", x=112), *body(160, BEFORE)]
+    lines = page(tmp_path, runs).split("\n")
+    assert [line for line in lines if line.startswith(("-", " "))] == ["- Repairs of the year"]
+
+
 def test_a_row_of_boxes_is_no_item(tmp_path: Path):
     lines = [[BEFORE], [0, " every day  ", 0, " on Mondays  ", 0, " never"], [BEFORE]]
     text = document(tmp_path, lines, "ABCDEF+Garamond", "☐")

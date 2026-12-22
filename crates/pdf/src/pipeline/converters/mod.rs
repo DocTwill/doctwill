@@ -18,7 +18,7 @@ mod tagged;
 
 pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use marks::{list_sign, may_mark, tick_box};
+pub use marks::{list_sign, may_mark, speaks, tick_box};
 pub use sections::{caption, caption_number, depth, numbered_title, Items, Look};
 
 use crate::error::Result;

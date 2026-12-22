@@ -126,7 +126,9 @@ impl Levels {
             return None;
         }
         let skip = super::marks::sign(&span.text)?;
-        if super::starts_with_bullet(&span.text) {
+        // A dash without words is the value of a field.
+        let alone = skip >= span.text.chars().count();
+        if super::starts_with_bullet(&span.text) || alone && beside(spans, at).is_none() {
             return None;
         }
         let em = span.font_size.max(1.);

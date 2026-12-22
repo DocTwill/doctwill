@@ -7,7 +7,9 @@ use doctwill_pdf::{
     layout::TextSpan,
     pipeline::{
         HeadingMarks,
-        converters::{Items, Look, depth, list_sign, may_mark, numbered_title, tick_box, unmarked},
+        converters::{
+            Items, Look, depth, list_sign, may_mark, numbered_title, speaks, tick_box, unmarked,
+        },
     },
 };
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
@@ -791,6 +793,13 @@ impl Composer<'_> {
         ) else {
             return;
         };
+        let mut signs = plain.trim().chars();
+        if let (Some(sign), None) = (signs.next(), signs.next())
+            && list_sign(sign)
+            && !speaks(sign)
+        {
+            return;
+        }
         let known = self.headings.get(&clean_key(&plain)).copied();
         let (item, shown) = (lines[0].bullet(), lines[0].shown);
         let paragraph = || {
@@ -801,10 +810,14 @@ impl Composer<'_> {
             let Some(sign) = sign.filter(|_| item) else {
                 return text;
             };
+            let words = rest[sign.len_utf8()..].trim_start_matches(|c| c == sign && list_sign(c));
+            // Without words it is no item.
+            if words.trim().is_empty() {
+                return text;
+            }
             if shown.map_or(tick_box(sign), |shown| shown.sign) {
                 return format!("- {marks}{rest}");
             }
-            let words = rest[sign.len_utf8()..].trim_start_matches(|c| c == sign && list_sign(c));
             format!("- {marks}{}", words.trim_start())
         };
         let place = self.parts.len();
@@ -2135,6 +2148,11 @@ mod tests {
             row.last().map(String::as_str),
             Some("☐ paid ☐ sent ☐ filed")
         );
+        // A sign without words is no item either, and a bullet says nothing then.
+        spans.push(run("☑", 90., 560., 5., spans.len()));
+        spans.push(run("•", 90., 530., 5., spans.len()));
+        let lone = beside(&spans, None);
+        assert_eq!(lone[lone.len() - 2..], ["☐ paid ☐ sent ☐ filed", "☑"]);
         // An item stands no deeper than the words of the item before it.
         let deep = view.replace("- accounts with all their receipts\n", "");
         assert_eq!(

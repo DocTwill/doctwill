@@ -47,6 +47,12 @@ pub fn tick_box(c: char) -> bool {
     c > '\u{2000}' && BOXES.contains(c)
 }
 
+/// Whether a sign says something without words behind it: a circle, a square or a tick can be the
+/// value of a field.
+pub fn speaks(c: char) -> bool {
+    tick_box(c) || BOTH.contains(c) || "○●◎".contains(c)
+}
+
 /// Whether a line can be an item because it begins with this sign.
 pub fn may_mark(c: char) -> bool {
     kind(c).is_some()
@@ -236,14 +242,12 @@ impl Marks {
             )
     }
 
-    /// Whether a span is a bullet and all that its line holds. A circle, a square or a tick can be
-    /// the value of a field.
+    /// Whether a span is a bullet and all that its line holds.
     pub fn idle(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
-        let says = |c: char| tick_box(c) || BOTH.contains(c) || "○●◎".contains(c);
         self.lines
             .get(self.of[at])
             .is_some_and(|line| (line.from, line.to) == (at, at + 1))
-            && !spans[at].span.text.chars().any(says)
+            && !spans[at].span.text.chars().any(speaks)
     }
 
     /// Whether a span begins its line.
