@@ -113,10 +113,19 @@ pub(super) fn plain_rows(text: &str) -> String {
 fn rows(text: &str, written: Written) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let last = lines.iter().rposition(|line| !line.trim().is_empty());
-    let role = |(i, line): (usize, &&str)| match Pipes::new(line, written) {
-        p if p.rule || line.chars().all(|c| c == '|' || c.is_whitespace()) => Role::Rule,
-        p if p.spaced && (p.count > 0 || Some(i) == last) => Role::Row,
-        _ => Role::Other,
+    let pipes: Vec<_> = lines.iter().map(|line| Pipes::new(line, written)).collect();
+    // The rows of a Markdown file can have bars without spaces: the names above its rule, and
+    // the rows below it until a line has no bar.
+    let mut tight = false;
+    let role = |(i, line): (usize, &&str)| {
+        let p = pipes[i];
+        tight = p.count > 0 && (tight || p.rule || pipes.get(i + 1).is_some_and(|p| p.rule));
+        match p.rule || line.chars().all(|c| c == '|' || c.is_whitespace()) {
+            true => Role::Rule,
+            false if p.count > 0 && (p.spaced || tight) => Role::Row,
+            false if p.spaced && Some(i) == last => Role::Row,
+            false => Role::Other,
+        }
     };
     let roles: Vec<Role> = lines.iter().enumerate().map(role).collect();
     match roles.contains(&Role::Row) {

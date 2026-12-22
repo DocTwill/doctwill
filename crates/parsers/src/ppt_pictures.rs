@@ -29,10 +29,10 @@ const CURRENT_USER_ATOM: u16 = 0x0FF6;
 const ENCRYPTED: u32 = 0xF3D1_C4DF;
 const PERSIST_DIRECTORY_ATOM: u16 = 0x1772;
 const BSTORE: u16 = 0xF001;
-const GROUP: u16 = 0xF003;
-const SHAPE: u16 = 0xF004;
+pub(crate) const GROUP: u16 = 0xF003;
+pub(crate) const SHAPE: u16 = 0xF004;
 const FBSE: u16 = 0xF007;
-const FSP: u16 = 0xF00A;
+pub(crate) const FSP: u16 = 0xF00A;
 const CHILD_ANCHOR: u16 = 0xF00F;
 const CLIENT_ANCHOR: u16 = 0xF010;
 const DRAWING: u16 = 0x040C;
@@ -41,7 +41,7 @@ const MAX_EDIT_CHAIN: usize = 4096;
 /// How many masters office_oxide follows from one to the next.
 const MAX_MASTER_CHAIN: usize = 8;
 /// The property tables of a shape: primary, secondary and tertiary.
-const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
+pub(crate) const PROPERTIES: [u16; 3] = [0xF00B, 0xF121, 0xF122];
 /// Crop properties ([MS-ODRAW] §2.3.23.1–4): top, bottom, left, right (16.16 fixed point).
 const CROP_TOP: u16 = 0x0100;
 const CROP_RIGHT: u16 = 0x0103;
@@ -50,7 +50,7 @@ const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
 /// The flags of a group or shape, and `fHidden` together with the bit that says it is set.
 pub(crate) const FLAGS: u16 = 0x03BF;
-const HIDDEN: u32 = 0x0002_0002;
+pub(crate) const HIDDEN: u32 = 0x0002_0002;
 const USES_HIDDEN: u32 = 0x0002_0000;
 /// `OfficeArtFSP.grfPersistent` bits 2 and 3 (`fPatriarch`, `fDeleted`, [MS-ODRAW] §2.2.40).
 const PATRIARCH: u8 = 0x04;
@@ -1126,6 +1126,26 @@ mod tests {
                 record(0xF00B, &table, properties.len() as u16, 3),
             ],
         )
+    }
+
+    #[test]
+    fn a_second_table_does_not_show_a_hidden_shape() {
+        let table = |kind, flags: u32| {
+            let entry = [&FLAGS.to_le_bytes()[..], &flags.to_le_bytes()].concat();
+            record(kind, &entry, 1, 3)
+        };
+        let hides = |flags: [u32; 2]| {
+            shape(
+                &[
+                    table(PROPERTIES[0], flags[0]),
+                    table(PROPERTIES[2], flags[1]),
+                ]
+                .concat(),
+            )
+            .1
+        };
+        assert!(hides([HIDDEN, 1 << 31]) && hides([1 << 31, HIDDEN]));
+        assert!(!hides([2, 1 << 31]) && !hides([HIDDEN - 2, 1 << 31]));
     }
 
     fn slide(shapes: &[Vec<u8>], hidden: bool) -> Vec<u8> {

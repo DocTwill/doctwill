@@ -70,7 +70,7 @@ Each chunk is a plain dictionary that `json.dumps` takes.
 
 `size` counts ordinary o200k tokens, as `chunk_size` does for `ingest()`. The default is 4,096 and the minimum is 4, enough for any one character. A row, section or slide can end a passage early. `size` and `layers` apply to chunks. `convert(..., to="chunks")` and `ingest()` give the same passages.
 
-Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
+Without `layers`, `embed` holds the passage's search units from `ChunkPacket.units`. A small passage usually has one `content` unit. A longer passage, a large worksheet or macro passage with short index text or a passage spanning slides can have several `detail` units. A unit stays within one slide. `span` locates the hit in the passage's `text`, using `[start, end)` Python string offsets. Give the model `excerpt`, which adds any necessary headings or column names before `lead` and uses `excerpt_span` to identify the wider stretch behind the hit. Cite the excerpt by `excerpt_source_ids`. [Search units](ingestion.md#search-units)
 
 Only chunk output accepts a custom `size` or `layers`. Pass a single layer name or a nonempty iterable to select from these views.
 

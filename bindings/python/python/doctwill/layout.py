@@ -850,8 +850,9 @@ def _pages(graph, path, ocr, native=None):
                 graph.link(block, "caption", last.id)
         last = graph.blocks[-1]
     if pdf:
-        from ._pdf_tables import connect
+        from ._pdf_tables import captions, connect
 
+        captions(graph)
         connect(
             graph,
             getattr(doc.metadata, "table_continuations", ()),

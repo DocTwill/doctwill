@@ -106,7 +106,6 @@ End Sub"#).unwrap();
         "private",
         "people",
         "host",
-        "not resolved",
         "Driver",
         "uid=",
         "pwd=",
@@ -118,6 +117,7 @@ End Sub"#).unwrap();
     ] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+    assert!(text.contains("shows a message “not resolved ” & name"));
     assert!(text.contains("orders.sqlite"));
     assert!(text.contains("out_[yyyy_mm].csv"));
     assert!(text.contains("archive.xlsx"));
@@ -150,7 +150,10 @@ End Sub"#,
     )
     .unwrap();
     let text = &p[0].description;
-    assert!(text.contains("\n• for each iteration (line 11):"), "{text}");
+    assert!(
+        text.contains("\n• for each item in things (line 11):"),
+        "{text}"
+    );
     assert!(
         text.contains("\n  • if item is 3 (line 13):\n    • prints sheet ForEach"),
         "{text}"
@@ -158,7 +161,6 @@ End Sub"#,
     for bad in [
         "Initial!",
         "Changed!",
-        "X1",
         "After!B1",
         "Before!B1",
         "Secret",
@@ -167,7 +169,18 @@ End Sub"#,
     ] {
         assert!(!text.contains(bad), "{bad} in {text}");
     }
-    assert!(p[0].dynamic_lines.contains(&4));
+    // Cells that nothing resolves stand as the code names them.
+    assert!(
+        text.contains("• writes 1 to dst.Cells(1, 1) (line 4)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("• writes 7 to unknown.Range(“X1”) (line 6)"),
+        "{text}"
+    );
+    for line in [4, 6, 17, 18, 19] {
+        assert!(p[0].dynamic_lines.contains(&line), "{line} in {text}");
+    }
     assert_eq!(text.matches("runtime values").count(), 1);
 }
 
@@ -284,7 +297,10 @@ End Sub"#,
             .iter()
             .any(|s| s.text.contains("done") && s.condition.is_empty())
     );
-    assert!(text.contains("for each iteration"));
+    assert!(
+        text.contains("until finished is true or not 0 (line 8)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -427,7 +443,8 @@ End Sub"#,
         "clears the contents of Data!2:2 (line 3)",
         "prints Data!AB:AB (line 4)",
         "clears the contents of Data!C:D (line 5)",
-        "Lines 6, 7 have unresolved actions or runtime values.",
+        "clears the contents of Columns(16385) of sheet Data (line 6)",
+        "clears the contents of Columns(0) of sheet Data (line 7)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -449,7 +466,8 @@ fn form_events_require_a_designer_module() {
     let p = &items[0];
     assert!(p.description.contains("click Enviar on form Orders"));
     assert!(p.description.contains("opens form Orders"));
-    assert!(!p.description.contains("Unconfirmed"));
+    assert!(!p.description.contains("form Unconfirmed"));
+    assert!(p.description.contains("shows Unconfirmed"));
 }
 
 #[test]
@@ -658,7 +676,7 @@ End Sub"#,
         "adds sheet Entries",
         "writes today's date to column B of sheet Entries, row n (below the last filled row)",
         "writes the time now to column C of sheet Entries, row n",
-        "row 9 of sheet Entries, in a column found at run time",
+        "writes 1 to row 9 of sheet Entries, column col",
         "renames sheet Entries to Log",
         "Log!G4",
         "adds a sheet after sheet Log",
@@ -717,6 +735,133 @@ End Sub"#,
 }
 
 #[test]
+fn passwords_stay_untold_wherever_a_macro_uses_them() {
+    // Each text with a flower is a password or a user. Nothing but its place says so.
+    let module = |name: &str, code: &str, form: bool| project::Module {
+        name: name.into(),
+        code: code.into(),
+        standard: !form,
+        form,
+    };
+    let modules = [
+        module(
+            "Doors",
+            r#"Public Const KNOCK = "tulip one"
+Public Door As String
+Sub ByVariable()
+k = "tulip two"
+Worksheets("Data").Unprotect k
+MsgBox k
+Range("A1").Value = k & "x"
+MsgBox KNOCK
+MsgBox "Ready one"
+End Sub
+Sub ByPlace()
+f = "tulip three"
+Set wb = Workbooks.Open("Report.xlsx", , , , f)
+MsgBox f
+g = "tulip four"
+ActiveWorkbook.SaveAs "Copy.xlsx", 51, g
+MsgBox g
+u = "rose one"
+p = "tulip five"
+conn.Open source, u, p
+MsgBox u & " is " & p
+link = "Ready two"
+rs.Open query, link, adOpenStatic
+MsgBox link
+End Sub
+Sub ByHelper()
+q = "tulip six"
+Release q, "Ready three"
+Release "tulip seven", "Ready four"
+If Fits("tulip eight") Then Range("A2").Value = 1
+MsgBox q
+End Sub
+Sub Release(a, note)
+Again a
+MsgBox note
+End Sub
+Sub Again(b)
+Worksheets("Data").Protect b
+End Sub
+Function Fits(c)
+Worksheets("Data").Unprotect c
+Fits = True
+End Function
+Sub ByConstant()
+Worksheets("Data").Unprotect KNOCK
+Worksheets("Data").Unprotect "tulip nine"
+Door = "tulip ten"
+Worksheets("Data").Protect Door
+End Sub
+Sub ByQuestion()
+s = InputBox("Please enter the password")
+If s = "tulip eleven" Then Range("A3").Value = 1
+n = InputBox("How many rows?")
+If n = "Ready five" Then Range("A4").Value = 1
+If Range("B1").Value = "tulip nine" Then Range("A5").Value = 1
+x = Decrypt("tulip twelve", 5)
+MsgBox x
+End Sub"#,
+            false,
+        ),
+        module(
+            "Entrance",
+            r#"Private Sub Enter_Click()
+If TextBox1.Value = "rose two" And TextBox2.Text = "tulip thirteen" Then
+Range("A1").Value = 1
+Else
+MsgBox "Wrong password"
+End If
+t = Trim(TextBox2.Text)
+If t = "tulip fourteen" Then Range("A2").Value = 1
+Select Case TextBox2.Text
+Case "tulip fifteen"
+Range("A3").Value = 1
+End Select
+If TextBox3.Value = 47110815 Then Range("A5").Value = 1
+person = TextBox4.Value
+Worksheets("Data").Range("B2").Value = "Ready seven " & person
+End Sub
+Private Sub Look_Click()
+If TextBox3.Value = "Ready six" Then Range("A4").Value = 1
+End Sub"#,
+            true,
+        ),
+    ];
+    let context = Context {
+        forms: ["entrance".to_owned()].into(),
+        ..Context::default()
+    };
+    let (mut items, _) = analysis::procedures(&modules, &context, MAX_PART).unwrap();
+    describe::describe(&mut items, &context, MAX_PART).unwrap();
+    let all = serde_json::to_string(&items).unwrap();
+    for secret in ["tulip", "rose"] {
+        let at = all.find(secret);
+        assert!(
+            at.is_none(),
+            "{}",
+            &all[at.unwrap().saturating_sub(300)..][..340]
+        );
+    }
+    assert!(!all.contains("47110815"), "{all}");
+    for seen in ["one", "two", "three", "four", "five", "six", "seven"] {
+        assert!(
+            all.contains(&format!("Ready {seen}")),
+            "Ready {seen} in {all}"
+        );
+    }
+    for seen in [
+        "if TextBox1 is a text that is not shown and TextBox2 is a text that is not shown",
+        "“Ready seven ” & person to",
+        "calls Release with a value that is not shown and “Ready four”",
+    ] {
+        assert!(all.contains(seen), "{seen} in {all}");
+    }
+}
+
+#[test]
 fn mail_requires_both_known_outlook_objects_and_hides_recipients() {
     let p = read(
         r#"Sub Notify()
@@ -741,7 +886,251 @@ End Sub"#,
     );
     assert!(text.contains("displays an email through Outlook"));
     assert_eq!(text.matches("sends an email").count(), 1);
-    assert!(!text.contains("recipient") && !text.contains("private subject"));
+    // The address in the code stays out, the subject is a text like any other.
+    assert!(!text.contains("recipient"), "{text}");
+    for phrase in [
+        "• addresses the email to something that is not shown (line 7)",
+        "• gives the email the subject “private subject” (line 8)",
+        "• calls other.Send (line 11)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+}
+
+#[test]
+fn a_mail_tells_who_gets_it_and_what_it_says() {
+    let p = read(
+        r#"Sub Remind(row As Long, item As Outlook.MailItem)
+Dim ol As Outlook.Application
+With Sheets("Clients")
+Set msg = CreateObject("Outlook.Application").CreateItem(olMailItem)
+With msg
+.To = Sheets("Clients").Range("C" & row).Value
+.CC = office
+.Subject = "Invoice " & Sheets("Clients").Range("A" & row).Value & " is due"
+.Body = "Dear customer"
+.Body = .Body & vbCrLf & "please pay."
+.HTMLBody = "server=LEAK"
+.Attachments.Add report
+.Importance = 2
+If ready Then .Send Else .Display
+End With
+End With
+Set msg = ol.CreateItem(0)
+msg.Recipients.Add boss
+item.Subject = "Copy"
+Set old = GetObject(, "Outlook.Application")
+Set msg = old.CreateItem(0)
+msg.Display
+With other
+.Subject = "Unknown"
+.Send
+End With
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• addresses the email to column C of sheet Clients, row row (line 6)",
+        "• sends a copy of the email (CC) to office (line 7)",
+        "• gives the email the subject “Invoice ” & (column A of sheet Clients, row row) & “ is due” (line 8)",
+        "• gives the email the text “Dear customer” (line 9)",
+        "• puts a line break & “please pay.” behind the Body of the email (line 10)",
+        "• gives the email the text something that is not shown (line 11)",
+        "• attaches to the email report (line 12)",
+        "• sets msg.Importance to 2 (line 13)",
+        "• if ready is true or not 0, sends an email through Outlook (line 14)",
+        "• otherwise, displays an email through Outlook (line 14)",
+        "• addresses the email to boss (line 18)",
+        "• gives the email the subject “Copy” (line 19)",
+        "• displays an email through Outlook (line 22)",
+        "• sets other.Subject to “Unknown” (line 24)",
+        "• calls other.Send (line 25)",
+        "Line 11 has unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK"), "{text}");
+}
+
+#[test]
+fn texts_with_the_signs_of_paths_and_settings_are_told_where_they_are_none() {
+    let p = read(
+        r#"Sub Report(folder As String, who As String)
+MsgBox folder & "\" & who & ".xlsx"
+Workbooks.Open folder & "\Archive\" & who & ".xlsx"
+ActiveWorkbook.SaveCopyAs folder & "\Report " & Format(Now(), "yyyy-mm-dd") & ".xlsx"
+If who = "n/a" Then MsgBox "Total = " & who & " on " & Format(Date, "dd/mm/yyyy")
+Range("A1").Formula = "=ROUND(B" & n & "*1.2,2)/4"
+MsgBox "SELECT * FROM Orders WHERE Region = '" & who & "'"
+Set mail = CreateObject("Outlook.Application").CreateItem(0)
+mail.HTMLBody = "<p>Dear " & who & ",</p><p>Your order <b>is late</b>.</p><a href=""https://LEAK.example/x"">Help</a>"
+mail.Attachments.Add folder & "\" & who & ".pdf"
+MsgBox "https:" & "//LEAK1.example/" & who
+MsgBox "Mode=LEAK2;Level=" & who
+MsgBox "C:\LEAK3\" & who
+MsgBox "Server" & "=" & "LEAK4"
+MsgBox "\" & "\LEAK5\" & who
+MsgBox folder & "\LEAK6\" & who
+MsgBox "reports/LEAK7"
+MsgBox who & "/LEAK8/" & who
+Kill "\\LEAK9\share\" & who
+Range("A2").Formula = "=HYPERLINK(""LEAK10"" & " & n & ")"
+Range("A3").Formula = "='C:\LEAK11\[book.xlsx]Sheet'!A" & n
+copies = InputBox("How many copies?", "Print", 5)
+region = Application.InputBox(Prompt:="Which region?", Default:=who)
+code = InputBox("Enter the password", "Log in", "LEAK12")
+MsgBox copies & region
+MsgBox code
+MsgBox "Pass = LEAK13" & who
+MsgBox "Login" & " = " & "LEAK14"
+Workbooks.Open "Daily " & Format(Date - 1, "yyyymmdd") & ".xlsx"
+folder = InputBox("Which folder?", "Report", "C:\LEAK15\")
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• shows a message folder & “\\” & who & “.xlsx” (line 2)",
+        "• opens the file folder & “\\Archive\\” & who & “.xlsx” (line 3)",
+        "& “\\Report ” & (the date and time now in the form yyyy-mm-dd) & “.xlsx” (line 4)",
+        "• if who is “n/a”, shows a message “Total = ” & who & “ on ” & (today's date in the form dd/mm/yyyy) (line 5)",
+        "• writes the formula “=ROUND(B” & n & “*1.2,2)/4” to A1",
+        "• shows a message “SELECT * FROM Orders WHERE Region = '” & who & “'” (line 7)",
+        "• gives the email the text “Dear” & who & “, Your order is late. Help” (line 9)",
+        "• attaches to the email folder & “\\” & who & “.pdf” (line 10)",
+        "• shows a message (line 11)",
+        "• deletes a file (line 19)",
+        "• asks for input “How many copies?” with 5 as the default (line 22)",
+        "• sets region to the answer to “Which region?” (by default who) (line 23)",
+        "• asks for input (line 24)",
+        "• opens the file “Daily ” & (today's date − 1 in the form yyyymmdd) & “.xlsx” (line 29)",
+        "• asks for input “Which folder?” (line 30)",
+        ", 28, 30 have unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+}
+
+#[test]
+fn files_waits_schedules_and_lists_have_words() {
+    let p = read(
+        r#"Sub Daily(box As Object)
+Kill folder & report & ".csv"
+MkDir backup
+FileCopy Source:=report, Destination:=backup & report
+Name report As report & ".old"
+Application.OnTime Now + TimeValue("00:10:00"), "Daily"
+Application.OnTime EarliestTime:=due, Procedure:="Daily", Schedule:=False
+Application.Wait due
+Sleep 500
+box.AddItem "Open"
+box.AddItem "Closed"
+box.AddItem state
+other.AddItem "Late"
+If box.Count > 3 Then If state = "Late" Then Range("A1").Value = 1
+If box.Count > 4 Then If state = "Lost" Then Range("A2").Value = 1 Else Range("A3").Value = 1
+If box.Count > 4 Then If state = "Lost" Then a = 1 Else a = 2 Else Range("A4").Value = 1
+If box.Count > 5 Then Range("A5").Value = 1 Else If state = "Lost" Then Range("A6").Value = 1 Else Range("A7").Value = 1
+If box.Count > 6 Then If state = "Lost" Then Range("A8").Value = 1: Range("A8").Value = 2 Else Range("A9").Value = 1
+shape.Visible = msoFalse
+shape.Fill.ForeColor.RGB = RGB(1, 2, 3)
+If state = "Late" Then shape.Fill.ForeColor.RGB = vbRed
+Application.DisplayFormulaBar = False
+Application.SendKeys "LEAK~"
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• deletes the file folder & report & “.csv” (line 2)",
+        "• creates the folder backup (line 3)",
+        "• copies the file report to backup & report (line 4)",
+        "• renames the file report to report & “.old” (line 5)",
+        "• runs Daily at the date and time now + TimeValue(“00:10:00”) (line 6)",
+        "• no longer runs Daily at due (line 7)",
+        "• waits until due (line 8)",
+        "• waits 500 milliseconds (line 9)",
+        "• adds “Open”, “Closed”, state to the list of box (line 10)",
+        "• adds “Late” to the list of other (line 13)",
+        "• if box.Count is more than 3, and if state is “Late”, writes 1 to A1 (line 14)",
+        "• if box.Count is more than 4, and if state is “Lost”, writes 1 to A2 (line 15)",
+        "• if box.Count is more than 4, but not if state is “Lost”, writes 1 to A3 (line 15)",
+        "• otherwise, writes 1 to A4 (line 16)",
+        "• if box.Count is more than 5, writes 1 to A5 (line 17)",
+        "• otherwise, if state is “Lost”, writes 1 to A6 (line 17)",
+        "• otherwise, but not if state is “Lost”, writes 1 to A7 (line 17)",
+        "• if box.Count is more than 6, and if state is “Lost”, writes 1 to A8 (line 18)",
+        "• if box.Count is more than 6, and if state is “Lost”, writes 2 to A8 (line 18)",
+        "• if the condition holds, writes 1 to A9 (line 18)",
+        "• hides shape (line 19)",
+        "• if state is “Late”, sets shape.Fill.ForeColor.RGB to vbRed (line 21)",
+        "• calls Application.SendKeys with a value that is not shown (line 23)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+    assert!(
+        !text.contains("RGB(1") && !text.contains("DisplayFormulaBar"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_statement_about_something_without_words_stands_as_the_code_writes_it() {
+    let p = read(
+        r#"Sub Publish()
+Set word = CreateObject("Word.Application")
+Set doc = word.Documents.Open(ThisWorkbook.Path & "\\letter.docx")
+doc.Bookmarks("Name").Range.Text = Sheets("Clients").Range("A2").Value
+doc.SaveAs2 title & ".docx", 12
+doc.Close
+With Sheets("Clients").PageSetup
+.PrintArea = "$A$1:$F$40"
+.Orientation = xlLandscape
+End With
+With ActiveSheet.QueryTables.Add(Connection:=source, Destination:=Range("A1"), Sql:="select everything")
+.TextFileTabDelimiter = True
+.Refresh BackgroundQuery:=False
+End With
+With charts.Item(1)
+.HasTitle = True
+End With
+rs.MoveNext
+rs.AddNew
+rs!Name = "x"
+vault.Open "Main", owner, "LEAK2"
+vault.Password = "LEAK3"
+vault.Note = "server=LEAK4"
+Notify "late", 3
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• saves doc as title & “.docx” with 12 (line 5)",
+        "• sets doc.Bookmarks(“Name”).Range.Text to Clients!A2 (line 4)",
+        "• sets PageSetup.PrintArea of sheet Clients to “$A$1:$F$40” (line 8)",
+        "• sets PageSetup.Orientation of sheet Clients to xlLandscape (line 9)",
+        "• sets QueryTables.Add.TextFileTabDelimiter of the active sheet to true (line 12)",
+        "• refreshes QueryTables.Add of the active sheet with BackgroundQuery = false (line 13)",
+        "• sets charts.Item(1).HasTitle to true (line 16)",
+        "• adds a record to rs (line 19)",
+        "• sets rs!Name to “x” (line 20)",
+        "• calls vault.Open with “Main”, a value that is not shown and a value that is not shown (line 21)",
+        "• calls Notify with “late” and 3 (line 24)",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("LEAK"), "{all}");
+    assert!(
+        !text.contains("MoveNext") && !text.contains("doc.Close"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -861,7 +1250,7 @@ End Sub"#,
 }
 
 #[test]
-fn an_expression_with_an_unknown_part_is_not_told() {
+fn an_unknown_part_of_an_expression_stands_as_the_code_writes_it() {
     let p = read(
         r#"Sub Mixed()
 If rs.Fields("state").Value > 3 Then Sheets("A").Range("A1").Value = 1
@@ -878,20 +1267,86 @@ End Sub"#,
     .unwrap();
     let text = &p[0].description;
     for phrase in [
-        "• if the condition holds, writes 1 to A!A1 (line 2)",
-        "• if the condition holds, writes 2 to A!A2 (line 3)",
-        "• sets x to a value that has no words here (line 4)",
+        "• if rs.Fields(“state”) is more than 3, writes 1 to A!A1 (line 2)",
+        "• if A!B1 is more than limitElsewhere, writes 2 to A!A2 (line 3)",
+        "• sets x to other.Total × 2 (line 4)",
         "• writes x to A!A3 (line 5)",
-        "• writes to A!A4 (line 6)",
-        "• for each iteration (line 7):\n  • writes i to A!A5 (line 8)",
-        "• if the condition holds, writes 3 to A!A6 (line 10)",
-        "Lines 2, 3, 4, 6, 7, 10 have unresolved actions or runtime values.",
+        "• writes x + Unknown(3) to A!A4 (line 6)",
+        "• for each i from 1 to things.Count (line 7):\n  • writes i to A!A5 (line 8)",
+        "• if the selection is a Range, writes 3 to A!A6 (line 10)",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
-    for wrong in ["state", "limitElsewhere", "Unknown", "things", "other"] {
-        assert!(!text.contains(wrong), "{wrong} in {text}");
+    assert!(!text.contains("unresolved"), "{text}");
+}
+
+#[test]
+fn an_unknown_part_keeps_its_arguments_and_its_secrets() {
+    let p = read(
+        r#"Sub Parts()
+If Not fso.FileExists(Sheets("A").Range("B1").Value) Then Sheets("A").Range("A1").Value = 1
+Sheets("A").Range("A2").Value = Lookup(What:="x", , Mode:=2).Offset(1).Value
+Sheets("A").Range("A3").Value = Sheets("A").Range("B2").MergeCells
+If Sheets("A").ProtectContents Then Sheets("A").Range("A4").Value = 1
+Set box = New Tools.Box
+Sheets("A").Range("A5").Value = box
+Sheets("A").Range("A6").Value = shade And &HFF
+Sheets("A").Range("A7").Value = VBA.Left(VBA.Environ("TEMP"), 3)
+Sheets("A").Range("B1").Value = vault.Fetch(Password:="tulip", Name:="Main")
+Sheets("A").Range("B2").Value = vault.UserPassword & "rose"
+Sheets("A").Range("B3").Value = Reads("server=lily", 5)
+Sheets("A").Range("B4").Value = "pass" & Glue("word") & "daisy"
+Sheets("A").Range("B5").Value = session.Logon("rose", "tulip", True)
+Set door = Workhouse.Open("Main.xlsx", , , , "tulip")
+If door.Unprotect("tulip") Then Sheets("A").Range("B6").Value = door.State
+End Sub"#,
+    )
+    .unwrap();
+    let text = &p[0].description;
+    for phrase in [
+        "• if fso.FileExists(A!B1) is not true, writes 1 to A!A1 (line 2)",
+        "• writes Lookup(What = “x”, , Mode = 2).Offset(1) to A!A2 (line 3)",
+        "• writes MergeCells of A!B2 to A!A3 (line 4)",
+        // The bits of a number are neither true nor false.
+        "• writes shade And &HFF to A!A6 (line 8)",
+        "• if ProtectContents of sheet A is true, writes 1 to A!A4 (line 5)",
+        "• writes first 3 characters of Environ(“TEMP”) to A!A7 (line 9)",
+        "• writes vault.Fetch(Password = a value that is not shown, Name = “Main”) to A!B1 (line 10)",
+        "• writes to A!B2 (line 11)",
+        "• writes to A!B3 (line 12)",
+        "• writes to A!B4 (line 13)",
+        "• writes session.Logon(a value that is not shown, a value that is not shown, True) to A!B5 (line 14)",
+        "• sets door to Workhouse.Open(“Main.xlsx”, , , , a value that is not shown) (line 15)",
+        "• if door.Unprotect(a value that is not shown) is true, writes door.State to A!B6 in the active workbook (line 16)",
+        "Lines 11, 12, 13 have unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
     }
+    let all = serde_json::to_string(&p).unwrap();
+    for secret in ["tulip", "rose", "lily", "daisy"] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+}
+
+#[test]
+fn calls_inside_of_each_other_are_read_once() {
+    // Each of them has no words of its own. Trying twice on every level would take 2^20 times as long.
+    let deep = |inner: &str| format!("{}{inner}{}", "Fold(".repeat(20), ")".repeat(20));
+    let masks = "Format(".repeat(20) + "1" + &", \"@\")".repeat(20);
+    let code = format!(
+        "Sub Deep()\nRange(\"A1\").Value = {}\nRange(\"A2\").Value = {}\nRange(\"A3\").Value = {masks}\nEnd Sub",
+        deep("1"),
+        deep("\"server=x\""),
+    );
+    let start = std::time::Instant::now();
+    let p = read(&code).unwrap();
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    let text = &p[0].description;
+    assert!(
+        text.contains(&format!("writes {} to A1", deep("1"))),
+        "{text}"
+    );
+    assert!(text.contains("• writes to A2 (line 3)"), "{text}");
 }
 
 #[test]
@@ -1120,8 +1575,7 @@ End Sub"#,
 • fits the width or height of Items!B:B (line 15)
 • fills Items!A1:C1 with a colour of the theme (line 19)
 • changes the font of Items!A1:C1 (line 23)
-• fills Items!D1 with a colour (line 26)
-Line 26 has unresolved actions or runtime values."#;
+• fills Items!D1 with the colour shade (line 26)"#;
     assert!(text.ends_with(expected), "{text}");
 }
 
@@ -1156,7 +1610,7 @@ End Sub"#,
     assert!(text.contains("• sorts sheet Other (line 16)"), "{text}");
     assert_eq!(text.matches("sorts").count(), 2, "{text}");
     assert!(
-        text.ends_with("Lines 15, 16 have unresolved actions or runtime values."),
+        text.ends_with("Line 16 has unresolved actions or runtime values."),
         "{text}"
     );
 }
@@ -1555,7 +2009,8 @@ End Sub"#,
         "filters List!A4:F90 by column F for all values (line 9)",
         "filters List!A4:F90 by field 7 for “Open” (line 10)",
         "toggles filter arrows for List!A4:F90 (line 11)",
-        "Lines 5, 7 have unresolved actions or runtime values.",
+        "• filters List!A4:F90 by column B for “>=” & limit and “<100” (line 5)",
+        "Line 7 has unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -1586,11 +2041,10 @@ End Function"#,
     for phrase in [
         "sets n to the answer to “How many?” (line 2)",
         "sets f to the file that the user picks (line 3)",
-        "sets x to a value that has no words here (line 4)",
+        "sets x to Application.GetCustomListContents(1) (line 4)",
         "sets y to column 2 of List!A1:B9 in the row whose first cell is “a” (line 5)",
         "sets r to the last filled row of column A (line 6)",
         "writes n & f & x & y & r to A1 (line 7)",
-        "Line 4 has unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -1652,7 +2106,9 @@ End Sub"#,
         "• clears the contents of Report!B4:E4 (line 13)",
         "• disables the control “More” of a menu or toolbar (line 14)",
         "• shows the control “Less” of a menu or toolbar (line 15)",
-        "Lines 11, 16, 17, 19 have unresolved actions or runtime values.",
+        "• clears the contents of the cells given by Info.Own on Report (line 11)",
+        "• shows bar.Controls(n) (line 16)",
+        "Lines 17, 19 have unresolved actions or runtime values.",
     ] {
         assert!(text.contains(phrase), "{phrase} in {text}");
     }
@@ -2191,4 +2647,116 @@ End Sub"#,
         desc.contains("shows a message “Err: ” + the error message"),
         "{desc}"
     );
+}
+
+#[test]
+fn loops_say_what_they_go_through() {
+    let read = |loops: &[(&str, &str)]| {
+        let code: String = loops.iter().fold(String::new(), |code, (all, _)| {
+            code + &format!("For Each one In {all}\nMsgBox one.Name\nNext\n")
+        });
+        let head = "Sub Walk()\nDim ws As Worksheet, folder As Object, src As Object\nSet ws = Worksheets(\"Plan\")\n";
+        let procs = read(&format!("{head}{code}End Sub")).unwrap();
+        for (i, (_, told)) in loops.iter().enumerate() {
+            let line = format!("• for each {told} (line {}):", 4 + 3 * i);
+            assert!(
+                procs[0].description.contains(&line),
+                "{line} in {}",
+                procs[0].description
+            );
+        }
+        assert!(
+            !procs[0].description.contains("unresolved"),
+            "{}",
+            procs[0].description
+        );
+    };
+    read(&[
+        ("Worksheets", "sheet one of this workbook"),
+        ("ThisWorkbook.Sheets", "sheet one of this workbook"),
+        ("ActiveWorkbook.Worksheets", "sheet one of this workbook"),
+        ("src.Worksheets", "sheet one of src"),
+        ("Workbooks", "open workbook one"),
+        ("Application.Workbooks", "open workbook one"),
+        ("ActiveSheet.Shapes", "shape one of the active sheet"),
+        (
+            "Worksheets(\"Plan\").ChartObjects",
+            "chart one of sheet Plan",
+        ),
+        ("ws.PivotTables", "pivot table one of sheet Plan"),
+        (
+            "ws.ListObjects(\"Orders\").ListRows",
+            "table row one of table Orders on Plan",
+        ),
+        ("ws.Hyperlinks", "link one of sheet Plan"),
+        ("ws.Rows", "row one of sheet Plan"),
+        ("ws.Range(\"B2:C9\").Areas", "area one of Plan!B2:C9"),
+        ("Selection.Areas", "area one of the selection"),
+        ("ThisWorkbook.Names", "defined name one of this workbook"),
+        ("folder.Files", "file one of folder"),
+        ("folder.SubFolders", "folder one of folder"),
+        ("chart.SeriesCollection", "data series one of chart"),
+    ]);
+}
+
+#[test]
+fn a_loop_variable_that_was_a_cell_can_become_something_else() {
+    let procs = read(
+        r#"Sub Mix()
+For Each it In Worksheets("Plan").Range("A2:A9")
+it.Value = 0
+Next
+For Each it In Worksheets("Plan").Shapes
+it.Rotation = 0
+Next
+For Each it In Worksheets("Plan").Range("B2:B9").SpecialCells(xlCellTypeBlanks)
+MsgBox it.Address
+Next
+End Sub"#,
+    )
+    .unwrap();
+    let text = &procs[0].description;
+    for phrase in [
+        "• for each cell it of Plan!A2:A9 (line 2):\n  • writes 0 to it (line 3)",
+        "• for each shape it of sheet Plan (line 5):\n  • sets it.Rotation to 0 (line 6)",
+        "• for each it in SpecialCells(xlCellTypeBlanks) of Plan!B2:B9 (line 8):",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+}
+
+#[test]
+fn errors_of_the_macro_itself_and_built_names_of_sheets_are_told() {
+    let procs = read(
+        r#"Sub Check()
+Dim ws As Worksheet, prices() As Double
+Const TOO_LATE = "The month is closed"
+If n > 9 Then ReDim prices(n)
+If n > 9 Then ReDim Preserve prices(n + 1)
+If n > 9 Then Erase prices
+If n = 0 Then Err.Raise 513, "Check", "No price for " & item
+If n = 1 Then Err.Raise Number:=514, Description:=TOO_LATE
+If n = 2 Then Err.Raise 5
+If n = 3 Then Err.Raise Err.Number, Err.Source, Err.Description
+If n = 4 Then Err.Raise 515, , "The password is LEAK-7"
+Set ws = Worksheets("Raw")
+ws.Name = "Week " & Format(Date, "ww")
+Worksheets.Add.Name = "Copy of " & n
+End Sub"#,
+    )
+    .unwrap();
+    let text = &procs[0].description;
+    for phrase in [
+        "• if n is 0, raises the error “No price for ” & item (line 7)",
+        "• if n is 1, raises the error “The month is closed” (line 8)",
+        "• if n is 2, raises an error (line 9)",
+        "• if n is 3, passes the error on (line 10)",
+        "• if n is 4, raises an error (line 11)",
+        "• renames sheet Raw to “Week ” & Format(today's date, “ww”) (line 13)",
+        "• adds a sheet named “Copy of ” & n (line 14)",
+        "\nLine 11 has unresolved actions or runtime values.",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+    assert!(!text.contains("LEAK"), "{text}");
 }

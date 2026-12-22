@@ -130,6 +130,79 @@ def _fragment(node):
         node.kind = "table"
 
 
+# The number of a table, in the languages that the reader of the pages knows.
+_NUMBERED = re.compile(
+    r"^\W{0,3}(?:(?:supplementary|supplemental|appendix|extended data)\s+)?"
+    r"(?:(?:table|tab\.|tabelle|tableau|tabla|tabela|quadro|cuadro)"
+    r"\s*(?:[a-z]{0,2}[.-]?\s?\d+(?:[.–-]\d+)*[a-z]?|[ivxl]+)\b|(?:[續续]\s*)?表\s*[a-z]?\d+(?:[.–-]\d+)*)",
+    re.IGNORECASE,
+)
+# An entry in a list of tables: the title, dots and a page number.
+_LISTED = re.compile(r"(?:\.\s?){4,}\s*\d+\W*$")
+_LONGEST = 600
+# How far a caption can stand from its table, in points.
+_APART = 80
+
+
+def _caption(block):
+    """Whether a block is the caption of a table: "Table 2" and its title, and no sentence such as
+    "Table 2 shows"."""
+    if block.kind not in ("text", "normal", "caption") or not block.text or len(block.text) > _LONGEST:
+        return False
+    label = _NUMBERED.match(block.text)
+    if not label or _LISTED.search(block.text):
+        return False
+    rest = block.text[label.end() :]
+    after = rest.lstrip()
+    return not (
+        rest[:1] in (" ", ",") and (after[:1] == "," or after[:1].islower()) or rest[:1] in (")", ";", "]")
+    )
+
+
+def _next_to(rows, index, step):
+    """The table that a caption can name, in one direction. Between them there can be only other tables
+    and their captions, as where tables stand side by side."""
+    box = rows[index].source.get("bbox_pt")
+    for block in rows[index + 1 : index + 9] if step > 0 else reversed(rows[max(index - 8, 0) : index]):
+        if block.kind == "table":
+            area = block.source.get("bbox_pt")
+            if not (box and area):
+                return block
+            shared = min(box[2], area[2]) - max(box[0], area[0])
+            gap = area[1] - box[3] if step > 0 else box[1] - area[3]
+            if shared > 0 and gap < _APART:
+                return block
+        elif not _caption(block):
+            return None
+    return None
+
+
+def captions(graph):
+    """Attach each numbered caption to the table directly below it, or directly above it in a document
+    that prints most of its captions there. The tables of some captions are not found. What stands on their
+    other side is another table, so all captions of a document go the same way."""
+    pages = defaultdict(list)
+    for block in graph.blocks:
+        if block.source.get("page") and block.kind not in ("header", "footer"):
+            pages[block.source["page"]].append(block)
+    found = []
+    for rows in pages.values():
+        for i, block in enumerate(rows):
+            if _caption(block):
+                found.append((block, _next_to(rows, i, 1), _next_to(rows, i, -1)))
+    sides = [(below is not None, above is not None) for _, below, above in found]
+    above = sum(above for _, above in sides)
+    up = above > 1 and 2 * above >= len(sides) and sides.count((False, True)) > sides.count((True, False))
+    named = {e["source"] for e in graph.relations if e["type"] == "caption"}
+    used = {e["target"] for e in graph.relations if e["type"] == "caption"}
+    for block, *tables in found:
+        table = tables[up]
+        if table and table.id not in named and block.id not in used:
+            graph.link(table.id, "caption", block.id)
+            named.add(table.id)
+            used.add(block.id)
+
+
 def connect(graph, continuations, parts=()):
     """Attach a citable backward edge. No source text or primary location is replaced."""
     by_page = defaultdict(list)

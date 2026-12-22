@@ -17,7 +17,7 @@ mod links;
 #[path = "office_main.rs"]
 pub(crate) mod main;
 #[path = "office_margins.rs"]
-mod margins;
+pub(crate) mod margins;
 #[path = "office_marks.rs"]
 mod marks;
 #[path = "office_math.rs"]
@@ -31,7 +31,7 @@ mod nesting;
 #[path = "office_notes.rs"]
 mod notes;
 #[path = "office_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 #[path = "office_opc.rs"]
 mod opc;
 #[path = "office_origins.rs"]
@@ -52,7 +52,7 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
-pub(crate) use text::comment_marker;
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -555,6 +555,11 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = document.to_ir();
+    if let Some(doc) = document.as_docx() {
+        let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+    }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {
@@ -563,7 +568,7 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.as_doc()));
-        labels.apply(&mut ir, out);
+        marks = labels.apply(&mut ir, out);
     }
     // The notes of each slide, for an index that reads them beside the text.
     let mut spoken = match &session.notes {
@@ -676,6 +681,11 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
+    if matches!(kind, Office::Doc | Office::Docx)
+        && let Some(last) = ir.sections.last_mut()
+    {
+        writer.set_aside(&mut last.elements);
+    }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
     let mut logical_page = 1usize;
@@ -686,6 +696,9 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
+        if matches!(kind, Office::Doc | Office::Docx) {
+            text::entitle(&mut section.elements);
+        }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {
             // Hidden sheets and slides.
@@ -743,7 +756,12 @@ fn read(
         };
         let before = out.doc.blocks.len();
         let mut ids = origins.get(index).into_iter().flatten();
-        for item in section.elements {
+        let holds = if writer.waits() {
+            text::holds(&section.elements)
+        } else {
+            Vec::new()
+        };
+        for (at, item) in section.elements.into_iter().enumerate() {
             // A footer stands before the notes that end the document.
             if matches!(item, Element::Footnote(_) | Element::Endnote(_)) {
                 margins.end(out, session, &mut writer)?;
@@ -777,6 +795,12 @@ fn read(
                 // Element ranges include every paragraph in a text box and every row of a chart.
                 shape_ids.resize(start, None);
                 shape_ids.resize(out.doc.blocks.len(), Some(id));
+            }
+            while !holds.get(at).is_some_and(|&holds| holds)
+                && let Some(note) = writer.called()
+            {
+                element += 1;
+                render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
         if let Some(sheets) = &sheets {
@@ -846,16 +870,13 @@ fn render(
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
     };
+    let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let trimmed = text.trim_matches('*');
-        let kind = if kind == Kind::Text
-            && ["Table ", "Figure ", "表 ", "圖 "].iter().any(|prefix| {
-                trimmed.starts_with(prefix)
-                    && trimmed[prefix.len()..].starts_with(|c: char| c.is_ascii_digit())
-            }) {
+        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind

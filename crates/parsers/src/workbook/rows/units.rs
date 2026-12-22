@@ -74,7 +74,8 @@ impl<'a> Frame<'a> {
     }
 
     /// The text to search for, as a whole and in units. Each unit starts with the titles and the
-    /// column names. Where the names take more than a third of it, each word has its own instead.
+    /// column names, which are shortened to half of it. Where that is not possible, each word has its
+    /// own name instead.
     /// `text` is the passage, `starts` says where its rows begin, and `first` whether it is the
     /// first one with these columns.
     #[allow(clippy::too_many_arguments)]
@@ -90,7 +91,11 @@ impl<'a> Frame<'a> {
         text: &str,
         first: bool,
     ) -> (String, Vec<Unit>) {
-        let short = !self.paired && maker.count(names) * 3 <= maker.unit;
+        // Names and titles take two thirds of a unit at most.
+        let most = (maker.unit * 2 / 3).saturating_sub(maker.line(&self.head) + 1);
+        let most = most.clamp(maker.unit / 3, maker.unit / 2);
+        let brief = (!self.paired).then(|| maker.shorter(names, most)).flatten();
+        let whole = brief.as_deref() == Some(names);
         let mut index = below(above, names);
         let top = &text[..starts.first().map_or(text.len(), |start| start - 1)];
         // The first unit with rows shows what stands above them. Long names are units of their own
@@ -101,7 +106,7 @@ impl<'a> Frame<'a> {
             units = maker.units_of(text);
         } else if let Some(at) = top.find('\n')
             && first
-            && (!short || lead.is_none())
+            && (!whole || lead.is_none())
         {
             let place = at + 1..top.len();
             units = maker.units(text, &self.head, &[(text[place.clone()].to_owned(), place)]);
@@ -122,7 +127,10 @@ impl<'a> Frame<'a> {
                 index.push('\n');
                 index.push_str(&plain);
             }
-            let words = if short { plain } else { self.words(row, true) };
+            let words = match brief {
+                Some(_) => plain,
+                None => self.words(row, true),
+            };
             let cost = [maker.line(&words), row.cost];
             if let Some((open, from)) = open.take_if(|(open, _)| !maker.takes(open, cost)) {
                 units.extend(end(open, &rows[from..n]));
@@ -130,7 +138,10 @@ impl<'a> Frame<'a> {
             let lead = lead.take();
             let (unit, _) = open.get_or_insert_with(|| {
                 let above = self.above(row.at, under);
-                let mut open = maker.open(&below(&above, if short { names } else { "" }));
+                let brief = brief.as_deref().unwrap_or("");
+                let head = below(&above, brief);
+                let head = maker.top(&head).map_or(brief, |_| &*head);
+                let mut open = maker.open(head);
                 // Where each value has its name beside it, the line of names says nothing new.
                 open.names = below(&above, if self.paired { "" } else { names });
                 if let Some(lead) = lead {

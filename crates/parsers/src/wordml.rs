@@ -7,6 +7,7 @@
 //! lists, hyperlinks, merged and nested tables (including tables inside paragraphs), active
 //! headers/footers, footnotes, endnotes, and comments — while excluding `<w:vanish/>`, tracked
 //! deletions, and field instruction text.
+use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
 use doctwill_core::{Builder, Error, Kind, Merge, ParentCell, Result, Source};
 use roxmltree::Node;
@@ -44,29 +45,10 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
         reader.walk_blocks(out, body, 0)?;
     }
 
-    // Emit collected footnotes, endnotes, and comments.
-    let notes = std::mem::take(&mut reader.notes);
-    for (label, text) in notes {
-        if !text.trim().is_empty() {
-            out.block(
-                &format!("[^{label}]: {}", text.trim()),
-                Kind::Text,
-                Source::Document,
-                None,
-            )?;
-        }
-    }
-    let comments = std::mem::take(&mut reader.comments);
-    for (author, text) in comments {
-        if !text.trim().is_empty() {
-            let marker = crate::office::comment_marker(author.as_deref().unwrap_or(""));
-            out.block(
-                &format!("{marker} {}", text.trim()),
-                Kind::Text,
-                Source::Document,
-                None,
-            )?;
-        }
+    // Word prints endnotes at the end.
+    let endnotes = std::mem::take(&mut reader.endnotes);
+    for text in endnotes {
+        out.block(&text, Kind::Text, Source::Document, None)?;
     }
 
     // Emit active footers once (deduplicated, suppressing page-number-only margins).
@@ -109,17 +91,23 @@ struct Piece {
 
 struct WordMl {
     styles: HashMap<String, StyleInfo>,
+    /// The style of paragraphs that name none.
+    default: Option<String>,
     even_headers: bool,
     hidden_stretches: usize,
     in_hidden: bool,
-    notes: Vec<(usize, String)>,
-    comments: Vec<(Option<String>, String)>,
+    /// How many foot and endnotes were read, the footnotes and comments of the block being
+    /// read, and the endnotes, in Markdown.
+    notes: usize,
+    aside: Vec<String>,
+    endnotes: Vec<String>,
     fields: Vec<FieldState>,
 }
 
 impl WordMl {
     fn new(root: Node<'_, '_>) -> Self {
         let mut styles = HashMap::new();
+        let mut default = None;
         if let Some(styles_node) = child(root, "styles") {
             for st in styles_node
                 .children()
@@ -128,6 +116,11 @@ impl WordMl {
                 let Some(id) = attr(st, "styleId") else {
                     continue;
                 };
+                if attr(st, "type") == Some("paragraph")
+                    && attr(st, "default").and_then(truth) == Some(true)
+                {
+                    default = Some(id.to_owned());
+                }
                 let based_on = child(st, "basedOn")
                     .and_then(|n| attr(n, "val"))
                     .map(str::to_owned);
@@ -155,11 +148,13 @@ impl WordMl {
             .is_some_and(flag_on);
         Self {
             styles,
+            default,
             even_headers,
             hidden_stretches: 0,
             in_hidden: false,
-            notes: Vec::new(),
-            comments: Vec::new(),
+            notes: 0,
+            aside: Vec::new(),
+            endnotes: Vec::new(),
             fields: Vec::new(),
         }
     }
@@ -231,6 +226,8 @@ impl WordMl {
         margin: Node<'_, '_>,
         seen: &mut HashSet<String>,
     ) -> Result<()> {
+        // A field that is not closed ends with its header or footer.
+        self.fields.clear();
         // Render margin text/tables only if they contain real content beyond page-number fields.
         let mut lines = Vec::new();
         let mut saw_page_field = false;
@@ -244,7 +241,10 @@ impl WordMl {
         if !seen.insert(trimmed.to_owned()) {
             return Ok(());
         }
-        self.walk_blocks(out, margin, 0)
+        self.fields.clear();
+        self.walk_blocks(out, margin, 0)?;
+        self.fields.clear();
+        Ok(())
     }
 
     fn collect_margin_text(
@@ -258,7 +258,7 @@ impl WordMl {
             return;
         }
         for child_node in node.children().filter(Node::is_element) {
-            match local(child_node) {
+            match word(child_node) {
                 "p" => {
                     let mut pieces = Vec::new();
                     let para_vanish = self.para_style_vanish(child_node);
@@ -276,7 +276,7 @@ impl WordMl {
                         lines.push(t.to_owned());
                     }
                 }
-                "tbl" | "tr" | "tc" | "sect" | "sub-section" | "sdt" | "sdtContent" => {
+                name if matches!(name, "tbl" | "tr" | "tc") || wraps(child_node) => {
                     self.collect_margin_text(child_node, lines, saw_page_field, depth + 1);
                 }
                 _ => {}
@@ -297,9 +297,7 @@ impl WordMl {
             return;
         }
         for child_node in node.children().filter(Node::is_element) {
-            match local(child_node) {
-                "pPr" | "del" | "sectPr" => {}
-                "annotation" if is_deletion(child_node) || is_comment(child_node) => {}
+            match word(child_node) {
                 "hlink" => {
                     let dest = attr(child_node, "dest").and_then(external_url);
                     self.collect_inlines_for_margin(
@@ -333,7 +331,7 @@ impl WordMl {
                         *saw_page_field = true;
                     }
                 }
-                "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "annotation" => {
+                _ if wraps(child_node) => {
                     self.collect_inlines_for_margin(
                         child_node,
                         para_vanish,
@@ -358,21 +356,22 @@ impl WordMl {
             return Ok(());
         }
         for node in container.children().filter(Node::is_element) {
-            match local(node) {
+            match word(node) {
                 "p" => self.emit_paragraph(out, node, depth + 1, 0)?,
                 "tbl" => self.emit_table(out, node, None, 0)?,
-                "sect" | "sub-section" | "sdt" | "sdtContent" | "customXml" | "smartTag"
-                | "ins" | "txbxContent" => {
-                    self.walk_blocks(out, node, depth + 1)?;
-                }
-                "annotation" if is_comment(node) => {
-                    self.record_comment(node);
-                }
-                "annotation" if !is_deletion(node) => {
-                    self.walk_blocks(out, node, depth + 1)?;
-                }
+                "annotation" if is_comment(node) => self.record_comment(node),
+                _ if wraps(node) => self.walk_blocks(out, node, depth + 1)?,
                 _ => {}
             }
+            self.write_aside(out)?;
+        }
+        Ok(())
+    }
+
+    /// Word shows footnotes and comments beside the text that refers to them.
+    fn write_aside(&mut self, out: &mut Builder) -> Result<()> {
+        for text in std::mem::take(&mut self.aside) {
+            out.block(&text, Kind::Text, Source::Document, None)?;
         }
         Ok(())
     }
@@ -381,6 +380,7 @@ impl WordMl {
         child(p, "pPr")
             .and_then(|ppr| child(ppr, "pStyle"))
             .and_then(|s| attr(s, "val"))
+            .or(self.default.as_deref())
             .and_then(|id| self.style_vanish(id))
             .unwrap_or(false)
     }
@@ -405,7 +405,9 @@ impl WordMl {
         if trimmed.is_empty() {
             return None;
         }
-        if matches!(trimmed, "•" | "·" | "o" | "" | "▪" | "-" | "–" | "—") {
+        // Word writes a sign that it cannot name as a question mark.
+        let sign = child(list_pr, "font").and_then(|f| attr(f, "val").and_then(Font::named));
+        if sign.is_some() || trimmed == "o" || !trimmed.chars().any(char::is_alphanumeric) {
             Some("- ".into())
         } else {
             Some(format!("{trimmed} "))
@@ -423,11 +425,8 @@ impl WordMl {
             return Ok(());
         }
         let heading = self.para_heading(p);
-        let list_prefix = if heading.is_none() {
-            self.para_list_prefix(p)
-        } else {
-            None
-        };
+        let list_prefix = self.para_list_prefix(p);
+        let list_prefix = list_prefix.filter(|label| heading.is_none() || label != "- ");
         let para_vanish = self.para_style_vanish(p);
         let mut pieces: Vec<Piece> = Vec::new();
         let mut textboxes: Vec<Node<'_, '_>> = Vec::new();
@@ -456,6 +455,7 @@ impl WordMl {
             },
             p.id().get_usize(),
         )?;
+        self.write_aside(out)?;
         for txbx in textboxes {
             self.walk_blocks(out, txbx, depth + 1)?;
         }
@@ -481,8 +481,7 @@ impl WordMl {
             return Ok(());
         }
         for ch in node.children().filter(Node::is_element) {
-            match local(ch) {
-                "pPr" | "rPr" | "del" | "sectPr" => {}
+            match word(ch) {
                 "tbl" => {
                     // WordprocessingML 2003 can embed `<w:tbl>` inside `<w:p>`.
                     let pref = if *prefix_used { None } else { list_prefix };
@@ -524,15 +523,12 @@ impl WordMl {
                         table_depth,
                     )?;
                 }
-                "annotation" if is_deletion(ch) => {}
-                "annotation" if is_comment(ch) => {
-                    self.record_comment(ch);
-                }
+                "annotation" if is_comment(ch) => self.record_comment(ch),
                 "r" => {
                     self.collect_run_with_boxes(ch, para_vanish, link, pieces, textboxes, true);
                 }
                 "pict" => collect_visible_textboxes(ch, textboxes),
-                "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "annotation" => {
+                _ if wraps(ch) => {
                     self.walk_para_children(
                         out,
                         ch,
@@ -587,11 +583,13 @@ impl WordMl {
             .and_then(|s| attr(s, "val"))
             .and_then(|id| self.style_vanish(id));
         let direct_vanish = rpr.and_then(rpr_vanish);
-        let vanished = direct_vanish.or(char_style_vanish).unwrap_or(para_vanish);
+        // What one style hides, only the run itself shows again.
+        let hides = para_vanish || char_style_vanish == Some(true);
+        let vanished = direct_vanish.unwrap_or(hides);
         let style = rpr.map(parse_run_style).unwrap_or_default();
 
         for ch in r.children().filter(Node::is_element) {
-            match local(ch) {
+            match word(ch) {
                 "fldChar" => match attr(ch, "fldCharType") {
                     Some("begin") => self.fields.push(FieldState {
                         in_instr: true,
@@ -667,11 +665,37 @@ impl WordMl {
                         link: outer_link.map(str::to_owned),
                     });
                 }
-                "footnote" | "endnote" if !vanished => {
-                    let note_text = self.collect_plain_subtree(ch, 0);
-                    if !note_text.trim().is_empty() {
-                        let id = self.notes.len() + 1;
-                        self.notes.push((id, note_text));
+                "sym" if !vanished && !self.fields.iter().any(|f| f.in_instr) => {
+                    let font = attr(ch, "font").and_then(Font::named);
+                    let code = attr(ch, "char").and_then(|c| u32::from_str_radix(c, 16).ok());
+                    if let Some(sign) = code.and_then(char::from_u32) {
+                        pieces.push(Piece {
+                            text: symbol_fonts::drawn(&sign.to_string(), font, font),
+                            style,
+                            link: outer_link.map(str::to_owned),
+                        });
+                    }
+                }
+                // Word keeps a comment in the run of its mark.
+                "annotation" if is_comment(ch) && count_hidden => {
+                    if vanished {
+                        self.hidden_stretches += 1;
+                    } else {
+                        self.record_comment(ch);
+                    }
+                }
+                kind @ ("footnote" | "endnote") if !vanished => {
+                    let mut lines = Vec::new();
+                    self.collect_plain_subtree(ch, &mut lines, 0);
+                    if !lines.is_empty() {
+                        self.notes += 1;
+                        let id = self.notes;
+                        let note = crate::office::note(&format!("[^{id}]"), &lines.join("\n\n"));
+                        if kind == "endnote" {
+                            self.endnotes.push(note);
+                        } else {
+                            self.aside.push(note);
+                        }
                         pieces.push(Piece {
                             text: format!("[^{id}]"),
                             style: RunStyle::default(),
@@ -686,27 +710,25 @@ impl WordMl {
     }
 
     fn record_comment(&mut self, ann: Node<'_, '_>) {
-        let author = attr(ann, "author")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let marker = crate::office::comment_marker(attr(ann, "author").unwrap_or_default());
         let content_node = ann
             .children()
             .find(|n| n.is_element() && local(*n) == "content")
             .unwrap_or(ann);
-        let text = self.collect_plain_subtree(content_node, 0);
-        if !text.trim().is_empty() {
-            self.comments.push((author, text));
+        let mut lines = Vec::new();
+        self.collect_plain_subtree(content_node, &mut lines, 0);
+        if !lines.is_empty() {
+            self.aside.push(format!("{marker} {}", lines.join("\n\n")));
         }
     }
 
-    fn collect_plain_subtree(&mut self, node: Node<'_, '_>, depth: usize) -> String {
+    /// The paragraphs of a note or a comment, also those in the cells of a table.
+    fn collect_plain_subtree(&mut self, node: Node<'_, '_>, lines: &mut Vec<String>, depth: usize) {
         if depth > MAX_XML_DEPTH {
-            return String::new();
+            return;
         }
-        let mut lines = Vec::new();
         for ch in node.children().filter(Node::is_element) {
-            match local(ch) {
+            match word(ch) {
                 "p" => {
                     let mut pieces = Vec::new();
                     let pv = self.para_style_vanish(ch);
@@ -716,16 +738,12 @@ impl WordMl {
                         lines.push(line.trim().to_owned());
                     }
                 }
-                "content" | "sdt" | "sdtContent" | "sect" | "sub-section" => {
-                    let sub = self.collect_plain_subtree(ch, depth + 1);
-                    if !sub.is_empty() {
-                        lines.push(sub);
-                    }
+                name if matches!(name, "tbl" | "tr" | "tc") || wraps(ch) => {
+                    self.collect_plain_subtree(ch, lines, depth + 1);
                 }
                 _ => {}
             }
         }
-        lines.join("\n")
     }
 
     fn collect_plain_para(
@@ -740,16 +758,13 @@ impl WordMl {
             return;
         }
         for ch in node.children().filter(Node::is_element) {
-            match local(ch) {
-                "pPr" | "rPr" | "del" | "sectPr" => {}
-                "annotation" if is_deletion(ch) || is_comment(ch) => {}
+            match word(ch) {
                 "hlink" => {
                     let dest = attr(ch, "dest").and_then(external_url);
                     self.collect_plain_para(ch, para_vanish, dest.or(link), pieces, depth + 1);
                 }
                 "r" => self.collect_run(ch, para_vanish, link, pieces, true),
-                "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "annotation"
-                | "fldSimple" => {
+                name if name == "fldSimple" || wraps(ch) => {
                     self.collect_plain_para(ch, para_vanish, link, pieces, depth + 1);
                 }
                 _ => {}
@@ -777,13 +792,12 @@ impl WordMl {
         let source = Source::Element {
             element: element_id,
         };
+        let text = format!("{}{trimmed}", list_prefix.unwrap_or_default());
         if let Some(level) = heading {
             let hashes = "#".repeat(usize::from(level.clamp(1, 6)));
-            out.block(&format!("{hashes} {trimmed}"), Kind::Heading, source, None)?;
-        } else if let Some(prefix) = list_prefix {
-            out.block(&format!("{prefix}{trimmed}"), Kind::Text, source, None)?;
+            out.block(&format!("{hashes} {text}"), Kind::Heading, source, None)?;
         } else {
-            out.block(trimmed, Kind::Text, source, None)?;
+            out.block(&text, Kind::Text, source, None)?;
         }
         Ok(true)
     }
@@ -798,10 +812,8 @@ impl WordMl {
         if table_depth > MAX_TABLE_DEPTH {
             return Err(Error::Limit("table nesting", MAX_TABLE_DEPTH));
         }
-        let raw_rows: Vec<Node<'_, '_>> = tbl
-            .children()
-            .filter(|n| n.is_element() && local(*n) == "tr")
-            .collect();
+        let mut raw_rows = Vec::new();
+        parts(tbl, "tr", &mut raw_rows, 0);
         if raw_rows.is_empty() {
             return Ok(());
         }
@@ -821,10 +833,9 @@ impl WordMl {
 
         for (r, tr) in raw_rows.iter().enumerate() {
             let mut col = 0usize;
-            for tc in tr
-                .children()
-                .filter(|n| n.is_element() && local(*n) == "tc")
-            {
+            let mut cells = Vec::new();
+            parts(*tr, "tc", &mut cells, 0);
+            for tc in cells {
                 let tcpr = child(tc, "tcPr");
                 let colspan = tcpr
                     .and_then(|p| child(p, "gridSpan"))
@@ -848,31 +859,7 @@ impl WordMl {
 
                 // Collect text & nested tables inside this `<w:tc>`.
                 let mut cell_lines = Vec::new();
-                for ch in tc.children().filter(Node::is_element) {
-                    match local(ch) {
-                        "p" => {
-                            let mut pieces = Vec::new();
-                            let pv = self.para_style_vanish(ch);
-                            self.collect_cell_para(
-                                ch,
-                                pv,
-                                None,
-                                &mut pieces,
-                                &mut nested,
-                                r + 1,
-                                col + 1,
-                                0,
-                            );
-                            let line = format_pieces(&pieces);
-                            let t = line.trim();
-                            if !t.is_empty() {
-                                cell_lines.push(t.to_owned());
-                            }
-                        }
-                        "tbl" => nested.push((r + 1, col + 1, ch)),
-                        _ => {}
-                    }
-                }
+                self.collect_cell(tc, &mut cell_lines, &mut nested, (r + 1, col + 1), 0);
                 let cell_text = cell_lines.join("\n");
 
                 if matches!(vmerge_kind, Some(v) if !v.eq_ignore_ascii_case("restart")) {
@@ -967,6 +954,36 @@ impl WordMl {
         Ok(())
     }
 
+    /// The paragraphs of a table cell and the tables inside it.
+    fn collect_cell<'a>(
+        &mut self,
+        cell: Node<'a, 'a>,
+        lines: &mut Vec<String>,
+        nested: &mut Vec<(usize, usize, Node<'a, 'a>)>,
+        (row, col): (usize, usize),
+        depth: usize,
+    ) {
+        if depth > MAX_XML_DEPTH {
+            return;
+        }
+        for ch in cell.children().filter(Node::is_element) {
+            match word(ch) {
+                "p" => {
+                    let mut pieces = Vec::new();
+                    let pv = self.para_style_vanish(ch);
+                    self.collect_cell_para(ch, pv, None, &mut pieces, nested, row, col, depth + 1);
+                    let line = format_pieces(&pieces);
+                    if !line.trim().is_empty() {
+                        lines.push(line.trim().to_owned());
+                    }
+                }
+                "tbl" => nested.push((row, col, ch)),
+                _ if wraps(ch) => self.collect_cell(ch, lines, nested, (row, col), depth + 1),
+                _ => {}
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn collect_cell_para<'a>(
         &mut self,
@@ -983,10 +1000,8 @@ impl WordMl {
             return;
         }
         for ch in node.children().filter(Node::is_element) {
-            match local(ch) {
-                "pPr" | "rPr" | "del" | "sectPr" => {}
+            match word(ch) {
                 "tbl" => nested.push((row, col, ch)),
-                "annotation" if is_deletion(ch) => {}
                 "annotation" if is_comment(ch) => self.record_comment(ch),
                 "hlink" => {
                     let dest = attr(ch, "dest").and_then(external_url);
@@ -1016,7 +1031,7 @@ impl WordMl {
                     );
                 }
                 "r" => self.collect_run(ch, para_vanish, link, pieces, true),
-                "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "annotation" => {
+                _ if wraps(ch) => {
                     self.collect_cell_para(
                         ch,
                         para_vanish,
@@ -1036,6 +1051,42 @@ impl WordMl {
 
 fn local<'a>(node: Node<'a, 'a>) -> &'a str {
     node.tag_name().name()
+}
+
+/// The name of an element of Word, or of its annotations. Other elements can have the same names.
+fn word<'a>(node: Node<'a, 'a>) -> &'a str {
+    let name = local(node);
+    let known = node.tag_name().namespace() == Some(WORDML_NS) || name == "annotation";
+    if known { name } else { "" }
+}
+
+/// Whether an element only stands around text on show. Word puts insertions into `aml:content` and
+/// paragraphs with one border into `wx:pBdrGroup`. A smart tag has the name of what it marks,
+/// such as `st1:City`, and an element of a customer's own XML any name at all.
+fn wraps(node: Node<'_, '_>) -> bool {
+    // Of the annotations only an insertion does. Others hold deleted text, a comment or an old look.
+    if local(node) == "annotation" {
+        return attr(node, "type") == Some("Word.Insertion");
+    }
+    node.tag_name().namespace() != Some(WORDML_NS)
+        || matches!(
+            local(node),
+            "ins" | "smartTag" | "customXml" | "sdt" | "sdtContent" | "txbxContent"
+        )
+}
+
+/// The rows of a table or the cells of a row.
+fn parts<'a>(node: Node<'a, 'a>, name: &str, found: &mut Vec<Node<'a, 'a>>, depth: usize) {
+    if depth > MAX_XML_DEPTH {
+        return;
+    }
+    for ch in node.children().filter(Node::is_element) {
+        if word(ch) == name {
+            found.push(ch);
+        } else if wraps(ch) {
+            parts(ch, name, found, depth + 1);
+        }
+    }
 }
 
 fn child<'a>(node: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
@@ -1076,18 +1127,14 @@ fn ppr_outline_level(ppr: Node<'_, '_>) -> Option<u8> {
     let v = child(ppr, "outlineLvl")
         .and_then(|n| attr(n, "val"))
         .and_then(|s| s.parse::<u8>().ok())?;
-    (v < 6).then_some(v + 1)
+    (v < 9).then(|| (v + 1).min(6))
 }
 
 fn heading_from_name(name: &str) -> Option<u8> {
     let lower = name.trim().to_ascii_lowercase();
     let rest = lower.strip_prefix("heading")?.trim();
     let n: u8 = rest.parse().ok()?;
-    (1..=6).contains(&n).then_some(n)
-}
-
-fn is_deletion(ann: Node<'_, '_>) -> bool {
-    attr(ann, "type").is_some_and(|t| t == "Word.Deletion")
+    (1..=9).contains(&n).then(|| n.min(6))
 }
 
 fn is_comment(ann: Node<'_, '_>) -> bool {
@@ -1161,7 +1208,7 @@ fn collect_sect_margins<'a>(
         return;
     }
     for ch in node.children().filter(Node::is_element) {
-        match local(ch) {
+        match word(ch) {
             "sectPr" => {
                 let title_pg = child(ch, "titlePg").is_some_and(flag_on);
                 for m in ch.children().filter(Node::is_element) {
@@ -1184,7 +1231,7 @@ fn collect_sect_margins<'a>(
                     }
                 }
             }
-            "sect" | "sub-section" | "p" | "pPr" | "sdt" | "sdtContent" => {
+            name if matches!(name, "p" | "pPr") || wraps(ch) => {
                 collect_sect_margins(ch, even_headers, headers, footers, depth + 1);
             }
             _ => {}

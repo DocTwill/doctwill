@@ -589,7 +589,7 @@ const AROUND: &str =
 
 /// Whether the text around the page numbers of a line holds no word but those
 /// of "Page 3 of 10".
-fn only_numbers(words: &str) -> bool {
+pub(crate) fn only_numbers(words: &str) -> bool {
     words
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -727,9 +727,7 @@ impl Margins {
                 continue;
             }
             let source = Source::Header { section: number };
-            for element in part.content {
-                render(out, session, writer, element, source.clone())?;
-            }
+            write(out, session, writer, part.content, &source)?;
         }
         Ok(())
     }
@@ -744,12 +742,27 @@ impl Margins {
         writer: &mut Writer,
     ) -> Result<()> {
         for (section, content) in std::mem::take(&mut self.footers) {
-            for element in content {
-                render(out, session, writer, element, Source::Footer { section })?;
-            }
+            write(out, session, writer, content, &Source::Footer { section })?;
         }
         Ok(())
     }
+}
+
+/// Write the blocks of a part, each with the comments on it.
+fn write(
+    out: &mut Builder,
+    session: &mut Session,
+    writer: &mut Writer,
+    content: Vec<Element>,
+    source: &Source,
+) -> Result<()> {
+    for element in content {
+        render(out, session, writer, element, source.clone())?;
+        while let Some(note) = writer.called() {
+            render(out, session, writer, note, source.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// Headings in a header or footer are text: the margins of a page are not a

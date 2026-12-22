@@ -13,6 +13,7 @@ use doctwill_core::{Block, Builder, Error, Format, Limits, ParentCell, Result, S
 use memchr::memmem;
 use quick_xml::escape::escape;
 use roxmltree::Node;
+use serde_json::Value;
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -508,6 +509,8 @@ fn splice_child(
     let raw = &child.doc.content;
     let lead = raw.len() - raw.trim_start_matches('\n').len();
     let trimmed = raw[lead..].trim_end_matches('\n');
+    // Where each block of the chunk went, for the tables that count them.
+    let mut places = Vec::with_capacity(child.doc.blocks.len() + 1);
     if !trimmed.is_empty() {
         if !out.doc.content.is_empty() {
             out.append("\n\n")?;
@@ -517,6 +520,7 @@ fn splice_child(
         for (old_idx, block) in child.doc.blocks.into_iter().enumerate() {
             let start = block.start.saturating_sub(lead).min(trimmed.len()) + base;
             let end = block.end.saturating_sub(lead).min(trimmed.len()) + base;
+            places.push(out.doc.blocks.len());
             if end <= start {
                 continue;
             }
@@ -536,9 +540,14 @@ fn splice_child(
             }
         }
     }
+    places.push(out.doc.blocks.len());
+    let place = |block: usize| places[block.min(places.len() - 1)];
     let t_base = out.doc.tables.len();
     for mut table in child.doc.tables {
         table.source = source.clone();
+        table.start_block = place(table.start_block);
+        table.end_block = place(table.end_block);
+        table.header_table = table.header_table.map(|table| table + t_base);
         match &mut table.parent_cell {
             Some(inner) => inner.table_index += t_base,
             None => {
@@ -550,6 +559,15 @@ fn splice_child(
             }
         }
         out.doc.tables.push(table);
+    }
+    out.doc.images.append(&mut child.doc.images);
+    for warning in child.doc.warnings {
+        out.warn(warning);
+    }
+    if let Some(Value::Object(counts)) = child.doc.metadata.fields.remove("hidden_content") {
+        for (kind, count) in counts {
+            crate::visibility::left_out(out, &kind, count.as_u64().unwrap_or(0) as usize);
+        }
     }
     Ok(())
 }

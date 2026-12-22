@@ -1021,6 +1021,67 @@ impl<'a> Labels<'a> {
         (before(cell.column).is_none()).then(|| Self::words(sheet, cell))?
     }
 
+    /// The text that a reader sees next to cells without a certain name, and on which side of it
+    /// they are: at the left of a single row, or on top of a single column. It only says where the
+    /// cells are, which is true also where it names something else.
+    pub fn landmark(
+        &self,
+        index: usize,
+        first: (u32, u32),
+        last: (u32, u32),
+    ) -> Option<(&'static str, String)> {
+        let sheet = &self.book.sheets[index];
+        let seen = |row: u32, column: u32| match self.hides(index, (row, column)) {
+            true => Err(()),
+            false => Ok(sheet.at(row, column)),
+        };
+        // A typed text, and no result of a formula, which can be a value like all others.
+        let text =
+            |cell: &Cell| cell.kind == Kind::Text && sheet.formula(cell.row, cell.column).is_none();
+        let before = |column: u32| {
+            let near = (1..=(GAP + 1).min(column)).find_map(|n| match seen(first.0, column - n) {
+                Ok(None) => None,
+                Ok(Some(cell)) if text(cell) => Some(Some((n, cell))),
+                _ => Some(None),
+            });
+            near.flatten()
+        };
+        // A text behind another one is the value of that one.
+        let left = || before(first.1).filter(|(_, cell)| before(cell.column).is_none());
+        let above = || {
+            let (mut below, mut empty) = (sheet.at(first.0, first.1), 0);
+            for n in 1..=(AROUND as u32).min(first.0) {
+                let row = first.0 - n;
+                let Some(cell) = seen(row, first.1).ok()? else {
+                    empty += 1;
+                    if empty > GAP {
+                        return None;
+                    }
+                    continue;
+                };
+                if !text(cell) {
+                    (below, empty) = (Some(cell), 0);
+                    continue;
+                }
+                // Among the values of a column a text is one of them. Its heading stands on top or
+                // looks different. In a form a text in another look than its label is a value too.
+                let top = row == 0 || matches!(seen(row - 1, first.1), Ok(None));
+                let label = sheet.row(row, first.1.saturating_sub(1), first.1);
+                let value = matches!(label, [label, own] if label.kind == Kind::Text && !self.alike(label, own));
+                return ((top || self.heads(cell, below)) && !value).then_some((n, cell));
+            }
+            None
+        };
+        let beside = (first.0 == last.0).then(left).flatten();
+        let over = (first.1 == last.1).then(above).flatten();
+        let (side, cell) = match (beside, over) {
+            (Some((a, cell)), over) if over.is_none_or(|(b, _)| a <= b) => ("right of", cell),
+            (_, Some((_, cell))) => ("below", cell),
+            _ => return None,
+        };
+        Some((side, Self::words(sheet, cell)?))
+    }
+
     fn row_label(&self, sheet: usize, position: usize, row: u32, column: u32) -> Option<String> {
         let words: Vec<_> = self.keys[sheet][position]
             .iter()

@@ -7,14 +7,17 @@
 //! what a Markdown reader shows.
 use super::{
     notes,
-    numbering::{self, CLOSE, OPEN},
+    numbering::{self, BULLET, CLOSE, OPEN},
 };
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign},
+    ir::{
+        Element, Heading, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
+        inline_to_text,
+    },
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     ops::Range,
 };
 
@@ -36,6 +39,10 @@ pub(super) struct Writer {
     labels: HashMap<(bool, u32), String>,
     given: HashMap<String, u32>,
     taken: HashSet<String>,
+    /// Footnotes and comments whose text no block has referred to yet, by whether
+    /// it is a comment and its id, and the references met since the last `called`.
+    aside: HashMap<(bool, u32), Note>,
+    calls: VecDeque<(bool, u32)>,
     pub(super) chunks: super::altchunk::Chunks,
 }
 
@@ -48,7 +55,56 @@ impl Writer {
             labels: HashMap::new(),
             given: HashMap::new(),
             taken: HashSet::new(),
+            aside: HashMap::new(),
+            calls: VecDeque::new(),
             chunks: super::altchunk::Chunks::default(),
+        }
+    }
+
+    /// Take the footnotes and comments out of `elements`, the end of the document,
+    /// where the shared reader collects them. Word shows a footnote on the page of
+    /// its mark and a comment beside the words it is about, so each comes back from
+    /// `called` after the block that refers to it. An empty note keeps the place of
+    /// one that nothing refers to. Endnotes stay where Word prints them, at the end.
+    pub(super) fn set_aside(&mut self, elements: &mut [Element]) {
+        for element in elements {
+            let (comment, note) = match element {
+                Element::Footnote(note) => (false, note),
+                Element::Endnote(note) if is_comment(note) => (true, note),
+                _ => continue,
+            };
+            // Of two notes with one id the later stays in its place.
+            if let Entry::Vacant(place) = self.aside.entry((comment, note.id)) {
+                let content = std::mem::take(&mut note.content);
+                place.insert(Note {
+                    content,
+                    ..note.clone()
+                });
+            }
+        }
+    }
+
+    /// Whether some footnote or comment still waits for its reference.
+    pub(super) fn waits(&self) -> bool {
+        !self.aside.is_empty()
+    }
+
+    /// The next footnote or comment that the text written so far refers to.
+    pub(super) fn called(&mut self) -> Option<Element> {
+        while let Some(key) = self.calls.pop_front() {
+            if let Some(note) = self.aside.remove(&key) {
+                return Some(match key.0 {
+                    true => Element::Endnote(note),
+                    false => Element::Footnote(note),
+                });
+            }
+        }
+        None
+    }
+
+    fn call(&mut self, comment: bool, id: u32) {
+        if self.waits() {
+            self.calls.push_back((comment, id));
         }
     }
 
@@ -100,8 +156,15 @@ impl Writer {
             };
             for item in text {
                 let mark = match item {
-                    InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                    InlineContent::FootnoteRef(r) => {
+                        self.call(false, r.note_id);
+                        self.mark(false, r.note_id)
+                    }
                     InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                    InlineContent::CommentRef(r) => {
+                        self.call(true, r.comment_id);
+                        continue;
+                    }
                     _ => continue,
                 };
                 *item = InlineContent::Text(TextSpan::plain(format!("{OPEN}{mark}{CLOSE}")));
@@ -136,7 +199,11 @@ impl Writer {
             Element::List(list) => {
                 let alone = list.items.len() == 1 && list.items[0].nested.is_none();
                 let mut lines = Vec::new();
+                // What the text before the list refers to belongs to no item.
+                let before = std::mem::take(&mut self.calls);
                 self.items(list, "", alone, &mut lines);
+                let left = std::mem::replace(&mut self.calls, before);
+                self.calls.extend(left);
                 lines.join("\n")
             }
             Element::Footnote(note) => self.note(note, false),
@@ -169,6 +236,7 @@ impl Writer {
             let content: Vec<_> = content.filter(|text| !text.trim().is_empty()).collect();
             let blank = content.is_empty();
             let (marker, width, counted) = match label {
+                Some(label) if label == BULLET => (label, 2, false),
                 Some(label) if is_marker(&label) => {
                     let marker = format!("{} ", label.trim_end());
                     let width = marker.len();
@@ -193,6 +261,12 @@ impl Writer {
                 inner.extend(std::iter::repeat_n(' ', width));
                 number = number.saturating_add(1);
             }
+            // A list can run over many pages, so a note stands below its item.
+            while !alone && let Some(mut note) = self.called() {
+                let note = self.markdown(&mut note);
+                let filled = note.lines().filter(|line| !line.trim().is_empty());
+                lines.extend(filled.map(|line| format!("{inner}{line}")));
+            }
             if let Some(nested) = &mut item.nested {
                 self.items(nested, &inner, false, lines);
             }
@@ -200,9 +274,12 @@ impl Writer {
     }
 
     fn note(&mut self, note: &mut Note, endnote: bool) -> String {
-        if note.marker.is_none() && self.shown.deleted_only[usize::from(endnote)].contains(&note.id)
+        let comment = endnote && is_comment(note);
+        if note.content.is_empty()
+            && endnote == comment
+            && let Some(waiting) = self.aside.remove(&(comment, note.id))
         {
-            return String::new();
+            note.content = waiting.content;
         }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
@@ -210,9 +287,7 @@ impl Writer {
             return String::new();
         }
         let Some(kind) = note.marker.as_deref() else {
-            let mark = self.mark(endnote, note.id);
-            // Deeper paragraphs belong to the note in Markdown.
-            return format!("{mark}: {}", body.join("\n\n    ").trim_start());
+            return self::note(&self.mark(endnote, note.id), &body.join("\n\n"));
         };
         let body = body.join("\n\n");
         // A comment says who made it. Other notes of this form carry only the
@@ -238,8 +313,15 @@ impl Writer {
                     continue;
                 }
                 InlineContent::LineBreak => "  \n".to_owned(),
-                InlineContent::FootnoteRef(r) => self.mark(false, r.note_id),
+                InlineContent::FootnoteRef(r) => {
+                    self.call(false, r.note_id);
+                    self.mark(false, r.note_id)
+                }
                 InlineContent::EndnoteRef(r) => self.mark(true, r.note_id),
+                InlineContent::CommentRef(r) => {
+                    self.call(true, r.comment_id);
+                    continue;
+                }
                 _ => continue,
             };
             pieces.push(Piece {
@@ -252,6 +334,125 @@ impl Writer {
         pieces.retain(|piece| !piece.text.is_empty());
         pieces
     }
+}
+
+/// The shared reader gives a comment as an endnote with this label.
+pub(super) fn is_comment(note: &Note) -> bool {
+    note.marker
+        .as_deref()
+        .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
+}
+
+/// Paragraphs of a longer row in the style of a title are text in large type, such as a form.
+const TITLES: usize = 4;
+
+/// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
+/// style states no outline level, as a table of contents leaves the title out, so the shared
+/// reader gives plain text. Word stores its name in English, whatever the language of the user.
+pub(super) fn entitle(elements: &mut [Element]) {
+    let mut row = Vec::new();
+    for at in 0..=elements.len() {
+        match elements.get_mut(at) {
+            Some(Element::Paragraph(p)) => {
+                let name = p.style.as_deref().unwrap_or_default();
+                let title = name.eq_ignore_ascii_case("title");
+                if title || !row.is_empty() {
+                    let blank = inline_to_text(&p.content).trim().is_empty();
+                    if title && !blank {
+                        row.push(at);
+                    }
+                    if title || blank {
+                        continue;
+                    }
+                }
+            }
+            Some(Element::TextBox(frame)) => entitle(&mut frame.content),
+            _ => {}
+        }
+        let titles = std::mem::take(&mut row);
+        if titles.len() > TITLES {
+            continue;
+        }
+        for title in titles {
+            if let Element::Paragraph(p) = &mut elements[title] {
+                elements[title] = Element::Heading(Heading {
+                    level: 1,
+                    content: std::mem::take(&mut p.content),
+                    page_break_before: p.page_break_before,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
+/// Whether a paragraph names a table or a picture, where its style says so. Word has a style for
+/// captions, in any language, and one for the entries of a list of figures, which repeat them.
+pub(super) fn captions(element: &Element) -> Option<bool> {
+    let Element::Paragraph(p) = element else {
+        return None;
+    };
+    let style = p.style.as_deref()?;
+    if style.eq_ignore_ascii_case("caption") {
+        return Some(true);
+    }
+    (style.eq_ignore_ascii_case("table of figures")).then_some(false)
+}
+
+/// Whether a paragraph with this text names a table or a figure.
+pub(super) fn is_caption(text: &str) -> bool {
+    ["Table ", "Figure ", "表 ", "圖 "].iter().any(|name| {
+        text.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// After which blocks a note has to wait: a caption, its table or picture and the
+/// blank lines between them stay together. A caption between two tables names the
+/// one below it. The shared reader puts a picture behind its own paragraph.
+pub(super) fn holds(elements: &[Element]) -> Vec<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part {
+        Caption,
+        Shown,
+        Other,
+    }
+    let mut holds = vec![false; elements.len()];
+    let parts: Vec<_> = (elements.iter().enumerate())
+        .filter_map(|(at, element)| {
+            let part = match element {
+                Element::Table(_) | Element::Image(_) => Part::Shown,
+                Element::Paragraph(p) => {
+                    let text = inline_to_text(&p.content).replace([OPEN, CLOSE], "");
+                    let text = text.trim();
+                    if text.is_empty() {
+                        holds[at] = matches!(elements.get(at + 1), Some(Element::Image(_)));
+                        return None;
+                    }
+                    if captions(element).unwrap_or_else(|| is_caption(text)) {
+                        Part::Caption
+                    } else {
+                        Part::Other
+                    }
+                }
+                Element::PageBreak | Element::ColumnBreak => return None,
+                _ => Part::Other,
+            };
+            Some((at, part))
+        })
+        .collect();
+    for (i, pair) in parts.windows(2).enumerate() {
+        let below = parts.get(i + 2).map(|(_, part)| *part);
+        let together = match (pair[0].1, pair[1].1) {
+            (Part::Caption, Part::Shown) => true,
+            (Part::Shown, Part::Caption) => below != Some(Part::Shown),
+            _ => false,
+        };
+        if together {
+            holds[pair[0].0..pair[1].0].fill(true);
+        }
+    }
+    holds
 }
 
 /// Whether any element inside a table cell carries an external hyperlink.
@@ -373,6 +574,20 @@ fn link_inlines(content: &mut Vec<InlineContent>) {
         out.push(InlineContent::Text(span));
     }
     *content = out;
+}
+
+/// A note in Markdown. Deeper lines belong to it, also those of a table or a list.
+pub(crate) fn note(mark: &str, body: &str) -> String {
+    let mut text = format!("{mark}: ");
+    for (at, line) in body.trim_start().split('\n').enumerate() {
+        text.push_str(match at {
+            0 => "",
+            _ if line.trim().is_empty() => "\n",
+            _ => "\n    ",
+        });
+        text.push_str(line);
+    }
+    text
 }
 
 /// RTF and Word render a comment with the same label and escapes.

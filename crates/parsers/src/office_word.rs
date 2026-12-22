@@ -120,6 +120,10 @@ pub(super) fn prepare(
         &mut found.shapes,
         &mut found.lost,
     );
+    let mut referred = notes::Ids::default();
+    if !notes.is_empty() {
+        notes::refer(&xml, &mut referred);
+    }
     let mut parts = HashMap::new();
     for (name, xml, cut) in notes {
         let edited = !cut.is_empty();
@@ -153,6 +157,7 @@ pub(super) fn prepare(
             package::splice(&xml, links)
         };
         super::marks::join(&xml, &mut found.hidden);
+        notes::refer(&xml, &mut referred);
         if changed {
             parts.insert(name, xml);
         }
@@ -193,7 +198,7 @@ pub(super) fn prepare(
     )?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
-    if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
+    if notes::any(&xml) || content.deleted_notes.iter().any(|s| !s.is_empty()) {
         const SETTINGS: &str = "word/settings.xml";
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
@@ -213,6 +218,8 @@ pub(super) fn prepare(
         found.marks = shown;
         edits.extend(custom);
     }
+    found.marks.referred = Some(referred);
+    edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
     // Reorder Word SmartArt diagram points into hierarchy reading order and
     // preserve explicit line breaks / equations inside diagram text bodies.
@@ -618,7 +625,7 @@ pub(super) fn literal(ir: &mut DocumentIR, marked: bool) -> Option<String> {
     let text = super::cell_text(ir);
     let typed = numbering::typed(&text);
     let value = match typed.trim() {
-        "" => numbering::shown(&text),
+        "" => numbering::numbers(&text),
         _ => typed,
     };
     Some(value.trim().to_owned())
