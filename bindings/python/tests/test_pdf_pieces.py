@@ -5,6 +5,7 @@ its own place, some shown as a string and some as an array of strings (ISO 32000
 places in the file are right, so the line is read from left to right whatever shows its pieces.
 """
 
+import math
 import random
 import re
 
@@ -112,3 +113,34 @@ def test_cells_of_a_row_that_are_drawn_in_any_order_stay_apart(tmp_path, columns
     for found in words(path):
         text = f" {' '.join(found)} "
         assert [row for row in rows if f" {' '.join(row)} " not in text] == []
+
+
+@pytest.mark.parametrize("size", [10, 14, 18])
+@pytest.mark.parametrize("shift", [0.03, 0.05])
+def test_words_with_a_shadow_are_said_once(tmp_path, size, shift):
+    """A slide paints its words twice, and beside a chart with many points the page is read a second time."""
+    lines = [
+        "Un deuxième bateau pour l’île : pourquoi ?",
+        "1. Plus de visiteurs chaque année",
+        "En 2024, le vieux bateau a transporté 214 000 personnes",
+        "En 2025, elles étaient déjà 263 000, dont la moitié en été",
+        "Pendant 31 jours, les derniers arrivés ont dû attendre le lendemain",
+        "2. Ce que changerait un deuxième bateau",
+        "Une traversée par heure, même en février",
+        "De la place pour les vélos, qui restent aujourd’hui à quai",
+        "Un bateau de réserve quand l’autre est au chantier",
+        "3. Ce que cela coûte",
+        "4,2 millions pour le bateau, dont un tiers payé par la région",
+        "Deux équipages de plus, avec cinq employés chacun",
+    ]
+    wave = (f"{40 + 0.1 * i:.3f} {60 + 25 * math.sin(i / 9):.3f} l" for i in range(6000))
+    ops = ["0.6 0.7 0.9 RG 0.5 w 40 60 m", *wave, "S"]
+    for i, line in enumerate(lines):
+        x, y = 40, 790 - 2 * size * i
+        for piece in re.findall(r"[ -~]+|[^ -~]", line):
+            for color, off in (("0.2 g", shift * size), ("0 0 0.6 rg", 0)):
+                place = f"{x + off:.3f} {y - off:.3f}"
+                ops.append(f"BT {color} /Face {size} Tf 1 0 0 1 {place} Tm ({piece}) Tj ET")
+            x += width(piece, size)
+    for found in words(pdf(tmp_path, "\n".join(ops))):
+        assert found == " ".join(lines).split()
