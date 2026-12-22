@@ -357,6 +357,7 @@ def test_a_text_run_keeps_every_text_that_a_reader_returned_and_counts_the_rest(
         docling_device="cuda",
         engines=["tika"],
         warmup_corpus=warm,
+        warm_seconds=0,
     )
     run.cmd_text(args, None)
     assert asked[0] == "w.pdf" and sorted(asked[1:]) == ["0.pdf", "1.png", "2.docx"]  # warmed before any file
@@ -596,7 +597,9 @@ def test_the_warm_up_files_come_from_outside_the_timed_corpus(tmp_path):
         for i, fmt in enumerate(("pdf", "docx", "xlsx", "pptx"))
     ]
     (corpus / "manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    args = argparse.Namespace(corpus=corpus, warmup_corpus=corpus, split="all", formats=[], sample=0)
+    args = argparse.Namespace(
+        corpus=corpus, warmup_corpus=corpus, warm_seconds=0, split="all", formats=[], sample=0
+    )
     with pytest.raises(SystemExit, match="outside"):
         run.warmups(args, run.corpus_rows(args))
     warm = tmp_path / "warm"

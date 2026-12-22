@@ -3,7 +3,7 @@
 //! Only trust paint order when several successive rows agree geometrically.
 use super::columns::{Gaps, parted};
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::{layout::TextSpan, pipeline::converters::numbered_title};
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 struct Cell<'a> {
@@ -129,6 +129,9 @@ fn ink(s: &TextSpan, x: f32) -> (f32, f32) {
 fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
     a.1.min(b.1) - a.0.max(b.0)
 }
+
+/// The most lines of a title.
+const TITLE_LINES: usize = 4;
 
 /// The texts of a row with the columns they stand in.
 type Row<'a> = Vec<(usize, Cow<'a, str>)>;
@@ -514,12 +517,25 @@ pub(super) fn recover(
             continue;
         }
         let line = rows[at].string(" ");
-        if let Some(old) = headings.get(&clean_key(&line)) {
+        let mut key = clean_key(&line);
+        // The title of a section can have several lines.
+        let mut lines = 1;
+        while numbered_title(&line).is_some()
+            && !headings.contains_key(&key)
+            && lines < TITLE_LINES
+            && table.get(at + lines) == Some(&false)
+            && headings.keys().any(|title| title.starts_with(&key))
+        {
+            key.push_str(&clean_key(&rows[at + lines].string(" ")));
+            lines += 1;
+        }
+        if let Some(old) = headings.get(&key) {
             text.push_str(old);
+            at += lines;
         } else {
             text.push_str(&line);
+            at += 1;
         }
-        at += 1;
     }
     if text.len() - blank > current.len() * 3
         || headings.values().any(|v| !text.contains(*v))

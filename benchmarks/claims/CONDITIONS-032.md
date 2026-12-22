@@ -302,9 +302,9 @@ is dated where it stands.
     - **What is repaired.** [seen.py](seen.py) stops where the setting is missing. A visible sheet that LibreOffice did
       not write is now an error: such a workbook has no reference, counts for no reader and is counted.
     - **What is made again.** The references of all workbooks, also of those with plain names, by the same version of
-      LibreOffice (24.2.7.2) and by the same program but for this repair. The 346 workbooks on which LibreOffice ran
-      into the limit of 600 seconds are not tried again and stay without a reference. Where the new reference differs
-      from the old one, the new one counts, and the results say how often and why.
+      LibreOffice (24.2.7.2) and by the same program but for the repairs named here. The 346 workbooks on which
+      LibreOffice ran into the limit of 600 seconds are not tried again and stay without a reference. Where the new
+      reference differs from the old one, the new one counts, and the results say how often and why.
     - **What is counted again.** Every reader, and both calls of 0.3.2 and of 0.3.1, from the texts that they gave on
       18, 21 and 22 December. No file is read again.
     - **Where the fault is not.** The references of the benchmark's own 6,605 files were made on another machine that
@@ -312,6 +312,187 @@ is dated where it stands.
       byte. The files of set B are measured on their plain text, which is taken without LibreOffice. PDF, Word and
       PowerPoint files do not pass through this step, and no words are counted in the public files of the other
       formats (DOC, XLS, PPT, DWG and DXF).
+    - **Cells without an address.** *Added on 22 December, 22:54, also before any total with the new reference:* the
+      address of a cell is optional in the format, and some programs leave it out. Our reference program found no place
+      for such a cell and dropped it. That hit 235 of the 15,000 XLSX files and no XLSM file: 189 had a reference
+      without a single word and left the count for every reader, 46 lacked some of their cells. The program now takes
+      such a cell as the one after the cell before it, as the standard says and as LibreOffice does. The references of
+      these 235 files are made by it. For 300 others, drawn at random from the 9,100 made until then, it gives the same
+      words as without this repair; only the time of day in cells that show a clock differs, and these are left out of
+      the count. The gap was found when the new references were compared with the strings stored in the files. For 86 of
+      the 189 that comparison also showed what the five readers of such files give: 94 to 100 % of the strings. The
+      benchmark's own workbooks have no such cell, and the one file of set B that has some was counted in full.
+
+    *Result of rule 14, added on 22 December, 23:47:* the new reference counts, and every number on words in Excel
+    files comes from it. Excel (XLSX): 14,892 workbooks count, before 11,781; Excel with macros (XLSM): 6,957
+    workbooks count, before 5,917. Each cell gives the old value and, in bold, the new one; averages over the files,
+    as on the results page. PyMuPDF4LLM reads no Excel files.
+
+    | Excel (XLSX) | Words found | Words that are really there | Files with none of the visible words |
+    | --- | ---: | ---: | ---: |
+    | DocTwill 0.3.2 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
+    | DocTwill 0.3.2 `ingest()` | 99.5 → **99.5 %** | 90.0 → **92.7 %** | 1 → **1** |
+    | DocTwill 0.3.1 `load()` | 99.5 → **99.5 %** | 93.8 → **97.2 %** | 1 → **2** |
+    | DocTwill 0.3.1 `ingest()`, program of 21 December | 99.2 → **99.2 %** | 88.7 → **91.0 %** | 1 → **1** |
+    | Tika | 99.2 → **99.2 %** | 87.7 → **90.3 %** | 2 → **4** |
+    | Xberg | 92.6 → **92.6 %** | 87.2 → **90.3 %** | 24 → **26** |
+    | MarkItDown | 92.4 → **92.6 %** | 66.8 → **68.7 %** | 278 → **338** |
+    | Docling | 94.1 → **94.3 %** | 75.1 → **75.3 %** | 246 → **282** |
+
+    | Excel with macros (XLSM) | Words found | Words that are really there | Files with none of the visible words |
+    | --- | ---: | ---: | ---: |
+    | DocTwill 0.3.2 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
+    | DocTwill 0.3.2 `ingest()` | 98.5 → **98.5 %** | 80.3 → **84.2 %** | 3 → **8** |
+    | DocTwill 0.3.1 `load()` | 98.5 → **98.5 %** | 89.5 → **94.3 %** | 2 → **6** |
+    | DocTwill 0.3.1 `ingest()`, program of 21 December | 97.6 → **97.5 %** | 80.9 → **85.0 %** | 3 → **8** |
+    | Tika | 98.2 → **98.2 %** | 62.0 → **63.4 %** | 9 → **11** |
+    | Xberg | 90.4 → **89.7 %** | 62.9 → **65.7 %** | 38 → **41** |
+    | MarkItDown | 89.7 → **88.7 %** | 33.9 → **35.2 %** | 231 → **346** |
+    | Docling | 93.1 → **93.2 %** | 53.9 → **55.4 %** | 149 → **169** |
+
+    *The two versions of `ingest()`, added on 22 December, 23:52:* the row of 0.3.1 was counted with the program of
+    21 December, that of 0.3.2 with the corrected one of 22 December (rule 6), so these two rows cannot be compared
+    with each other. Counted with the program of 21 December for both versions, 90.6 % of the words that `ingest()`
+    gives are really there in XLSX files, after 91.0 % in 0.3.1, and 84.0 % in XLSM files, after 85.0 %: a little
+    less than before. The words found are the same in both to one decimal place (XLSX 99.2 %, XLSM 97.5 %).
+
+    How often the new reference differs from the old one, and why:
+
+    - **Names outside plain ASCII:** 3,698 (2,852 XLSX, 846 XLSM) workbooks count now, and in 1,752 (968 XLSX, 784
+      XLSM) others a lost sheet came back.
+    - **Plain names, sheets lost all the same** (the likely reason is the limit of memory): 263 workbooks count now,
+      and in 26 others a lost sheet came back.
+    - **Cells without an address:** 189 workbooks count now, and in 46 others the cells came back.
+    - **The day of the run:** in 75 workbooks only numbers and dates differ, in cells that show the present day or a
+      number by chance.
+    - **Links to other files:** in 21 workbooks a cell shows the folder in which LibreOffice ran.
+    - **Other reasons:** 5 workbooks.
+    - **Files that could not be read before:** 3 workbooks count now.
+    - **No longer counted:** 2 XLSM workbooks. LibreOffice did not write a visible sheet under its name, which is an
+      error now.
+    - In the other 15,771 of the 17,696 workbooks that counted before and count now, the words that count are the
+      same.
+    - **The control, workbooks with plain names only:** of the 15,907 that counted before, 15,732 (98.9 %) count now
+      with the same words. The others are among the cases above.
+    - **Without a count, for every reader:** 551 workbooks (108 XLSX, 443 XLSM). LibreOffice ran over 600 seconds on
+      347 of them (346 of these already on 18 December), wrote no sheet for 16 and not every visible sheet under its
+      name for 9; 6 files are damaged; in 173 a person sees no word.
+
+15. **Merged cells.** *Added on 22 December, 23:10, at the owner's word, after the scores of 0.3.2 and before any total
+    of any reader in this test:* a heading can span several columns of a table, and a label several rows. The share of
+    the values that a reader's output still ties to such a cell becomes a column of its own, "Merged cells", in the five
+    tables. **The result is published whatever it is.** If it is not ready when the tables of 0.3.2 are published on 23
+    December, the column is added as soon as it is, whatever it says; until then the results page says that it is under
+    way.
+    - **Not blind.** Merged cells have been a goal of DocTwill from the beginning. Its own [earlier
+      study](../engines/merged/README.md) of 15 December was used in its development, and so were about half of the
+      public files. But 0.3.2 was released before this rule was written, and nothing in it changes. Before writing it,
+      we looked at what every reader makes of two small tables made by hand, to know the forms in which they write a
+      merged cell.
+    - **The question** is whether one can still tell from the output which values belong to the merged cell. Every way
+      of saying it passes: a span (`rowspan` and `colspan`, or cell addresses in a passage), the text repeated in the
+      covered cells or, in a passage, in the line right above the row, or a joined name such as `2023 / Revenue`. The
+      text once, with empty cells after it, does not pass: an empty cell of the table looks the same.
+    - **The Office files** are all DOCX, PPTX, XLSX and XLSM files among the 104,049 public files that have at least one
+      pair (below), no sample. What is right comes from the merged cells that the file's own XML declares, read by
+      [merged_truth.py](merged_truth.py), which uses none of the readers: the tables in the body of a document, on the
+      slides shown, and in the sheets, rows and columns shown. A worksheet counts as one table.
+    - **PDF** declares no merged cells, so this column rests on other files than the rest of its table: the test part of
+      [SciTSR](https://github.com/Academic-Hammer/SciTSR) (MIT licence), a collection made by others. It has 3,000
+      tables from arXiv papers, each cut out as a PDF of its own, with the structure taken from the LaTeX source; 716 of
+      them have a merged cell with text. Nobody who works on DocTwill may open them; on 22 December we searched our work
+      for an earlier use of SciTSR and found none.
+    - **A pair** is a merged cell and a value that belongs to it. Below a cell merged across columns, each covered
+      column but the first gives one pair; beside a cell merged down rows, each covered row but the first; a value that
+      spans several of them counts once. The first one is where every reader writes the text, so it proves nothing. The
+      value is the first cell below (for rows: to the right) that lies wholly inside the merged columns (rows), does not
+      reach into the first one, and whose text stands only once in the table, hidden cells included. The search ends at
+      the first row (column) that is empty along the whole merged cell, and after 100 rows (columns) at the latest. A
+      cell merged both ways gives pairs of both kinds. The results also give three parts apart: cells merged across,
+      down, and both ways.
+    - **Something to tell apart.** A merged cell counts only where the column (row) next to it, on one side at least,
+      holds such a value as well. A title over the whole table does not count: everything below belongs to it.
+    - **Kept.** A pair is kept when a table of the output has the value below the heading and inside its columns (beside
+      the label and inside its rows), and when this also holds for the first such value of the first column (row), if
+      there is one. Without this second condition a row that slipped by one column could pass by accident. For
+      `ingest()` one passage must show the tie. A pair that stands in a file several times is kept as often as the
+      output shows it.
+    - **False pairs.** The nearest value outside, in the column before and in the one after the merged columns (the row
+      above and the one below the merged rows), must not stand under (beside) the merged cell. A reader that repeats a
+      text too far, or whose cells slip, is wrong here.
+    - **No pass by accident.** Before a reader is looked at, the program writes the file's own tables in two wrong ways:
+      the merged text once with empty cells after it, and with the covered cells left out. A pair that would be kept in
+      one of them can pass by accident, for example because the heading's words stand there a second time, and is left
+      out for every reader. In the same way a false pair is left out that a right copy of the table would show. Over all
+      files, right copies (one with spans, one with repeated text) must then reach 100 % without a false pair, and the
+      two wrong ones 0 %; else the program is at fault.
+    - **Texts** are compared by their letters and digits, for every reader alike; signs, spaces, capitals and markup do
+      not count. A number in a worksheet counts as stored, as its number format shows it, and rounded as programs round
+      long numbers (to 6 decimals, or to 7 or 9 to 15 digits). Not used, as heading or as value, are cells without a
+      letter or digit or with more than 200 characters; dates, times, truth values, errors and zeros, which programs
+      write in many ways; formulas without a stored result; and cells with pictures, notes, equations, or hidden or
+      deleted text.
+    - **What is read** is what each reader hands to a language model, with the versions and settings of rule 3: the
+      Markdown stored from the reading of the 104,049 files on 18 and 22 December. Two are read again, on our own
+      machine: Tika in its XHTML form, because the plain text of the other columns holds no tables; and `ingest()`,
+      because the stored text does not say where a passage ends. For `ingest()` the text of a passage is read as it is
+      handed to a language model. SciTSR is read by all for the first time. Tika writes a PDF as lines of text in either
+      form, so it cannot keep a pair there.
+    - **Counting.** For each file the share of its pairs that is kept, then the mean over the files of a format. A file
+      that a reader did not finish, and a table that it left out, count as nothing kept. The 95 % interval comes from
+      drawing the makers again 10,000 times, for SciTSR the papers. Each half of the public files is also counted apart
+      (rule 11). False pairs are counted in the same way.
+    - **A lenient count beside it.** That an empty cell does not pass is our judgement: many people, and language
+      models, read a heading followed by empty cells as a span. So the results page shows a second count. There, in a
+      table that marks no span, an empty cell is read as if it held the text of the nearest filled cell to its left (for
+      labels: above it), with the false pairs that this makes. The results page gives the order of the readers in both.
+      If another reader is first in the second count, every text that shows the column says so.
+    - **Structured output,** on the results page only: the same count on the tables that DocTwill
+      (`include_table_cells=True`), Docling and Xberg offer to programs. The other readers have none.
+    - **Made-up tables,** on the results page only: 100 layouts, each as XLSX, DOCX, PPTX and ruled PDF, from our
+      generator [merged_inputs.py](../engines/merged_inputs.py), the first 50 from its dense and the others from its
+      financial tables. The seed of layout N is the SHA-256 of `COMMIT|N`, with the hash of the commit that puts this
+      rule on main, so nobody can choose them. A merged cell is right when all its pairs are kept and none is false; a
+      table is right when every text stands in its row and column as well. `ingest()` gives passages and no whole
+      tables, so for it only the merged cells are counted.
+    - **What a text may say.** Bold marks the best value of the column, whoever has it. A text says that a reader leads
+      only where the 95 % interval of the difference to the next other reader leaves out 0, and in DocTwill's favour
+      only where this also holds in each of the two halves (SciTSR has no halves). Every text that shows the column says
+      that this test is not blind, that a merged text followed by empty cells does not count as kept, on how many files
+      the column rests for each format, and that Tika is read in its XHTML form and cannot keep a pair in a PDF, because
+      it writes no tables there.
+    - **What the test cannot tell.** It looks at places, not at meaning: a merged cell among the values is counted like
+      a heading. It sees only merged cells that a file declares, not headings that are centred by hand. It does not say
+      whether a language model understands a span as well as a repeated text. Some workbooks hold the text of a merged
+      cell in every cell under it; there a reader passes that only copies cells, and the results say how many these are.
+      The PDFs hold one table each, all from scientific papers, so finding a table on a full page is not tested. SciTSR
+      has been public for years; we do not know whether the models of Docling and PyMuPDF4LLM were trained on it.
+    - *Made exact on 22 December, 23:46, before any total of any reader:* we compared the marks of
+      [our program](merged_cells.py) with the outputs of all readers on 36 files of the half that was used in
+      development (12 DOCX, 12 XLSX, 6 PPTX, 6 XLSM), pair by pair, and repaired what was wrong. Where the text above
+      says something else or nothing, this holds:
+      - *Joined names* count with a sign between the parts (`2023 / Revenue`) or with a space (`2023 Revenue`), which is
+        how `ingest()` joins the headings of a worksheet. With a space, every word before the heading must come from
+        cells of the file near it, and what follows must as well, or hold a number. No other reader that we saw joins
+        with a space, so this helps DocTwill alone.
+      - *The second condition* takes the value of the first column (row) that stands nearest to the pair's own value, no
+        longer the first one below the heading, which can stand far away in another table of the output.
+      - *Parts of a table.* A value below a later cell that is merged over the same columns, or over more, belongs to
+        that later cell. It makes a pair with the upper one only if the nearest value of the first column stands below
+        the later cell too; then that cell is the title of a part of the table. And a heading that stands several times
+        above the same value makes one pair, the nearest one. Without this, readers that rightly start a new table there
+        lose the pair; that helps Docling and DocTwill.
+      - *False pairs.* One is also left out where its text stands elsewhere in the file and does cover the value. Where
+        a reader joins the rows of a header to one row, a label is not taken to stand beside the title above it.
+      - *Numbers* also count as Python prints them and rounded to up to 17 digits. Not used either are numbers beyond 60
+        digits, or shown as a fraction, as a power of ten, in thousands or not at all; cells with a table inside; and
+        labels of SciTSR with LaTeX left in them.
+      - *Of `ingest()`* the tables and the rows of worksheets count, not the passages that describe a workbook in words.
+      - *Files.* What a reader wrote before it stopped early counts as read. A file whose XML our program cannot read is
+        left out, and so is, for every reader, a file on which our program fails or needs more than 600 seconds with the
+        output of one of them. The results say how many there are.
+      - *The seeds* of the made-up tables come from commit `c593becd417061138c0c5f03b3b7baa8748b5b78`, with N from 0 to
+        99.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and

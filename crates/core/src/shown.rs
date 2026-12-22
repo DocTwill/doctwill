@@ -56,6 +56,17 @@ pub fn is_number(cell: &str) -> bool {
     digits(&latin(cell)) && Shown::of(cell) != Shown::Year
 }
 
+/// Whether a cell holds the sign of a currency and nothing else, as `$` or `US$`.
+pub fn is_currency(cell: &str) -> bool {
+    let sign = cell
+        .trim()
+        .trim_start_matches(|c: char| c.is_ascii_uppercase());
+    let mut signs = sign.chars();
+    cell.trim().len() - sign.len() <= 3
+        && signs.next().is_some_and(currency)
+        && signs.next().is_none()
+}
+
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
@@ -194,8 +205,18 @@ fn number(text: &str) -> bool {
 mod tests {
     use super::{
         Shown::{self, *},
-        is_amount,
+        is_amount, is_currency,
     };
+
+    #[test]
+    fn the_sign_of_a_currency_stands_alone() {
+        for cell in ["$", " € ", "US$", "NT$", "R$", "￥", "₹"] {
+            assert!(is_currency(cell), "{cell}");
+        }
+        for cell in ["", "USD", "$5", "$$", "ABCD$", "us$", "%", "$ -"] {
+            assert!(!is_currency(cell), "{cell}");
+        }
+    }
 
     #[test]
     fn the_characters_of_a_cell_tell_its_kind() {

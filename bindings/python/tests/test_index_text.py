@@ -50,22 +50,19 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     f = tmp_path / "plan.md"
     f.write_text(PLAN)
     doc = ingest(f)
-    first, second, *rest = doc.chunks
+    first, *rest = doc.chunks
     assert first["text"] == (
-        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |"
+        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
     )
-    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
-    assert second["text"] == "Plan **2024**\nSee **note** and `a | b`."
-    assert second["index_text"] == "Plan 2024\nSee note and `a | b`."
+    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}
     assert all(p["index_text"] == p["text"] for p in rest)
     for (text, packet), record in zip(doc.records(), doc.layered_records(), strict=True):
         assert record["layers"][0]["text"] == text == packet["index_text"]
     # A passage that fits in one search unit is that unit.
-    for packet in (first, second):
-        assert not [v for v in packet.layers if v["kind"] == "detail"]
-        (unit,) = packet.units
-        assert unit["text"] == packet["index_text"] and unit["span"] == [0, len(packet["text"])]
+    assert not [v for v in first.layers if v["kind"] == "detail"]
+    (unit,) = first.units
+    assert unit["text"] == first["index_text"] and unit["span"] == [0, len(first["text"])]
 
 
 @pytest.mark.parametrize("size", [40, 90, 4096])
@@ -161,6 +158,35 @@ def test_packet_without_room_for_index_text_gets_the_same_view():
     ((index, same),) = IngestedDocument("a", "ok", chunks=[packet]).records()
     assert index == "Costs\nump  -5 m" and same is packet and "index_text" not in packet
     assert packet.layers[0]["text"] == index
+
+
+def test_the_index_of_merged_cells_has_their_names_and_values_only(tmp_path):
+    """An address tells where a cell stands. No question asks for it, and a reader of the hit still gets it."""
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    rows = [
+        ["Item", "Place", "Load"],
+        ["Northern depots"] * 3,
+        ["Pump", "hall | yard", "44"],
+        ["Valve", "", "9"],
+    ]
+    grid = document.add_table(rows=len(rows), cols=3)
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            grid.cell(r, c).text = value
+    grid.cell(1, 0).merge(grid.cell(1, 2)).text = "Northern depots"
+    document.save(tmp_path / "site.docx")
+    (packet,) = ingest(tmp_path / "site.docx").chunks
+    assert packet["text"].split("\n") == [
+        "R1C1=Item | R1C2=Place | R1C3=Load",
+        "R2C1:R2C3=Northern depots",
+        "Item R3C1=Pump | Place R3C2=hall | yard | Load R3C3=44",
+        "Item R4C1=Valve | Load R4C3=9",
+    ]
+    said = "Item  Place  Load\nNorthern depots\nItem Pump  Place hall | yard  Load 44\nItem Valve  Load 9"
+    ((index, _),) = IngestedDocument("a", "ok", chunks=[packet]).records()
+    assert index == said and [unit["text"] for unit in packet.units] == [said]
+    assert packet.units[0]["excerpt"] == packet["text"]
 
 
 def test_merged_cells_keep_their_address(tmp_path):

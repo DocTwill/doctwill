@@ -68,9 +68,9 @@ When a search finds a part, give the model its `excerpt` and cite `cite`, such a
 stretch around the hit with the headings and column names that it needs, and `excerpt_source_ids` names the rows or blocks it was taken
 from.
 
-A passage follows the document: a section, a table with its column names, a slide, a sheet region, a macro. Small neighbours can share
-a passage, and one that is too long is split between rows, between columns or within its text. For folders with a status per file, use
-`doctwill.ingest("inbox")`.
+A passage follows the document: a section, a table with its column names and the lines beside it, a slide, a sheet region, a macro. Small
+neighbours can share a passage, and one that is too long is split between rows, between columns or within its text. For folders with a status
+per file, use `doctwill.ingest("inbox")`.
 [How to index](docs/ingestion.md)
 
 ## Excel workbooks, with what they do

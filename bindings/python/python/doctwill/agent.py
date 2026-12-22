@@ -8,6 +8,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from pathlib import Path
 
+from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
@@ -200,9 +201,12 @@ def _without_cells(packet):
 
 
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its first block that is not the header or footer of a
-    Word document, which has no place there, or its first block when it holds nothing else."""
+    """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
+    first block that is not the header or footer of a Word document, which has no place there, or its first block when
+    it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
+    if chunk.places:
+        return next(b for b in blocks if b.kind == "table")
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
@@ -494,6 +498,10 @@ class AgentDocument:
             ],
             "limitations": [],
         }
+        if chunk.places:
+            # A table and the text beside it: each block says what it is and where it stands in the text.
+            for key, entry in zip(chunk.block_ids, item["evidence"], strict=True):
+                entry.update(kind=self._nodes[key].kind, span=list(chunk.places[key]))
         # Save counts alongside the document identity before sizing
         # the packet, never in index text, context or citations.
         hidden = self._meta.get("hidden_content")
@@ -591,6 +599,13 @@ class AgentDocument:
             except ValueError:
                 item["limitations"].append("unparsed record")
         return item
+
+    def _apart(self, item, chunk, max_size, text_budget, measure):
+        """The packets of a table and the text beside it where one has no room for the citations and cells of all: those
+        of the text above, of the table and of the text below."""
+        for number, part in enumerate(apart(chunk, _lead(self._nodes, chunk).id), 1):
+            piece = {**self._packet(part, 0), "id": f"{item['id']}.{number}"}
+            yield from self._fit(piece, max_size, text_budget, measure, block_ids=part.block_ids)
 
     def _fit(self, item, max_size, text_budget, measure, *, force_split=False, block_ids=()):
         if not force_split and _fits(item, max_size, measure):
@@ -754,7 +769,13 @@ class AgentDocument:
                     compact = data["sheet"] + "\n" + " | ".join(c["value"] for c in view)
                     if measure(compact) <= text_budget:
                         item["text"] = compact
-            for packet in self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids):
+            if not chunk.places:
+                fitted = self._fit(item, max_size, text_budget, measure, block_ids=chunk.block_ids)
+            elif _fits({**item, "index_text": item["text"]}, max_size, measure):
+                fitted = (item,)
+            else:
+                fitted = self._apart(item, chunk, max_size, text_budget, measure)
+            for packet in fitted:
                 if graph_aided or index_titles:
                     # An already-split row must never index a sibling column's value.
                     for ready in self._with_context(packet, chunk, max_size, text_budget, measure):

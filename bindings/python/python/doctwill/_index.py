@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import groupby
 
 from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
 
@@ -33,6 +34,16 @@ def lettered(packet, text: str) -> str:
     return lettering if lettering is not None and text == packet.get("text") else text
 
 
+def shared(packet: dict):
+    """The place [start, end) of the table in a passage that also shows the text beside it (`_beside`), else None."""
+    if packet.get("kind") != "table":
+        return None
+    evidence = packet.get("evidence") or ()
+    if "kind" not in next(iter(evidence), {}):
+        return None
+    return next((e["span"] for e in evidence if e["kind"] == "table" and "span" in e), None)
+
+
 def projections(packet: dict):
     """What drops the marks from the prose and from the table rows of a packet's text. The lines of a text file are
     the author's own Markdown, escapes and all. Any other text stands in a packet as its file has it."""
@@ -52,6 +63,23 @@ def project(packet: dict, text: str) -> str:
     text = unlinked(text)
     if kind not in _TABLE:
         return prose(text)
+    place = shared(packet)
+    if place is None:
+        return _tabular(packet, text, rows)
+    # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.
+    told = unlinked(packet["text"][: place[0]] + packet["text"][place[1] :])
+    parts = []
+    for beside, lines in groupby(text.split("\n"), set(told.split("\n")).__contains__):
+        part = "\n".join(lines)
+        if beside:
+            parts.append(prose(part))
+        elif part.strip(" |:-\n"):
+            parts.append(_tabular(packet, part, rows))
+    return "\n".join(parts)
+
+
+def _tabular(packet, text, rows):
+    """The rows of a table without the marks between their cells."""
     # A Markdown row starts with a pipe. The other two table forms never do.
     if not re.search(r"^\|", text, re.MULTILINE):
         if _ADDRESS.search(text):
@@ -117,17 +145,22 @@ def _apart(link):
 
 
 def _placed(text):
-    """Merged tables write `Load R3C2=44 | Cost R3C3=9`. The address is a name that a question can
-    use, so only the pipe in front of a field goes. One inside a value stays."""
+    """The rows of a table with merged cells, which its passages write as `Load R3C2=44 | Cost R3C3=9`: the names and
+    values only, `Load 44  Cost 9`. An address tells where a cell stands. No question asks for it, and all addresses
+    together are a third of such a text. An empty cell tells nothing. A pipe inside a value stays."""
     lines = []
     for line in text.split("\n"):
         fields = []
         for part in line.split(" | "):
-            if fields and not _ADDRESS.search(part):
-                fields[-1] += " | " + part
+            place = _ADDRESS.search(part)
+            if place or not fields:
+                a, b = place.span() if place else (0, 0)
+                fields.append([part[:a], part[b:]])
             else:
-                fields.append(part)
-        lines.append(GAP.join(fields))
+                fields[-1][1] += " | " + part
+        shown = [name + value for name, value in fields if value.strip()]
+        if shown or not line:
+            lines.append(GAP.join(shown))
     return "\n".join(lines)
 
 

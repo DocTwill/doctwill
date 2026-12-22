@@ -8,6 +8,8 @@ from collections.abc import Iterable
 from functools import partial
 from itertools import chain, islice
 
+from ._index import _ADDRESS
+
 # Deliberately accept only the flat, escaped HTML emitted by the Rust grid.
 # Arbitrary input HTML belongs to the caller's normal text path.
 STARTS = {"<table>", '<table border="1" style="border-collapse: collapse; width: 100%;">'}
@@ -58,6 +60,66 @@ def reference(row, column, height, width):
     return f"{start}:R{row + height - 1}C{column + width - 1}"
 
 
+# A text of more characters over the whole width of a table is a note, and no title of the rows below it.
+TITLE = 100
+_WIDE = re.compile(r"^R([1-9]\d*)C1:R\1C([1-9]\d*)=(.*)$", re.MULTILINE)
+
+
+def wide(text, start=0):
+    """The row, the last column and the text of a cell that begins in the first column, spans several and stands alone
+    on the line at `start`, such as `R4C1:R4C5=Northern depots`. None for any other line."""
+    m = _WIDE.match(text, start)
+    return (int(m[1]), int(m[2]), m[3]) if m and not _ADDRESS.search(m[3]) else None
+
+
+def title_lines(text):
+    """The lines of a passage that hold such a cell."""
+    return [m[0] for m in _WIDE.finditer(text) if not _ADDRESS.search(m[3])] if "C1:R" in text else []
+
+
+class _Titles:
+    """The titles above the rows of a table: cells over its whole width. Those above the names of the columns are titles
+    of the whole table, the others of the rows below them, up to the next one. Titles that follow each other belong
+    together. A long text is a note, and ends the last title. A passage that begins below titles repeats them as the
+    table writes them, with their address, so that it says once what its rows belong to."""
+
+    def __init__(self, width, room, measure):
+        self.width, self.room, self.measure = width, room, measure
+        self.whole, self.group, self.lines, self.fresh = [], [], "", False
+
+    def above(self, row, column, height, span, value):
+        """What a passage repeats that begins with this cell. `fresh` tells then whether the cell is such a title."""
+        if column == height == 1 < self.width == span:
+            if not self.fresh:
+                self.group, self.fresh = [], True
+            lines = self._kept()
+            if 0 < len(value) <= TITLE:
+                self.group.append(f"{reference(row, column, height, span)}={value}\n")
+            return lines
+        if self.fresh:
+            self.lines, self.fresh = self._kept(), False
+        return self.lines
+
+    def name(self):
+        """Take the titles so far for those of the whole table, because the names of its columns follow. What fits in
+        half of the room stands above every group, so that a passage has them all at its start or not at all."""
+        self.whole, self.group = self._fit([*self.whole, *self.group], self.room // 2), []
+
+    def _kept(self):
+        left = self.room - sum(map(self.measure, self.whole))
+        return "".join([*self.whole, *self._fit(self.group, left)])
+
+    def _fit(self, lines, room):
+        """The nearest titles that fit in the room."""
+        kept = []
+        for line in reversed(lines):
+            room -= self.measure(line)
+            if room < 0:
+                break
+            kept.append(line)
+        return kept[::-1]
+
+
 def _with_column_groups(records, prefix, limit, measure):
     """Keep short grouped column names with their numeric data rows."""
     rows = {}
@@ -104,7 +166,7 @@ def _with_column_groups(records, prefix, limit, measure):
     return [*pieces, current]
 
 
-def pack(cells: Iterable, heading, limit, measure):
+def pack(cells: Iterable, heading, limit, measure, width=0):
     """Pack whole anchors and repeat compact grouped headers for numeric tables."""
     stream = iter(cells)
     first = next(stream, None)
@@ -121,18 +183,21 @@ def pack(cells: Iterable, heading, limit, measure):
                 yield from grouped
                 return
         cells = chain(batch, cells)
-    yield from _pack_cells(cells, heading, limit, measure)
+    yield from _pack_cells(cells, heading, limit, measure, width)
 
 
-def _pack_cells(cells, heading, limit, measure):
-    """Pack whole anchors. Only a single oversized value is cut, repeating its range."""
+def _pack_cells(cells, heading, limit, measure, width=0):
+    """Pack whole anchors. Only a single oversized value is cut, repeating its range. Given the `width` of the table,
+    each passage begins with the titles over the whole width that name its first row."""
     from .layout import _split
 
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 4 else ""
+    titles = _Titles(width, limit // 2, measure)
     pending = ""
     last_row = None
-    for row, column, height, width, value in cells:
-        tag = reference(row, column, height, width) + "="
+    for row, column, height, span, value in cells:
+        above = titles.above(row, column, height, span, value)
+        tag = reference(row, column, height, span) + "="
         field = tag + value
         sep = " | " if last_row == row else "\n"
         combined = pending + sep + field if pending else prefix + field
@@ -143,12 +208,12 @@ def _pack_cells(cells, heading, limit, measure):
         if pending:
             yield pending
             pending = ""
-        if measure(prefix + field) <= limit:
-            pending = prefix + field
+        leads = dict.fromkeys((prefix + above, prefix))
+        lead = next((t for t in leads if measure(t + field) <= limit), None)
+        if lead is not None:
+            pending = lead + field
             continue
-        fixed = prefix + tag
-        if measure(fixed + value[:1]) > limit:
-            fixed = tag
+        fixed = next((t + tag for t in leads if measure(t + tag + value[:1]) <= limit), tag)
         if measure(fixed + value[:1]) > limit:
             raise ValueError("Chunk budget cannot fit a table range")
         if not value:
@@ -165,7 +230,8 @@ def _pack_cells(cells, heading, limit, measure):
 def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=False, width=0):
     """Repeat the right header path and any continuing group label on split rows. Given `labels`, the names of
     each column from the header of another part of the table, every row is data and no header is shown. A cell over
-    the whole `width` names the rows below it, up to the next such cell."""
+    the whole `width` names the rows below it, up to the next such cell. Each part has all that it needs to stand
+    alone: `_join.join` leaves out the titles that a passage says already."""
     from itertools import groupby
 
     from ._units import NAMES, UNIT
@@ -175,20 +241,18 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
     labels = {} if labels is None else labels
     head = []
     groups = {}
-    # Titles over the whole width: those of the table, in its header, and the last ones among its rows.
-    caption, titles, fresh = [], [], False
+    titles = _Titles(width, limit // 2, measure)
     compact = False
     line_room = min(limit, UNIT) if tiered else limit
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
     for number, batch in groupby(cells, key=lambda c: c[0]):
         row = list(batch)
-        title = len(row) == 1 and row[0][1] == 1 and row[0][2] == 1 < width == row[0][3]
+        above = titles.above(*row[0])
         if number <= depth:
             head.extend(row)
-            if not title:
+            if not titles.fresh:
+                titles.name()
                 _name(labels, row)
-            elif len(row[0][4]) <= 100:
-                caption.append(row[0][4])
             continue
         if not body:
             yield from _pack_cells(head, heading, limit, measure)
@@ -199,13 +263,13 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
                 tiered and limit > UNIT and sum(measure(" / ".join(path)) for path in labels.values()) > NAMES
             )
             body = True
-        if title:
-            # Titles that follow each other belong together. A long text is a note, and ends the last title.
-            titles = [*(titles if fresh else []), row[0][4] if len(row[0][4]) <= 100 else ""]
-            fresh = True
-            yield from _pack_cells(row, heading, limit, measure)
+        if titles.fresh:
+            line = f"{prefix}{above}{reference(*row[0][:4])}={row[0][4]}"
+            if above and measure(line) <= limit:
+                yield line
+            else:
+                yield from _pack_cells(row, heading, limit, measure)
             continue
-        fresh = False
         groups = {k: v for k, v in groups.items() if v[0] >= number}
         for r, c, h, w, value in row:
             if c <= 2 and h > 1 and value and len(value) <= 100:
@@ -218,9 +282,8 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
             line = " · ".join(dict.fromkeys(v for v in parts if v))
             return line + "\n" if line else ""
 
-        keys = [*caption, *titles, *keys]
-        group = context(keys)
-        identity = context([*keys, key])
+        group = above + context(keys)
+        identity = above + context([*keys, key])
         pending = ""
         parent = ()
         for idx, (r, c, h, w, value) in enumerate(row):
@@ -232,14 +295,26 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
             field = (label + " " if label else "") + ref
             joined = path[-1] + " " + ref if compact and parent and parent == path[:-1] else field
             parent = path[:-1]
-            if pending and measure(pending + " | " + joined + value) <= line_room:
-                pending += " | " + joined + value
+            longer = f"{pending} | {joined}{value}"
+            # The titles above a line are said once in a passage, so they take nothing from the length of a line.
+            own = longer.replace(above, "", 1) if above else longer
+            if pending and measure(own) <= line_room and (not above or measure(longer) <= limit):
+                pending = longer
                 continue
             if pending:
                 yield pending
                 pending = ""
             scope = identity if idx else group
-            candidates = [prefix + scope + field, scope + field, prefix + field, field, scope + ref, ref]
+            label_only = scope.removeprefix(above) + field
+            candidates = [
+                prefix + scope + field,
+                scope + field,
+                label_only,
+                prefix + field,
+                field,
+                scope + ref,
+                ref,
+            ]
             fit = next((t for t in candidates if measure(t + value) <= limit), None)
             if fit is not None:
                 pending = fit + value
@@ -341,7 +416,7 @@ def chunk_html(lines, heading, limit, measure, labels=None):
         ):
             tiered = depth > 1 and "<th" in rows[1]
             return list(labeled(depth, heading, limit, measure, tiered=tiered)) or None
-        return list(pack(html_cells(rows), heading, limit, measure)) or None
+        return list(pack(html_cells(rows), heading, limit, measure, width)) or None
     except ValueError:
         # Malformed markup or impossibly small budget. Preserve the source.
         return None

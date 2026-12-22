@@ -187,6 +187,8 @@ def test_a_page_number_beside_a_running_head(tmp_path, number, leaves):
     page.drawString(72, 750, "Journal of Coastal Studies")
     page.drawString(526, 750, number)
     lines = text(page, 1)
+    page.showPage()
+    lines += text(page, 2)
     page.save()
     doc = doctwill.load(path)
     assert ("Coastal" in doc.content) is not leaves
@@ -507,7 +509,8 @@ def test_a_lone_count_does_not_take_its_paragraph(tmp_path):
     assert doc.metadata["block_boxes"]["0"][3] < 400
 
 
-def test_the_heading_uses_its_own_box_when_repeated_in_the_header(tmp_path):
+@pytest.mark.parametrize("pages", [1, 2])
+def test_the_heading_uses_its_own_box_when_repeated_in_the_header(tmp_path, pages):
     path = tmp_path / "chapter.pdf"
     page = canvas(path)
     page.setFont("Helvetica-Oblique", 8)
@@ -517,10 +520,15 @@ def test_the_heading_uses_its_own_box_when_repeated_in_the_header(tmp_path):
     page.drawString(50, 695, "VILLAGE LIFE")
     text(page, 1, top=650)
     page.showPage()
+    if pages == 2:
+        text(page, 2)
+        page.showPage()
     page.save()
     doc = doctwill.load(path)
-    assert "VILLAGE LIFE" in doc.content
-    assert doc.metadata["block_boxes"]["0"][0] == pytest.approx(50)
+    # On the only page of a file the head stays, before the heading.
+    assert ("Village life" in doc.content) is (pages == 1)
+    (at,) = (n for n, b in enumerate(doc.blocks) if "VILLAGE LIFE" in doc.content[b["start"] : b["end"]])
+    assert doc.metadata["block_boxes"][str(at)][0] == pytest.approx(50)
 
 
 @pytest.mark.parametrize(
@@ -598,3 +606,118 @@ def test_a_folio_cannot_change_the_order_of_an_inserted_graphic(tmp_path):
         return sorted(["West", "East", "Graph of winds"], key=doc.content.index)
 
     assert sequence(b"Page 12") == sequence(b"Part 12")
+
+
+def test_a_page_number_is_no_value_of_the_text_above_it(tmp_path):
+    # The sentence goes on on the next page. The page number does not belong
+    # to its last words, as the sum does in "Total 418".
+    path = tmp_path / "count.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        text(page, n, count=30)
+        page.drawString(72, 320, f"In week {n} the observers of the board counted no more birds than")
+        page.drawString(300, 40, str(n + 6))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    ends = [p.split("no more birds than")[1] for p in doc.content.split("\n\n") if "no more birds" in p]
+    assert ends == ["", "", ""]
+    assert furniture(doc) == [(n, "footer", str(n + 6)) for n in (1, 2, 3)]
+
+
+def marked(page, kind, draw):
+    """What `draw` paints, tagged by the file as a header or a footer (ISO 32000-1, 14.8.2.2.1)."""
+    page.addLiteral(f"/Artifact <</Type /Pagination /Subtype /{kind}>> BDC")
+    draw()
+    page.addLiteral("EMC")
+
+
+def test_a_tagged_head_that_one_page_has_stays(tmp_path):
+    # Word makes a header of the letterhead, and a program for slides calls a
+    # text box a footer. The words stand nowhere else in the document.
+    path = tmp_path / "letter.pdf"
+    page = canvas(path)
+    lines = []
+    for n in (1, 2, 3):
+        page.setFont("Helvetica", 9)
+        if n == 1:
+            marked(page, "Header", lambda: page.drawString(72, 760, "Harbour Supplies Ltd, 4 Quay Street"))
+        else:
+            marked(page, "Header", lambda: page.drawString(72, 760, "To the board of the port"))
+        if n == 2:
+            marked(page, "Footer", lambda: page.drawString(72, 60, "Tide tables were bought from the observatory."))
+        marked(page, "Footer", lambda n=n: page.drawString(300, 36, f"Page {n}"))
+        lines += text(page, n)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Supplies Ltd, 4 Quay Street") == 1
+    assert doc.content.count("Tide tables were bought from the observatory.") == 1
+    assert "To the board of the port" not in doc.content
+    assert all(line in doc.content for line in lines)
+    assert sorted(furniture(doc)) == [
+        (1, "footer", "Page 1"),
+        (2, "footer", "Page 2"),
+        (2, "header", "To the board of the port"),
+        (3, "footer", "Page 3"),
+        (3, "header", "To the board of the port"),
+    ]
+
+
+def test_a_tagged_foot_set_by_hand_leaves(tmp_path):
+    # It moves from slide to slide, and its name is larger than the words
+    # beside it.
+    path = tmp_path / "slides.pdf"
+    page = canvas(path, (720, 540))
+    lines = []
+    for n, x in enumerate((290, 308, 101), 1):
+
+        def foot(n=n, x=x):
+            page.setFont("Helvetica-Bold", 20)
+            page.drawString(x, 30, "Harbour days")
+            page.setFont("Helvetica", 9)
+            page.drawString(x + 160, 24, f"Spring meeting, day {n} of three")
+
+        marked(page, "Footer", foot)
+        lines += text(page, n, top=440, size=18, lead=30, count=9)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert "Harbour days" not in doc.content
+    assert "Spring meeting" not in doc.content
+    assert all(line in doc.content for line in lines)
+    assert {n for n, place, _ in furniture(doc) if place == "footer"} == {1, 2, 3}
+
+
+def test_the_tagged_letterhead_of_one_page_stays(tmp_path):
+    path = tmp_path / "invoice.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 9)
+    marked(page, "Header", lambda: page.drawString(72, 760, "Harbour Supplies Ltd, invoice of 8 March 2024"))
+    marked(page, "Footer", lambda: page.drawString(300, 36, "Page 1 of 1"))
+    text(page, 1)
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.startswith("Harbour Supplies Ltd, invoice of 8 March 2024")
+    assert furniture(doc) == [(1, "footer", "Page 1 of 1")]
+
+
+def test_a_file_of_one_page_loses_only_its_page_number(tmp_path):
+    # Nothing repeats, so nothing shows that a line is more than text: not the
+    # number at its end, and not a number alone that is not the one of the page.
+    path = tmp_path / "certificate.pdf"
+    page = canvas(path)
+    page.drawString(72, 760, "Harbour Supplies Ltd, copies of the certificate:")
+    page.drawString(500, 760, "1")
+    page.drawString(300, 60, "457")
+    page.drawString(300, 36, "Page 1")
+    text(page, 1, count=30)
+    page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    head = doc.content.partition("Item 1.0")[0]
+    assert "Harbour Supplies Ltd, copies of the certificate:" in head
+    assert "1" in head
+    assert "457" in doc.content
+    assert furniture(doc) == [(1, "footer", "Page 1")]
