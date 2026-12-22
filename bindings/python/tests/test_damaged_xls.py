@@ -436,6 +436,22 @@ def shape(number, first=1, last=8):
     ]
 
 
+def test_a_container_that_does_not_say_so_holds_its_pictures():
+    """Some programs write the version of a record where that of a container stands."""
+    files = [png(40, 40), png(50, 30)]
+    entries = b"".join(
+        atom(0x62, 0xF007, bytes(36) + atom(0x6E00, 0xF01E, bytes(17) + file)) for file in files
+    )
+    for version in (0xF, 0):
+        records = wages()
+        ends = [at for at, (kind, _) in enumerate(records) if kind == EOF]
+        group = atom(version, 0xF000, atom(version, 0xF001, entries))
+        for end, more in ((ends[1], shape(2)), (ends[0], [(0x00EB, group)])):
+            records[end:end] = more
+        doc = doctwill.load_bytes("wages.xls", workbook(records), extract_images=True)
+        assert [(i["source"]["sheet"], i["width"], i["height"]) for i in doc.images] == [("Löhne", 50, 30)]
+
+
 def test_a_picture_stands_with_the_sheet_that_shows_it():
     records = wages()
     files = [png(40, 40), png(50, 30), png(60, 20), png(70, 70), png(80, 25)]

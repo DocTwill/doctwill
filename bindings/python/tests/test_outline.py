@@ -85,7 +85,7 @@ def test_agent_envelope_has_distinct_scope_and_evidence(tmp_path):
     linked = list(doc.chunks(graph_aided=True, max_size=2048, max_text_size=160))
     assert linked and len(layout["outline"]) == 2
     c = linked[-1]
-    assert "220–250" in c["text"] and c["text"] == c["index_text"]
+    assert "220–250" in c["text"] and c["text"] == f"## {c['index_text']}"
     ids = {n["id"] for n in layout["nodes"]}
     assert all(n["id"] in ids for n in c["context_nodes"])
     assert c["context_nodes"][-1]["title"] == "輪胎"

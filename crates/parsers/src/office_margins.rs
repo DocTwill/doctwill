@@ -76,6 +76,10 @@ pub(super) fn prepare(
             xml = package::splice(&xml, ff_cuts);
             edited = true;
         }
+        if let Some(concealed) = super::heads::conceal(&xml, &found.styles) {
+            xml = concealed;
+            edited = true;
+        }
         let joined = marks::join(&xml, &mut found.hidden);
         edited |= joined.is_some();
         let mut xml = joined.unwrap_or(xml);

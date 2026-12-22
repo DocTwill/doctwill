@@ -29,7 +29,7 @@ use regex::Regex;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A range entry for efficient binary search lookups.
 ///
@@ -368,16 +368,12 @@ static CMAP_CACHE: std::sync::LazyLock<Mutex<crate::cache::BoundedEntryCache<CMa
 /// # Design
 /// - **raw_stream**: Stores unparsed CMap stream bytes
 /// - **cache_key**: Hash of stream bytes for global cache lookup
-/// - **parsed**: Mutex-protected optional Arc of parsed CMap
-///   - Arc: Thread-safe sharing of the parsed result
-///   - Mutex: Thread-safe mutable access to the Option
-///   - Option: Tracks whether parsing has occurred
+/// - **parsed**: the parsed CMap, or `None` if the stream is not one
 ///
 /// # Thread Safety
 /// Multiple threads can safely call `get()` concurrently:
 /// - Parse happens once, even with concurrent access
 /// - Cached result is shared via `Arc<CMap>` globally
-/// - Mutex ensures atomic updates to cached state
 ///
 /// # Performance Impact
 /// - Font creation: 30-40% faster (skips CMap parsing)
@@ -394,9 +390,10 @@ pub struct LazyCMap {
     cache_key: CMapKey,
 
     /// Parsed CMap, lazily loaded on first access.
-    /// Uses Arc for efficient sharing between threads.
-    /// Uses Mutex for thread-safe mutable access.
-    parsed: Arc<Mutex<Option<Arc<CMap>>>>,
+    /// Modified by DocTwill: every string of a page asks for it, on several
+    /// threads at once. A lock or a counter would go from one processor to
+    /// the other each time, so a look at the known map writes nothing.
+    parsed: Arc<OnceLock<Option<Arc<CMap>>>>,
 }
 
 impl LazyCMap {
@@ -416,7 +413,7 @@ impl LazyCMap {
         LazyCMap {
             raw_stream,
             cache_key,
-            parsed: Arc::new(Mutex::new(None)),
+            parsed: Arc::default(),
         }
     }
 
@@ -441,37 +438,27 @@ impl LazyCMap {
     }
 
     /// Returns the parsed CMap, loading and caching it on first access.
-    pub fn get(&self) -> Option<Arc<CMap>> {
-        // Step 1: Check local cache
-        let mut parsed_guard = self.parsed.lock_or_recover();
+    pub fn get(&self) -> Option<&CMap> {
+        self.parsed.get_or_init(|| self.parse()).as_deref()
+    }
 
-        if let Some(cached) = parsed_guard.as_ref() {
-            // Already parsed locally, return immediately
-            return Some(Arc::clone(cached));
-        }
-
-        // Step 2: Check global cache
+    fn parse(&self) -> Option<Arc<CMap>> {
+        // Check global cache
         {
             let mut global = CMAP_CACHE.lock_or_recover();
             if let Some(cached) = global.get(&self.cache_key) {
-                let arc = Arc::clone(cached);
-                // Update local cache for next access
-                *parsed_guard = Some(Arc::clone(&arc));
                 log::debug!(
                     "CMap cache hit (global) for stream hash {:?}",
                     self.cache_key
                 );
-                return Some(arc);
+                return Some(Arc::clone(cached));
             }
         }
 
-        // Step 3: Parse on miss
+        // Parse on miss
         match parse_tounicode_cmap(&self.raw_stream) {
             Ok(cmap) => {
                 let cmap_arc = Arc::new(cmap);
-
-                // Update local cache
-                *parsed_guard = Some(Arc::clone(&cmap_arc));
 
                 // Update global cache
                 {
@@ -1178,6 +1165,18 @@ fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_map_is_looked_at_in_its_place() {
+        let map = "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+                   1 beginbfchar\n<41> <0042>\nendbfchar";
+        let lazy = LazyCMap::new(map.into());
+        let copy = lazy.clone();
+        let known = lazy.get().unwrap();
+        assert_eq!(known.get(&0x41).as_deref(), Some("B"));
+        assert!(std::ptr::eq(known, lazy.get().unwrap()));
+        assert!(std::ptr::eq(known, copy.get().unwrap()));
+    }
 
     #[test]
     fn test_parse_bfchar_single() {

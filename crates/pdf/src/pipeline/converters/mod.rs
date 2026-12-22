@@ -16,7 +16,7 @@ mod sections;
 mod tagged;
 
 pub use markdown::MarkdownOutputConverter;
-pub use sections::{caption, depth, numbered_title, Items, Look};
+pub use sections::{caption, caption_number, depth, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;

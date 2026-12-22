@@ -76,6 +76,7 @@ class Grid:
         self.merges: list[
             Merge
         ] = []  # ranges whose first cell has content, top to bottom; they do not overlap
+        self.centered: set[Merge] = set()  # those that are no merged cells: a text centered over blank ones
         self._merge_rows: list[int] = []
         self._decoded: dict[int, array] = {}  # recently decoded patterns
 
@@ -129,13 +130,45 @@ class Grid:
         index = bisect.bisect_left(self.rows, number)
         return index if index < len(self.rows) and self.rows[index] == number else -1
 
-    def set_merges(self, ranges: Iterable[tuple[int, int, int, int]], check: Callable[[], None]) -> None:
-        """Keep the merged ranges that matter: of more than one cell, with a value, not over an earlier one."""
+    def spans(self, cells: Iterable[tuple[int, int]], check: Callable[[], None]) -> set[Merge]:
+        """The texts that lie over the blank cells after them, from the cells with that alignment (Center
+        Across Selection)."""
+        found: set[Merge] = set()
+        number = first = last = 0
+        index = -1
+        for count, (row, column) in enumerate(sorted(cells)):
+            if count % 4096 == 0:
+                check()
+            blank = row == number and index >= 0 and not self.kind_at(index, column)
+            if not (blank and first and column == last + 1):
+                if last > first:
+                    found.add(Merge(number, first, number, last))
+                if row != number:
+                    number, index = row, self.index_of(row)
+                first = column if index >= 0 and self.kind_at(index, column) else 0
+            last = column if first else 0
+        if last > first:
+            found.add(Merge(number, first, number, last))
+        return found
+
+    def set_merges(
+        self,
+        ranges: Iterable[tuple[int, int, int, int]],
+        check: Callable[[], None],
+        centered: Iterable[tuple[int, int]] = (),
+    ) -> None:
+        """Keep the merged ranges that matter: of more than one cell, with a value, not over an earlier one.
+
+        A text centered over the cells after it heads them as a merged one does.
+        """
+        ranges = {Merge(*item) for item in ranges}
+        self.centered = self.spans(centered, check) - ranges
+        ranges |= self.centered
         kept: list[Merge] = []
         starts: list[int] = []  # first columns of the kept ranges that reach the current row, left to right
         reaching: dict[int, Merge] = {}  # the same ranges, by first column
         ending: list[tuple[int, int]] = []  # heap of their (last row, first column)
-        for count, merge in enumerate(sorted(Merge(*item) for item in ranges)):
+        for count, merge in enumerate(sorted(ranges)):
             if count % 256 == 0:
                 check()
             if merge[:2] == merge[2:]:
@@ -423,6 +456,8 @@ class _Finder:
         columns = [column for column, _ in self.grid.cells(header, low, high)]
         if len(cells) == 1:
             merge = self._wide_merge(index, cells[0][0])
+            if merge in self.grid.centered and self.grid.rows[header] > merge.last_row + 1:
+                return True  # a text centered above other titles is one itself
             # A merged cell over a few columns in the middle is the label of those columns
             return (
                 merge is None
@@ -515,6 +550,8 @@ class _Finder:
             plan.first_row, plan.last_row = grid.rows[data[0]], grid.rows[data[-1]]
             plan.sample_rows = [grid.rows[index] for index in data[:3]]
         merges = grid.merges_from(plan.first_row, plan.last_row, low, high) if len(data) else []
+        # A blank cell among the data stays blank under a centered text
+        merges = [merge for merge in merges if merge not in grid.centered]
         plan.summary_rows = self._summary_rows(plan, merges, len(data))
         counts: Counter = Counter()  # (column << 4 | kind) -> cells, summary rows left out
         for shape, count in grid.shapes(

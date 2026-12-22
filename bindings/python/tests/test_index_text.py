@@ -52,11 +52,11 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     doc = ingest(f)
     first, *rest = doc.chunks
     assert first["text"] == (
-        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
+        "# Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
     )
     assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}
-    assert all(p["index_text"] == p["text"] for p in rest)
+    assert all(p["index_text"] == p["text"].removeprefix("# ") for p in rest)
     for (text, packet), record in zip(doc.records(), doc.layered_records(), strict=True):
         assert record["layers"][0]["text"] == text == packet["index_text"]
     # A passage that fits in one search unit is that unit.
@@ -203,7 +203,7 @@ def test_merged_cells_keep_their_address(tmp_path):
     (packet,) = [p for p in ingest(f).chunks if p["kind"] == "table"]
     # Each row shows the cell that reaches into it, and a pipe inside of a value is no separator.
     rows = ["| Item | EUR | EUR |", "| --- | --- | --- |", r"| Pump | 1 \| 2 | -3 |", "| Pump | 4 | R1C1=5 |"]
-    assert packet["text"] == "\n".join(["Site", *rows])
+    assert packet["text"] == "\n".join(["# Site", *rows])
     assert packet["index_text"] == "Site\nItem  EUR  EUR\nPump  1 | 2\nPump  R1C1=5"
     cells = {
         (c["row"], c["column"]): (c["text"], c["rowspan"], c["colspan"]) for c in packet["data"]["cells"]
@@ -276,9 +276,9 @@ def test_layout_chunks_do_not_know_that_a_line_is_code(tmp_path):
         lines = set(chunk.text.splitlines())
         assert chunk.layers[0]["text"] == chunk.text
         assert all(set(layer["text"].splitlines()) <= lines for layer in chunk.layers)
-    # An ingestion packet does know, and keeps code as it is.
+    # An ingestion packet does know, and keeps code as it is below its heading.
     code = [p for p in ingest(f).chunks if p["kind"] == "code"]
-    assert code and all(p["index_text"] == p["text"] for p in code)
+    assert code and all(p["index_text"] == p["text"].removeprefix("# ") for p in code)
 
 
 def test_packets_without_context_stay_as_they_were(tmp_path):

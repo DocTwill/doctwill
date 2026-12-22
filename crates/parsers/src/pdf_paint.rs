@@ -685,10 +685,21 @@ impl<'a> Group<'a> {
         }
         let shared = |x0: f32, x1: f32| p.x1.min(x1) - p.x0.max(x0);
         let narrow = (p.x1 - p.x0).min(cell.x1 - cell.x0).max(0.1);
-        let drop = cell.lines.last().unwrap().y - p.y;
+        let last = cell.lines.last().unwrap();
+        let drop = last.y - p.y;
+        // The sign of an item stands alone below a sentence of the field, and `p` is its text.
+        let item = drop.abs() < 0.3 * em
+            && (-0.1 * em..4. * em).contains(&(p.x0 - last.x1))
+            && names_item(&last.text());
         if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
+        } else if item {
+            let mut line = cell.lines.pop().unwrap();
+            line.x1 = p.x1;
+            line.em = p.em;
+            line.bits.extend(p.bits.iter().cloned());
+            cell.push(line);
         } else if p.x0 > left - 0.3 * em
             && drop > 0.45 * em
             && drop < 3.3 * em
@@ -709,6 +720,12 @@ impl<'a> Group<'a> {
         self.x1 = self.x1.max(p.x1);
         None
     }
+}
+
+/// Whether a text is the sign or the number of an item. Digits alone can be a value.
+fn names_item(text: &str) -> bool {
+    let digits = |c: char| c.is_ascii_digit() || c.is_whitespace();
+    super::columns::enumerator(text) && !text.chars().all(digits)
 }
 
 /// Visible pieces of a page in paint order, or none if the page needs a
