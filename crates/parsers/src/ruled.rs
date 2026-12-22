@@ -14,7 +14,10 @@ use std::{
     ops::Deref,
 };
 
+mod stacked;
 pub(crate) mod subrows;
+
+use stacked::Frame;
 
 #[derive(Clone, Copy)]
 struct Edge {
@@ -187,9 +190,10 @@ pub fn regions(
     // Blank runs stay: painted between two words, they part them.
     let texts: Vec<Text> = spans.iter().map(|s| (paint::centre(s), s)).collect();
     let rules = LazyCell::new(|| Rules::of(boxes, 0));
-    let found = components
-        .into_values()
-        .filter_map(|(level, upright)| build(&level, &upright, &texts, limit, &h, &rules));
+    let frames = stacked::frames(components.into_values(), &texts);
+    let found = frames
+        .iter()
+        .filter_map(|f| build(f, &texts, limit, &h, &rules));
     let found = found.collect();
     enclosing(found, spans, &texts)
 }
@@ -322,19 +326,18 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
 }
 
 fn build(
-    h: &[Edge],
-    v: &[Edge],
+    frame: &Frame,
     texts: &[Text],
     limit: usize,
     page: &[Edge],
     rules: &dyn Deref<Target = Rules>,
 ) -> Option<Region> {
-    let (mut h, mut v) = (single(h), single(v));
+    let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
     let assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
     h.extend(open_ends(&h, &v, texts));
     let h = &h[..];
     v.extend(open_sides(h, &v, texts));
-    let v = &v[..];
+    let v = &stacked::cut(v, &frame.titles)[..];
     let xs = axes(v);
     let mut ys = axes(h);
     ys.reverse();

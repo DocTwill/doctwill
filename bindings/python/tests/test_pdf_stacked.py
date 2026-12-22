@@ -1,0 +1,90 @@
+"""Tables whose upright rules are interrupted by the titles of their parts."""
+
+import pytest
+from test_pdf_crowded import BODY, NAMES, SIDES, STEP, WALLS, cells, draw, line, load
+from test_pdf_paint import rows
+
+
+@pytest.mark.parametrize("walls", [[130], [*SIDES, *WALLS]])
+def test_a_title_over_all_columns_parts_no_table(tmp_path, walls):
+    # Every level rule goes over the whole width, and the upright rules leave out the titles.
+    lines = [line(NAMES), [(183, "Trained alone")], *map(line, BODY[:2]), [(183, "Trained together")]]
+    lines += map(line, BODY[2:])
+    level = [(n, *SIDES) for n in range(8)]
+    upright = [(x, first, last) for x in walls for first, last in [(0, 1), (2, 4), (5, 7)]]
+    doc = load(draw(tmp_path / "titles.pdf", lines, level, upright))
+    assert [r for r in rows(doc.content) if len(r) == 5] == [NAMES, *BODY]
+    assert {(2, 1, 1, 5, "Trained alone"), (5, 1, 1, 5, "Trained together")} <= cells(doc)
+
+
+def test_the_rows_between_shaded_rows_are_no_titles(tmp_path):
+    # Each field of every other row has its own shape, and the title of a part stands between two of them.
+    lines = [line(NAMES), *map(line, BODY[:3]), [(-62, "All together")], line(BODY[3])]
+
+    def shades(page):
+        page.setFillColorRGB(0.8, 0.9, 1)
+        sides = [SIDES[0], WALLS[0], 170, WALLS[1], 270, SIDES[1]]
+        for n in (1, 3, 5):
+            for x0, x1 in zip(sides, sides[1:], strict=False):
+                shape = page.beginPath()
+                shape.moveTo(x0, 700 - STEP * n)
+                for x, y in [(x1, n), (x1, n + 1), (x0, n + 1), (x0, n)]:
+                    shape.lineTo(x, 700 - STEP * y)
+                page.drawPath(shape, stroke=0, fill=1)
+        page.setFillColorRGB(0, 0, 0)
+
+    doc = load(draw(tmp_path / "shades.pdf", lines, [], [], before=shades))
+    assert [r for r in rows(doc.content) if r[1]] == [NAMES, *BODY]
+
+
+def test_upright_rules_that_end_before_the_level_ones_part_no_table(tmp_path):
+    # Office draws borders of three lines like this. The outer sides end at every other row.
+    fields = [
+        ["Sample", "Place", "How often"],
+        ["Blue mussel", "At the mouth of the|river, inner part", "Once a year"],
+        ["Sediment", "Outlet of the works|below the bridge", "Once a year"],
+        ["Flatfish", "Food chain of the|inner fjord", "Twice a year"],
+        ["Storm water", "Four places in the|streets of the town", "Twice a year"],
+    ]
+    lines = []
+    for left, middle, right in fields:
+        lines.append([(-62, left), (-136, middle.split("|")[0]), (-226, right)])
+        lines.append([(-136, text) for text in middle.split("|")[1:]])
+    end, start = 0.5 / STEP, 2.4 / STEP
+    upright = [(x, a + start, b - end) for x in SIDES for a, b in [(0, 2), (2, 6), (6, 10)]]
+    upright += [(x, n + start * 1.4, n + 2 - end) for x in WALLS for n in range(0, 10, 2)]
+    level = [(n, *SIDES) for n in range(0, 11, 2)]
+    doc = load(draw(tmp_path / "borders.pdf", lines, level, upright))
+    assert rows(doc.content) == [[text.replace("|", " ") for text in row] for row in fields]
+    assert len(doc.tables) == 1
+
+
+@pytest.mark.parametrize(
+    ("x", "room", "walls"),
+    [
+        pytest.param(-40, 1, WALLS, id="it begins beside the table"),
+        pytest.param(183, 2.6, WALLS, id="it has room around it"),
+        pytest.param(183, 1, [170, 270], id="the columns below it are others"),
+    ],
+)
+def test_a_heading_between_two_tables_is_no_title(tmp_path, x, room, walls):
+    first = [line(NAMES), *map(line, BODY[:2])]
+    at = 3 + room
+    level = [(n, *SIDES) for n in (0, 1, 2, 3, at, at + 1, at + 2)]
+    upright = [(x, 0, 3) for x in SIDES + WALLS] + [(x, at, at + 2) for x in SIDES + walls]
+
+    def rest(page):
+        page.setFont("Helvetica", 9)
+        height = 700 - STEP * (3 + room / 2) - 3
+        if x < 0:
+            page.drawString(-x, height, "What the second round gave")
+        else:
+            page.drawCentredString(x, height, "What the second round gave")
+        for n, fields in enumerate(BODY[2:]):
+            for middle, text in line(fields):
+                draw = page.drawString if middle < 0 else page.drawCentredString
+                draw(abs(middle), 700 - STEP * (at + n) - 9, text)
+
+    doc = load(draw(tmp_path / "heading.pdf", first, level, upright, before=rest))
+    assert len(doc.tables) == 2
+    assert "What the second round gave" in doc.content.splitlines()
