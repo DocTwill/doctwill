@@ -52,12 +52,20 @@ pub(super) fn value(text: &str) -> bool {
         || text.len() <= 40 && (measured || few && (letters(first) <= 1 || code(first)))
 }
 
-/// Whether a field can name a row or a column: words, a code, a year or a day.
-fn label(text: &str) -> bool {
+/// Whether a field can name a row or a column: words, a code, a year or a day, also with the sign of a
+/// note as in "2018 (3)".
+pub(super) fn label(text: &str) -> bool {
+    let period = |text: &str| matches!(Shown::of(text), Shown::Year | Shown::Date);
     match Shown::of(text) {
-        Shown::Text => text.contains(char::is_alphabetic),
-        kind => matches!(kind, Shown::Year | Shown::Date),
+        Shown::Text => text.contains(char::is_alphabetic) || unsigned(text).is_some_and(period),
+        _ => period(text),
     }
+}
+
+/// A text without the sign of a note behind it.
+fn unsigned(text: &str) -> Option<&str> {
+    let (text, sign) = text.strip_suffix(')')?.rsplit_once('(')?;
+    (sign.len() <= 2).then(|| text.trim_end())
 }
 
 /// Whether the leader of a row ties its label to values. At least two fields stand behind it, and

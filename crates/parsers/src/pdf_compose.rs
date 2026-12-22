@@ -2,7 +2,7 @@
 use super::{
     arrange, clean_key, columns, contents, grow,
     heads::{self, Rules},
-    paint, weave,
+    paint, several, weave,
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
@@ -979,7 +979,9 @@ impl Composer<'_> {
                 let (begin, stop) = (from + core.start, from + core.end);
                 // The prose around the values can part them from a table of words.
                 let above = columns::band(&rows[from..begin]).map(|(f, t)| (from + f, from + t));
-                for (from, end) in above.into_iter().chain([(begin, stop)]) {
+                let parts = several::tables(&rows[begin..stop]).into_iter();
+                let parts = parts.map(|part| (begin + part.start, begin + part.end));
+                for (from, end) in above.into_iter().chain(parts) {
                     let limit = match at.checked_sub(1) {
                         Some(last) => rows[last].low(),
                         None => self.low(&rows[at], axis),

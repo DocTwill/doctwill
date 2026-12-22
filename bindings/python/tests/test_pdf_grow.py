@@ -1,6 +1,7 @@
 """Tables of values that a page shows without lines, and what stands close to them."""
 
 import doctwill
+import pytest
 from test_pdf_paint import canvas, lines, rows, width
 
 ACCOUNT = [
@@ -244,3 +245,76 @@ def test_a_form_with_two_days_stays_text(tmp_path):
     text = doctwill.load(path).content
     assert not rows(text)
     assert all(field in text for row in form for _, field in row)
+
+
+@pytest.mark.parametrize("note", ["", " (1)"])
+def test_a_second_head_begins_another_table(tmp_path, note):
+    dues = [
+        ("", "2019", "2018", "2017"),
+        ("Harbour dues", "(30,408)", "(26,000)", "(36,300)"),
+        ("Sale of ice", "30,238", "25,800", "36,200"),
+        ("Rent of the quay", "170", "200", "(452)"),
+    ]
+    boats = [
+        ("", "2019" + note, "2018" + note),
+        ("Boats of members", "327,000", "303,000"),
+        ("Boats of the town", "37,000", "35,000"),
+        ("Other boats", "76,000", "52,000"),
+    ]
+    path = tmp_path / "statements.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, row in enumerate(dues):
+        fields(page, 700 - 14 * i, row, [388, 437, 485])
+    for i, row in enumerate(boats):
+        fields(page, 644 - 14 * i, row, [432, 485])
+    page.save()
+    content = doctwill.load(path)
+    assert [tuple(row) for row in rows(content.content)] == [*dues, *boats]
+    assert len(content.tables) == 2
+
+
+def test_new_names_for_some_of_the_columns_begin_no_other_table(tmp_path):
+    dues = [
+        ("Dues of all boats", "$ 2,147.9", "22.0%", "$ (22.1)", "1.0%"),
+        ("Other dues", "50.1", "3.3%", "4.0", "8.0%"),
+        ("", "", "in Points", "", "in Points"),
+        ("Share of the members", "25.3%", "(1.3)", "", "(2.8)"),
+        ("Share of the town", "2.5%", "(0.1)", "", "0.1"),
+    ]
+    path = tmp_path / "dues.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 7.5)
+    for i, row in enumerate(dues):
+        for x, field in zip([78, 344, 439, 486, 531], row):
+            if x == 78:
+                page.drawString(x, 700 - 10.5 * i, field)
+            else:
+                right(page, x, 700 - 10.5 * i, field, 7.5)
+    page.save()
+    content = doctwill.load(path)
+    assert [field for row in rows(content.content) for field in row if field] == [
+        field for row in dues for field in row if field
+    ]
+    assert len(content.tables) == 1
+
+
+def test_a_row_of_words_begins_no_other_table(tmp_path):
+    runs = [
+        ("", "Husum and the north", "Esbjerg", "Ystad"),
+        ("Length in metres", "300", "310", "290"),
+        ("Depth in metres", "20", "21", "20"),
+        ("Owner of the quay", "The town of Husum", "The state", "The town"),
+        ("Berths for boats", "41", "44", "41"),
+        ("Berths for ships", "12", "13", "11"),
+    ]
+    path = tmp_path / "quays.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    for i, row in enumerate(runs):
+        for x, field in zip([72, 200, 320, 420], row):
+            page.drawString(x, 700 - 15 * i, field)
+    page.save()
+    content = doctwill.load(path)
+    assert [tuple(row) for row in rows(content.content)] == runs
+    assert len(content.tables) == 1

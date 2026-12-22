@@ -8,7 +8,7 @@ use super::covers::{self, Edges};
 use super::grow;
 use super::heads::{self, Rules};
 use super::paint::{Cell, Group, Piece, Row, cell_text};
-use super::ranks;
+use super::{ranks, several};
 use doctwill_core::{Merge, Shown, is_currency};
 use std::{collections::HashSet, ops::Range};
 
@@ -234,7 +234,7 @@ fn corridors(rows: &[Row]) -> Option<Vec<Column>> {
 }
 
 /// Whether corridors part the fields of nearly all of the rows.
-fn shared(rows: &[Row]) -> bool {
+pub(super) fn shared(rows: &[Row]) -> bool {
     corridors(rows).is_some_and(|cols| fits(rows, 0, &cols))
 }
 
@@ -621,9 +621,14 @@ pub(super) fn headed(groups: Vec<Group>) -> Vec<Group> {
         let body = parted.as_deref().unwrap_or(&g.rows);
         if let Some(head) = head.filter(|head| names(&head.rows[head.rows.len() - 1], body)) {
             checks -= 1;
-            let rows: Vec<Row> = head.rows.iter().chain(body).cloned().collect();
+            // Of several tables in one group, the header is that of the first.
+            let first = several::tables(body)[0].end;
+            let mut rows: Vec<Row> = head.rows.iter().chain(&body[..first]).cloned().collect();
             // The rows are a table without the header, and still one with it.
-            if table(body).is_some() && table(&rows).is_some_and(|at| at < head.rows.len()) {
+            if table(&body[..first]).is_some()
+                && table(&rows).is_some_and(|at| at < head.rows.len())
+            {
+                rows.extend_from_slice(&body[first..]);
                 out.pop();
                 out.push(Group::of(g.axis, rows));
                 continue;
@@ -650,6 +655,14 @@ pub(super) fn holds(rows: &[Row]) -> bool {
         assign(rows, 0, &cols, &edges, |_| String::new()).is_some()
     };
     !listing(rows) && corridors(rows).is_some_and(table)
+}
+
+/// How many columns some rows have, if they are a table.
+pub(super) fn count(rows: &[Row]) -> Option<usize> {
+    match grid(rows, 0, &Edges::of(&[], 0), |_| String::new()) {
+        Some(Grid::Table(Body::Table(fields, _))) => fields.first().map(Vec::len),
+        _ => None,
+    }
 }
 
 /// Whether the last row of a group has several fields and stands just above the group painted next.
