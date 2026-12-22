@@ -142,7 +142,7 @@ is dated where it stands.
    - olmOCR-bench;
    - the reading of the 104,049 public files: failures, files that give none of the visible words, words found and words
      that are really there, for `load()` and `ingest()`;
-   - time and memory, in the one run on rented AWS machines (rule 6);
+   - time and memory, in the one run on rented AWS machines (rule 6), from 23 December on in the run of rule 13;
    - the proofs of the Power BI reader.
 
    *Added on 22 December:* the folder calls are not measured, because no text shows them. The trial with Gemini
@@ -222,6 +222,57 @@ is dated where it stands.
     they belong to their makers, and anybody can fetch them from the address and check the hash. A question, an answer
     or an address that names a private person or holds a secret is left out, and the list says how many. From then on
     none of these five sets can be blind or held out for a later version.
+13. **Time and memory on all 104,049 public files.** *Added on 22 December, 22:17, at the owner's word, after the scores
+    of 0.3.2, the times of the 2,000 files among them, and before the first of these times:* failures and words are
+    counted on every one of the 104,049 files, time and memory so far on 2,000 of them. This run closes the gap. **Its
+    result is published whatever it is, and replaces the numbers of the 2,000 files in every text.**
+    - **What is timed.** The seven ways of reading of the run on 2,000 files (`load()`, `ingest()`, Tika, Xberg,
+      MarkItDown, Docling, PyMuPDF4LLM), with the same versions, settings and limits: one file at a time, 300 seconds a
+      file, 26 GiB, no network, no OCR, no graphics card. Each of them reads each file once.
+    - **Machines.** Rented AWS m7i.2xlarge machines (8 vCPU on 4 cores, 32 GiB) in Tokyo, as many as there are to be
+      had.
+    - **Blocks.** The files of each format, in the order of a hash of their SHA-256, are cut into blocks of about 250.
+      One machine reads a block with all the ways of reading that take the format, one after the other, each in a new
+      process, which therefore reads files of one format only. Their order is turned by one place from block to block,
+      and reversed after each full turn. A time is only ever compared with times of the same block.
+    - **Warm-up.** Readers get faster while they run, and Tika, a Java program, by far the most: on the 2,000 files it
+      needed 2.4 times as long as Xberg for one of the first PDFs of a run and 0.6 times as long for one of the last
+      (medians). Short processes would make it look slower than it is. So every new process first reads files that are
+      not counted: files of the same format from the open half, the same list in the same order for every reader, up to
+      200 files or 60 seconds, whichever comes first. None of them belongs to the 2,000 files or to the block.
+    - **Not tried again.** A file that a reader did not finish in the reading of the 104,049 files (an error, a
+      time-out, a format it does not take) is not given to that reader; it stands in its count of failures already. This
+      favours the readers that ran out of time there, PyMuPDF4LLM on about 600 PDFs and MarkItDown on about 800 files:
+      those files are not in their times.
+    - **The limit.** A file that takes more than 300 seconds counts as not read in this run. That will be about two of a
+      hundred PDFs for Docling, which read the 104,049 files on graphics cards and runs on the processor here, like all
+      others. Such files are in no ratio, which favours Docling, and their number stands beside the table.
+    - **Which files count.** A ratio between two readers is the sum of the one's times by the sum of the other's, over
+      the files from which both got text in this run. A table of several readers takes the files from which every reader
+      in it got text. "Five formats" is the sum over the files of PDF, DOCX, PPTX, XLSX and XLSM.
+    - **Intervals.** The blocks of each format are drawn again 10,000 times, with replacement; the interval holds the
+      middle 95 % of the ratios. A reader is called quicker only where the interval lies on one side of 1 and, in
+      DocTwill's favour, only where the ratio holds in each of the two halves (rule 11).
+    - **Memory.** The highest point of the process, with the processes it starts, while it reads a file, and of these
+      the median over the files of the table; the highest of all stands beside it. For the first time each format has a
+      number of its own, because a process reads one format: up to 200 files of warm-up and one block. The memory
+      measured on the 2,000 files came from processes that read all formats in turn, and is not comparable.
+    - **First document.** From the start of a process to the end of the first file that it reads: the median over the
+      processes that read PDF files.
+    - **Interruptions.** A block counts when all its ways of reading have run on one machine. One that is interrupted is
+      done again whole on another machine, and nothing of the first try is used. If a block was read twice in full, the
+      try that began first counts. A file timed beside other work on the machine is timed again, as before.
+    - **The check.** The 2,000 files stand in 12 blocks of their own, some of them smaller, which are read first. On
+      these files `load()` was 2.36 times as fast as Tika and 1.80 times as fast as Xberg on the five formats. The ratio
+      against Tika may come out lower now, because Tika is warmer here. A difference changes none of these rules; the
+      report gives both numbers. If the check shows a fault of the set-up, the run stops, all its times are thrown away,
+      and this page says so.
+    - **The end.** The run ends when every block is read, when it has cost 150 USD, or at 08:00 on 23 December (Taipei).
+      If blocks are missing then, the numbers are those of the blocks that were read, and every text says how many files
+      that is. No measured time decides which block comes next.
+    - **The machines hold public files only.** They read all 104,604 files that were fetched. The 555 that were left out
+      of the 104,049 afterwards are dropped when the numbers are made, on a machine of our own, because no rented
+      machine may learn which files these are. The closed half is read by programs only and seen in totals only.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
