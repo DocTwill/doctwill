@@ -8,8 +8,9 @@
 //! beside each other can end at different rows, so what stands below the shorter one is read as if
 //! it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
+use crate::room::{End, Gauge, Merged};
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
+use doctwill_core::{Builder, Limits, Merge, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
@@ -872,6 +873,41 @@ impl Band {
         }
     }
 
+    /// Ends the band above this row. Returns whether a row is left.
+    fn cut(&mut self, end: u32) -> bool {
+        let rows = self.rows.partition_point(|&row| row < end);
+        if rows == 0 || self.last < end {
+            return rows > 0;
+        }
+        let last = end - 1;
+        self.rows.truncate(rows);
+        self.last = last;
+        let mut empty = Vec::new();
+        self.columns.retain(|&place, column| {
+            column.last = column.last.min(last);
+            // It has no rows of its own, for it stands between two others.
+            if column.first == u32::MAX {
+                empty.push(place);
+            }
+            column.first < end || column.first == u32::MAX
+        });
+        for column in empty {
+            let sides = [column.checked_sub(1), column.checked_add(1)];
+            let there = |side: Option<u32>| side.is_some_and(|c| self.columns.contains_key(&c));
+            if !sides.into_iter().all(there) {
+                self.columns.remove(&column);
+            }
+        }
+        self.spans.retain_mut(|span| {
+            span.end.0 = span.end.0.min(last);
+            span.start.0 < end && span.start != span.end
+        });
+        self.kept.retain(|&(row, _)| row < end);
+        self.head.take_if(|head| head.row >= end);
+        self.second.take_if(|(row, _)| *row >= end);
+        true
+    }
+
     /// The merged ranges that start in these rows.
     pub fn merges(&self) -> &[Dimensions] {
         &self.spans
@@ -1169,7 +1205,7 @@ impl Hiding for Inside<'_> {
 impl Band {
     /// The tables of the band: its parts from left to right, and in each part those below each
     /// other from the top.
-    fn tables(&self, limits: &Limits, depth: usize) -> Vec<Region> {
+    fn tables(&self, depth: usize) -> Vec<Region> {
         let mut regions = self.regions();
         // A region is made of cells, so it has rows. One without has nothing to write.
         regions.retain(|region| !region.rows.is_empty());
@@ -1203,11 +1239,11 @@ impl Band {
         let parts = regions.into_iter().zip(parts);
         let tables = parts.map(|(region, (bands, spans))| {
             let known = region.width() > 1 && self.since <= self.rows[region.rows.start];
-            let bands = known.then(|| self.stacks(&region, bands, spans, limits));
+            let bands = known.then(|| self.stacks(&region, bands, spans));
             let bands = bands.flatten().into_iter().flatten().map(Rc::new);
             let mut tables = Vec::new();
             for band in bands {
-                for table in band.tables(limits, depth + 1) {
+                for table in band.tables(depth + 1) {
                     let rows = &band.rows[table.rows.clone()];
                     tables.push(Region {
                         rows: rows[0] as usize..rows[rows.len() - 1] as usize + 1,
@@ -1227,15 +1263,11 @@ impl Band {
     /// The tables below each other in one part of the band, if there are several. Where the part
     /// beside it goes on, their rows are not blank for the band. So this part is read again as if it
     /// stood alone: `bands` has its cells.
-    fn stacks(
-        &self,
-        region: &Region,
-        bands: Bands,
-        spans: Vec<Dimensions>,
-        limits: &Limits,
-    ) -> Option<Vec<Band>> {
+    fn stacks(&self, region: &Region, bands: Bands, spans: Vec<Dimensions>) -> Option<Vec<Band>> {
         let hidden = Inside(&self.hidden);
-        let bands = merge(bands.finish(), spans, &hidden, limits).ok()?;
+        // These areas had room in the whole sheet.
+        let mut room = Merged::new(&Limits::default());
+        let bands = merge(bands.finish(), spans, &hidden, &mut room).ok()?;
         let mut spare = self.area();
         let mut bands = named(join(bands, &hidden, &HashSet::new(), &mut spare));
         let within = region.left..=region.right;
@@ -1389,16 +1421,19 @@ pub(super) fn apart(out: &mut Builder, sheet: &str, spans: Vec<Dimensions>) -> V
 
 /// A trailing column or an entire row may consist of covered cells only. Start from occupied bands
 /// and grow through explicit merges. Never expand the sheet dimension hint.
+///
+/// An area that there is no room for is no part of the table: its first cell shows its text, and the
+/// others are empty.
 pub(super) fn merge(
     mut bands: Vec<Band>,
     spans: Vec<Dimensions>,
     hidden: &impl Hiding,
-    limits: &Limits,
+    room: &mut Merged,
 ) -> Result<Vec<Band>> {
     if spans.is_empty() {
         return Ok(bands);
     }
-    let mut budget = limits.max_cells;
+    let mut places = room.area;
     for mut span in spans {
         let ((r, c), (last, right)) = (span.start, span.end);
         if r > last || c > right || right >= MAX_COLUMNS || last >= MAX_ROWS {
@@ -1421,9 +1456,11 @@ pub(super) fn merge(
         }
         let (bottom, right) = span.end;
         let area = ((bottom - r + 1) as usize).saturating_mul((right - c + 1) as usize);
-        budget = budget
-            .checked_sub(area)
-            .ok_or(Error::Limit("max_cells", limits.max_cells))?;
+        let Some(rest) = places.checked_sub(area) else {
+            room.lost += 1;
+            continue;
+        };
+        places = rest;
         for column in c..=right {
             if hidden.column(column) {
                 band.hidden.insert(column);
@@ -1451,15 +1488,48 @@ pub(super) fn merge(
         let band = grouped.last_mut().unwrap();
         // Rows below the last one that shows are covered by a merge, or hidden.
         let next = *band.rows.last().unwrap() + 1;
-        if next <= band.last {
-            if band.rows.len() + (band.last - next + 1) as usize > limits.max_blocks {
-                return Err(Error::Limit("max_blocks", limits.max_blocks));
-            }
-            band.rows
-                .extend((next..=band.last).filter(|&row| !hidden.row(row)));
-        }
+        let covered = (next..=band.last).filter(|&row| !hidden.row(row));
+        let before = band.rows.len();
+        band.rows.extend(covered.take(room.rows));
+        room.rows -= band.rows.len() - before;
     }
     Ok(grouped)
+}
+
+/// Ends the tables of a sheet above this row, as if the sheet had no more.
+pub(super) fn cut(bands: &mut Vec<Band>, end: u32) {
+    bands.retain_mut(|band| band.cut(end));
+}
+
+/// Where a sheet has to end whose tables write more blocks than there is room for. Each row of a
+/// table is one, so a row of the sheet writes several where tables stand side by side.
+pub(super) fn blocks(bands: &[Band], out: &Builder, behind: &dyn Fn() -> usize) -> Option<End> {
+    let mut used = out.doc.blocks.len();
+    let mut gauge = Gauge::blocks(&out.limits, used);
+    let most = |band: &Band| band.area();
+    if gauge.has(bands.iter().map(most).fold(used, usize::saturating_add)) {
+        return None;
+    }
+    for band in bands {
+        let tables = band.tables(0);
+        let mut starts: Vec<_> = tables.iter().map(|table| table.rows.start).collect();
+        let mut ends: Vec<_> = tables.iter().map(|table| table.rows.end).collect();
+        starts.sort_unstable();
+        ends.sort_unstable();
+        let (mut begun, mut over) = (0, 0);
+        for (at, &row) in band.rows.iter().enumerate() {
+            begun += starts[begun..]
+                .iter()
+                .take_while(|&&start| start <= at)
+                .count();
+            over += ends[over..].iter().take_while(|&&end| end <= at).count();
+            used += begun - over;
+            if let Some(end) = gauge.end(used, row, behind) {
+                return Some(end);
+            }
+        }
+    }
+    None
 }
 
 /// The rows whose type decides whether one blank row ends a table. Reading it takes time, so this
@@ -1631,19 +1701,18 @@ impl Names {
     }
 }
 
-/// Writes a band row by row. The first table streams. Those beside it are kept until the band ends,
-/// so that they never interleave.
+/// Writes a band row by row. The first table streams. Those beside it are written beside the
+/// document until the band ends, so that they never interleave.
 pub(super) struct Writer<'a> {
     sheet: &'a str,
     band: &'a Band,
     at: usize,
-    grid: Grid,
     regions: Vec<Region>,
+    grids: Vec<Grid>,
     /// The tables that begin further down, the next one last, and those that the row at hand is in.
     waiting: Vec<usize>,
     open: Vec<usize>,
-    merges: Vec<Vec<Merge>>,
-    side: Vec<Vec<Vec<String>>>,
+    side: Vec<Builder>,
     /// For each region the stored values, by the row and column of the table.
     stored: Vec<Vec<(usize, usize, String)>>,
 }
@@ -1692,7 +1761,7 @@ fn name(out: &mut Builder, band: &Band, region: &Region, names: &mut Names) {
 
 impl<'a> Writer<'a> {
     pub fn new(out: &Builder, sheet: &'a str, band: &'a Band) -> Result<Self> {
-        let regions = band.tables(&out.limits, 0);
+        let regions = band.tables(0);
         if regions.is_empty() {
             return Err(invalid("worksheet table without rows"));
         }
@@ -1727,27 +1796,31 @@ impl<'a> Writer<'a> {
                 });
             }
         }
-        let grid = Self::grid(
-            out,
-            sheet,
-            band,
-            &regions[0],
-            std::mem::take(&mut merges[0]),
-        )?;
+        let side: Vec<_> = regions[1..].iter().map(|_| out.beside()).collect();
+        let grids = (regions.iter().zip(merges).enumerate()).map(|(i, (region, merges))| {
+            let out = i.checked_sub(1).map_or(out, |i| &side[i]);
+            Self::grid(out, sheet, band, region, merges)
+        });
+        let grids = grids.collect::<Result<_>>()?;
         let mut waiting: Vec<usize> = (0..regions.len()).collect();
         waiting.sort_by_key(|&i| Reverse(regions[i].rows.start));
         Ok(Self {
             waiting,
             open: Vec::new(),
-            side: regions[1..].iter().map(|_| Vec::new()).collect(),
+            side,
             stored: regions.iter().map(|_| Vec::new()).collect(),
             sheet,
             band,
             at: 0,
-            grid,
+            grids,
             regions,
-            merges,
         })
+    }
+
+    /// The bytes of the tables that stand beside the document so far, with the lines between them.
+    pub fn beside(&self) -> usize {
+        let bytes = self.side.iter().map(|side| side.doc.content.len() + 2);
+        bytes.sum()
     }
 
     fn grid(
@@ -1763,7 +1836,7 @@ impl<'a> Writer<'a> {
             address(rows[0], region.left),
             address(rows[rows.len() - 1], region.right)
         );
-        Grid::new(
+        Grid::sparse(
             out,
             Source::Sheet {
                 sheet: sheet.into(),
@@ -1805,44 +1878,33 @@ impl<'a> Writer<'a> {
                 let stored = stored.take().map(|value| (row, index + 1, value));
                 self.stored[i].extend(stored);
             }
-            if i == 0 {
-                self.grid.row(
-                    out,
-                    &fields,
-                    Source::Sheet {
-                        sheet: self.sheet.into(),
-                        row: Some(self.band.rows[self.at] as usize + 1),
-                    },
-                )?;
-            } else {
-                self.side[i - 1].push(fields);
-            }
+            let source = Source::Sheet {
+                sheet: self.sheet.into(),
+                row: Some(self.band.rows[self.at] as usize + 1),
+            };
+            let out = match i.checked_sub(1) {
+                Some(i) => &mut self.side[i],
+                None => &mut *out,
+            };
+            self.grids[i].row(out, &fields, source)?;
         }
         self.at += 1;
         Ok(())
     }
 
     /// Writes the rest. `names` are those of the tables above on the sheet.
-    pub fn finish(mut self, out: &mut Builder, names: &mut Names) -> Result<()> {
-        self.grid.finish(out)?;
-        store(out, std::mem::take(&mut self.stored[0]));
-        name(out, self.band, &self.regions[0], names);
-        for (i, rows) in self.side.into_iter().enumerate() {
-            let region = &self.regions[i + 1];
-            let merges = std::mem::take(&mut self.merges[i + 1]);
-            let mut grid = Self::grid(out, self.sheet, self.band, region, merges)?;
-            for (row, fields) in self.band.rows[region.rows.clone()].iter().zip(rows) {
-                grid.row(
-                    out,
-                    &fields,
-                    Source::Sheet {
-                        sheet: self.sheet.into(),
-                        row: Some(*row as usize + 1),
-                    },
-                )?;
+    pub fn finish(self, out: &mut Builder, names: &mut Names) -> Result<()> {
+        let side = std::iter::once(None).chain(self.side.into_iter().map(Some));
+        let tables = self.regions.iter().zip(self.grids).zip(self.stored);
+        for (((region, grid), stored), side) in tables.zip(side) {
+            match side {
+                Some(mut side) => {
+                    grid.finish(&mut side)?;
+                    out.join(side)?;
+                }
+                None => grid.finish(out)?,
             }
-            grid.finish(out)?;
-            store(out, std::mem::take(&mut self.stored[i + 1]));
+            store(out, stored);
             name(out, self.band, region, names);
         }
         Ok(())
@@ -1979,7 +2041,7 @@ mod tests {
                 }
                 bands.cell(row, 3 + hidden, value("Wages", 3.5));
             }
-            bands.finish()[0].tables(&Limits::default(), 0).len()
+            bands.finish()[0].tables(0).len()
         };
         assert_eq!((tables(400, 0), tables(400, 100)), (101, 101));
         // Too many hidden columns to look at for each table, and too many cells to keep
@@ -2096,7 +2158,7 @@ mod tests {
 
     #[test]
     fn merges_are_checked_and_bounded() {
-        let limits = Limits::default();
+        let room = || Merged::new(&Limits::default());
         let bands = || {
             let mut bands = Bands::default();
             table(&mut bands, 0..3, 0..3);
@@ -2110,27 +2172,119 @@ mod tests {
             span((0, 0), (0, MAX_COLUMNS)),
             span((0, 0), (MAX_ROWS, 0)),
         ] {
-            assert!(merge(bands(), vec![bad], &sheet, &limits).is_err());
+            assert!(merge(bands(), vec![bad], &sheet, &mut room()).is_err());
         }
         // Whole rows and columns end with the data
         let whole = vec![
             span((0, 0), (0, MAX_COLUMNS - 1)),
             span((1, 1), (MAX_ROWS - 1, 1)),
         ];
-        let merged = merge(bands(), whole, &sheet, &limits).unwrap();
+        let merged = merge(bands(), whole, &sheet, &mut room()).unwrap();
         assert_eq!(merged.len(), 2);
         assert_eq!((merged[0].area(), merged[0].last), (9, 2));
         // A merge holds the rows and columns under it together, and only the ones that show count
         let wide = vec![span((2, 2), (6, 5))];
-        let merged = merge(bands(), wide, &sheet, &limits).unwrap();
+        let merged = merge(bands(), wide.clone(), &sheet, &mut room()).unwrap();
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].rows, [0, 1, 2, 3, 5, 6, 7]);
         let regions = merged[0].regions();
         assert_eq!((regions.len(), regions[0].width()), (1, 5));
-        let limits = Limits {
+        // There is no room for the area, so the tables stay as they are
+        let mut small = Merged::new(&Limits {
             max_cells: 19,
-            ..limits
+            ..Limits::default()
+        });
+        let merged = merge(bands(), wide, &sheet, &mut small).unwrap();
+        assert_eq!((merged.len(), merged[0].spans.len(), small.lost), (2, 0, 1));
+    }
+
+    #[test]
+    fn hidden_rows_below_the_last_one_that_shows_take_no_room() {
+        let mut bands = Bands::default();
+        table(&mut bands, 0..3, 0..2);
+        (3..90).for_each(|row| bands.hidden_row(row));
+        let sheet = Sheet((3..90).collect(), Vec::new());
+        let mut room = Merged::new(&Limits::default());
+        room.rows = 2;
+        let title = vec![span((0, 0), (0, 1))];
+        let merged = merge(bands.finish(), title, &sheet, &mut room).unwrap();
+        assert_eq!((merged[0].rows.len(), room.rows), (3, 2));
+        // An area over empty rows adds those that there is room for
+        let mut bands = Bands::default();
+        table(&mut bands, 0..3, 0..2);
+        let tall = vec![span((2, 0), (40, 1))];
+        let merged = merge(bands.finish(), tall, &sheet, &mut room).unwrap();
+        assert_eq!((merged[0].rows.len(), room.rows), (3, 2));
+        let shown = Sheet::default();
+        let mut bands = Bands::default();
+        table(&mut bands, 0..3, 0..2);
+        let tall = vec![span((2, 0), (40, 1))];
+        let merged = merge(bands.finish(), tall, &shown, &mut room).unwrap();
+        assert_eq!((merged[0].rows.len(), room.rows), (5, 0));
+    }
+
+    #[test]
+    fn a_band_ends_as_if_the_sheet_had_no_more() {
+        let write = |rows: u32, end: Option<u32>| {
+            let mut bands = Bands::default();
+            // Three tables beside each other, of which one is short and one begins further down
+            for row in 0..rows {
+                table(&mut bands, row..row + 1, 0..2);
+                if row < 4 {
+                    table(&mut bands, row..row + 1, 4..6);
+                }
+                if row > 5 {
+                    table(&mut bands, row..row + 1, 8..10);
+                }
+            }
+            let mut spans = vec![span((2, 0), (2, 1)), span((7, 8), (8, 8))];
+            // A merged area of one cell is none.
+            spans.truncate(if rows == 8 { 1 } else { 2 });
+            let mut room = Merged::new(&Limits::default());
+            let bands = merge(bands.finish(), spans, &Sheet::default(), &mut room);
+            let mut bands = bands.unwrap();
+            if let Some(end) = end {
+                cut(&mut bands, end);
+            }
+            let (mut out, mut names) = (builder(), Names::default());
+            for band in &bands {
+                let mut writer = Writer::new(&out, "Data", band).unwrap();
+                for row in &band.rows {
+                    let mut cells: Vec<_> = [0, 1, 4, 5, 8, 9]
+                        .map(|c| (c, format!("{row}/{c}"), None))
+                        .into();
+                    writer.row(&mut out, &mut cells).unwrap();
+                }
+                writer.finish(&mut out, &mut names).unwrap();
+            }
+            serde_json::to_value(&out.doc).unwrap()
         };
-        assert!(merge(bands(), vec![span((2, 2), (6, 5))], &sheet, &limits).is_err());
+        // An empty column that joined two others goes with one of them.
+        for (first, kept) in [([0, 0], true), ([0, 5], false), ([5, 0], false)] {
+            let mut bands = Bands::default();
+            for row in 0..9 {
+                table(&mut bands, row..row + 1, 7..8);
+                for (first, column) in first.into_iter().zip([0, 2]) {
+                    if row >= first {
+                        table(&mut bands, row..row + 1, column..column + 1);
+                    }
+                }
+            }
+            let mut bands = bands.finish();
+            bands[0].bridge(1);
+            cut(&mut bands, 5);
+            let columns: Vec<_> = bands[0].columns.keys().copied().collect();
+            assert_eq!(columns.contains(&1), kept, "{columns:?}");
+            assert!(
+                bands[0]
+                    .regions()
+                    .iter()
+                    .all(|region| !region.rows.is_empty())
+            );
+        }
+        for end in [1, 3, 4, 5, 6, 7, 8, 9, 11] {
+            assert_eq!(write(12, Some(end)), write(end, None), "{end}");
+        }
+        assert_eq!(write(12, Some(0))["content"], "");
     }
 }

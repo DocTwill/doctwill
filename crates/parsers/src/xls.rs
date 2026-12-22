@@ -8,6 +8,7 @@
 use super::{
     bands::{self, Bands, Hiding, Names, Writer},
     display::{self, Style},
+    room::Merged,
     unseen::Unseen,
     visibility::left_out,
     xls_pages::Page,
@@ -137,6 +138,7 @@ struct Budget {
     total: usize,
     remaining: usize,
     spare: usize,
+    merged: Merged,
 }
 
 /// Says that damaged records cost a part of the workbook.
@@ -202,7 +204,7 @@ fn table(
     }
     let spans = bands::apart(out, name, merges(sheet));
     let (rows, columns) = bands.concealed();
-    let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
+    let bands = bands::merge(bands.finish(), spans.clone(), shown, &mut budget.merged)?;
     let bold = looks.bold(sheet, shown, bands::undecided(&bands));
     let mut unseen = Unseen::new(spans, Vec::new());
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
@@ -332,6 +334,7 @@ impl<'a> Sheets<'a> {
                 total: 0,
                 remaining: out.limits.max_cells,
                 spare: out.limits.max_cells / 8,
+                merged: Merged::new(&out.limits),
             },
             records,
         }

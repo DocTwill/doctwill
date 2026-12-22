@@ -89,6 +89,7 @@ mod ppt_pictures;
 mod ppt_tables;
 mod printed;
 mod properties;
+mod room;
 pub mod route;
 mod ruled;
 mod salvage;

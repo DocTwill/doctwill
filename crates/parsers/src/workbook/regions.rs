@@ -497,12 +497,10 @@ mod tests {
         for row in rows {
             for i in 0..256 {
                 let first = 4 * i;
-                book.cell((row, first), &DataRef::Int(1), 0, "1").unwrap();
+                book.cell((row, first), &DataRef::Int(1), 0, "1");
                 if row != 2 {
-                    book.cell((row, first + 1), &DataRef::Int(2), 0, "2")
-                        .unwrap();
-                    book.cell((row, first + 2), &DataRef::Int(3), 0, "3")
-                        .unwrap();
+                    book.cell((row, first + 1), &DataRef::Int(2), 0, "2");
+                    book.cell((row, first + 2), &DataRef::Int(3), 0, "3");
                 }
             }
         }

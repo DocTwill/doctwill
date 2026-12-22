@@ -249,6 +249,11 @@ impl<'a> Speaker<'a> {
             ));
         }
         says.extend(self.charts(&sheet.name));
+        match sheet.end {
+            Some(0) => says.push("its rows are left out".into()),
+            Some(end) => says.push(format!("read only up to row {end}")),
+            None => {}
+        }
         let mut line = clip(&sheet.name, WORDS);
         if let Some(title) = title(tables) {
             line = format!("{line} › {title}");

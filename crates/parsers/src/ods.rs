@@ -6,6 +6,7 @@ use super::{
     media::Pictures,
     odf::{Element, Runs, Styles, attr, axis, count, tag},
     office::sheet_title,
+    room::Merged,
     spreadsheet::address,
     uncached::Uncached,
     unseen::Unseen,
@@ -240,6 +241,7 @@ pub(super) fn parse<'a>(
     let mut names = Vec::new();
     let mut remaining = out.limits.max_cells;
     let mut spare = out.limits.max_cells / 8;
+    let mut merged = Merged::new(&out.limits);
     let mut uncached = Uncached::new(&out.limits);
     let mut end = 0;
     for table in body.descendants().filter(|n| tag(*n) == "table") {
@@ -267,6 +269,7 @@ pub(super) fn parse<'a>(
             table,
             &mut remaining,
             &mut spare,
+            &mut merged,
             &mut uncached,
         )?;
         // With OCR, the pictures of the shapes, at their row of the sheet.
@@ -310,6 +313,7 @@ fn sheet<'a, 's: 'f, 'f>(
     table: Element<'a>,
     remaining: &mut usize,
     spare: &mut usize,
+    merged: &mut Merged,
     uncached: &mut Uncached,
 ) -> Result<Vec<(Option<usize>, Element<'a>)>> {
     let limit = out.limits.max_cells;
@@ -516,7 +520,7 @@ fn sheet<'a, 's: 'f, 'f>(
     let bands = bands.finish();
     let last = bands.last().and_then(|band| band.rows.last()).copied();
     let spans = merges(&rows, last, limit)?;
-    let bands = bands::merge(bands, spans.clone(), &hidden, &out.limits)?;
+    let bands = bands::merge(bands, spans.clone(), &hidden, merged)?;
     let bold = |cell: &Cell<'a>, row: &Row<'a>| {
         style(cell.node, cell.columns.start as usize, row.node)
             .is_some_and(|style| all().is_bold("table-cell", style))

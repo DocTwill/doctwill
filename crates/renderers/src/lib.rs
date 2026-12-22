@@ -92,12 +92,24 @@ impl Grid {
         source: Source,
         rows: usize,
         columns: usize,
-        mut merges: Vec<Merge>,
+        merges: Vec<Merge>,
         range: Option<String>,
     ) -> Result<Self> {
         if rows.saturating_mul(columns) > out.limits.max_cells {
             return Err(Error::Limit("max_cells", out.limits.max_cells));
         }
+        Self::sparse(out, source, rows, columns, merges, range)
+    }
+    /// The same for a worksheet. Its reader counts the cells that hold something. An empty place
+    /// costs nothing but the few bytes that it takes in the text, and those have a limit too.
+    pub fn sparse(
+        out: &Builder,
+        source: Source,
+        rows: usize,
+        columns: usize,
+        mut merges: Vec<Merge>,
+        range: Option<String>,
+    ) -> Result<Self> {
         if rows == 0 || columns == 0 {
             return Err(invalid("empty table"));
         }
