@@ -4,6 +4,7 @@ import itertools
 import re
 
 import doctwill
+import pytest
 from doctwill import _units
 from doctwill._native import count_tokens
 from doctwill._units import UNIT, place, units
@@ -374,6 +375,50 @@ def test_a_long_heading_takes_no_column_names_from_an_excerpt():
     for unit in found[1:]:
         line = unit["excerpt"].split("\n")[0]
         assert line.startswith("| Zufluss0") and line.count("|") == 31 and "Zufluss9" in unit["text"]
+
+
+def _sheet(names, lines):
+    """The packet of a table, with its rows as lists of cells."""
+    lines = ["| " + " | ".join(line) + " |" for line in [names, ["---"] * len(names), *lines]]
+    text = "\n".join(["Pumps", *lines])
+    return ChunkPacket({"kind": "table", "text": text, "context": ["Pumps"], "evidence": [{"id": "g1"}]})
+
+
+@pytest.mark.parametrize("size", [12, 25, 90])
+@pytest.mark.parametrize("titled", [True, False])
+def test_a_unit_inside_a_group_of_rows_names_the_group(size, titled):
+    # A group has a title alone in its row, or a label in its first row only.
+    lines, owner = [], {}
+    for group in ("North", "South", "East", "West", "Coast", "Islands"):
+        lines += [[group, "", "", ""]] if titled else []
+        for i in range(size):
+            owner[f"valve {group[:2]}{i}"] = group
+            label = f"Pump P-{i}" if titled else "" if i else group
+            lines.append([label, f"valve {group[:2]}{i}", f"{i * 7}.5", f"{i * 3} h"])
+    packet = _sheet(["Pump", "Part", "Flow", "Hours"], lines)
+    assert len(packet.units) > 3
+    for unit in packet.units:
+        group = None
+        for line in unit["excerpt"].split("\n"):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if cells[0] and not (titled and any(cells[1:])):
+                group = cells[0]
+            if len(cells) > 1 and cells[1] in owner:
+                assert group == owner[cells[1]], unit["excerpt"]
+        a, b = unit["span"]
+        parts = (line.split("|")[2].strip() for line in packet["text"][a:b].split("\n") if line[:1] == "|")
+        first = next(owner[part] for part in parts if part in owner)
+        assert unit["text"].count(first) == 1, unit["text"]
+        assert count_tokens(unit["text"]) <= UNIT and count_tokens(unit["excerpt"]) <= UNIT + UNIT // 8
+
+
+def test_rows_of_sums_and_tables_without_names_repeat_no_label():
+    rows = [["", "", f"2024-{i % 12 + 1:02}-{i % 28 + 1:02}", f"{i * 3}"] for i in range(400)]
+    named = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
+    bare = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
+    for packet in (named, bare):
+        assert len(packet.units) > 3
+        assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
 
 
 def test_a_line_of_names_keeps_every_column_or_none():
