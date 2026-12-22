@@ -686,6 +686,9 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
+        if matches!(kind, Office::Doc | Office::Docx) {
+            text::entitle(&mut section.elements);
+        }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {
             // Hidden sheets and slides.

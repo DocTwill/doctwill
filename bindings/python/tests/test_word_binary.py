@@ -24,8 +24,34 @@ def symbol(font, code):
     return struct.pack("<HHH", 0x6A09, font, code)
 
 
-def word_97(stories, fonts=(), wide=False, tables=(), data=b""):
-    """`stories` holds the runs of each story, (text, properties), `tables` more of the table stream."""
+def paragraph_page(ends, records):
+    """A page with the style number and the properties of each paragraph that ends here."""
+    page, free = bytearray(512), 510
+    page[511] = len(records)
+    struct.pack_into(f"<{len(ends)}I", page, 0, *ends)
+    for i, (number, properties) in enumerate(records):
+        size = 2 + len(properties)
+        record = bytes([(size + 1) // 2]) if size % 2 else bytes([0, size // 2])
+        record += struct.pack("<H", number) + properties
+        free = (free - len(record)) & ~1
+        page[free : free + len(record)] = record
+        page[4 * len(ends) + 13 * i] = free // 2
+    return bytes(page)
+
+
+def style_sheet(styles):
+    """Paragraph styles, each with the number that Word gives a style of its own and with its stored name."""
+    sheet = struct.pack("<10H", 18, len(styles), 10, 1, 91, 15, 0, 0, 0, 0)
+    for i, (built_in, name) in enumerate(styles):
+        entry = struct.pack("<6H", built_in, 0xFFF1, 2, 0, 0, len(name)) + name.encode("utf-16-le")
+        entry += struct.pack("<4H", 0, 2, i, 0)
+        sheet += struct.pack("<H", len(entry)) + entry
+    return sheet
+
+
+def word_97(stories, fonts=(), wide=False, tables=(), data=b"", styles=(), marks=()):
+    """`stories` holds the runs of each story, (text, properties), `tables` more of the table stream. `marks` gives
+    every paragraph its style and its properties, for the `styles` of `style_sheet`."""
     runs = [run for at in range(BODY, HEADER_BOXES + 1, 4) for run in stories.get(at, [])]
     if len(stories) > 1:
         runs.append(("\r", b""))
@@ -48,6 +74,11 @@ def word_97(stories, fonts=(), wide=False, tables=(), data=b""):
     body += bytes(-len(body) % 512)
     names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
     place = start if wide else 2 * start | 0x40000000
+    if marks:
+        stops = [start, *(start + width * at for at, sign in enumerate(text, 1) if sign == "\r")]
+        page += paragraph_page(stops, marks)
+        paragraphs = struct.pack("<III", stops[0], stops[-1], (start + len(body)) // 512 + 1)
+        tables = [*tables, (0xA2, style_sheet(styles)), (0x102, paragraphs)]
     for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
         (0x112, struct.pack("<HH", len(names), 0) + b"".join(bytes([len(n)]) + n for n in names)),
@@ -303,6 +334,29 @@ def test_references_of_a_word_97_file_that_name_the_next_character(tmp_path):
         "[^1]: Natural persons.",
         "[^2]: With a licence.",
         "Nothing else.",
+    ]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_the_title_of_a_word_97_file_is_a_heading(tmp_path, wide):
+    styles = [(0, "Normal"), (1, "heading 1"), (62, "Title"), (74, "Subtitle")]
+    lines = [
+        ("Harbour board, March 2025", 0),
+        ("Repair of the northern quay", 2),
+        ("For the members of the board.", 3),
+        ("Survey", 1),
+        ("The quay was measured in spring.", 0),
+    ]
+    text = "".join(line + "\r" for line, _ in lines)
+    marks = [(number, b"") for _, number in lines]
+    path = tmp_path / "quay.doc"
+    path.write_bytes(word_97({BODY: [(text, b"")]}, wide=wide, styles=styles, marks=marks))
+    doc = doctwill.load(path)
+    assert [line for line in doc.content.split("\n") if line][1:] == [
+        "# Repair of the northern quay",
+        "For the members of the board.",
+        "# Survey",
+        "The quay was measured in spring.",
     ]
 
 

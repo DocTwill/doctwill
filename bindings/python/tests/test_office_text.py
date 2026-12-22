@@ -942,6 +942,39 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_the_title_of_a_word_file_is_a_heading(tmp_path):
+    names = {"Titel": "Title", "Untertitel": "Subtitle", "berschrift1": "heading 1"}
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/><w:rPr><w:b/></w:rPr></w:style>'
+        for i, name in names.items()
+    )
+    title, subtitle, heading = (f'<w:pStyle w:val="{i}"/>' for i in names)
+    text = "The quay was measured in spring, and every bollard on it was given a number. " * 4
+    body = paragraph(run("Repair of") + "<w:r><w:br/></w:r>" + run("the northern quay"), title)
+    body += paragraph("For the harbour board", subtitle) + paragraph("", title)
+    for part in ("Survey of the quay", "Cost of the work"):
+        body += paragraph(part, heading) + paragraph(text)
+    body += table([paragraph("Annex", title)])
+    path = tmp_path / "quay.docx"
+    path.write_bytes(word(body, styles=styles))
+    doc = doctwill.load(path)
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == [
+        "# Repair of the northern quay",
+        "# Survey of the quay",
+        "# Cost of the work",
+    ]
+    assert "\n**For the harbour board**\n" in doc.content and "| Annex |" in doc.content
+    # A passage names the document by its title and not by its first chapter.
+    [result] = doctwill.ingest(path)
+    titles = {packet["document"].get("title") for _, packet in result.records()}
+    assert titles == {"Repair of the northern quay"}
+    # A row of such paragraphs is a form in large type.
+    form = [paragraph(f"{name}:", title) for name in ("Name", "School", "Address", "Phone", "Seats")]
+    doc = read(word(paragraph("Seat booking", title) + paragraph(text) + "".join(form), styles=styles))
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == ["# Seat booking"]
+    assert "\n\n**Address:**\n\n" in doc.content
+
+
 def shape(text, place=None, kind="", hidden=False, paragraphs=None):
     """A text box. `place` is its left, top, width and height."""
     frame = ""

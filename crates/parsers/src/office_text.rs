@@ -11,7 +11,10 @@ use super::{
 };
 use office_oxide::{
     DocumentIR,
-    ir::{Element, InlineContent, List, Note, Section, TextSpan, VerticalAlign, inline_to_text},
+    ir::{
+        Element, Heading, InlineContent, List, Note, Section, TextSpan, VerticalAlign,
+        inline_to_text,
+    },
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
@@ -340,6 +343,49 @@ pub(super) fn is_comment(note: &Note) -> bool {
     note.marker
         .as_deref()
         .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))
+}
+
+/// Paragraphs of a longer row in the style of a title are text in large type, such as a form.
+const TITLES: usize = 4;
+
+/// Make headings of the paragraphs in the style that Word keeps for the title of a document. The
+/// style states no outline level, as a table of contents leaves the title out, so the shared
+/// reader gives plain text. Word stores its name in English, whatever the language of the user.
+pub(super) fn entitle(elements: &mut [Element]) {
+    let mut row = Vec::new();
+    for at in 0..=elements.len() {
+        match elements.get_mut(at) {
+            Some(Element::Paragraph(p)) => {
+                let name = p.style.as_deref().unwrap_or_default();
+                let title = name.eq_ignore_ascii_case("title");
+                if title || !row.is_empty() {
+                    let blank = inline_to_text(&p.content).trim().is_empty();
+                    if title && !blank {
+                        row.push(at);
+                    }
+                    if title || blank {
+                        continue;
+                    }
+                }
+            }
+            Some(Element::TextBox(frame)) => entitle(&mut frame.content),
+            _ => {}
+        }
+        let titles = std::mem::take(&mut row);
+        if titles.len() > TITLES {
+            continue;
+        }
+        for title in titles {
+            if let Element::Paragraph(p) = &mut elements[title] {
+                elements[title] = Element::Heading(Heading {
+                    level: 1,
+                    content: std::mem::take(&mut p.content),
+                    page_break_before: p.page_break_before,
+                    ..Default::default()
+                });
+            }
+        }
+    }
 }
 
 /// Whether a paragraph with this text names a table or a figure.
