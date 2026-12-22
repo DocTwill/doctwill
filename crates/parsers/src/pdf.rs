@@ -593,6 +593,7 @@ struct View {
     text: String,
     /// The text comes without Markdown inference.
     plain: bool,
+    raised: Option<std::sync::Arc<doctwill_pdf::extractors::raised::Scripts>>,
 }
 
 impl View {
@@ -600,6 +601,7 @@ impl View {
         let declared = pdf.page_media_box(i).map_err(invalid)?;
         let media = declared.unwrap_or(PdfDocument::LETTER);
         let (mut spans, side, drawings) = pdf.page_layout(i).map_err(invalid)?;
+        let raised = pdf.raised_runs(i);
         let slanted = doctwill_pdf::layout::slanted_lines(side);
         let points = super::pdf_points::mend(pdf, i, &mut spans);
         let size = (media.2 - media.0, media.3 - media.1);
@@ -630,6 +632,7 @@ impl View {
             regions,
             text,
             plain,
+            raised,
         })
     }
 }
@@ -915,6 +918,7 @@ fn write(
     let mut parts = super::pdf_parts::Parts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
+    let mut raised = super::pdf_raised::Raised::default();
     let mut secondary = super::pdf_evidence::Secondary::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
@@ -981,7 +985,9 @@ fn write(
             regions: early_regions,
             text: md,
             plain,
+            raised: runs,
         } = view(i)?;
+        raised.read(page, runs);
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);
@@ -1581,6 +1587,7 @@ fn write(
         out.field("unread_pages", unread);
     }
     super::pdf_ligatures::finish(&mut out.doc);
+    raised.mark(&mut out.doc, out.limits.max_output_bytes);
     plain_bars(&mut out.doc, &converted);
     Ok(())
 }

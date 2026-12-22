@@ -6,8 +6,11 @@ Chromium), some with the body's own size (groff, Ghostscript). WeasyPrint sets b
 half an em of their own size off the line, hardly smaller than the text. Labels, marks
 and icons set lower beside a word, the numbers of a scale set below each
 other, a digit set lower after a number and a piece of a longer word are no
-scripts.
+scripts. The words are compared without the marks of their height: those are
+the matter of test_pdf_raised.py.
 """
+
+import re
 
 import doctwill
 import pytest
@@ -75,7 +78,8 @@ def read(tmp_path, content, link=None):
             b"<</Type/Annot/Subtype/Link/Rect[%.3f %.3f %.3f %.3f]/Border[0 0 0]" % link
             + b"/A<</S/URI/URI(https://example.org/person/1)>>>>"
         )
-    return " ".join(doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content.split())
+    text = doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content
+    return " ".join(re.sub(r"</?su[bp]>", "", text).split())
 
 
 def moved(script_size, shift, body=12):

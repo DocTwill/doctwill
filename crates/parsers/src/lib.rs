@@ -62,6 +62,7 @@ mod pdf_lines;
 mod pdf_numbers;
 mod pdf_parts;
 mod pdf_points;
+mod pdf_raised;
 mod pdf_second;
 mod pdf_sheet;
 mod pdf_side;
