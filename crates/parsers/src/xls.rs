@@ -5,6 +5,8 @@
 //!
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
+#[path = "xls_charts.rs"]
+mod charts;
 #[path = "xls_notes.rs"]
 mod notes;
 use super::{
@@ -14,6 +16,7 @@ use super::{
     room::{self, Budget, End, Gauge},
     unseen::Unseen,
     visibility::left_out,
+    xls_book::plots::Plots,
     xls_pages::Page,
     xls_records::{Codes, Records, Shown, style},
 };
@@ -408,16 +411,18 @@ fn pictures(records: &Records, sections: &mut [Section]) {
     }
 }
 
-/// The sections that office_oxide makes of a workbook: one for each sheet, in their order, and
-/// behind them one with the texts of all charts.
+/// The sections that office_oxide makes of a workbook: one for each sheet, in their order.
 pub(super) struct Sheets<'a> {
     book: &'a XlsDocument,
     names: Vec<String>,
     records: Records,
     looks: Looks,
     budget: Budget,
-    /// For each sheet the notes that did not fit, and behind them the texts of charts.
+    /// For each sheet the notes and other texts that did not fit
     notes: BTreeMap<usize, (usize, room::Limit)>,
+    /// The workbook until the first chart is read, and then its charts.
+    file: Option<bytes::Bytes>,
+    plots: Option<Plots>,
     /// The first table of the sheet at hand, and the bytes of all notes that an index got.
     first: usize,
     heard: usize,
@@ -428,8 +433,19 @@ impl<'a> Sheets<'a> {
         out: &mut Builder,
         mut records: Records,
         book: &'a XlsDocument,
-        sections: &mut [Section],
+        file: Option<bytes::Bytes>,
+        sections: &mut Vec<Section>,
     ) -> Self {
+        // A last section holds the texts of all charts, each below a heading. They come with their
+        // charts. What it says about the whole workbook stays.
+        let texts = book.chart_text().len();
+        if texts > 0
+            && let Some(charts) = sections.pop()
+            && let Some(last) = sections.last_mut()
+        {
+            last.elements
+                .extend(charts.elements.into_iter().skip(2 * texts));
+        }
         if records.cut {
             lost(
                 out,
@@ -458,6 +474,8 @@ impl<'a> Sheets<'a> {
             looks: Looks::new(&mut records),
             budget: Budget::new(&out.limits),
             notes: BTreeMap::new(),
+            file,
+            plots: None,
             first: 0,
             heard: 0,
             records,
@@ -467,10 +485,9 @@ impl<'a> Sheets<'a> {
     /// Takes out of a section what its sheet hides, apart from its cells. False when nothing of the
     /// section may be told.
     pub fn strip(&self, out: &mut Builder, index: usize, section: &mut Section) -> bool {
-        if index >= self.book.sheets.len() {
-            self.charts(section);
+        let Some(sheet) = self.book.sheets.get(index) else {
             return !section.elements.is_empty();
-        }
+        };
         let shown = self.records.sheets.get(index);
         let Some((shown, true)) = shown.and_then(|shown| Some((shown, shown.open?))) else {
             match shown.and_then(|shown| shown.open) {
@@ -504,6 +521,9 @@ impl<'a> Sheets<'a> {
                 ),
             );
         }
+        // The texts of a sheet that is a chart itself come with that chart.
+        let texts = sheet.chart_text.len().min(section.elements.len());
+        section.elements.drain(..texts);
         section.elements.retain(|element| match element {
             Element::Table(_) => shown.unclear.is_none(),
             // See `Sheets::notes`.
@@ -517,25 +537,6 @@ impl<'a> Sheets<'a> {
             _ => true,
         });
         true
-    }
-
-    /// Takes out the texts of charts that nobody can see, each with the heading over it.
-    fn charts(&self, section: &mut Section) {
-        let seen = self.records.charts();
-        let mut heading = None;
-        for element in std::mem::take(&mut section.elements) {
-            match &element {
-                Element::Heading(_) => heading = Some(element),
-                Element::Paragraph(paragraph) => {
-                    let own = heading.take();
-                    if own.is_none() || plain(paragraph).is_some_and(|text| seen.contains(text)) {
-                        section.elements.extend(own);
-                        section.elements.push(element);
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 
     /// Writes the title of a sheet. False where there is no room for it, nor for the sheets behind.
@@ -552,7 +553,7 @@ impl<'a> Sheets<'a> {
         self.budget.lost.title(out, name, count.count(), write)
     }
 
-    /// Writes a text of a chart.
+    /// Writes something of a sheet that is no table.
     pub fn beside(
         &mut self,
         out: &mut Builder,
@@ -560,7 +561,6 @@ impl<'a> Sheets<'a> {
         write: impl FnOnce(&mut Builder) -> Result<()>,
     ) -> Result<()> {
         if let Some(limit) = room::whole(out, write)? {
-            let index = index.min(self.names.len());
             self.notes.entry(index).or_insert((0, limit)).0 += 1;
         }
         Ok(())
@@ -569,10 +569,8 @@ impl<'a> Sheets<'a> {
     /// Says what there was no room for.
     pub fn report(&mut self, out: &mut Builder) {
         for (index, (count, limit)) in std::mem::take(&mut self.notes) {
-            match self.names.get(index) {
-                Some(name) => room::missing(out, "note", &format!("sheet {name}"), count, limit),
-                None => room::missing(out, "text", "charts", count, limit),
-            }
+            let name = self.names.get(index).map_or("", String::as_str);
+            room::missing(out, "note", &format!("sheet {name}"), count, limit);
         }
         std::mem::take(&mut self.budget.lost).report(out);
     }
@@ -589,7 +587,10 @@ impl<'a> Sheets<'a> {
                 let behind = || {
                     let rows = sheets[index + 1..].iter().flat_map(|sheet| &sheet.rows);
                     let cells: usize = rows.map(|cells| cells.len() + 1).sum();
-                    let more = (index..sheets.len()).map(|i| records.captions(i).visible.len() + 1);
+                    // A chart can have a table of a thousand rows.
+                    let charts = |i| 1_000 * records.plotted(i).count();
+                    let texts = |i| records.captions(i).visible.len();
+                    let more = (index..sheets.len()).map(|i| texts(i) + charts(i) + 1);
                     // As many bytes as one of them takes in a file at least.
                     26 * (cells + more.sum::<usize>() - 1)
                 };

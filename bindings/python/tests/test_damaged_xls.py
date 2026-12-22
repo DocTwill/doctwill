@@ -391,7 +391,11 @@ def chart(name):
     return [
         (OBJECT, struct.pack("<HHHHH16x", 0x15, 0x12, 0x05, 9, 0)),
         (BOF, struct.pack("<HHHH", 0x0600, 0x0020, 0, 0)),
+        (0x1025, bytes(32)),
+        (0x1033, b""),
         (CHART_TEXT, b"\0\0" + bytes([len(name), 0]) + name.encode()),
+        (0x1027, struct.pack("<3H", 1, 0, 0)),
+        (0x1034, b""),
         (EOF, b""),
     ]
 

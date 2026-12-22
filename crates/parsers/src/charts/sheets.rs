@@ -2,7 +2,7 @@
 use super::{
     MAX_NESTING, child,
     concealed::{Lines, Workbook},
-    load, one_line, part_text, sentence,
+    load, one_line, part_text, read, sentence,
     tables::Chart,
 };
 use crate::{
@@ -45,6 +45,16 @@ struct Frame {
 }
 
 impl Frame {
+    /// Writes a chart in this place of a sheet. Gives the limit that leaves no room for it.
+    fn write(&self, out: &mut Builder, sheet: &str, chart: &Chart) -> Result<Option<room::Limit>> {
+        let source = Source::Sheet {
+            sheet: sheet.into(),
+            row: self.from.map(|(row, _)| row as usize + 1),
+        };
+        let place = self.place(sheet);
+        room::whole(out, |out| chart.emit(out, &source, Some(&place), None))
+    }
+
     /// The drawing and its cells in one phrase, such as `Chart 1, Sales!B2:H17.`
     fn place(&self, sheet: &str) -> String {
         let plain = sheet.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -105,6 +115,45 @@ fn frame(
         from: corner(anchor, "from"),
         to: corner(anchor, "to"),
     })
+}
+
+/// A chart of a workbook from before 2007 that shows, with the part that was made of its records.
+pub(crate) struct Old<'a> {
+    pub part: &'a str,
+    /// The texts that somebody put on it.
+    pub notes: Vec<String>,
+    /// The cells of its upper left and its lower right corner.
+    pub corners: [Option<(u32, u32)>; 2],
+    pub description: Option<&'a str>,
+}
+
+/// Writes such a chart. Gives the limit that leaves no room for it.
+pub(crate) fn old(
+    out: &mut Builder,
+    sheet: &str,
+    old: Old<'_>,
+    dates: DateSystem,
+    lines: &mut dyn Lines,
+) -> Result<Option<room::Limit>> {
+    let mut chart = match read(old.part, dates, lines) {
+        Ok(chart) => chart,
+        Err(error) => {
+            out.warn(format!("A chart on sheet {sheet} skipped: {error}"));
+            return Ok(None);
+        }
+    };
+    chart.notes = old.notes;
+    chart.blocks_told = true;
+    let frame = Frame {
+        part: String::new(),
+        name: "Chart".into(),
+        text: (old.description.filter(|text| written(text)))
+            .map(one_line)
+            .unwrap_or_default(),
+        from: old.corners[0],
+        to: old.corners[1],
+    };
+    frame.write(out, sheet, &chart)
 }
 
 impl<'a> Sheets<'a> {
@@ -188,13 +237,7 @@ impl<'a> Sheets<'a> {
             let Some(Some(chart)) = self.charts.get(&frame.part) else {
                 continue;
             };
-            let source = Source::Sheet {
-                sheet: sheet.into(),
-                row: frame.from.map(|(row, _)| row as usize + 1),
-            };
-            let place = frame.place(sheet);
-            let written = |out: &mut _| chart.emit(out, &source, Some(&place), None);
-            if let Some(limit) = room::whole(out, written)? {
+            if let Some(limit) = frame.write(out, sheet, chart)? {
                 lost.get_or_insert((0, limit)).0 += 1;
             }
         }

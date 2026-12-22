@@ -349,6 +349,8 @@ fn sources(series: &[Series]) -> String {
 pub(super) struct Chart {
     /// The part a slide's graphic frame points to, for matching its bounds.
     pub slide_part: Option<String>,
+    /// Whether its record tells which blocks it has, for a passage of its own.
+    pub blocks_told: bool,
     kinds: String,
     title: String,
     heading: String,
@@ -437,6 +439,7 @@ impl Chart {
         });
         Self {
             slide_part: None,
+            blocks_told: false,
             heading: heading(&plan.kinds, &plan.title),
             details: details.join(" "),
             sources: sources(&plan.series),
@@ -504,6 +507,8 @@ impl Chart {
             "series": self.series.take()});
         if let Some(part) = &self.slide_part {
             record["part"] = json!(part);
+        }
+        if self.blocks_told {
             record["start_block"] = json!(start);
             record["end_block"] = json!(out.doc.blocks.len());
         }

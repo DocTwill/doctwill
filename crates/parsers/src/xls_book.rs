@@ -9,6 +9,7 @@ mod charts;
 mod drawings;
 pub(crate) mod formulas;
 mod parts;
+pub(crate) mod plots;
 pub(crate) mod sheets;
 use super::{
     bands::Hiding,
@@ -50,6 +51,8 @@ pub struct Caps {
     pub annotations: usize,
     /// The bytes of all parts together.
     pub bytes: usize,
+    /// The points of each series of a chart.
+    pub points: usize,
 }
 
 /// Takes something from the room for what a file repeats: a name in many formulas, a text at many
@@ -104,16 +107,17 @@ struct Globals {
     lazy: bool,
     /// Excel 2 before version 2.1: each cell names its format, and there is no table of looks.
     direct: bool,
+    /// How many points of a series of a chart are read.
+    points: usize,
 }
 
 impl Globals {
-    /// `keep` tells whether charts may need the shared texts again.
+    /// `texts` takes the texts that cells share, and says whether charts may need them again.
     fn read(
         stream: &[u8],
         version: Version,
         caps: &Caps,
-        parts: &mut Parts,
-        keep: bool,
+        mut texts: Option<(&mut Parts, bool)>,
     ) -> Result<Self> {
         let old = version < Version::Five;
         let page = match version {
@@ -133,6 +137,7 @@ impl Globals {
             cut: false,
             lazy: false,
             direct: false,
+            points: caps.points,
         };
         let mut formats = 0;
         let mut at = 0;
@@ -204,7 +209,9 @@ impl Globals {
                 }
                 // SST
                 0x00fc if version == Version::Eight => {
-                    globals.shared(Pieces::new(stream, &mut at, data), parts, keep)?;
+                    if let Some((parts, keep)) = &mut texts {
+                        globals.shared(Pieces::new(stream, &mut at, data), parts, *keep)?;
+                    }
                 }
                 0x0018 | 0x0218 | 0x0017 | 0x0023 | 0x0223 | 0x01ae => {
                     let data = whole(stream, &mut at, data);
@@ -382,7 +389,7 @@ impl Globals {
 
 /// What a cell holds, and for a formula its last result.
 #[derive(Clone)]
-enum Value {
+pub(crate) enum Value {
     Number(f64),
     Shared(u32),
     Text(Box<str>),
@@ -1157,7 +1164,7 @@ pub fn read(bytes: &[u8], caps: &Caps, formulas: bool) -> Result<Book> {
     let sheets_with_charts = (0..records.sheets.len()).flat_map(|index| records.charts_on(index));
     let mut starts = sheets_with_charts.peekable();
     let keep = starts.peek().is_some();
-    let mut globals = Globals::read(&stream, version, caps, &mut parts, keep)?;
+    let mut globals = Globals::read(&stream, version, caps, Some((&mut parts, keep)))?;
     let (list, missing) = sheets(&records, &mut globals);
     if list.len() > caps.sheets {
         return Err(Error::Limit("max_sheets", caps.sheets));

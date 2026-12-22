@@ -164,6 +164,11 @@ impl Parts {
         }
     }
 
+    /// What was written, when it is no package.
+    pub fn alone(self) -> Vec<u8> {
+        self.bytes
+    }
+
     pub fn finish(mut self) -> Result<Vec<u8>> {
         self.check()?;
         let start = self.bytes.len();

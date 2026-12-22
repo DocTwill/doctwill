@@ -133,7 +133,6 @@ impl Art {
             self.said.insert(id, text);
         } else if !object.pictures.is_empty()
             || object.own.is_some()
-            || !object.texts.is_empty()
             || object.chart.is_some()
             || object.caption.present()
         {

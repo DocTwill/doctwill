@@ -240,8 +240,18 @@ struct Object {
     own: Option<Vec<u8>>,
     /// Where the records of its chart begin.
     chart: Option<usize>,
-    /// The title, the names of the axes and series of a chart.
-    texts: Vec<String>,
+}
+
+impl Object {
+    fn drawn(&self) -> Drawn<'_> {
+        Drawn {
+            corners: [self.corner, self.last],
+            hidden: self.hider.is_some(),
+            description: self.caption.description.as_deref(),
+            pictures: &self.pictures,
+            chart: self.chart,
+        }
+    }
 }
 
 /// The drawing of a sheet (MS-ODRAW 2.2.13). Its records run on from one MSODRAWING record to the
@@ -691,14 +701,6 @@ impl Shown {
                     }
                 }
                 EOF => break,
-                // SERIESTEXT
-                0x100d if depth > 0 => {
-                    if let (Some(&count), Some(flags)) = (data.get(2), data.get(3))
-                        && let Some(text) = characters(&data[4..], count.into(), flags & 1 != 0)
-                    {
-                        art.current.texts.push(text.trim().to_owned());
-                    }
-                }
                 _ if depth > 0 => {
                     if depth == 1
                         && let Some(chart) = &mut embedded
@@ -1238,12 +1240,19 @@ impl Records {
     /// The charts and pictures, each with its sheet and what keeps it from somebody who opens the
     /// sheet, if anything (`Shown::hider`).
     fn objects(&self) -> impl Iterator<Item = (usize, &Object, Option<usize>)> {
-        let (sheets, drawn) = (self.sheets.iter().enumerate(), !self.undrawn);
-        sheets.flat_map(move |(at, sheet)| {
+        (0..self.sheets.len()).flat_map(|at| {
+            let objects = self.objects_on(at);
+            objects.map(move |(object, hider)| (at, object, hider))
+        })
+    }
+
+    fn objects_on(&self, index: usize) -> impl Iterator<Item = (&Object, Option<usize>)> {
+        let (sheets, drawn) = (self.sheets.get(index).into_iter(), !self.undrawn);
+        sheets.flat_map(move |sheet| {
             let objects = sheet.objects.iter();
             objects.map(move |object| match drawn {
-                true => (at, object, sheet.hider(object)),
-                false => (at, object, Some(object.whole)),
+                true => (object, sheet.hider(object)),
+                false => (object, Some(object.whole)),
             })
         })
     }
@@ -1258,22 +1267,35 @@ impl Records {
         let objects = self.sheets.get(index).map(|sheet| &sheet.objects);
         let objects = objects.into_iter().flatten();
         let objects = objects.filter(|o| !o.pictures.is_empty() || o.chart.is_some());
-        objects.map(|object| Drawn {
-            corners: [object.corner, object.last],
-            hidden: object.hider.is_some(),
-            description: object.caption.description.as_deref(),
-            pictures: &object.pictures,
-            chart: object.chart,
-        })
+        objects.map(Object::drawn)
+    }
+
+    /// The charts that somebody who opens a sheet can see, and before them the sheet itself if it is
+    /// one.
+    pub fn plotted(&self, index: usize) -> impl Iterator<Item = Drawn<'_>> {
+        let own = self.own_chart(index).map(|chart| Drawn {
+            corners: [None, None],
+            hidden: false,
+            description: None,
+            pictures: &[],
+            chart: Some(chart),
+        });
+        let shown = self.objects_on(index).filter(|(_, hider)| hider.is_none());
+        let shown = shown.filter(|(object, _)| object.chart.is_some());
+        own.into_iter()
+            .chain(shown.map(|(object, _)| object.drawn()))
+    }
+
+    /// Where the records of a sheet begin that is a chart itself.
+    fn own_chart(&self, index: usize) -> Option<usize> {
+        let sheet = self.sheets.get(index)?;
+        (sheet.kind == Some(0x0020)).then_some(sheet.start)
     }
 
     /// Where the records of the charts of a sheet begin, for a sheet that is one its own first.
     pub fn charts_on(&self, index: usize) -> impl Iterator<Item = usize> {
-        let sheet = self.sheets.get(index);
-        let own = sheet.filter(|sheet| sheet.kind == Some(0x0020));
-        let own = own.map(|sheet| sheet.start);
-        own.into_iter()
-            .chain(self.drawn(index).filter_map(|drawn| drawn.chart))
+        let drawn = self.drawn(index).filter_map(|drawn| drawn.chart);
+        self.own_chart(index).into_iter().chain(drawn)
     }
 
     fn entries(&self) -> impl Iterator<Item = &[u8]> {
@@ -1298,13 +1320,6 @@ impl Records {
             Some((sheet, (*own.get(number.checked_sub(self.shared + 1)?)?)?))
         });
         shown.collect()
-    }
-
-    /// The texts of the charts that somebody can see.
-    pub fn charts(&self) -> HashSet<&str> {
-        let shown = self.objects().filter(|(.., hider)| hider.is_none());
-        let texts = shown.flat_map(|(_, object, _)| &object.texts);
-        texts.map(String::as_str).collect()
     }
 
     /// How many drawings with a picture do not show on a sheet that does. A hidden group counts
@@ -1694,9 +1709,8 @@ mod tests {
         [drawing, words(0x005d, [21, 18])].concat()
     }
 
-    fn chart(name: &str) -> Vec<u8> {
-        let text = [&[0, 0, name.len() as u8, 0], name.as_bytes()].concat();
-        [bof(0x0020), entry(0x100d, &text), entry(EOF, &[])].concat()
+    fn chart() -> Vec<u8> {
+        [bof(0x0020), entry(EOF, &[])].concat()
     }
 
     #[test]
@@ -1706,25 +1720,27 @@ mod tests {
         let stays = [2, 1, 0, 2, 0, 3, 9, 6, 0];
         let picture = |number| (0x4104, number);
         let objects = [
-            [shape(moves, &[]), chart("moves")].concat(),
-            [shape(stays, &[]), chart("stays")].concat(),
-            [shape(stays, &[(0x03bf, 0x0002_0002)]), chart("closed")].concat(),
+            [shape(moves, &[]), chart()].concat(),
+            [shape(stays, &[]), chart()].concat(),
+            [shape(stays, &[(0x03bf, 0x0002_0002)]), chart()].concat(),
             shape(moves, &[picture(1)]),
             shape(stays, &[picture(2), (0x4186, 3)]),
             // Its place is not known.
-            [words(0x005d, [21, 18]), chart("somewhere")].concat(),
+            [words(0x005d, [21, 18]), chart()].concat(),
         ]
         .concat();
         let read = |state: u8, records: &[Vec<u8>]| {
             let records = [&[bof(0x0010)], records, &[objects.clone(), entry(EOF, &[])]].concat();
             let records = Records::read(&workbook(&[], &[(state, records)]), false);
-            let mut texts: Vec<_> = records.charts().into_iter().map(str::to_owned).collect();
-            texts.sort();
+            let charts: Vec<_> = records.plotted(0).map(|drawn| drawn.chart).collect();
+            let names = (records.charts_on(0)).zip(["moves", "stays", "closed", "somewhere"]);
+            let names = names.filter(|(start, _)| charts.contains(&Some(*start)));
+            let names: Vec<_> = names.map(|(_, name)| name).collect();
             let shown = records.objects().filter(|(.., hider)| hider.is_none());
             let pictures: Vec<_> = shown.flat_map(|(_, o, _)| o.pictures.clone()).collect();
-            (texts.join(" "), pictures, records.unseen())
+            (names.join(" "), pictures, records.unseen())
         };
-        let all = ("moves somewhere stays".to_owned(), vec![1, 2, 3], 0);
+        let all = ("moves stays somewhere".to_owned(), vec![1, 2, 3], 0);
         let some = ("stays".to_owned(), vec![2, 3], 1);
         assert_eq!(read(0, &[]), all);
         // What stands on a hidden sheet counts with it.
@@ -1747,7 +1763,7 @@ mod tests {
     fn a_workbook_can_hide_all_its_charts_and_pictures() {
         let stays = [2, 1, 0, 2, 0, 3, 9, 6, 0];
         let objects = [
-            [shape(stays, &[]), chart("a chart")].concat(),
+            [shape(stays, &[]), chart()].concat(),
             shape(stays, &[(0x4104, 1)]),
             entry(EOF, &[]),
         ]
@@ -1768,7 +1784,7 @@ mod tests {
                 .objects()
                 .filter(|(_, object, hider)| hider.is_none() && object.pictures == [1]);
             assert_eq!(pictures.count(), usize::from(shows), "{says:?}");
-            assert_eq!(records.charts().contains("a chart"), shows, "{says:?}");
+            assert_eq!(records.plotted(0).count(), usize::from(shows), "{says:?}");
             assert_eq!(records.unseen(), usize::from(!shows), "{says:?}");
             assert_eq!(records.unsure, unsure, "{says:?}");
         }
