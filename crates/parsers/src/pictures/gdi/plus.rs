@@ -135,6 +135,7 @@ pub(super) fn play(d: &mut Drawing<'_>, data: &[u8]) -> Result<()> {
                             wide: true,
                             flags: 0,
                             area: None,
+                            upright: false,
                             advances: Vec::new(),
                         },
                         k,

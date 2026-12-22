@@ -56,6 +56,7 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
     let mut pos = start + 18;
     let mut window = Point::zero();
     let mut extent = Point::zero();
+    let mut scaled = false;
     while pos < bytes.len() {
         let n = (file.dword(pos)? as usize)
             .checked_mul(2)
@@ -72,6 +73,9 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
             return Err(Error::Limit("max_blocks", limits.max_blocks));
         }
         records.push((k, args));
+        if k == 0x0103 {
+            scaled |= args.word(0).is_ok_and(|mode| matches!(mode, 7 | 8));
+        }
         if k == 0x020b {
             window = args.reverse(0)?;
         }
@@ -101,6 +105,13 @@ fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
         )
     };
     let rect = bounds(first, end)?;
+    // Without a header the window tells the size, and its axes may point up or to the left where
+    // the file asks for a mode that has such axes.
+    let first = if placeable || !scaled {
+        first
+    } else {
+        Point::from_xy(rect.left(), rect.top())
+    };
     if units == 0. {
         return Err(short());
     }
@@ -237,6 +248,7 @@ impl Drawing<'_> {
                         area,
                         wide: false,
                         advances,
+                        upright: true,
                     },
                     k,
                 )?;

@@ -214,9 +214,32 @@ pub(super) struct Text<'a> {
     pub flags: u32,
     pub advances: Vec<Point>,
     pub area: Option<Rect>,
+    /// Its letters stay upright whichever way the axes of the drawing point. Only the advanced
+    /// mode of an EMF record mirrors them.
+    pub upright: bool,
 }
 
 impl Text<'_> {
+    /// How its letters are turned and scaled. GDI writes them upright and to the right, and where
+    /// one axis points the other way it turns them the other way round.
+    pub(super) fn stands(&self, angle: f32, t: Transform) -> (f32, Transform) {
+        if !self.upright || t.kx != 0. || t.ky != 0. {
+            return (angle, t);
+        }
+        let angle = if t.sx * t.sy < 0. { -angle } else { angle };
+        let (sx, sy) = (t.sx.abs(), t.sy.abs());
+        (angle, Transform { sx, sy, ..t })
+    }
+    /// Where its letters end that are so long, from where they start.
+    pub(super) fn end(&self, long: Point, angle: f32, t: Transform) -> Point {
+        let mut end = long;
+        Transform::from_rotate(angle).map_point(&mut end);
+        if self.upright && t.kx == 0. && t.ky == 0. && t.sx < 0. {
+            // To the right all the same.
+            end = Point::from_xy(-end.x, -end.y);
+        }
+        end
+    }
     fn letters(&self, charset: u8) -> String {
         if self.flags & 0x10 != 0 {
             String::new()
@@ -429,12 +452,12 @@ impl Drawing<'_> {
         } else {
             text.at
         };
-        let mut rotation = Transform::from_rotate(font.angle);
         if align & 1 != 0 {
-            let mut end = advance;
-            rotation.map_point(&mut end);
+            let end = text.end(advance, font.angle, matrix);
             self.dc.current = Point::from_xy(at.x + end.x, at.y + end.y);
         }
+        let (angle, mut local) = text.stands(font.angle, matrix);
+        let mut rotation = Transform::from_rotate(angle);
         let dx = match align & 6 {
             2 => -advance.x,
             6 => -advance.x * 0.5,
@@ -449,7 +472,6 @@ impl Drawing<'_> {
         };
         rotation = rotation.pre_translate(dx, dy);
         matrix.map_point(&mut at);
-        let mut local = matrix;
         local.tx = at.x;
         local.ty = at.y;
         let t = rotation.post_concat(local);

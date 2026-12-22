@@ -414,6 +414,7 @@ impl Drawing<'_> {
                         wide,
                         advances,
                         area,
+                        upright: r.dword(24)? != 2,
                     },
                     k,
                 )?;
