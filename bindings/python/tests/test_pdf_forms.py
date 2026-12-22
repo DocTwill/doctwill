@@ -511,3 +511,24 @@ def test_a_note_stays_apart_from_the_field_before_it(tmp_path):
     look_of_field = look("BT /F 10 Tf 2 4 Td (Place: Athens) Tj ET", 64)
     read = " ".join(lines(form(tmp_path / "note.pdf", [HEAD], fields, more={60: look_of_field})))
     assert "Place: Athens Number: 258" in read
+
+
+def test_the_word_behind_a_printed_box_goes_on_in_its_line(tmp_path):
+    """The blank behind the sign of a box can reach over the next word, as in the files of Word."""
+    draw = "".join(f"72 {y} 300 .8 re f " for y in (600, 620, 640))
+    draw += "".join(f"{x} 600 .8 40.8 re f " for x in (72, 200, 372))
+    for x, y, font, word in [
+        (76, 626, "/F 10 Tf 0 Tw", "Name"),
+        (204, 626, "/F 10 Tf 0 Tw", "Post"),
+        (76, 606, "/F 10 Tf 0 Tw", "Hanne Solheim"),
+        (204, 606, "/F 10 Tf 0 Tw", "Clerk"),
+        (72, 500, "/F 10 Tf 0 Tw", "Do you work in this office? "),
+        (208, 500, "/Z 10 Tf 7 Tw", "o "),
+        (219, 500, "/F 10 Tf 0 Tw", "YES"),
+        (246, 500, "/Z 10 Tf 7 Tw", "o "),
+        (257, 500, "/F 10 Tf 0 Tw", "NO"),
+    ]:
+        draw += f"BT {font} {x} {y} Td ({word}) Tj ET\n"
+    boxes = [box(207, 498, "/AS/Off"), box(245, 498, "/AS/Yes")]
+    path = form(tmp_path / "printed.pdf", [], boxes, more={4: stream(draw.encode())})
+    assert "Do you work in this office? ☐ YES ☒ NO" in lines(path)

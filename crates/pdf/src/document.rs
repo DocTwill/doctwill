@@ -12179,6 +12179,14 @@ impl PdfDocument {
             if !span.rtl_keep_order && Self::stamp_hebrew_origins(span, &glyphs, line, start) {
                 continue;
             }
+            let cw = &span.char_widths;
+            let width_at = |i: usize| -> f32 {
+                if cw.len() == n {
+                    cw[i]
+                } else {
+                    span.bbox.width / n as f32
+                }
+            };
             let mut assigned: Vec<Option<f32>> = vec![None; n];
             let mut li = start;
             for (k, &g) in glyphs.iter().enumerate() {
@@ -12198,6 +12206,21 @@ impl PdfDocument {
                     }
                     j += 1;
                     steps += 1;
+                }
+                // Modified by DocTwill: a field gives the box that is printed below it a sign of its
+                // own. The page still has another one in the same place.
+                if assigned[k].is_none() && crate::extractors::forms::is_state(g) {
+                    let known = (0..k).rev().take(8).find_map(|i| Some((i, assigned[i]?)));
+                    let known = known.or((k <= 8).then_some((0, span.bbox.x)));
+                    let place = known.map(|(i, x)| x + (i..k).map(width_at).sum::<f32>());
+                    let there = |c: &&TextChar| {
+                        !c.char.is_whitespace()
+                            && place.is_some_and(|x| (c.origin_x - x).abs() < 0.25 * span.font_size)
+                    };
+                    if let Some(j) = line[li..].iter().take(6).position(there) {
+                        assigned[k] = Some(line[li + j].origin_x);
+                        li += j + 1;
+                    }
                 }
             }
 
@@ -12220,14 +12243,6 @@ impl PdfDocument {
             // between them; if there is no preceding anchor, walk back from the
             // nearest following one. Over the short spans between anchors the
             // cumulative drift these interpolations reintroduce is sub-point.
-            let cw = &span.char_widths;
-            let width_at = |i: usize| -> f32 {
-                if cw.len() == n {
-                    cw[i]
-                } else {
-                    span.bbox.width / n as f32
-                }
-            };
             let mut offs = vec![0.0f32; n];
             // forward pass from preceding anchors
             let mut last: Option<(usize, f32)> = None;

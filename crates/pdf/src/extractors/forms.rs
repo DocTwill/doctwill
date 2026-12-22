@@ -67,6 +67,11 @@ fn is_box(c: char) -> bool {
     )
 }
 
+/// Whether this is a box to tick as the conversion writes them.
+pub(crate) fn is_state(c: char) -> bool {
+    matches!(c, TICKED | EMPTY)
+}
+
 /// Whether a text has a box to tick in it, as the conversion writes them. It asks for an answer or
 /// gives one, and is no title.
 pub fn has_box(text: &str) -> bool {
