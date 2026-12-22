@@ -9,6 +9,11 @@ use crate::pipeline::OrderedTextSpan;
 const BLANK: char = '\u{FDD0}';
 /// Dashes and stars that mark the items of a list inside another one.
 const SIGNS: [char; 8] = ['–', '—', '-', '−', '*', '∗', '·', '⋅'];
+/// The dot, squares, arrow, tick and diamonds of the fonts Symbol and Wingdings.
+const SYMBOLS: [char; 12] = [
+    '\u{f0b7}', '\u{f0a7}', '\u{f0d8}', '\u{f0fc}', '\u{f076}', '\u{f06c}', '\u{f06e}', '\u{f06f}',
+    '\u{f071}', '\u{f075}', '\u{f0a8}', '\u{f09f}',
+];
 /// How many spans above and below a marker can hold the next one like it.
 const NEAR: usize = 200;
 
@@ -288,14 +293,13 @@ pub(super) fn number(spans: &[&OrderedTextSpan], at: usize) -> bool {
     near(spans, at).any(|other| text_at(other).is_some_and(|y| (x - y).abs() < close))
 }
 
-/// Whether a text begins with the sign of an item. Many symbol fonts give theirs a code for private
-/// use, and some of them give all of their letters such a code.
+/// Whether a text begins with the sign of an item. Some symbol fonts give theirs a code for private
+/// use. Other signs with such a code are pictures, as that of a telephone before a title.
 pub(super) fn signed(text: &str) -> bool {
-    let private = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
     let mut letters = text.trim_start().chars();
     let (sign, next) = (letters.next(), letters.next());
     super::starts_with_bullet(text)
-        || sign.is_some_and(private) && next.is_none_or(|c| !private(c))
+        || sign.is_some_and(|c| SYMBOLS.contains(&c))
         || sign.is_some_and(|c| SIGNS.contains(&c)) && next.is_none_or(char::is_whitespace)
 }
 

@@ -284,6 +284,19 @@ def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
     assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
 
 
+@pytest.mark.parametrize("sign, kept", [("f095", True), ("f0b7", False)], ids=["telephone", "dot"])
+def test_a_picture_before_a_title_is_no_sign_of_an_item(tmp_path, sign, kept):
+    font = composite(extra=b"/ToUnicode 7 0 R")
+    picture = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <%s>\nendbfchar" % sign.encode(), width=2))}
+    shown = b"/Ink 16 Tf <0041> Tj 24 0 Td /Plain 16 Tf (Ways to Reach the Harbour) Tj /Plain 9 Tf -24 -30 Td"
+    shown += b"".join(
+        b" (%s) Tj 0 -11 Td" % line
+        for line in [b"The office of the harbour is open on every day of the week,"] * 3
+    )
+    plain(tmp_path / "a.pdf", font, shown, picture)
+    assert ("# Ways to Reach the Harbour" in "\n\n".join(blocks(tmp_path))) == kept
+
+
 @pytest.mark.parametrize("cut", [False, True], ids=["whole", "torn"])
 def test_a_title_is_a_heading_with_all_of_its_lines_or_with_none(tmp_path, cut):
     # The first letter of a line can be painted alone.
