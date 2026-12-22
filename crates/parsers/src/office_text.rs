@@ -277,10 +277,6 @@ impl Writer {
         {
             note.content = waiting.content;
         }
-        if note.marker.is_none() && self.shown.deleted_only[usize::from(endnote)].contains(&note.id)
-        {
-            return String::new();
-        }
         let body = note.content.iter_mut().map(|e| self.markdown(e));
         let body: Vec<_> = body.filter(|text| !text.trim().is_empty()).collect();
         if body.is_empty() {
@@ -339,7 +335,7 @@ impl Writer {
 }
 
 /// The shared reader gives a comment as an endnote with this label.
-fn is_comment(note: &Note) -> bool {
+pub(super) fn is_comment(note: &Note) -> bool {
     note.marker
         .as_deref()
         .is_some_and(|label| label == "Comment" || label.starts_with("Comment ("))

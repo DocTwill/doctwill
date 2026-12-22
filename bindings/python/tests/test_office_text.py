@@ -514,6 +514,120 @@ def test_notes_of_lists_and_tables_keep_to_their_item_and_table():
     ]
 
 
+def test_notes_and_comments_that_word_does_not_show_are_withheld_and_counted(tmp_path):
+    """Files keep notes and comments after the text that referred to them is gone, or with text that is
+    deleted or hidden. Word shows none of them. Every word that must not come out contains LEAK."""
+    hide = "<w:vanish/>"
+    quiet = f'<w:style w:type="paragraph" w:styleId="Quiet"><w:rPr>{hide}</w:rPr></w:style>'
+
+    def mark(kind, number, look=""):
+        return f'<w:r><w:rPr>{look}</w:rPr><w:{kind}Reference w:id="{number}"/></w:r>'
+
+    def about(number, words, look=""):
+        begin, end = (f'<w:commentRange{side} w:id="{number}"/>' for side in ("Start", "End"))
+        return begin + words + end + mark("comment", number, look)
+
+    def deleted(content):
+        return f'<w:del w:id="90" w:author="a" w:date="2024-01-01T00:00:00Z">{content}</w:del>'
+
+    # Word 97 hides the mark of every comment, and shows the comment.
+    mark97 = '<w:rStyle w:val="Mark"/>' + hide
+    row = '<w:tr><w:trPr>{}</w:trPr><w:tc><w:tcPr><w:tcW w:w="900" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>'.format
+    body = (
+        paragraph(run("Shown") + mark("footnote", 1) + mark("footnote", 2, hide) + mark("endnote", 1))
+        + paragraph(run("Again") + mark("footnote", 5, hide) + mark("footnote", 5))
+        + paragraph(run("Cut") + deleted(mark("footnote", 4) + mark("comment", 4)))
+        + paragraph(about(1, run("old"), mark97) + about(2, run("LEAKwords", hide)) + run(" end"))
+        + paragraph(about(7, run("LEAKstyle")), '<w:pStyle w:val="Quiet"/>')
+        + "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>"
+        + row("", paragraph("Row"))
+        + row('<w:del w:id="91" w:author="a"/>', paragraph(about(8, run("LEAKrow"))))
+        + "</w:tbl>"
+        + paragraph("Last.")
+    )
+    inside = {1: "SEENnote", 2: "LEAKhidden", 3: "LEAKalone", 4: "LEAKgone", 5: "SEENtwice"}
+    remarks = {
+        1: "SEENold",
+        2: "LEAKon",
+        3: "LEAKalone",
+        4: "LEAKgone",
+        5: "SEENin",
+        6: "LEAKin",
+        7: "LEAKon",
+        8: "LEAKgone",
+        9: "LEAKgone",
+    }
+    more = {1: about(5, run(" with")) + deleted(mark("comment", 9)), 3: about(6, run(" with"))}
+    data = word(
+        body,
+        styles=quiet,
+        footnotes="".join(
+            NOTE("footnote", i, "", paragraph(run(text) + more.get(i, ""))) for i, text in inside.items()
+        ),
+        # An empty one that nothing refers to hides nothing.
+        endnotes="".join(
+            NOTE("endnote", i, "", paragraph(text)) for i, text in ((1, "SEENend"), (2, "LEAKend"), (3, " "))
+        ),
+        comments="".join(NOTE("comment", i, "", paragraph(text)) for i, text in remarks.items()),
+    )
+    doc = read(data)
+    assert "Cut\n\nold end\n\n**Comment:** SEENold\n\n" in doc.content
+    assert "[^1]: SEENnote with\n\n**Comment:** SEENin\n\n" in doc.content
+    # Text that the document deletes is not hidden, nor are its notes.
+    assert doc.metadata["hidden_content"] == {"text": 2, "notes": 3, "comments": 5}
+    file = tmp_path / "notes.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file)
+    passages = "\n".join(chunk["text"] for chunk in result.chunks)
+    units = "\n".join(text for text, _ in result.records())
+    for view in (doc.content, passages, units):
+        assert "LEAK" not in view
+        assert all(word in view for word in ("SEENnote", "SEENtwice", "SEENend", "SEENold", "SEENin"))
+
+
+def test_the_mark_of_a_comment_outlives_an_equation_and_a_paragraph_that_is_gone():
+    def symbol(text, look="", more=""):
+        return f"<m:r>{f'<w:rPr>{look}</w:rPr>' if look else ''}{f'<m:t>{text}</m:t>' if text else ''}{more}</m:r>"
+
+    def equation(*runs):
+        math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        return f"<m:oMath {math}>{''.join(runs)}</m:oMath>"
+
+    def mark(number):
+        return f'<w:commentReference w:id="{number}"/>'
+
+    hide = "<w:vanish/>"
+    gone = '<w:pPr><w:rPr><w:del w:id="90" w:author="a"/></w:rPr></w:pPr>'
+    cut = '<w:del w:id="91" w:author="a"><w:r><w:delText>LEAK</w:delText></w:r></w:del>'
+    body = (
+        # Word writes the mark of a comment on an equation into the equation.
+        paragraph(run("Let ") + equation(symbol("a=b"), symbol("", "", mark(1))) + run(" hold."))
+        + paragraph(run("Then ") + equation(symbol("c"), symbol("LEAK", hide), symbol("", hide, mark(2))))
+        # What is left of a deleted paragraph stands in the next one, or alone at the end.
+        + f"<w:p>{gone}{reference('comment', 3)}{cut}</w:p>"
+        + paragraph("After it.")
+        + f"<w:p>{gone}{reference('comment', 4)}{cut}</w:p><w:p/>"
+    )
+    words = {1: "Always?", 2: "LEAK", 3: "Why?", 4: "And this?"}
+    doc = read(word(body, comments="".join(NOTE("comment", i, "", paragraph(t)) for i, t in words.items())))
+    assert doc.content.split("\n\n") == [
+        "Let a=b hold.",
+        "**Comment:** Always?",
+        "Then c",
+        "After it.",
+        "**Comment:** Why?",
+        "**Comment:** And this?",
+    ]
+    assert doc.metadata["hidden_content"]["comments"] == 1
+
+
+def test_a_note_stays_where_the_ids_of_a_file_do_not_fit_together():
+    # The text refers to a note that is not there, so the one that nothing refers to can be the one it means.
+    note = NOTE("footnote", 40, "", paragraph("Without tax."))
+    doc = read(word(paragraph(run("Forty euros") + reference("footnote", 4)), footnotes=note))
+    assert doc.content.endswith("]: Without tax.") and "hidden_content" not in doc.metadata
+
+
 def notes_of(body, settings="", footnotes=(), endnotes=()):
     """The lines of a document with the given notes, as (id, text) pairs."""
     note = '<w:{0} w:id="{1}"><w:p><w:r><w:{0}Ref/></w:r>{2}</w:p></w:{0}>'.format
@@ -1025,7 +1139,8 @@ def test_hidden_defaults_count_runs_without_exposing_their_words():
 
 def test_hidden_text_of_notes_and_comments_is_counted_as_in_the_body():
     hidden, off = "<w:vanish/>", '<w:vanish w:val="0"/>'
-    body = paragraph(run("Claim") + reference("footnote", 1) + reference("endnote", 1))
+    marks = [reference(kind, 1) for kind in ("footnote", "endnote", "comment")]
+    body = paragraph(run("Claim") + "".join(marks))
 
     def note(kind, content, more=""):
         return f'<w:{kind} w:id="1"{more}><w:p>{content}</w:p></w:{kind}>'

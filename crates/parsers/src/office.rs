@@ -529,6 +529,11 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = document.to_ir();
+    if let Some(doc) = document.as_docx() {
+        let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
+        crate::visibility::left_out(out, "notes", notes);
+        crate::visibility::left_out(out, "comments", comments);
+    }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));
     if skipped && !session.settled && salvage::fresh(out, session) {

@@ -96,6 +96,10 @@ pub(super) fn prepare(
     rewritten |= joined.is_some();
     let xml = joined.unwrap_or(xml);
     let notes = crate::word_pictures::notes(package, &mut found.pictures, &mut found.lost);
+    let mut referred = notes::Ids::default();
+    if !notes.is_empty() {
+        notes::refer(&xml, &mut referred);
+    }
     let mut parts = HashMap::new();
     for (name, xml, cut) in notes {
         let edited = !cut.is_empty();
@@ -122,6 +126,7 @@ pub(super) fn prepare(
             package::splice(&xml, links)
         };
         super::marks::join(&xml, &mut found.hidden);
+        notes::refer(&xml, &mut referred);
         if changed {
             parts.insert(name, xml);
         }
@@ -161,7 +166,7 @@ pub(super) fn prepare(
     let numbers = numbering::markers(package, &xml, available - used, skipped, &mut parts)?;
     edits.extend(numbers.ok_or_else(exceeded)?);
     // Only notes need the settings. Without them, marks take their defaults.
-    if xml.contains("noteReference") || content.deleted_notes.iter().any(|s| !s.is_empty()) {
+    if notes::any(&xml) || content.deleted_notes.iter().any(|s| !s.is_empty()) {
         const SETTINGS: &str = "word/settings.xml";
         let settings = match package::text(package, SETTINGS) {
             Ok(settings) => settings,
@@ -179,6 +184,8 @@ pub(super) fn prepare(
         found.marks = shown;
         edits.extend(custom);
     }
+    found.marks.referred = Some(referred);
+    edits.extend(notes::comment_marks(&xml));
     edits.extend(nested_links(&xml));
     // No one reads, extracts or describes a picture that the document hides.
     edits.extend(crate::word_pictures::hidden(
