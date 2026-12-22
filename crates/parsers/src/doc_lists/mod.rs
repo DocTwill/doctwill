@@ -4,6 +4,7 @@
 //! marks in logical order, then put the labels on the existing IR so its
 //! text, links, source positions and other formatting are preserved.
 mod dense;
+mod forms;
 mod levels;
 mod notes;
 mod pictures;
@@ -35,6 +36,7 @@ pub(super) struct Labels {
     title_pages: Vec<bool>,
     symbols: symbols::Symbols,
     notes: notes::Notes,
+    forms: forms::Forms,
 }
 
 #[derive(Default)]
@@ -120,6 +122,8 @@ impl Labels {
         self.skipped = numbered && lists.is_none();
         let mut anchors = pictures::Anchors::default();
         let data = file.open_stream("Data").unwrap_or_default();
+        self.forms = forms::Forms::mark(&mut doc, &table, &data).unwrap_or_default();
+        let expanded = expanded || self.forms.any();
         let complete = records::paragraphs(
             &mut doc,
             &table,
@@ -238,6 +242,7 @@ impl Labels {
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder) -> Marks {
         self.symbols.show(ir);
+        self.forms.show(ir);
         self.pictures.strip(ir, out);
         let marks = self.notes.place(ir);
         let mut slots: [Slots<'_>; 7] = Default::default();
@@ -286,6 +291,34 @@ impl Labels {
         }
         marks
     }
+}
+
+/// Call `f` with each text of the document.
+fn texts(ir: &mut DocumentIR, f: &mut impl FnMut(&mut String)) {
+    ir.metadata.title.iter_mut().for_each(&mut *f);
+    let mut paragraph = |content: &mut Vec<InlineContent>| {
+        for item in content {
+            if let InlineContent::Text(span) = item {
+                f(&mut span.text);
+            }
+        }
+    };
+    for section in &mut ir.sections {
+        contents(&mut section.elements, &mut paragraph);
+        let margins = [
+            &mut section.header,
+            &mut section.footer,
+            &mut section.first_page_header,
+            &mut section.first_page_footer,
+            &mut section.even_page_header,
+            &mut section.even_page_footer,
+        ];
+        for margin in margins.into_iter().flatten() {
+            contents(&mut margin.content, &mut paragraph);
+        }
+    }
+    let titles = ir.sections.iter_mut().map(|section| &mut section.title);
+    titles.flatten().for_each(f);
 }
 
 /// Call `f` with the content of each paragraph and heading in `elements`, in their order.

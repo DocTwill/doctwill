@@ -24,8 +24,8 @@ def symbol(font, code):
     return struct.pack("<HHH", 0x6A09, font, code)
 
 
-def word_97(stories, fonts=(), wide=False, tables=()):
-    """`stories` holds the runs of each story, (text, properties), and `tables` more of the table stream."""
+def word_97(stories, fonts=(), wide=False, tables=(), data=b""):
+    """`stories` holds the runs of each story, (text, properties), `tables` more of the table stream."""
     runs = [run for at in range(BODY, HEADER_BOXES + 1, 4) for run in stories.get(at, [])]
     if len(stories) > 1:
         runs.append(("\r", b""))
@@ -48,16 +48,17 @@ def word_97(stories, fonts=(), wide=False, tables=()):
     body += bytes(-len(body) % 512)
     names = [bytes(39) + name.encode("utf-16-le") + bytes(2) for name in fonts]
     place = start if wide else 2 * start | 0x40000000
-    for at, data in [
+    for at, record in [
         (0xFA, struct.pack("<III", ends[0], ends[-1], (start + len(body)) // 512)),
         (0x112, struct.pack("<HH", len(names), 0) + b"".join(bytes([len(n)]) + n for n in names)),
         (0x1A2, struct.pack("<BIIIHIH", 2, 16, 0, len(text), 0, place, 0)),
         *tables,
     ]:
-        struct.pack_into("<II", head, at, len(table), len(data))
-        table += data
+        struct.pack_into("<II", head, at, len(table), len(record))
+        table += record
     text = bytes(head) + body + bytes(page)
-    return compound_file({"WordDocument": text.ljust(4096, b"\0"), "0Table": bytes(table).ljust(4096, b"\0")})
+    streams = {"WordDocument": text, "0Table": bytes(table), "Data": data}
+    return compound_file({name: text.ljust(4096, b"\0") for name, text in streams.items() if text})
 
 
 @pytest.mark.parametrize("wide", [False, True])
@@ -236,3 +237,84 @@ def test_references_of_a_word_97_file_that_name_the_next_character(tmp_path):
         "[^2]: With a licence.",
         "Nothing else.",
     ]
+
+
+class Form:
+    """The fields of an old form, with their data as Word stores them ([MS-DOC] 2.9.78)."""
+
+    def __init__(self):
+        self.data = b""
+
+    def field(self, kind, state=25, default=0, entries=(), properties=b"", end=""):
+        """The runs of a field that nobody changed when `state` is 25."""
+        number = {"FORMCHECKBOX": 1, "FORMDROPDOWN": 2}[kind]
+        texts = [struct.pack("<H", len(text)) + text.encode("utf-16-le") for text in entries]
+        data = struct.pack("<IHHH", 0xFFFFFFFF, number | state << 2, 0, 20)
+        data += struct.pack("<H", 2) + "Q1".encode("utf-16-le") + bytes(2)
+        data += struct.pack("<H", default) + bytes(5 * 4)
+        if number == 2:
+            data += struct.pack("<HHH", 0xFFFF, len(texts), 0) + b"".join(texts)
+        place = struct.pack("<HI", 0x6A03, len(self.data)) + struct.pack("<HB", 0x0806, 1)
+        self.data += struct.pack("<IH", 68 + len(data), 68) + bytes(62) + data
+        return [
+            (f"\x13 {kind} ", properties),
+            ("\x01", SPECIAL + place + properties),
+            (f"{end}\x15", properties),
+        ]
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_boxes_and_lists_of_an_old_word_form_show_their_state(tmp_path, wide):
+    form = Form()
+    colours = ["Rouge", "Un choix nettement plus long que le nom du champ", "Κόκκινο"]
+    body = [
+        ("Married: ", b""),
+        *form.field("FORMCHECKBOX", 1),
+        (" yes ", b""),
+        *form.field("FORMCHECKBOX", 0, default=1),
+        (" no ", b""),
+        *form.field("FORMCHECKBOX", default=1, end="\x14"),
+        (" not said.\r", b""),
+        ("Colours: ", b""),
+        *form.field("FORMDROPDOWN", 1, entries=colours),
+        (", ", b""),
+        *form.field("FORMDROPDOWN", default=2, entries=colours),
+        (" or ", b""),
+        *form.field("FORMDROPDOWN", entries=colours),
+        (", ", b""),
+        *form.field("FORMDROPDOWN", 7, entries=colours),
+        *form.field("FORMDROPDOWN"),
+        ("nothing else.\r", b""),
+    ]
+    remark = [*form.field("FORMCHECKBOX", 1), (" in a box.\r", b"")]
+    path = tmp_path / "form.doc"
+    path.write_bytes(word_97({BODY: body, BOXES: remark}, wide=wide, data=form.data))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == [
+        "Married: ☒ yes ☐ no ☒ not said.",
+        f"Colours: {colours[1]}, Κόκκινο or Rouge, nothing else.",
+        "☒ in a box.",
+    ]
+    for texts in (passages, units):
+        assert any("Married: ☒ yes ☐ no" in text for text in texts)
+        assert any(f"Colours: {colours[1]}, Κόκκινο or Rouge" in text for text in texts)
+
+
+def test_hidden_and_deleted_fields_of_an_old_word_form_stay_out(tmp_path):
+    form = Form()
+    body = [
+        ("SEEN one ", b""),
+        *form.field("FORMDROPDOWN", 0, entries=["LEAK a"], properties=HIDDEN),
+        *form.field("FORMDROPDOWN", 0, entries=["LEAK b"], properties=DELETED),
+        *form.field("FORMDROPDOWN", 0, entries=["SEEN two"]),
+        (".\r", b""),
+        *form.field("FORMCHECKBOX", 1, properties=HIDDEN),
+        ("LEAK c\r", HIDDEN),
+        ("SEEN three.\r", b""),
+    ]
+    path = tmp_path / "form.doc"
+    path.write_bytes(word_97({BODY: body}, data=form.data))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == ["SEEN one SEEN two.", "SEEN three."]
+    assert not [text for text in passages + units if "LEAK" in text or "☒" in text]
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 2}

@@ -456,9 +456,15 @@ impl Runs {
     }
 
     /// How many bytes from `fc` on have the same properties.
-    fn rest(&self, fc: u32) -> usize {
+    pub fn rest(&self, fc: u32) -> usize {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
         self.0.get(i).map_or(0, |run| (run.1 - fc) as usize)
+    }
+
+    /// Where the data of the field that this character belongs to stand in the Data stream.
+    pub fn place(&self, fc: u32) -> Option<u32> {
+        let run = self.at(fc);
+        run.location.filter(|_| run.binary == Some(true))
     }
 
     fn at(&self, fc: u32) -> Props {
@@ -827,7 +833,9 @@ pub(super) fn paragraphs(
                 instructions = 0;
                 continue;
             }
-            if check && instructions == 0 && (unit >= 32 || matches!(unit, 9 | 11 | 30)) {
+            // The shared reader hands on these control characters, which may stand in for text.
+            let text = matches!(unit, 6 | 9 | 11 | 15..=18 | 22..=30 | 32..);
+            if check && instructions == 0 && text {
                 let pos = fc as usize;
                 if let Some((range, _, _)) = spans.last_mut()
                     && j != 0

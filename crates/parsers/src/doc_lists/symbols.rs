@@ -4,10 +4,10 @@
 //! byte for a character, which has no room for the sign. So a control character stands in for it
 //! in the stream, and the sign takes its place in the finished document.
 use super::{
-    contents,
     records::{Runs, Text, part, take, word},
+    texts,
 };
-use office_oxide::{DocumentIR, ir::InlineContent};
+use office_oxide::DocumentIR;
 
 /// Control characters that mean nothing in Word and that the shared reader hands on.
 const FREE: [u8; 13] = [
@@ -103,35 +103,12 @@ impl Symbols {
             return;
         }
         let sign = |c| self.0.iter().find(|(stand, _)| *stand == c);
-        let show = |text: &mut String| {
+        texts(ir, &mut |text| {
             if text.contains(|c| sign(c).is_some()) {
                 let shown = text.chars().map(|c| sign(c).map_or(c, |(_, sign)| *sign));
                 *text = shown.collect();
             }
-        };
-        let mut paragraph = |content: &mut Vec<InlineContent>| {
-            for item in content {
-                if let InlineContent::Text(span) = item {
-                    show(&mut span.text);
-                }
-            }
-        };
-        ir.metadata.title.iter_mut().for_each(show);
-        for section in &mut ir.sections {
-            section.title.iter_mut().for_each(show);
-            contents(&mut section.elements, &mut paragraph);
-            let margins = [
-                &mut section.header,
-                &mut section.footer,
-                &mut section.first_page_header,
-                &mut section.first_page_footer,
-                &mut section.even_page_header,
-                &mut section.even_page_footer,
-            ];
-            for margin in margins.into_iter().flatten() {
-                contents(&mut margin.content, &mut paragraph);
-            }
-        }
+        });
     }
 }
 
