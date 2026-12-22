@@ -779,6 +779,13 @@ UNSEEN = {
         + _t(72, 600, "SEEN_halves")
         + "Q\n",
     ),
+    "picture data that begins like its end": (
+        "1 g q 0 g\nq 100 0 0 100 300 300 cm\nBI /W 2 /H 2 /BPC 8 /CS /G /F /A85 ID\n"
+        "EI)\nQ\nQ~>\nEI Q\n" + _t(72, 600, "SEEN_after") + "Q\n",
+        FORM,
+        "",
+        {6: _picture(200)},
+    ),
     "a scan on a white sheet over its text": (
         BODY + SHEET + "q 612 0 0 792 0 -0.4 cm /X1 Do Q\n",
         FORM,

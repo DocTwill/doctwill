@@ -786,17 +786,17 @@ fn forward_scan_ctm(data: &[u8], text_positions: &[usize]) -> Option<Vec<Prescan
                     // embedded inside the binary data is tolerated
                     // because the surrounding bytes are unlikely to
                     // be whitespace).
+                    let head = &data[i..len.min(i + 1024)];
+                    let entries = memchr::memmem::find(head, b"ID").unwrap_or(0);
+                    let ascii85 = in_ascii85(&head[..entries]);
                     let mut j = i;
                     while j + 1 < len {
-                        if data[j] == b'E' && data[j + 1] == b'I' {
-                            let before_ok = j == 0 || data[j - 1].is_ascii_whitespace();
-                            let after_ok = j + 2 >= len
-                                || data[j + 2].is_ascii_whitespace()
-                                || matches!(data[j + 2], b'(' | b'<' | b'[' | b'/' | b'%');
-                            if before_ok && after_ok {
-                                j += 2;
-                                break;
-                            }
+                        if data[j] == b'E'
+                            && data[j + 1] == b'I'
+                            && ends_inline_image(data, i, j, ascii85)
+                        {
+                            j += 2;
+                            break;
                         }
                         j += 1;
                     }
@@ -2501,20 +2501,19 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
         }
     }
 
+    let ascii85 = in_ascii85(&input[..input.len() - remaining.len()]);
+
     // Step 2: Skip whitespace after ID
     let (inp, _) = multispace0.parse(remaining)?;
     remaining = inp;
 
     // Step 3: Read binary image data until we find EI
     // EI must be preceded and followed by whitespace
-    let (_inp, data) = find_and_extract_image_data(remaining)?;
-    let data_len = data.len();
-    remaining = &remaining[data_len..];
+    let (_inp, end) = find_ei_operator(remaining, ascii85)?;
+    let data = remaining[..end].to_vec();
 
-    // Step 4: Skip past the EI operator
-    // Find EI preceded by whitespace and skip it
-    let (_inp, ei_pos) = find_ei_operator(remaining)?;
-    remaining = &remaining[ei_pos + 2..]; // Skip past whitespace and "EI"
+    // Step 4: Skip the whitespace behind the data and the EI operator
+    remaining = &remaining[end + 3..];
 
     // Step 5: Return the InlineImage operator
     Ok((
@@ -2526,16 +2525,34 @@ fn parse_inline_image(input: &[u8]) -> IResult<&[u8], Operator> {
     ))
 }
 
+/// Whether the entries of an inline image name the filter of ASCII85 data.
+pub(crate) fn in_ascii85(entries: &[u8]) -> bool {
+    let named = |name: &[u8]| memchr::memmem::find(entries, name).is_some();
+    named(b"/A85") || named(b"/ASCII85Decode")
+}
+
+/// Whether the `EI` at a place ends the data of an inline image, which begin
+/// at `start`. A line of ASCII85 data can begin with `EI`, and a bracket or a
+/// slash can follow it there: such data end behind their own mark.
+pub(crate) fn ends_inline_image(data: &[u8], start: usize, at: usize, ascii85: bool) -> bool {
+    let marked = || data[start..at].trim_ascii_end().ends_with(b"~>");
+    at > 0
+        && is_whitespace(data[at - 1])
+        && data.get(at + 2).is_none_or(|b| {
+            is_whitespace(*b) || is_whitespace_or_delimiter(*b) && (!ascii85 || marked())
+        })
+}
+
 /// Find the EI operator in the input, which must be preceded by whitespace.
 /// Returns the position of the whitespace before EI.
-fn find_ei_operator(input: &[u8]) -> IResult<&[u8], usize> {
+fn find_ei_operator(input: &[u8], ascii85: bool) -> IResult<&[u8], usize> {
     for i in 0..input.len().saturating_sub(2) {
         // Check if we have whitespace followed by "EI"
-        if is_whitespace(input[i]) && input.len() > i + 2 && &input[i + 1..i + 3] == b"EI" {
-            // Check that EI is followed by whitespace, end of stream, or another operator
-            if input.len() == i + 3 || is_whitespace_or_delimiter(input[i + 3]) {
-                return Ok((input, i));
-            }
+        if is_whitespace(input[i])
+            && &input[i + 1..i + 3] == b"EI"
+            && ends_inline_image(input, 0, i + 1, ascii85)
+        {
+            return Ok((input, i));
         }
     }
 
@@ -2543,12 +2560,6 @@ fn find_ei_operator(input: &[u8]) -> IResult<&[u8], usize> {
         input,
         nom::error::ErrorKind::Tag,
     )))
-}
-
-/// Extract image data up to (but not including) the whitespace before EI.
-fn find_and_extract_image_data(input: &[u8]) -> IResult<&[u8], Vec<u8>> {
-    let (inp, ei_pos) = find_ei_operator(input)?;
-    Ok((inp, input[..ei_pos].to_vec()))
 }
 
 /// Check if a byte is whitespace (null, tab, LF, FF, CR, space — PDF spec Table 1).

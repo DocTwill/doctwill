@@ -70,3 +70,58 @@ def test_names_and_addresses_keep_their_hyphens(tmp_path):
     )
     assert "Saxe-Coburg" in doc.content
     assert "example.org/decompo-sition" in doc.content
+
+
+def bold(path, lines, top=700, lead=13, size=11):
+    """Lines of runs, each a text in bold or not."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for i, runs in enumerate(lines):
+        x = 72
+        for text, heavy in runs:
+            font = "Times-Bold" if heavy else "Times-Roman"
+            canvas.setFont(font, size)
+            canvas.drawString(x, top - lead * i, text)
+            x += canvas.stringWidth(text, font, size)
+    canvas.save()
+    return doctwill.load(path).content
+
+
+BEFORE = "The members met in the hall of the town at nine in the morning and"
+AFTER = "All of them went home in the evening, when the lamps of the town were lit."
+
+
+def test_a_bold_sentence_over_several_lines_is_one_run(tmp_path):
+    text = bold(
+        tmp_path / "bold.pdf",
+        [
+            [(BEFORE, False)],
+            [("voted, ", False), ("that no gas of the decompo-", True)],
+            [("sition may leave the vessel before the end of the experi-", True)],
+            [("ment", True), (", and wrote it down in the book of the town.", False)],
+            [(AFTER, False)],
+        ],
+    )
+    run = "**that no gas of the decomposition may leave the vessel before the end of the experiment**"
+    assert run in text, text
+
+
+def test_a_plain_blank_between_bold_words_ends_no_run(tmp_path):
+    words = ["none", "of", "the", "rules", "of", "the", "house", "may", "change", "this", "year"]
+    runs = [part for word in words for part in ((word, True), (" ", False))]
+    text = bold(tmp_path / "blank.pdf", [[(BEFORE, False)], runs, [(AFTER, False)]])
+    assert "**none of the rules of the house may change this year**" in text, text
+
+
+def test_a_run_that_changes_its_style_at_the_end_of_a_line_ends_there(tmp_path):
+    text = bold(
+        tmp_path / "ends.pdf",
+        [
+            [("The first rule of the house is the one that all of them know by heart", True)],
+            [("and nobody has to read it out loud, " + "when the members meet again.", False)],
+            [(AFTER, False)],
+        ],
+    )
+    assert "know by heart**" in text, text
+    assert "**and nobody" not in text, text
