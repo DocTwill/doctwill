@@ -60,11 +60,22 @@ def test_short_lines_above_the_text_belong_to_the_title(tmp_path):
         runs(36, 770, (b"Research Article", 10, 0)),
         runs(36, 740, (TITLE, 18, 0)),
         runs(36, 718, (b"in the hills", 18, 0)),
-        runs(36, 690, body(b"Anna One of the Institute for the Water of the Hills and the Rivers and Berta Two")),
+        runs(
+            36,
+            690,
+            body(b"Anna One of the Institute for the Water of the Hills and the Rivers and Berta Two"),
+        ),
         runs(36, 675, body(b"of the Lakes")),
     ]
     text = read(tmp_path, *paper(*head)).replace("#", "").replace("*", "")
-    order = ["Research Article", "the lakes in the hills", "Berta Two of the Lakes", "line 0 says", "line 25", "Citation"]
+    order = [
+        "Research Article",
+        "the lakes in the hills",
+        "Berta Two of the Lakes",
+        "line 0 says",
+        "line 25",
+        "Citation",
+    ]
     assert in_order(text, order), text
 
 
@@ -78,7 +89,9 @@ def test_a_label_beside_the_title_is_no_part_of_it(tmp_path):
         runs(180, 690, body(b"Anna One and Berta Two")),
     ]
     text = read(tmp_path, *paper(*head)).replace("#", "").replace("*", "")
-    assert in_order(text, ["A paper about the water of small rivers and lakes", "Anna One", "line 25", "OPEN"]), text
+    assert in_order(
+        text, ["A paper about the water of small rivers and lakes", "Anna One", "line 25", "OPEN"]
+    ), text
 
 
 FIRST = [
@@ -101,7 +114,15 @@ def test_columns_of_text_are_no_side_column(tmp_path):
     left, middle, right = FIRST + numbered(34), numbered(34, 79), numbered(79, 107)
     page = [*column(36, 734, left), *column(216, 734, middle), *column(396, 734, right)]
     text = read(tmp_path, *page)
-    order = ["The study", "one of the rivers.", "number 0 of", "number 33 of", "number 34 of", "number 78 of", "number 79 of"]
+    order = [
+        "The study",
+        "one of the rivers.",
+        "number 0 of",
+        "number 33 of",
+        "number 34 of",
+        "number 78 of",
+        "number 79 of",
+    ]
     assert in_order(text, order), text
 
 
@@ -117,7 +138,13 @@ def test_a_side_column_beside_a_text_in_columns(tmp_path):
     page = [*head, *column(36, 734, SIDE, size=7, step=30)]
     page += [*column(170, 600, numbered(40)), *column(380, 600, numbered(40, 60))]
     text = read(tmp_path, *page).replace("#", "").replace("*", "")
-    order = [TITLE.decode(), *(f"{a.decode()}<sup>1</sup>" for a in names), "number 0 of", "number 39 of", "number 40 of"]
+    order = [
+        TITLE.decode(),
+        *(f"{a.decode()}<sup>1</sup>" for a in names),
+        "number 0 of",
+        "number 39 of",
+        "number 40 of",
+    ]
     assert in_order(text, [*order, "number 59 of", *(line.decode() for line in SIDE)]), text
     for k, name in enumerate(names):
         assert f"{name.decode()}<sup>1</sup> {names[k - 1].decode()}<sup>2</sup>" in text, text
@@ -127,4 +154,6 @@ def test_a_turned_strip_at_the_edge_says_nothing_about_the_columns(tmp_path):
     strip = b"BT /F1 9 Tf 0 1 -1 0 604 300 Tm (Journal of the Water of the Hills) Tj ET"
     left, right = FIRST + numbered(40), numbered(40, 92)
     text = read(tmp_path, strip, *column(36, 740, left), *column(292, 734, right))
-    assert in_order(text, ["The study", "one of the rivers.", "number 39 of", "number 40 of", "number 91 of"]), text
+    assert in_order(
+        text, ["The study", "one of the rivers.", "number 39 of", "number 40 of", "number 91 of"]
+    ), text

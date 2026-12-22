@@ -273,13 +273,13 @@ def test_a_heading_keeps_the_star_of_its_note_and_no_other(tmp_path, size, rise,
     page = canvas(path)
     text = page.beginText(72, 700)
     # Two looks in one line: the second run begins with a blank.
-    for font, size, rise, part in [
+    for font, points, off, part in [
         ("Helvetica-BoldOblique", 20, 0, "The Summer Book"),
         ("Helvetica-Bold", 20, 0, " by Ann Lee"),
         ("Helvetica-Bold", size, rise, "*"),
     ]:
-        text.setFont(font, size)
-        text.setRise(rise)
+        text.setFont(font, points)
+        text.setRise(off)
         text.textOut(part)
     text.setRise(0)
     page.drawText(text)
