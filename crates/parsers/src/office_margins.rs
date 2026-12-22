@@ -589,7 +589,7 @@ const AROUND: &str =
 
 /// Whether the text around the page numbers of a line holds no word but those
 /// of "Page 3 of 10".
-fn only_numbers(words: &str) -> bool {
+pub(crate) fn only_numbers(words: &str) -> bool {
     words
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

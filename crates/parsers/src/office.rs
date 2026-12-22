@@ -15,7 +15,7 @@ mod links;
 #[path = "office_main.rs"]
 pub(crate) mod main;
 #[path = "office_margins.rs"]
-mod margins;
+pub(crate) mod margins;
 #[path = "office_marks.rs"]
 mod marks;
 #[path = "office_math.rs"]
@@ -29,7 +29,7 @@ mod nesting;
 #[path = "office_notes.rs"]
 mod notes;
 #[path = "office_numbering.rs"]
-mod numbering;
+pub(crate) mod numbering;
 #[path = "office_opc.rs"]
 mod opc;
 #[path = "office_origins.rs"]
