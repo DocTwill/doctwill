@@ -11896,59 +11896,12 @@ impl PdfDocument {
             }
         }
 
-        // Tategaki (vertical writing) intercept. Pages whose majority of
-        // spans were emitted under WMode 1 (font /Encoding ends in -V or
-        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
-        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
-        // scramble vertical text; per-span wmode lets us route just those
-        // pages through a tategaki comparator while leaving every existing
-        // horizontal corpus untouched.
-        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
-        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
-            // See `crate::utils::sort_vertical_tategaki` for the
-            // column-clustering algorithm and the total-order rationale.
-            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
-        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
-            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
-            // over a metadata sidebar + body). Handled before the XY-cut so the
-            // title is not sliced along the body gutter (§14.8.3).
-            spans = ordered;
-        } else if Self::is_multi_column_page(&spans) {
-            use crate::pipeline::reading_order::{
-                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
-            };
-            let strategy = XYCutStrategy::new();
-            let context = ROContext::new().with_page(page_index as u32);
-            // Clone needed: apply() takes ownership, and the Err branch
-            // falls back to sorting the original vec in place.
-            match strategy.apply(spans.clone(), &context) {
-                Ok(ordered) => {
-                    spans = ordered.into_iter().map(|o| o.span).collect();
-                }
-                Err(e) => {
-                    log::debug!(
-                        "XY-cut reading order failed on page {page_index} ({e}), \
-                         falling back to row-aware sort"
-                    );
-                    Self::sort_spans_by_snapped_rows(&mut spans);
-                    Self::reorder_rowspan_labels(&mut spans);
-                }
-            }
-        } else {
-            // Row-aware sort: Y-band descending (top→bottom), X ascending
-            // within a row.
-            //
-            // The row key is `snap_baselines_to_rows`, not each span's own
-            // baseline. Banding a baseline on its own puts a row that mixes
-            // font sizes into two rows: the larger run's baseline sits below
-            // the smaller run's by the difference in their descent, which on a
-            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
-            // spacing itself, so the name banded with the row below the one it
-            // is printed on.
-            Self::sort_spans_by_snapped_rows(&mut spans);
-            // Lift multi-row-spanning labels to the top of their block.
-            Self::reorder_rowspan_labels(&mut spans);
-        }
+        // Modified by DocTwill: what stands above or below all words of the page
+        // itself does not decide how these are read.
+        let [above, below] = crate::extractors::forms::take_outside(&mut spans);
+        let mut spans = Self::in_reading_order(spans, page_index);
+        spans.splice(0..0, Self::in_reading_order(above, page_index));
+        spans.extend(Self::in_reading_order(below, page_index));
 
         // Per-span rotation firewall. Runs drawn with a rotated text matrix
         // (the vertical `arXiv:…` margin stamp, figure/axis labels, rotated
@@ -12236,7 +12189,7 @@ impl PdfDocument {
             // source span must not be trusted for this (possibly edited) text.
             span.char_x_offsets.clear();
             // Modified by DocTwill: the page has no glyphs for what a field shows.
-            if span.font_name == crate::extractors::forms::FIELD_FONT {
+            if crate::extractors::forms::is_field(span) {
                 continue;
             }
 
@@ -14913,6 +14866,68 @@ impl PdfDocument {
         // rows — this is what keeps short-cell tables off the XY-cut path
         // without the raw `mean_chars` floor that also blocked short verse.
         multi_gap_lines * 2 <= eff_lines
+    }
+
+    /// Put the runs of a page, or of a part of it, into reading order.
+    // Modified by DocTwill: a function, for the parts of a page.
+    fn in_reading_order(
+        mut spans: Vec<crate::layout::TextSpan>,
+        page_index: usize,
+    ) -> Vec<crate::layout::TextSpan> {
+        // Tategaki (vertical writing) intercept. Pages whose majority of
+        // spans were emitted under WMode 1 (font /Encoding ends in -V or
+        // the CMap declares /WMode 1) need right-to-left, top-to-bottom
+        // ordering. Row-aware / XY-cut sorts assume horizontal flow and
+        // scramble vertical text; per-span wmode lets us route just those
+        // pages through a tategaki comparator while leaving every existing
+        // horizontal corpus untouched.
+        let vertical_count = spans.iter().filter(|s| s.wmode == 1).count();
+        if !spans.is_empty() && vertical_count * 2 >= spans.len() {
+            // See `crate::utils::sort_vertical_tategaki` for the
+            // column-clustering algorithm and the total-order rationale.
+            spans = crate::utils::sort_vertical_tategaki(spans, |s| &s.bbox);
+        } else if let Some(ordered) = Self::sidebar_body_reading_order(&spans) {
+            // RW-1: narrow-sidebar + wide-body first pages (full-width title band
+            // over a metadata sidebar + body). Handled before the XY-cut so the
+            // title is not sliced along the body gutter (§14.8.3).
+            spans = ordered;
+        } else if Self::is_multi_column_page(&spans) {
+            use crate::pipeline::reading_order::{
+                ReadingOrderContext as ROContext, ReadingOrderStrategy, XYCutStrategy,
+            };
+            let strategy = XYCutStrategy::new();
+            let context = ROContext::new().with_page(page_index as u32);
+            // Clone needed: apply() takes ownership, and the Err branch
+            // falls back to sorting the original vec in place.
+            match strategy.apply(spans.clone(), &context) {
+                Ok(ordered) => {
+                    spans = ordered.into_iter().map(|o| o.span).collect();
+                }
+                Err(e) => {
+                    log::debug!(
+                        "XY-cut reading order failed on page {page_index} ({e}), \
+                         falling back to row-aware sort"
+                    );
+                    Self::sort_spans_by_snapped_rows(&mut spans);
+                    Self::reorder_rowspan_labels(&mut spans);
+                }
+            }
+        } else {
+            // Row-aware sort: Y-band descending (top→bottom), X ascending
+            // within a row.
+            //
+            // The row key is `snap_baselines_to_rows`, not each span's own
+            // baseline. Banding a baseline on its own puts a row that mixes
+            // font sizes into two rows: the larger run's baseline sits below
+            // the smaller run's by the difference in their descent, which on a
+            // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
+            // spacing itself, so the name banded with the row below the one it
+            // is printed on.
+            Self::sort_spans_by_snapped_rows(&mut spans);
+            // Lift multi-row-spanning labels to the top of their block.
+            Self::reorder_rowspan_labels(&mut spans);
+        }
+        spans
     }
 
     /// RW-1: reading order for a **narrow-sidebar + wide-body** page (the MDPI /
