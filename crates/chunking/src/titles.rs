@@ -599,11 +599,13 @@ fn titled(doc: &Document, table: &Table) -> bool {
 
 /// The lines in the cells of a table that is written in Markdown or HTML.
 fn lines(text: &str) -> impl Iterator<Item = &str> {
+    // Any other `<` is text, as in `p < 0.05`.
+    let begins = |c: char| c.is_ascii_alphabetic() || c == '/';
     let texts = text
         .split('<')
         .enumerate()
-        .map(|(at, part)| match part.split_once('>') {
-            Some((_, text)) if at > 0 => text,
+        .map(move |(at, part)| match part.split_once('>') {
+            Some((tag, text)) if at > 0 && tag.starts_with(begins) => text,
             _ => part,
         });
     texts.flat_map(|text| text.split(['|', '\n']))

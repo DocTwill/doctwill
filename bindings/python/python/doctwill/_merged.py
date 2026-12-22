@@ -13,8 +13,9 @@ from ._index import _ADDRESS
 # Deliberately accept only the flat, escaped HTML emitted by the Rust grid.
 # Arbitrary input HTML belongs to the caller's normal text path.
 STARTS = {"<table>", '<table border="1" style="border-collapse: collapse; width: 100%;">'}
-# The text of a cell with its line breaks and its raised and lowered text.
-_TEXT = r"(?:[^<]|<br>|</?su[bp]>)*"
+# The text of a cell with its line breaks, its raised and lowered text, and each `<` that begins no tag, as in
+# `p < 0.05`.
+_TEXT = r"(?:[^<]|<br>|</?su[bp]>|<(?![A-Za-z/!?]))*"
 _CELL = re.compile(
     rf'<(th|td)(?: rowspan="([1-9][0-9]{{0,6}})")?(?: colspan="([1-9][0-9]{{0,4}})")?>({_TEXT})</\1>'
 )

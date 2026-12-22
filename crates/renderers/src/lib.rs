@@ -1,6 +1,6 @@
 //! Markdown emitted directly into the document's bounded output buffer, and the
 //! other outputs of a document read back from it: text, HTML, XML and JSON.
-use doctwill_core::{Builder, Kind, Result, Source, scripts};
+use doctwill_core::{Builder, Kind, Result, Source, scripts, signs};
 
 pub mod inline;
 pub mod outline;
@@ -30,9 +30,8 @@ fn escaped(out: &mut Builder, text: &str, html: bool) -> Result<()> {
         let replacement = match byte {
             b'\\' if !html => "\\\\",
             b'|' if !html => "\\|",
-            b'>' if html => "&gt;",
-            b'<' => "&lt;",
-            b'&' => "&amp;",
+            b'<' if signs::opens_tag(&bytes[i + 1..]) => "&lt;",
+            b'&' if signs::opens_reference(&bytes[i + 1..]) => "&amp;",
             b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
             // The space keeps words apart for readers that only drop the tags.
             b'\r' | b'\n' if html => "<br> ",
@@ -534,23 +533,25 @@ mod drawable_tests {
 
     #[test]
     fn a_cell_shows_every_sign_that_would_mean_something_else_in_a_table() {
-        let signs = ["\\", "|", "<", "&", "\r", "\n", "a", "é", "漢"];
+        let all = ["\\", "|", "<", "&", "\r", "\n", "a", "é", ";"];
         let mut texts = vec![String::new()];
         for from in 0..820 {
             // All texts of up to four of these signs.
-            texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
+            texts.extend(all.map(|sign| format!("{}{sign}", texts[from])));
         }
         assert_eq!(texts.last().unwrap().chars().count(), 4);
         for text in texts {
             let mut out = builder();
             cell(&mut out, &text, false).unwrap();
-            let lines = text.replace('&', "&amp;").replace('<', "&lt;");
-            let lines = lines.replace("\r\n", "\n").replace('\r', "\n");
+            let read = text.replace("\r\n", "\n").replace('\r', "\n");
+            let lines = signs::escaped(&read);
             let shown = lines.replace('\\', "\\\\").replace('|', "\\|");
             assert_eq!(out.doc.content, shown.replace('\n', "<br>"), "{text:?}");
+            assert_eq!(outline::pipe_unescape(&out.doc.content), read, "{text:?}");
             let mut out = builder();
             cell(&mut out, &text, true).unwrap();
             assert_eq!(out.doc.content, lines.replace('\n', "<br> "), "{text:?}");
+            assert_eq!(outline::html_unescape(&out.doc.content), read, "{text:?}");
         }
     }
 
@@ -571,7 +572,7 @@ mod drawable_tests {
                 ],
             ]
         };
-        let row = "| CO<sub>2</sub> &amp; &lt;x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
+        let row = "| CO<sub>2</sub> & &lt;x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
         let mut out = builder();
         out.include_table_cells = true;
         let source = || Source::Element { element: 1 };
@@ -603,7 +604,7 @@ mod drawable_tests {
         let mut fields = cells("a>b".into());
         fields[0][1].clear();
         grid(&mut out, &fields, merges, source()).unwrap();
-        let cell = "CO<sub>2</sub> &amp; &lt;x&gt;</td>";
+        let cell = "CO<sub>2</sub> & &lt;x></td>";
         assert!(out.doc.content.contains(cell), "{}", out.doc.content);
         assert!(out.doc.content.contains(">1,234<sup>a</sup></td>"));
     }
