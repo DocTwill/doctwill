@@ -1044,10 +1044,13 @@ fn rtf_paragraphs_keep_headings_lists_and_marks() {
 }");
     assert_eq!(
         doc.content,
-        "Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
+        "# Plain title\n\n# Intro\n\nBody **bold** and *it*<sup>2</sup> ~~gone~~ xy\n\n\
          - bullet one\n    - nested\n1. num one\n2. num two\n\n## Second part\n\n\\# not a heading"
     );
-    assert_eq!(kinds(&doc, Kind::Heading), ["# Intro", "## Second part"]);
+    assert_eq!(
+        kinds(&doc, Kind::Heading),
+        ["# Plain title", "# Intro", "## Second part"]
+    );
     assert_eq!(doc.metadata.fields["title"], "Doc T");
 }
 

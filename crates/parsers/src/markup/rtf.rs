@@ -276,7 +276,6 @@ enum Block {
     },
 }
 
-/// A sequence of paragraphs: the body, a note, a header or a text box.
 /// What Word keeps a style of paragraphs for, by its name.
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
@@ -286,6 +285,7 @@ enum Purpose {
     Other,
 }
 
+/// A sequence of paragraphs: the body, a note, a header or a text box.
 #[derive(Default)]
 struct Flow {
     runs: Vec<Run>,
