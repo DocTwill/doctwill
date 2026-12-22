@@ -19,6 +19,7 @@
 pub mod config;
 pub mod converters;
 
+mod heading_marks;
 pub mod ordered_span;
 pub mod page_order;
 pub mod reading_order;
@@ -30,6 +31,7 @@ pub use config::{
     SpacingConfig, TextPipelineConfig, TjThresholdConfig, WordBoundaryMode,
 };
 pub use converters::{MarkdownOutputConverter, OutputConverter};
+pub use heading_marks::HeadingMarks;
 
 pub use ordered_span::{
     OrderedSpans, OrderedTextSpan, ReadingOrderInfo, ReadingOrderSource, StructRole,

@@ -638,6 +638,8 @@ pub struct PdfDocument {
     table_elements_cache: std::sync::OnceLock<crate::structure::table_extractor::TableIndex>,
     /// Tagged tables with merged cells by page, from top to bottom.
     table_shapes: Mutex<HashMap<usize, Vec<crate::structure::TableShape>>>,
+    /// Modified by DocTwill: the pages whose last Markdown follows the order of the tags.
+    tag_ordered: Mutex<HashSet<usize>>,
     /// The first rows of tagged tables that go on over the page, by the number
     /// of the table. A later page can print them again.
     table_heads: Mutex<HashMap<usize, Vec<crate::structure::TableRow>>>,
@@ -1387,6 +1389,7 @@ impl PdfDocument {
             substitute_fonts: Mutex::default(),
             table_elements_cache: std::sync::OnceLock::new(),
             table_shapes: Mutex::new(HashMap::new()),
+            tag_ordered: Mutex::default(),
             table_heads: Mutex::new(HashMap::new()),
             page_cache: Mutex::new(HashMap::new()),
             annotation_pages: std::sync::OnceLock::new(),
@@ -10830,6 +10833,22 @@ impl PdfDocument {
             .collect()
     }
 
+    /// Modified by DocTwill: the headings that the tags of a page name. There are none if the tags are
+    /// not to be trusted.
+    pub fn heading_marks(&self, page_index: usize) -> crate::pipeline::HeadingMarks {
+        let Some(tree) = self.struct_tree_trustworthy() else {
+            return Default::default();
+        };
+        let page = page_index as u32;
+        if self.structure_content_cache.lock_or_recover().is_none() {
+            let pages = crate::structure::traverse_structure_tree_all_pages(&tree);
+            *self.structure_content_cache.lock_or_recover() = Some(pages);
+        }
+        let cache = self.structure_content_cache.lock_or_recover();
+        let content = cache.as_ref().and_then(|pages| pages.get(&page));
+        crate::pipeline::HeadingMarks::new(page, content.map_or(&[], |c| c.as_slice()))
+    }
+
     /// Page's MCID reading order from the all-pages traversal cache
     /// (`structure_content_cache`, populated once). `build_context` previously
     /// re-walked the whole tree per page (≈ O(pages²) on a tagged document);
@@ -19209,6 +19228,13 @@ impl PdfDocument {
             .unwrap_or_default()
     }
 
+    /// Modified by DocTwill: whether the last Markdown of a page follows the order of the tags. The order
+    /// of a page is given up where the tags jump between its columns, and only the reading that wrote the
+    /// text knows: the answer can change with the order in which the runs are handed over.
+    pub fn follows_tags(&self, page_index: usize) -> bool {
+        self.tag_ordered.lock_or_recover().contains(&page_index)
+    }
+
     /// Convert a page to Markdown format.
     ///
     /// Extracts text from the specified page and converts it to Markdown with
@@ -19523,6 +19549,15 @@ impl PdfDocument {
             None => spans,
         };
         let mut ordered_spans = pipeline.process(spans, context)?;
+        // Modified by DocTwill: see `follows_tags`.
+        let by_tags = |s: &crate::pipeline::OrderedTextSpan| {
+            s.order_info.source == crate::pipeline::ReadingOrderSource::StructureTree
+        };
+        if ordered_spans.iter().any(by_tags) {
+            self.tag_ordered.lock_or_recover().insert(page_index);
+        } else {
+            self.tag_ordered.lock_or_recover().remove(&page_index);
+        }
 
         // Annotate ordered spans with the per-MCID structural role
         // paragraph block-id so the markdown converter can emit headings
