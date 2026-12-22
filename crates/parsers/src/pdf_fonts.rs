@@ -42,6 +42,9 @@ struct Fonts<'a> {
     /// note draws a form, then it matters which note is read first.
     noted: HashSet<String>,
     alike: bool,
+    /// Whether a font is missing. Once the library has read one that tells
+    /// nothing about itself, it takes that for each missing one.
+    missing: bool,
     /// The forms, which can show text.
     forms: Vec<ObjectRef>,
     /// Glyphs can show text as well, with the fonts of their font.
@@ -61,6 +64,7 @@ impl<'a> Fonts<'a> {
             set_names: 0,
             noted: HashSet::new(),
             alike: false,
+            missing: false,
             forms: Vec::new(),
             glyphs: false,
         };
@@ -123,6 +127,7 @@ impl<'a> Fonts<'a> {
                     let font = self.open(Some(entry));
                     self.resources(font.as_ref());
                     let Some(font) = font.as_ref().and_then(Object::as_dict) else {
+                        self.missing |= font.is_some();
                         continue;
                     };
                     self.fonts += 1;
@@ -171,8 +176,8 @@ impl<'a> Fonts<'a> {
     /// another set if one that looks different came in between.
     fn steady(&self) -> bool {
         let sets: usize = self.sets.values().map(HashSet::len).sum();
-        if self.fonts > KEPT_FONTS || sets > KEPT_SETS || self.set_names > KEPT_NAMES || self.alike
-        {
+        let forgets = self.fonts > KEPT_FONTS || sets > KEPT_SETS || self.set_names > KEPT_NAMES;
+        if forgets || self.alike || self.missing {
             return false;
         }
         let mut known = HashMap::new();
@@ -463,6 +468,17 @@ mod tests {
         assert!(steady([&one, &other]));
         assert!(!steady([&one, &one]));
         assert!(!steady([&one, "/XObject<</X 3 0 R>>"]));
+    }
+
+    #[test]
+    fn missing_fonts_need_the_order_of_pages() {
+        let page = |id| (format!("/Resources<</Font<</F {id} 0 R>>>>"), String::new());
+        let steady = |second: usize| {
+            let nameless = "<</Type/Font>>".to_owned();
+            corrected(pages(&[page(3), page(second)], &[nameless]), 2).steady
+        };
+        assert!(steady(3));
+        assert!(!steady(99));
     }
 
     #[test]
