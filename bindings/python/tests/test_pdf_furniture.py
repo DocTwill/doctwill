@@ -1447,3 +1447,26 @@ def test_the_name_of_a_speaker_at_the_top_of_many_pages_stays(tmp_path):
     page.save()
     doc = doctwill.load(path)
     assert doc.content.count("ALVIANO") == 12
+
+
+def test_a_head_of_two_lines_is_said_whole_where_it_comes_first(tmp_path):
+    # The title of the first page has the words of its second line. The number
+    # stands a little lower than the words beside it.
+    path = tmp_path / "sample.pdf"
+    page = canvas(path)
+    for n in range(1, 6):
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 764, "File type PDF, harbour")
+        page.drawString(72, 751, "lamp and engine manual")
+        if n == 1:
+            page.setFont("Helvetica-Bold", 16)
+            page.drawString(72, 716, "Harbour lamp and engine manual")
+        text(page, n, top=690)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 36, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("File type PDF, harbour") == 1
+    assert doc.content.count("lamp and engine manual") == 2
+    assert [n for n, place, _ in furniture(doc) if place == "header"] == [2, 3, 4, 5]

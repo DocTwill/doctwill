@@ -1096,7 +1096,7 @@ struct Line {
     used: bool,
     /// The words of its parts, without the page number.
     parts: Vec<String>,
-    /// The line is a first copy, which the rest of its page does not say.
+    /// The line can be the first of its kind, which stays in the text.
     first: Option<First>,
 }
 
@@ -1270,7 +1270,7 @@ impl Furniture {
         let only = labels.pages() == 1;
         // Lines that the file marks as its headers and footers.
         let (tagged, rows): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(Row::tagged);
-        // A first copy whose words are not among those of the rest of the page.
+        // What of a first copy is not among the words of the rest of the page.
         let first = |row: &Row, leaves: Leaves, header: bool, rest: &dyn Fn(&str) -> bool| {
             let named = leaves == Leaves::Named;
             let mut parts = (named || leaves == Leaves::Said).then(|| row.parts(page))?;
@@ -1281,7 +1281,7 @@ impl Furniture {
             }
             parts.retain(|part| !rest(part));
             let number = folios::Printed::of(row, page, header);
-            (!parts.is_empty()).then_some(First {
+            Some(First {
                 parts,
                 named,
                 number,
@@ -1448,44 +1448,59 @@ impl Furniture {
 
     /// Decide which first copies leave the text: those whose words the text
     /// of the pages close before has, or a line of furniture `told` before.
-    /// The words of the others stay, but not their page number.
+    /// The words of the others stay, but not their page number. A head that
+    /// no page before has stays whole or leaves whole.
     fn settle(&mut self, close: &str, told: &mut HashSet<String>) {
+        let said = |named_alike: bool, part: &str| {
+            told.contains(part) || named_alike && told.contains(&named(squeeze(part)))
+        };
+        let known = |line: &Line, first: &First| {
+            said(first.named, &line.key) || line.parts.iter().all(|p| said(first.named, p))
+        };
         let mut before: Option<String> = None;
-        let (stay, printed) = (&mut self.first, &mut self.printed);
-        let mut names = Vec::new();
-        self.lines.retain_mut(|line| {
-            let first = line.first.take();
-            let leaves = first.as_ref().is_none_or(|first| {
+        let mut stays = Vec::with_capacity(self.lines.len());
+        for line in &self.lines {
+            let new = line.first.as_ref().is_some_and(|first| {
                 let before = before.get_or_insert_with(|| {
                     let mut words = String::new();
                     spell(&mut words, close);
                     words
                 });
-                let name = |key: String| first.named && told.contains(&named(key));
-                let known = |part: &String| {
-                    before.contains(part) || told.contains(part) || name(squeeze(part))
-                };
-                name(line.key.clone()) || first.parts.iter().all(known)
+                let old = |p: &String| before.contains(p) || said(first.named, p);
+                let new = !known(line, first) && !first.parts.iter().all(old);
+                if new {
+                    first.parts.iter().for_each(|part| before.push_str(part));
+                }
+                new
             });
-            // What the line says, and what names it whatever its numbers.
-            names.push(named(line.key.clone()));
-            names.extend(line.parts.iter().map(|part| named(squeeze(part))));
-            let Some(first) = first.filter(|_| !leaves) else {
-                names.append(&mut line.parts);
-                return true;
-            };
-            if let Some(before) = &mut before {
-                first.parts.iter().for_each(|part| before.push_str(part));
+            stays.push(new);
+        }
+        for header in [true, false] {
+            let of_edge = |(line, _): &(&Line, &mut bool)| line.header == header;
+            let mut lines = self.lines.iter().zip(&stays);
+            if lines.any(|(line, stays)| line.header == header && *stays) {
+                for (line, stays) in self.lines.iter().zip(&mut stays).filter(of_edge) {
+                    *stays |= line.first.as_ref().is_some_and(|f| !known(line, f));
+                }
             }
+        }
+        let mut stays = stays.into_iter();
+        self.lines.retain_mut(|line| {
+            // What the line says, and what names it whatever its numbers.
+            told.insert(named(line.key.clone()));
+            told.extend(line.parts.iter().map(|part| named(squeeze(part))));
             told.extend(line.parts.drain(..));
-            stay.push((std::mem::take(&mut line.key), line.rect));
-            if let Some(number) = first.number {
-                printed.retain(|p| !p.stands(&number));
-                printed.push(number);
+            let first = line.first.take();
+            if !stays.next().unwrap_or_default() {
+                return true;
+            }
+            self.first.push((std::mem::take(&mut line.key), line.rect));
+            if let Some(number) = first.and_then(|first| first.number) {
+                self.printed.retain(|p| !p.stands(&number));
+                self.printed.push(number);
             }
             false
         });
-        told.extend(names);
     }
 
     fn add(&mut self, row: &Row, page: usize, header: bool, again: &[Copy], first: Option<First>) {
