@@ -265,6 +265,25 @@ def test_a_centered_text_heads_only_the_blank_cells_right_after_it(kind):
     assert names[6:] == ["Rods/in spring", "Rods/in fall"]
 
 
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_label_over_a_few_columns_begins_the_header_below_the_title(merged):
+    """With one label only, the row of the title was taken for the header."""
+    label = ["Answered"] if merged else [("Answered", True), ("", True)]
+    rows = [
+        ["Calls of the spring"],
+        [None, None, *label],
+        ["Agency", "Handled", "by itself", "by an officer", "Ended"],
+        ["North", 10, 4, 5, 1],
+        ["South", 20, 8, 9, 3],
+    ]
+    with doctwill.read_workbook(centered_book("xlsx", rows, [(1, 2, 1, 3)] * merged)) as opened:
+        (table,) = opened.sheets[0].tables
+        assert [title.text for title in table.title_rows] == ["Calls of the spring"]
+        assert table.header_rows == (2, 3)
+        names = [column.name for column in table.columns]
+        assert names == ["Agency", "Handled", "Answered/by itself", "Answered/by an officer", "Ended"]
+
+
 def test_csv_scan_kinds_and_multiline_stream():
     reader = DelimitedReader(",", True, 0, 256, 131072, 131072)
     entries = [

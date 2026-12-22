@@ -419,12 +419,13 @@ class _Finder:
             if not self._can_be_title(rows[position - 1], low, high):
                 return 0
             if len(header) >= 2 and _header_like(header):
-                above = rows[:position]
-                return (
-                    position
-                    if all(self._is_title_above(index, rows[position], low, high) for index in above)
-                    else 0
-                )
+                titles = 0
+                while titles < position and self._is_title_above(rows[titles], rows[position], low, high):
+                    titles += 1
+                # Labels over a few columns each begin the header, and what stands above them is a title
+                if titles == position or self._ties_header(rows[titles:position], rows[position], low, high):
+                    return titles
+                return 0
         return 0
 
     def _can_be_title(self, index: int, low: int, high: int) -> bool:
