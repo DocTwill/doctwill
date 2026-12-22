@@ -4,7 +4,7 @@
 //! takes their line, their size and, on a page with tags, their marked content.
 use super::{is_box, Words, FIELD_FONT, TICKED};
 use crate::geometry::Rect;
-use crate::layout::TextSpan;
+use crate::layout::{TextSpan, STAMP};
 use crate::structure::McidScope;
 use crate::utils::safe_float_cmp;
 use std::cell::Cell;
@@ -465,6 +465,7 @@ impl Beside {
             rtl_draw_logical: !line.painted && line.text.chars().any(crate::text::bidi::rtl_letter),
             mcid,
             mcid_scope: scope,
+            rotation_degrees: if stamp { STAMP } else { 0.0 },
             text: mark.words.text,
             ..TextSpan::default()
         };

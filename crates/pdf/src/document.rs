@@ -11657,7 +11657,7 @@ impl PdfDocument {
         let mut spans = raw_spans;
 
         self.drop_offpage_spans(page_index, &mut spans);
-        let side = spans.split_off(body_len(&spans));
+        let mut side = spans.split_off(body_len(&spans));
 
         // Recover decimal points mis-decoded as `¬` (U+00AC) in Computer-Modern
         // math subsets, where the `/Differences` names the decimal slot
@@ -11675,7 +11675,7 @@ impl PdfDocument {
         Self::merge_drop_cap_initials(&mut spans);
 
         // Modified by DocTwill: what a field shows stands in the lines of the page.
-        self.join_fields(page_index, &mut spans);
+        self.join_fields(page_index, &mut spans, &mut side);
 
         // Apply page /Rotate to span geometry BEFORE reading-order sorting.
         //

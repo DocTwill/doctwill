@@ -151,7 +151,12 @@ struct Words {
 
 impl PdfDocument {
     /// Put what the fields of a page show among its runs.
-    pub(crate) fn join_fields(&self, page: usize, spans: &mut Vec<TextSpan>) {
+    pub(crate) fn join_fields(
+        &self,
+        page: usize,
+        spans: &mut Vec<TextSpan>,
+        side: &mut Vec<TextSpan>,
+    ) {
         let fields = self.fields_at(page, |_| true);
         if fields.is_empty() {
             return;
@@ -215,6 +220,8 @@ impl PdfDocument {
             runs.filter(|(run, _)| on_page(run)).collect()
         };
         let mut runs = place(marks, spans);
+        let apart = runs.extract_if(.., |(run, _)| run.is_slanted());
+        side.extend(apart.map(|(run, _)| run));
         let signs = place(buttons, spans);
         runs.extend(join_labels(spans, signs));
         insert(spans, runs);

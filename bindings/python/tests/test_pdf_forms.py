@@ -368,5 +368,4 @@ def test_a_stamp_tears_no_line(tmp_path):
     stamp = look("BT /F 8 Tf 2 5 Td (Nobody may copy this page or a part of it.) Tj ET", 180)
     fields = [text(150, 95, 180, "", "/Ff 1", look=60)]
     read = " ".join(lines(form(tmp_path / "stamp.pdf", words, fields, more={60: stamp})))
-    assert "Check the switch of the pump as the list of parts says" in read
-    assert "Nobody may copy this page or a part of it." in read
+    assert read.endswith("Check the switch of the pump as the list of parts says Nobody may copy this page or a part of it.")
