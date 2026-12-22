@@ -78,6 +78,26 @@ def test_a_sheet_without_a_container_is_read_under_every_name(tmp_path, kind, en
     assert told == (ending not in ("xls", "xlt", "xla", "bin"))
 
 
+def test_a_printed_sheet_says_nothing_about_its_letters(tmp_path):
+    """The records have no code page. The letters are recognised as in a plain text."""
+    path = tmp_path / "stock.xls"
+    for page, rows in {
+        "cp1251": [["Деталь", "Количество"], ["Болты лежат в сарае", 12], ["Гайки лежат на полке", 40]],
+        "cp1252": [["Bezeichnung", "Stück"], ["Schrauben für ältere Geräte", 12], ["Große Muttern", 40]],
+        "shift_jis": [
+            ["部品の名前", "数量"],
+            ["ボルトは小屋にあります", 12],
+            ["ナットは棚の上にあります", 40],
+        ],
+        "big5": [["零件名稱", "數量"], ["螺絲在倉庫裡", 12], ["螺帽在架子上", 40]],
+        "utf-8": [["部品の名前", "Stück"], ["ボルトは小屋にあります", 12], ["Гайки", 40]],
+    }.items():
+        path.write_bytes(bare("printed", rows, page))
+        doc, passages = texts(path)
+        assert grid(doc) == [[str(value) for value in row] for row in rows], page
+        assert rows[1][0] in passages
+
+
 @pytest.mark.parametrize("ending", ENDINGS)
 def test_a_document_is_read_under_every_name(tmp_path, ending):
     path = tmp_path / f"report.{ending}"

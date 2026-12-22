@@ -23,6 +23,7 @@ mod xls_filepass;
 mod xls_flat;
 mod xls_outline;
 mod xls_package;
+mod xls_pages;
 mod xls_records;
 pub use cad::lettering;
 pub use data::{Records, Rows};
