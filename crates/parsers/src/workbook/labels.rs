@@ -9,7 +9,7 @@ use super::{
     formula::{Token, pieces},
     layout::{Line, Table, cell_at, is_label},
     model::{Book, Cell, Kind, Sheet},
-    rows::clip,
+    rows::quote,
 };
 use calamine::Dimensions;
 use std::collections::{HashMap, HashSet};
@@ -497,7 +497,7 @@ impl<'a> Labels<'a> {
 
     /// The words of a cell as a label. Dashes and dots are none.
     fn words(sheet: &Sheet, cell: &Cell) -> Option<String> {
-        let words = clip(sheet.shown(cell), LABEL);
+        let words = quote(sheet.shown(cell), LABEL);
         let words = words.trim_end_matches([':', ' ']);
         let says = words.chars().any(char::is_alphanumeric);
         says.then(|| words.to_owned())

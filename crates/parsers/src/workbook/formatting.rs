@@ -10,7 +10,7 @@ use super::{
     rules::{AREAS, Speaker, Stand, goes_on},
     structured::Tables,
 };
-use crate::{spreadsheet::area, visibility::truth};
+use crate::{folders, spreadsheet::area, visibility::truth};
 use calamine::Dimensions;
 use quick_xml::{
     Reader,
@@ -327,7 +327,7 @@ impl CfRule {
             match attr.key.local_name().as_ref() {
                 "type" => rule.kind = val.into_owned(),
                 "operator" => rule.operator = val.into_owned(),
-                "text" => rule.text = val.into_owned(),
+                "text" => rule.text = folders::text(&val).into_owned(),
                 "timePeriod" => rule.time_period = val.into_owned(),
                 "dxfId" => rule.dxf_id = val.parse().ok(),
                 "rank" => rule.rank = val.parse().ok(),
@@ -472,7 +472,7 @@ fn read_blocks(xml: &str) -> Vec<CfBlock> {
                     if !trimmed.is_empty()
                         && let Some(r) = rule.as_mut()
                     {
-                        r.formulas.push(trimmed.to_owned());
+                        r.formulas.push(folders::formula(trimmed).into_owned());
                     }
                     formula_buf.clear();
                 }
