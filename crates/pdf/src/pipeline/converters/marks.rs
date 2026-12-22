@@ -303,13 +303,23 @@ impl Marks {
     }
 
     /// Whether a span begins its line and words stand behind it: a sign there tells how they are
-    /// meant, also where it marks no item. The same sign at both ends of a line adorns it.
+    /// meant, also where it marks no item. The same sign at both ends of a line adorns it. The hyphen or
+    /// dash that ends a line of the column before stands far away and higher or lower.
     pub fn leads(&self, spans: &[&OrderedTextSpan], at: usize) -> bool {
         let known = |c: char| kind(c).is_some_and(|kind| kind != Kind::Private);
         let sign = &spans[at].span;
         self.begins(at) && sign.text.trim_start().starts_with(known) && {
-            let text = self.lines[self.of[at]].text(spans);
-            word(text.trim_start().chars().skip(1)) && !closed(&text)
+            let line = &self.lines[self.of[at]];
+            let mut words = spans[at + 1..line.to].iter().map(|s| &s.span);
+            let words = words.find(|s| !s.text.trim().is_empty());
+            let dash = matches!(sign.text.trim(), "-" | "\u{2010}" | "\u{ad}" | "–" | "—");
+            let apart = words.filter(|_| dash).is_some_and(|words| {
+                words.font_name == sign.font_name
+                    && words.bbox.x - sign.bbox.right() > 2. * line.em
+                    && baseline_distance(words, sign) > 0.1 * line.em
+            });
+            let text = line.text(spans);
+            !apart && word(text.trim_start().chars().skip(1)) && !closed(&text)
         }
     }
 
@@ -611,5 +621,50 @@ fn ends(c: char) -> End {
         }
         ';' | ':' | '；' | '：' => End::Part,
         _ => End::Open,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::geometry::Rect;
+    use crate::layout::TextSpan;
+    use crate::pipeline::converters::{MarkdownOutputConverter, OutputConverter};
+    use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
+
+    /// The Markdown of runs of 10 pt type.
+    fn page(runs: &[(f32, f32, &str)]) -> String {
+        let runs: Vec<_> = (runs.iter().enumerate())
+            .map(|(n, &(x, y, text))| {
+                let span = TextSpan {
+                    text: text.into(),
+                    bbox: Rect::new(x, y, 5. * text.chars().count() as f32, 10.),
+                    font_size: 10.,
+                    font_name: "Times".into(),
+                    sequence: n,
+                    ..TextSpan::default()
+                };
+                OrderedTextSpan::new(span, n)
+            })
+            .collect();
+        let converter = MarkdownOutputConverter::new();
+        converter
+            .convert(&runs, &TextPipelineConfig::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_hyphen_of_another_column_is_no_sign_of_the_line_beside_it() {
+        let words = "porate them into the plan of the year";
+        for dash in ["-", "–"] {
+            let text = page(&[
+                (330., 485., "The goods are new. Incor-"),
+                (295., 475., dash),
+                (330., 472., words),
+            ]);
+            assert!(!text.contains("- ") && !text.contains('–'), "{text}");
+        }
+        // The star of a note stands as far from its words.
+        let text = page(&[(198., 149., "*"), (230., 146., "Goods of the year")]);
+        assert_eq!(text.trim(), "* Goods of the year");
     }
 }
