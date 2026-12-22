@@ -598,7 +598,10 @@ def test_a_text_that_covers_the_value_the_other_way_makes_no_false_pair():
 
 def test_numbers_in_joined_names():
     find = cells.Finder(truth.forms("8") | truth.forms("2023") | truth.forms("Costs"), truth.forms("Spring"))
-    names = lambda text: {k for k, *_ in find(text)}
+
+    def names(text):
+        return {k for k, *_ in find(text)}
+
     assert names("2023 Costs") == truth.forms("2023") | truth.forms("Costs") == names("2023 Spring Costs")
     assert (
         not names("8 000,0") and not names("8 000 000") and not names("8 June 2015") and not names("8 to 9")
@@ -891,6 +894,36 @@ def test_the_programs_read_what_the_generator_wrote(tmp_path, fmt, kind):
         assert not any(cells.judged(texts["short"], good, bad)[0])
 
 
+def test_a_made_up_table_is_right_only_with_every_text_in_its_place(tmp_path):
+    made = importlib.import_module("merged_made")
+    assert made.layout(0)[1] != made.layout(1)[1]
+    for n in (0, 99):
+        data, _ = made.layout(n)
+        (tmp_path / f"{n:02d}.json").write_text(json.dumps(made.label(data)), encoding="utf-8")
+        good, bad, table = made.truth(tmp_path, n, "pdf")
+        texts = cells.copied_files([table])
+        want = {
+            "spans": (True, True),
+            "repeated": (True, True),
+            "blank": (False, True),
+            "short": (False, False),
+        }
+        for name, (whole, placed) in want.items():
+            marks = made.right(good, bad, *cells.judged(texts[name], good, bad))
+            assert len(marks) > 5 and all(marks.values()) == whole
+            assert made.in_place(cells.grids(texts[name], "markdown"), table) == placed
+        # Two texts have changed places: the merged cells may still be right, the table is not.
+        first, second = (x.shown for x in table.cells[:2])
+        turned = texts["repeated"].replace(first, "@").replace(second, first).replace("@", second)
+        assert not made.in_place(cells.grids(turned, "markdown"), table)
+        # A text too many, or one row more between the others.
+        more = texts["repeated"] + "\n| " + " | ".join(["", "X1"] + [""] * (table.cols - 2)) + " |"
+        assert not made.in_place(cells.grids(more, "markdown"), table)
+        lines = texts["repeated"].split("\n")
+        lines.insert(4, "| " + " | ".join([""] * table.cols) + " |")
+        assert not made.in_place(cells.grids("\n".join(lines), "markdown"), table)
+
+
 def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, monkeypatch):
     run = importlib.import_module("merged_run")
     rows = '<row r="1">' + text('r="A1"', "Head") + text('r="C1"', "Next") + "</row>"
@@ -940,3 +973,100 @@ def test_the_run_counts_a_partial_reading_and_says_where_it_failed(tmp_path, mon
 def test_a_broken_file_is_an_error():
     with pytest.raises(Exception, match="zip"):
         truth.tables(BytesIO(b"nothing"), "docx")
+
+
+def test_the_tables_that_hold_pairs_are_counted():
+    head = truth.Cell(0, 0, 1, 2, "Head")
+    body = [truth.Cell(0, 2, 1, 1, "Next"), *(truth.Cell(1, c, 1, 1, x) for c, x in enumerate("abc"))]
+    whole, other = truth.Table("one", 2, 3, [head, *body]), truth.Table("two", 2, 3, body)
+    title = truth.Table("three", 2, 3, [truth.Cell(0, 0, 1, 3, "Title"), *body[1:]])
+    again = truth.Table("four", 2, 3, [head, *body])
+    found = [whole, other, title, again]
+    good, _ = truth.pairs(found)
+    assert len(good) == 2 and len({p.merge for p in good}) == 2
+    assert truth.holding(found, {p.merge for p in good}) == 2
+    assert truth.holding(found, {good[0].merge}) == 1 and truth.holding(found, set()) == 0
+
+
+def summed(tmp_path, files):
+    """merged_sums.sums() of files (sha256, maker, pairs, {reader: kept}); one false pair each, shown by Tika only."""
+    pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    names = module.readers("docx")
+    (tmp_path / "pairs").mkdir()
+    (tmp_path / "scores").mkdir()
+    pair = ["across", "across", ["t"], ["v"], None, 0, False, ["t", "v", None], []]
+    false = [pair]
+    with (tmp_path / "pairs/docx.jsonl.0-1").open("w") as f:
+        for sha, _, shapes, _ in files:
+            pairs = [
+                [*pair[:1], shape, *pair[2:5], i, shape == "block", *pair[7:]]
+                for i, shape in enumerate(shapes)
+            ]
+            f.write(json.dumps({"sha256": sha, "pairs": pairs, "false": false}) + "\n")
+        f.write(json.dumps({"sha256": "0" * 64, "pairs": [], "false": []}) + "\n")
+        f.write(json.dumps({"sha256": "1" * 64, "error": "BadZipFile: no zip"}) + "\n")
+    for name in names:
+        with (tmp_path / f"scores/docx.{name}.jsonl.0-1").open("w") as f:
+            for sha, _, shapes, marks in files:
+                kept = marks.get(name, "0" * len(shapes))
+                row = {"sha256": sha, "status": "ok", "kept": kept, "false": str(int(name == "tika"))}
+                row |= {"lenient kept": "1" * len(shapes), "lenient false": "0"}
+                f.write(
+                    json.dumps({"sha256": sha, "error": "TimeoutError: over"} if kept == "late" else row)
+                    + "\n"
+                )
+    (tmp_path / "makers.tsv").write_text("".join(f"{sha}\t{maker}\n" for sha, maker, *_ in files))
+    (tmp_path / "opened.txt").write_text(files[-1][0] + "\n")
+    return module, module.sums(tmp_path)["main"]["docx"]
+
+
+def test_the_sums_are_means_over_files_with_intervals_over_makers(tmp_path):
+    names = [c * 63 + d for c, d in ("a0", "b1", "c9", "df", "ef")]
+    files = [
+        (names[0], "one", ["across", "down"], {"doctwill": "11", "doctwill-ingest": "10", "xberg": "01"}),
+        (names[1], "one", ["across"] * 4, {"doctwill": "1100", "doctwill-ingest": "1111", "xberg": "0000"}),
+        (names[2], "two", ["block"], {"doctwill": "1", "doctwill-ingest": "1", "xberg": "1"}),
+        (names[3], "two", ["across"], {"doctwill": "1", "doctwill-ingest": "1", "docling": "late"}),
+        (names[4], "three", ["down"], {"doctwill": "0", "doctwill-ingest": "1", "docling": "1"}),
+    ]
+    module, made = summed(tmp_path, files)
+    # A file on which the program fails for one reader is left out for all of them.
+    assert (made["files"], made["makers"], made["pairs"], made["cells"]) == (4, 3, 8, 8)
+    assert made["left out"] == {"docling": {"TimeoutError": 1}} and made["not readable"] == {"BadZipFile": 1}
+    assert made["copied"] == 1 and made["looked at"] == 7
+    value = {m: {r: round(x["value"], 6) for r, x in made["all"][m].items()} for m in made["all"]}
+    assert value["both"]["doctwill"] == round((1 + 0.5 + 1 + 0) / 4, 6)
+    assert value["both"]["doctwill-ingest"] == round((0.5 + 1 + 1 + 1) / 4, 6)
+    assert (
+        value["across"]["doctwill"] == 0.75
+        and value["down"]["doctwill"] == 0.5
+        and value["block"]["xberg"] == 1
+    )
+    assert value["false"] == {r: float(r == "tika") for r in module.readers("docx")}
+    # The other row of DocTwill is no other reader for DocTwill; for all others both are.
+    gap = made["all"]["gap"]
+    assert gap["doctwill"]["other"] == "xberg" == gap["doctwill-ingest"]["other"]
+    assert gap["xberg"]["other"] == "doctwill-ingest"
+    assert round(gap["doctwill"]["value"], 6) == round(value["both"]["doctwill"] - value["both"]["xberg"], 6)
+    # Halves by the last digit of the hash; the last file counts as open.
+    assert (made["files open"], made["files closed"]) == (3, 1)
+    assert made["closed"]["both"]["xberg"]["value"] == 1 and made["open"]["both"]["docling"]["value"] == 1 / 3
+
+
+def test_the_interval_is_that_of_makers_drawn_one_by_one():
+    np = pytest.importorskip("numpy")
+    module = importlib.import_module("merged_sums")
+    rng = np.random.default_rng(5)
+    makers = [f"m{i}" for i in rng.integers(0, 12, 60)]
+    values = np.column_stack([rng.random(60), rng.random(60)])
+    values[rng.random(60) < 0.3, 1] = np.nan
+    fast = module.drawn(values, makers)
+    assert fast.shape == (module.DRAWS, 2)
+    names, slow = sorted(set(makers)), []
+    for _ in range(4000):
+        chosen = [i for m in rng.choice(names, len(names)) for i, x in enumerate(makers) if x == m]
+        slow.append(np.nanmean(values[chosen], axis=0))
+    for q in (2.5, 50, 97.5):
+        assert np.allclose(np.percentile(fast, q, axis=0), np.percentile(slow, q, axis=0), atol=0.012)
+    assert module.interval(0.5, np.full(5, np.nan)) is None

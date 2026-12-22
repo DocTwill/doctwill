@@ -4,6 +4,13 @@
         LIST: `sha256 TAB format TAB path` a line; OUT gets one JSON row a file: its pairs, its false pairs, and what the
         four copies of its own tables make of them (merged_cells.py)
 
+    python -I benchmarks/claims/merged_run.py tables LIST OUT PAIRS... [--shard 0/8]
+        how many tables of each file hold at least one of its pairs
+
+    python -I benchmarks/claims/merged_run.py scitsr FOLDER OUT
+        the lists of SciTSR's test part (FOLDER/pdf, FOLDER/structure): OUT/labels.tsv for `pairs`, OUT/pdf.tsv for
+        merged_read.py, OUT/papers.tsv with sha256 TAB paper; each file under the hash of its PDF
+
     python -I benchmarks/claims/merged_run.py score PAIRS OUT READER FORM LEDGER TEXTS [--shard 0/8]
         LEDGER: JSON rows with sha256, status and text_sha; TEXTS/XX/TEXT_SHA.gz the outputs; FORM: markdown, passages or
         structured. OUT gets one JSON row a file: which pairs are kept, which false pairs appear, strict and lenient
@@ -16,7 +23,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
+import re
 import signal
 import sys
 import time
@@ -25,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from merged_cells import COPIES, file_pairs, grids, judged, places, shares, ties
-from merged_truth import Pair
+from merged_truth import Pair, holding, tables
 
 READ = ("ok", "partial")  # states of a reading that gave a text
 
@@ -86,6 +95,37 @@ def pairs_of(options):
     rows_of(options, ((sha, fmt, job(path, fmt)) for sha, fmt, path in lines))
 
 
+def tables_of(options):
+    held = {}
+    for path in options.pairs:
+        with Path(path).open(encoding="utf-8") as f:
+            held |= {
+                row["sha256"]: {p[5] for p in row["pairs"]} for row in map(json.loads, f) if row.get("pairs")
+            }
+
+    def job(sha, path, fmt):
+        def fill(row):
+            row["tables"] = holding(tables(path, fmt), held[sha])
+
+        return fill
+
+    lines = (line.split("\t") for line in Path(options.list).read_text(encoding="utf-8").splitlines())
+    rows_of(options, ((sha, fmt, job(sha, path, fmt)) for sha, fmt, path in lines if sha in held))
+
+
+def scitsr(options):
+    folder, lists = Path(options.folder), {"labels": [], "pdf": [], "papers": []}
+    for path in sorted((folder / "pdf").glob("*.pdf")):
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        lists["labels"].append((sha, "scitsr", (folder / "structure" / f"{path.stem}.json").resolve()))
+        lists["pdf"].append((sha, "pdf", path.resolve()))
+        lists["papers"].append((sha, re.sub(r"v\d+\.\d+$", "", path.stem)))
+    Path(options.out).mkdir(parents=True, exist_ok=True)
+    for name, rows in lists.items():
+        text = "".join("\t".join(map(str, row)) + "\n" for row in rows)
+        (Path(options.out) / f"{name}.tsv").write_text(text, encoding="utf-8")
+
+
 def score(options):
     ledger = {}
     with Path(options.ledger).open(encoding="utf-8") as f:
@@ -123,11 +163,20 @@ def main():
     p.add_argument("list")
     p.add_argument("out")
     p.set_defaults(run=pairs_of)
+    n = parts.add_parser("tables")
+    n.add_argument("list")
+    n.add_argument("out")
+    n.add_argument("pairs", nargs="+")
+    n.set_defaults(run=tables_of)
+    t = parts.add_parser("scitsr")
+    t.add_argument("folder")
+    t.add_argument("out")
+    t.set_defaults(run=scitsr)
     s = parts.add_parser("score")
     for name in ("pairs", "out", "reader", "form", "ledger", "texts"):
         s.add_argument(name)
     s.set_defaults(run=score)
-    for x in (p, s):
+    for x in (p, n, s):
         x.add_argument("--shard", default="0/1")
         x.add_argument("--seconds", type=int, default=600)
     options = parser.parse_args()

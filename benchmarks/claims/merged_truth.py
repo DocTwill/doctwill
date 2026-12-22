@@ -817,13 +817,25 @@ def below(table, way, single, tally):
             yield False, t, v, None, heads(t, v)
 
 
+def numbered(found):
+    """(table, number of its first cell) for the tables that can have pairs: Pair.merge counts the cells of these."""
+    start = 0
+    for table in found:
+        if table.counted and any(x.h * x.w > 1 for x in table.cells):
+            yield table, start
+            start += len(table.cells)
+
+
+def holding(found, merges):
+    """How many tables hold these merged cells (Pair.merge)."""
+    return sum(any(start <= m < start + len(table.cells) for m in merges) for table, start in numbered(found))
+
+
 def pairs(found, tally=None):
     """(pairs, false pairs) of the tables of a file, before the check against the wrong copies (merged_cells.py)."""
     tally = Counter() if tally is None else tally
-    good, bad, merges = [], [], 0
-    for table in found:
-        if not table.counted or not any(x.h * x.w > 1 for x in table.cells):
-            continue
+    good, bad = [], []
+    for table, merges in numbered(found):
         count = Counter()
         for x in table.cells:
             count.update(x.keys | (forms(x.shown) if not x.text.isalpha() or not x.keys else x.keys))
@@ -837,7 +849,6 @@ def pairs(found, tally=None):
         # The turned copies stand for the same merged cells: they share one number.
         numbers = {id(x): merges + i for i, x in enumerate(table.cells)}
         numbers |= {id(x): merges + i for i, x in enumerate(turned.cells)}
-        merges += len(table.cells)
         for way, view in (("across", table), ("down", turned)):
             # A heading that stands several times above the same value makes one pair, with the nearest one.
             rows, nearest = list(below(view, way, single, tally)), {}
