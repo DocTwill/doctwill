@@ -551,13 +551,19 @@ def test_a_unit_inside_a_group_of_rows_names_the_group(size, titled):
         assert count_tokens(unit["text"]) <= UNIT and count_tokens(unit["excerpt"]) <= UNIT + UNIT // 8
 
 
-def test_rows_of_sums_and_tables_without_names_repeat_no_label():
+def test_rows_of_sums_repeat_no_label():
     rows = [["", "", f"2024-{i % 12 + 1:02}-{i % 28 + 1:02}", f"{i * 3}"] for i in range(400)]
-    named = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
-    bare = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
-    for packet in (named, bare):
-        assert len(packet.units) > 3
-        assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+    packet = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
+    assert len(packet.units) > 3
+    assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+
+
+def test_a_table_without_names_repeats_the_label_of_its_rows():
+    packet = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
+    assert len(packet.units) > 3
+    for unit in packet.units[1:]:
+        # The label, and not the values beside it, which are those of another row.
+        assert "Ulm" in unit["text"] and "pumps" not in unit["text"] + unit["excerpt"], unit["text"][:200]
 
 
 def test_a_line_of_names_keeps_every_column_or_none():
