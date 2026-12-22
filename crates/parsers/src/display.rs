@@ -7,7 +7,7 @@ use calamine::{CellErrorType, DataRef};
 use doctwill_core::quietly;
 use ooxml_numfmt::{
     DateSystem, FormatOptions, NumberFormat,
-    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, FormatPart},
+    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, ElapsedPart, FormatPart},
     date_serial::{serial_to_date, serial_to_time, serial_to_weekday},
 };
 use std::{borrow::Cow, sync::LazyLock};
@@ -644,15 +644,35 @@ fn written(format: &NumberFormat, serial: f64, options: &FormatOptions) -> Strin
 }
 
 /// A day and a time in the usual fields, or nothing where a format has another one. The renderer
-/// makes a text of each field and joins them. This writes what it would, in one go.
+/// makes a text of each field and joins them. This writes what it would, in one go. Only where
+/// fractions of a second show, it does better: the renderer rounds up the seconds, minutes or hours
+/// that it counts in brackets, and drops the minute that a rounded second fills.
 fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<String> {
     use DatePart::{
         Day, Day2, DayAbbr, DayFull, Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr,
-        MonthFull, Second, Second2, Year2, Year4,
+        MonthFull, Second, Second2, SubSecond, Year2, Year4,
     };
     if !(0.0..=LAST_DAY).contains(&serial) || options.fill_count > 0 {
         return None;
     }
+    // All fields count in the smallest fraction that shows.
+    let places = parts.iter().filter_map(|part| match part {
+        FormatPart::DatePart(SubSecond(places)) => Some(u32::from(*places)),
+        _ => None,
+    });
+    let places = places.max();
+    if places.is_some_and(|places| places > 3) {
+        return None;
+    }
+    let scale = 10_u64.pow(places.unwrap_or(0));
+    // The binary value of a decimal tie can lie just below it, but not by so much.
+    let fine = (serial * 86_400e5).round() as u64;
+    let step = 100_000 / scale;
+    let ticks = (fine + step / 2) / step;
+    let serial = match places {
+        Some(_) => ticks as f64 / (86_400 * scale) as f64,
+        None => serial,
+    };
     // Below one there is a time but no day.
     let (year, month, day) = match serial >= 1.0 {
         true => serial_to_date(serial, options.date_system)?,
@@ -660,7 +680,14 @@ fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<
     };
     let whole = serial.round();
     let near = (serial - whole).abs() < 1e-10;
-    let (hour, minute, second) = serial_to_time(if near { whole } else { serial });
+    let seconds = ticks / scale;
+    let (hour, minute, second) = match places {
+        Some(_) => {
+            let of_day = (seconds % 86_400) as u32;
+            (of_day / 3600, of_day / 60 % 60, of_day % 60)
+        }
+        None => serial_to_time(if near { whole } else { serial }),
+    };
     let halves = parts.iter().any(|p| matches!(p, FormatPart::AmPm(_)));
     let shown = if halves { (hour + 11) % 12 + 1 } else { hour };
     let weekday = || serial_to_weekday(serial, options.date_system) as usize - 1;
@@ -680,6 +707,22 @@ fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<
             FormatPart::DatePart(Minute2) => (minute, 2),
             FormatPart::DatePart(Second) => (second, 1),
             FormatPart::DatePart(Second2) => (second, 2),
+            FormatPart::DatePart(SubSecond(shown)) => {
+                let shown = u32::from(*shown);
+                let dropped = places.unwrap_or(shown).saturating_sub(shown);
+                ((ticks % scale / 10_u64.pow(dropped)) as u32, shown)
+            }
+            FormatPart::Elapsed(part) if places.is_some() => {
+                let (unit, width) = match part {
+                    ElapsedPart::Hours => (3600, 1),
+                    ElapsedPart::Hours2 => (3600, 2),
+                    ElapsedPart::Minutes => (60, 1),
+                    ElapsedPart::Minutes2 => (60, 2),
+                    ElapsedPart::Seconds => (1, 1),
+                    ElapsedPart::Seconds2 => (1, 2),
+                };
+                (u32::try_from(seconds / unit).ok()?, width)
+            }
             // Between two fields they are signs like any other.
             FormatPart::DecimalPoint => {
                 text.push(locale.decimal_separator);
@@ -1470,7 +1513,6 @@ mod tests {
         ];
         let other = [
             "[h]:mm:ss",
-            "mm:ss.0",
             "h:mm A/P",
             "mmmmm-yy",
             "yyy",
@@ -1625,6 +1667,43 @@ mod tests {
             ("上午/下午 h\"時\"", "2024-01-15 14:30:00"),
         ] {
             assert_eq!(date(code), expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn fractions_of_a_second_carry_into_all_fields() {
+        let at = |clock: [f64; 3]| (clock[0] * 3600.0 + clock[1] * 60.0 + clock[2]) / 86_400.0;
+        for (code, n, expected) in [
+            ("[ss].00", at([0.0, 0.0, 8.64]), "08.64"),
+            ("[s].0", at([12.0, 15.0, 40.9]), "44140.9"),
+            ("[mm]:ss.0", at([2.0, 15.0, 59.7]), "135:59.7"),
+            ("[m]:ss.00", at([0.0, 0.0, 59.7]), "0:59.70"),
+            ("[h]:mm:ss.0", at([35.0, 59.0, 59.7]), "35:59:59.7"),
+            // The tenth of a second that this rounds to belongs to the next hour.
+            ("[h]:mm:ss.0", at([59.0, 59.0, 59.996]), "60:00:00.0"),
+            ("hh:mm:ss.0", at([59.0, 59.0, 59.996]), "12:00:00.0"),
+            ("[h]:mm:ss.000", at([59.0, 59.0, 59.996]), "59:59:59.996"),
+            ("mm:ss.0", at([0.0, 59.0, 59.996]), "00:00.0"),
+            ("mm:ss.0", at([0.0, 0.0, 8.64]), "00:08.6"),
+            ("mm:ss.0", 0.02350983796296296, "33:51.3"),
+            ("h:mm:ss.0 AM/PM", at([13.0, 5.0, 7.25]), "1:05:07.3 PM"),
+            (
+                "yyyy-mm-dd hh:mm:ss.000",
+                45306.604_166_666_664,
+                "2024-01-15 14:30:00.000",
+            ),
+            (
+                "yyyy-mm-dd hh:mm:ss.0",
+                45306.999_999_9,
+                "2024-01-16 00:00:00.0",
+            ),
+            (
+                "yyyy-mm-dd hh:mm:ss.000",
+                2_958_465.5,
+                "9999-12-31 12:00:00.000",
+            ),
+        ] {
+            assert_eq!(shown(code, n), expected, "{code} {n}");
         }
     }
 
