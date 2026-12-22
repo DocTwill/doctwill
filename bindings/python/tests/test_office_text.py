@@ -795,9 +795,7 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
         ),
         run("Google ") + drawn("Symbol", "a", '<w:rtl w:val="0"/>'): "Google α",
         run("Sign ") + drawn("Symbol", "&lt; &amp;"): "Sign < &",
-        run("Other name ")
-        + drawn("SymbolMT", "m")
-        + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name μα",
+        run("Other name ") + '<w:r><w:sym w:font="SymbolMT" w:char="F061"/></w:r>': "Other name α",
         # These are letters: of a font of letters, of the theme, of Arabic, and from before a change.
         run("A ") + drawn("Symbola", "m"): "A m",
         run("B ") + drawn("Symbol", "m", names='w:asciiTheme="minorHAnsi" w:ascii="{0}"'): "B m",
@@ -810,6 +808,31 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
     doc = read(word(body))
     assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ |\n| --- |"]
     assert not [said for said in doc.warnings if "symbol fonts" in said]
+
+
+def test_letters_in_a_font_that_only_sounds_like_a_symbol_font():
+    """No font is called Wingdings2. Word takes another one, which has letters."""
+
+    def drawn(font, text):
+        return run(text, f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>')
+
+    font = '<w:font w:name="{}"><w:altName w:val="Calibri"/><w:charset w:val="{}"/></w:font>'.format
+    table = {"Wingdings2": "00", "SymbolMT": "00", "Wingdings3": "02", "WINGDINGS 2": "00", "Symbol": "00"}
+    lines = {
+        drawn("Wingdings2", "_ Wheelchair"): "_ Wheelchair",
+        drawn("SymbolMT", "300 mg/m²"): "300 mg/m²",
+        # A code is no letter, whatever the font.
+        drawn("Wingdings2", "\uf052") + run(" Bed"): "☑ Bed",
+        '<w:r><w:sym w:font="Wingdings2" w:char="F052"/></w:r>' + run(" Rail"): "☑ Rail",
+        run("5 ") + drawn("SymbolPS", "m") + run(" long"): "5 m long",
+        # These are symbol fonts, by their character set or by their name.
+        run("Up ") + drawn("Wingdings3", "h"): "Up 🡑",
+        drawn("WINGDINGS 2", "R") + run(" Mat"): "☑ Mat",
+        run("6 ") + drawn("Symbol", "m") + run("g"): "6 μg",
+    }
+    fonts = "".join(font(*entry) for entry in table.items())
+    doc = read(word("".join(map(paragraph, lines)), fontTable=fonts))
+    assert doc.content.replace("\\", "").split("\n\n") == list(lines.values())
 
 
 def test_notes_that_restart_keep_marks_of_their_own():
