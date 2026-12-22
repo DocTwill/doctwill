@@ -771,9 +771,10 @@ def charted(data, **texts):
 
     def change(xml):
         for text in texts.values():
-            word = re.match(r"\w+", text)[0]
-            xml, count = re.subn(rf"<a:r>(<a:rPr[^>]*/>)?<a:t>{word}</a:t></a:r>", lambda _: drawn(text), xml)
-            assert count == 1, word
+            word, runs = re.match(r"\w+", text)[0], drawn(text)
+            first, *rest = re.split(rf"<a:r>(?:<a:rPr[^>]*/>)?<a:t>{word}</a:t></a:r>", xml)
+            assert len(rest) == 1, word
+            xml = first + runs + rest[0]
         return xml
 
     return rewritten(data, r"(xl|ppt)/charts/chart[^/]*\.xml", change)
