@@ -10,6 +10,8 @@ use htmd::{
     element_handler::{Context, HandlerResult, Handlers},
 };
 
+type Dom<'a> = htmd::node::Node<'a>;
+
 /// Register a function for each group of elements. Tables come separately,
 /// because they need a place to leave their cells.
 pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder {
@@ -26,6 +28,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
             "ix:hidden",
         ])
         .add_handler(vec!["sup", "sub", "del", "s", "strike", "q", "rt"], inline)
+        .add_handler(vec!["b", "strong", "i", "em"], emphasis)
         .add_handler(vec!["h1", "h2", "h3", "h4", "h5", "h6"], heading)
         .add_handler(vec!["div", "p"], titled)
         .add_handler(vec!["dt"], term)
@@ -93,24 +96,147 @@ fn inline(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     Some(format!("{before}{start}{text}{end}{after}").into())
 }
 
-/// A line break does not end a heading.
+/// The sign around the text of an element that is bold or italic
+fn emphasized(node: &Dom) -> Option<&'static str> {
+    match node.tag_name()? {
+        "b" | "strong" => Some("**"),
+        "i" | "em" => Some("*"),
+        _ => None,
+    }
+}
+
+/// Whether the converter reads two elements as one, which it does if both hold nothing but text.
+fn combined(one: &Dom, two: &Dom) -> bool {
+    let text = |node: &Dom| {
+        let children = node.children();
+        children.len() == 1 && children.first().is_some_and(|child| child.text().is_some())
+    };
+    let attributes = |node: &Dom| {
+        let tag = node.opening_tag().unwrap_or_default();
+        tag.split_once(' ').map(|(_, rest)| rest.to_owned())
+    };
+    text(one) && text(two) && attributes(one) == attributes(two)
+}
+
+/// Whether no other sign stands where the text of an element begins or ends.
+fn unmarked(node: &Dom, end: bool) -> bool {
+    let sign = emphasized(node);
+    let mut inner = Some(node.clone());
+    while let Some(node) = inner {
+        if emphasized(&node).is_some_and(|other| Some(other) != sign) {
+            return false;
+        }
+        inner = if end {
+            node.last_child()
+        } else {
+            node.first_child()
+        };
+    }
+    true
+}
+
+/// Whether an element shows words, and no blocks, pictures or line breaks between them.
+fn worded(node: &Dom) -> bool {
+    const TAGS: [&str; 12] = [
+        "b", "strong", "i", "em", "u", "a", "span", "font", "small", "big", "sup", "sub",
+    ];
+    let mut words = false;
+    let mut nodes = vec![node.clone()];
+    while let Some(node) = nodes.pop() {
+        match node.tag_name() {
+            Some(tag) if TAGS.contains(&tag) => {
+                if Node::Html(node.clone()).hidden() {
+                    return false;
+                }
+                nodes.extend(std::iter::successors(node.first_child(), Dom::next_sibling));
+            }
+            Some(_) => return false,
+            None => words |= node.text().is_some_and(|text| !text.trim().is_empty()),
+        }
+    }
+    words
+}
+
+/// Bold and italic text. Programs write one text as several elements, side by side or one in the
+/// other, and signs between these would split its words.
+fn emphasis(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let sign = emphasized(el.node);
+    let same = |node: &Dom| emphasized(node) == sign;
+    let around = std::iter::successors(el.node.parent(), Dom::parent)
+        .take_while(|node| !matches!(node.tag_name(), None | Some("p" | "div" | "li" | "td")));
+    // In code, a sign would be a part of the text.
+    if el.context.literal || around.into_iter().any(|node| same(&node)) {
+        return Some(handlers.walk_children_content(el.node, el.context).into());
+    }
+    let mut text = handlers.fallback(el)?.content;
+    let sign = sign?;
+    let joined = |next: &Dom, beyond: Option<Dom>, end: bool| {
+        let apart = beyond.is_none_or(|beyond| !same(&beyond) || !combined(next, &beyond));
+        // The signs of both sides would run into one another.
+        let seam = || unmarked(el.node, end) || unmarked(next, !end);
+        same(next) && apart && worded(next) && worded(el.node) && seam()
+    };
+    let next = el.node.next_sibling();
+    if next.is_some_and(|next| joined(&next, next.next_sibling(), true))
+        && let Some(end) = text.rfind(sign)
+    {
+        text.replace_range(end..end + sign.len(), "");
+    }
+    let last = el.node.prev_sibling();
+    if last.is_some_and(|last| joined(&last, last.prev_sibling(), false))
+        && let Some(start) = text.find(sign)
+    {
+        text.replace_range(start..start + sign.len(), "");
+    }
+    Some(text.into())
+}
+
+/// Whether a text begins with a block that is no paragraph. The converter escapes such signs in
+/// the words of a page.
+fn begins_block(text: &str) -> bool {
+    let entry = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let signs = ["*   ", "* * *", "> ", "```", "\0", "\u{1}"];
+    entry.len() < text.len() && entry.starts_with(".  ")
+        || signs.iter().any(|sign| text.starts_with(sign))
+}
+
+/// A line break does not end a heading, but a list or a table in it does.
 fn heading(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let block = |node: &Dom| {
+        let blocks = ["ul", "ol", "dl", "pre", "blockquote", "hr", "table"];
+        node.tag_name().is_some_and(|tag| blocks.contains(&tag))
+    };
+    if !el.context.is_inline() && el.node.find(block).is_some() {
+        let body = handlers.walk_children_content(el.node, Context::BLOCK);
+        let body = body.trim_matches('\n');
+        let (words, below) = match begins_block(body) {
+            true => ("", body),
+            false => body.split_once("\n\n").unwrap_or((body, "")),
+        };
+        let level = usize::from(el.tag.as_bytes()[1] - b'0');
+        let words = headline(&format!("{} {}", "#".repeat(level), line(words)));
+        return Some(format!("{}\n\n{below}\n\n", words.unwrap_or_default()).into());
+    }
     let text = handlers.fallback(el)?.content;
     if el.context.is_inline() || text.contains('\0') {
         return Some(text.into());
     }
-    let text = line(&text);
+    headline(&line(&text)).map(HandlerResult::from)
+}
+
+/// A heading of its own, unless it has no words
+fn headline(text: &str) -> Option<String> {
     if text.trim_matches('#').trim().is_empty() {
         return None;
     }
-    let (signs, words) = text.split_at(hashes(&text));
+    let (signs, words) = text.split_at(hashes(text));
     // A heading is bold as it is.
     let words = words.trim();
     let bold = words
         .strip_prefix("**")
         .and_then(|words| words.strip_suffix("**"))
         .filter(|words| !words.is_empty() && !words.contains("**"));
-    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)).into())
+    Some(format!("\n\n{signs}{}\n\n", bold.unwrap_or(words)))
 }
 
 /// Headings that only their role tells from other paragraphs, and entries of lists that only

@@ -558,7 +558,7 @@ impl<'a> Frame<'a> {
                 .filter_map(|&i| Some((i, cell_at(line, table.columns[i])?)))
                 .collect();
             let (text, places) = self.line(line, group, &tall, loose);
-            let cost = maker.count(&text) + 1;
+            let cost = maker.whole(&text) + 1;
             let fields = self.fields(&cells);
             let below = rows.last().is_some_and(|last| last.row + 1 == line.row);
             let mut proof = fields + cost + self.formulas(maker, &cells, below);

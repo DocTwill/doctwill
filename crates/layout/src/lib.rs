@@ -5,6 +5,7 @@ use std::iter::{Enumerate, Peekable};
 use std::str::Split;
 use std::sync::LazyLock;
 
+mod drawn;
 mod markdown;
 mod plain;
 pub use markdown::front_matter;
@@ -69,9 +70,12 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
     let mut fence: Option<(char, usize)> = None;
     let mut front = markdown && front_matter(input).is_some();
     let mut titles = plain::Titles::new(input);
+    let mut tables = drawn::Tables::new(input);
     // Whether the next line only underlines this one
     let mut rule = false;
     let mut written = false;
+    // Whether an empty line has to follow, since a table ends at one
+    let mut parted = false;
     // Each line is judged beside the lines before and after it.
     let mut previous: Option<&str> = None;
     let mut rest = input.split('\n').enumerate().peekable();
@@ -82,18 +86,32 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
             lines += 1;
             continue;
         }
+        if !markdown && let Some(table) = tables.read(out, line, i, &mut rest) {
+            lines += table.lines.end - i;
+            while let Some((_, line)) = rest.next_if(|(at, _)| *at < table.lines.end) {
+                previous = Some(line);
+            }
+            table.write(out)?;
+            (written, parted) = (true, true);
+            continue;
+        }
         if std::mem::replace(&mut written, true) {
             out.append("\n")?;
         }
+        if std::mem::take(&mut parted) && !line.trim().is_empty() {
+            out.append("\n")?;
+        }
         lines += 1;
-        if line.trim().is_empty() || std::mem::take(&mut rule) {
+        let s = line.trim_start();
+        if s.is_empty() || std::mem::take(&mut rule) {
             out.append(line)?;
             continue;
         }
-        let s = line.trim_start();
         let start = out.doc.content.len();
         let mut kind = Kind::Text;
         let mut level = None;
+        // The title of the whole text and the number of its lines
+        let mut whole = None;
         if markdown {
             let next = rest.peek().map(|&(_, next)| next);
             if front {
@@ -126,6 +144,14 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                     level = Some(depth as u8);
                 }
             }
+        } else if headings == 0
+            && i < plain::OPENING
+            && before.is_none_or(|line| line.trim().is_empty())
+            && let Some((title, count)) = plain::centered(input, line, &mut rest)
+        {
+            lines += count - 1;
+            level = Some(1);
+            whole = Some((title, count));
         } else if let Some((depth, underlined)) = titles.level(before, line, &mut rest) {
             level = Some(depth as u8);
             rule = underlined;
@@ -140,17 +166,17 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
             kind = Kind::Heading;
             headings += 1;
         }
-        out.append(if !markdown && level.is_some() {
-            line.trim()
-        } else {
-            line
+        out.append(match &whole {
+            Some((title, _)) => title,
+            None if !markdown && level.is_some() => line.trim(),
+            None => line,
         })?;
         out.finish_block(
             start,
             kind,
             Source::Lines {
                 first: i + 1,
-                last: i + 1,
+                last: i + whole.map_or(1, |(_, count)| count),
             },
             level,
         )?;

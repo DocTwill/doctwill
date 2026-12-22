@@ -5,8 +5,9 @@ short stretch better than a long one. A unit is at most `UNIT` tokens of index t
 a table row or a line ends, and a heading starts a new unit once the current one is half full. A unit never
 holds two slides: a presentation shows one slide at a time, and its writer gives each slide one point. Each
 unit repeats what a reader of that stretch alone would miss: the document title, the heading above it, the
-column names of its table and the title of the group that its first row belongs to. A passage that fits in one
-unit and shows at most one slide is that unit.
+column names of its table and the title of the group that its first row belongs to. A part of a row that is
+longer than a unit has the names of its own columns and says which row it is. A passage that fits in one unit
+and shows at most one slide is that unit.
 
 A hit on a unit gives a reader its excerpt: the names that its stretch needs and lacks, on lines of their own, then
 the stretch itself. Prose needs the heading above it. A row of a table needs what names its table and its column
@@ -19,9 +20,10 @@ from __future__ import annotations
 
 import itertools
 import re
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
-from ._index import _ADDRESS, passage, project, table
+from ._index import _ADDRESS, LITERAL, passage, project, table, unlinked
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
@@ -212,6 +214,73 @@ def units(packet, primary=None, size=UNIT, measure=None):
             beside[rule, heading] = _shorter(line, left, tokens) or _shorter(line, most, tokens)
         return beside[rule, heading]
 
+    known = {}
+
+    def parts(i, a):
+        """Cuts a table row that does not fit in a unit with the names of its columns. The cuts are between its cells,
+        from `a` on. Gives for each part its start and end, the names of its columns and the row for the index, the
+        same names for an excerpt, and the cells that say which row it is where the part does not hold them. Empty
+        cells need no names in the index. A cell that is longer than a unit is cut between words."""
+        first, last = lines[i]
+        own = table_at(i)
+        if own not in known:
+            plain = written.get(own, "")
+            head = headers.get(own) or plain
+            pipes = _cells(head)
+            known[own] = _between(head, pipes), _between(plain, _cells(plain)), _counts(head, pipes, tokens)
+        names, plain, names_to = known[own]
+        row = lettering[first:last]
+        pipes = _cells(row)
+        cells, cells_to, count = _between(row, pipes), _counts(row, pipes, tokens), len(pipes) - 1
+        # The cells that say which row it is, of the passage and of the index: up to the first one with a word, or the
+        # first alone, such as a year. A long one ends early.
+        few = next((k for k, p in enumerate(pipes[1:4], 1) if _LETTER.search(row, pipes[k - 1], p)), 1)
+        labels = [
+            [
+                _shorter(line[: pipes[k]] + "|", size // 8, tokens) if any(cells[:k]) else ""
+                for k in range(few + 1)
+            ]
+            for line in (text[first:last], row)
+        ]
+        names = names + [""] * (count - len(names))
+        plain = plain + [""] * (count - len(plain))
+        names_to = names_to + (names_to[-1:] or [0]) * (count + 1 - len(names_to))
+        # A part needs the names of its own columns only, not those of all. In an excerpt they have the room that the
+        # heading and the group leave.
+        most = room + (tokens(columns[own]) + 1 if columns.get(own) else 0) - 4
+        lead = min(tokens(heading) + 1, NAMES // 3) if heading else 0
+        lead += tokens(groups[i]) + 1 if i in groups else 0
+        at, start = min(max(0, bisect_right(pipes, a - first) - 1), count - 1), a
+        while at < count:
+            if not cells[at]:
+                at += 1
+                start = first + pipes[at]
+                continue
+            keys = min(few, at)
+            which, key = labels[0][keys], labels[1][keys]
+            label = tokens(key) if key else 0
+            limit = max(NAMES // 2, NAMES - 8 - lead - label)
+            free = most - label - (names_to[keys] - names_to[0])
+            whole = text.startswith("|", start)
+            end = at + 1
+            while whole and end < count and names_to[end + 1] - names_to[at] <= limit:
+                if names_to[end + 1] - names_to[at] + cells_to[end + 1] - cells_to[at] + 4 > free:
+                    break
+                end += 1
+            stop = first + pipes[end] if end < count else last
+            held = [c for c in range(at, end) if cells[c]]
+            line = shown = ""
+            if any(re.search(r"\w", names[c]) for c in held):
+                held = [*range(keys if key else 0), *held]
+                line = _shorter(_row(names[c] for c in held), size // 2, tokens)
+                shown = _shorter(_row(plain[at:end]), limit + 4, tokens)
+            left = max(8, most - label - (tokens(line) + 1 if line else 0))
+            whole = whole and cells_to[end] - cells_to[at] < left
+            for x, y in [(start, stop)] if whole else _pieces(text, start, stop, left, tokens):
+                body = cells[at:end] if whole else [lettering[x:y].strip(" |")]
+                yield x, y, line, (key[:-1] or "") + _row(filter(None, body)), shown, which
+            at, start = end, stop
+
     result = []
     taken = {" ".join(primary.split())}
     current, above, heading, room = [], "", "", size
@@ -219,7 +288,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # after the last line too, as required by the fit tests below.
     used = 0
 
-    def flush():
+    def flush(part=None):
         nonlocal current, used
         # A stretch without text, such as the empty line after a passage's last line break, is no unit.
         if current and text[current[0][0] : current[-1][1]].strip():
@@ -245,14 +314,21 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # The names of the table whose rows the unit starts with, not those of a table above it.
             own = table_at(current[0][5])
             names, inside = columns.get(own, ""), groups.get(current[0][5], "")
+            if part:
+                names, stretch, shown, label = part
             # The tokens of the stretch with what leads it, from the counts of its lines.
             named_by = [x for x in (*lead, names, inside) if x]
-            bound = sum(seg[2] + 1 for seg in current) + sum(tokens(x) + 1 for x in named_by) - 1
+            held = tokens(stretch) + 1 if part else sum(seg[2] + 1 for seg in current)
+            bound = held + sum(tokens(x) + 1 for x in named_by) - 1
             # The excerpt of a row repeats what names its table and its column names, the line that the passage
             # writes them on; the rule line below them names nothing. Prose continues the heading above it; the
             # title says which document, which the packet says already.
-            repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
-            kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
+            if part:
+                # A line of its own says which row it is, and the names stand right above their values.
+                kept = _names([*lead, *filter(None, [inside, label, shown])], tokens)
+            else:
+                repeated = [*lead, beside_heading(own)] if names else [heading] if heading else []
+                kept = "\n".join(filter(None, [_names(repeated, tokens), inside]))
             found = found or _compose(packet, stretch, lead, names, inside, bound)
             result.append((found, a, b, cited, kept))
         current = []
@@ -285,6 +361,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
         room -= tokens(names) + 1 if names else 0
         room -= tokens(groups[i]) + 1 if i in groups else 0
 
+    def is_row(i):
+        """Whether a line is a row of a table with several cells."""
+        return table_at(i) is not None and not context[i] and _several(text, *lines[i])
+
+    # The tables with so many columns that no unit has room for all their names: their rows are cut too.
+    crowded = {r for r, line in columns.items() if not line and re.search(r"\w", written[r])}
+
     def showing():
         """The slide of the current unit's last block that has one."""
         return next((slide[s[3]] for s in reversed(current) if s[3] in slide), None)
@@ -305,17 +388,35 @@ def units(packet, primary=None, size=UNIT, measure=None):
             and current[-1][5] not in proc_headers
             and current[-1][5] not in proc_openers
             and used + n < room
+            and table_at(i) not in crowded
         ):
             current[-1][1] = b
             current[-1][2] += n + 1
             used += n + 1
             continue
+        apart = table_at(i) in crowded and is_row(i)
         if context[i] and current and not current[-1][4] and 2 * used >= size:
             flush()
-        elif current and n > room and not context[i] and room - used - 1 >= 8:
+        elif current and (n > room or apart) and is_row(i) and all(s[5] in headers for s in current):
+            # The rule below names that are longer than a unit has no text.
+            current, used = [], 0
+        elif current and apart:
+            flush()
+        elif (
+            current
+            and n > room
+            and not context[i]
+            and room - used - 1 >= 8
+            and (all(s[4] for s in current) or not is_row(i))
+        ):
             # A line longer than a unit fills the room left in this one, then goes on in units of its own: no unit
-            # holds a heading, a running line or a short line alone above it.
+            # holds a heading, a running line or a short line alone above it. A row of a table joins only the names
+            # above it.
             cut = next(_pieces(text, a, b, room - used - 1, tokens))[1]
+            if is_row(i):
+                # It goes on with a whole cell, if one ends here.
+                pipes = _cells(text[a:b])
+                cut = a + (pipes[bisect_right(pipes, cut - a) - 1] or cut - a)
             current.append([a, cut, tokens(text[a:cut]), owner[i], False, i])
             flush()
             if cut >= b:
@@ -328,7 +429,11 @@ def units(packet, primary=None, size=UNIT, measure=None):
                 flush()
         if not current:
             begin(i)
-        if not current and n > room:
+        if not current and (n > room or a > lines[i][0] or apart) and is_row(i):
+            for start, end, *part in parts(i, a):
+                current = [[start, end, tokens(text[start:end]), owner[i], False, i]]
+                flush(part)
+        elif not current and n > room:
             for start, end in _pieces(text, a, b, max(room, 8), tokens):
                 current = [[start, end, tokens(text[start:end]), owner[i], False, i]]
                 flush()
@@ -567,6 +672,18 @@ def _label(text, a, b):
     return f"| {cell} |" if 0 < len(cell) <= _LABEL else ""
 
 
+def _row(cells):
+    return f"| {' | '.join(cells)} |"
+
+
+def _counts(line, places, measure):
+    """The tokens of a line before each of these places in it."""
+    if ends := getattr(measure, "token_ends", None):
+        stops = ends(line) if line else []
+        return [bisect_left(stops, at) for at in places]
+    return [measure(line[:at]) for at in places]
+
+
 def _cells(line):
     """Where the pipes of a Markdown table row stand in it, between and around its cells; a pipe after a
     backslash is text of a cell."""
@@ -575,6 +692,14 @@ def _cells(line):
         if line.startswith("|") and line.rstrip().endswith("|")
         else []
     )
+
+
+def _several(text, a, b):
+    """Whether a line is a row of a Markdown table with more than one cell."""
+    while b > a and text[b - 1] == " ":
+        b -= 1
+    pipe = _PIPE.search(text, a + 1, b) if text.startswith("|", a, b) and text.endswith("|", a, b) else None
+    return pipe is not None and pipe.end() < b
 
 
 def _between(line, pipes):
@@ -649,12 +774,23 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     if in_rows and _alone(first, 0, len(first)):
         in_rows = False
 
+    # The names above a part of a row are those of its own cells, so that the part stays in them.
+    upmost, downmost = 0, len(text)
+    line, line_end = text.rfind("\n", 0, start) + 1, _line_end(text, start)
+    part = in_rows and names and end <= line_end and end - start < line_end - line
+    if part and _several(text, line, line_end):
+        upmost = start
+        while upmost > line and (text[upmost] != "|" or text[upmost - 1] == "\\"):
+            upmost = max(line, text.rfind("|", line, upmost))
+        after = _PIPE.search(text, end, line_end)
+        downmost = after.start() if after and after.end() < line_end else line_end
+
     def above():
-        if top == 0:
+        if top <= upmost:
             return None
         if text[top - 1] != "\n":
             # The unit starts inside a long line: the rest of that line comes first.
-            return text.rfind("\n", 0, top) + 1, top
+            return max(upmost, text.rfind("\n", 0, top) + 1), top
         a = text.rfind("\n", 0, top - 1) + 1
         line = text[a : top - 1]
         if line.startswith("|") and (not in_rows or _ruled(line)):
@@ -668,7 +804,7 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
 
     def below():
         a = bottom if bottom < len(text) and text[bottom] != "\n" else bottom + 1
-        return (a, _line_end(text, a)) if a < len(text) else None
+        return (a, min(downmost, _line_end(text, a))) if a < downmost else None
 
     def cost(step, from_end, limit):
         a, b = step
@@ -722,6 +858,9 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
     marks costs more tokens than keeping them, which cost `bound` tokens. `inside` are the rows that name the
     group of its first row."""
+    if packet.get("kind") not in LITERAL:
+        # The heading that a later unit repeats reads as it does in the first one.
+        lead = [unlinked(line) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:

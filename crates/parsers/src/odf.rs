@@ -1297,7 +1297,7 @@ pub(super) fn parse(
         if styles_broken || pictures.session.cut.as_ref().is_some_and(Option::is_none) {
             pictures.session.cut = Some(None);
         } else {
-            pictures.session.cut = Some(Some(HashSet::new()));
+            pictures.session.cut = Some(Some(Default::default()));
         }
     }
     if format == Format::Odp {
@@ -1797,7 +1797,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 return Ok(());
             }
             if is_cut && let Some(Some(cut)) = pictures.session.cut.as_mut() {
-                cut.insert(doctwill_core::sha256(&bytes));
+                cut.add(doctwill_core::sha256(&bytes), None);
             }
             return crate::media::drawn(out, pictures.session, source, &bytes);
         }
