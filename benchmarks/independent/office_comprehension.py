@@ -609,23 +609,22 @@ def score(a):
             f"\n### {fmt}: {some['total_evaluated']} questions, {some['total_assertions']} claims, {files} files\n"
         )
         print(
-            "| reader | score | 95% interval | load() minus this reader | all claims met | claims met | cut | no text |"
+            "| reader | score | 95% interval | load() minus this reader | ingest() minus this reader"
+            " | all claims met | claims met | cut | no text |"
         )
-        print("|---|---:|---:|---:|---:|---:|---:|---:|")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
         for engine in sorted(engines, key=lambda e: -found[e]["format"][fmt]["accuracy"]):
             m, s = found[engine]["format"][fmt], spread[fmt][engine]
-            gap = (
-                ""
-                if engine == "doctwill"
-                else f"{s['gap'][0]:+.1f} ({s['gap'][1]:+.1f} to {s['gap'][2]:+.1f})"
-            )
+            leads = [s.get(name) if base != engine else None for base, name in LEADS.items()]
+            leads = [f"{x[0]:+.1f} ({x[1]:+.1f} to {x[2]:+.1f})" if x else "" for x in leads]
             own = [
                 t
                 for t in texts
                 if t["engine"] == engine and fmt in (t["format"], part_of(t["format"], t["name"]))
             ]
             print(
-                f"| {engine} | {100 * m['accuracy']:.1f} | {s['own'][0]:.1f} to {s['own'][1]:.1f} | {gap}"
+                f"| {engine} | {100 * m['accuracy']:.1f} | {s['own'][0]:.1f} to {s['own'][1]:.1f}"
+                f" | {leads[0]} | {leads[1]}"
                 f" | {m['passed_evaluations']} | {m['passed_assertions']} | {sum(t['cut'] == '1' for t in own)}"
                 f" | {sum(t['text'] == '0' for t in own)} |"
             )
@@ -645,8 +644,13 @@ def part_of(fmt, file):
     return PARTS[Path(file).suffix.lower() == ".csv"] if fmt == "Excel" else None
 
 
+# DocTwill's two texts, and the name that the lead of each over another reader has in the intervals
+LEADS = {"doctwill": "gap", "doctwill-ingest": "gap_ingest"}
+
+
 def intervals(asked, met, engines, draws=10_000):
-    """95% intervals from drawing the files of a format again with replacement: questions on one file stay together."""
+    """95% intervals from drawing the files of a format again with replacement: questions on one file stay together.
+    One for the score of each reader, and one for the lead of each of DocTwill's texts over it."""
     found = {}
     for fmt in sorted({r["format"] for r in asked.values()}):
         groups = defaultdict(list)
@@ -673,8 +677,11 @@ def intervals(asked, met, engines, draws=10_000):
         full = {e: sum(share[e]) / sum(size) for e in engines}
         found[fmt] = {}
         for e in engines:
-            apart = [x - y for x, y in zip(means["doctwill"], means[e], strict=True)]
-            found[fmt][e] = {"own": ends(means[e]), "gap": (full["doctwill"] - full[e], *ends(apart))}
+            found[fmt][e] = {"own": ends(means[e])}
+            for base, name in LEADS.items():
+                if base in means:
+                    apart = [x - y for x, y in zip(means[base], means[e], strict=True)]
+                    found[fmt][e][name] = (full[base] - full[e], *ends(apart))
     return found
 
 

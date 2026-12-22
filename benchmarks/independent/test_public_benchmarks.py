@@ -146,6 +146,17 @@ def test_the_interval_of_a_difference_is_narrow_when_readers_fail_on_the_same_fi
     assert gap == pytest.approx(3) and 0 <= low < 3 < high < 8
 
 
+def test_each_text_of_doctwill_gets_its_own_lead():
+    asked = {str(i): {"format": "Word", "file": str(i // 2)} for i in range(200)}
+    met = {("doctwill", k): [int(k) % 4 < 2] for k in asked}
+    met |= {("doctwill-ingest", k): [int(k) % 5 < 2] for k in asked}
+    found = office.intervals(asked, met, ["doctwill", "doctwill-ingest"], draws=200)["Word"]
+    lead, low, high = found["doctwill-ingest"]["gap"]
+    assert lead == pytest.approx(10) and low < 10 < high
+    assert found["doctwill"]["gap_ingest"] == pytest.approx((-lead, -high, -low))
+    assert found["doctwill"]["gap"] == (0, 0, 0)
+
+
 def test_pages_of_one_document_are_drawn_together():
     pytest.importorskip("numpy")
     found = module("public_intervals")
