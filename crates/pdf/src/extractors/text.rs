@@ -10355,6 +10355,11 @@ impl<'doc> TextExtractor<'doc> {
                         self.flush_tj_buffer(buffer)?;
                         self.advance_position_for_offset(*offset)?;
                         buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
+                    } else if buffer.is_empty() {
+                        // Added by DocTwill: a number before the first glyph of
+                        // a run moves that glyph (9.4.3), so the run begins there.
+                        self.advance_position_for_offset(*offset)?;
+                        buffer = TjBuffer::new(self.state_stack.current(), self.current_mcid);
                     } else {
                         // Sub-threshold offset: matrix advances but the
                         // current buffer keeps accumulating, so apply
@@ -11468,9 +11473,7 @@ impl<'doc> TextExtractor<'doc> {
     /// (text space, before the `user_h_scale` applied at flush) so it lands in
     /// the same units as the per-glyph advances pushed during string append.
     /// The offset conventionally belongs to the *preceding* glyph (it adjusts
-    /// spacing after it), so it is added to the last recorded advance; if no
-    /// glyph has been recorded yet the matrix move alone already positions the
-    /// next buffer, so there is nothing to fold.
+    /// spacing after it), so it is added to the last recorded advance.
     ///
     /// Behind the `last` string of an array a move back places no glyph of the
     /// run. It takes back the spacing (`Tc`, `Tw`) that follows the last glyph,
