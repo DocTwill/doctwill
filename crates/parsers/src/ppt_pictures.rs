@@ -8,7 +8,7 @@ use doctwill_core::Builder;
 use office_oxide::{cfb::CfbReader, ir::Element, ppt::PptDocument};
 use std::{
     collections::{HashMap, HashSet},
-    io::Cursor,
+    io::{Read, Seek},
 };
 
 const DOCUMENT: u16 = 0x03E8;
@@ -79,15 +79,13 @@ pub(crate) struct Shapes {
 
 impl Shapes {
     /// The shapes of a deck. A file whose main stream cannot be read hides nothing that this can tell.
-    pub(crate) fn read(deck: bool, bytes: &[u8]) -> Self {
-        match deck.then(|| streams(bytes)).flatten() {
-            Some(deck) => walk_with_pictures(
-                &deck.main,
-                &picture_slots(&deck.pics),
-                deck.current_user.as_deref(),
-            ),
-            None => Self::default(),
-        }
+    /// Nothing else needs the pictures, which can be most of the file, so they are let go here.
+    pub(crate) fn read(deck: Option<&mut DeckStreams>) -> Self {
+        let Some(deck) = deck else {
+            return Self::default();
+        };
+        let slots = picture_slots(&std::mem::take(&mut deck.pics));
+        walk_with_pictures(&deck.main, &slots, deck.current_user.as_deref())
     }
 
     /// Digests of pictures that some shape crops or draws at zero/sub-point size, or that no
@@ -280,15 +278,14 @@ impl Unseen {
     }
 }
 
-struct DeckStreams {
-    main: Vec<u8>,
+pub(crate) struct DeckStreams {
+    pub(crate) main: Vec<u8>,
     pics: Vec<u8>,
-    current_user: Option<Vec<u8>>,
+    pub(crate) current_user: Option<Vec<u8>>,
 }
 
 /// The main stream, optional Pictures stream, and optional Current User stream of the deck.
-fn streams(bytes: &[u8]) -> Option<DeckStreams> {
-    let mut file = CfbReader::new(Cursor::new(bytes)).ok()?;
+pub(crate) fn streams(file: &mut CfbReader<impl Read + Seek>) -> Option<DeckStreams> {
     let (main, pics, current_user) =
         if let Ok(main) = file.open_stream_by_path("PP97_DUALSTORAGE/PowerPoint Document") {
             let pics = file

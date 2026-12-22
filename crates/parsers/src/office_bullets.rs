@@ -86,12 +86,26 @@ fn label(n: u32, scheme: &str) -> String {
     format!("{shown}{end} ")
 }
 
-/// Put a label in front of the text of a list item.
-pub(crate) fn put(item: &mut ListItem, label: &str) {
-    if let Some(Element::Paragraph(p)) = item.content.first_mut() {
-        let mark = TextSpan::plain(format!("{OPEN}{label}{CLOSE}"));
-        p.content.insert(0, InlineContent::Text(mark));
-    }
+/// Put a label in front of a text.
+pub(crate) fn put(content: &mut Vec<InlineContent>, label: &str) {
+    let mark = TextSpan::plain(format!("{OPEN}{label}{CLOSE}"));
+    content.insert(0, InlineContent::Text(mark));
+}
+
+/// Whether a piece of text is a label that `put` set.
+pub(crate) fn is_label(span: &TextSpan) -> bool {
+    span.text.starts_with(OPEN)
+}
+
+/// A list of items, each below the last shallower one before it.
+pub(crate) fn list(items: Vec<(usize, ListItem)>) -> Option<Element> {
+    let items = nest(&mut items.into_iter().peekable(), None);
+    (!items.is_empty()).then(|| {
+        Element::List(List {
+            items,
+            ..List::default()
+        })
+    })
 }
 
 fn mark(paragraph: &TextParagraph) -> Mark<'_> {
@@ -246,8 +260,10 @@ pub(super) fn apply(slide: &Slide, section: &mut Section) {
             if line.blank {
                 continue;
             }
-            if let Some(label) = &line.label {
-                put(&mut item, label);
+            if let Some(label) = &line.label
+                && let Some(Element::Paragraph(p)) = item.content.first_mut()
+            {
+                put(&mut p.content, label);
             }
             own.push((line.level, item));
         }
