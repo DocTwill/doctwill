@@ -1,7 +1,12 @@
 """Generated PDFs: tables that a page break divides, and neighbours that only look like it."""
 
+import random
+import re
+
 import doctwill
 import pytest
+from doctwill import _pdf_tables
+from doctwill.layout import Block
 
 W, H = 612, 792
 XS = (60, 240, 330, 420)
@@ -831,3 +836,48 @@ def test_crowded_pages_give_no_evidence(tmp_path):
 
     path = make(tmp_path / "crowded.pdf", crowded, crowded)
     assert parts(path) == []
+
+
+def test_a_block_is_cleaned_only_where_the_number_of_a_table_can_open_it(monkeypatch):
+    pieces = [
+        "table",
+        "Table ",
+        "TAB. ",
+        "\u8868",
+        "supplementary ",
+        "SUPPLEMENTARY\n",
+        "12 ",
+        "\u0663",
+        "3",
+        "3.1b ",
+    ]
+    pieces += [
+        "*",
+        "**",
+        "_",
+        "#",
+        "|",
+        " ",
+        "\t",
+        "\xa0",
+        "\u3000",
+        "\x1f",
+        "(continued)",
+        "shows",
+        "The ",
+        "x",
+        "-",
+    ]
+    pieces += ["<table><tr><td>", "<TABLE>", "</td><td>", "\u017fupplementary "]
+    rng = random.Random(5)
+    texts = ["".join(rng.choices(pieces, k=rng.randint(0, 9))) for _ in range(20_000)]
+    rows = [Block(str(n), "text", text, {}) for n, text in enumerate(texts)]
+    found = list(_pdf_tables._markers(rows))
+    with monkeypatch.context() as every:
+        every.setattr(_pdf_tables, "_OPENS", re.compile(""))
+        assert found == list(_pdf_tables._markers(rows)) and len(found) > 500
+    cleaned = []
+    monkeypatch.setattr(_pdf_tables, "_text", lambda block: cleaned.append(block.text) or "")
+    names = ["Harbours of the north", "**Table 2** Ships", "| 14 | Table 3 |", "Taking part", "*Fig. 2*"]
+    assert not list(_pdf_tables._markers([Block("b1", "text", name, {}) for name in names]))
+    assert cleaned == names[1:3]

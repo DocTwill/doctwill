@@ -46,6 +46,7 @@ mod opc;
 mod origins;
 #[path = "office_package.rs"]
 mod package;
+pub(crate) use package::ampersands;
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
 #[path = "office_reports.rs"]

@@ -1,6 +1,6 @@
 use super::{
     media,
-    pdf_evidence::{self, Secondary},
+    pdf_evidence::{self, Doubt, Secondary},
     pdf_furniture::{Desk, Furniture, Labels, Margins},
     pdf_numbers,
     pdf_sheet::Sheet,
@@ -34,6 +34,8 @@ mod arrange;
 pub(super) mod columns;
 #[path = "pdf_compose.rs"]
 mod compose;
+#[path = "pdf_contents.rs"]
+mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
 #[path = "pdf_figure.rs"]
@@ -436,7 +438,10 @@ fn page_text(
                 out.block(title, Kind::Caption, Source::Page { page }, None)?;
             }
             let text = titled.as_ref().map_or(paragraph, |(_, table)| table);
-            out.block(text, kind, Source::Page { page }, level)?;
+            match kind {
+                Kind::Text => written(out, text, page)?,
+                _ => out.block(text, kind, Source::Page { page }, level)?,
+            }
         }
         if let Some(rect) = location {
             for block in first..out.doc.blocks.len() {
@@ -445,6 +450,13 @@ fn page_text(
         }
     }
     Ok(())
+}
+
+/// Write a paragraph of a page. The entries of its contents have a tab for their leaders.
+fn written(out: &mut Builder, text: &str, page: usize) -> Result<()> {
+    let brief = doctwill_pdf::pipeline::converters::brief(text);
+    let text = brief.as_deref().unwrap_or(text);
+    out.block(text, Kind::Text, Source::Page { page }, None)
 }
 
 // Emit a page which was read in paint order.
@@ -477,7 +489,7 @@ fn painted_page(
                     continue;
                 }
                 tracker.text(&text);
-                out.block(&text, Kind::Text, source.clone(), None)?;
+                written(out, &text, page)?;
             }
             Body::Heading(text, level) => {
                 let text = match desk.take(&text, Some(rect)) {
@@ -547,7 +559,7 @@ fn ruled_page(
                 Some(rest) => rest,
             };
             tracker.text(&s);
-            out.block(&s, Kind::Text, Source::Page { page }, None)?;
+            written(out, &s, page)?;
         }
         for block in idx..out.doc.blocks.len() {
             bbox(boxes, block, rect, height);
@@ -616,6 +628,8 @@ struct View<'p> {
     ruled: bool,
     regions: Option<Vec<ruled::Region>>,
     text: String,
+    /// Why the second reader is asked for another text.
+    doubt: Option<Doubt>,
     /// Whether the text is that of the second reader.
     recovered: bool,
     settled: Option<Settled>,
@@ -662,6 +676,12 @@ impl<'p> View<'p> {
             pdf.body_text(i).map_err(invalid)?
         };
         let text = points.text(&spans, text);
+        // A second reading of the whole stream would put the diagonal
+        // text back into the body, then print it again below.
+        let clear = slanted.is_empty() && drawings.is_empty();
+        let doubt = (clear && readable(pdf, &text))
+            .then(|| Doubt::of(&spans, &text, &pdf.cached_page_content(i).ok()?))
+            .flatten();
         let finish = notes
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|notes| {
@@ -679,6 +699,7 @@ impl<'p> View<'p> {
             ruled: regions.as_ref().is_some_and(|v| !v.is_empty()),
             regions,
             text,
+            doubt,
             recovered: false,
             settled: None,
             plain,
@@ -707,19 +728,16 @@ impl<'p> View<'p> {
         secondary: &mut Secondary,
         all: bool,
     ) {
-        let clear = self.slanted.is_empty() && self.drawings.is_empty();
-        // A second reading of the whole stream would put the diagonal
-        // text back into the body, then print it again below.
-        if clear
-            && readable(pdf, &self.text)
+        if let Some(doubt) = self.doubt.take()
             && let Ok(stream) = pdf.cached_page_content(i)
-            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream)
+            && let Some(alt) = secondary.recover(pdf, i, &self.spans, &self.text, &stream, &doubt)
         {
             self.text = alt;
             self.recovered = true;
         }
         if all && !self.empty() {
             let (x, y, x2, y2) = self.media;
+            let clear = self.slanted.is_empty() && self.drawings.is_empty();
             let page = (&*self.spans, (x2 - x, y2 - y), clear && !self.recovered);
             let tables = (self.sheet.take(), self.regions.take());
             let settled = Settled::of(pdf, i, page, &self.text, tables, cells, secondary);
@@ -1289,6 +1307,7 @@ fn write<'p>(
             ruled: direct_grid,
             regions,
             text: md,
+            doubt: _,
             recovered: second,
             settled,
             plain,
