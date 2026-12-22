@@ -1063,6 +1063,32 @@ def test_raised_text_in_the_comments_and_text_boxes_of_a_workbook(indented, tmp_
         assert book.sheets[0].comments == {"B2": SAID_PLAIN}
 
 
+@pytest.mark.parametrize("words", ["b", " ".join(f"word{n}" for n in range(400))])
+def test_a_wide_table_says_its_raised_names_once_and_beside_each_value_plain(words, tmp_path):
+    """With more columns than somebody can count each value has the name of its column. The tags there made a third
+    more passages than the same table without raised letters has."""
+    names = [f"Part^[{n}]^ {n}, m^2^" for n in range(30)]
+    rows = [names, *([f"a{r}", *(f"{words} {r} {c}" for c in range(29))] for r in range(8))]
+    path = tmp_path / "wide.xlsx"
+    path.write_bytes(xlsx(rows))
+    [raised] = doctwill.ingest(path)
+    path.write_bytes(xlsx([[bare(name) for name in names], *rows[1:]]))
+    [plain] = doctwill.ingest(path)
+    assert len(raised.chunks) == len(plain.chunks)
+    texts = [packet["text"] for packet in raised.chunks]
+    # A row that takes several passages has no line of names above it.
+    line = "Part<sup>[0]</sup> 0, m<sup>2</sup> | Part<sup>[1]</sup> 1, m<sup>2</sup> | "
+    assert texts[0].split("\n")[1].startswith(line if words == "b" else "Part^([0]) 0, m²: a0")
+    assert sum(text.count("<sup>[7]</sup>") for text in texts) == (words == "b")
+    assert sum(text.count("Part^([7]) 7, m²: ") for text in texts) >= 8
+    for packet in raised.chunks:
+        fields = [cell["field"] for cell in packet["data"]["cells"] if "field" in cell]
+        assert all(f"{field}: " in packet["text"] for field in fields)
+        found = [packet["index_text"], *(unit["text"] for unit in packet.units)]
+        assert not any("<su" in text or "m²" in text for text in found)
+    assert any("Part^[7] 7, m2: " in unit["text"] for packet in raised.chunks for unit in packet.units)
+
+
 def test_a_description_that_says_the_raised_words_of_its_shape_is_not_told_twice(tmp_path):
     def described(xml):
         return re.sub(r'(<xdr:cNvPr id="\d+" name="TextBox[^"]*")', r'\1 descr="Area of 5 km2"', xml)
