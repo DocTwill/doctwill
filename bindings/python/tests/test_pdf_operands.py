@@ -140,3 +140,35 @@ def test_a_font_is_found_by_a_name_with_escaped_characters(tmp_path, resource, c
     path = page(tmp_path / "names.pdf", body, objects=objects, fonts=fonts)
     assert doctwill.load(path).content.strip() == "Bridge opens at two"
     assert "Bridge opens at two" in passages(path)
+
+
+@pytest.mark.parametrize(
+    "line, words",
+    [
+        # Each letter a word of its own.
+        (b"BT /F1 1 Tf 40 700 Td " + b"(a) Tj .95 0 Td " * 100_000 + b"ET", ["a"] * 100_000),
+        # Two fonts in turn.
+        (b"BT 40 700 Td " + b"/F1 1 Tf (a) Tj /F2 1 Tf (b) Tj " * 50_000 + b"ET", ["ab" * 50_000]),
+        # From the bottom to the top.
+        (
+            b"".join(
+                b"BT /F1 1 Tf 0 1 -1 0 300 %.2f Tm (a) Tj ET " % (40 + n * 0.556) for n in range(80_000)
+            ),
+            ["a" * 80_000],
+        ),
+        # All of them on one spot.
+        (b"BT /F1 12 Tf 40 700 Td " + b"(a) Tj 0 0 Td " * 100_000 + b"ET", ["a"]),
+    ],
+    ids=["words", "fonts", "turned", "piled up"],
+)
+def test_the_time_for_a_line_grows_with_its_letters(tmp_path, line, words):
+    sheet = (
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 100100 100100]/Contents[10 0 R]"
+        b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>"
+    )
+    serif = b"<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>"
+    path = page(tmp_path / "line.pdf", line, objects={3: sheet, 6: serif})
+    start = time.process_time()
+    content = doctwill.load(path).content
+    assert time.process_time() - start < 2
+    assert content.split() == words
