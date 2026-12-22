@@ -163,6 +163,17 @@ def test_the_article_above_comes_before_the_one_below(tmp_path):
     assert order([TITLE], *above, [second], *below) in key(text), text
 
 
+def test_two_lines_that_share_no_column_are_no_table(tmp_path):
+    """The fields of a table stand below each other. Of these two lines only the first ones do."""
+    text = prose(1, 0, 30)[0]
+    signed = [(60, 500, "The clerk"), (400, 500, "The judge")]
+    signed += [(60, 511, "Copy sent on"), (190, 511, "5 May"), (290, 511, "2021")]
+    lines = [t(60, 90 + 11 * n, line) for n, line in enumerate(text)] + [t(*line) for line in signed]
+    found = doctwill.load(page(tmp_path / "a.pdf", b"".join(lines))).content
+    assert "|" not in found
+    assert order(text, [line for *_, line in signed]) in key(found), found
+
+
 def test_a_block_apart_below_the_columns_follows_them(tmp_path):
     texts = prose(3, 18, 30)
     notes = ["Notes of the editor on the text", "are kept below the columns here"]
