@@ -4794,6 +4794,10 @@ impl<'doc> TextExtractor<'doc> {
     ///   falls between the base's right edge and one base font_size
     ///   beyond (the position a superscript would appear when typeset
     ///   directly after the base); or
+    /// - it is raised by exactly half an em, about as large as the base, short,
+    ///   and starts right where the base ends. WeasyPrint sets every `<sup>`
+    ///   and `<sub>` half an em of its own size off the line, and its smaller
+    ///   size is often more than nine tenths of the size around it; or
     /// - it is short and holds a letter or digit (an index or an exponent,
     ///   not an accent or a stop drawn apart), is lowered, smaller than
     ///   the base or of its size, and starts right where the base ends
@@ -4823,6 +4827,12 @@ impl<'doc> TextExtractor<'doc> {
             let text = spans[i].text.trim();
             text.chars().take(SCRIPT_CHARS + 1).count() <= SCRIPT_CHARS
                 && text.chars().any(char::is_alphanumeric)
+        };
+        // Signs that stand raised beside a word, as letters and digits do.
+        let sign = |i: usize| {
+            let text = spans[i].text.trim();
+            let mut signs = text.chars().take(SCRIPT_CHARS);
+            !text.is_empty() && signs.all(|c| "®™℠©*†‡§¶".contains(c))
         };
         // How a run ends: with a glyph at all, and with a digit.
         let ends = |j: usize| {
@@ -4991,7 +5001,11 @@ impl<'doc> TextExtractor<'doc> {
                 // A long line of equal-size glyphs has no larger base at or
                 // below its baseline. Skip that whole prefix in one search.
                 // Keep the original range on non-finite coordinates or sizes.
+                // But one of its own size, raised by half an em, has its base
+                // about that far below it.
                 let lo = if sy.is_finite() && max_fs <= sfs * 1.15 && regular_sizes {
+                    let below = ys_sorted[lo..hi].partition_point(|&y| y <= sy - sfs * 0.4);
+                    near.extend_from_slice(&by_order[lo..lo + below]);
                     lo + ys_sorted[lo..hi].partition_point(|&y| y <= sy)
                 } else {
                     lo
@@ -5005,18 +5019,44 @@ impl<'doc> TextExtractor<'doc> {
                 let (bx, by, bw, bfs) = snapshot[j];
                 let y_offset = sy - by;
                 let smaller = bfs > sfs * 1.15;
+                // Off the base's line by half an em of the run or of the base.
+                let half_line = || {
+                    [sfs, bfs]
+                        .iter()
+                        .any(|size| (y_offset.abs() - size * 0.5).abs() <= PLACE_SLACK_PT)
+                };
                 // A run on or above the base's baseline is a script only when
-                // it is smaller: most pairs of a line leave here.
-                if y_offset >= 0.0 && !smaller {
+                // it is smaller or half an em above it: most pairs of a line
+                // leave here.
+                let raised_line = y_offset >= 0.0 && !smaller;
+                if raised_line && !half_line() {
                     continue;
                 }
                 let half_em = bfs * 0.5;
-                if y_offset > half_em || y_offset < -(half_em + PLACE_SLACK_PT) {
+                if !raised_line && (y_offset > half_em || y_offset < -(half_em + PLACE_SLACK_PT)) {
                     continue;
                 }
                 let base_right = bx + bw;
                 let dx = sx - base_right;
-                if y_offset >= 0.0 {
+                if raised_line {
+                    // As large as its base, it is short, touches the end of the
+                    // last glyph, and its baseline holds far less text than the
+                    // base's line. Its glyphs are no part of a square grid or
+                    // of a column of glyphs.
+                    let script = dx.abs() <= bfs * SCRIPT_TOUCH
+                        && sfs <= bfs * 1.15
+                        && upright(i)
+                        && upright(j)
+                        && (short(i) || sign(i))
+                        && ends(j).0
+                        && !full_width(i)
+                        && line_width(sy) * 2.0 <= line_width(by)
+                        && !continued(i)
+                        && !stacked(i);
+                    if !script {
+                        continue;
+                    }
+                } else if y_offset >= 0.0 {
                     // X adjacency: the candidate's left edge must sit
                     // near the base's right edge — within one base
                     // font_size to the right and a small slack to the
@@ -5074,8 +5114,8 @@ impl<'doc> TextExtractor<'doc> {
                     // line are not, and joins no number to a number. One of
                     // the base's own size cannot be told from the next line of
                     // a table or chart by its size, so it is lowered by the
-                    // full half em that bounds every script, a half line, and
-                    // follows no digit. Its glyphs are narrower than an em, as
+                    // full half em that bounds every script, a half line, or by
+                    // half an em of its own, and follows no digit. Its glyphs are narrower than an em, as
                     // the glyphs of a square grid are not, and no glyph stands
                     // one em above it, as the glyph before it does in a column
                     // of vertical writing set glyph by glyph.
@@ -5084,7 +5124,7 @@ impl<'doc> TextExtractor<'doc> {
                         && if smaller {
                             sfs >= bfs * 0.5 && -y_offset >= bfs * SCRIPT_SHIFT
                         } else {
-                            sfs <= bfs * 1.15 && (y_offset + half_em).abs() <= PLACE_SLACK_PT
+                            sfs <= bfs * 1.15 && half_line()
                         }
                         && spans[i].color == spans[j].color
                         && upright(i)
@@ -9692,6 +9732,7 @@ impl<'doc> TextExtractor<'doc> {
         let mut gaps = Vec::new();
         let parted = self.parted(array);
         let start = self.spans.len();
+        let mut begun = false;
         let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
 
         for (idx, element) in array.iter().enumerate() {
@@ -9743,6 +9784,7 @@ impl<'doc> TextExtractor<'doc> {
 
                     // Single-pass: append unicode + compute width + advance position
                     self.append_advance_buffer(&mut buffer, s)?;
+                    begun |= !s.is_empty();
                 }
                 TextElement::Offset(offset) => {
                     // Track TJ offset for statistical analysis
@@ -9827,6 +9869,7 @@ impl<'doc> TextExtractor<'doc> {
                         if !buffer_ends_with_space
                             && !next_element_starts_with_space
                             && blank != Some(false)
+                            && (begun || !self.closes_up(*offset))
                         {
                             // Insert space character as separate span
                             self.insert_space_as_span()?;
@@ -10787,6 +10830,27 @@ impl<'doc> TextExtractor<'doc> {
             .advance_text_matrix(total_width);
 
         Ok(())
+    }
+
+    /// Whether a move ends right behind a text of the same line. Letters that
+    /// touch are not parted, however the pen gets there.
+    fn closes_up(&self, offset: f32) -> bool {
+        let state = self.state_stack.current();
+        if state.text_wmode != 0 {
+            return false;
+        }
+        let along = -offset / 1000.0 * state.font_size * state.horizontal_scaling / 100.0;
+        let on_page = |x: f32| {
+            let pen = state.text_matrix.transform_point(x, 0.0);
+            state.ctm.transform_point(pen.x, pen.y)
+        };
+        let (pen, em) = (on_page(along), on_page(along + state.font_size));
+        let size = (em.x - pen.x).hypot(em.y - pen.y);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1 * size;
+        self.spans.iter().rev().take(16).any(|span| {
+            let last = &span.bbox;
+            near(last.y, pen.y) && near(last.x + last.width, pen.x) && !span.text.ends_with(' ')
+        })
     }
 
     /// Insert a space character as a separate span.

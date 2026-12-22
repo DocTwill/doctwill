@@ -125,6 +125,11 @@ def stock(handle):
     return emr(37, pack("I", handle))
 
 
+def pen(width, colour=0xFFFFFF, style=0):
+    """A pen of this width, in use."""
+    return emr(38, pack("IIiiI", 4, style, width, 0, colour)) + stock(4)
+
+
 def dib(left, top, right, bottom, rop=0xCC0020):
     """A bitmap of one pixel stretched over a rectangle."""
     head = pack("IiiHHIIiiII", 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0)
@@ -674,11 +679,229 @@ def test_the_clip_of_emf_plus_records_beside_the_others_counts_too(tmp_path):
     check([alone, run(20, 20, "LEAKa"), run(200, 20, "LEAKb")], tmp_path)
 
 
+ELLIPSE = pack("4i", -100, 70, 420, 900)
+BROAD = {
+    "line": [CLEAR, run(40, 60, "LEAKa"), run(40, 120, "SEENa"), pen(60), move(0, 70), line(320, 70)],
+    "slanted line": [CLEAR, run(40, 60, "LEAKa"), run(220, 60, "SEENa"), pen(40), move(0, 0), line(160, 160)],
+    "three lines": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        pen(6),
+        *[move(0, y) + line(320, y) for y in (62, 67, 72, 77)],
+    ],
+    "dot": [CLEAR, run(40, 60, "LEAKa"), run(200, 60, "SEENa"), pen(60), move(60, 70), line(60, 70)],
+    "line of several points": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        pen(60),
+        polyline(87, (0, 70), (160, 70), (320, 70)),
+    ],
+    "line that goes on": [
+        CLEAR,
+        run(200, 60, "LEAKa"),
+        run(40, 10, "SEENa"),
+        run(200, 120, "SEENb"),
+        pen(1),
+        move(0, 0),
+        polyline(89, (0, 70), (160, 70)),
+        pen(60),
+        line(320, 70),
+    ],
+    "several lines": [
+        CLEAR,
+        run(40, 10, "LEAKa"),
+        run(40, 70, "SEENa"),
+        run(40, 130, "LEAKb"),
+        pen(40),
+        emr(90, pack("4i4I", 0, 0, 0, 0, 2, 4, 2, 2) + pack("8h", 0, 20, 320, 20, 0, 140, 320, 140)),
+    ],
+    "curve": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        pen(60),
+        polyline(85, (0, 70), (100, 70), (200, 70), (320, 70)),
+    ],
+    # Its points lie around the words, but not the curve.
+    "curve beside the words": [
+        CLEAR,
+        run(130, 20, "SEENa"),
+        run(130, 105, "LEAKa"),
+        pen(30),
+        polyline(85, (0, 0), (0, 150), (320, 150), (320, 0)),
+    ],
+    "arc": [
+        CLEAR,
+        run(130, 60, "LEAKa"),
+        run(130, 120, "SEENa"),
+        pen(60),
+        emr(45, ELLIPSE + pack("4i", 420, 70, -100, 70)),
+    ],
+    "ellipse": [
+        CLEAR,
+        run(130, 60, "LEAKa"),
+        run(130, 120, "SEENa"),
+        stock(HOLLOW),
+        pen(60),
+        emr(42, ELLIPSE),
+    ],
+    "box": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 140, "SEENa"),
+        stock(WHITE),
+        pen(60),
+        emr(43, pack("4i", 0, 90, 320, 100)),
+    ],
+    "round box": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 10, "SEENa"),
+        stock(HOLLOW),
+        pen(60),
+        emr(44, pack("4i", 0, 90, 320, 300) + pack("ii", 20, 20)),
+    ],
+    # The pen of this style stays inside of a box, with its whole width.
+    "box with its frame inside": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        stock(HOLLOW),
+        pen(50, style=6),
+        emr(43, pack("4i", -100, 40, 420, 400)),
+    ],
+    "polygon": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 140, "SEENa"),
+        stock(WHITE),
+        pen(60),
+        polygon((0, 90), (320, 90), (320, 100), (160, 104), (0, 100)),
+    ],
+    "path": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        BEGIN,
+        move(0, 70),
+        polyline(89, (160, 70), (320, 70)),
+        END,
+        pen(60),
+        emr(64, bytes(16)),
+    ],
+    "path with a curve that is filled too": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 10, "SEENa"),
+        BEGIN,
+        polyline(85, (0, 90), (100, 90), (200, 90), (320, 90)),
+        END,
+        stock(WHITE),
+        pen(60),
+        emr(63, bytes(16)),
+    ],
+    "path that is only filled": [
+        CLEAR,
+        run(40, 60, "SEENa"),
+        pen(60),
+        BEGIN,
+        polyline(85, (0, 90), (100, 90), (200, 90), (320, 90)),
+        END,
+        stock(WHITE),
+        emr(62, bytes(16)),
+    ],
+    "line between the end of a path and its use": [
+        CLEAR,
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+        pen(60),
+        BEGIN,
+        square(0, 0, 320, 160),
+        END,
+        move(0, 70),
+        line(160, 70),
+        polyline(89, (320, 70)),
+        emr(67, pack("I", COPY)),
+    ],
+    "corner that is a point": [
+        CLEAR,
+        run(30, 60, "LEAKa"),
+        run(30, 120, "SEENa"),
+        pen(30, style=0x2000),
+        polyline(87, (300, 10), (110, 70), (300, 130)),
+    ],
+    "corner that is round": [
+        CLEAR,
+        run(30, 60, "SEENa"),
+        run(130, 60, "LEAKa"),
+        pen(30),
+        polyline(87, (300, 10), (110, 70), (300, 130)),
+    ],
+    "ends that are squares": [
+        CLEAR,
+        run(200, 60, "LEAKa"),
+        pen(100, style=0x0100),
+        move(0, 110),
+        line(162, 110),
+    ],
+    "own colour below": [
+        CLEAR,
+        box(0, 0, 320, 160, BLACK),
+        pen(60),
+        move(0, 70),
+        line(320, 70),
+        ink(0xFFFFFF),
+        run(40, 60, "LEAKa"),
+        run(40, 120, "SEENa"),
+    ],
+    "other colour below": [CLEAR, pen(60), move(0, 70), line(320, 70), run(40, 60, "SEENa")],
+    "line through the letters": [CLEAR, run(40, 60, "SEENa"), pen(2, 0), move(0, 70), line(320, 70)],
+    "line below the letters": [CLEAR, run(40, 60, "SEENa"), pen(5, 0), move(0, 82), line(320, 82)],
+    "no pen": [CLEAR, run(40, 60, "SEENa"), pen(60, style=5), move(0, 70), line(320, 70)],
+    "pen that changes nothing": [
+        CLEAR,
+        run(40, 60, "SEENa"),
+        pen(60),
+        emr(20, pack("I", 11)),
+        move(0, 70),
+        line(320, 70),
+    ],
+    "path that is never drawn": [
+        CLEAR,
+        run(40, 60, "SEENa"),
+        pen(60),
+        BEGIN,
+        move(0, 70),
+        line(320, 70),
+        END,
+    ],
+    "clipped away": [
+        CLEAR,
+        run(40, 60, "SEENa"),
+        run(200, 60, "LEAKa"),
+        clip(180, 0, 320, 160),
+        pen(60),
+        move(0, 70),
+        line(320, 70),
+    ],
+    "curve of a kind that is not read": [CLEAR, run(40, 60, "LEAKa"), pen(60), emr(41, bytes(20))],
+    "record that breaks off": [CLEAR, run(40, 60, "LEAKa"), pen(60), emr(87, pack("4iI", 0, 0, 0, 0, 9))],
+}
+
+
+@pytest.mark.parametrize("name", BROAD)
+def test_words_below_a_broad_pen_stay_out(name, tmp_path):
+    check(BROAD[name], tmp_path)
+
+
 def rect(left, top, right, bottom):
     return pack("4h", bottom, right, top, left)
 
 
 SEE_THROUGH = (0x0102, pack("H", 1))
+WPEN = [(0x02FA, pack("HhhI", 0, 60, 0, 0xFFFFFF)), (0x012D, pack("H", 1))]
 WMFS = {
     "rectangle": [(0x0416, rect(0, 0, 150, 60)), wtext(10, 20, b"SEENa"), wtext(200, 20, b"LEAKa")],
     "hole": [(0x0415, rect(100, 0, 320, 160)), wtext(10, 20, b"SEENa"), wtext(200, 20, b"LEAKa")],
@@ -721,6 +944,35 @@ WMFS = {
         wtext(10, 20, b"SEENa"),
         (0x0324, pack("H12h", 6, 0, 160, 0, 0, 320, 0, 319, 1, 1, 1, 1, 159)),
         (0x0324, pack("H12h", 6, 0, 160, 320, 160, 320, 0, 319, 1, 319, 159, 1, 159)),
+    ],
+    "below a broad line": [
+        SEE_THROUGH,
+        wtext(40, 60, b"LEAKaa"),
+        wtext(40, 120, b"SEENa"),
+        *WPEN,
+        (0x0214, pack("hh", 70, 0)),
+        (0x0213, pack("hh", 70, 320)),
+    ],
+    "below broad lines": [
+        SEE_THROUGH,
+        wtext(40, 60, b"LEAKaa"),
+        wtext(40, 120, b"SEENa"),
+        *WPEN,
+        (0x0325, pack("H6h", 3, 0, 70, 160, 70, 320, 70)),
+    ],
+    "below the broad side of a box": [
+        SEE_THROUGH,
+        wtext(40, 60, b"LEAKaa"),
+        wtext(40, 10, b"SEENa"),
+        *WPEN,
+        (0x041B, rect(0, 90, 320, 300)),
+    ],
+    "below the broad side of a polygon": [
+        SEE_THROUGH,
+        wtext(40, 60, b"LEAKaa"),
+        wtext(40, 10, b"SEENa"),
+        *WPEN,
+        (0x0538, pack("HH8h", 1, 4, 0, 90, 320, 90, 320, 300, 0, 310)),
     ],
     # A brush that is not read keeps its place among the objects: the second font is object 2.
     "objects": [

@@ -457,16 +457,6 @@ fn painted_page(
     Ok(())
 }
 
-// Whether the first view follows the tags of the page: the order of a
-// trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
-fn tag_order(pdf: &PdfDocument, page: usize) -> bool {
-    use doctwill_pdf::pipeline::{ReadingOrderSource, page_reading_order};
-    let order = quietly(|| page_reading_order(pdf, page));
-    matches!(order, Ok(Ok(spans)) if spans
-        .iter()
-        .any(|s| s.order_info.source == ReadingOrderSource::StructureTree))
-}
-
 fn ruled_page(
     out: &mut Builder,
     spans: &[TextSpan],
@@ -1246,20 +1236,27 @@ fn write(
                 let accented = super::pdf_accents::attach(pdf, i, view);
                 // Tags which completed the view decide the order themselves. The
                 // runs lack the accents which were put back into the view, but
-                // they have its signs.
-                let painted = (!tagged && accented.is_none())
+                // they have its signs. The order of a trustworthy structure tree
+                // is the reading order (ISO 32000-1, 14.8.2.3.1).
+                let painted = (!tagged && accented.is_none() && !pdf.follows_tags(i))
                     .then(|| {
                         let spans = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
                         let links = notes.links(pdf, i);
+                        let marks = pdf.heading_marks(i);
                         let geometry = (height, blanks(sheet.as_ref()));
-                        compose::recover(&spans, view, &links, &values, geometry)
+                        compose::recover(&spans, view, &marks, &links, &values, geometry)
                     })
-                    .flatten()
-                    .filter(|_| !(untagged.has_tags() && tag_order(pdf, i)));
+                    .flatten();
+                if painted.is_some() && reflowed.last() != Some(&page) {
+                    reflowed.push(page);
+                }
+                let (painted, led) = match painted {
+                    Some(compose::Better::Page(parts)) => (Some(parts), None),
+                    Some(compose::Better::View(led)) => (None, Some(led)),
+                    None => (None, None),
+                };
+                let view = led.as_deref().unwrap_or(view);
                 if let Some(parts) = painted {
-                    if reflowed.last() != Some(&page) {
-                        reflowed.push(page);
-                    }
                     painted_page(
                         out,
                         parts,
@@ -1291,7 +1288,8 @@ fn write(
                 let ctx = compose::Context {
                     regions: &areas,
                     links: &Default::default(),
-                    view: None,
+                    view: Some(&md),
+                    marks: Some(&pdf.heading_marks(i)),
                     height,
                     blanks: blanks(sheet.as_ref()),
                 };

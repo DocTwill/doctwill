@@ -30,15 +30,18 @@ pub(super) fn render(bytes: &[u8], limits: &Limits, dpi: Option<u32>) -> Result<
 
 pub(super) fn words(bytes: &[u8], limits: &Limits, crop: Option<Crop>) -> Result<Words> {
     let opened = open(bytes, limits)?;
-    let mut drawing = Drawing::new("WMF", opened.units, opened.device, limits);
-    // With or without a placeable header, the window that the records set fills the picture.
-    drawing.gather(opened.size, crop, true);
-    drawing.frame_view(&opened);
-    let walked = opened
-        .records
-        .iter()
-        .try_for_each(|&(k, record)| drawing.wmf(k, record));
-    drawing.words(walked)
+    gathered(|broad| {
+        let mut drawing = Drawing::new("WMF", opened.units, opened.device, limits);
+        drawing.broad = broad;
+        // With or without a placeable header, the window that the records set fills the picture.
+        drawing.gather(opened.size, crop, true);
+        drawing.frame_view(&opened);
+        let walked = opened
+            .records
+            .iter()
+            .try_for_each(|&(k, record)| drawing.wmf(k, record));
+        (drawing, walked)
+    })
 }
 
 fn open<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Opened<'a>> {
@@ -243,18 +246,46 @@ impl Drawing<'_> {
             0x06ff if self.scene.is_some() => self.create(Object::Region)?,
             // Records that paint lines, areas or pictures.
             _ if self.canvas.is_none() => (),
-            0x0415 | 0x0416 | 0x0418 | 0x041b => {
+            0x0415 | 0x0416 => {
+                let path = PathBuilder::from_rect(bounds(r.reverse(0)?, r.reverse(4)?)?);
+                self.clip(&path, self.matrix()?, if k == 0x415 { 4 } else { 1 }, k)?;
+            }
+            0x0324 | 0x0325 | 0x0418 | 0x041b | 0x0538 | 0x061c | 0x0817 | 0x081a | 0x0830 => {
+                self.figure_wmf(k, r)?;
+            }
+            0x0f43 | 0x0b41 | 0x0940 => {
+                let base = if k == 0x0f43 { 6 } else { 4 };
+                let pos = if k == 0x0940 { base } else { base + 4 };
+                let op = Transfer {
+                    rop: r.dword(0)?,
+                    origin: r.reverse(pos)?,
+                    source: if k == 0x0940 {
+                        r.reverse(pos + 4)?
+                    } else {
+                        r.reverse(base)?
+                    },
+                    size: r.reverse(pos + 4)?,
+                    at: r.reverse(pos + 8)?,
+                };
+                self.bitmap(op, r.0.get(pos + 12..).ok_or_else(short)?, k)?;
+            }
+            // ESCAPE may contain another metafile, a program or a filename.
+            // It is deliberately never interpreted.
+            _ => self.miss(k),
+        }
+        Ok(())
+    }
+    /// Lines, polygons and curves.
+    pub(super) fn figure_wmf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
+        match k {
+            0x0418 | 0x041b => {
                 let rect = bounds(r.reverse(0)?, r.reverse(4)?)?;
                 let path = if k == 0x0418 {
                     PathBuilder::from_oval(rect).ok_or_else(short)?
                 } else {
                     PathBuilder::from_rect(rect)
                 };
-                if k == 0x415 || k == 0x416 {
-                    self.clip(&path, self.matrix()?, if k == 0x415 { 4 } else { 1 }, k)?;
-                } else {
-                    self.shape(path, true, true)?;
-                }
+                self.shape(path, true, true)?;
             }
             0x061c => self.round_rect(bounds(r.reverse(4)?, r.reverse(8)?)?, r.reverse(0)?)?,
             0x0817 | 0x0830 | 0x081a => self.arc(
@@ -267,7 +298,7 @@ impl Drawing<'_> {
                     _ => arcs::Closure::Pie,
                 },
             )?,
-            0x0324 | 0x0325 | 0x0538 => {
+            _ => {
                 let poly = k == 0x0538;
                 let groups = if poly { usize::from(r.word(0)?) } else { 1 };
                 let mut pos = if poly { 2 + groups * 2 } else { 2 };
@@ -292,25 +323,6 @@ impl Drawing<'_> {
                     self.shape(path, k != 0x325, true)?;
                 }
             }
-            0x0f43 | 0x0b41 | 0x0940 => {
-                let base = if k == 0x0f43 { 6 } else { 4 };
-                let pos = if k == 0x0940 { base } else { base + 4 };
-                let op = Transfer {
-                    rop: r.dword(0)?,
-                    origin: r.reverse(pos)?,
-                    source: if k == 0x0940 {
-                        r.reverse(pos + 4)?
-                    } else {
-                        r.reverse(base)?
-                    },
-                    size: r.reverse(pos + 4)?,
-                    at: r.reverse(pos + 8)?,
-                };
-                self.bitmap(op, r.0.get(pos + 12..).ok_or_else(short)?, k)?;
-            }
-            // ESCAPE may contain another metafile, a program or a filename.
-            // It is deliberately never interpreted.
-            _ => self.miss(k),
         }
         Ok(())
     }

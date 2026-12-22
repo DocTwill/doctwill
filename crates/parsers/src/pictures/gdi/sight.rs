@@ -6,6 +6,7 @@
 //! where nothing is painted over them later. What cannot be placed counts against the run, so
 //! that a rectangle that is left out hides more and never less.
 use super::*;
+use tiny_skia::PathSegment;
 
 /// A box in the pixels of the drawing: left, top, right, bottom.
 pub(super) type Span = [f32; 4];
@@ -20,6 +21,11 @@ const BODY: f32 = 0.6;
 /// The part of a letter's height by which a run may stick out at either end: its letters do
 /// not fill their advance.
 const EDGE: f32 = 0.1;
+/// The part of a letter's height that a line is wide which can hide the letter. A thinner one
+/// only runs through it.
+const BROAD: f32 = 0.2;
+/// The straight parts that stand for a curve.
+const PARTS: u8 = 16;
 
 /// Letters lower than this part of the longer side of a picture are smaller than one point
 /// where it fills a slide of ten inches. No one can read them there.
@@ -226,9 +232,16 @@ struct Area {
     corners: Box<[Point]>,
     /// How far from its sides the pen may paint that draws them.
     pen: f32,
+    /// Only the pen paints, along the corners from the first one to the last.
+    line: bool,
 }
 
 impl Area {
+    /// Whether it comes near the run and can hide one of its letters.
+    fn meets(&self, run: &Run) -> bool {
+        (!self.line || 2. * self.pen >= BROAD * run.body.size)
+            && meet(self.most, run.span).is_some()
+    }
     /// The points of the letters that it can paint at most.
     fn reach(&self, run: &Run, cells: usize, budget: &mut u64) -> Option<Rows> {
         *budget = budget.checked_sub(1024 + self.corners.len() as u64)?;
@@ -240,19 +253,76 @@ impl Area {
         let next = self.corners.iter().cycle().skip(1);
         let (top, foot) = (run.span[1] - self.pen, run.span[3] + self.pen);
         let passing = |(a, b): &(&Point, &Point)| a.y.min(b.y) <= foot && a.y.max(b.y) >= top;
-        let sides: Vec<_> = self.corners.iter().zip(next).filter(passing).collect();
+        let count = self.corners.len() - usize::from(self.line);
+        let sides: Vec<_> = (self.corners.iter().zip(next).take(count))
+            .filter(passing)
+            .collect();
         let (left, right) = (run.span[0] - self.pen, run.span[2] + self.pen);
         let near = |(a, b): &(&Point, &Point)| a.x.min(b.x) <= right && a.x.max(b.x) >= left;
         if !sides.iter().any(near) {
             // No side comes near the run, so that it is wholly inside or outside.
-            let inside = goes_around(&sides, run.body.at(0.5, 0.5));
+            let inside = !self.line && goes_around(&sides, run.body.at(0.5, 0.5));
             return Some(if inside { rows } else { Rows::default() });
         }
         *budget = budget.checked_sub(512 * sides.len() as u64)?;
         let drawn = |p| sides.iter().any(|(a, b)| away(**a, **b, p) < self.pen);
-        let painted = |p| goes_around(&sides, p) || self.pen > 0. && drawn(p);
+        let painted = |p| !self.line && goes_around(&sides, p) || self.pen > 0. && drawn(p);
         Some(rows.and(run.body.points(cells, painted)))
     }
+}
+
+/// The point that lies a part of the way between two others.
+fn mixed(a: Point, b: Point, part: f32) -> Point {
+    Point::from_xy(a.x + part * (b.x - a.x), a.y + part * (b.y - a.y))
+}
+
+/// The corners of a line, with a way out and back wherever its pen goes further than half its
+/// width: at a corner that is drawn as a point, and at ends that are drawn as squares.
+fn pointed(mut line: Vec<Point>, half: f32, style: u32, limit: f32) -> Vec<Point> {
+    line.dedup();
+    if line.len() == 1 {
+        // A dot.
+        line.push(line[0]);
+    }
+    let count = line.len();
+    let closed = count > 2 && line[0] == line[count - 1];
+    let (points, squares) = (style & 0xf000 == 0x2000, style & 0x0f00 == 0x0100);
+    if !points && !squares {
+        return line;
+    }
+    let way = |a: Point, b: Point| {
+        let (x, y) = (b.x - a.x, b.y - a.y);
+        let long = x.hypot(y).max(f32::MIN_POSITIVE);
+        Point::from_xy(x / long, y / long)
+    };
+    let off = |p: Point, way: Point, by: f32| Point::from_xy(p.x + by * way.x, p.y + by * way.y);
+    let mut out = Vec::with_capacity(count);
+    for (i, &p) in line.iter().enumerate() {
+        out.push(p);
+        let before = match i {
+            0 if closed => Some(line[count - 2]),
+            0 => None,
+            _ => Some(line[i - 1]),
+        };
+        match (before, line.get(i + 1)) {
+            (Some(a), Some(&b)) if points => {
+                let (u, v) = (way(a, p), way(p, b));
+                let along = u.x * v.x + u.y * v.y;
+                // The point of a corner is 1 / sin(half its angle) times as far away as the
+                // sides of the line. Where the limit is passed, the corner is cut.
+                if limit * limit * (1. + along) >= 2. {
+                    let far = half * ((1. - along).max(0.) / (1. + along)).sqrt();
+                    if far > 0.1 * half {
+                        out.extend([off(p, u, far), p, off(p, v, -far), p]);
+                    }
+                }
+            }
+            (None, Some(&b)) if squares => out.extend([off(p, way(p, b), -half), p]),
+            (Some(a), None) if squares && !closed => out.push(off(p, way(a, p), half)),
+            _ => (),
+        }
+    }
+    out
 }
 
 /// How far a point is from a side.
@@ -529,11 +599,13 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
         // the colour of the letters, and those with something else below them.
         let (mut open, mut same, mut other) = (all, Rows::default(), Rows::default());
         for area in below.iter().rev() {
-            if meet(area.most, run.span).is_none() {
+            let alike = area.colour.is_some_and(|c| near(c, run.ink));
+            // A line is no ground that letters surely stand on, but may take them away.
+            if !area.meets(run) || area.line && !alike {
                 continue;
             }
             let most = area.reach(run, cells, budget)?.and(open);
-            if area.colour.is_some_and(|c| near(c, run.ink)) {
+            if alike {
                 same = same.or(most);
                 open = open.less(most);
             } else {
@@ -558,7 +630,7 @@ fn visible(run: &Run, areas: &[Area], budget: &mut u64) -> Option<bool> {
     }
     let mut over = Rows::default();
     for area in above {
-        if meet(area.most, run.span).is_some() {
+        if area.meets(run) {
             over = over.or(area.reach(run, cells, budget)?);
         }
     }
@@ -598,6 +670,7 @@ impl Drawing<'_> {
                 colour,
                 corners: Box::default(),
                 pen: 0.,
+                line: false,
             });
         }
     }
@@ -752,6 +825,19 @@ impl Drawing<'_> {
                     self.dc.shows = Sight::unknown();
                 }
                 _ => self.painted(None, None, None),
+            }
+        }
+        // The pen draws over what the brush fills. Paths and single lines come from the walk.
+        if matches!(k, 2..=8 | 41..=47 | 55 | 56 | 63 | 64 | 85..=92)
+            && self.followed(matches!(k, 5 | 6 | 55 | 88 | 89))
+        {
+            let found = match k {
+                63 | 64 => Ok(()),
+                41 | 56 | 92 => Err(short()),
+                _ => self.figure_emf(k, r),
+            };
+            if found.is_err() {
+                self.painted(None, None, None);
             }
         }
     }
@@ -935,6 +1021,13 @@ impl Drawing<'_> {
                 _ => self.painted(None, None, None),
             }
         }
+        let lines = matches!(
+            k,
+            0x0324 | 0x0325 | 0x0418 | 0x041b | 0x0538 | 0x061c | 0x0817 | 0x081a | 0x0830
+        );
+        if lines && self.followed(false) && self.figure_wmf(k, r).is_err() {
+            self.painted(None, None, None);
+        }
     }
     fn look_wmf(&mut self, k: u32, r: Record<'_>) -> Result<()> {
         match k {
@@ -1053,7 +1146,96 @@ impl Drawing<'_> {
         let drawn = pen.style & 15 != 5 && self.dc.mix == 13;
         self.used(drawn.then(|| level(pen.color)));
     }
-    fn tracing(&self) -> bool {
+    /// How wide the pen of the context draws, in pixels. The widest line is noted.
+    pub(super) fn drawn(&mut self) -> Option<f32> {
+        let pen = &self.dc.pen;
+        if self.scene.is_none() || pen.style & 15 == 5 || self.dc.mix == 11 {
+            return None;
+        }
+        let (x, y) = self.matrix().ok()?.get_scale();
+        let width = pen.width.abs() * x.max(y);
+        self.widest = self.widest.max(width);
+        Some(width)
+    }
+    /// Whether a record that draws is followed: its pen can hide letters, or it is part of a path
+    /// whose pen is not known yet, or the next line starts where it `ends`.
+    fn followed(&mut self, ends: bool) -> bool {
+        let width = self.drawn();
+        self.broad.is_some_and(|broad| {
+            ends || self.tracing() || width.is_some_and(|width| width >= broad)
+        })
+    }
+    /// How wide a line is at least that hides one of the letters, if there is one.
+    pub(super) fn hiding(&self) -> Option<f32> {
+        let runs = self.scene.iter().flat_map(|scene| &scene.runs);
+        let least = runs.map(|run| run.body.size).min_by(f32::total_cmp)?;
+        Some(BROAD * least).filter(|broad| self.widest >= *broad)
+    }
+    /// The pen of the context draws the figures of a path.
+    pub(super) fn stroked(&mut self, path: &Path) {
+        let (Some(width), Ok(t)) = (self.drawn(), self.matrix()) else {
+            return;
+        };
+        if self.broad.is_none_or(|broad| width < broad) {
+            return;
+        }
+        // A pen of the style 6 stays inside of a box.
+        let half = if self.dc.pen.style & 15 == 6 {
+            width
+        } else {
+            width / 2.
+        };
+        let colour = match self.dc.mix {
+            1 => Some([0; 3]),
+            13 => Some(level(self.dc.pen.color)),
+            16 => Some([63; 3]),
+            _ => None,
+        };
+        let mut figures: Vec<Vec<Point>> = Vec::new();
+        for segment in path.segments() {
+            if let PathSegment::MoveTo(p) = segment {
+                figures.push(vec![p]);
+                continue;
+            }
+            let Some(figure) = figures.last_mut() else {
+                continue;
+            };
+            let from = figure[figure.len() - 1];
+            let mut curve = |at: &dyn Fn(f32) -> Point| {
+                figure.extend((1..=PARTS).map(|i| at(f32::from(i) / f32::from(PARTS))));
+            };
+            match segment {
+                PathSegment::LineTo(p) => figure.push(p),
+                PathSegment::QuadTo(a, p) => {
+                    curve(&|s| mixed(mixed(from, a, s), mixed(a, p, s), s));
+                }
+                PathSegment::CubicTo(a, b, p) => curve(&|s| {
+                    let (c, d, e) = (mixed(from, a, s), mixed(a, b, s), mixed(b, p, s));
+                    mixed(mixed(c, d, s), mixed(d, e, s), s)
+                }),
+                PathSegment::MoveTo(_) => (),
+                PathSegment::Close => figure.push(figure[0]),
+            }
+        }
+        let (style, limit) = (self.dc.pen.style, self.dc.miter);
+        // A move alone draws nothing.
+        for mut figure in figures.into_iter().filter(|figure| figure.len() > 1) {
+            t.map_points(&mut figure);
+            let corners = pointed(figure, half, style, limit);
+            let most = around(corners.iter().copied());
+            let before = self.scene.as_ref().map_or(0, |s| s.areas.len());
+            let most = most.map(|[l, t, r, b]| [l - half, t - half, r + half, b + half]);
+            self.painted(most, None, colour);
+            if most.is_some()
+                && let Some(scene) = &mut self.scene
+            {
+                for area in &mut scene.areas[before..] {
+                    (area.corners, area.pen, area.line) = (corners.as_slice().into(), half, true);
+                }
+            }
+        }
+    }
+    pub(super) fn tracing(&self) -> bool {
         self.scene
             .as_ref()
             .is_some_and(|s| s.trace.as_ref().is_some_and(|t| !t.ended))
@@ -1321,6 +1503,7 @@ mod tests {
             colour: Some(colour),
             corners: Box::default(),
             pen: 0.,
+            line: false,
         }
     }
 
@@ -1421,6 +1604,69 @@ mod tests {
         // Strips hide a letter together.
         let strips = (0..20).map(|i| area([0., 80. + i as f32, 400., 81. + i as f32], WHITE));
         assert!(!seen(BLACK, vec![], strips.collect()));
+    }
+
+    #[test]
+    fn a_broad_line_hides_what_is_nearer_than_half_its_pen() {
+        let line = |points: &[(f32, f32)], pen: f32, colour| {
+            let corners: Vec<Point> = points.iter().map(|&p| p.into()).collect();
+            let [l, t, r, b] = around(corners.iter().copied()).unwrap();
+            Area {
+                least: None,
+                corners: corners.into(),
+                pen,
+                line: true,
+                ..area([l - pen, t - pen, r + pen, b + pen], colour)
+            }
+        };
+        let through = |pen| line(&[(0., 95.), (400., 95.)], pen, WHITE);
+        assert!(!seen(BLACK, vec![], vec![through(8.)]));
+        // Too thin, too far away, and beside its end.
+        assert!(seen(BLACK, vec![], vec![through(1.9)]));
+        let below = line(&[(0., 120.), (400., 120.)], 15., WHITE);
+        assert!(seen(BLACK, vec![], vec![below]));
+        let before = line(&[(0., 95.), (80., 95.)], 15., WHITE);
+        assert!(seen(BLACK, vec![], vec![before]));
+        // What a line goes around is free, and so is the way from its end to its start.
+        let around_it = line(
+            &[(60., 60.), (240., 60.), (240., 140.), (60., 140.)],
+            9.,
+            WHITE,
+        );
+        assert!(seen(BLACK, vec![], vec![around_it]));
+        let open = [(60., 140.), (60., 60.), (240., 60.), (240., 95.)];
+        assert!(seen(BLACK, vec![], vec![line(&open, 9., WHITE)]));
+        // Below the letters, only their own colour matters.
+        assert!(seen(BLACK, vec![through(8.)], vec![]));
+        assert!(!seen(BLUE, vec![line(&open, 60., BLUE)], vec![]));
+        let page = area([0., 0., 400., 300.], BLUE);
+        assert!(!seen(WHITE, vec![page, through(8.)], vec![]));
+    }
+
+    #[test]
+    fn a_line_goes_on_where_its_corners_are_points() {
+        let points = |list: &[(f32, f32)]| list.iter().map(|&p| p.into()).collect::<Vec<Point>>();
+        let turn = [(0., 0.), (50., 0.), (50., 50.)];
+        assert_eq!(pointed(points(&turn), 5., 0, 10.), points(&turn));
+        let out = [(50., 0.), (55., 0.), (50., 0.), (50., -5.), (50., 0.)];
+        let sharp = [&turn[..1], &out, &turn[2..]].concat();
+        assert_eq!(pointed(points(&turn), 5., 0x2000, 10.), points(&sharp));
+        // Past the limit the corner is cut, and a line that turns back has none.
+        assert_eq!(pointed(points(&turn), 5., 0x2000, 1.4), points(&turn));
+        let back = [(0., 0.), (50., 0.), (0., 0.)];
+        assert_eq!(pointed(points(&back), 5., 0x2000, 1e9), points(&back));
+        // Straight on, in a closed figure, at the ends, and a dot.
+        let on = [(0., 0.), (50., 0.), (90., 0.)];
+        assert_eq!(pointed(points(&on), 5., 0x2000, 10.), points(&on));
+        let closed = [(0., 0.), (50., 0.), (50., 50.), (0., 0.)];
+        assert_eq!(pointed(points(&closed), 5., 0x2000, 10.).len(), 4 + 3 * 4);
+        let ends = [(0., 0.), (-5., 0.), (0., 0.), (90., 0.), (95., 0.)];
+        assert_eq!(
+            pointed(points(&[(0., 0.), (90., 0.)]), 5., 0x0100, 10.),
+            points(&ends)
+        );
+        let dot = [(7., 7.), (7., 7.)];
+        assert_eq!(pointed(points(&dot), 5., 0x2100, 10.)[..2], points(&dot));
     }
 
     #[test]

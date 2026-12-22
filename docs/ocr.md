@@ -65,6 +65,7 @@ With OCR enabled, inspect `metadata["ocr"]` for counts and `readings` for indivi
 | Pictures in DOCX and DOC | yes | at the place of the picture; in a table cell, before the table |
 | Pictures in RTF (`\pict`) | yes | after the paragraph that holds them; in a table cell, before the table |
 | Pictures in PPTX, PPT, PPS, ODP | pictures placed on slides | the slide |
+| Pictures in PPT and PPS that fill a shape or the background, or stand on a master | yes, those of the masters once | the slide, or the document for those of the masters |
 | Pictures in XLSX and XLSM | yes | the sheet and cell of their anchor |
 | Pictures in XLS | those that a sheet shows | the first sheet that shows them |
 | Pictures in ODT | yes, also those written into `office:binary-data` | after the paragraph that holds them |
