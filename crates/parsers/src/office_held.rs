@@ -17,6 +17,7 @@
 //! Where nobody asked for the pictures, a photo gives way to a few bytes in the same manner. The
 //! shared reader inflated every one, held it and made a copy for each place that shows it.
 use super::joined::{Joined, View, Zip};
+use crate::pdf_ahead::Helpers;
 use bytes::Bytes;
 use libdeflater::Decompressor;
 use memchr::{memchr, memmem};
@@ -24,6 +25,11 @@ use office_oxide::ir::{DocumentIR, Element};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    thread,
 };
 use zip::CompressionMethod;
 
@@ -474,38 +480,147 @@ fn photos(bytes: View<'_>) -> Option<(usize, Vec<Entry>)> {
     (!photos.is_empty()).then_some((directory, photos))
 }
 
-/// The package with a few bytes in the place of each photo. It starts with the package as it was. A
-/// picture that may hold text of its own stays, and so does one that is not whole: the shared reader
-/// tells what is wrong with it.
-pub(super) fn thin(package: Joined<Bytes>) -> Joined<Bytes> {
-    let Some((directory, photos)) = photos(package.view()) else {
-        return package;
-    };
-    let room = photos.iter().map(|photo| photo.header.len() + LEFT).sum();
-    let Joined { file, more, .. } = package;
-    let mut to = Growing::new(&file, more.into(), directory, room, 0);
-    let (mut inflate, mut inflated) = (Decompressor::new(), Vec::new());
-    for entry in &photos {
-        let mut photo = entry.data(View::new(to.file, &to.more));
-        if entry.deflated {
-            if inflated.len() < entry.size {
-                inflated.resize(entry.size, 0);
+/// What is left of the photos of a file. Threads look at them while the text is read: the photos make
+/// up most of a large file.
+pub(super) struct Photos(Arc<Album>);
+
+struct Album {
+    file: Bytes,
+    photos: Vec<Entry>,
+    /// Nothing for a picture that stays: one that may hold text of its own, and one that is not whole.
+    /// The shared reader tells what is wrong with that.
+    left: Vec<OnceLock<Option<[u8; LEFT]>>>,
+    /// The first photo that nobody has taken yet.
+    next: AtomicUsize,
+}
+
+impl Album {
+    fn look(&self) {
+        let (mut inflate, mut room) = (Decompressor::new(), Vec::new());
+        loop {
+            let next = self.next.fetch_add(1, Relaxed);
+            let Some((photo, place)) = self.photos.get(next).zip(self.left.get(next)) else {
+                return;
+            };
+            let data = photo.data(self.file[..].into());
+            // Somebody waits for each photo that is taken.
+            let left = doctwill_core::quietly(|| photo.left(data, &mut inflate, &mut room));
+            let _ = place.set(left.unwrap_or_default());
+        }
+    }
+}
+
+impl Entry {
+    fn left(
+        &self,
+        data: &[u8],
+        inflate: &mut Decompressor,
+        room: &mut Vec<u8>,
+    ) -> Option<[u8; LEFT]> {
+        let mut photo = data;
+        if self.deflated {
+            if room.len() < self.size {
+                room.resize(self.size, 0);
             }
-            let room = &mut inflated[..entry.size];
-            if inflate.deflate_decompress(photo, room) != Ok(entry.size) {
-                continue;
+            let room = &mut room[..self.size];
+            if inflate.deflate_decompress(data, room) != Ok(self.size) {
+                return None;
             }
             photo = room;
         }
-        if crc32fast::hash(photo) != entry.crc || crate::pictures::may_say(photo) {
-            continue;
+        let sound = crc32fast::hash(photo) == self.crc && !crate::pictures::may_say(photo);
+        sound.then(|| left(photo, self.crc)).flatten()
+    }
+}
+
+impl Photos {
+    /// For as many bytes one more thread pays.
+    const EACH: usize = 512 << 10;
+
+    /// The photos of a package that holds its lists of links.
+    pub fn look(package: &Joined<Bytes>) -> Self {
+        // No pass holds a photo or changes one, so they stand in the file.
+        let size = package.file.len();
+        let photos = photos(package.view()).map_or(Vec::new(), |(_, photos)| photos);
+        let photos: Vec<_> = (photos.into_iter())
+            .filter(|photo| photo.header.end + photo.packed <= size)
+            .collect();
+        // One that is stored takes hardly any time.
+        let sizes = photos.iter().map(|photo| match photo.deflated {
+            true => photo.size,
+            false => photo.size / 16,
+        });
+        let wanted = (sizes.sum::<usize>() / Self::EACH).min(photos.len());
+        let album = Arc::new(Album {
+            file: package.file.clone(),
+            left: photos.iter().map(|_| OnceLock::new()).collect(),
+            photos,
+            next: AtomicUsize::new(0),
+        });
+        for _ in 0..wanted {
+            let helper = Helpers::claim(1);
+            if helper.0 == 0 {
+                break;
+            }
+            let album = album.clone();
+            let look = move || {
+                let _helper = helper;
+                album.look();
+            };
+            // Without a thread the reader looks at all photos alone.
+            if thread::Builder::new().spawn(look).is_err() {
+                break;
+            }
         }
-        let Some(left) = left(photo, entry.crc) else {
-            continue;
+        Self(album)
+    }
+
+    fn find(&self, photo: &Entry) -> Option<&OnceLock<Option<[u8; LEFT]>>> {
+        let album = &self.0;
+        let place = album
+            .photos
+            .binary_search_by_key(&photo.record, |p| p.record);
+        let place = place
+            .ok()
+            .filter(|&n| album.photos[n].header == photo.header);
+        album.left.get(place?)
+    }
+}
+
+impl Drop for Photos {
+    /// Nobody needs those that are not taken yet.
+    fn drop(&mut self) {
+        self.0.next.store(usize::MAX / 2, Relaxed);
+    }
+}
+
+/// The package with a few bytes in the place of each photo. It starts with the package as it was.
+pub(super) fn thin(package: Joined<Bytes>, looked: Option<Photos>) -> Joined<Bytes> {
+    // A repaired copy has its photos in other places.
+    let looked = looked.filter(|looked| looked.0.file.as_ptr() == package.file.as_ptr());
+    let looked = looked.unwrap_or_else(|| Photos::look(&package));
+    let Some((directory, photos)) = photos(package.view()) else {
+        return package;
+    };
+    looked.0.look();
+    let room = photos.iter().map(|photo| photo.header.len() + LEFT).sum();
+    let Joined { file, more, .. } = package;
+    let mut to = Growing::new(&file, more.into(), directory, room, 0);
+    let (mut inflate, mut room) = (Decompressor::new(), Vec::new());
+    for photo in &photos {
+        let left = match looked.find(photo) {
+            Some(left) => *left.wait(),
+            // A pass has linked it since.
+            None => {
+                let data = photo.data(View::new(to.file, &to.more));
+                photo.left(data, &mut inflate, &mut room)
+            }
         };
-        let at = to.header(&entry.header);
-        to.more.extend_from_slice(&left);
-        to.stored(entry.record, at, crc32fast::hash(&left), LEFT);
+        if let Some(left) = left {
+            let at = to.header(&photo.header);
+            to.more.extend_from_slice(&left);
+            to.stored(photo.record, at, crc32fast::hash(&left), LEFT);
+        }
     }
     let more = to.finish();
     Joined::new(file, more.into())
@@ -1012,6 +1127,20 @@ mod tests {
         read.collect()
     }
 
+    /// Only the first photos of a package.
+    fn some(package: &Joined<Bytes>, count: usize) -> Photos {
+        let Some((_, mut photos)) = photos(package.view()) else {
+            panic!("no photos");
+        };
+        photos.truncate(count);
+        Photos(Arc::new(Album {
+            file: package.file.clone(),
+            left: photos.iter().map(|_| OnceLock::new()).collect(),
+            photos,
+            next: AtomicUsize::new(0),
+        }))
+    }
+
     #[test]
     fn a_photo_gives_way_to_its_first_bytes() {
         let photo = [PNG, &[7; 5000]].concat();
@@ -1035,7 +1164,17 @@ mod tests {
             .unwrap()
             .data_start();
         file[damaged.unwrap() as usize + 12] ^= 0x55;
-        let new = whole(&thin(file.clone().into()));
+        let thinned = |looked: &dyn Fn(&Joined<Bytes>) -> Option<Photos>| {
+            let file = Joined::from(file.clone());
+            let looked = looked(&file);
+            whole(&thin(file, looked))
+        };
+        let new = thinned(&|_| None);
+        // It is the same with threads that began before, with photos that were not linked then, and
+        // with those of another copy.
+        assert_eq!(thinned(&|file| Some(Photos::look(file))), new);
+        assert_eq!(thinned(&|file| Some(some(file, 2))), new);
+        assert_eq!(thinned(&|file| Some(some(&whole(file).into(), 9))), new);
         assert!(new.starts_with(&file));
         let rest = left(&photo, crc32fast::hash(&photo)).unwrap();
         assert!(rest.starts_with(PNG) && rest.ends_with(&5008u64.to_le_bytes()));
@@ -1065,7 +1204,7 @@ mod tests {
         let photo = |byte| [PNG, &[byte; 1 << 20]].concat();
         let file = drawing(&[("a.png", photo(1), 2), ("b.png", photo(2), 1)]);
         let whole = find(&file).unwrap().hold(file.into());
-        let file = thin(whole.clone());
+        let file = thin(whole.clone(), None);
         let read = |file: &Joined<Bytes>, settings: &ParseOptions| {
             Document::from_reader_with(file.clone(), Docx, settings).unwrap()
         };

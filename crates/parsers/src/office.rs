@@ -159,6 +159,7 @@ fn read(
     let size = file.len();
     let mut bytes = Joined::from(file);
     let mut aligned: Option<Joined<_>> = None;
+    let mut photos = None;
     let mut styled = false;
     let mut marks = notes::Marks::default();
     let mut chunks = altchunk::Chunks::default();
@@ -249,6 +250,10 @@ fn read(
                 Format::Docx | Format::Pptx => parts.hold(bytes.file),
                 _ => together(bytes.file, &parts, session).into(),
             };
+            // Without OCR or `extract_images` nobody looks at a photo.
+            if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
+                photos = Some(held::Photos::look(&bytes));
+            }
             let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
         }
@@ -605,11 +610,10 @@ fn read(
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
-    // Without OCR or `extract_images` nobody looks at a photo.
     let mut whole = None;
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
-        package = held::thin(package);
+        package = held::thin(package, photos.take());
         whole = (package.more.len() > length)
             .then(|| Joined::new(package.file.clone(), package.more.slice(..length)));
     }
