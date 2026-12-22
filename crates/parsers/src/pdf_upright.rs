@@ -959,7 +959,7 @@ pub(super) fn open(pdf: PdfDocument, pages: usize) -> Upright {
                 ids.get(page)
                     .is_some_and(|id| turn_page(&mut update, *id, page, turn).is_some())
             });
-            copy = update.open(pages).filter(|copy| {
+            copy = update.open_pages(pages).filter(|copy| {
                 let upright = |page| copy.get_page_rotation(page).is_ok_and(|shown| shown == 0);
                 turns.keys().all(|&page| upright(page))
             });

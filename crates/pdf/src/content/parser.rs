@@ -2611,13 +2611,50 @@ enum ScanResult<'a> {
 /// Returns a fixed-size array. Returns None if not enough parseable numbers.
 #[inline]
 fn parse_floats<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
-    let s = std::str::from_utf8(data).ok()?;
-    let mut iter = s.split_ascii_whitespace();
+    if !data.is_ascii() {
+        std::str::from_utf8(data).ok()?;
+    }
+    let mut iter = data
+        .split(u8::is_ascii_whitespace)
+        .filter(|token| !token.is_empty());
     let mut result = [0.0f32; N];
     for val in &mut result {
-        *val = iter.next()?.parse::<f32>().ok()?;
+        *val = parse_float(iter.next()?)?;
     }
     Some(result)
+}
+
+/// The number that `str::parse` gives. A drawing has millions of them, nearly
+/// all with few digits. Their digits and the power of ten are exact numbers
+/// then, so that one division gives the nearest number, as `parse` does.
+#[inline]
+fn parse_float(token: &[u8]) -> Option<f32> {
+    const TENS: [f32; 8] = [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7];
+    let other = || std::str::from_utf8(token).ok()?.parse().ok();
+    let digits = token.strip_prefix(b"-").unwrap_or(token);
+    if digits.len() > TENS.len() {
+        return other();
+    }
+    let (mut value, mut count, mut places) = (0u32, 0, None);
+    for &byte in digits {
+        match byte {
+            b'0'..=b'9' => {
+                value = value * 10 + u32::from(byte - b'0');
+                count += 1;
+            }
+            b'.' if places.is_none() => places = Some(count),
+            _ => return other(),
+        }
+    }
+    if count == 0 || count == TENS.len() {
+        return other();
+    }
+    let number = value as f32 / TENS[count - places.unwrap_or(count)];
+    Some(if digits.len() < token.len() {
+        -number
+    } else {
+        number
+    })
 }
 
 /// Parse 6 float operands from a raw byte slice (for inline `cm` parsing).
@@ -4299,6 +4336,65 @@ fn scan_graphics_region<'a>(
 #[cfg(test)]
 mod literal_tests {
     use super::*;
+
+    #[test]
+    fn operands_are_the_numbers_of_the_standard_library() {
+        fn library<const N: usize>(data: &[u8]) -> Option<[f32; N]> {
+            let text = std::str::from_utf8(data).ok()?;
+            let mut tokens = text.split_ascii_whitespace();
+            let mut numbers = [0.0; N];
+            for number in &mut numbers {
+                *number = tokens.next()?.parse().ok()?;
+            }
+            Some(numbers)
+        }
+        fn same<const N: usize>(data: &[u8]) {
+            let bits = |numbers: Option<[f32; N]>| numbers.map(|all| all.map(f32::to_bits));
+            assert_eq!(
+                bits(parse_floats::<N>(data)),
+                bits(library::<N>(data)),
+                "{data:?}"
+            );
+        }
+        for data in [
+            &b"0 -0 1. .5 -.5 007"[..],
+            b"9999999 16777217 .0000001 .9999999 12345678 0.3",
+            b". 1 1 1 1 1",
+            b"- 1 1 1 1 1",
+            b"-- 1 1 1 1 1",
+            b"1.2.3 1 1 1 1 1",
+            b"+1 1e5 -1E-3 inf nan -infinity",
+            b"\t1\n2\r3\x0c4 5 \r\n 6 q",
+            b"1\x0b2 3 4 5 6 7",
+            b"1 2 3 4 5",
+            b"",
+            b"1 2 3 4 5 6 \xff",
+            "1 2 3 4 5 6 \u{2003}7".as_bytes(),
+            "1 2 3\u{a0}4 5 6 7".as_bytes(),
+        ] {
+            same::<1>(data);
+            same::<2>(data);
+            same::<6>(data);
+        }
+        // All short numbers with a point at each place, and some more forms.
+        for digits in 0..10_000u32 {
+            for places in 0..=7 {
+                let text = format!("{digits:07}");
+                let (whole, rest) = text.split_at(7 - places);
+                same::<1>(format!("{whole}.{rest}").as_bytes());
+                same::<1>(format!("-{}.{rest}", whole.trim_start_matches('0')).as_bytes());
+            }
+        }
+        let mut state = 7u32;
+        for _ in 0..100_000 {
+            let mut token = [0; 9];
+            for byte in &mut token {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = b"0123456789012345678901234567890.. -+e"[(state >> 16) as usize % 37];
+            }
+            same::<1>(&token);
+        }
+    }
 
     #[test]
     fn late_text_switches_to_the_forward_scan_and_keeps_marked_content() {

@@ -122,7 +122,7 @@ fn replaced(
         }
         update.replace(ids[index], &Object::Dictionary(page));
     }
-    update.open(pages)
+    update.open_pages(pages)
 }
 
 /// Resources that name some more forms.

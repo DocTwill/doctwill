@@ -4,8 +4,9 @@
 //! This module contains cache types and helper traits that are used across
 //! multiple modules (e.g., `document`, `fonts::cmap`).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use crate::object::{Object, ObjectRef};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// A map by character codes or glyph numbers. It is asked for each glyph of a
 /// page, where the hash of the standard library costs more than all the rest.
@@ -89,7 +90,7 @@ impl<K: Eq + std::hash::Hash + Copy, V> BoundedEntryCache<K, V> {
 /// The decoded content of pages. Several passes read the pages of a document
 /// one after the other, so all pages stay while they are small together.
 pub(crate) struct PageContents {
-    cache: BoundedEntryCache<usize, Arc<Vec<u8>>>,
+    cache: BoundedEntryCache<usize, (Object, Arc<Vec<u8>>)>,
     bytes: usize,
 }
 
@@ -107,17 +108,58 @@ impl PageContents {
     }
 
     pub(crate) fn get(&mut self, page: usize) -> Option<Arc<Vec<u8>>> {
-        self.cache.get(&page).cloned()
+        self.cache
+            .get(&page)
+            .map(|(_, content)| Arc::clone(content))
     }
 
-    pub(crate) fn insert(&mut self, page: usize, content: Arc<Vec<u8>>) {
+    /// `entry` is what the page names as its content.
+    pub(crate) fn insert(&mut self, page: usize, entry: Object, content: Arc<Vec<u8>>) {
         self.bytes += content.len();
         let (pages, bytes) = Self::SMALL;
         self.cache.max_entries = match self.bytes <= bytes {
             true => pages,
             false => Self::LARGE,
         };
-        self.cache.insert(page, content);
+        self.cache.insert(page, (entry, content));
+    }
+
+    /// All contents by their pages, with what the pages name.
+    pub(crate) fn into_pages(self) -> HashMap<usize, (Object, Arc<Vec<u8>>)> {
+        self.cache.map
+    }
+}
+
+/// Lets one thread at a time load each font. The pages of a document name the
+/// same fonts, and the threads that read them start together.
+#[derive(Default)]
+pub(crate) struct Turns {
+    taken: Mutex<HashSet<ObjectRef>>,
+    free: Condvar,
+}
+
+pub(crate) struct Turn<'a>(&'a Turns, ObjectRef);
+
+impl Turns {
+    pub(crate) fn take(&self, font: ObjectRef) -> Turn<'_> {
+        let mut taken = self.taken.lock_or_recover();
+        while !taken.insert(font) {
+            let woken = self.free.wait(taken);
+            taken = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+        Turn(self, font)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nobody(&self) -> bool {
+        self.taken.lock_or_recover().is_empty()
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.taken.lock_or_recover().remove(&self.1);
+        self.0.free.notify_all();
     }
 }
 
@@ -129,12 +171,36 @@ mod tests {
     fn small_pages_stay_and_of_large_ones_the_last() {
         let kept = |size: usize| {
             let mut pages = PageContents::new();
-            (0..100).for_each(|page| pages.insert(page, Arc::new(vec![0; size])));
+            let content = || Arc::new(vec![0; size]);
+            (0..100).for_each(|page| pages.insert(page, Object::Null, content()));
             let kept: Vec<_> = (0..100).filter(|page| pages.get(*page).is_some()).collect();
             kept
         };
         assert_eq!(kept(1 << 10), Vec::from_iter(0..100));
         let large = PageContents::SMALL.1 / 50;
         assert_eq!(kept(large), Vec::from_iter(100 - PageContents::LARGE..100));
+    }
+
+    #[test]
+    fn the_threads_of_a_document_load_a_font_once() {
+        let font = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>";
+        let doc =
+            crate::document::tree_tests::from_objects(&["<</Type/Catalog>>".into(), font.into()]);
+        let resources = |name: &str| {
+            let font = Object::Reference(ObjectRef::new(2, 0));
+            let fonts = Object::Dictionary(HashMap::from([(name.to_owned(), font)]));
+            Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]))
+        };
+        let loaded = std::thread::scope(|scope| {
+            let read = |name| {
+                let mut reader = crate::extractors::TextExtractor::new();
+                doc.load_fonts(&resources(name), &mut reader).unwrap();
+                Arc::clone(&reader.get_font_set()[0].1)
+            };
+            let threads = ["A", "B", "C", "D"].map(|name| scope.spawn(move || read(name)));
+            threads.map(|thread| thread.join().unwrap())
+        });
+        assert!(loaded.iter().all(|font| Arc::ptr_eq(font, &loaded[0])));
+        assert!(doc.font_turns.nobody());
     }
 }

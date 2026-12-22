@@ -2302,32 +2302,10 @@ impl TjBuffer {
         // fences narrative prose as code (#1024).
         let is_invisible_or_glyphless = state.render_mode == 3
             || state.render_mode == 7
-            || cached_font
-                .as_ref()
-                .is_some_and(|f| f.base_font.to_uppercase().contains("GLYPHLESS"));
+            || cached_font.as_ref().is_some_and(|f| f.named_glyphs().none);
         let is_monospace = !is_invisible_or_glyphless
             && cached_font.as_ref().is_some_and(|f| {
-                if f.flags.is_some_and(|flags| flags & 1 != 0) {
-                    return true;
-                }
-                let name = f.base_font.to_uppercase();
-                name.contains("COURIER")
-                    || name.contains("CONSOLAS")
-                    || name.contains("MONO")
-                    || name.contains("FIXED")
-                    || name.contains("FIRACODE")
-                    || name.contains("FIRA CODE")
-                    || name.contains("SOURCECODE")
-                    || name.contains("SOURCE CODE")
-                    || name.contains("INCONSOLATA")
-                    || name.contains("MENLO")
-                    || name.contains("JETBRAINS")
-                    || name.contains("CASCADIA")
-                    || name.contains("NIMBUSMON")
-                    || name.contains("MONACO")
-                    || name.contains("LUCIDA CONSOLE")
-                    || name.contains("LUCIDACONSOLE")
-                    || name.contains("COUSINE")
+                f.flags.is_some_and(|flags| flags & 1 != 0) || f.named_glyphs().monospace
             });
         // Transform the writing axis in the same order as the origin
         // (§9.4.4). Reversing the factors makes sheared upright letters
