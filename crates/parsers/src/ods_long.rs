@@ -79,15 +79,16 @@ pub(crate) fn text<R: Read + Seek>(
 fn fit(xml: &str, room: Room) -> Result<Option<String>> {
     let xml = xml.as_bytes();
     let tags = memchr::memchr_iter(b'<', xml);
-    // Each of them can stand for a text and an element.
-    if tags.clone().count() * 2 < MAX_NODES as usize {
+    // Each of them can stand for a text and an element, as in `a<b/>`.
+    let most = MAX_NODES as usize;
+    if xml.len() < 2 * most || tags.clone().count() * 2 < most {
         return Ok(None);
     }
     let nodes = tags.map(|at| {
         let text = at > 0 && xml[at - 1] != b'>';
         usize::from(text) + usize::from(xml.get(at + 1) != Some(&b'/'))
     });
-    if nodes.sum::<usize>() < MAX_NODES as usize {
+    if nodes.sum::<usize>() < most {
         return Ok(None);
     }
     let short = shorten(xml, room);
