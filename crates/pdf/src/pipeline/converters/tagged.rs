@@ -339,16 +339,19 @@ mod tests {
 
     #[test]
     fn a_line_without_a_sign_goes_on_with_the_item_that_the_tags_make_of_both() {
-        // The lines of the page stand two lines apart, those of one item too.
-        let one = "- Flour from the mill and from the shop\n- Butter and honey";
-        let two = "- Flour from the mill\n- and from the shop\n- Butter and honey";
+        // The lines of the page stand two lines apart, those of one item too. The first one is shorter
+        // than the last, so it does not show by its place that the next one goes on with it.
+        let one =
+            "- Flour from the mill and from the shop\n- Butter and honey of the farm beside it";
+        let two =
+            "- Flour from the mill\n- and from the shop\n- Butter and honey of the farm beside it";
         for (item, expected) in [(Some(1), one), (Some(3), two)] {
             let runs = [
                 (10., 100., "•", Some(1)),
                 (20., 100., "Flour from the mill", Some(1)),
                 (20., 76., "and from the shop", item),
                 (10., 52., "•", Some(2)),
-                (20., 52., "Butter and honey", Some(2)),
+                (20., 52., "Butter and honey of the farm beside it", Some(2)),
             ];
             let text = listed(&runs).replace("\n\n", "\n");
             assert_eq!(text.trim(), expected);
