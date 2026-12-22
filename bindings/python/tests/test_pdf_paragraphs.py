@@ -130,7 +130,7 @@ def test_a_title_in_bold_letters_that_fills_its_line(tmp_path):
     edge = max(canvas.stringWidth(line, FONT, SIZE) for line in text)
     room = edge - canvas.stringWidth(title, "Times-Bold", SIZE)
     assert 0 < room - canvas.stringWidth("The", FONT, SIZE) < SIZE
-    assert typed(tmp_path, [f"*{title}", *text]) == [f"**{title}**", WORDS, MORE]
+    assert typed(tmp_path, [f"*{title}", *text]) == [f"## {title}", WORDS, MORE]
 
 
 @pytest.mark.parametrize("words", [WORDS, f"{MORE} {LAST}"])

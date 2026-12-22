@@ -6,7 +6,7 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Bands, Hiding, Names, Writer},
+    bands::{self, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     unseen::Unseen,
     visibility::left_out,
@@ -20,10 +20,7 @@ use office_oxide::{
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use std::{
-    cell::OnceCell,
-    collections::{BTreeSet, HashMap, HashSet},
-};
+use std::{cell::OnceCell, collections::HashMap};
 
 /// Whether a cell shows something.
 fn filled(value: &CellValue) -> bool {
@@ -117,18 +114,20 @@ impl Looks {
         Some((text, stored.flatten()))
     }
 
-    /// Which of these rows show bold text only.
-    fn bold(&self, sheet: &Sheet, shown: &Shown, rows: BTreeSet<u32>) -> HashSet<u32> {
-        rows.into_iter()
-            .filter(|&r| {
-                let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
-                row.iter().enumerate().all(|(c, value)| {
-                    !filled(value)
-                        || shown.column(c as u32)
-                        || self.of(sheet, r as usize, c).is_none_or(|(_, bold)| bold)
-                })
-            })
-            .collect()
+    /// Reads which of these rows show bold text.
+    fn bold(&self, sheet: &Sheet, shown: &Shown, mut bold: Bold) -> Bold {
+        for r in bold.rows() {
+            let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
+            for (c, value) in row.iter().enumerate() {
+                if filled(value)
+                    && !shown.column(c as u32)
+                    && let Some((_, heavy)) = self.of(sheet, r as usize, c)
+                {
+                    bold.add(r, heavy);
+                }
+            }
+        }
+        bold
     }
 }
 
@@ -158,10 +157,12 @@ fn table(
     let mut unknown = 0;
     for (r, cells) in sheet.rows.iter().enumerate() {
         let row = r as u32;
+        if !cells.iter().any(filled) {
+            continue;
+        }
+        bands.reached(row, shown);
         if shown.row(row) {
-            if cells.iter().any(filled) {
-                bands.hidden_row(row);
-            }
+            bands.hidden_row(row);
             continue;
         }
         for (c, value) in cells.iter().enumerate() {
@@ -203,7 +204,7 @@ fn table(
     let spans = bands::apart(out, name, merges(sheet));
     let (rows, columns) = bands.concealed();
     let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
-    let bold = looks.bold(sheet, shown, bands::undecided(&bands));
+    let bold = looks.bold(sheet, shown, bands::undecided(&bands, shown));
     let mut unseen = Unseen::new(spans, Vec::new());
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);

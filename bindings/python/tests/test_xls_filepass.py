@@ -152,8 +152,11 @@ def test_rich_workbook_keeps_the_same_formula_route(method):
     control = doctwill.load_bytes("stock.xls", compound(raw), include_formulas=True)
     assert "Sum" in doc.content and doc.content == control.content
     assert "internal" not in repr(doc.to_dict())
-    with pytest.raises(doctwill.UnsupportedFormatError):
-        doctwill.read_workbook(data, xls_engine="native")
+    with doctwill.read_workbook(data, include_formulas=True) as book:
+        visible, hidden = book.sheets
+        assert visible.formulas == {"B126": "=B2+B3"} and visible.hidden_rows == (6,)
+        assert hidden.state == "veryHidden"
+        assert list(visible.tables[0].iter_rows())[123].values == ("倉庫 124", 2108)
 
 
 @pytest.mark.parametrize("method", ["xor", "rc4", (4, 128)])
