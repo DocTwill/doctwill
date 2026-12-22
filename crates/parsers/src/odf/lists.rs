@@ -7,6 +7,7 @@ use super::{Element, attr, tag};
 use crate::office::numbering;
 use memchr::memmem;
 use std::{
+    borrow::Cow,
     cell::{OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
@@ -35,10 +36,21 @@ pub(super) struct Place<'a> {
 struct Counted<'a> {
     /// How far each list has come. The headings come first.
     lists: Vec<Counts>,
-    /// The lists by the names that the file gives them
+    /// The lists in their order, with their styles and the names that the file gives them. Few
+    /// lists go on with an earlier one, so they are sorted into the two below only for those.
+    begun: Vec<(Option<&'a str>, Option<&'a str>, usize)>,
     names: HashMap<&'a str, usize>,
     /// The last list of each style
     last: HashMap<Option<&'a str>, usize>,
+}
+
+impl<'a> Counted<'a> {
+    fn sort(&mut self) {
+        for (style, name, list) in self.begun.drain(..) {
+            self.names.extend(name.map(|name| (name, list)));
+            self.last.insert(style, list);
+        }
+    }
 }
 
 /// The list styles, and how far each list has come.
@@ -48,9 +60,11 @@ pub(super) struct Lists<'a> {
     outline: Option<Rc<Style>>,
     /// The file with the shared styles, when nothing else in it is needed. The styles that a list
     /// names are read from it.
-    pub common: &'a str,
+    common: &'a str,
     named: OnceCell<HashMap<&'a str, &'a str>>,
     styles: RefCell<HashMap<&'a str, Option<Rc<Style>>>>,
+    /// The style that was asked for last, with its name
+    recent: RefCell<(&'a str, Option<Rc<Style>>)>,
     counted: RefCell<Counted<'a>>,
 }
 
@@ -78,33 +92,39 @@ type Style = [Option<Look>; LEVELS];
 fn style(node: Element<'_>) -> Style {
     let mut style = Style::default();
     for level in node.children().filter(|n| n.is_element()) {
-        // Each entry repeats these words, so a long text, which is no label, stays out.
-        let text = |key| {
-            let text = attr(level, key).filter(|text| text.len() < 256);
-            text.unwrap_or_default().to_owned()
-        };
-        let at = attr(level, "level").and_then(|n| n.parse::<usize>().ok());
-        let Some(place) = at.and_then(|at| style.get_mut(at.checked_sub(1)?)) else {
-            continue;
-        };
-        *place = Some(Look {
+        let mut look = Look {
             number: matches!(
                 tag(level),
                 "list-level-style-number" | "outline-level-style"
             ),
-            blank: attr(level, "bullet-char").is_some_and(|c| c.trim().is_empty()),
-            format: text("num-format"),
-            doubled: attr(level, "num-letter-sync") == Some("true"),
-            start: attr(level, "start-value")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(1),
-            shown: attr(level, "display-levels")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(1),
-            prefix: text("num-prefix"),
-            suffix: text("num-suffix"),
-            whole: text("num-list-format"),
-        });
+            start: 1,
+            shown: 1,
+            ..Look::default()
+        };
+        let mut at = None;
+        for key in level.attributes() {
+            let value = key.value();
+            // Each entry repeats these words, so a long text, which is no label, stays out.
+            let text = || match value.len() {
+                ..256 => value.to_owned(),
+                _ => String::new(),
+            };
+            match key.name() {
+                "level" => at = value.parse::<usize>().ok().and_then(|at| at.checked_sub(1)),
+                "bullet-char" => look.blank = value.trim().is_empty(),
+                "num-format" => look.format = text(),
+                "num-letter-sync" => look.doubled = value == "true",
+                "start-value" => look.start = value.parse().unwrap_or(1),
+                "display-levels" => look.shown = value.parse().unwrap_or(1),
+                "num-prefix" => look.prefix = text(),
+                "num-suffix" => look.suffix = text(),
+                "num-list-format" => look.whole = text(),
+                _ => {}
+            }
+        }
+        if let Some(place) = at.and_then(|at| style.get_mut(at)) {
+            *place = Some(look);
+        }
     }
     style
 }
@@ -141,9 +161,32 @@ fn named(common: &str) -> HashMap<&str, &str> {
     found
 }
 
-/// One element out of a file that was not read, with the names that its root declares. Those take
-/// about 3 KB, and each style reads them again.
+/// One list style out of a file that was not read. The tags that begin its levels say all that
+/// counts here, and what is around them is much longer.
 fn excerpt(common: &str, part: &str) -> Option<Style> {
+    // The usual prefixes are enough for most. What they stand for does not count, and what the
+    // root of a file declares takes about 3 KB.
+    const ROOT: &str = "<r xmlns:text='t' xmlns:style='s' xmlns:fo='f' xmlns:svg='v' \
+        xmlns:loext='l' xmlns:xlink='x' xmlns:office='o' xmlns:draw='d'>";
+    let mut levels = String::new();
+    for at in memmem::find_iter(part.as_bytes(), "-level-style") {
+        let start = part[..at].rfind('<')?;
+        let end = at + part[at..].find('<').unwrap_or(part.len() - at);
+        // Not the tag that ends one
+        if let Some(end) = part[start..end].rfind('>')
+            && !part[start..].starts_with("</")
+        {
+            levels += part[start..start + end].trim_end_matches('/');
+            levels += "/>";
+        }
+    }
+    let read = |whole: &str| {
+        let tree = crate::tree::parse(whole).ok()?;
+        Some(style(tree.root_element()))
+    };
+    if let Some(style) = read(&format!("{ROOT}{levels}</r>")) {
+        return Some(style);
+    }
     let name = common.find("document-styles")?;
     let start = common[..name].rfind('<')?;
     let end = name
@@ -151,9 +194,7 @@ fn excerpt(common: &str, part: &str) -> Option<Style> {
             .find('>')
             .filter(|&length| length < 1 << 14)?;
     let root = common[start + 1..end].split_ascii_whitespace().next()?;
-    let whole = format!("{}{part}</{root}>", &common[start..=end]);
-    let tree = crate::tree::parse(&whole).ok()?;
-    tree.root_element().first_element_child().map(style)
+    read(&format!("{}{levels}</{root}>", &common[start..=end]))
 }
 
 /// A number the way a file asks for it. LibreOffice names the kinds that the standard has no
@@ -221,7 +262,20 @@ impl<'a> Lists<'a> {
         true
     }
 
+    /// The styles of a file that is not read as a whole. `outline` is what it says of the numbers
+    /// of headings, if they have some.
+    pub fn unread(&mut self, common: &'a str, outline: Option<&str>) {
+        self.common = common;
+        if let Some(part) = outline {
+            self.outline = excerpt(common, part).map(Rc::new);
+        }
+    }
+
     fn style(&self, name: &'a str) -> Option<Rc<Style>> {
+        let mut recent = self.recent.borrow_mut();
+        if recent.0 == name {
+            return recent.1.clone();
+        }
         let read = || match self.kept.get(name) {
             Some(node) => Some(style(*node)),
             None => {
@@ -230,13 +284,24 @@ impl<'a> Lists<'a> {
             }
         };
         let mut styles = self.styles.borrow_mut();
-        let known = styles.entry(name).or_insert_with(|| read().map(Rc::new));
-        known.clone()
+        let style = styles.entry(name).or_insert_with(|| read().map(Rc::new));
+        *recent = (name, style.clone());
+        style.clone()
     }
 
     /// Where the entries of a list stand that begins here.
     pub fn enter(&self, node: Element<'a>, outer: Option<Place<'a>>) -> Place<'a> {
-        let own = attr(node, "style-name");
+        let (mut own, mut name, mut goes_on, mut before) = (None, None, false, None);
+        for key in node.attributes() {
+            let value = Some(key.value());
+            match key.name() {
+                "style-name" => own = own.or(value),
+                "id" => name = name.or(value),
+                "continue-numbering" => goes_on = value == Some("true"),
+                "continue-list" => before = before.or(value),
+                _ => {}
+            }
+        }
         let mut counted = self.counted.borrow_mut();
         let counted = &mut *counted;
         if let Some(outer) = outer {
@@ -254,19 +319,20 @@ impl<'a> Lists<'a> {
         if counted.lists.is_empty() {
             counted.lists.push(Counts::default());
         }
-        let before = match attr(node, "continue-list") {
+        if before.is_some() || goes_on {
+            counted.sort();
+        }
+        let before = match before {
             Some(name) => counted.names.get(name),
             // Word tells its lists apart by their styles, and others can stand in between.
-            None if attr(node, "continue-numbering") == Some("true") => counted.last.get(&own),
+            None if goes_on => counted.last.get(&own),
             None => None,
         };
         let list = before.copied().unwrap_or_else(|| {
             counted.lists.push(Counts::default());
             counted.lists.len() - 1
         });
-        let name = attr(node, "id").map(|name| (name, list));
-        counted.names.extend(name);
-        counted.last.insert(own, list);
+        counted.begun.push((own, name, list));
         Place {
             list,
             level: 0,
@@ -277,7 +343,7 @@ impl<'a> Lists<'a> {
     }
 
     /// The label of an entry, `-` for a bullet. `None` where the list shows nothing.
-    pub fn label(&self, place: Place<'a>) -> Option<String> {
+    pub fn label(&self, place: Place<'a>) -> Option<Cow<'static, str>> {
         if !place.first {
             return None;
         }
@@ -293,7 +359,7 @@ impl<'a> Lists<'a> {
     }
 
     /// The number of a heading.
-    pub fn heading(&self, node: Element<'a>, at: usize) -> Option<String> {
+    pub fn heading(&self, node: Element<'a>, at: usize) -> Option<Cow<'static, str>> {
         let style = self.outline.as_deref()?;
         if attr(node, "is-list-header") == Some("true") {
             return None;
@@ -325,7 +391,7 @@ impl<'a> Lists<'a> {
 }
 
 /// The label of a level as its style wants it.
-fn written(style: &Style, at: usize, counts: &Counts) -> Option<String> {
+fn written(style: &Style, at: usize, counts: &Counts) -> Option<Cow<'static, str>> {
     let look = style[at].as_ref()?;
     if !look.number {
         return (!look.blank).then(|| "-".into());
@@ -357,22 +423,29 @@ fn written(style: &Style, at: usize, counts: &Counts) -> Option<String> {
         return None;
     }
     // A sign without a letter or digit is a bullet under another name.
-    let bullet = !label.contains(char::is_alphanumeric);
-    Some(if bullet { "-" } else { label }.into())
+    if !label.contains(char::is_alphanumeric) {
+        return Some("-".into());
+    }
+    Some(label.to_owned().into())
 }
 
-/// Whether the headings of a text have numbers. Its shared styles tell, and which headings have
-/// none.
-pub(super) fn numbered(content: &str, common: &str) -> bool {
+/// What the shared styles say of the numbers of headings, if there are headings with numbers.
+pub(super) fn outline<'a>(content: &str, common: &'a str) -> Option<&'a str> {
+    const END: &str = ":outline-style>";
     let part = |text: &str, sign: &str| memmem::find(text.as_bytes(), sign.as_bytes());
-    let Some(at) = part(common, ":outline-style") else {
-        return false;
-    };
-    let levels = &common[at + 1..];
-    let levels = &levels[..part(levels, ":outline-style>").unwrap_or(0)];
+    let at = part(common, ":outline-style")?;
+    let start = common[..at].rfind('<')?;
+    let end = at + 1 + part(&common[at + 1..], END)? + END.len();
+    let levels = &common[start..end];
     let mut formats = levels.split("num-format=").skip(1);
-    formats.any(|format| !format.starts_with("\"\"") && !format.starts_with("''"))
-        && part(content, ":h ").is_some()
+    let numbers = formats.any(|format| !format.starts_with("\"\"") && !format.starts_with("''"));
+    (numbers && part(content, ":h ").is_some()).then_some(levels)
+}
+
+/// Whether some shared style takes its paragraphs out of the lists that they would belong to.
+pub(super) fn unlisted(common: &str) -> bool {
+    let mut names = common.split(":list-style-name=").skip(1);
+    names.any(|name| name.starts_with("\"\"") || name.starts_with("''"))
 }
 
 /// What a list or an entry holds, and where each part of it stands.

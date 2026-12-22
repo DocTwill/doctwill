@@ -4,6 +4,7 @@ use super::{bands::MAX_COLUMNS, media::Pictures};
 use doctwill_core::{Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use roxmltree::{Node, NodeId};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 mod lists;
@@ -873,7 +874,7 @@ impl<'a> Styles<'a> {
 
     /// The number of a paragraph that shows, or `-` for a bullet. Every paragraph is asked once, in
     /// the order of the document, since each of them counts.
-    fn label(&self, node: Element<'a>, place: Option<Place<'a>>) -> Option<String> {
+    fn label(&self, node: Element<'a>, place: Option<Place<'a>>) -> Option<Cow<'static, str>> {
         let label = match place {
             Some(place) => self.lists.label(place),
             None if tag(node) == "h" => {
@@ -917,13 +918,10 @@ impl<'a> Styles<'a> {
                 let label = (!line.hidden).then(|| self.label(node, place)).flatten();
                 lines.push(match label {
                     // A number can be all that a cell shows.
-                    Some(label) if line.text.trim().is_empty() => {
-                        if label == "-" {
-                            String::new()
-                        } else {
-                            label
-                        }
-                    }
+                    Some(label) if line.text.trim().is_empty() => match &*label {
+                        "-" => String::new(),
+                        _ => label.into_owned(),
+                    },
                     Some(label) => format!("{label} {}", line.text),
                     None => line.text,
                 });
@@ -1209,11 +1207,15 @@ pub(super) fn parse(
     let same = std::ptr::eq(content.as_ptr(), common.as_ptr()) && content.len() == common.len();
     let want_metafiles = matches!(format, Format::Odt | Format::Odp)
         && pictures.as_ref().is_some_and(|p| !p.session.ocr());
+    let outline = match format {
+        Format::Odt => lists::outline(content, common),
+        _ => None,
+    };
     let needed = format == Format::Odp
         || (format == Format::Odt && has_margins(common))
         || (want_metafiles && !common.is_empty())
         || can_hide(common)
-        || format == Format::Odt && lists::numbered(content, common)
+        || outline.is_some() && lists::unlisted(common)
         || format == Format::Ods && common.contains("hidden-and-protected");
     let mut common = common;
     let mut shared = None;
@@ -1244,7 +1246,7 @@ pub(super) fn parse(
     styles.metafiles = want_metafiles;
     styles.formulas = (!formulas.is_empty()).then_some(formulas);
     if shared_tree.is_none() {
-        styles.lists.common = common;
+        styles.lists.unread(common, outline);
     }
     let mut cut_hrefs: HashSet<String> = HashSet::new();
     if want_metafiles {
@@ -1591,14 +1593,13 @@ impl<'a> Reader<'a, '_, '_, '_> {
     }
 
     fn block(&mut self, out: &mut Builder, node: Element<'a>, depth: usize) -> Result<()> {
-        const SILENT: [&str; 5] = [
-            "list",
-            "soft-page-break",
-            "change",
-            "change-start",
-            "change-end",
-        ];
-        if node.is_element() && !SILENT.contains(&tag(node)) {
+        let silent = |node| {
+            matches!(
+                tag(node),
+                "list" | "soft-page-break" | "change" | "change-start" | "change-end"
+            )
+        };
+        if !self.later.is_empty() && node.is_element() && !silent(node) {
             self.notes(out, depth)?;
         }
         // Sections and lists are transparent block containers. Every
@@ -1608,7 +1609,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             let mut stack = vec![(node, depth, None)];
             while let Some((part, level, place)) = stack.pop() {
                 if matches!(tag(part), "p" | "h") {
-                    if place.is_none() {
+                    if place.is_none() && !self.later.is_empty() {
                         self.notes(out, depth)?;
                     }
                     self.paragraph(out, part, depth, place)?;
@@ -1902,13 +1903,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
     ) -> Result<()> {
         let source = self.source(out);
         let above = self.above.filter(|a| a.blocks == out.doc.blocks.len());
-        let (depth, lead) = match (label, above) {
+        let depth = match (label, above) {
             // An entry deeper than one level below the one above would read as code.
-            (Some(label), _) => {
-                let next = above.map_or(0, |above| above.depth + 1);
-                (place.level.min(next), format!("{label} "))
-            }
-            (None, Some(above)) if above.list == place.list => (above.depth, "    ".into()),
+            (Some(_), _) => place.level.min(above.map_or(0, |above| above.depth + 1)),
+            (None, Some(above)) if above.list == place.list => above.depth,
             // The list shows no labels, or a table or a picture stands above.
             (None, _) => {
                 return out.block(&text.replace('\n', "  \n"), Kind::Text, source, None);
@@ -1920,10 +1918,19 @@ impl<'a> Reader<'a, '_, '_, '_> {
             out.append(if tight { "\n" } else { "\n\n" })?;
         }
         let start = out.start_block()?;
-        let indent = "    ".repeat(depth);
-        out.append(&indent)?;
-        out.append(&lead)?;
-        out.append(&text.replace('\n', &format!("  \n{indent}    ")))?;
+        const INDENT: &str = "    ";
+        for _ in 0..depth {
+            out.append(INDENT)?;
+        }
+        out.append(label.unwrap_or(INDENT))?;
+        out.append(if label.is_some() { " " } else { "" })?;
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                out.append("  \n")?;
+                out.append(&INDENT.repeat(depth + 1))?;
+            }
+            out.append(line)?;
+        }
         out.finish_block(start, Kind::Text, source, None)?;
         self.above = Some(Above {
             list: place.list,
