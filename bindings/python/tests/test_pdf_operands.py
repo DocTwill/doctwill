@@ -111,6 +111,11 @@ def test_pictures_without_an_end_are_looked_for_once(tmp_path, entries):
         (b"Harbour", b"Harbou#72"),
         (b"Hafen#e4", b"Hafen\xe4"),
         (b"Hafen\xe4", b"Hafen\xe4"),
+        # The same two bytes, which are UTF-8.
+        (b"Hafen#c3#a4", "Hafenä".encode()),
+        ("Hafenä".encode(), b"Hafen#C3#a4"),
+        # No escape, but two signs of the name.
+        (b"Hafen#4", b"Hafen#4"),
     ],
 )
 def test_a_font_is_found_by_a_name_with_escaped_characters(tmp_path, resource, command, far):
