@@ -327,6 +327,24 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
     Some((places, columns.len()))
 }
 
+/// Whether these rows are a table of contents whose titles stand on steps, which are no columns: no
+/// row fills the `width` of the grid, and the last cells are the numbers of pages, none lower than
+/// the one before it. A title of several lines has its number in the last one.
+fn stepped(rows: &[Line], width: usize) -> bool {
+    let page = |row: &Line| -> Option<u16> {
+        let number = &row.cells.last()?.text;
+        let digits = number.len() <= 4 && number.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| number.parse().ok()).flatten()
+    };
+    let pages: Vec<_> = rows.iter().filter_map(page).collect();
+    let open = |row: &&Line| row.cells.len() > 1 && page(row).is_none();
+    rows.iter().all(|row| row.cells.len() < width.min(4))
+        && pages.len() >= 5
+        && pages.len() >= 4 * rows.iter().filter(open).count()
+        && pages.is_sorted()
+        && pages.first() != pages.last()
+}
+
 /// Whether rows without common columns are a table. The words of a text in type of one width can
 /// stand below each other by chance: then their number changes from line to line, and few of them
 /// are values.
@@ -1195,8 +1213,12 @@ pub(super) fn recover(
             let own = || (vec![lines[at].1.as_str()], 1);
             let (found, count) = title.or_else(known).unwrap_or_else(own);
             at += count;
-            for paragraph in found.into_iter().filter(|text| !text.is_empty()) {
-                if !last.is_empty() {
+            let found = found.into_iter().filter(|text| !text.is_empty());
+            for (i, paragraph) in found.enumerate() {
+                // The number of a page stands right of the last line of its title.
+                if i > 0 && bare(paragraph).bytes().all(|b| b.is_ascii_digit()) {
+                    text.push(' ');
+                } else if !last.is_empty() {
                     let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
                     text.push_str(if list { "\n" } else { "\n\n" });
                 }
@@ -1237,7 +1259,10 @@ pub(super) fn recover(
         // Titles above the first row with columns are lines of text.
         let titles = rows[at..end].iter().take_while(|r| r.cells.len() < 2);
         let first = at + titles.count();
-        if let Some((places, width)) = columns(&rows[first..end]) {
+        let grid = columns(&rows[first..end]);
+        let steps = |(_, width): &(_, usize)| stepped(&rows[first..end], *width);
+        let steps = grid.as_ref().is_some_and(steps);
+        if let Some((places, width)) = grid.filter(|_| !steps) {
             if first > at {
                 plain(at, first, &mut text);
                 text.push_str("\n\n");
@@ -1266,7 +1291,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        if end > at && tabular(&rows[at..end]) {
+        if end > at && !steps && tabular(&rows[at..end]) {
             for (i, row) in rows[at..end].iter().enumerate() {
                 text.push_str(if i > 0 { "\n| " } else { "| " });
                 for (j, cell) in row.cells.iter().enumerate() {
@@ -1764,6 +1789,33 @@ mod tests {
         assert_eq!((&*found[&1], &*found[&4]), ("Customer: CA-459", ""));
         // The rows of the table keep their cells.
         assert!(labelled(&rows, &lines, &[false; 6], |_, _| true).is_empty());
+    }
+
+    #[test]
+    fn the_steps_of_a_table_of_contents_are_no_columns() {
+        let entries = [(0, 4), (1, 4), (1, 5), (0, 5), (1, 6), (2, 6), (2, 8)];
+        let rows = |pages: &[(usize, u32)]| -> Vec<Line<'static>> {
+            let row = |(i, &(step, page)): (usize, &(usize, u32))| {
+                let x = 50. + 30. * step as f32;
+                let mut row = printed(
+                    &[(x, x + 10., "1."), (x + 30., x + 90., "Boats")],
+                    700. - 14. * i as f32,
+                    9.,
+                );
+                row.cells.extend(printed(&[(500., 510., "")], 0., 9.).cells);
+                row.cells[2].text = page.to_string();
+                row
+            };
+            pages.iter().enumerate().map(row).collect()
+        };
+        let list = rows(&entries);
+        let (_, width) = columns(&list).unwrap();
+        assert_eq!((width, stepped(&list, width)), (5, true));
+        // The rows of a table fill its width, and its values can fall.
+        assert!(!stepped(&list, 3));
+        let table = rows(&[(0, 4), (1, 9), (1, 5), (0, 5), (1, 6), (2, 6), (2, 8)]);
+        assert!(!stepped(&table, width));
+        assert!(!stepped(&rows(&entries[..4]), width));
     }
 
     #[test]
