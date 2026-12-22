@@ -789,3 +789,27 @@ def test_a_whole_line_between_lines_of_single_words_stays_there(tmp_path, headin
     painted.append(t(300, top + 40, "|"))
     text, _ = read(tmp_path / "prose.pdf", b"".join(reversed(painted)))
     assert key(text) == key(expected), text
+
+
+def table_of_numbers(x, top, seed, rows):
+    """Labels of different lengths with two numbers each, painted one column after the other."""
+    told, painted = [], [b"", b"", b""]
+    for k in range(rows):
+        y = top + 15 * k
+        label = [WORDS[(seed + 3 * k + n) % len(WORDS)] for n in range(1 + k % 3)]
+        numbers = [str(seed * 10 + 7 * k), str(seed * 20 + 3 * k)]
+        told += label + numbers
+        painted[0] += t(x, y, " ".join(label))
+        for column, number in enumerate(numbers, 1):
+            painted[column] += t(x + 170 + 40 * column - width(number), y, number)
+    return told, b"".join(painted)
+
+
+def test_two_tables_beside_each_other_are_read_one_after_the_other(tmp_path):
+    """No line parts the cells. The numbers of the first table would stand beside the labels of the second."""
+    west, first = table_of_numbers(40, 120, 11, 20)
+    east, second = table_of_numbers(325, 120.5, 53, 26)
+    text = doctwill.load(page(tmp_path / "tables.pdf", first + second)).content
+    words = re.findall(r"\w+", text)
+    assert sorted(words[: len(west)]) == sorted(west)
+    assert sorted(words[len(west) :]) == sorted(east)
