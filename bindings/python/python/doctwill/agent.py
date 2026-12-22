@@ -11,7 +11,7 @@ from pathlib import Path
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
 from ._index import project
-from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, cad_lettering
+from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -206,6 +206,11 @@ def _lead(nodes, chunk):
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
+def _about(value):
+    """What a cell shows, in words about a program: a local file has lost its folders."""
+    return _value_text(value) if isinstance(value, str) else value
+
+
 def _category(kind):
     if kind in {"procedure", "control", "formula", "code"}:
         return "program"
@@ -377,7 +382,7 @@ class AgentDocument:
             target = self._cells.get(key)
             if target is not None:
                 row, value = target
-                ref.update(id=self._ids[row.id], value=value)
+                ref.update(id=self._ids[row.id], value=_about(value))
                 if key in self._formulas:
                     ref["value_source"] = "cached"
             else:
@@ -439,7 +444,7 @@ class AgentDocument:
                     "cell": addr,
                     "sheet": row.source["sheet"],
                     "expression": expr and _formula_text(expr),
-                    "cached": item.get("cached"),
+                    "cached": _about(item.get("cached")),
                     "inputs": inputs,
                     "dynamic": dynamic,
                     "unresolved": unresolved,
@@ -469,14 +474,21 @@ class AgentDocument:
             if n.text:
                 path.append(n.text)
             parent = n.parent
+        path.reverse()
+        text = chunk.text
+        if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
+            # The title of a table can be the path of a file.
+            first, rest = " › ".join(path) + "\n", " › ".join(told) + "\n"
+            text = rest + text.removeprefix(first) if text.startswith(first) else text
+            path = told
         item = {
             "schema": "doctwill.chunk.v1",
             "id": f"c{number}",
             "document": {"name": self.graph.filename, "sha256": self.graph.digest},
             "category": _category(b.kind),
             "kind": b.kind,
-            "context": path[::-1],
-            "text": chunk.text,
+            "context": path,
+            "text": text,
             "evidence": [
                 {"id": self._ids[key], **loc} for key, loc in zip(chunk.block_ids, chunk.sources, strict=True)
             ],

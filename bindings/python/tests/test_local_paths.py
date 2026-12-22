@@ -132,8 +132,68 @@ def test_what_a_sheet_shows_stays_as_it_is(tmp_path):
         sheet.data_validation("D2", {"validate": "any", "input_title": "File", "input_message": file})
     (doc,) = doctwill.ingest(path)
     text = "\n".join(p["text"] for p in doc.chunks)
-    for shown in [f"| {file} |", f"From {file}", f"=B2 → {file}", f"Hint: File: {file}"]:
+    for shown in [f"P-1 | {file} | {file}\n", f"From {file}", f"Hint: File: {file}"]:
         assert shown in text, text
+
+
+def test_what_is_written_about_cells_names_files_without_their_folders(tmp_path):
+    """The passages of the rows have what the cells show. Those of formulas, rules and macros, and the
+    overview, name cells by their labels and quote their values."""
+    file = f"{HOME}\\prices.xlsx"
+    path = tmp_path / "about.xlsm"
+    code = (
+        'Sub Read()\n  Workbooks.Open Sheets("Paths").Range("B3")\n'
+        '  ThisWorkbook.Sheets("Paths").Range("C8") = 1\nEnd Sub'
+    )
+    (tmp_path / "vba.bin").write_bytes(modules(("Actions", "Module", code)))
+    with xlsxwriter.Workbook(path) as wb:
+        sheet = wb.add_worksheet("Plan")
+        sheet.write("A1", HOME)
+        sheet.write_row("A3", ["File", "Rows", "Twice"])
+        for row, name in enumerate(["a.csv", "b.csv", "c.csv"], 3):
+            sheet.write_row(row, 0, [f"{HOME}\\{name}", row])
+            sheet.write_formula(row, 2, f"=B{row + 1}*2", value=2 * row)
+        sheet.data_validation("F4", {"validate": "list", "source": "=Paths!$B$3:$B$4"})
+        more = wb.add_worksheet("Paths")
+        more.write_row("A3", ["Prices", file])
+        more.write_row("A4", ["Orders", f"{HOME}\\orders"])
+        more.write_formula("A6", "=B3", value=file)
+        more.write_formula("A7", "=LEN(B4)", value=30)
+        more.write_row("A8", [f"{HOME}\\d.csv", None, 7])
+        more.insert_button("E2", {"macro": "Read", "caption": "Read"})
+        wb.add_vba_project(str(tmp_path / "vba.bin"))
+    (doc,) = doctwill.ingest(path)
+    about = [p for p in doc.chunks if p["category"] == "program" or p["kind"] in {"rule", "workbook"}]
+    assert {p["kind"] for p in about} >= {"formula", "procedure", "rule", "workbook"}
+    everything = json.dumps([about, [p.units for p in about]], ensure_ascii=False, default=str)
+    at = everything.find("zebra")
+    assert at < 0, everything[max(0, at - 200) : at + 60]
+    text = "\n".join(p["text"] for p in about)
+    for shown in [
+        "Plan › [folder] › Formulas",
+        "[folder]\\a.csv, [folder]\\b.csv, [folder]\\c.csv",
+        "A6: =B3 → [folder]\\prices.xlsx, from B3 = [folder]\\prices.xlsx",
+        "from B4 = [folder]",
+        "one of the values in Paths!B3:B4: [folder]\\prices.xlsx, [folder]",
+        "Plan › [folder]: 3 rows with File, Rows, Twice",
+        "writes 1 to [folder]\\d.csv (Paths!C8)",
+    ]:
+        assert shown in text, shown + "\n\n" + text
+    # A value that is not told as it is stored is not given as the stored one.
+    (formula,) = (f for p in about for f in p.get("program", {}).get("formulas", []) if f["cell"] == "A6")
+    assert "cached" not in formula and "value" not in formula["inputs"][0]
+    assert formula["inputs"][0]["preview"] == "[folder]\\prices.xlsx"
+    # The packets for an agent tell the same: `data` has the cells, `program` is about them.
+    packets = list(doctwill.read_agent(path, include_workflows=True).chunks())
+    about = [p for p in packets if p["category"] == "program"]
+    assert {p["kind"] for p in about} >= {"formula", "procedure", "control"}
+    everything = json.dumps([about, [p.get("program") for p in packets]], ensure_ascii=False, default=str)
+    at = everything.find("zebra")
+    assert at < 0, everything[max(0, at - 200) : at + 60]
+    text = "\n".join(p["text"] for p in about)
+    assert "Plan › [folder]\nPlan!C4 · [folder]\\a.csv · Twice = 6 ← Plan!B4" in text, text
+    assert "Paths!A7 · 30 · [folder]\\prices.xlsx = 30 ← Paths!B4" in text, text
+    assert file in json.dumps([p.get("data") for p in packets], ensure_ascii=False).replace("\\\\", "\\")
 
 
 def with_parts(tmp_path, parts):

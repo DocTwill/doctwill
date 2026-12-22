@@ -4,7 +4,7 @@ use super::labels::{Labels, Visibility};
 use super::model::Sheet;
 use super::packet::{CELL, Maker, Packet, node, range};
 use super::parts::{self, Parts};
-use super::rows::clip;
+use super::rows::{clip, quote};
 use crate::spreadsheet::{address, area};
 use calamine::Dimensions;
 use doctwill_core::{Block, Document, Kind, Source, is_amount};
@@ -179,7 +179,7 @@ fn describe_link(labels: &Labels<'_>, index: usize, target: ControlTarget) -> St
     let now = (dims.start == dims.end && !labels.hides(on, dims.start))
         .then(|| other.at(dims.start.0, dims.start.1))
         .flatten()
-        .map(|cell| clip(other.shown(cell), 80))
+        .map(|cell| quote(other.shown(cell), 80))
         .filter(|s| !s.is_empty());
     let detail = match now {
         Some(val) => format!("{place}, now {val}"),
@@ -222,7 +222,7 @@ fn describe_range(labels: &Labels<'_>, index: usize, target: ControlTarget) -> S
             if labels.hides(on, (cell.row, cell.column)) {
                 continue;
             }
-            let shown = clip(other.shown(cell), 80);
+            let shown = quote(other.shown(cell), 80);
             if !shown.is_empty() {
                 values.push(shown);
                 if values.len() > 24 {
@@ -278,7 +278,7 @@ pub(super) fn controls(
         let title = if label.is_empty() {
             kind.to_owned()
         } else {
-            format!("{kind} “{}”", clip(&label, 120))
+            format!("{kind} “{}”", quote(&label, 120))
         };
         let at = shape
             .at
@@ -301,7 +301,7 @@ pub(super) fn controls(
         }
         if let Some(action) = &shape.action {
             let target = action.strip_prefix("[0]!").unwrap_or(action);
-            details.push(format!("starts {}", clip(target, 120)));
+            details.push(format!("starts {}", quote(target, 120)));
         }
         let line = format!("{title}{at}: {}", details.join("; "));
         for (n, (text, _)) in maker.pack(&head, &[line]).into_iter().enumerate() {

@@ -41,6 +41,11 @@ pub fn formula_text(formula: &str) -> Cow<'_, str> {
     crate::folders::formula(formula)
 }
 
+/// The same for what a cell shows, in words about it.
+pub fn value_text(value: &str) -> Cow<'_, str> {
+    crate::folders::text(value)
+}
+
 /// The notes of the cells of a workbook, for its text: Excel shows a note when somebody points at
 /// its cell, so the text of a sheet leaves notes out and says how many. Its passages hold them.
 pub(crate) struct Notes<'a>(package::Package<'a>);
