@@ -153,6 +153,14 @@ def test_a_number_behind_other_words_begins_no_item(tmp_path: Path):
     assert "# Meeting of [4. January 2021](https://lodge.example/4)\n" in text
 
 
+@pytest.mark.parametrize(
+    ("words", "heading"), [("Section 1. Goods of the year", True), ("Table 1. Goods of the year", False)]
+)
+def test_the_number_of_a_table_makes_no_heading(tmp_path: Path, words, heading):
+    runs = [(72, 72, "Helvetica-Bold", 14, words), *body(100, *[BEFORE] * 4)]
+    assert page(tmp_path, runs).startswith("#") is heading
+
+
 def test_the_numbers_of_items_are_not_bold(tmp_path: Path):
     runs = body(72, BEFORE)
     for n, words in enumerate(GOODS, 1):

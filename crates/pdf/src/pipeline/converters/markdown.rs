@@ -780,13 +780,15 @@ impl MarkdownOutputConverter {
         }
         // Exclude runs with mid-sentence punctuation ("foo. Bar baz") —
         // real headings don't contain sentence boundaries.
-        // Modified by DocTwill: the day of a date ("Meeting of 4. January") is none.
+        // Modified by DocTwill: the day of a date ("Meeting of 4. January") is none, but the number of
+        // a table can be the start of its caption.
         let bytes = trimmed.as_bytes();
         for i in 0..bytes.len().saturating_sub(2) {
             if bytes[i] == b'.' && bytes[i + 1] == b' ' {
                 let next = bytes[i + 2];
                 let digits = bytes[..i].iter().rev().take_while(|b| b.is_ascii_digit());
-                if next.is_ascii_alphabetic() && !(1..=2).contains(&digits.take(3).count()) {
+                let counts = (1..=2).contains(&digits.take(3).count());
+                if next.is_ascii_alphabetic() && !(counts && !sections::caption(trimmed)) {
                     return false;
                 }
             }
