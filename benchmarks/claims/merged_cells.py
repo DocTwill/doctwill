@@ -517,16 +517,32 @@ def places(groups, good, bad, find=None):
     return [Hits(g, find) for group in groups for g in group if g.cells]
 
 
-def ties(hits, good, bad, lenient=False):
-    """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
-    known = {}
+def counter(hits, lenient=False):
+    """A function that gives how many times the tables tie V to T: (by a name, by its place). Only the tables that hold
+    both are asked, and each question only once."""
+    by, holders, known = defaultdict(set), {}, {}
+    for n, h in enumerate(hits):
+        for k in (*h.at, *h.names, *h.above):
+            by[k].add(n)
+
+    def holding(keys):
+        if keys not in holders:
+            holders[keys] = set().union(*(by.get(k, ()) for k in keys))
+        return holders[keys]
 
     def times(t, v, way, whole):
         k = t, v, way, whole
         if k not in known:
-            found = [h.tied(t, v, way, whole, lenient) for h in hits]
+            found = [hits[n].tied(t, v, way, whole, lenient) for n in holding(t) & holding(v)]
             known[k] = sum(x[0] for x in found), sum(x[1] for x in found)
         return known[k]
+
+    return times
+
+
+def ties(hits, good, bad, lenient=False):
+    """(kept, false): for each pair (false pair) whether the output shows it, as often as it stands there."""
+    times = counter(hits, lenient)
 
     def mark(rows, right):
         left, out = {}, []
@@ -622,9 +638,9 @@ def countable(good, bad, texts, find=None):
     lost = {p.sign for i, p in enumerate(good) if seen["blank"][0][i] or seen["short"][0][i]}
     wrong = {p.sign for i, p in enumerate(bad) if seen["spans"][1][i] or seen["repeated"][1][i]}
     # Nor one whose text stands a second time in the file, where it does cover the value, only in the other way.
-    hits = places(grids(texts["repeated"], "markdown"), good, bad, find)
+    times = counter(places(grids(texts["repeated"], "markdown"), good, bad, find))
     other = {"across": "down", "down": "across"}
-    wrong |= {p.sign for p in bad if any(sum(h.tied(p.t, p.v, other[p.way])) for h in hits)}
+    wrong |= {p.sign for p in bad if any(times(p.t, p.v, other[p.way], True))}
     # A pair that stands several times falls out as a whole.
     return [p for p in keep if p.sign not in lost], [p for p in bad if p.sign not in wrong]
 
