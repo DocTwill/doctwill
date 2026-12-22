@@ -1678,3 +1678,49 @@ def test_a_link_leaves_with_its_line_whole(tmp_path, tagged):
     said = " ".join(f["text"] for f in doc.metadata["page_furniture"])
     assert said.count("Quarry Road") == 3 and said.count("office@harbour.example") == 3
     assert not set("[]()") & set(said)
+
+
+def test_two_headings_with_the_same_words_keep_their_places(tmp_path):
+    # The larger one stands below, and no running line has the words.
+    path = tmp_path / "news.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        for top, size in ((600, 14), (360, 22)):
+            page.setFont("Helvetica-Bold", size)
+            page.drawString(72, top, "From the harbour")
+            text(page, 100 * n + size, top=top - 30, count=15)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    says = [doc.content[b["start"] : b["end"]] for b in doc.blocks]
+    tops = [doc.metadata["block_boxes"][str(i)][1] for i, t in enumerate(says) if "harbour" in t]
+    assert [round(top, -2) for top in tops] == [200, 400] * 3
+
+
+def test_a_running_line_whose_letters_have_no_width_leaves(tmp_path):
+    # The font of a stamp can lack its widths.
+    from test_pdf_words import FONT, stream, write
+
+    bare = FONT[:-2] + b"/FirstChar 32/LastChar 126/Widths[" + b"0 " * 95 + b"]>>"
+    pages = (3, 4, 5)
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>",
+        9: FONT,
+        10: bare,
+    }
+    for n in pages:
+        lines = b"".join(
+            b"(Item %d.%d of the minutes of the harbour board.) Tj T*\n" % (n, i) for i in range(30)
+        )
+        shown = b"BT /F1 10 Tf 14 TL 72 700 Td\n%sET\n" % lines
+        shown += b"BT /F2 8 Tf 10 20 Td (Downloaded from the quarry library on 5 May) Tj ET\n"
+        objects[n + 3] = stream(shown)
+        objects[n] = (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents %d 0 R"
+            b"/Resources<</Font<</F1 9 0 R/F2 10 0 R>>>>>>" % (n + 3)
+        )
+    doc = doctwill.load(write(tmp_path / "paper.pdf", objects))
+    said = "Downloaded from the quarry library on 5 May"
+    assert doc.content.count(said) == 1
+    assert furniture(doc) == [(2, "footer", said), (3, "footer", said)]
