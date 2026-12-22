@@ -1,6 +1,7 @@
 """What a worksheet shows: the text of its cells, and which rows and columns form one table."""
 
 import datetime as dt
+import re
 import zipfile
 
 import doctwill
@@ -410,19 +411,29 @@ def grouped(first=1, gap=2):
     return rows, truth
 
 
-def ods(path, rows):
-    """The same rows in an ODS file."""
+def ods(path, rows, *, merged=()):
+    """The same rows in an ODS file. Each range of ``merged`` is one cell."""
     text = "urn:oasis:names:tc:opendocument:xmlns:"
-    out, last = [], 0
-    for n, values in rows.items():
-        out += ["<table:table-row/>"] * (n - last - 1)
-        last = n
+    spans, covered = {}, set()
+    for box in merged:
+        left, top, right, bottom = re.fullmatch(r"([A-Z])(\d+):([A-Z])(\d+)", box).groups()
+        high, wide = range(int(top), int(bottom) + 1), range(ord(left) - 65, ord(right) - 64)
+        first, *others = ((n, c) for n in high for c in wide)
+        spans[first] = f' table:number-rows-spanned="{len(high)}" table:number-columns-spanned="{len(wide)}"'
+        covered.update(others)
+    out = []
+    for n in range(1, max(rows) + 1):
         out.append("<table:table-row>")
-        for value in values:
-            kind = "string" if isinstance(value, str) else f'float" office:value="{value}'
-            out.append(
-                f'<table:table-cell office:value-type="{kind}"><text:p>{value}</text:p></table:table-cell>'
-            )
+        values = [*rows.get(n, []), *[None] * 26] if covered else rows.get(n, [])
+        for c, value in enumerate(values):
+            if (n, c) in covered:
+                out.append("<table:covered-table-cell/>")
+            elif value is None:
+                out.append("<table:table-cell/>")
+            else:
+                kind = "string" if isinstance(value, str) else f'float" office:value="{value}'
+                cell = f'table:table-cell{spans.get((n, c), "")} office:value-type="{kind}"'
+                out.append(f"<{cell}><text:p>{value}</text:p></table:table-cell>")
         out.append("</table:table-row>")
     names = " ".join(f'xmlns:{n}="{text}{n}:1.0"' for n in ("office", "table", "text"))
     content = (
@@ -995,3 +1006,58 @@ def test_digits_with_a_sign_of_words_name_columns(tmp_path, make, names):
     doc = make(path, {1: ["Region", *names], 2: ["North", 120, 340, 55], 3: ["South", 98, 310, 47]})
     (table,) = doc.tables
     assert (table["headers"], table["header_rows"]) == (["Region", *names], [1])
+
+
+@pytest.mark.parametrize("make", [book, ods])
+@pytest.mark.parametrize(
+    "form",
+    [
+        ["Entity:", "Ulm council", "Level:", 22],
+        ["Level:", 22, "Period:", "2025-12"],
+        ["Level:", 22, "Month:", 3],
+    ],
+)
+def test_a_line_of_a_form_above_the_names_is_no_header(tmp_path, make, form):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    names, data = ["Site", "Code", "Rent", "Wages"], [["Ulm", 61, 120.5, 310.25], ["Jena", 62, 98.75, 287.5]]
+    for rows, header in (
+        ([form, names, *data], 2),
+        ([form, ["Costs of the sites"], names, *data], 3),
+        ([["Report"], form, form[:2], names, *data], 4),
+    ):
+        # The line of the form can be a table of its own
+        table = make(path, dict(enumerate(rows, 1))).tables[-1]
+        top = int(table["range"].split(":")[0].strip("ABCD"))
+        assert (table["headers"], [top + row - 1 for row in table["header_rows"]]) == (names, [header])
+    # A row of data with labels of its own above another header is data
+    (table,) = make(path, dict(enumerate([["Ulm", 22, "Jena", 3], ["Bonn", 5, "Trier", 4]], 1))).tables
+    assert table["header_rows"] == []
+
+
+@pytest.mark.parametrize("make", [book, ods])
+def test_a_line_of_a_form_that_nobody_has_filled_in_is_no_header(tmp_path, make):
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    names, form = ["Site", "Code", "Rent", "Wages", "Fuel"], ["Entity:", None, "Level:", None, "Period:"]
+    data = [["Ulm", 61, 120.5, 310.25, 7.5], ["Jena", 62, 98.75, 287.5, 8.25]]
+    (table,) = make(path, dict(enumerate([form, ["Costs of the sites"], names, *data], 1))).tables
+    assert (table["headers"], table["header_rows"]) == (names, [3])
+    # Names with a colon side by side are names
+    names = [f"{name}:" for name in names]
+    (table,) = make(path, dict(enumerate([names, *data], 1))).tables
+    assert (table["headers"], table["header_rows"]) == (names, [1])
+
+
+@pytest.mark.parametrize("make", [book, ods])
+def test_a_colon_with_names_below_it_is_no_form(tmp_path, make):
+    # `of whom:` stands above the second column of each pair
+    path = tmp_path / ("t.xlsx" if make is book else "t.ods")
+    rows = [
+        [None, None, "Start of 2018", None, "End of 2018", None],
+        ["Country", None, None, "of whom:", None, "of whom:"],
+        ["of", None, None, "under", None, "under"],
+        ["asylum", "Origin", "Total", "age", "Total", "age"],
+        *([f"Land {n}", f"Ort {n}", 448 + n, 120 + n, 489 + n, 218 + n] for n in range(6)),
+    ]
+    (table,) = make(path, dict(enumerate(rows, 1))).tables
+    assert table["header_rows"] == [1, 2, 3, 4]
+    assert "Start of 2018" in table["headers"][2] and "of whom:" in table["headers"][3]

@@ -292,8 +292,19 @@ impl<'a> Lines<'a> {
         let most = lines.iter().map(Vec::len).max().unwrap_or(0);
         let full = |row: usize| lines[row].len() * 2 > most;
         // The names fill most columns and come before the first full row of values. Only titles,
-        // notes, groups of columns, and pairs of a label and its value stand above them.
-        let body = (first..lines.len()).find(|&row| full(row) && !self.can_name(row));
+        // notes, groups of columns, and pairs of a label and its value stand above them. A line of
+        // such pairs can hold numbers as well, as in `Level: | 22 | Month: | 3`.
+        let values =
+            |from: usize| (from..lines.len()).find(|&row| full(row) && !self.can_name(row));
+        let named = |rows: Range<usize>| {
+            (rows.start..rows.end).any(|row| full(row) && self.can_name(row) && !self.notes(row))
+        };
+        let mut body = values(first);
+        while let Some(row) = body.filter(|&row| self.notes(row))
+            && let Some(next) = values(row + 1).filter(|&next| named(row + 1..next))
+        {
+            body = Some(next);
+        }
         let last = body.unwrap_or(lines.len());
         let rows = || (first..last).filter(|&row| lines[row].len() > 1 && self.can_name(row));
         let score = |row: usize| {
@@ -349,9 +360,15 @@ impl<'a> Lines<'a> {
         let line = self.own(row);
         let label = |cell: &Cell| label(self.text(cell));
         let note = |(at, cell): &(usize, &&Cell)| match label(cell) {
-            Some(Label::Alone) => line.get(at + 1).is_some_and(|next| {
-                next.column == cell.right + 1 && label(next) != Some(Label::Alone)
-            }),
+            Some(Label::Alone) => match line.get(at + 1) {
+                Some(next) if next.column == cell.right + 1 => label(next) != Some(Label::Alone),
+                // A form that nobody has filled in yet, above the title of a table. Other names
+                // stand below a name such as `of which:`.
+                _ => title && cell.right + 1 < self.rows[row].len(),
+            },
+        let mut below = (row + 1..self.rows.len()).map(|row| self.own(row));
+        let below = below.find(|line| !line.is_empty());
+        let title = below.is_some_and(|line| line.len() == 1);
             what => what.is_some(),
         };
         line.iter().enumerate().filter(note).count() * 2 >= line.len()
