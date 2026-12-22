@@ -60,7 +60,7 @@ mod word;
 #[path = "office_xml.rs"]
 pub(crate) mod xml;
 use crate::{charts::Exchange, services::Session};
-use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
@@ -1098,6 +1098,7 @@ fn render_table(
             drop_breaks(&mut cell.content);
             pictures::describe(&mut cell.content, false);
             writer.cite(&mut cell.content);
+            text::mark_scripts(&mut cell.content);
             let section = Section {
                 elements: std::mem::take(&mut cell.content)
                     .into_iter()
@@ -1148,13 +1149,13 @@ fn render_table(
                 {
                     let (plain, _) = session.charts.cut(&plain);
                     let (plain, _) = writer.chunks.cut(&plain);
-                    literals.insert((r + 1, column + 1), plain.into_owned());
+                    literals.insert((r + 1, column + 1), scripts::plain(&plain).into_owned());
                 } else if let Some(plain_text) = plain_text {
                     let (plain, _) = session.charts.cut(&plain_text);
                     let (plain, _) = writer.chunks.cut(&plain);
                     literals.insert(
                         (r + 1, column + 1),
-                        numbering::shown(&plain).trim().to_owned(),
+                        scripts::plain(numbering::shown(&plain).trim()).into_owned(),
                     );
                 }
             }

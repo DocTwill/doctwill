@@ -9,6 +9,8 @@ mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
+#[doc(hidden)]
+pub mod scripts;
 mod shown;
 pub use agent::AgentView;
 #[doc(hidden)]

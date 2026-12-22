@@ -25,7 +25,7 @@ from collections import defaultdict
 
 from ._index import _ADDRESS, LITERAL, passage, project, shared, table, unlinked
 from ._merged import TITLE, wide
-from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
+from ._native import _shorter_names, _TokenCounter, _typed_scripts, count_tokens, token_ends
 from ._title import shows
 from ._workflows import stretch_view
 
@@ -986,7 +986,7 @@ def _compose(packet, stretch, lead, columns, inside, bound):
     group of its first row."""
     if packet.get("kind") not in LITERAL:
         # The heading that a later unit repeats reads as it does in the first one.
-        lead = [unlinked(line) for line in lead]
+        lead = [_typed_scripts(unlinked(line)) for line in lead]
     if inside:
         stretch = f"{inside}\n{stretch}"
     if columns:

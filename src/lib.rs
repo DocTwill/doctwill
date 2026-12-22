@@ -9,6 +9,10 @@ pub use doctwill_chunking::{
 };
 #[doc(hidden)]
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
+#[doc(hidden)]
+pub use doctwill_core::scripts::{
+    plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,

@@ -5,9 +5,9 @@ use crate::{
     index, place, same_area,
 };
 use doctwill_core::{
-    Document, Error, Kind, Merge, Result, Shown, Source, Table, is_amount, is_number,
+    Document, Error, Kind, Merge, Result, Shown, Source, Table, is_amount, is_number, scripts,
 };
-use std::{collections::HashSet, mem, ops::Range};
+use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
 
 /// The most characters of a title, a label or a name that passages repeat.
 const LABEL: usize = 120;
@@ -202,7 +202,11 @@ fn brief<'r>(cell: &Cell<'r>) -> Cell<'r> {
 }
 
 fn short(text: &str) -> bool {
-    text.len() <= LABEL || text.chars().nth(LABEL).is_none()
+    short_of(text, LABEL)
+}
+
+fn short_of(text: &str, most: usize) -> bool {
+    text.len() <= most || text.chars().nth(most).is_none()
 }
 
 /// A line of a passage, what an index reads for it, and its size.
@@ -415,6 +419,8 @@ impl<'a> Filler<'a> {
             keys: Vec::new(),
         };
         let (mut own, mut whole) = (Vec::new(), true);
+        // The cells with raised or lowered text that name columns, and their plain form
+        let mut tagged = Vec::new();
         let mut rows = Rows::new(table);
         for (i, text) in texts.iter().enumerate().take(head.end + SAMPLE) {
             let mut cells = rows.read(text);
@@ -424,6 +430,12 @@ impl<'a> Filler<'a> {
                 whole &= all;
             }
             if i < head.end {
+                let scripts = cells.iter().filter(|cell| cell.text.contains("<su"));
+                tagged.extend(scripts.map(|cell| {
+                    let text = index::plain(&cell.text);
+                    let name = scripts::plain_of(&text).into_owned();
+                    (cell.column..=cell.right, name, text)
+                }));
                 continue;
             }
             for cell in cells.iter().filter(|cell| cell.filled()) {
@@ -469,7 +481,15 @@ impl<'a> Filler<'a> {
         let mut groups = vec![all];
         // The names can stand in a table further up.
         if !head.is_empty() || table.header_table.is_some() && room.size >= LEAST {
-            let names = table.headers.iter().map(|name| shorten(name, LABEL));
+            let names = table.headers.iter().enumerate().map(|(c, name)| {
+                let mut name = Cow::Borrowed(name.as_str());
+                for (_, plain, text) in tagged.iter().filter(|(own, ..)| own.contains(&c)) {
+                    if name.contains(plain) {
+                        name = name.replace(plain, text).into();
+                    }
+                }
+                shorten(&name, LABEL)
+            });
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
             groups = filler.arrange(&sample, rule);
@@ -1083,11 +1103,16 @@ impl<'a> Filler<'a> {
 /// The start of a text, on one line.
 fn shorten(text: &str, most: usize) -> String {
     let text = text.replace(['\r', '\n'], " ");
-    let Some((end, _)) = text.char_indices().nth(most) else {
+    if short_of(&text, most) {
         return text;
+    }
+    // No tag is cut in two.
+    let text = scripts::untagged(&text);
+    let Some((end, _)) = text.char_indices().nth(most) else {
+        return scripts::tagged(&text).into_owned();
     };
     let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
-    format!("{}…", text[..word.unwrap_or(end)].trim_end())
+    scripts::tagged(&format!("{}…", text[..word.unwrap_or(end)].trim_end())).into_owned()
 }
 
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole
