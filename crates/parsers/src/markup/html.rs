@@ -229,7 +229,7 @@ impl Reader {
         let (text, changes) = super::shallow::prepare(text);
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
-        let mut unseen = Unseen::find(&tree.root());
+        let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
         // Keep recursive inline renderers away from excessively deep documents.
         let mut node = tree.root();

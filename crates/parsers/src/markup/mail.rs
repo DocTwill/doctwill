@@ -973,9 +973,10 @@ fn hidden_pictures(
         let PartType::Html(text) = &part.body else {
             continue;
         };
-        let (text, _) = shallow::prepare(text);
+        let (text, changes) = shallow::prepare(text);
         let tree = parser.html_to_tree(&text)?;
-        let mut unseen = unseen::Unseen::find(&tree.root());
+        let source = changes.styled.then_some(&*text);
+        let mut unseen = unseen::Unseen::find(&tree.root(), source);
         let _page = unseen.enter();
         let mut pending = vec![Node::Html(tree.root())];
         let mut refs = HashSet::new();

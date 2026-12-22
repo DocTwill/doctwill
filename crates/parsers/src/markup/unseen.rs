@@ -1,12 +1,13 @@
 //! What of a page nobody can bring to the screen. An element that hides itself, by the `hidden`
-//! attribute or by a style `display:none`, `visibility:hidden`, or `visibility:collapse` written
-//! on it, is left out with
+//! attribute, by a style `display:none`, `visibility:hidden`, or `visibility:collapse` written
+//! on it, or by a rule `display:none` of a style sheet in the page (`sheets`), is left out with
 //! all it holds, unless the page says how a person shows it: a control that shows names it from
 //! outside of it (`aria-controls`, `href="#…"`, `data-target`, `data-bs-target`, `popovertarget`
 //! or `commandfor`), or the page's own program names its id as a quoted word (`'more'`,
 //! `"#more"`, or an item of a selector list) from outside of it, in an event handler (`onclick`
 //! and the like) or a `javascript:` link of an element that shows, or in a script that the page
-//! runs (not one it loads from elsewhere), or its role is one that a click opens (a tab panel,
+//! runs (not one it loads from elsewhere), which can also name the class of an element that a
+//! style sheet hides, or its role is one that a click opens (a tab panel,
 //! dialog, menu, list box or tooltip), or it is a `dialog` or a popover. In an element that only
 //! `visibility:hidden` hides, an element that says `visibility:visible` shows.
 //! `hidden="until-found"` hides nothing: the browser shows it when its words are searched. A page
@@ -17,11 +18,13 @@
 //! index it can carry instructions to a model that nobody sees. An element that the page's own
 //! program handles can come to the screen; a planted text has no such name. An id that is an
 //! ordinary word can be named by chance, and then the element is read.
+use super::sheets::Sheets;
 use htmd::node::{Node as Dom, NodeType};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 /// Roles of an element that a click opens.
@@ -35,9 +38,64 @@ const OPENED: [&str; 6] = [
 ];
 
 thread_local! {
-    /// The elements left out of the pages being read on this thread, the innermost page last,
-    /// each with whether elements in it show themselves again.
-    static PAGES: RefCell<Vec<HashMap<Vec<u8>, bool>>> = const { RefCell::new(Vec::new()) };
+    /// What is left out of the pages being read on this thread, the innermost page last.
+    static PAGES: RefCell<Vec<Page>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many of the pages that all threads are reading have an element that a style sheet hides.
+/// Without one, only an element that hides itself can be left out.
+static RULED: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Default)]
+struct Page {
+    /// The elements left out, each with how it is hidden and whether elements in it show
+    /// themselves again
+    elements: HashMap<Vec<u8>, (Hiding, bool)>,
+    /// A bit for the mark of each of them. Most other elements of the page have none.
+    marks: [u64; 8],
+    /// Whether a style sheet hides one of them
+    ruled: bool,
+}
+
+impl Page {
+    /// The bit of a node, which others can have as well.
+    fn mark(node: &Dom) -> (usize, u64) {
+        struct Mark(u64);
+        impl Hasher for Mark {
+            fn write(&mut self, bytes: &[u8]) {
+                for byte in bytes {
+                    self.write_u64(u64::from(*byte));
+                }
+            }
+            fn write_usize(&mut self, n: usize) {
+                self.write_u64(n as u64);
+            }
+            fn write_u64(&mut self, n: u64) {
+                self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            fn finish(&self) -> u64 {
+                self.0
+            }
+        }
+        let mut mark = Mark(0);
+        node.hash(&mut mark);
+        let mark = mark.finish() >> 55;
+        ((mark >> 6) as usize, 1 << (mark & 63))
+    }
+
+    fn leave_out(&mut self, node: &Dom, found: (Hiding, bool)) {
+        let (at, mark) = Self::mark(node);
+        self.marks[at] |= mark;
+        self.elements.insert(key(node), found);
+    }
+
+    fn found(&self, node: &Dom) -> Option<(Hiding, bool)> {
+        let (at, mark) = Self::mark(node);
+        match self.marks[at] & mark {
+            0 => None,
+            _ => self.elements.get(&key(node)).copied(),
+        }
+    }
 }
 
 /// A node of one tree, as its `Hash` names it: htmd writes the tree and the place of the node in
@@ -58,17 +116,27 @@ fn key(node: &Dom) -> Vec<u8> {
     bytes.0
 }
 
-/// Whether the page being read leaves out an element that hides itself, and if so whether
-/// elements in it show themselves again. Outside of a page, as before this rule, it is left out
+/// How an element that the page being read leaves out is hidden, and whether elements in it show
+/// themselves again. Outside of a page, as before this rule, one that hides itself is left out
 /// whole.
-fn found(node: &Dom) -> Option<bool> {
+fn found(node: &Dom) -> Option<(Hiding, bool)> {
+    let own = || {
+        hiding(
+            node.attr("hidden").as_deref(),
+            node.attr("style").as_deref(),
+        )
+    };
+    // Most elements hide nothing, and asking for the page costs more than that.
+    if RULED.load(Ordering::Relaxed) == 0 && own().is_none() {
+        return None;
+    }
     PAGES.with(|pages| match pages.borrow().last() {
-        None => Some(false),
-        Some(page) => page.get(&key(node)).copied(),
+        None => own().map(|hiding| (hiding, false)),
+        Some(page) => page.found(node),
     })
 }
 
-/// Whether the page being read leaves out an element that hides itself.
+/// Whether the page being read leaves out an element.
 pub(super) fn left_out(node: &Dom) -> bool {
     found(node).is_some()
 }
@@ -84,8 +152,8 @@ pub(super) enum Hiding {
 /// Strip CSS `/* ... */` comments outside quoted strings from an inline `style`
 /// value, replacing each comment with a space so adjacent tokens stay separated
 /// per CSS Syntax §4.3.2.
-fn uncomment(style: &str) -> std::borrow::Cow<'_, str> {
-    if !style.contains("/*") {
+pub(super) fn uncomment(style: &str) -> std::borrow::Cow<'_, str> {
+    if memchr::memchr(b'/', style.as_bytes()).is_none() || !style.contains("/*") {
         return std::borrow::Cow::Borrowed(style);
     }
     let bytes = style.as_bytes();
@@ -133,11 +201,27 @@ fn uncomment(style: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Whether a style names `display` or `visibility`. Most name neither, and mails have a style on
+/// each element.
+pub(super) fn displays(style: &str) -> bool {
+    let style = style.as_bytes();
+    memchr::memchr2_iter(b'y', b'Y', style).any(|end| {
+        let ends = |word: &[u8]| {
+            let start = end.checked_sub(word.len());
+            start.is_some_and(|start| style[start..end].eq_ignore_ascii_case(word))
+        };
+        ends(b"displa") || ends(b"visibilit")
+    })
+}
+
 /// What a style written on an element says: whether it is not displayed, and its visibility if
 /// it gives one. The last rule of each counts, as in a browser.
 fn rules(style: Option<&str>) -> (bool, Option<bool>) {
     let (mut none, mut visible) = (false, None);
-    let clean = uncomment(style.unwrap_or_default());
+    let Some(style) = style.filter(|style| displays(style)) else {
+        return (none, visible);
+    };
+    let clean = uncomment(style);
     for rule in clean.split(';') {
         let Some((key, value)) = rule.split_once(':') else {
             continue;
@@ -182,8 +266,11 @@ pub(super) fn visibility(style: Option<&str>) -> Option<bool> {
 /// (except `until-found`), `display:none`, or `visibility:collapse` (CSS 2.1 §17.5.5;
 /// plain `visibility:hidden` does not hide table columns per CSS 2.1 §17.3).
 pub(super) fn column_hidden(node: &Dom) -> bool {
-    if !left_out(node) {
-        return false;
+    match found(node) {
+        None => return false,
+        // Also by a rule of a style sheet
+        Some((Hiding::Displayed, _)) => return true,
+        Some((Hiding::Visible, _)) => {}
     }
     if node
         .attr("hidden")
@@ -219,14 +306,12 @@ pub(super) fn within(node: &Dom) -> bool {
             if super::skipped(node.tag_name().unwrap_or("")) {
                 return true;
             }
-            let style = node.attr("style");
-            let style = style.as_deref();
-            match hiding(node.attr("hidden").as_deref(), style) {
-                Some(Hiding::Displayed) if left_out(&node) => return true,
-                Some(Hiding::Visible) if !lit && left_out(&node) => return true,
+            match found(&node) {
+                Some((Hiding::Displayed, _)) => return true,
+                Some((Hiding::Visible, _)) if !lit => return true,
                 _ => {}
             }
-            lit |= visibility(style) == Some(true);
+            lit |= visibility(node.attr("style").as_deref()) == Some(true);
         }
         at = node.parent();
     }
@@ -236,7 +321,7 @@ pub(super) fn within(node: &Dom) -> bool {
 /// The elements in a left-out element that show themselves again, in order, none inside another.
 pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
     let mut islands = vec![];
-    if found(node) != Some(true) {
+    if !found(node).is_some_and(|(_, again)| again) {
         return islands;
     }
     let mut stack = vec![];
@@ -252,14 +337,10 @@ pub(super) fn islands<'a>(node: &Dom<'a>) -> Vec<Dom<'a>> {
         if node.node_type() != NodeType::Element || super::skipped(node.tag_name().unwrap_or("")) {
             continue;
         }
-        let style = node.attr("style");
-        let style = style.as_deref();
-        if hiding(node.attr("hidden").as_deref(), style) == Some(Hiding::Displayed)
-            && left_out(&node)
-        {
+        if found(&node).is_some_and(|(hiding, _)| hiding == Hiding::Displayed) {
             continue;
         }
-        if visibility(style) == Some(true) {
+        if visibility(node.attr("style").as_deref()) == Some(true) {
             islands.push(node);
         } else {
             push(&mut stack, &node);
@@ -378,11 +459,10 @@ fn code<'v>(key: &str, value: &'v str) -> Option<&'v str> {
     (key == "href" && scheme).then(|| &value[11..])
 }
 
-/// Calls `name` with each quoted word of a program: the text of a string (`'more'`, `"#more"`),
-/// or an item of a selector list in it (`"#one, #two"`), without its `#`. Comments are passed
-/// over, and a quote that its line ends before it closes opens no string, so that a stray quote
-/// costs one line at most. One pass over the code.
-fn quoted(code: &str, name: &mut impl FnMut(&str)) {
+/// Calls `text` with each string of a program. Comments are passed over, and a quote that its line
+/// ends before it closes opens no string, so that a stray quote costs one line at most. One pass
+/// over the code.
+fn quoted(code: &str, text: &mut impl FnMut(&str)) {
     let bytes = code.as_bytes();
     let mut at = 0;
     while let Some(&quote) = bytes.get(at) {
@@ -410,13 +490,7 @@ fn quoted(code: &str, name: &mut impl FnMut(&str)) {
                     at = end;
                     continue;
                 }
-                for item in code[start..end].split(',') {
-                    let item = item.trim();
-                    let id = item.strip_prefix('#').unwrap_or(item);
-                    if !id.is_empty() && !id.contains(char::is_whitespace) {
-                        name(id);
-                    }
-                }
+                text(&code[start..end]);
                 at = end + 1;
             }
             _ => at += 1,
@@ -427,7 +501,7 @@ fn quoted(code: &str, name: &mut impl FnMut(&str)) {
 /// What a page leaves out, how much of each kind, and whether it is hidden until a script shows it.
 #[derive(Default)]
 pub(super) struct Unseen {
-    elements: HashMap<Vec<u8>, bool>,
+    page: Page,
     /// The tags of the elements left out, so that the converter can pass over them.
     pub(super) tags: Vec<String>,
     /// The parts left out, each counted once whatever it holds, by kind.
@@ -448,6 +522,8 @@ struct Part<'a> {
     outer: Option<usize>,
     /// Its role or its kind says that a click opens it.
     opened: bool,
+    /// A rule of a style sheet hides it.
+    ruled: bool,
     /// Its letters and digits, and its pictures.
     letters: usize,
     pictures: usize,
@@ -470,11 +546,12 @@ struct Frame {
 }
 
 /// A control of the page: its place, the innermost element around it that hides itself, and the
-/// ids that it names.
+/// ids and classes that it names.
 struct Control {
     place: usize,
     guard: Option<usize>,
     ids: Vec<String>,
+    classes: Vec<String>,
 }
 
 /// Code that the page runs, which can name the elements that it handles: a script, or an element
@@ -493,8 +570,11 @@ enum Step {
 }
 
 impl Unseen {
-    /// Find what nothing on the page can show.
-    pub(super) fn find(root: &Dom) -> Self {
+    /// Find what nothing on the page can show. `text` is its source, if it has a style sheet.
+    pub(super) fn find(root: &Dom, text: Option<&str>) -> Self {
+        let sheets = text.and_then(|text| Sheets::read(root, text));
+        // The elements that a style sheet hides, by their classes
+        let mut classes: HashMap<String, Vec<usize>> = HashMap::new();
         let (mut parts, mut controls) = (Vec::<Part>::new(), Vec::<Control>::new());
         // The first element with each id, if it hides itself: the one that a control names.
         let mut ids: HashMap<String, Option<usize>> = HashMap::new();
@@ -566,7 +646,10 @@ impl Unseen {
                 return;
             }
             let attrs = node.attrs();
-            let hiding = hiding(attrs.get("hidden"), attrs.get("style"));
+            let own = hiding(attrs.get("hidden"), attrs.get("style"));
+            let ruled = own != Some(Hiding::Displayed)
+                && (sheets.as_ref()).is_some_and(|sheets| sheets.hides(node, tag, &attrs));
+            let hiding = if ruled { Some(Hiding::Displayed) } else { own };
             let part = hiding.map(|hiding| {
                 let opened = tag == "dialog"
                     || attrs.get("popover").is_some()
@@ -582,6 +665,7 @@ impl Unseen {
                     end: place,
                     outer: inner.last().copied(),
                     opened,
+                    ruled,
                     letters: 0,
                     pictures: 0,
                     lit: (0, 0),
@@ -593,7 +677,13 @@ impl Unseen {
             if let Some(id) = attrs.get("id").map(str::trim).filter(|id| !id.is_empty()) {
                 ids.entry(id.to_owned()).or_insert(part);
             }
-            let mut named = vec![];
+            if let Some(part) = part.filter(|_| ruled) {
+                let own = attrs.get("class").unwrap_or_default();
+                for class in own.split_ascii_whitespace() {
+                    classes.entry(class.to_owned()).or_default().push(part);
+                }
+            }
+            let (mut named, mut named_classes) = (vec![], vec![]);
             for (key, value) in &attrs {
                 let value = value.trim();
                 match key {
@@ -604,6 +694,7 @@ impl Unseen {
                         {
                             named.push(id.to_owned());
                         }
+                        named_classes.extend(value.strip_prefix('.').map(str::to_owned));
                     }
                     "popovertarget" | "commandfor" => named.push(value.to_owned()),
                     _ => {}
@@ -611,11 +702,12 @@ impl Unseen {
             }
             named.retain(|id| !id.is_empty());
             let guard = inner.last().copied();
-            if !named.is_empty() {
+            if !named.is_empty() || !named_classes.is_empty() {
                 controls.push(Control {
                     place,
                     guard,
                     ids: named,
+                    classes: named_classes,
                 });
             }
             if attrs.iter().any(|(key, value)| code(key, value).is_some()) {
@@ -637,12 +729,26 @@ impl Unseen {
             });
             place += 1;
         });
-        // What the page's program names, each word looked up among the ids of the page.
+        // What the page's program names: the text of a string (`'more'`, `"#more"`), or an item of
+        // a selector list in it (`"#one, #two"`), looked up among the ids of the page, and each word
+        // of a string among the classes of what a style sheet hides.
         for program in programs {
-            let mut named = HashSet::new();
-            let mut name = |word: &str| {
-                if ids.contains_key(word) && !named.contains(word) {
-                    named.insert(word.to_owned());
+            let (mut named, mut named_classes) = (HashSet::new(), HashSet::new());
+            let mut name = |text: &str| {
+                for item in text.split(',') {
+                    let item = item.trim();
+                    let id = item.strip_prefix('#').unwrap_or(item);
+                    if ids.contains_key(id) && !named.contains(id) {
+                        named.insert(id.to_owned());
+                    }
+                }
+                if classes.is_empty() {
+                    return;
+                }
+                for word in text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'))) {
+                    if classes.contains_key(word) && !named_classes.contains(word) {
+                        named_classes.insert(word.to_owned());
+                    }
                 }
             };
             if program.node.tag_name() == Some("script") {
@@ -660,15 +766,16 @@ impl Unseen {
                     }
                 }
             }
-            if !named.is_empty() {
+            if !named.is_empty() || !named_classes.is_empty() {
                 controls.push(Control {
                     place: program.place,
                     guard: program.guard,
                     ids: named.into_iter().collect(),
+                    classes: named_classes.into_iter().collect(),
                 });
             }
         }
-        Self::settle(&parts, &controls, &ids, seen)
+        Self::settle(&parts, &controls, &ids, &classes, seen)
     }
 
     /// Which elements that hide themselves a person can bring to the screen: those that a role
@@ -677,6 +784,7 @@ impl Unseen {
         parts: &[Part<'_>],
         controls: &[Control],
         ids: &HashMap<String, Option<usize>>,
+        classes: &HashMap<String, Vec<usize>>,
         seen: usize,
     ) -> Self {
         let mut revealed: Vec<bool> = parts.iter().map(|part| part.opened).collect();
@@ -700,10 +808,12 @@ impl Unseen {
             match step {
                 Step::Control(at) => {
                     let control = &controls[at];
-                    for id in &control.ids {
-                        let Some(&Some(target)) = ids.get(id) else {
-                            continue;
-                        };
+                    let by_id = control.ids.iter().filter_map(|id| *ids.get(id)?);
+                    let by_class = control
+                        .classes
+                        .iter()
+                        .filter_map(|class| classes.get(class));
+                    for target in by_id.chain(by_class.flatten().copied()) {
                         let part = &parts[target];
                         // A control inside of the element cannot be reached while it is hidden.
                         if revealed[target] || (part.start..part.end).contains(&control.place) {
@@ -767,7 +877,8 @@ impl Unseen {
         let mut tags = HashSet::new();
         for (_, part) in parts.iter().enumerate().filter(|&(at, _)| !revealed[at]) {
             let islands = part.hiding == Hiding::Visible && part.lit != (0, 0);
-            unseen.elements.insert(key(&part.node), islands);
+            unseen.page.leave_out(&part.node, (part.hiding, islands));
+            unseen.page.ruled |= part.ruled;
             tags.insert(part.tag.clone());
         }
         unseen.tags = tags.into_iter().collect();
@@ -779,8 +890,9 @@ impl Unseen {
 
     /// Read the page with what it leaves out, until the returned guard is dropped.
     pub(super) fn enter(&mut self) -> Reading {
-        let elements = std::mem::take(&mut self.elements);
-        PAGES.with(|pages| pages.borrow_mut().push(elements));
+        let page = std::mem::take(&mut self.page);
+        RULED.fetch_add(usize::from(page.ruled), Ordering::Relaxed);
+        PAGES.with(|pages| pages.borrow_mut().push(page));
         Reading
     }
 }
@@ -790,8 +902,8 @@ pub(super) struct Reading;
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        PAGES.with(|pages| {
-            pages.borrow_mut().pop();
-        });
+        let page = PAGES.with(|pages| pages.borrow_mut().pop());
+        let ruled = page.is_some_and(|page| page.ruled);
+        RULED.fetch_sub(usize::from(ruled), Ordering::Relaxed);
     }
 }
