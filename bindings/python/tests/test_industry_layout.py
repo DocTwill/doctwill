@@ -85,7 +85,7 @@ def test_namespaced_cals_math_and_claim_scope(tmp_path):
     <tbody><row><entry morerows="1">Line</entry><entry spanname="wide">Limits</entry></row>
     <row><entry>0.006</entry><entry>0.009</entry></row></tbody></tgroup></table></filing>""")
     doc = doctwill.load(p)
-    assert "C_{2}H_{4}" in doc.content and "x^{2}" in doc.content
+    assert "C<sub>2</sub>H<sub>4</sub>" in doc.content and "x^{2}" in doc.content
     assert len(doc.tables[0]["merges"]) == 2
     chunks = doctwill.read_layout(p).chunks(150)
     (selected,) = [c for c in chunks if "arrangement" in c.text]

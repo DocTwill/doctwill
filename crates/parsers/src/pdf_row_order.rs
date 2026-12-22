@@ -5,7 +5,7 @@ use super::columns::{Gaps, parted};
 use super::compose::BULLETS;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
 use doctwill_pdf::layout::TextSpan;
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -131,6 +131,9 @@ fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
     a.1.min(b.1) - a.0.max(b.0)
 }
 
+/// The most titles to look at, and the most lines of one.
+const TITLES: usize = 32;
+const TITLE_LINES: usize = 8;
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
@@ -209,6 +212,21 @@ fn columns<'a>(rows: &'a [Line<'a>]) -> Option<(Vec<Row<'a>>, usize)> {
         })
         .collect::<Option<_>>()?;
     Some((places, columns.len()))
+}
+
+/// Whether rows without common columns are a table. The words of a text in type of one width can
+/// stand below each other by chance: then their number changes from line to line, and few of them
+/// are values.
+fn tabular(rows: &[Line]) -> bool {
+    let mut counts = HashMap::new();
+    let (mut cells, mut words) = (0, 0);
+    for row in rows.iter().filter(|row| row.cells.len() > 1) {
+        let named = |cell: &&Cell| cell.text.contains(char::is_alphabetic);
+        *counts.entry(row.cells.len()).or_insert(0) += 1;
+        cells += row.cells.len();
+        words += row.cells.iter().filter(named).count();
+    }
+    words * 2 < cells || counts.into_values().any(|count| count * 2 > rows.len())
 }
 
 fn lines<'a>(spans: &'a [TextSpan], current: &str) -> Option<Vec<Line<'a>>> {
@@ -353,19 +371,19 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
 /// A text without the marks of a view before it and the sign of an item.
 fn unmarked(text: &str) -> &str {
     let text = text.trim_start_matches(|c: char| c.is_whitespace() || MARKS.contains(c));
+    // The sign can be a glyph in a font of its own, which has no letter.
+    let sign = |c: char| BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}');
     let dash = || {
         text.strip_prefix(['-', '–', '—'])?
             .strip_prefix(char::is_whitespace)
     };
-    let item = text.strip_prefix(|c| BULLETS.contains(c)).or_else(dash);
-    item.unwrap_or(text)
+    text.strip_prefix(sign).or_else(dash).unwrap_or(text)
 }
 
 /// The letters and signs of a text without blanks, soft hyphens and the marks of a view.
 fn bare(text: &str) -> String {
     let left = |c: &char| !c.is_whitespace() && *c != '\u{ad}' && !MARKS.contains(*c);
-    let kept = text.chars().filter(left);
-    kept.flat_map(char::to_lowercase).collect()
+    text.chars().filter(left).collect()
 }
 
 /// The paragraphs and items of a view without its tables, sorted by their letters and signs. Each
@@ -377,6 +395,41 @@ fn paragraphs(view: &str) -> Vec<(String, &str)> {
     let mut known: Vec<_> = keyed.filter(|(key, _)| !key.is_empty()).collect();
     known.sort();
     known
+}
+
+/// The titles of several lines whose lines do not stand one below the other among these: each is
+/// written whole at its first line, and its other lines are left out. `free` tells which lines are
+/// none of a table.
+fn titles<'a>(
+    lines: &[(String, String)],
+    free: &[bool],
+    views: [&'a str; 2],
+) -> HashMap<usize, &'a str> {
+    let mut found: HashMap<usize, &str> = HashMap::new();
+    let headings = views.into_iter().flat_map(str::lines);
+    let headings = headings.map(str::trim).filter(|line| line.starts_with('#'));
+    for title in headings.take(TITLES) {
+        let key = bare(unmarked(title));
+        let mut rest = key.as_str();
+        let mut parts = Vec::new();
+        while !rest.is_empty() && parts.len() < TITLE_LINES {
+            let begins = |&i: &usize| !lines[i].0.is_empty() && rest.starts_with(&lines[i].0);
+            let new = |i: &usize| free[*i] && !found.contains_key(i) && !parts.contains(i);
+            let next = (0..lines.len()).filter(begins).filter(new);
+            let Some(next) = next.max_by_key(|&i| lines[i].0.len()) else {
+                break;
+            };
+            rest = &rest[lines[next].0.len()..];
+            parts.push(next);
+        }
+        let apart = parts.windows(2).any(|pair| pair[1] != pair[0] + 1);
+        if rest.is_empty() && apart {
+            let first = parts.iter().min().copied();
+            found.extend(parts.into_iter().map(|i| (i, "")));
+            found.extend(first.map(|i| (i, title)));
+        }
+    }
+    found
 }
 
 /// The paragraph that begins with the first of these lines and ends with one of them, and how many
@@ -530,18 +583,31 @@ pub(super) fn recover(
     let known = [painted.as_deref().unwrap_or_default(), current].map(paragraphs);
     let keyed = |line: String| (bare(&line), line);
     let lines: Vec<_> = rows.iter().map(|row| keyed(row.string(" "))).collect();
+    // The lines above the first row with columns are none of the table.
+    let mut above = true;
+    let free = rows.iter().zip(&table).map(|(row, &inside)| {
+        above = !inside || above && row.cells.len() < 2;
+        above
+    });
+    let views = [current, painted.as_deref().unwrap_or_default()];
+    let titles = titles(&lines, &free.collect::<Vec<_>>(), views);
     let plain = |from: usize, to: usize, text: &mut String| {
         let mut at = from;
         let mut last = "";
         while at < to {
-            let found = known.iter().find_map(|k| paragraph(&lines[at..to], k));
-            let (paragraph, count) = found.unwrap_or((&lines[at].1, 1));
-            if at > from {
+            let title = titles.get(&at).map(|&title| (title, 1));
+            let known = || known.iter().find_map(|k| paragraph(&lines[at..to], k));
+            let (paragraph, count) = title.or_else(known).unwrap_or((&lines[at].1, 1));
+            at += count;
+            if paragraph.is_empty() {
+                continue;
+            }
+            if !last.is_empty() {
                 let list = [last, paragraph].iter().all(|line| line.starts_with("- "));
                 text.push_str(if list { "\n" } else { "\n\n" });
             }
             text.push_str(paragraph);
-            (last, at) = (paragraph, at + count);
+            last = paragraph;
         }
     };
     let mut text = String::new();
@@ -585,7 +651,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        if end > at {
+        if end > at && tabular(&rows[at..end]) {
             for (i, row) in rows[at..end].iter().enumerate() {
                 text.push_str(if i > 0 { "\n| " } else { "| " });
                 for (j, cell) in row.cells.iter().enumerate() {
@@ -599,23 +665,29 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        let end = at + table[at..].iter().take_while(|&&t| !t).count();
+        let end = end.max(at + table[at..].iter().take_while(|&&t| !t).count());
         plain(at, end, &mut text);
         at = end;
     }
-    // No heading of the better reading goes into the table.
+    // No heading goes into the table. One that only one of the two readings shows can be a row of it.
     let headings = |text: &str| -> Vec<String> {
         let lines = text.lines().filter(|line| line.starts_with('#'));
         lines.map(clean_key).filter(|key| !key.is_empty()).collect()
     };
+    let holds = |titles: &[String], heading: &str| titles.iter().any(|t| t.contains(heading));
     let titles = headings(&text);
-    let kept = |heading: String| titles.iter().any(|title| title.contains(&heading));
-    let wanted = headings(painted.as_deref().unwrap_or(current));
+    let mut wanted = headings(current);
+    if let Some(other) = painted.as_deref().map(headings) {
+        wanted.retain(|heading| holds(&other, heading));
+    }
+    // The first view can join two numbers of a row to one that the page does not show.
+    let shown = pdf_numbers::Values::in_text(current);
+    let lost = |(value, _): (&str, usize)| values.contains(value);
     if text.len() - blank > current.len() * 3
-        || !wanted.into_iter().all(kept)
+        || !wanted.iter().all(|heading| holds(&titles, heading))
         || !pdf_evidence::keeps_words(current, &text)
         || values.missing(&text) > values.missing(current)
-        || pdf_numbers::Values::in_text(current).missing(&text) > 0
+        || shown.absent(&text).any(lost)
     {
         return None;
     }

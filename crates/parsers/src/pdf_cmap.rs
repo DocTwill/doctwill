@@ -430,7 +430,7 @@ impl Map {
             && (self.unsafe_by_line
                 || !LazyCMap::new(data.to_vec())
                     .get()
-                    .is_some_and(|other| self.agrees(&other)))
+                    .is_some_and(|other| self.agrees(other)))
     }
 
     /// The same map with one entry on each line and at most 100 in a section.

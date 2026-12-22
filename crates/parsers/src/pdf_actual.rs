@@ -21,9 +21,11 @@ use super::pdf_update::Update;
 use doctwill_core::quietly;
 use doctwill_pdf::{
     PdfDocument,
+    content::{inline_data, name_text},
     extractors::TextExtractor,
     object::{Object, ObjectRef},
 };
+use memchr::memmem;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -34,6 +36,8 @@ const MAX_DEPTH: usize = 32;
 /// Different strings read to see whether they show anything. A file that
 /// needs more keeps the rest of its entries.
 const MAX_READS: usize = 4096;
+/// Bytes before the data of an inline image among which its entries begin.
+const MAX_ENTRIES: usize = 4096;
 
 /// The document without blank replacement texts over glyphs that show, and
 /// how many it had. At most `budget` bytes of forms are decoded to look.
@@ -158,10 +162,10 @@ impl<'p> Search<'p> {
         };
         let pdf = self.pdf;
         let found = || {
-            let name = std::str::from_utf8(name).ok()?;
+            let name = name_text(name);
             let resources = resolved(pdf, Some(resources))?;
             let xobjects = resolved(pdf, resources.as_dict()?.get("XObject"))?;
-            xobjects.as_dict()?.get(name)?.as_reference()
+            xobjects.as_dict()?.get(&name)?.as_reference()
         };
         let Some(id) = found() else {
             return false;
@@ -604,7 +608,7 @@ impl<'a> Lexer<'a> {
                 }
                 let word = &data[start..self.at];
                 if word == b"ID" {
-                    self.image();
+                    self.image(start);
                     return Some(Token::Image);
                 }
                 match std::str::from_utf8(word)
@@ -693,21 +697,12 @@ impl<'a> Lexer<'a> {
     }
 
     /// The data of an inline image, up to and with its `EI` (ISO 32000-1, 8.9.7).
-    fn image(&mut self) {
-        let data = self.data;
-        let mut i = self.at + 1;
-        while i + 2 <= data.len() {
-            if data[i] == b'E'
-                && data[i + 1] == b'I'
-                && space(data[i - 1])
-                && data.get(i + 2).is_none_or(|&b| space(b) || delimiter(b))
-            {
-                self.at = i + 2;
-                return;
-            }
-            i += 1;
-        }
-        self.at = data.len();
+    /// Its `ID` stands at `id`, behind the entries that follow a `BI`.
+    fn image(&mut self, id: usize) {
+        let head = &self.data[id.saturating_sub(MAX_ENTRIES)..id];
+        let entries = head.len() - memmem::rfind(head, b"BI").map_or(head.len(), |at| at + 2);
+        let found = inline_data(self.data, id - entries..id);
+        self.at = found.map_or(self.data.len(), |image| image.after);
     }
 }
 

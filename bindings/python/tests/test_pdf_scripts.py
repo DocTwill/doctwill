@@ -6,8 +6,11 @@ Chromium), some with the body's own size (groff, Ghostscript). WeasyPrint sets b
 half an em of their own size off the line, hardly smaller than the text. Labels, marks
 and icons set lower beside a word, the numbers of a scale set below each
 other, a digit set lower after a number and a piece of a longer word are no
-scripts.
+scripts. The words are compared without the marks of their height: those are
+the matter of test_pdf_raised.py.
 """
+
+import re
 
 import doctwill
 import pytest
@@ -59,6 +62,11 @@ def w(text, size):
 
 
 def read(tmp_path, content, link=None):
+    """The text without the marks of raised and lowered runs, which test_pdf_raised.py looks at."""
+    return re.sub(r"</?su[bp]>", "", marked(tmp_path, content, link))
+
+
+def marked(tmp_path, content, link=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -75,7 +83,8 @@ def read(tmp_path, content, link=None):
             b"<</Type/Annot/Subtype/Link/Rect[%.3f %.3f %.3f %.3f]/Border[0 0 0]" % link
             + b"/A<</S/URI/URI(https://example.org/person/1)>>>>"
         )
-    return " ".join(doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content.split())
+    text = doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content
+    return " ".join(text.split())
 
 
 def moved(script_size, shift, body=12):
@@ -247,3 +256,244 @@ def test_scripts_lowered_by_half_their_size_stay_in_their_line(tmp_path, size):
 def test_runs_raised_beside_a_word_are_no_scripts(tmp_path, content, glued):
     text = read(tmp_path, content)
     assert glued not in text, text
+
+
+def drawn(*runs):
+    """Runs of (x, y, size, text), each with a matrix of its own, in the order of the list."""
+    content = b"BT "
+    for x, y, size, text in runs:
+        text = text.replace(b"(", b"\\(").replace(b")", b"\\)")
+        content += b"/F1 %g Tf 1 0 0 1 %.3f %.3f Tm (%s) Tj " % (size, x, y, text)
+    return content + b"ET"
+
+
+def line_of(y, *pieces):
+    """A line from x = 72 on: letters of 12 pt, and scripts as (text, size, shift) after them."""
+    x, runs = 72, []
+    for piece in pieces:
+        text, size, shift = piece if isinstance(piece, tuple) else (piece, 12, 0)
+        runs.append((x, y + shift, size, text))
+        x += w(text, size)
+    return runs
+
+
+@pytest.mark.parametrize("last", [True, False], ids=["drawn-last", "drawn-first"])
+def test_a_script_in_a_gap_of_its_line_stays_with_its_word(tmp_path, last):
+    # The line is one string with blanks where the exponent stands, which is
+    # drawn on its own.
+    line = (72, 700, 12, b"An area of 10 m   of floor is let.")
+    two = (72 + w(b"An area of 10 m", 12), 705, 8, b"2")
+    text = read(tmp_path, drawn(*([line, two] if last else [two, line])))
+    assert "An area of 10 m2 of floor is let." in text, text
+
+
+def test_a_script_set_glyph_by_glyph_stays_whole(tmp_path):
+    index = [(b"q", 8, -1.8), (b"-", 8, -1.8), (b"1", 8, -1.8)]
+    power = [(b"n", 8, 5), (b"+", 8, 5), (b"1", 8, 5)]
+    text = read(tmp_path, drawn(*line_of(700, b"The sum of x", *index, b" and y", *power, b" is even.")))
+    assert "The sum of xq-1 and yn+1 is even." in text, text
+
+
+def test_a_sign_on_a_sign_goes_to_the_line_of_the_letter(tmp_path):
+    text = read(tmp_path, drawn(*line_of(700, b"The term e", (b"x", 8, 5), (b"2", 6, 8.5), b" grows.")))
+    assert "The term ex2 grows." in text, text
+
+
+def test_an_index_below_an_exponent_comes_first(tmp_path):
+    # Both are longer than an em and begin at the same place.
+    x = 72 + w(b"The sum S", 12)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"The sum S"),
+            (x, 705, 8, b"n"),
+            (x, 697.5, 8, b"k"),
+            (x + w(b"k", 8), 697.5, 8, b"="),
+            (x + w(b"k=", 8), 697.5, 8, b"1"),
+            (x + w(b"k=1", 8) + 3, 700, 12, b"is finite."),
+        ),
+    )
+    assert "The sum Sk=1n is finite." in text, text
+
+
+def test_a_fraction_with_a_slash_keeps_its_order(tmp_path):
+    x = 72 + w(b"Cut 2", 12)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"Cut 2"),
+            (x, 704.5, 7, b"5"),
+            (x + 3.5, 700, 12, b"/"),
+            (x + 5.8, 699, 7, b"16"),
+            (x + 17, 700, 12, b"inches off the board."),
+        ),
+    )
+    assert "Cut 25/16 inches off the board." in text, text
+
+
+def test_two_numbers_above_each_other_make_no_new_number(tmp_path):
+    # A fraction is set a little apart from the bracket before it.
+    x = 72 + w(b"A fit of (", 12) + 1.4
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"A fit of ("),
+            (x, 704.7, 8, b"50"),
+            (x, 695.9, 8, b"55"),
+            (x + w(b"50", 8) + 1.4, 700, 12, b") is good."),
+        ),
+    )
+    assert "5055" not in text and "5550" not in text, text
+
+
+def test_exponents_of_neighbouring_letters_stay_apart(tmp_path):
+    text = read(
+        tmp_path, drawn(*line_of(700, b"The root (w", (b"2", 8, 5), b")", (b"1/2", 8, 5), b" is real."))
+    )
+    assert "The root (w2)1/2 is real." in text, text
+
+
+def test_a_script_behind_a_spaced_letter_stays_with_it(tmp_path):
+    # The spacing (Tc) counts behind the last glyph too; the index is set
+    # where the glyph ends.
+    content = (
+        b"BT /F1 12 Tf 72 700 Td (The value of ) Tj 2.4 Tc (x) Tj 0 Tc ET "
+        + b"BT /F1 8 Tf %.3f 698.2 Td (i) Tj ET " % (72 + w(b"The value of x", 12))
+        + b"BT /F1 12 Tf %.3f 700 Td (is known.) Tj ET" % (72 + w(b"The value of x", 12) + w(b"i", 8) + 4)
+    )
+    text = read(tmp_path, content)
+    assert "The value of xi is known." in text, text
+
+
+def test_the_second_line_beside_a_large_mark_is_no_index_of_it(tmp_path):
+    # A quotation mark over two lines of small text: the second line touches
+    # it and stands lower, but it is the next line.
+    x = 72 + w(b"g", 30)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 30, b"g"),
+            (x, 700, 12, b"Moi, je le dis"),
+            (x, 692.8, 12, b"Mais je me fixe des buts"),
+            (72, 678.5, 12, b"et je les tiens."),
+            (72, 640, 12, b"The next line of the page is as long as others."),
+        ),
+    )
+    assert "Moi, je le dis Mais je me fixe des buts et je les tiens." in text, text
+
+
+@pytest.mark.parametrize("off", [(0, 0), (0.3, 0), (0.3, -0.3)], ids=["same-place", "beside", "below"])
+@pytest.mark.parametrize("turns", [False, True], ids=["run-by-run", "line-by-line"])
+def test_a_line_that_is_drawn_twice_is_read_once(tmp_path, off, turns):
+    """Programs draw a line again, a little off, to make it bold."""
+    x = 72 + w(b"The value x", 12)
+    lines = [
+        [
+            (72, 700, 12, b"The big hall has 10 m   of floor."),
+            (72 + w(b"The big hall has 10 m", 12), 705, 8, b"2"),
+        ],
+        [
+            (72, 680, 12, b"The value x"),
+            (x, 678, 8, b"i"),
+            (x, 685, 8, b"24"),
+            (x + 13, 680, 12, b"is even."),
+        ],
+        [(72, 660, 12, b"Smith"), (72 + w(b"Smith", 12), 664, 8, b"Director")],
+    ]
+    again = [[(run[0] + off[0], run[1] + off[1], *run[2:]) for run in line] for line in lines]
+    if turns:
+        runs = [run for line, copy in zip(lines, again) for run in line + copy]
+    else:
+        runs = [run for line, copy in zip(lines, again) for pair in zip(line, copy) for run in pair]
+    text = " ".join(read(tmp_path, b"\n".join(drawn(run) for run in runs)).split())
+    assert text == "The big hall has 10 m2 of floor. The value xi24 is even. Smith Director"
+
+
+@pytest.mark.parametrize("blank", [b"", b" "], ids=["bare", "blank-behind"])
+@pytest.mark.parametrize("rise", [0.36, 0.5, 0.6])
+def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise, blank):
+    """The note 2 of 126 and the exponent of a power make no other number, also with a 2 behind."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 676, 652, 628))
+    rules += b" " + b" ".join(b"%d 628 m %d 700 l S" % (x, x) for x in (72, 192, 312, 432))
+    rows = [(b"Bacteria", b"Mean", b"Sample"), (b"Coliform", b"126", b"235"), (b"Cocci", b"10", b"20")]
+    runs = [
+        (10, 80 + 120 * column, 684 - 24 * row, text)
+        for row, texts in enumerate(rows)
+        for column, text in enumerate(texts)
+    ]
+    marks = [(b"126", 200, 660, b"2"), (b"235", 320, 660, b"3"), (b"10", 200, 636, b"7")]
+    for number, x, y, mark in marks:
+        runs += [(6.5, x + w(number, 10), y + 10 * rise, mark)]
+        runs += [(6.5, x + w(number, 10) + w(mark, 6.5), y + 10 * rise, blank)] if blank else []
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
+    assert "|126<sup>2</sup>|235<sup>3</sup>|" in content and "|10<sup>7</sup>|20|" in content, content
+
+
+def test_the_digits_of_a_note_drawn_in_two_sizes_stay_one_number(tmp_path):
+    """Text recognition gives the 2 and the 8 of note 28 boxes of their own, and so two sizes."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 676, 652))
+    rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 252, 432))
+    end = 80 + w(b"minors.", 10)
+    runs = [
+        (10, 80, 684, b"Group"),
+        (10, 260, 684, b"Number"),
+        (10, 80, 660, b"minors."),
+        (8.25, end, 664, b"2"),
+        (6.75, end + w(b"2", 8.25), 664, b"8 "),
+        (10, 260, 660, b"12"),
+    ]
+    text = b"\n".join(b"BT /F1 %.2f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    assert "minors.28 |" in content or "minors.²⁸ |" in content, content
+
+
+def test_a_numbered_heading_beside_a_ruled_table_does_not_mix_the_columns(tmp_path):
+    """The page has two columns of text below its table; a heading with a wide gap stands in the second one."""
+    rules = b" ".join(b"72 %d m 292 %d l S" % (y, y) for y in (700, 676, 652))
+    rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 182, 292))
+    runs = [(10, 80, 684, b"Element"), (10, 190, 684, b"Weight")]
+    runs += [(10, 80, 660, b"Iron"), (10, 190, 660, b"12")]
+    runs += [(9, 72, 599 - 11 * i, b"left %02d has many words of the first column" % i) for i in range(33)]
+    right = [(9, 320, 698 - 11 * i, b"right %02d says what follows in the second" % i) for i in range(42)]
+    right[30:31] = [(9, 320, 368, b"2."), (9, 342, 368, b"RESULTS OF THE WORK")]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs + right)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    sides = [word for word in content.split() if word in ("left", "right")]
+    assert sides == ["left"] * 33 + ["right"] * 41, content
+    assert "2. RESULTS OF THE WORK" in content, content
+
+
+@pytest.mark.parametrize("table", [False, True], ids=["text", "beside-a-table"])
+def test_the_raised_number_of_a_note_keeps_a_blank_before_its_text(tmp_path, table):
+    """The number of a note touches its text; that of an isotope belongs to the letter behind it."""
+    lines = [b"many words of a paragraph stand on this line %02d." % i for i in range(20)]
+    runs = [(11, 72, 600 - 14 * i, line) for i, line in enumerate(lines)]
+    for y, number, text in ((290, b"13", b"for an equal number of pages."), (276, b"13", b"C is a tracer.")):
+        runs += [(6, 72, y + 4, number), (9, 72 + w(number, 6), y, text)]
+    rules = b""
+    if table:
+        rules = b" ".join(b"72 %d m 292 %d l S" % (y, y) for y in (700, 676, 652))
+        rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 182, 292))
+        runs += [
+            (10, 80, 684, b"Element"),
+            (10, 190, 684, b"Weight"),
+            (10, 80, 660, b"Iron"),
+            (10, 190, 660, b"12"),
+        ]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    assert any(number + " for an equal" in content for number in ("13", "¹³")), content
+    assert any(number + "C is a tracer" in content for number in ("13", "¹³")), content
+
+
+@pytest.mark.parametrize("size,rise", [(8, 3), (8, -3), (7, 5)])
+def test_a_word_set_higher_or_lower_beside_a_word_keeps_a_blank(tmp_path, size, rise):
+    def beside(base, script):
+        x = 72 + w(base, 12)
+        return drawn((72, 700, 12, base), (x, 700 + rise, size, script))
+
+    assert "Smith Director" in read(tmp_path, beside(b"Smith", b"Director"))
+    # An index, a sign and an ending belong to the letters before them.
+    for base, script in ((b"Vm", b"max"), (b"Smith", b"TM"), (b"Smith", b"12,13"), (b"XVI", b"eme")):
+        assert (base + script).decode() in read(tmp_path, beside(base, script))

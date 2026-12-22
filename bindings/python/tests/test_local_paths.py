@@ -50,6 +50,15 @@ def told(path, **options):
             '=HYPERLINK("https://zebra-my.sharepoint.com/personal/maria_zebra_com/list.xlsx")',
             '=HYPERLINK("[folder]/list.xlsx")',
         ),
+        # Newer functions, as a file has them.
+        (
+            '=_xlfn.CONCAT("C:\\Users\\","maria.zebra","\\",A2)',
+            '=CONCAT("[folder]\\","[folder]","\\",A2)',
+        ),
+        (
+            '=_xlfn.LET(_xlpm.name,"Zebra","D:\\Plans\\"&_xlpm.name&"\\"&A2)',
+            '=LET(name,"[folder]","[folder]\\"&name&"\\"&A2)',
+        ),
     ],
 )
 def test_a_formula_names_a_file_without_its_folders(tmp_path, formula, shown):
@@ -64,7 +73,8 @@ def test_a_formula_names_a_file_without_its_folders(tmp_path, formula, shown):
         sheet.write_formula("C3", formula, value="")
     text = told(path)
     assert f"C2: {shown}" in text
-    assert f"[no cached result] {shown}" in text
+    # The cell shows it as the file has it, also the marks of newer functions.
+    assert f"[no cached result] {shown}" in text.replace("_xlfn.", "").replace("_xlpm.", "")
     assert "zebra" not in doctwill.convert(path).lower()
     # What the workbook stores is given to those who ask for it.
     stored = doctwill.load(path, include_formulas=True).metadata["formulas"]
@@ -209,6 +219,11 @@ def test_what_is_written_about_cells_names_files_without_their_folders(tmp_path)
         more.write_formula("A7", "=LEN(B4)", value=30)
         more.write_row("A8", [f"{HOME}\\d.csv", None, 7])
         more.insert_button("E2", {"macro": "Read", "caption": "Read"})
+        both = wb.add_worksheet("Both")
+        both.write_row("A1", ["Month", f"{HOME}\\north.xlsx", f"{HOME}\\south.xlsx", "Sum"])
+        for row, month in enumerate(["May", "June", "July"], 1):
+            both.write_row(row, 0, [month, row, 5])
+            both.write_formula(row, 3, f"=B{row + 1}+C{row + 1}", value=row + 5)
         wb.add_vba_project(str(tmp_path / "vba.bin"))
     (doc,) = doctwill.ingest(path)
     about = [p for p in doc.chunks if p["category"] == "program" or p["kind"] in {"rule", "workbook"}]
@@ -225,6 +240,7 @@ def test_what_is_written_about_cells_names_files_without_their_folders(tmp_path)
         "one of the values in Paths!B3:B4: [folder]\\prices.xlsx, [folder]",
         "Plan › [folder]: 3 rows with File, Rows, Twice",
         "writes 1 to [folder]\\d.csv (Paths!C8)",
+        "= [folder]\\north.xlsx (column B) + [folder]\\south.xlsx (column C)",
     ]:
         assert shown in text, shown + "\n\n" + text
     # A value that is not told as it is stored is not given as the stored one.
@@ -289,6 +305,15 @@ PARAMETER = 'meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=
         (
             [f'Orders = All{{[#"Folder Path"="{HOME}\\",Name="a.csv"]}}[Content]'],
             'All{[#"Folder Path"="[folder]",Name="a.csv"]}[Content]',
+        ),
+        # What Power Query writes when somebody clicks through folders.
+        (
+            ['A = Folder.Contents("D:\\"){[#"Folder Path"="D:\\",Name="Zebra"]}[Content]'],
+            'Folder.Contents("[folder]"){[#"Folder Path"="[folder]",Name="[folder]"]}[Content]',
+        ),
+        (
+            ['A = let #"D:\\_Zebra" = Folder.Contents("D:\\"){[Name="Zebra"]}[Content] in #"D:\\_Zebra"'],
+            'let #"[folder]" = Folder.Contents("[folder]"){[Name="[folder]"]}[Content] in #"[folder]"',
         ),
         (
             ['Orders = Folder.Files("C:\\Users\\maria.zebra" & "\\")'],

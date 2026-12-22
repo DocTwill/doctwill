@@ -219,12 +219,12 @@ CAPTION = [
 
 def test_a_line_painted_from_right_to_left_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "backwards.pdf", drawn(LINE[::-1] + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 def test_a_line_painted_from_left_to_right_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "forwards.pdf", drawn(LINE + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 # A header row painted column by column together with a row far below it, beside a small table
@@ -434,13 +434,13 @@ def cited(dash):
 
 def test_a_raised_range_keeps_its_dash(tmp_path):
     text, _ = read(tmp_path / "range.pdf", cited("\u2013"))
-    assert "2019\u00b9\u2013\u00b3" in text, text
+    assert "2019<sup>1\u20133</sup>" in text, text
 
 
 def test_a_raised_minus_stays_a_minus(tmp_path):
     # Near miss: a hyphen in a raised number is a minus, as in 10 to the minus third.
     text, _ = read(tmp_path / "minus.pdf", cited("-"))
-    assert "10\u207b\u00b3" in text, text
+    assert "10<sup>-3</sup>" in text, text
 
 
 JUSTIFIED = [

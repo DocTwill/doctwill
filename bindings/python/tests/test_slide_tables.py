@@ -36,7 +36,7 @@ def test_every_passage_of_a_slide_table_names_its_columns(tmp_path):
     found = []
     for packet in parts:
         lead, _, table = packet["text"].partition("\n")
-        assert lead == "Test plan" and table.splitlines()[0] == names
+        assert lead == "## Test plan" and table.splitlines()[0] == names
         found += table.splitlines()[2:]
         assert packet["evidence"][0]["slide"] == 1 and packet["evidence"][0]["bbox_pt"]
         assert packet["data"]["table"] == "table:1" and packet["data"]["shape"] == [ROWS + 2, 4]

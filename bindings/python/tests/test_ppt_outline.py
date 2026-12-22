@@ -105,6 +105,19 @@ def test_a_corrupt_tail_record_in_slide_list_still_pads_earlier_empty_slots(tmp_
     assert "First bullet line" in text and "Second bullet line" in text
 
 
+@pytest.mark.parametrize("more", [1, 100_000])
+def test_a_stream_that_is_shorter_than_its_directory_says_is_read_in_full(tmp_path, more):
+    entry = [header(0), header(1), chars("Rainfall fell in March\rHarvest came early")]
+    whole = deck(entry, [1])
+    data = bytearray(whole)
+    # The length of a stream stands 120 bytes behind the beginning of its name.
+    at = data.index("PowerPoint Document\0".encode("utf-16-le")) + 120
+    (length,) = struct.unpack_from("<I", data, at)
+    struct.pack_into("<I", data, at, length + more)
+    text = read(tmp_path, bytes(data))
+    assert "Rainfall fell in March" in text and text == read(tmp_path, whole)
+
+
 def ppt_table_group(cells, borders=()):
     """An OfficeArtSpgrContainer marked fIsTable (0x039F=1) with cell shapes and border lines."""
     # Group placeholder shape with TertiaryFOPT (0xF122) fIsTable (0x039F = 1).

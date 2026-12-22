@@ -20,6 +20,10 @@
 //! and leaves such a length unread. Each object stream is counted for each
 //! length that it holds, and once for what it holds.
 //!
+//! Most files hold little and have no length in an object stream. They are
+//! counted while the library loads them, and the filter keeps no more objects
+//! once a small part of the budget is spent ([at_once]).
+//!
 //! The library also builds its own table of the objects of a file, and not
 //! as the main reader does ([retabled]). So it is given the file with the
 //! main reader's table written once more at its end, and the count reads the
@@ -47,6 +51,9 @@ use std::{
 /// What the library may build of the object streams of a file, in bytes:
 /// what it holds, and what it unpacks again to read lengths.
 pub const MAX_HELD: u64 = 4 << 30;
+
+/// What it may build of a file that is counted while it is loaded.
+const AT_ONCE: u64 = 512 << 20;
 
 /// Each token of an object can be an object of the library, in a list that
 /// may keep twice the room that it uses.
@@ -77,25 +84,29 @@ thread_local! {
 
 /// What the second reader is to do with a file.
 pub enum Prepared {
-    /// Read it as the library is to read it, with the main reader's table of
+    /// Read it as the library has loaded it, with the main reader's table of
     /// objects written once more at its end ([retabled]).
-    Read(Vec<u8>),
+    Read(Box<Document>),
     /// Leave it: the library would build more than [MAX_HELD] of its object
     /// streams.
     Large,
 }
 
-/// What the second reader is to do with a file. None when the library is not
-/// to be given the file: the main reader finds no table of objects in it, the
-/// file is encrypted ([retabled]), or the length of an object stream stands in
-/// an object stream, which ISO 32000-1 (7.5.7) forbids. The library would
-/// unpack one to read the length of another, and of itself without end.
+/// What the second reader is to do with a file. None when the library cannot
+/// load it, or is not to be given it: the main reader finds no table of
+/// objects in it, the file is encrypted ([retabled]), or the length of an
+/// object stream stands in an object stream, which ISO 32000-1 (7.5.7)
+/// forbids. The library would unpack one to read the length of another, and
+/// of itself without end.
 pub fn prepare(bytes: &[u8]) -> Option<Prepared> {
     prepare_within(bytes, MAX_HELD)
 }
 
 fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
     let (file, table) = retabled(bytes)?;
+    if let Some(loaded) = at_once(&file, &table, budget.min(AT_ONCE)) {
+        return Some(Prepared::Read(Box::new(loaded.ok()?)));
+    }
     let known = streams(&file, &table, budget)?;
     if known.held > budget {
         return Some(Prepared::Large);
@@ -110,9 +121,75 @@ fn prepare_within(bytes: &[u8], budget: u64) -> Option<Prepared> {
     });
     let _ = Document::load_mem_with_options(&file, LoadOptions::with_filter(count));
     Some(if COUNT.take().held <= budget {
-        Prepared::Read(file)
+        Prepared::Read(Box::new(Document::load_mem(&file).ok()?))
     } else {
         Prepared::Large
+    })
+}
+
+/// The file as the library loads it, if that takes no more than `budget` and
+/// no length stands in an object stream. The filter sees each object before
+/// the library unpacks it, and those of object streams once more. So nothing
+/// is counted less here than by [count] before the library loads the file.
+fn at_once(
+    file: &[u8],
+    table: &BTreeMap<u32, XrefEntry>,
+    budget: u64,
+) -> Option<Result<Document, pdf_extract::Error>> {
+    if packed_length(file, table) {
+        return None;
+    }
+    COUNT.set(Count {
+        budget,
+        file: file.len() as u64,
+        ..Count::default()
+    });
+    let loaded = Document::load_mem_with_options(file, LoadOptions::with_filter(keep));
+    (COUNT.take().held <= budget).then_some(loaded)
+}
+
+/// Count an object, and keep it while all fit. The library asks for a stream
+/// only whether to keep it. Any other object can stand in an object stream,
+/// and then it takes the one that it is given.
+fn keep(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
+    count(id, object);
+    COUNT
+        .with_borrow(|known| known.held <= known.budget)
+        .then(|| match object {
+            Object::Stream(_) => (id, Object::Null),
+            object => (id, object.clone()),
+        })
+}
+
+/// Whether the length of some stream can stand in an object stream: the name
+/// `Length`, also with escaped letters, and the number of such an object.
+fn packed_length(file: &[u8], table: &BTreeMap<u32, XrefEntry>) -> bool {
+    let hex = |digit: u8| (digit as char).to_digit(16);
+    memchr::memchr_iter(b'/', file).any(|at| {
+        let mut rest = &file[at + 1..];
+        for &letter in b"Length" {
+            rest = match *rest {
+                [first, ref rest @ ..] if first == letter => rest,
+                [b'#', high, low, ref rest @ ..]
+                    if hex(high).zip(hex(low))
+                        == Some((u32::from(letter >> 4), u32::from(letter & 15))) =>
+                {
+                    rest
+                }
+                _ => return false,
+            };
+        }
+        // Another name, such as `Length1`.
+        if rest.first().is_some_and(|&byte| regular(byte)) {
+            return false;
+        }
+        let rest = &rest[space(rest)..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        let number = std::str::from_utf8(&rest[..digits]).ok();
+        let entry = number.and_then(|number| table.get(&number.parse().ok()?));
+        let after = &rest[digits..];
+        matches!(entry, Some(XrefEntry::Compressed { .. }))
+            && after.get(space(after)).is_some_and(u8::is_ascii_digit)
     })
 }
 
@@ -717,10 +794,10 @@ mod tests {
 
     /// The text of the first page, as the second reader reads the file.
     fn text(file: &[u8]) -> String {
-        let Some(Prepared::Read(file)) = prepare(file) else {
+        let Some(Prepared::Read(doc)) = prepare(file) else {
             panic!("the file is not read");
         };
-        Second::new(&file).unwrap().whole(0).unwrap()
+        Second::of(*doc).unwrap().whole(0).unwrap()
     }
 
     /// An entry of a cross-reference stream: number, type and two fields.
@@ -776,6 +853,64 @@ mod tests {
             assert_eq!(fits(&file), Some(true));
             assert_eq!(fits_within(&file, 1 << 20), Some(false));
             assert!(text(&file).contains("Rainfall by month"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_counted_while_it_is_loaded_has_all_objects() {
+        let list = nulls(1000);
+        let parts: [&[u8]; 3] = [b"<</A[(b)/C 1.5]/D 3 0 R>>", list.as_slice(), b"(x)"];
+        // Two numbers name one place. Some objects are not in the table.
+        let held = objects(&parts, 2);
+        let named = [(1000, 6, 0), (1001, 6, 1), (2001, 6, 4)];
+        let modern = modern(&[page(), vec![held.clone()]].concat(), &named);
+        for bytes in [file(&[held]), file(&[]), modern] {
+            let (file, table) = retabled(&bytes).unwrap();
+            let doc = at_once(&file, &table, AT_ONCE).unwrap().unwrap();
+            let whole = Document::load_mem(&file).unwrap();
+            assert_eq!(
+                (&doc.objects, &doc.trailer),
+                (&whole.objects, &whole.trailer)
+            );
+            assert_eq!(doc.max_id, whole.max_id);
+            // With less room the file is counted before the library loads it.
+            assert!(at_once(&file, &table, 1 << 10).is_none());
+        }
+    }
+
+    #[test]
+    fn a_length_in_an_object_stream_is_found_in_the_file() {
+        let packed = XrefEntry::Compressed {
+            container: 6,
+            index: 0,
+        };
+        let alone = XrefEntry::Normal {
+            offset: 9,
+            generation: 0,
+        };
+        let table = BTreeMap::from([(12, packed), (13, alone)]);
+        let found =
+            |text: &str| packed_length(format!("x/Length1 12 0 R/N 1{text}").as_bytes(), &table);
+        for length in [
+            "Length 12 0 R",
+            "Length\n12 0 R",
+            "L#65n#67th%c\n12 %c\r0 R",
+            "Length 12 0",
+        ] {
+            assert!(found(&format!("/{length}>>")), "{length}");
+        }
+        for length in [
+            "Length 12",
+            "Length 13 0 R",
+            "Length 14 0 R",
+            "Length1 12 0 R",
+            "Len#67t 12 0 R",
+            "Length#20 12 0 R",
+            "Length",
+            "Lengt",
+        ] {
+            assert!(!found(&format!("/{length}>>")), "{length}");
+            assert!(!found(&format!("/{length}")), "{length}");
         }
     }
 

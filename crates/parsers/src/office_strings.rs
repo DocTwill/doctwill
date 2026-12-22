@@ -19,11 +19,7 @@ struct Prefix {
 /// The value reader accepts a second body after the end of the table,
 /// or an unmatched string element. Read to EOF even when every visible
 /// cell happened to resolve. The optional counts are often stale.
-pub(super) fn damaged(
-    zip: &mut ZipArchive<Cursor<&[u8]>>,
-    bytes: &[u8],
-    part: &str,
-) -> Result<bool> {
+pub(super) fn damaged(zip: &mut super::joined::Zip<'_>, bytes: &[u8], part: &str) -> Result<bool> {
     let Ok(file) = zip.by_name(part) else {
         return Ok(false);
     };
@@ -178,7 +174,9 @@ fn prefix(body: &str) -> Result<Option<Prefix>> {
     loop {
         cancel::check()?;
         let event = match reader.read_event() {
-            Ok(Event::Eof) | Err(quick_xml::Error::Syntax(_)) => break,
+            Ok(Event::Eof) | Err(quick_xml::Error::Syntax(_) | quick_xml::Error::IllFormed(_)) => {
+                break;
+            }
             Ok(Event::DocType(_)) | Err(_) => return Ok(None),
             Ok(event) => event,
         };

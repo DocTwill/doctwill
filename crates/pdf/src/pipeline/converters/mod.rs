@@ -11,28 +11,27 @@
 //! - [`PlainTextConverter`]: Convert to plain text
 mod lists;
 mod markdown;
+mod marks;
 mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use doctwill_core::titles::{caption, caption_number};
+pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use sections::{caption, depth, numbered_title, Items, Look};
+pub use marks::{list_sign, may_mark, tick_box};
+pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
 
-/// Bullet glyphs commonly used as list markers in PDFs.
-const BULLET_CHARS: &[char] = &[
-    '►', '•', '▪', '▸', '‣', '◦', '●', '■', '◆', '○', '□', '❍', '❖', '✓', '✔', '➢', '➤', '\x7f',
-];
-
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
     let t = text.trim();
     let mut chars = t.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if BULLET_CHARS.contains(&c))
+    matches!((chars.next(), chars.next()), (Some(c), None) if c == '\x7f' || list_sign(c))
 }
 
 /// Whether `text` begins with a bullet glyph (inline bullet + body).
@@ -40,7 +39,7 @@ pub(crate) fn starts_with_bullet(text: &str) -> bool {
     text.trim_start()
         .chars()
         .next()
-        .is_some_and(|c| BULLET_CHARS.contains(&c))
+        .is_some_and(|c| c == '\x7f' || list_sign(c))
 }
 
 /// Parse an ordered-list marker (`1.`, `a)`, `iv.`) at the start of `text`,
@@ -356,6 +355,21 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
     !head.is_empty()
         && head.chars().next().is_some_and(|c| c.is_ascii_digit())
         && head.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Whether a run is the raised number of a note and the next one its text: the
+/// number is no part of the first word. The letters behind the number of an
+/// isotope, as in ¹³C, are fewer.
+pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
+    let (em, number) = (current.font_size, prev.text.trim());
+    let height = prev.bbox.y - current.bbox.y;
+    let letter = |c: &char| c.is_alphabetic() && !is_cjk_char(*c);
+    prev.font_size < em * 0.88
+        && height > em * 0.1
+        && height < em
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+        && current.text.chars().take(3).filter(letter).count() == 3
 }
 
 /// True when a run reads as a piece of a sentence rather than a title.

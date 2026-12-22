@@ -1,0 +1,721 @@
+//! Where the shapes of a slide stand on it, and which of them nobody sees.
+//!
+//! A placeholder takes its place from the layout or the master, and the members of a group count in
+//! the space of their group. With both resolved it can be told which shapes stand wholly beside the
+//! slide, and which texts lie wholly under an opaque picture or box: an old version, the prompts of a
+//! template, what somebody parked beside the slide. What an animation names can come to show.
+use super::{
+    package::{self, Package},
+    slides::{Kind, Shape, scan},
+    xml::Tags,
+};
+use crate::{
+    picture_signs::{File, LEAST, Picture},
+    pictures,
+    sheet_media::links,
+};
+use doctwill_core::{Format, Limits};
+use quick_xml::events::Event;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::Read,
+    rc::Rc,
+};
+
+/// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
+/// by hand differ by less than the rest.
+const WHOLE: f64 = 0.99;
+/// How many times higher or wider than its frame the words have to be that hang out of it. They are
+/// measured by rule of thumb.
+const HANGING: f64 = 1.5;
+/// How much of a title has to lie behind other words for them to stand in its place.
+const REPLACED: f64 = 0.5;
+/// How many covers of a slide are looked at: the largest ones, and those on top.
+const COVERS: usize = 256;
+/// How many times the largest picture that the limits allow is looked through in one deck.
+const PICTURES: u64 = 4;
+
+/// What a shape lays over the ones below it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) enum Cover {
+    #[default]
+    Nothing,
+    Colour,
+    /// The relationship of the picture.
+    Picture(String),
+}
+
+impl Cover {
+    fn pictured(&self) -> bool {
+        matches!(self, Self::Picture(_))
+    }
+}
+
+/// The kinds of placeholders that take their place from one another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Family {
+    Title,
+    Body,
+    Head,
+    Foot,
+    Date,
+    Number,
+}
+
+impl Family {
+    pub fn of(kind: Option<&str>) -> Self {
+        match kind {
+            Some("title" | "ctrTitle") => Self::Title,
+            Some("hdr") => Self::Head,
+            Some("ftr") => Self::Foot,
+            Some("dt") => Self::Date,
+            Some("sldNum") => Self::Number,
+            _ => Self::Body,
+        }
+    }
+}
+
+/// What a slide takes from a placeholder of its layout or master.
+#[derive(Clone, Copy)]
+struct Holder {
+    place: Option<[i64; 4]>,
+    turn: (i64, bool, bool),
+    square: Option<bool>,
+}
+
+/// The placeholders of a layout or a master that something can ask for: the first one with each number
+/// and the first one of each family. A file can have many thousands, and as many shapes that ask.
+#[derive(Default)]
+struct Holders {
+    numbers: HashMap<u32, Holder>,
+    families: [Option<Holder>; 6],
+    /// Those of the master, which any number of layouts share.
+    master: Option<Rc<Holders>>,
+}
+
+/// Where a shape shows on the slide: its left, top, right and bottom.
+#[derive(Clone, Copy)]
+struct Spot {
+    sides: [f64; 4],
+    upright: bool,
+    /// Its left, top, width and height, and the space that they count in.
+    place: [f64; 4],
+    space: Space,
+}
+
+impl Spot {
+    fn area(&self) -> f64 {
+        let [left, top, right, bottom] = self.sides;
+        (right - left).max(0.0) * (bottom - top).max(0.0)
+    }
+
+    /// The share of the slide that it takes.
+    fn share(&self, [width, height]: [f64; 2]) -> f64 {
+        let slide = Space::SLIDE.spot([0.0, 0.0, width, height]);
+        slide.under(self)
+    }
+
+    /// The share of it that another one covers.
+    fn under(&self, other: &Self) -> f64 {
+        let ([a, b, c, d], [p, q, r, s]) = (self.sides, other.sides);
+        let shared = (c.min(r) - a.max(p)).max(0.0) * (d.min(s) - b.max(q)).max(0.0);
+        shared / self.area().max(1.0)
+    }
+
+    fn beside(&self, [width, height]: [f64; 2]) -> bool {
+        let [left, top, right, bottom] = self.sides;
+        left >= width || top >= height || right <= 0.0 && left < 0.0 || bottom <= 0.0 && top < 0.0
+    }
+
+    /// The spot with the room that its words take. A frame stays small when somebody writes more into it
+    /// or a program does not measure it, and the words show below it, above it or beside it, as they are
+    /// aligned. Each of these counts here.
+    fn reach(&self, words: &Words) -> Self {
+        let [x, y, width, height] = self.place;
+        let [a, b, c, d, ..] = self.space.0;
+        // Letters keep their size in a group that is drawn smaller.
+        let (across, down) = (a.hypot(b).max(1e-9), c.hypot(d).max(1e-9));
+        let [wide, high] = words.room(width * across);
+        let more = |needs: f64, has: f64| {
+            if needs > has * HANGING {
+                needs - has
+            } else {
+                0.0
+            }
+        };
+        let (wide, high) = (more(wide / across, width), more(high / down, height));
+        let place = [x - wide, y - high, width + 2.0 * wide, height + 2.0 * high];
+        self.space.spot(place)
+    }
+}
+
+/// How much room the words of a shape need at least.
+#[derive(Default)]
+struct Words {
+    /// How long they are in one line.
+    long: f64,
+    letters: f64,
+    rows: f64,
+    /// Whether a row goes on beyond the frame instead of a new one.
+    open: bool,
+}
+
+impl Words {
+    /// Count them in the markup of a shape. `usual` is the size of letters that nothing else is said of, in
+    /// hundredths of a point. The rows of a table are at least one line high.
+    fn count(shape: &str, usual: f64) -> Self {
+        let mut tags = Tags::new(shape, false);
+        let (mut words, mut table) = (Self::default(), 0.0);
+        let (mut size, mut text, mut fresh, mut begun) = (usual, false, false, false);
+        while let Ok(event) = tags.read_event() {
+            match event {
+                Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
+                    // What stands in the shape counts for itself.
+                    "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp" => {
+                        if std::mem::replace(&mut begun, true) {
+                            break;
+                        }
+                    }
+                    "bodyPr" => {
+                        let wrap = tag.try_get_attribute("wrap").ok().flatten();
+                        words.open = wrap.is_some_and(|wrap| &*wrap.value == "none");
+                    }
+                    "tr" => table += 1.0,
+                    "p" | "br" => fresh = true,
+                    "r" | "fld" => size = usual,
+                    "rPr" => {
+                        let own = tag.try_get_attribute("sz").ok().flatten();
+                        let own = own.and_then(|own| own.value.trim().parse().ok());
+                        size = own.filter(|own| *own > 0.0).unwrap_or(size);
+                    }
+                    "t" => text = true,
+                    _ => {}
+                },
+                Event::End(tag) if tag.local_name().as_ref() == "t" => text = false,
+                Event::Text(own) if text && !own.trim().is_empty() => {
+                    words.rows += f64::from(u8::from(std::mem::take(&mut fresh)));
+                    // A letter is about half as wide as it is high, and one of East Asia as wide.
+                    let half = |c: char| if c < '\u{1100}' { 1.0 } else { 2.0 };
+                    let halves: f64 = own.chars().map(half).sum();
+                    words.letters += halves;
+                    words.long += halves * size / 2.0;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if table > 0.0 {
+            words = Self {
+                long: usual,
+                letters: 2.0,
+                rows: table,
+                open: true,
+            };
+        }
+        words
+    }
+
+    /// The width and the height that they need in a frame of this width.
+    fn room(&self, width: f64) -> [f64; 2] {
+        /// English Metric Units in a hundredth of a point.
+        const POINT: f64 = 127.0;
+        let size = 2.0 * self.long / self.letters.max(1.0) * POINT;
+        let long = self.long * POINT;
+        let rows = self.rows.max(1.0);
+        match self.open {
+            true => [long / rows, rows * size * 1.2],
+            false => [0.0, rows.max(long / width.max(1.0)) * size * 1.2],
+        }
+    }
+}
+
+/// How the places in a group come to the slide: `x' = a x + c y + e`, `y' = b x + d y + f`.
+#[derive(Clone, Copy)]
+struct Space([f64; 6]);
+
+impl Space {
+    const SLIDE: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    fn point(&self, x: f64, y: f64) -> [f64; 2] {
+        let [a, b, c, d, e, f] = self.0;
+        [a * x + c * y + e, b * x + d * y + f]
+    }
+
+    /// This one after `first`.
+    fn after(&self, first: Self) -> Self {
+        let [a, b, c, d, ..] = self.0;
+        let [p, q, r, s, t, u] = first.0;
+        let [e, f] = self.point(t, u);
+        Self([
+            a * p + c * q,
+            b * p + d * q,
+            a * r + c * s,
+            b * r + d * s,
+            e,
+            f,
+        ])
+    }
+
+    /// A turn about the middle of a frame that is mirrored first.
+    fn turned((angle, across, over): (i64, bool, bool), [x, y, width, height]: [f64; 4]) -> Self {
+        if angle == 0 && !across && !over {
+            return Self::SLIDE;
+        }
+        let (sin, cos) = (angle as f64 / 60_000.0).to_radians().sin_cos();
+        let sign = |mirrored: bool| if mirrored { -1.0 } else { 1.0 };
+        let [a, b] = [cos, sin].map(|part| part * sign(across));
+        let [c, d] = [-sin, cos].map(|part| part * sign(over));
+        let (x, y) = (x + width / 2.0, y + height / 2.0);
+        Self([a, b, c, d, x - a * x - c * y, y - b * x - d * y])
+    }
+
+    /// The space of a group with this frame, whose members count in `inner`.
+    fn group(frame: [f64; 4], inner: [f64; 4]) -> Self {
+        let scale = |own: f64, counted: f64| if counted > 0.0 { own / counted } else { 1.0 };
+        let (across, down) = (scale(frame[2], inner[2]), scale(frame[3], inner[3]));
+        let (x, y) = (frame[0] - inner[0] * across, frame[1] - inner[1] * down);
+        Self([across, 0.0, 0.0, down, x, y])
+    }
+
+    fn spot(&self, [x, y, width, height]: [f64; 4]) -> Spot {
+        let corners = [
+            self.point(x, y),
+            self.point(x + width, y),
+            self.point(x, y + height),
+            self.point(x + width, y + height),
+        ];
+        let side = |at: usize, pick: fn(f64, f64) -> f64| {
+            corners
+                .iter()
+                .map(|corner| corner[at])
+                .fold(corners[0][at], pick)
+        };
+        let [a, b, c, d, ..] = self.0;
+        Spot {
+            sides: [
+                side(0, f64::min),
+                side(1, f64::min),
+                side(0, f64::max),
+                side(1, f64::max),
+            ],
+            upright: a > 0.0 && d > 0.0 && b.abs() < a / 1000.0 && c.abs() < d / 1000.0,
+            place: [x, y, width, height],
+            space: *self,
+        }
+    }
+}
+
+/// What the slides of a deck share.
+pub(super) struct Scene {
+    /// The slide in hand, the placeholders of its layout, and its pictures by their relationships.
+    part: String,
+    layout: Option<Rc<Holders>>,
+    images: Option<BTreeMap<String, String>>,
+    size: Option<Option<[f64; 2]>>,
+    /// The placeholders of the layouts and masters that were read.
+    holders: HashMap<String, Rc<Holders>>,
+    opaque: HashMap<String, bool>,
+    /// The pixels that may still be looked through.
+    pixels: u64,
+    limits: Limits,
+    /// The pictures that show on each slide.
+    pub pictures: HashMap<String, Vec<Picture>>,
+}
+
+impl Scene {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            part: String::new(),
+            layout: None,
+            images: None,
+            size: None,
+            holders: HashMap::new(),
+            opaque: HashMap::new(),
+            pixels: limits.max_pixels.saturating_mul(PICTURES),
+            limits,
+            pictures: HashMap::new(),
+        }
+    }
+
+    /// Take the next slide in hand.
+    pub fn enter(&mut self, part: &str) {
+        part.clone_into(&mut self.part);
+        (self.layout, self.images) = (None, None);
+    }
+
+    /// Look at the slide in hand: which of its shapes nobody sees, and which boxes a picture fills, by
+    /// their place in `shapes`. Its pictures are kept.
+    pub fn look(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+    ) -> [Vec<usize>; 2] {
+        let Some(size) = *self.size.get_or_insert_with(|| slide_size(package)) else {
+            return Default::default();
+        };
+        let spots = self.spots(package, shapes);
+        let gone = self.unseen(package, xml, shapes, &spots, size);
+        let mut filled = Vec::new();
+        let mut pictures = Vec::new();
+        for (at, (shape, spot)) in shapes.iter().zip(&spots).enumerate() {
+            // The picture of an embedded object stands in its frame.
+            let fill = shape.kind == Kind::Text && !shape.filled && shape.cover.pictured();
+            if !fill && !matches!(shape.kind, Kind::Picture | Kind::Other) || gone.contains(&at) {
+                continue;
+            }
+            let (Some(id), Some(spot)) = (shape.id, spot) else {
+                continue;
+            };
+            let share = spot.share(size);
+            if fill && share >= LEAST {
+                filled.push(at);
+            }
+            let file = self.file(package, shape);
+            pictures.push(Picture { id, share, file });
+        }
+        if !pictures.is_empty() {
+            self.pictures.insert(self.part.clone(), pictures);
+        }
+        [gone.into_iter().collect(), filled]
+    }
+
+    /// The file of the picture in a shape.
+    fn file(&mut self, package: &mut Package<'_>, shape: &Shape) -> Option<File> {
+        let Cover::Picture(id) = &shape.cover else {
+            return None;
+        };
+        let part = self.image(package, id)?;
+        let at = package.index_for_name(&part)?;
+        let file = package.zip.by_index_raw(at).ok()?;
+        Some((file.crc32(), file.size()))
+    }
+
+    /// The part that a relationship of the slide in hand names.
+    fn image(&mut self, package: &mut Package<'_>, id: &str) -> Option<String> {
+        let files = self.images.get_or_insert_with(|| {
+            links(&mut package.zip, &self.part, "image").unwrap_or_default()
+        });
+        files.get(id).cloned()
+    }
+
+    fn unseen(
+        &mut self,
+        package: &mut Package<'_>,
+        xml: &str,
+        shapes: &[Shape],
+        spots: &[Option<Spot>],
+        size: [f64; 2],
+    ) -> BTreeSet<usize> {
+        let Some(moving) = moving(xml, shapes) else {
+            return BTreeSet::new();
+        };
+        let still = |at: usize| !moving[at] && shapes[at].kind != Kind::Group;
+        // A line or a box without words says nothing, wherever it stands.
+        let speaks =
+            |shape: &Shape| shape.filled || matches!(shape.kind, Kind::Picture | Kind::Other);
+        // Few shapes come so far that their words are counted. PowerPoint sets a foot small.
+        let reach = |at: usize, spot: &Spot| {
+            use Family::{Date, Foot, Head, Number};
+            let shape = &shapes[at];
+            let foot = matches!(shape.holder, Some((Head | Foot | Date | Number, _)));
+            let usual = if foot { 1200.0 } else { 1800.0 };
+            spot.reach(&Words::count(&xml[shape.span.clone()], usual))
+        };
+        let mut gone = vec![false; shapes.len()];
+        for (at, spot) in spots.iter().enumerate() {
+            let beside = |spot: &Spot| {
+                spot.beside(size)
+                    && (shapes[at].kind == Kind::Picture || reach(at, spot).beside(size))
+            };
+            gone[at] = still(at) && speaks(&shapes[at]) && spot.as_ref().is_some_and(beside);
+        }
+        let mut covers: Vec<_> = (spots.iter().zip(shapes).enumerate())
+            .filter(|&(at, (_, shape))| still(at) && !gone[at] && !shape.clear)
+            .filter(|(_, (_, shape))| shape.cover != Cover::Nothing)
+            .filter_map(|(at, (spot, _))| Some((at, (*spot)?)))
+            .filter(|(_, spot)| spot.upright)
+            .collect();
+        if covers.len() > COVERS {
+            covers.sort_by_key(|(at, spot)| Reverse((spot.area() as u128, *at)));
+            covers.truncate(COVERS);
+        }
+        // A picture is opened when it lies on words, and once.
+        let mut solid = vec![None; covers.len()];
+        for (at, spot) in spots.iter().enumerate() {
+            let (Some(spot), true) = (spot, still(at) && !gone[at] && shapes[at].filled) else {
+                continue;
+            };
+            let mut words = None;
+            gone[at] = covers.iter().zip(&mut solid).any(|((over, cover), solid)| {
+                *over > at
+                    && spot.under(cover) >= WHOLE
+                    && words.get_or_insert_with(|| reach(at, spot)).under(cover) >= WHOLE
+                    && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over]))
+            });
+        }
+        self.keep_title(&mut gone, shapes, spots);
+        (0..shapes.len()).filter(|&at| gone[at]).collect()
+    }
+
+    /// People lay a picture over the title of a slide, or move the title beside it, to give the slide
+    /// a name that does not show. Such a title stays, unless another one shows or other words stand in
+    /// its place: then it is what the slide was called before.
+    fn keep_title(&self, gone: &mut [bool], shapes: &[Shape], spots: &[Option<Spot>]) {
+        let title = |at: usize| {
+            let holder = shapes[at].holder.map(|(family, _)| family);
+            shapes[at].filled && holder == Some(Family::Title)
+        };
+        if (0..shapes.len()).any(|at| title(at) && !gone[at]) {
+            return;
+        }
+        let Some(at) = (0..shapes.len()).find(|&at| title(at) && gone[at]) else {
+            return;
+        };
+        let replaced = spots[at].is_some_and(|spot| {
+            (at + 1..shapes.len()).any(|over| {
+                shapes[over].filled
+                    && !gone[over]
+                    && spots[over].is_some_and(|other| spot.under(&other) >= REPLACED)
+            })
+        });
+        gone[at] = replaced;
+    }
+
+    fn spots(&mut self, package: &mut Package<'_>, shapes: &[Shape]) -> Vec<Option<Spot>> {
+        let mut spots = Vec::with_capacity(shapes.len());
+        let mut spaces: Vec<Space> = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let around = shape.owner.and_then(|owner| spaces.get(owner));
+            let around = around.copied().unwrap_or(Space::SLIDE);
+            let (place, turn) = match (shape.place, shape.holder) {
+                (None, Some(own)) => {
+                    let holder = self.holder(package, own);
+                    let turn = holder.as_ref().map_or(shape.turn, |holder| holder.turn);
+                    (holder.and_then(|holder| holder.place), turn)
+                }
+                (place, _) => (place, shape.turn),
+            };
+            // Words hang out of a frame that has no height, and nobody knows how far.
+            let roomy = |[_, _, width, height]: &[i64; 4]| *width > 0 && *height > 0;
+            let place = place.filter(|place| shape.kind != Kind::Text || roomy(place));
+            let place = place.map(|place| place.map(|side| side as f64));
+            let own = place.map(|place| around.after(Space::turned(turn, place)));
+            spots.push(place.zip(own).map(|(place, own)| own.spot(place)));
+            spaces.push(match (shape.kind, place, own) {
+                (Kind::Group, Some(place), Some(own)) => {
+                    let inner = shape.inner.map(|inner| inner.map(|side| side as f64));
+                    own.after(Space::group(place, inner.unwrap_or(place)))
+                }
+                _ => around,
+            });
+        }
+        spots
+    }
+
+    /// Whether the outline of a shape is a rectangle. A placeholder can take it from its layout. A
+    /// picture without one is a rectangle, a box without one does not show.
+    fn square(&mut self, package: &mut Package<'_>, shape: &Shape) -> bool {
+        let given = shape.square.or_else(|| {
+            let holder = self.holder(package, shape.holder?)?;
+            holder.square
+        });
+        given.unwrap_or(shape.kind == Kind::Picture || shape.holder.is_some())
+    }
+
+    fn hides(&mut self, package: &mut Package<'_>, shape: &Shape) -> bool {
+        if !self.square(package, shape) {
+            return false;
+        }
+        let id = match &shape.cover {
+            Cover::Nothing => return false,
+            Cover::Colour => return true,
+            Cover::Picture(id) => id,
+        };
+        let Some(file) = self.image(package, id) else {
+            return false;
+        };
+        if let Some(&known) = self.opaque.get(&file) {
+            return known;
+        }
+        let answer = self.opaque(package, &file).unwrap_or(false);
+        self.opaque.insert(file, answer);
+        answer
+    }
+
+    /// Whether a picture lets nothing through. One that cannot be read shows nothing, and the ground of
+    /// a drawing is open.
+    fn opaque(&mut self, package: &mut Package<'_>, part: &str) -> Option<bool> {
+        let most = self.limits.max_media_bytes as u64;
+        let file = package.zip.by_name(part).ok()?;
+        if file.size() > most || self.pixels == 0 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(most).read_to_end(&mut bytes).ok()?;
+        use Format::*;
+        if !matches!(
+            pictures::identify(&bytes)?,
+            Png | Jpeg | Bmp | Dib | Gif | Tiff | Webp
+        ) {
+            return None;
+        }
+        let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
+        let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
+        self.pixels = self.pixels.saturating_sub(pixels);
+        // The points are looked at where they are. A copy of them can be larger than the file.
+        use image::DynamicImage::*;
+        Some(!match &page.image {
+            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
+            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
+            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
+            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
+            other => other.color().has_alpha(),
+        })
+    }
+
+    /// The placeholder of the layout that one of the slide stands for, or that of the master.
+    fn holder(
+        &mut self,
+        package: &mut Package<'_>,
+        (family, number): (Family, Option<u32>),
+    ) -> Option<Holder> {
+        let layout = match &self.layout {
+            Some(known) => known.clone(),
+            None => {
+                let layout = links(&mut package.zip, &self.part, "slideLayout").ok();
+                let layout = layout.and_then(|links| links.into_values().next());
+                let holders = layout.map(|layout| self.held(package, layout, "slideMaster"));
+                self.layout.insert(holders.unwrap_or_default()).clone()
+            }
+        };
+        let alike = |of: &Holders| of.families[family as usize];
+        let found = number.and_then(|own| layout.numbers.get(&own).copied());
+        let found = found.or_else(|| alike(&layout).filter(|_| number.is_none_or(|own| own == 0)));
+        found.or_else(|| alike(layout.master.as_deref()?))
+    }
+
+    /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
+    /// places from. A part that cannot be read gives none, and it is for others to say so.
+    fn held(&mut self, package: &mut Package<'_>, part: String, above: &str) -> Rc<Holders> {
+        if let Some(known) = self.holders.get(&part) {
+            return known.clone();
+        }
+        let mut own = Holders::default();
+        if above == "slideMaster" {
+            let master = links(&mut package.zip, &part, above).ok();
+            let master = master.and_then(|links| links.into_values().next());
+            own.master = master.map(|master| self.held(package, master, ""));
+        }
+        let state = (package.broken, package.transcode);
+        let xml = package::text(package, &part);
+        (package.broken, package.transcode) = state;
+        let xml = xml.ok().flatten().unwrap_or_default();
+        let shapes = scan(&xml).map_or_else(|_| Vec::new(), |(found, _)| found.shapes);
+        for shape in shapes {
+            let Some((family, number)) = shape.holder else {
+                continue;
+            };
+            let mut holder = Holder {
+                place: shape.place,
+                turn: shape.turn,
+                square: shape.square,
+            };
+            let master = own.master.as_ref();
+            if let Some(same) = master.and_then(|master| master.families[family as usize]) {
+                holder.square = holder.square.or(same.square);
+                if holder.place.is_none() {
+                    (holder.place, holder.turn) = (same.place, same.turn);
+                }
+            }
+            if let Some(number) = number {
+                own.numbers.entry(number).or_insert(holder);
+            }
+            own.families[family as usize].get_or_insert(holder);
+        }
+        let own = Rc::new(own);
+        self.holders.insert(part, own.clone());
+        own
+    }
+}
+
+/// The width and the height of the slides.
+fn slide_size(package: &mut Package<'_>) -> Option<[f64; 2]> {
+    let xml = crate::tree::text(&mut package.zip, "ppt/presentation.xml").ok()?;
+    let mut tags = Tags::new(&xml, false);
+    loop {
+        match tags.read_event().ok()? {
+            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == "sldSz" => {
+                let side = |key: &str| -> Option<f64> {
+                    let value = tag.try_get_attribute(key).ok().flatten()?.value;
+                    value.trim().parse().ok().filter(|side| *side > 0.0)
+                };
+                return Some([side("cx")?, side("cy")?]);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Which shapes an animation names, by themselves or by a group around them. `None` when it names one
+/// in a way that nobody knows.
+fn moving(xml: &str, shapes: &[Shape]) -> Option<Vec<bool>> {
+    const NAMED: &str = "spid=";
+    let mut ids = HashSet::new();
+    for at in memchr::memmem::find_iter(xml.as_bytes(), NAMED) {
+        let value = &xml[at + NAMED.len()..];
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let value = value[1..].split(quote).next()?.trim();
+        // An embedded object names its picture in the older markup.
+        if !value.starts_with("_x") {
+            ids.insert(value.parse::<u32>().ok()?);
+        }
+    }
+    let mut moving: Vec<bool> = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        let own = shape.id.is_some_and(|id| ids.contains(&id));
+        let around = shape
+            .owner
+            .is_some_and(|owner| moving.get(owner) == Some(&true));
+        moving.push(own || around);
+    }
+    Some(moving)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_member_of_a_turned_and_scaled_group_stands_where_it_shows() {
+        // A group at (100, 100), twice as large as its members count, turned by a quarter.
+        let frame = [100.0, 100.0, 200.0, 100.0];
+        let quarter = Space::turned((5_400_000, false, false), frame);
+        let space = quarter.after(Space::group(frame, [0.0, 0.0, 100.0, 50.0]));
+        let spot = space.spot([0.0, 0.0, 10.0, 10.0]);
+        let sides = spot.sides.map(f64::round);
+        assert_eq!((sides, spot.upright), ([230.0, 50.0, 250.0, 70.0], false));
+        // Mirrored, the first member stands on the right.
+        let mirror = Space::turned((0, true, false), frame);
+        let space = mirror.after(Space::group(frame, [0.0, 0.0, 100.0, 50.0]));
+        let sides = space.spot([0.0, 0.0, 10.0, 10.0]).sides.map(f64::round);
+        assert_eq!(sides, [280.0, 100.0, 300.0, 120.0]);
+    }
+
+    #[test]
+    fn a_frame_of_no_size_in_the_corner_is_on_the_slide() {
+        let beside = |sides| {
+            let [x, y, right, bottom]: [f64; 4] = sides;
+            let place = [x, y, right - x, bottom - y];
+            Space::SLIDE.spot(place).beside([100.0, 50.0])
+        };
+        assert!(!beside([0.0, 0.0, 0.0, 0.0]));
+        assert!(!beside([-10.0, 0.0, 1.0, 10.0]));
+        assert!(beside([-10.0, 0.0, 0.0, 10.0]));
+        assert!(beside([100.0, 0.0, 120.0, 10.0]));
+        assert!(beside([0.0, 50.0, 10.0, 60.0]));
+        assert!(beside([0.0, -20.0, 10.0, -1.0]));
+    }
+}
