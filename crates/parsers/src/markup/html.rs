@@ -6,7 +6,11 @@ use super::{
     xhtml,
 };
 use crate::services::Session;
-use doctwill_core::{Builder, Error, Format, Kind, Limits, Result, Source, invalid, scripts};
+use doctwill_core::{
+    Builder, Error, Format, Kind, Limits, Result, Source, invalid,
+    marks::{Place, markdown},
+    scripts,
+};
 use htmd::{
     Element, HtmlToMarkdown,
     element_handler::{HandlerResult, Handlers},
@@ -138,7 +142,7 @@ fn wrapper(found: &Written, handlers: &dyn Handlers, el: &Element) -> Option<Han
                     } else {
                         body.push(' ');
                     }
-                    body.push_str(&label);
+                    body.push_str(&markdown(&label, Place::Inside));
                 }
             }
         }
@@ -629,7 +633,7 @@ impl Page {
                         if let Some(alt) = &image.alternative
                             && !read
                         {
-                            out.block(alt, Kind::Text, source, None)?;
+                            out.prose(alt, Kind::Text, source, None)?;
                         }
                     }
                     continue;
