@@ -51,3 +51,17 @@ def test_words_below_each_other_are_no_columns_of_contents(tmp_path, numbers):
     # "The" stands at the beginning of each entry, and so do the second words.
     lines = [entry(title, number) for title, number in zip(TITLES, numbers)]
     assert page(tmp_path, lines) == lines
+
+
+SECTIONS = ["Mills", "Dams", "Floods", "Ovens", "Bread", "Boats", "Nets", "Roofs", "Barns", "Wells", "Roads", "Tolls"]
+
+
+def test_two_columns_of_contents_are_read_one_after_the_other(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    entries = [entry(title, 3 * i, 200) for i, title in enumerate(SECTIONS, 1)]
+    for x, column in ((60, entries[:6]), (330, entries[6:])):
+        for i, line in enumerate(column):
+            canvas.drawString(x, 700 - 14 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == entries

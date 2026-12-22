@@ -69,6 +69,22 @@ impl Row {
     }
 }
 
+/// Where the values of a line begin that stand behind a row of leaders with words before it. More
+/// than one are entries that run on, or those of two columns.
+pub fn values(line: &str) -> impl Iterator<Item = usize> + '_ {
+    let (mut row, mut title) = (Row::default(), false);
+    line.char_indices().filter_map(move |(at, c)| {
+        let word = c.is_alphanumeric();
+        let value = title && word && row.whole();
+        title |= word;
+        // A bracket or the sign of a currency can stand before the value.
+        if word || !row.whole() {
+            row.goes_on(c);
+        }
+        value.then_some(at)
+    })
+}
+
 /// The number of the page that an entry of a table of contents ends with, and the letters of its
 /// annex or chapter before it: nothing but leaders stands between the title and them. An amount
 /// ("1,204", "3.50") is a value and no page. A roman number has no value here.
@@ -116,7 +132,34 @@ pub fn listed<T: AsRef<str>>(lines: impl Iterator<Item = T>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{entry, leaders, listed};
+    use super::{entry, leaders, listed, values};
+
+    #[test]
+    fn values_stand_behind_leaders() {
+        for (text, want) in [
+            ("The Flood ........ 12", &["12"][..]),
+            (
+                "The Flood ........ 12 The Mill . . . . . . 14 The Oven ……… 20",
+                &[
+                    "12 The Mill . . . . . . 14 The Oven ……… 20",
+                    "14 The Oven ……… 20",
+                    "20",
+                ],
+            ),
+            ("課題 ・・・・22", &["22"]),
+            (
+                "| Anna Miller ........ | (614) 682-6676 |",
+                &["614) 682-6676 |"],
+            ),
+            ("Name ________ Date ________", &["Date ________"]),
+            ("The Flood ........", &[]),
+            ("........ 12", &[]),
+            ("He went south. ... 1902", &[]),
+        ] {
+            let found: Vec<_> = values(text).map(|at| &text[at..]).collect();
+            assert_eq!(found, want, "{text}");
+        }
+    }
 
     #[test]
     fn the_numbers_of_contents_do_not_fall() {

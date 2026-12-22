@@ -34,6 +34,8 @@ mod arrange;
 pub(super) mod columns;
 #[path = "pdf_compose.rs"]
 mod compose;
+#[path = "pdf_contents.rs"]
+mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
 #[path = "pdf_figure.rs"]
