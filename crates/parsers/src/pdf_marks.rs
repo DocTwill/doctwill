@@ -372,10 +372,12 @@ impl<'p> Page<'p> {
             let indent = words.len() - words.trim_start_matches(' ').len();
             let inner = &words[indent..];
             let hashes = inner.bytes().take_while(|b| *b == b'#').count();
-            if start == 0
-                && level.is_some_and(|level| usize::from(level) == hashes)
-                && inner[hashes..].starts_with(' ')
-            {
+            // A block that begins with a heading can hold one more.
+            let title = match start {
+                0 => level.is_some_and(|level| usize::from(level) == hashes),
+                _ => level.is_some() && self.guarded && hashes > 0,
+            };
+            if title && inner[hashes..].starts_with(' ') {
                 from += indent + hashes + 1;
             } else if let Some(mark) = self.item(inner, listed) {
                 from += indent;
@@ -584,9 +586,10 @@ impl<'p> Page<'p> {
         }
         stars.retain(|star| !star.rows.is_empty());
         let (found, lost) = gaps.pairs(&all, &stars);
-        for (gap, star) in found {
-            let (i, pieces) = &gaps.all[gap];
-            lines[*i].1.shown(pieces, &star.rows);
+        for same in found.chunk_by(|a, b| a.0 == b.0) {
+            let (i, pieces) = &gaps.all[same[0].0];
+            let rows = same.iter().flat_map(|(_, star)| star.rows.iter().copied());
+            lines[*i].1.shown(pieces, &rows.collect::<Vec<_>>());
         }
         gaps.lost(&all, &lost, lines);
         for ((_, line), old) in lines.iter_mut().zip(old) {
@@ -602,7 +605,7 @@ impl<'p> Page<'p> {
     }
 }
 
-/// The stars of the page between two letters.
+/// The stars of a run between two letters.
 struct Star {
     /// The letters before them.
     at: usize,
@@ -634,7 +637,11 @@ fn shown(text: &str) -> (Vec<char>, Vec<Star>) {
                 count: from - start,
                 beside: [run[..start].chars().next_back(), run[from..].chars().next()],
             };
-            match stars.last_mut().filter(|star| star.at == all.len()) {
+            // The next run can be the next paragraph: `(*)` and `*Ann Lee`.
+            match stars[known..]
+                .last_mut()
+                .filter(|star| star.at == all.len())
+            {
                 Some(star) => star.rows.push(row),
                 None => stars.push(Star {
                     at: all.len(),
@@ -700,7 +707,7 @@ impl Gaps {
         }
     }
 
-    /// The place of each star of a page, as far as its letters tell one, and the stars without a place.
+    /// The places that have stars of the page, as far as the letters tell one, and the stars without a place.
     fn pairs<'s>(
         &self,
         all: &[char],
@@ -722,32 +729,34 @@ impl Gaps {
             both.entry((before, after)).or_default().push_back(gap);
         }
         let mut found = Vec::new();
-        let mut used = (vec![false; stars.len()], vec![false; self.all.len()]);
-        let mut take =
-            |used: &mut (Vec<bool>, Vec<bool>), n: usize, places: Option<&mut VecDeque<usize>>| {
-                let Some(places) = places else {
-                    return;
-                };
-                while places.front().is_some_and(|gap| used.1[*gap]) {
-                    places.pop_front();
-                }
-                let star = &stars[n];
-                let alike = |gap: usize| {
-                    let (before, after) = &self.beside[gap];
-                    let same = |(a, b): &(&char, &char)| a == b;
-                    let left = before.iter().rev().zip(all[..star.at].iter().rev());
-                    let right = after.iter().zip(&all[star.at..]);
-                    left.take_while(same).count() + right.take_while(same).count()
-                };
-                let places = places.iter().copied().filter(|gap| !used.1[*gap]);
-                let best = places
-                    .take(PLACES)
-                    .max_by_key(|&gap| (alike(gap), std::cmp::Reverse(gap)));
-                if let Some(gap) = best {
-                    (used.0[n], used.1[gap]) = (true, true);
-                    found.push((gap, star));
-                }
+        // Two runs can have stars between the same letters.
+        type Used = (Vec<bool>, Vec<Option<usize>>);
+        let mut used: Used = (vec![false; stars.len()], vec![None; self.all.len()]);
+        let mut take = |used: &mut Used, n: usize, places: Option<&mut VecDeque<usize>>| {
+            let Some(places) = places else {
+                return;
             };
+            let star = &stars[n];
+            let free = |gap: &usize| used.1[*gap].is_none_or(|at| at == star.at);
+            while places.front().is_some_and(|gap| !free(gap)) {
+                places.pop_front();
+            }
+            let alike = |gap: usize| {
+                let (before, after) = &self.beside[gap];
+                let same = |(a, b): &(&char, &char)| a == b;
+                let left = before.iter().rev().zip(all[..star.at].iter().rev());
+                let right = after.iter().zip(&all[star.at..]);
+                left.take_while(same).count() + right.take_while(same).count()
+            };
+            let places = places.iter().copied().filter(free);
+            let best = places
+                .take(PLACES)
+                .max_by_key(|&gap| (alike(gap), std::cmp::Reverse(gap)));
+            if let Some(gap) = best {
+                (used.0[n], used.1[gap]) = (true, Some(star.at));
+                found.push((gap, n));
+            }
+        };
         // First the places that both sides tell, then those at the start or the end of a text, which
         // have fewer letters beside them.
         for length in (0..=2 * NEAR).rev() {
@@ -782,7 +791,9 @@ impl Gaps {
         }
         let lost = stars.iter().zip(&used.0).filter(|(_, used)| !**used);
         let lost = lost.map(|(star, _)| star).collect();
-        (found, lost)
+        found.sort_unstable();
+        let found = found.into_iter().map(|(gap, n)| (gap, &stars[n]));
+        (found.collect(), lost)
     }
 
     /// A raised `1*` is often drawn behind the rest of its line, and has the letters of another place
@@ -1013,6 +1024,7 @@ impl<'t> Line<'t> {
                     }
                 }
                 Sort::Lead if !open.is_empty() => return false,
+                Sort::Break if self.heading && !open.is_empty() => return false,
                 Sort::Stars(shown) if *shown < range.len() => {
                     let row = range.start + shown..range.end;
                     let (begins, ends) = self.sides(&row);
@@ -1074,6 +1086,7 @@ impl<'t> Line<'t> {
                     }
                     last = Some(at);
                 }
+                Sort::Break if self.heading => last = None,
                 Sort::Stars(0) | Sort::Break => {}
                 Sort::Words if words.trim().is_empty() => {}
                 _ => last = None,
@@ -1124,6 +1137,23 @@ impl<'t> Line<'t> {
         if self.known {
             return None;
         }
+        let written = self.marked();
+        let text = written.as_ref().map_or(self.text, |(markdown, _)| markdown);
+        // Viewers see no table there, but programs that look for tables line by line do.
+        let bar = |line: &str| line.trim_start().starts_with('|');
+        if self.cell || self.fence == Some(true) || !text.split('\n').any(bar) {
+            return written;
+        }
+        let lines = text.split('\n').map(|line| match bar(line) {
+            true => line.replacen('|', "\\|", 1),
+            false => line.to_owned(),
+        });
+        let markdown = lines.collect::<Vec<_>>().join("\n");
+        let plain = written.map_or_else(|| self.text.to_owned(), |(_, plain)| plain);
+        Some((markdown, plain))
+    }
+
+    fn marked(&self) -> Option<(String, String)> {
         if self.fence == Some(true) {
             let text = self.bare();
             return (text != self.text).then(|| (text.clone(), text));
@@ -1133,8 +1163,7 @@ impl<'t> Line<'t> {
             false => (Place::Lines, |text| text),
         };
         let joints = self.joints();
-        let broken = self.heading && self.pieces.iter().any(|(sort, _)| *sort == Sort::Break);
-        if self.fence.is_none() && !self.changed && !broken && joints.is_empty() && self.right() {
+        if self.fence.is_none() && !self.changed && joints.is_empty() && self.right() {
             let own = self.pieces.iter().filter(|(sort, _)| match sort {
                 Sort::Words => false,
                 Sort::Stars(shown) => *shown == 0,
@@ -1161,7 +1190,8 @@ impl<'t> Line<'t> {
                 Sort::Close => Part::Close(words.into()),
                 Sort::Note => Part::Mark(words.into()),
                 Sort::Lead => Part::Lead(words.into()),
-                Sort::Break if self.heading => Part::Words(" ".into(), open.look()),
+                // A heading ends with its line.
+                Sort::Break if self.heading => Part::Lead(words.into()),
                 Sort::Break if self.fence.is_some() => Part::Mark("  \n".into()),
                 Sort::Break => Part::Mark(words.into()),
             });
@@ -1337,6 +1367,19 @@ mod tests {
 
     #[test]
     fn a_star_of_the_page_stays_a_star() {
+        // Between the letters of two lines stands a star of each.
+        let runs = [
+            "A second species (*)",
+            "*Ann Lee and **Bo Orr",
+            "One way (*)",
+            "*Ann Lee",
+        ];
+        let texts = [
+            "A second species (*)",
+            "*Ann Lee and **Bo Orr",
+            "One way (*) *Ann Lee",
+        ];
+        assert_eq!(blocks(&page(&runs, &texts, false)), texts);
         let read =
             |runs: &[&str], text: &str| blocks(&page(runs, &["Before", text], false))[1].to_owned();
         let runs = ["(15) = (12)*(13)*(14)", "Total"];
@@ -1453,9 +1496,11 @@ mod tests {
         );
         assert_eq!(read(&["```", "Text"], "```"), "\\`\\`\\`");
         // The converter puts a backslash before a bar and a number sign.
-        for (text, wanted) in [("| a | b", "| a | b"), ("# of units", "\\# of units")] {
-            let doc = page(&[text], &[&format!("\\{text}")], true);
-            assert_eq!(blocks(&doc), [wanted]);
+        for text in ["| a | b", "# of units"] {
+            let guarded = format!("\\{text}");
+            let doc = page(&[text], &[&guarded], true);
+            assert_eq!(blocks(&doc), [guarded]);
+            assert_eq!(doc.unescaped[&0], text);
         }
     }
 
@@ -1553,12 +1598,24 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_is_one_line() {
-        assert_eq!(ours("# A title\nof two lines"), "# A title of two lines");
-        assert_eq!(
-            ours("# **A title**\n**of two lines**"),
-            "# **A title of two lines**"
-        );
+    fn a_heading_ends_with_its_line() {
+        for (text, wanted) in [
+            ("# Safety\nThe team worked.", "# Safety\nThe team worked."),
+            (
+                "# **Safety\nThe team** worked.",
+                "# **Safety**\n**The team** worked.",
+            ),
+            (
+                "# [A](http://a.example)\n[B](http://a.example)",
+                "# [A](http://a.example)\n[B](http://a.example)",
+            ),
+        ] {
+            assert_eq!(ours(text), wanted);
+        }
+        // One more heading in the same block.
+        let text = "## Fair* of the town\n### In the *square";
+        let doc = page(&["Fair* of the town", "In the *square"], &[text], true);
+        assert_eq!(blocks(&doc), [text]);
     }
 
     #[test]
