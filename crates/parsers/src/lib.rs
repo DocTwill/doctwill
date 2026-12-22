@@ -114,6 +114,7 @@ mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
 mod text_damage;
+mod threads;
 mod to_png;
 mod tree;
 mod uncached;

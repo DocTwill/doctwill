@@ -368,7 +368,13 @@ impl Book {
         self.sheets.last_mut().expect("a sheet is being read")
     }
 
+    /// `array_end` is the last cell that an array formula fills. Where a merged area hides the first
+    /// one, the result shows further on, and that can be outside of what the formula fills.
     pub fn formula(&mut self, row: u32, column: u32, text: &str, array_end: Option<(u32, u32)>) {
+        let array_end = array_end.map(|end| match row <= end.0 && column <= end.1 {
+            true => end,
+            false => (row, column),
+        });
         let text = folders::formula(text.trim_start_matches('='));
         // The cell keeps its sign of a formula without the text.
         let text = match self.code_left.checked_sub(text.len()) {

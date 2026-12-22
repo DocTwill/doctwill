@@ -241,3 +241,63 @@ def test_a_value_below_a_merged_cell_stays_out(kind, tmp_path):
     doc, grid, passages = read(kind, tmp_path, cells, merges, rows=(2,), columns=(1,))
     assert grid[0] == ["Person", "", "", "", "System"] and [row[0] for row in grid[2:]] == ["", ""]
     assert "LEAK" not in passages + str(doc.to_dict())
+
+
+def calculated(path, ref, merged=None, hidden=None, kind="array"):
+    """A sheet whose cell B2 has a formula that fills `ref`, as the file says."""
+    file = io.BytesIO()
+    with pytest.importorskip("xlsxwriter").Workbook(file) as book:
+        sheet = book.add_worksheet("Report")
+        for row, line in enumerate(
+            (["Region", None, "Check", "Note"], ["x", None, None, "ok"], ["North", None, "own", "ok"])
+        ):
+            sheet.write_row(row, 0, line)
+        if merged:
+            sheet.merge_range(merged, "")
+        sheet.write_array_formula("B2:B2", '{=IF(A2="x","No","Yes")}', None, "No")
+        if hidden == "column":
+            sheet.set_column("B:B", None, None, {"hidden": True})
+        elif hidden:
+            sheet.set_row(1, None, None, {"hidden": True})
+    with zipfile.ZipFile(file) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            text = old.read(name)
+            if name.endswith("sheet1.xml"):
+                before = b'<f t="array" ref="B2">'
+                assert text.count(before) == 1
+                text = text.replace(before, f'<f t="{kind}" ref="{ref}">'.encode())
+            new.writestr(name, text)
+    (result,) = doctwill.ingest(path)
+    return result, "\n".join(chunk["text"] for chunk in result.chunks)
+
+
+@pytest.mark.parametrize(
+    "ref, merged, hidden, place",
+    [
+        ("B2", "B2:C2", "column", "C2"),
+        ("B2", "B2:B3", "row", "B3"),
+        ("B2:B3", "B2:C2", "column", "C2"),
+        ("B2:C2", "B2:C2", "column", "C2"),
+        ("B2:D2", "B2:C2", "column", "C2:D2"),
+        ("A1", "B2:C2", "column", "C2"),
+        ("A1", None, None, "B2"),
+        ("C3:A1", None, None, "B2"),
+        ("D9:E12", None, None, "B2"),
+        ("", None, None, "B2"),
+    ],
+)
+def test_an_array_formula_keeps_its_result_where_it_shows(ref, merged, hidden, place, tmp_path):
+    result, text = calculated(tmp_path / "report.xlsx", ref, merged, hidden)
+    assert (result.status, result.warnings) == ("ok", [])
+    formulas = [f for chunk in result.chunks for f in (chunk.get("program") or {}).get("formulas", ())]
+    told = {(f.get("range") or f["cell"], f["expression"]) for f in formulas}
+    assert told == {(place, '=IF(A2="x","No","Yes")')}
+    assert "No" in text
+
+
+@pytest.mark.parametrize("hidden, merged", [(None, None), ("column", "B2:C2"), ("row", "B2:B3")])
+@pytest.mark.parametrize("ref", ["A1", "A1:A9", "B2", "B1:B2"])
+def test_a_shared_formula_with_another_area_is_read(ref, hidden, merged, tmp_path):
+    result, text = calculated(tmp_path / "report.xlsm", ref, merged, hidden, 'shared" si="0')
+    assert (result.status, result.warnings) == ("ok", [])
+    assert 'IF(A2="x"' in text

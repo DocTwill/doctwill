@@ -102,6 +102,13 @@ def test_every_passage_of_a_table_shows_its_own_title(tmp_path, above):
         assert len(texts) > 1 and all(text.count(own) == 1 and other not in text for text in texts)
 
 
+@pytest.mark.parametrize("write", [docx, doc])
+def test_titles_in_other_languages(tmp_path, write):
+    croatian, turkish, uzbek = "Tablica 1.: Brodovi", "Çizelge 2. Tekneler", "3-jadval. Qayiqlar"
+    found = titles(tmp_path, write(TEXT, croatian, ALBA, turkish, BREST, uzbek, CORFU, TEXT))
+    assert found == {"Alba": croatian, "Brest": turkish, "Corfu": uzbek}
+
+
 def test_no_title_goes_to_two_tables(tmp_path):
     found = titles(tmp_path, docx(TEXT, NORTH, ALBA, BREST, SOUTH, CORFU))
     assert found == {"Alba": NORTH, "Brest": None, "Corfu": SOUTH}
