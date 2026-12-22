@@ -20,7 +20,7 @@ import itertools
 import re
 from collections import defaultdict
 
-from ._index import passage, project, table
+from ._index import LITERAL, passage, project, table, unlinked
 from ._native import _TokenCounter, count_tokens, token_ends
 from ._title import shows
 
@@ -611,6 +611,9 @@ def _ruled(line):
 def _compose(packet, stretch, lead, columns, bound):
     """The index text of a unit: what leads it, then its stretch without layout marks, unless dropping the
     marks costs more tokens than keeping them, which cost `bound` tokens."""
+    if packet.get("kind") not in LITERAL:
+        # The heading that a later unit repeats reads as it does in the first one.
+        lead = [unlinked(line) for line in lead]
     if columns:
         named, rows = table(packet, columns, stretch.split("\n"))
         body = "\n".join([named, *rows]) if named else "\n".join(rows)

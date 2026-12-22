@@ -57,7 +57,7 @@ assert index_text(command) == command
 - For a keyword search over numbers and codes, use `packet["text"]`.
 - Quote and verify answers against the passage and its source.
 - Code and program expressions keep their original syntax. When a packet does not identify its kind, the index avoids treating arbitrary text as table markup.
-- Link labels and picture descriptions remain searchable. A bare destination stays when it is the only label. Fenced code retains its original links. The passage itself keeps every address, and it is cut before a link and not inside it, unless the link takes most of a passage.
+- Link labels and picture descriptions remain searchable, and so does the title of a link where it says more than the label. The address goes, also one on the same site such as `/news` or `../index.html`. It stays when it is the only label, and so does the target of a link inside the file (`#part`). Fenced code retains its original links. The passage itself keeps every address, and it is cut before a link and not inside it, unless the link takes most of a passage.
 - A repeated line at a page edge can be a running header or footer. The index can drop it from the heading path while the passage preserves it. This requires a pattern on at least three pages. Section numbers and repeating text within a page can still be headings.
 - JSON uses paths and indented `key: value` lines for search. JSON Lines records omit the path. Whole records also have parsed data. A fragment that does not represent a complete record can lack it.
 - The packet can carry `index_text` when there is room. Use `records()` for the index view even when that field is absent.

@@ -297,3 +297,49 @@ def test_a_link_is_indexed_by_its_label_and_by_its_target_only_without_one():
     )
     ((said, _),) = IngestedDocument("a", "ok", chunks=[other]).records()
     assert said == "See [the intro](#intro), plan and 年報."
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        # Pages of one site name each other without the name of the site.
+        (
+            "See [the intro](/docs/intro), [next](../next.html), [all](?page=all).",
+            "See the intro, next, all.",
+        ),
+        ("![Plan](//cdn.example.org/plan.png) or [call](tel:+15550100)", "Plan or call"),
+        ("[Seal](https://example.org/wiki/Seal_(part)) of steel", "Seal of steel"),
+        # A title says more than the label, or the same.
+        (
+            'The [Act](/acts/69 "Resource Management Act 1991") in the [News](https://example.org/n "news")',
+            'The Act "Resource Management Act 1991" in the News',
+        ),
+        ('[![Logo](/logo.png) Home](/ "Our first page")', 'Logo Home "Our first page"'),
+        ('[a [b] c](/x "More")', '[a [b] c] "More"'),
+        # Nothing else parts the entries of a menu.
+        ("[Blog](/blog)[News](https://example.org/news)![Logo](/logo.png)", "Blog News Logo"),
+        ("the [Wittgenstei](/w)n family", "the Wittgenstein family"),
+        # Brackets of a text are no link.
+        ("handlers[i](event), [sic](see below), [1](a) and [the intro](#intro)", None),
+    ],
+)
+def test_no_address_of_a_link_is_a_word_of_the_passage(text, said):
+    packet = ChunkPacket({"kind": "normal", "text": text, "evidence": [{"id": "g1"}]})
+    ((index, same),) = IngestedDocument("a", "ok", chunks=[packet]).records()
+    assert index == (said or text) and same["text"] == text
+
+
+@pytest.mark.parametrize("size", [200, 1024])
+def test_the_units_of_a_page_hold_no_addresses(tmp_path, size):
+    page = tmp_path / "page.html"
+    entry = "<li><a href='/reports/{0}/index.html' title='Report {0} (new)'>Seal {0}</a> of steel</li>"
+    heading = "<h2><a href='/seals/list.html?sort=name'>All seals</a></h2>"
+    page.write_text(heading + "<ul>" + "".join(entry.format(n) for n in range(200)) + "</ul>")
+    (item,) = doctwill.ingest([page], chunk_size=size)
+    units = [unit["text"] for chunk in item.chunks for unit in chunk.units]
+    layers = [layer["text"] for chunk in item.chunks for layer in chunk.layers]
+    assert not any(".html" in text or "](" in text for text in units + layers)
+    assert all(f'Seal {n} "Report {n} (new)" of steel' in "\n".join(units) for n in range(200))
+    assert len(units) > 5 and all("All seals" in text.split("\n")[0] for text in units)
+    # The passage itself keeps them.
+    assert "(/reports/7/index.html" in "\n".join(chunk["text"] for chunk in item.chunks)
