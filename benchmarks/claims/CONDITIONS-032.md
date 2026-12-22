@@ -69,6 +69,12 @@ is dated where it stands.
    "Only set E is blind. The other four were known, and partly used, while the reader was being developed." How each
    set was used, and every rule that was not kept, stands on this page and in [CONDITIONS.md](CONDITIONS.md), and the
    texts link here.
+
+   *Added on 22 December, 19:25, before any answer of set E was graded:* The last sentence of the entry of 21
+   December, 20:19, says that set E is not called blind if a rule about it is not kept, and that every text that names
+   it says so. The rule was not kept for one file. With its six questions left out, it was kept for every question
+   that is graded, so these 1,114 questions are called blind. The README, the results page, the report and the web
+   page give only the short label and point here; the reasons and the exceptions stand on this page.
 5. **The main number** of each set is the mean of the five formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text,
    tables and charts), each format once and by its makers where one maker made more than a fifth of its files, given the
    right file and searching all files, for `ingest()` and `load()`, with its 95 % interval, **on the questions whose

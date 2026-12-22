@@ -2,18 +2,18 @@
 
 ## 0.3.2 (22 December 2026)
 
-Every format was read side by side with other readers on public files, and again with files made for the purpose. What DocTwill got wrong was traced to its cause and repaired by general rules, each with a test of its own. Passages change in most files, so rebuild an existing index.
+PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side with other readers on public files, and again with files made for the purpose. What DocTwill got wrong was traced to its cause and repaired by general rules, with tests. Passages change in three of four PDFs and in about three of ten other files, so rebuild an existing index.
 
 ### Hidden text
 
-- **PDF gives what the page shows and nothing more.** Left out are words in the colour of what lies under them, such as white on white, covered or clipped words, words outside the page, smaller than a point, without opacity or not painted, and the same in form fields, notes and stamps. Annotations and fields in layers that are switched off stay out, also when the file sets that by reference or by a policy (`/OCMD`), and a damaged file is rebuilt from its latest revision only. `hidden_content` counts what was left out.
+- **PDF leaves out what the page hides:** words in the colour of what lies under them, such as white on white, words under a painted shape, clipped words, words outside the page, smaller than a point, without opacity or not painted, and the same in form fields, notes and stamps. Words under or on a picture still count as shown. Annotations and fields in layers that are switched off stay out, also when the file sets that by reference or by a policy (`/OCMD`), and a damaged file is rebuilt from its latest revision only. `hidden_content` counts what was left out.
 - **Text drawn in metafile pictures (EMF and WMF)** is read in DOC, PPT, ODT, ODP and RTF files too, as in DOCX and PPTX, and piece by piece: only what the crop, the clips, the shapes painted over it and its own colour surely leave visible. The rest stays out, and a warning counts it. A picture whose place, size or hidden flag cannot be read gives no text. WMF pictures without a file header whose vertical axis points up came out empty and are read now. In 0.3.1, DOC and PPT gave no text from metafile pictures.
 - **Old Office files:** hidden shapes, groups and placeholders of PPT decks stay out one by one, so that a damaged shape no longer takes the text of its slide with it. A deck without text on its slides no longer gives the words of deleted slides. Hidden and deleted text of Word 2, 6, 95 and 97 files stays out, also in notes and text boxes.
 - **Other formats:** Word notes and comments that no visible text refers to, text boxes that Word hides, and DOCX table rows, footnotes and endnotes that a tracked change deleted. Web pages and mails: what a style sheet hides, the preview line of a mail, collapsed rows and columns, styles hidden behind CSS comments, and SVG parts that are not drawn. Hidden paragraphs and characters of RTF, also through the style that they are based on. Hidden layers and styles of ODP master pages. The alt text of pictures marked decorative.
 
 ### PDF
 
-- Tables: a table with upright rules only keeps its rows apart, and in a table without lines each value stays in its column, also where a row lacks one. Tagged tables keep their merged cells and every line of a cell, and a worksheet that Acrobat printed keeps its columns where each page repeats their names. A part of a table on a later page takes the header that the page repeats. The passages of a table carry its caption, the title of its group of rows and the last heading before it, where 0.3.1 could name an older one. The lines of squared paper are no table.
+- Tables: a table with upright rules only keeps its rows apart where the file paints it row by row, and more values of a table without lines stay in their column, also where a row lacks one. Tagged tables keep their merged cells and every line of a cell, and a worksheet that Acrobat printed keeps its columns where each page repeats their names. A part of a table on a later page takes the header that the page repeats. The passages of a table carry its caption (those of its later pages often do not), the title of its group of rows and the last heading before it, where 0.3.1 could name an older one. The lines of squared paper are no table.
 - Lists inside lists keep their levels, and numbered list labels and note labels no longer get a bullet. Pages turned on their side are read like any other.
 - Words: a word stays whole where a letter of another font stands inside it, as in Czech, Slovak and Polish files (`označené`, not `ozna čené`). A word that is divided at the end of a line is whole again in bold text and in the cells of tables too. On 9,972 public PDFs all of this made 25,521 words whole that 0.3.1 split, split 922 others and joined 1,368 with their neighbours. Code listings keep their words whole, raised and lowered letters stay in their line, decimal separators stay with their digits, and fewer words are split or run together where letters are placed one by one or spread apart. Brackets, minus signs and other signs that a file sets in a font of their own beside a word stay.
 - Reading order: two columns with full-width lines between them or under a title in several fonts, three and more columns that stand close together, cards side by side under their headings, rotated text, pages turned by 180 degrees, and tagged lines whose parts are stored out of order.
@@ -26,8 +26,8 @@ Every format was read side by side with other readers on public files, and again
 ### Word (DOC, DOCX)
 
 - **Footnotes and comments stand after the text that refers to them,** as Word shows them beside it, and endnotes at the end. Tables and lists inside a note stay in it, and a sign of a symbol font can be the mark of a note.
-- A paragraph in the `Title` style is a heading, and captions in the `Caption` style go into the passages of the table beside them, in any language. A DOC file without outline levels gets headings by the look of its lines, but none from lines without letters or from a contents list.
-- Lists: an item keeps its level when one list stands under another, a numbered heading after a list stays a heading, and legal numbers keep their leading zeros. A drop cap is read with its word. Old form fields show their state: `☒`, `☐` or the chosen entry. Control characters no longer come out as text.
+- A paragraph in the `Title` style is a heading, and captions in the `Caption` style go into the passages of the table beside them, in any language (in a DOC file only a caption above the table). A DOC file without outline levels gets headings by the look of its lines, but none from lines without letters or from a contents list.
+- Lists: an item keeps its level when one list stands under another, a numbered heading after a list stays a heading, and legal numbers keep their leading zeros. A drop cap of a DOCX file is read with its word. Old form fields show their state: `☒`, `☐` or the chosen entry. Control characters no longer come out as text.
 - DOC: the headers and footers that a section really shows, the authors of comments, inserted symbols, and the text of Word 6 and Word 95 files in other alphabets.
 - DOCX: equations with their operators, fractions and roots; tabs set by position; emphasis inside a word; links in table cells and old horizontal merges of cells; text in drawing canvases; parts from other files (HTML, MHT, RTF, text, another DOCX); content bound to custom XML or to the document's properties; SmartArt in the order of its outline; and files with decimal or unusual measurements, which failed before. EQ and MACROBUTTON fields without a result give their text in DOC and DOCX.
 - Templates and macro files (`.dot`, `.dotx`, `.dotm`, `.docm`) and Word 2003 XML documents, with their inserted text and comments, are read as Word files.
@@ -72,14 +72,14 @@ Every format was read side by side with other readers on public files, and again
 ### Search and speed
 
 - Search units name what a link says and no longer its address, and a long text is cut before a link, not inside it.
-- **`ingest()` takes 9 to 31 % less time** on public Word, PowerPoint and Excel files of typical size, depending on the format, and a process needs 26 to 47 % less memory for them. `load()` takes 4 to 18 % less time, but 4 % more on DOC files. On 4,990 public PDFs `load()` takes about a tenth less processor time.
+- **`ingest()` takes 9 to 31 % less time** on public Word, PowerPoint and Excel files of typical size, depending on the format, and a process needs 26 to 47 % less memory for them. `load()` takes 4 to 18 % less time, but 4 % more on DOC files. On 4,990 public PDFs `load()` takes 7 % less processor time.
 - Small ODT files take 16 % longer in `load()`, because their headers, footers and list labels are read now, and a process that reads the largest DOCX or XLSX files one after the other needs up to 20 % more memory.
 - PDF pages with tens of thousands of small pictures, as design programs export them, take a fraction of the time and memory in `ingest()`.
 
 ### Compatibility
 
-- **Rebuild your index.** Passages change in most files, and headings, notes and their order change in Word files. The search units of XLS and ODS files and of slide tables repeat more names of columns and groups, so an index of them grows, and workbooks with macros give more passages.
-- A PDF no longer gives text that its page does not show. The text layer of a scan is still read, whether it is invisible or painted in white.
+- **Rebuild your index.** Passages change in three of four PDFs and in about three of ten other files, and headings, notes and their order change in Word files. The search units of XLS and ODS files and of slide tables repeat more names of columns and groups, so an index of them grows, and workbooks with macros give more passages.
+- A PDF no longer gives the hidden words named above. The text layer of a scan is still read where it is invisible. Where it is painted in white, a page needs at least 200 letters of it: a page with fewer is `needs_ocr`, and `hidden_content` counts them.
 - A slide number is the place of the slide in the deck, also where the deck was cut out of a longer one and used to show the old number.
 - A DOC, DOCX, PPT, PPTX, ODT, ODP or RTF file in which the text of a picture is left out, in whole or in part, is `partial`, with a warning. Code that treats `partial` as a failure should check the warning.
 - More files are read as documents of their kind: Word 2003 XML and Excel 2003 XML files, and files named `.dot`, `.dotx`, `.dotm`, `.docm`, `.pot`, `.potx`, `.potm`, `.pptm`, `.ppsx`, `.ppsm`, `.ppa`, `.xltx`, `.xltm`, `.xlam`, `.xlt`, `.xla`, `.ott`, `.odm`, `.oth`, `.ots`, `.otp`, `.fodt`, `.fods` or `.fodp`. `Loader.batch()` and the command line, which go by names, passed over many of them in a folder and gave an error in an archive. `DocumentFormat` has a member for each.
@@ -87,7 +87,10 @@ Every format was read side by side with other readers on public files, and again
 
 ### Known limits
 
-- In a PDF, light text over a picture counts as shown, because pictures are not looked at, and a brace that stands alone on a line of a code listing can be left out.
+- In a PDF, words under a picture and light text over a picture count as shown, because pictures are not looked at: a logo, stamp or photo laid over words does not take them out. Text that a page paints twice, as for a shadow, can come twice, and a brace that stands alone on a line of a code listing can be left out.
+- Of 323 made-up files with hidden words, 36 still give one: 9 did so in 0.3.1, and 27 do so through drawings that are read for the first time. In 25 of these 27, LibreOffice shows the word on its page too.
+- In XLSX and XLSM tables with long names, a word search over `records()` finds the right place among the first five for 77 % of the values, and did for 84 % before; over the search units it is 73 %, up from 53 %.
+- A deck that shows one large picture on hundreds of slides can end in a `LimitError` with `extract_images=True`.
 - PowerPoint 95 decks give no text from metafile pictures.
 
 ## 0.3.1 (21 December 2026)
