@@ -302,9 +302,9 @@ is dated where it stands.
     - **What is repaired.** [seen.py](seen.py) stops where the setting is missing. A visible sheet that LibreOffice did
       not write is now an error: such a workbook has no reference, counts for no reader and is counted.
     - **What is made again.** The references of all workbooks, also of those with plain names, by the same version of
-      LibreOffice (24.2.7.2) and by the same program but for this repair. The 346 workbooks on which LibreOffice ran
-      into the limit of 600 seconds are not tried again and stay without a reference. Where the new reference differs
-      from the old one, the new one counts, and the results say how often and why.
+      LibreOffice (24.2.7.2) and by the same program but for the repairs named here. The 346 workbooks on which
+      LibreOffice ran into the limit of 600 seconds are not tried again and stay without a reference. Where the new
+      reference differs from the old one, the new one counts, and the results say how often and why.
     - **What is counted again.** Every reader, and both calls of 0.3.2 and of 0.3.1, from the texts that they gave on
       18, 21 and 22 December. No file is read again.
     - **Where the fault is not.** The references of the benchmark's own 6,605 files were made on another machine that
@@ -312,6 +312,16 @@ is dated where it stands.
       byte. The files of set B are measured on their plain text, which is taken without LibreOffice. PDF, Word and
       PowerPoint files do not pass through this step, and no words are counted in the public files of the other
       formats (DOC, XLS, PPT, DWG and DXF).
+    - **Cells without an address.** *Added on 22 December, 22:54, also before any total with the new reference:* the
+      address of a cell is optional in the format, and some programs leave it out. Our reference program found no place
+      for such a cell and dropped it. That hit 235 of the 15,000 XLSX files and no XLSM file: 189 had a reference
+      without a single word and left the count for every reader, 46 lacked some of their cells. The program now takes
+      such a cell as the one after the cell before it, as the standard says and as LibreOffice does. The references of
+      these 235 files are made by it. For 300 others, drawn at random from the 9,100 made until then, it gives the same
+      words as without this repair; only the time of day in cells that show a clock differs, and these are left out of
+      the count. The gap was found when the new references were compared with the strings stored in the files. For 86 of
+      the 189 that comparison also showed what the five readers of such files give: 94 to 100 % of the strings. The
+      benchmark's own workbooks have no such cell, and the one file of set B that has some was counted in full.
 
 *Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
 seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
