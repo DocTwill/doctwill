@@ -56,6 +56,8 @@ mod titled;
 #[path = "pdf_weave.rs"]
 mod weave;
 
+pub(crate) use merged::fields as rows;
+
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
 
@@ -913,7 +915,9 @@ fn drawn(
     let chars = pdf.extract_chars(i).unwrap_or_default();
     let blanks = super::pdf_sheet::Blank::of(&chars);
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
-    let regions = ruled::regions(&paths, spans, cells);
+    // A number and the digit of its note or exponent share a cell.
+    let runs = paint::rebase_shared(spans, || Some(chars.clone()));
+    let regions = ruled::regions(&paths, &runs, cells);
     let rules = regions.is_empty().then(|| {
         paths.retain(PathContent::is_table_primitive);
         paths
@@ -1195,6 +1199,7 @@ fn write<'p>(
     let mut parts = super::pdf_parts::Parts::default();
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
+    let mut titles = super::pdf_titles::Titles::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
@@ -1495,15 +1500,21 @@ fn write<'p>(
                 if margins.is_none() {
                     margins = pdf.band_runs().map(Margins::new);
                 }
-                desk.start(Furniture::find(
+                // The text of the pages close before.
+                let close = out.doc.blocks.iter().rev().take_while(
+                    |b| matches!(b.source, Source::Page { page: before } if before + 2 >= page),
+                );
+                let close = close.last().and_then(|b| out.doc.content.get(b.start..));
+                let found = Furniture::find(
                     &spans,
-                    i,
-                    shown,
+                    (i, shown),
                     margins.as_ref(),
                     pdf.text_size(),
                     &labels,
+                    sheet.as_ref(),
                     !drawings.is_empty(),
-                ));
+                );
+                desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(&spans);
             if regions.is_empty() {
@@ -1694,6 +1705,10 @@ fn write<'p>(
                 )?;
             }
         }
+        if let Some(current) = sheet.as_ref().filter(|_| !read) {
+            let blocks = first_block..out.doc.blocks.len();
+            titles.read(&out.doc, &boxes, (current, height), blocks);
+        }
         if let Some(turn) = upright.get(&i) {
             let blocks = first_block..out.doc.blocks.len();
             turn.restore(&mut boxes, blocks, &mut figure_text[first_figure..]);
@@ -1761,6 +1776,7 @@ fn write<'p>(
     }
     words.join(&mut out.doc);
     wrapped.join(&mut out.doc);
+    titles.settle(&mut out.doc);
     if estimate {
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
