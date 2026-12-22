@@ -2648,3 +2648,79 @@ End Sub"#,
         "{desc}"
     );
 }
+
+#[test]
+fn loops_say_what_they_go_through() {
+    let read = |loops: &[(&str, &str)]| {
+        let code: String = loops.iter().fold(String::new(), |code, (all, _)| {
+            code + &format!("For Each one In {all}\nMsgBox one.Name\nNext\n")
+        });
+        let head = "Sub Walk()\nDim ws As Worksheet, folder As Object, src As Object\nSet ws = Worksheets(\"Plan\")\n";
+        let procs = read(&format!("{head}{code}End Sub")).unwrap();
+        for (i, (_, told)) in loops.iter().enumerate() {
+            let line = format!("• for each {told} (line {}):", 4 + 3 * i);
+            assert!(
+                procs[0].description.contains(&line),
+                "{line} in {}",
+                procs[0].description
+            );
+        }
+        assert!(
+            !procs[0].description.contains("unresolved"),
+            "{}",
+            procs[0].description
+        );
+    };
+    read(&[
+        ("Worksheets", "sheet one of this workbook"),
+        ("ThisWorkbook.Sheets", "sheet one of this workbook"),
+        ("ActiveWorkbook.Worksheets", "sheet one of this workbook"),
+        ("src.Worksheets", "sheet one of src"),
+        ("Workbooks", "open workbook one"),
+        ("Application.Workbooks", "open workbook one"),
+        ("ActiveSheet.Shapes", "shape one of the active sheet"),
+        (
+            "Worksheets(\"Plan\").ChartObjects",
+            "chart one of sheet Plan",
+        ),
+        ("ws.PivotTables", "pivot table one of sheet Plan"),
+        (
+            "ws.ListObjects(\"Orders\").ListRows",
+            "table row one of table Orders on Plan",
+        ),
+        ("ws.Hyperlinks", "link one of sheet Plan"),
+        ("ws.Rows", "row one of sheet Plan"),
+        ("ws.Range(\"B2:C9\").Areas", "area one of Plan!B2:C9"),
+        ("Selection.Areas", "area one of the selection"),
+        ("ThisWorkbook.Names", "defined name one of this workbook"),
+        ("folder.Files", "file one of folder"),
+        ("folder.SubFolders", "folder one of folder"),
+        ("chart.SeriesCollection", "data series one of chart"),
+    ]);
+}
+
+#[test]
+fn a_loop_variable_that_was_a_cell_can_become_something_else() {
+    let procs = read(
+        r#"Sub Mix()
+For Each it In Worksheets("Plan").Range("A2:A9")
+it.Value = 0
+Next
+For Each it In Worksheets("Plan").Shapes
+it.Rotation = 0
+Next
+For Each it In Worksheets("Plan").Range("B2:B9").SpecialCells(xlCellTypeBlanks)
+MsgBox it.Address
+Next
+End Sub"#,
+    )
+    .unwrap();
+    let text = &procs[0].description;
+    for phrase in [
+        "• for each cell it of Plan!A2:A9 (line 2):\n  • writes 0 to it (line 3)",
+        "• for each shape it of sheet Plan (line 5):\n  • sets it.Rotation to 0 (line 6)",
+        "• for each it in SpecialCells(xlCellTypeBlanks) of Plan!B2:B9 (line 8):",
+    ] {
+        assert!(text.contains(phrase), "{phrase} in {text}");
+    }
+}
