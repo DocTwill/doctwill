@@ -810,8 +810,10 @@ impl Composer<'_> {
                     break;
                 }
                 let (left, right) = margins(&lines, end, all);
-                // Lists of short entries have no right margin to wrap at.
+                // Lists of short entries have no right margin to wrap at. A title in large type wraps in
+                // a narrow column too.
                 let wide = right - left >= 14. * em
+                    || em >= 1.2 * self.body
                     || (b.first()).starts_with(|c: char| c.is_lowercase() || paint::cjk(c))
                     || a.last().ends_with('-');
                 close = entry || wide && continues(a, b, right, pitch, item);
@@ -2822,6 +2824,27 @@ pub(super) mod tests {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,
         }
+    }
+
+    #[test]
+    fn a_title_in_large_type_goes_on_in_a_narrow_column() {
+        let column = |size: f32| {
+            let mut spans = vec![
+                run("Gardens of the", 72., 700., 5., 0),
+                run("Northern Lakes", 72., 680., 5., 1),
+            ];
+            spans.iter_mut().for_each(|span| span.font_size = size);
+            for (i, line) in ["They bloom in", "the last week", "of the summer."]
+                .iter()
+                .enumerate()
+            {
+                spans.push(run(line, 72., 650. - 12. * i as f32, 5., 2 + i));
+            }
+            bodies(&spans).1
+        };
+        assert_eq!(column(16.)[0], "Gardens of the Northern Lakes");
+        // Short entries in the type of the text have no margin to wrap at.
+        assert_eq!(column(10.)[..2], ["Gardens of the", "Northern Lakes"]);
     }
 
     #[test]
