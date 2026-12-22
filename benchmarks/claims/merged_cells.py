@@ -410,7 +410,7 @@ class Hits:
     """Where the wanted texts stand in one table."""
 
     def __init__(self, grid, find):
-        self.grid, self.filled, self.roofs = grid, None, {}
+        self.grid, self.filled, self.roofs, self.headings = grid, None, {}, {}
         # key -> [(cell number, first word, last word)]: in the cells, and in the names before a value
         self.at, self.names = defaultdict(list), defaultdict(list)
         self.above = defaultdict(set)  # key -> cell numbers under a line that holds it
@@ -464,12 +464,14 @@ class Hits:
         """How many times (a name ties V to T, V stands below or beside T). whole: V must lie inside T; else (for a false
         pair) it is enough that they overlap; but in a row that joins several rows of the file, a value of the row above
         the label is no fault."""
+        if not any(k in self.at or k in self.names for k in v):
+            return 0, 0
         named, placed = set(), set()
         roof = self.roof(t, way, lenient)
-        inside_t = defaultdict(list)
-        for i, _, b in self.of(t, self.at):
-            inside_t[i].append(b)
-        above = {i for i, _, _ in self.of(t, self.names)} if way == "across" else self.of_above(t)
+        inside_t, before, lines = self.heading(t)
+        above = before if way == "across" else lines
+        if not roof and not inside_t and not before and not above:
+            return 0, 0
         test = all if whole else any
         for i, a, _ in self.of(v, self.at):
             r0, c0, r1, c1 = self.grid.cells[i][:4]
@@ -481,16 +483,21 @@ class Hits:
             elif roof and test(roof.get(p, FAR) < start for p in span):
                 placed.add(i)
         # Both in the names before one value: `Spring / Sales R3C3=101` ties Sales to Spring.
-        before = defaultdict(list)
-        for i, _, b in self.of(t, self.names):
-            before[i].append(b)
         for i, a, _ in self.of(v, self.names):
             if any(b < a for b in before.get(i, ())):
                 named.add(self.grid.cells[i][5])
         return len(named), len(placed)
 
-    def of_above(self, keys):
-        return {i for k in keys for i in self.above.get(k, ())}
+    def heading(self, t):
+        """Where T ends in cells and in the names before values (cell -> its last words), and the cells below a line with
+        T."""
+        if (known := self.headings.get(t)) is None:
+            inside, before = {}, {}
+            for where, out in ((self.at, inside), (self.names, before)):
+                for i, _, b in self.of(t, where):
+                    out.setdefault(i, []).append(b)
+            known = self.headings[t] = inside, before, {i for k in t for i in self.above.get(k, ())}
+        return known
 
 
 def wanted_keys(good, bad):

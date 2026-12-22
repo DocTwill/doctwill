@@ -22,6 +22,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
+from itertools import accumulate
 from pathlib import Path
 from posixpath import join, normpath
 from zipfile import ZipFile
@@ -743,17 +744,25 @@ def below(table, way, single, tally):
     for x in table.cells:
         for r in range(x.r, x.r + min(x.h, TALL)):
             rows[r].append(x)
-    for row in rows.values():
+    index = {}  # row -> where its cells start, and how far the cells up to each one reach
+    for r, row in rows.items():
         row.sort(key=lambda x: x.c)
+        index[r] = [x.c for x in row], list(accumulate((x.c + x.w for x in row), max))
+
+    def touching(r, a, b):
+        """The cells of row r that touch the columns a to b."""
+        if r not in index:
+            return []
+        starts, ends = index[r]
+        return [x for x in rows[r][bisect_right(ends, a) : bisect_right(starts, b)] if x.c + x.w > a]
 
     def heads(t, v):
         """The cells in the columns of T and V, from some rows above T to some rows below it: a header of three rows is
         joined to names in which something stands before T and after V."""
         out = set()
         for r in range(max(0, t.r - NEAR), t.r + t.h + NEAR):
-            for x in rows.get(r, ()):
-                if x.c < max(v.c + v.w, t.c + t.w) and x.c + x.w > min(v.c, t.c):
-                    out |= x.keys
+            for x in touching(r, min(v.c, t.c), max(v.c + v.w, t.c + t.w) - 1):
+                out |= x.keys
         return out
 
     for t in table.cells:
@@ -767,7 +776,7 @@ def below(table, way, single, tally):
         later = {}  # value -> the row of the last cell above it that is merged over all these columns, or more
         over = -1
         for r in range(t.r + t.h, min(t.r + t.h + REACH, table.rows)):
-            row = [x for x in rows.get(r, ()) if x.c <= last + 1 and x.c + x.w > first - 1]
+            row = touching(r, first - 1, last + 1)
             if not any(x.c <= last and x.c + x.w > first for x in row):
                 break
             for x in row:
