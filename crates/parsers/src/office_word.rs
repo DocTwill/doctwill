@@ -101,7 +101,8 @@ pub(super) fn prepare(
         rewritten = true;
         package::splice(&xml, hidden_cuts)
     };
-    let ff_cuts = form_fields(&xml);
+    let mut ff_cuts = form_fields(&xml);
+    ff_cuts.extend(super::fields::codes(&xml));
     let xml = if ff_cuts.is_empty() {
         xml
     } else {
@@ -152,6 +153,7 @@ pub(super) fn prepare(
         changed |= chunked.is_some();
         let xml = chunked.unwrap_or(xml);
         let mut ff_cuts = form_fields(&xml);
+        ff_cuts.extend(super::fields::codes(&xml));
         ff_cuts.extend(found.symbols.edits(package, &xml));
         let xml = if ff_cuts.is_empty() {
             xml

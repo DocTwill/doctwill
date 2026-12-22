@@ -433,8 +433,8 @@ pub fn settled(text: &str) -> Cow<'_, str> {
 }
 
 /// Whether a text is raised or lowered by custom alone: the end of a number or of an abbreviation,
-/// as in `7th`, `1er` and `No`, the sign of a trade mark, or a comma between the marks of two notes.
-/// Anything that could be the mark of a note or an exponent is not.
+/// as in `7th`, `1er` and `No`, the sign of a trade mark, a comma between the marks of two notes, or
+/// the cents of a price. Anything that could be the mark of a note or an exponent is not.
 pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) -> bool {
     const AFTER_DIGIT: [&str; 14] = [
         "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde", "os",
@@ -443,16 +443,42 @@ pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) 
     if text.chars().all(|c| ".,;:()[]/|'\"’”®™©℠".contains(c)) {
         return true;
     }
-    let mut before = before.chars().rev();
-    let previous = before.next();
+    let mut last = before.chars().rev();
+    let previous = last.next();
     if script == Script::Lowered || after.is_some_and(char::is_alphanumeric) {
         return false;
     }
     let end = text.trim_end_matches('.').to_lowercase();
     let abbreviates = matches!(previous, Some('n' | 'N'))
-        && !before.next().is_some_and(char::is_alphanumeric)
+        && !last.next().is_some_and(char::is_alphanumeric)
         && matches!(end.as_str(), "o" | "os");
-    abbreviates || previous.is_some_and(digit) && AFTER_DIGIT.contains(&end.as_str())
+    abbreviates
+        || previous.is_some_and(digit) && AFTER_DIGIT.contains(&end.as_str())
+        || completes(before, text, after)
+}
+
+/// Whether two raised digits end the number before them, behind its point: the cents of a price, `$14.`
+/// and a small 95, or the minutes of a time, `07.` and a small 00. No note has a number that begins
+/// with 0.
+fn completes(before: &str, text: &str, after: Option<char>) -> bool {
+    /// Characters to look back for the sign of the money: `$99,999`. A larger amount is no price of a
+    /// list, but one at the end of a sentence with a note.
+    const LONGEST: usize = 7;
+    let point = ['.', ','];
+    let (whole, part) = match text.strip_prefix(point) {
+        Some(part) => (before, part),
+        None => (before.strip_suffix(point).unwrap_or_default(), text),
+    };
+    let money = |c: char| "$€£¥₹₽₩₺₴".contains(c);
+    let mut back = whole.chars().rev().take(LONGEST);
+    part.len() == 2
+        && part.chars().all(digit)
+        && whole.ends_with(digit)
+        && (part.starts_with('0')
+            || after.is_some_and(money)
+            || back
+                .find(|c| !digit(*c) && !"., *\u{a0}".contains(*c))
+                .is_some_and(money))
 }
 
 /// Whether the raised and lowered text of a line has nothing beside it that it is raised or lowered
@@ -741,6 +767,15 @@ mod tests {
             ("Mill^®^ of 1902", "Mill® of 1902"),
             ("5^1^^,^^2^", "5^1,2^"),
             ("see [1]^)^ or [2]~,~", "see [1]) or [2],"),
+            // Cents and minutes, and notes behind a number
+            ("only $14.^95^ each", "only $14.95 each"),
+            ("€ 1.299^,00^", "€ 1.299,00"),
+            ("9,^95^€", "9,95€"),
+            ("07.^00^–15.^05^", "07.00–15.05"),
+            ("only $14^95^ each", "only $14^95^ each"),
+            ("in 2020.^56^ They", "in 2020.^56^ They"),
+            ("paid $850,000.^30^ They", "paid $850,000.^30^ They"),
+            ("for $14.^2^ They", "for $14.^2^ They"),
             // Text without a base on its line
             ("~Company Name~", "Company Name"),
             ("**~Phone~** ^2^", "**Phone** 2"),

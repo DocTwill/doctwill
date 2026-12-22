@@ -1,6 +1,8 @@
 //! Worksheet drawing text. BIFF interleaves Obj and TxO with the OfficeArt stream. The two
 //! empty client records identify where to attach them (MS-XLS 2.4.170, 2.5.194–195).
-use super::{Biff, CONTINUE, Drawing, Object, Records, Shown, long, record, whole, word};
+use super::{
+    Biff, CONTINUE, Drawing, Object, Records, Shown, entry, long, place, record, whole, word,
+};
 use crate::{
     sheet_shapes::{Shape, alternative, paragraph},
     xls_texts::{Fonts, Run},
@@ -122,6 +124,7 @@ impl Art {
         {
             self.said.insert(id, text);
         } else if !object.pictures.is_empty()
+            || object.own.is_some()
             || !object.texts.is_empty()
             || object.chart.is_some()
             || object.caption.present()
@@ -150,8 +153,11 @@ impl Art {
         let previous = if start == self.next { self.previous } else { 0 };
         match tag {
             // Excel resumes the drawing in either MSODRAWING or CONTINUE between
-            // objects. The marker before TxO continues the shape before Obj.
-            0x00ec | CONTINUE if tag == 0x00ec || matches!(previous, 0x005d | TXO) => {
+            // objects. The marker before TxO continues the shape before Obj. Before Excel 97
+            // there is no such drawing, and what continues an Obj is the text of a text box.
+            0x00ec | CONTINUE
+                if self.wide && (tag == 0x00ec || matches!(previous, 0x005d | TXO)) =>
+            {
                 self.unclaimed();
                 let data = whole(stream, at, data);
                 self.linked = previous == 0x005d && data.as_ref() == TEXTBOX;
@@ -160,17 +166,22 @@ impl Art {
             0x005d => {
                 self.keep();
                 self.current = std::mem::take(&mut self.drawn);
-                if !self.wide {
-                    return;
-                }
                 let caption = &mut self.current.caption;
-                caption.identify(data);
-                caption.broken |= !matches!(previous, 0x00ec | CONTINUE);
-                if let Some(id) = caption.id
-                    && self.ids.insert(id, caption.note).is_some()
-                {
-                    self.duplicates.insert(id);
+                if self.wide {
+                    caption.identify(data);
+                    caption.broken |= !matches!(previous, 0x00ec | CONTINUE);
+                    if let Some(id) = caption.id
+                        && self.ids.insert(id, caption.note).is_some()
+                    {
+                        self.duplicates.insert(id);
+                    }
+                } else {
+                    self.current.stands(data);
                 }
+            }
+            // IMDATA, the picture of the object before it
+            0x007f if !self.wide && previous == 0x005d => {
+                self.current.own = entry(&whole(stream, at, data));
             }
             TXO if self.wide => {
                 let linked = self.linked && matches!(previous, 0x00ec | CONTINUE);
@@ -324,6 +335,18 @@ fn terminated(bytes: &[u8]) -> Option<String> {
 }
 
 impl Object {
+    /// Before Excel 97 the record of an object says itself where it stands and whether it shows.
+    fn stands(&mut self, data: &[u8]) {
+        let flags = word(data, 8).unwrap_or(0);
+        // There is a flag for hidden and one for visible.
+        self.hider = (flags & 0x0300 != 0x0200).then_some(0);
+        let cell = |row, column| Some((word(data, row)?.into(), word(data, column)?.into()));
+        self.corner = cell(14, 10);
+        self.last = cell(22, 18);
+        let sizes = flags & 2 != 0;
+        self.place = data.get(10..26).and_then(|corners| place(corners, !sizes));
+    }
+
     /// An OfficeArt property table stores all six-byte entries first, then the complex values
     /// in the same order. An overrun can hide a visibility flag or change a description's owner.
     pub(super) fn properties(&mut self, number: usize, count: usize, data: &[u8]) -> Option<()> {

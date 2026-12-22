@@ -47,15 +47,6 @@ pub struct ConversionOptions {
     /// Only applies when extract_tables = true.
     pub table_detection_config: Option<crate::structure::TableDetectionConfig>,
 
-    /// Include form field values inline in output.
-    ///
-    /// When true (default), form field values (text fields, checkboxes, choice fields)
-    /// are converted to TextSpans at their spatial positions and merged with page content.
-    /// This makes field values appear where they visually belong on the page.
-    ///
-    /// When false, form field values are omitted from output.
-    pub include_form_fields: bool,
-
     /// Rectangular regions to exclude from text extraction.
     ///
     /// Spans whose bounding boxes match any region under `exclude_regions_mode`
@@ -129,7 +120,6 @@ impl Default for ConversionOptions {
             reading_order_mode: ReadingOrderMode::StructureTreeFirst { mcid_order: vec![] },
             bold_marker_behavior: BoldMarkerBehavior::Conservative,
             table_detection_config: None,
-            include_form_fields: true,
             exclude_regions: Vec::new(),
             exclude_regions_mode: crate::layout::RectFilterMode::Intersects,
             include_region: None,
