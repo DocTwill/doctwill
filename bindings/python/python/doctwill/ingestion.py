@@ -231,7 +231,7 @@ def _packets(doc, graph, size, kinds=None, meta=None):
         if p["text"].strip()
     ]
     # Each cited block gets its place in the passage, so that a unit can cite exactly its own blocks.
-    texts = {source._ids[b.id]: b.text for b in graph.blocks if b.text}
+    texts = {source._ids[b.id]: b.line for b in graph.blocks if b.text}
     for packet in packets:
         _finish(packet, name, texts, cost, size, budget)
         # Index the table heading once. The citation and the packet shown
