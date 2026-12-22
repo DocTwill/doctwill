@@ -129,7 +129,7 @@ pub struct Grid<'a> {
 pub struct Row<'a> {
     /// The row of the sheet or of the delimited file, when the source names it.
     pub number: Option<usize>,
-    /// Whether it names the columns.
+    /// Whether it names the columns or is a title right above such rows.
     pub header: bool,
     pub cells: Vec<Cell<'a>>,
 }
@@ -817,7 +817,7 @@ impl<'a> Walker<'a> {
                 }
                 rows.push(Row {
                     number,
-                    header: repeats && r == 1 || table.header_rows.binary_search(&r).is_ok(),
+                    header: repeats && r == 1 || table.heads(r),
                     cells: out,
                 });
             }

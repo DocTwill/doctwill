@@ -28,7 +28,7 @@ pub use doctwill_parsers::{
     xls_book,
 };
 #[doc(hidden)]
-pub use doctwill_parsers::{Digest, page_table};
+pub use doctwill_parsers::{Digest, beside, page_table};
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;
 use input::{open_file, read_bytes};

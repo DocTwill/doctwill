@@ -80,6 +80,21 @@ def title_lines(text):
     return [m[0] for m in _WIDE.finditer(text) if not _ADDRESS.search(m[3])] if "C1:R" in text else []
 
 
+def packed(parts, heading, limit, measure):
+    """Passages of a table with the rows that follow each other in one passage while they fit. It says its heading and
+    each title above its rows once."""
+    out, told = [], {heading}
+    for part in parts:
+        rest = "\n".join(line for line in part.split("\n") if line not in told)
+        if out and measure(f"{out[-1]}\n{rest}") <= limit:
+            out[-1] += f"\n{rest}" if rest else ""
+        else:
+            out.append(part)
+            told = {heading}
+        told.update(title_lines(part))
+    return out
+
+
 class _Titles:
     """The titles above the rows of a table: cells over its whole width. Those above the names of the columns are titles
     of the whole table, the others of the rows below them, up to the next one. Titles that follow each other belong
