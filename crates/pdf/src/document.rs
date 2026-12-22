@@ -10784,6 +10784,12 @@ impl PdfDocument {
         let mut out: Vec<crate::pipeline::OrderedTextSpan> = Vec::with_capacity(ordered.len());
 
         for mut s in ordered.drain(..) {
+            // Modified by DocTwill: a blank has no words that lead anywhere. An
+            // area over nothing else made a link that nobody sees.
+            if s.span.text.trim().is_empty() {
+                out.push(s);
+                continue;
+            }
             let b = s.span.bbox;
             let (sx0, sy0, sx1, sy1) = (b.x, b.y, b.x + b.width, b.y + b.height);
             // Collect all link rects overlapping this span, with vertical overlap

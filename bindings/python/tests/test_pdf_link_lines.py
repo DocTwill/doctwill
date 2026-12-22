@@ -102,3 +102,45 @@ def test_a_link_over_part_of_one_run_wraps_only_its_words(tmp_path):
     text = doctwill.load(path).content
     assert "Read the full report at [ExamplePortal](https://example.org/portal) before Friday." in text, text
     assert "[Read the full report" not in text, text
+
+
+@pytest.mark.parametrize("font", ["Helvetica", "Courier"])
+def test_a_link_over_a_blank_leaves_nothing(tmp_path, font):
+    """A blank has no words that lead to an address. In a font of equal widths it even was a block of code."""
+    module = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    path = tmp_path / "blank.pdf"
+    canvas = module.Canvas(str(path), pagesize=(612, 792), invariant=1)
+
+    def line(y, *runs):
+        x = 72
+        for words, face, address in runs:
+            canvas.setFont(face, 10)
+            canvas.drawString(x, y, words)
+            end = x + stringWidth(words, face, 10)
+            if address:
+                canvas.linkURL(address, (x, y - 2, end, y + 9), relative=0, thickness=0)
+            x = end
+
+    line(
+        700,
+        ("The harbour office is open on Monday.", "Helvetica", None),
+        ("   ", font, "https://example.org/a"),
+    )
+    line(640, ("     ", font, "https://example.org/b"))
+    report = "https://example.org/c"
+    line(
+        580,
+        ("Read the report", "Helvetica", report),
+        (" ", font, report),
+        ("of the year", "Times-Roman", report),
+    )
+    line(520, ("Boats need a permit from April to June.", "Helvetica", None))
+    canvas.save()
+    text = doctwill.load(path).content
+    assert [p.strip() for p in text.split("\n\n") if p.strip()] == [
+        "The harbour office is open on Monday.",
+        f"[Read the report of the year]({report})",
+        "Boats need a permit from April to June.",
+    ]
