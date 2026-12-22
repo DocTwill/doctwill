@@ -799,9 +799,10 @@ pub(crate) fn span_in_table(span: &OrderedTextSpan, tables: &[Table]) -> Option<
 /// which shows nothing, so a file that has it in its text loses no word here.
 pub(crate) const ASIDE_SENTINEL: char = '\u{1}';
 
-/// Modified by DocTwill: stands for a star that is raised at its word while the
-/// text of a page is put together. A heading loses its emphasis, but not the
-/// mark of its note. No text has this character: it is none of Unicode.
+/// Modified by DocTwill: stands for a star of the page that is raised at its word
+/// or in a heading while the text of a page is put together. A heading loses its
+/// emphasis, but not the mark of its note. No text has this character: it is none
+/// of Unicode.
 pub(crate) const STAR_SENTINEL: &str = "\u{fdd6}";
 
 /// Post-process rendered text to merge key-value pairs that were split across

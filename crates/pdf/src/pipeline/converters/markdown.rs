@@ -2597,6 +2597,10 @@ impl MarkdownOutputConverter {
                 );
             }
 
+            // Modified by DocTwill: a star of the page stays in a heading, whose marks fall away.
+            if current_heading_level.is_some() && linkified.contains('*') {
+                linkified = linkified.replace('*', super::STAR_SENTINEL);
+            }
             current_line.push_str(&linkified);
 
             prev_span = Some(span);
