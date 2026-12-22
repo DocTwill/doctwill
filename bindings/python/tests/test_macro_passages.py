@@ -501,7 +501,7 @@ def test_split_macro_units_and_chunks_keep_header_and_trigger(tmp_path):
     (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
     assert len(proc.units) >= 2
     for u in proc.units:
-        assert "Macro Rules.Classify" in u["text"]
+        assert "Excel VBA macro Rules.Classify" in u["text"]
         assert "Classify Tiers" in u["text"]
         assert "Macro Rules.Classify" in u["excerpt"]
         assert "Classify Tiers" in u["excerpt"]
@@ -776,7 +776,7 @@ def test_long_macro_search_units_keep_enclosing_loop_and_condition(tmp_path):
     assert len(proc.units) >= 2
     # Every split unit retains the macro preamble and active loop/branch context.
     for unit in proc.units[1:]:
-        assert "Macro Tiers.ApplyTiers" in unit["text"]
+        assert "Excel VBA macro Tiers.ApplyTiers" in unit["text"]
         assert "Apply Tiers" in unit["text"]
         assert "for each r from 2 to 50" in unit["text"]
     # The unit holding TIER-STEP-45 is still nested inside the ALPHA branch, and no unit ends on a dangling opener.
@@ -784,3 +784,96 @@ def test_long_macro_search_units_keep_enclosing_loop_and_condition(tmp_path):
     assert "if tag is “ALPHA”" in step45["text"]
     for unit in proc.units:
         assert not unit["text"].rstrip().endswith(":")
+
+
+def test_the_last_steps_of_a_long_macro_can_be_found_and_read(tmp_path):
+    # The short words of these steps fit in one search unit, while the description is much longer than a hit gives.
+    moves = [
+        f'    Worksheets("Ledger").Cells(line, {n}).Value = Worksheets("Till").Cells(row, {n + 3}).Value'
+        for n in range(1, 25)
+    ]
+    code = "\n".join(
+        [
+            "Sub CloseTheTill()",
+            "    Dim row As Long, line As Long",
+            "    For row = 5 To 40",
+            "        line = row + 100",
+            *moves,
+            "    Next row",
+            '    Worksheets("Till").Range("K2").Value = Worksheets("Till").Range("K2").Value + 1',
+            '    MsgBox "The till is closed, please count the drawer"',
+            "End Sub",
+        ]
+    )
+    path = tmp_path / "till.xlsm"
+    path.write_bytes(
+        macro_book(
+            modules(("DayEnd", "Module", code)),
+            controls=vml(control("Button", "Close the day", macro="[0]!DayEnd.CloseTheTill")),
+        )
+    )
+    (doc,) = doctwill.ingest(path)
+    ((index, proc),) = [(i, p) for i, p in doc.records() if p["kind"] == "procedure"]
+    steps = [line for line in proc["text"].split("\n") if line.lstrip().startswith("• ")]
+    assert len(proc.units) >= 2
+    # Each part has the words for its own steps, and what a hit gives holds them. Together they hold all.
+    for unit in proc.units:
+        assert len(unit["excerpt"]) <= 1600
+        assert "Close the day" in unit["text"] and "Excel VBA macro DayEnd.CloseTheTill" in unit["text"]
+        assert "(line " not in unit["text"]
+        assert "Macro DayEnd.CloseTheTill (lines 1–32)" in unit["excerpt"]
+        assert ("count the drawer" in unit["text"]) <= ("count the drawer" in unit["excerpt"])
+    assert all(any(step.strip() in unit["excerpt"] for unit in proc.units) for step in steps)
+    assert "count the drawer" in proc.units[-1]["text"]
+    assert "count the drawer" not in proc.units[0]["text"]
+    # The whole macro is still one record.
+    assert "count the drawer" in index and "(line " not in index
+
+
+def covered(packet):
+    """The text of a passage that lies in no search unit."""
+    end, missing = 0, ""
+    for unit in packet.units:
+        start, stop = unit["span"]
+        missing += packet["text"][end:start]
+        end = stop
+    return (missing + packet["text"][end:]).strip()
+
+
+def test_equal_steps_of_a_long_macro_keep_a_unit_each(tmp_path):
+    # Only the line of the code tells these blocks apart, once their short words leave out the line numbers.
+    block = [
+        f'    Worksheets("Summary").Range("{c}4").Value = Worksheets("Till").Range("{c}9").Value'
+        for c in "ABCDEFGHIJKLMNOPQRST"
+    ]
+    lines = ["Sub Quarter()"]
+    for _ in range(5):
+        lines += ['    MsgBox "Next month"', *block]
+    path = tmp_path / "quarter.xlsm"
+    path.write_bytes(macro_book(modules(("Months", "Module", "\n".join([*lines, "End Sub"])))))
+    (doc,) = doctwill.ingest(path)
+    (proc,) = [p for p in doc.chunks if p["kind"] == "procedure"]
+    assert len(proc.units) >= 5
+    assert covered(proc) == ""
+    texts = [" ".join(unit["text"].split()) for unit in proc.units]
+    assert len(set(texts)) == len(texts)
+
+
+def test_a_macro_with_many_callers_keeps_its_steps(tmp_path):
+    # Some number of callers fills a unit of their own, and the next one has the very words of the whole macro.
+    steps = "\n".join(
+        f'    MsgBox "Shift {n} of the chosen day starts at the north gate"' for n in range(3, 15)
+    )
+    alone = 0
+    for count in range(24, 40):
+        callers = [f"Sub WhenTheDayButtonNumber{n}IsPressed()\n    ShowTheDay\nEnd Sub" for n in range(count)]
+        code = "\n".join([*callers, f"Sub ShowTheDay()\n{steps}\nEnd Sub"])
+        path = tmp_path / f"days{count}.xlsm"
+        path.write_bytes(macro_book(modules(("Days", "Module", code))))
+        (doc,) = doctwill.ingest(path)
+        (proc,) = [p for p in doc.chunks if p["text"].startswith("Macro Days.ShowTheDay ")]
+        alone += "• " not in proc["text"][slice(*proc.units[0]["span"])]
+        assert covered(proc) == ""
+        assert any("Shift 14 of the chosen day" in unit["text"] for unit in proc.units)
+        assert any("Shift 14 of the chosen day" in unit["excerpt"] for unit in proc.units)
+    assert alone

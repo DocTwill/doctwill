@@ -23,6 +23,10 @@ _OF_SHEET = re.compile(r"\bof sheet ([^,()!]+?)(?:, row\b|,|$)")
 _BANG_SHEET = re.compile(r"(?:^|, )([^,()!]+?)![A-Z]{1,3}\d")
 _QUOTED = re.compile(r"(“[^”]*”)")
 _COND_SPLIT = re.compile(r", (?:if |otherwise\b|for |while |until )")
+# A step in the description of a macro, with the line of the code at its end.
+_STEP = re.compile(r" *• (.+?)(?: \(lines? \d+(?:–\d+)?\))?:?$")
+# What a called macro does stands behind the step that names it.
+_CALLED = re.compile(r" *\S+ \(lines \d+–\d+\)\. (.+)$")
 
 
 def _spoken(name):
@@ -129,15 +133,36 @@ def _view(proc, procedures):
     for start in proc["triggers"]:
         if start != "from Excel’s Macros dialog":
             lines.append(_ANCHOR.sub(" on sheet ", start))
-    lines.append(f"Excel VBA macro {proc['module']}.{proc['name']}")
-    # `Module1` says nothing, `modBankImport` can say more than the name of the macro.
-    module = "" if proc["module"][-1:].isdigit() else _spoken(proc["module"])
-    lines += filter(None, [_spoken(proc["name"]), module])
+    lines += _names(proc["module"], proc["name"])
     return "\n".join(dict.fromkeys(lines))
 
 
+def _names(module, name):
+    # `Module1` says nothing, `modBankImport` can say more than the name of the macro.
+    owner = "" if module[-1:].isdigit() else _spoken(module)
+    return [f"Excel VBA macro {module}.{name}", *filter(None, [_spoken(name), owner])]
+
+
+def stretch_view(text):
+    """The short words of `_view` for a stretch of a description: its steps, what starts the macro and what it is
+    called. Lines of another kind stay out. Empty where the stretch has no step."""
+    steps, starts, names, seen = [], [], [], set()
+    for line in text.split("\n"):
+        if match := _STEP.match(line):
+            if match[1] != "otherwise":
+                steps.append(_brief(match[1], seen))
+        elif match := _CALLED.match(line):
+            steps.append(_brief(match[1], seen))
+        elif line.startswith("Macro ") and " (lines " in line:
+            module, _, name = line[len("Macro ") :].partition(" (lines ")[0].partition(".")
+            names = _names(module, name)
+        elif line.startswith("Starts ") and line != "Starts from Excel’s Macros dialog":
+            starts.append(_ANCHOR.sub(" on sheet ", line[len("Starts ") :]))
+    return "\n".join(dict.fromkeys([*steps, *starts, *names])) if steps else ""
+
+
 def macro_index(chunks, lookup, measure, budget):
-    """Only index complete procedures. A split must never refer to an action outside the passage."""
+    """Index a procedure by its short words. A split must never refer to an action outside the passage."""
     for chunk in chunks:
         if lookup[chunk.block_ids[0]].kind not in {"procedure", "code"}:
             continue
@@ -145,6 +170,10 @@ def macro_index(chunks, lookup, measure, budget):
         if not all("search" in b.attributes for b in blocks):
             continue
         if not chunk.text.endswith("\n".join(b.text for b in blocks)):
+            if len(blocks) == 1 and blocks[0].kind == "procedure":
+                index = stretch_view(chunk.text)
+                if index and measure(index) <= budget:
+                    chunk.index_text = index
             continue
         index = "\n".join(b.attributes["search"] for b in blocks)
         if measure(index) <= budget:
