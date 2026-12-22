@@ -513,10 +513,6 @@ pub struct FontInfo {
     /// Bit 6: Nonsymbolic, Bit 7: Italic
     /// PDF Spec: ISO 32000-1:2008, Table 5.20
     pub flags: Option<i32>,
-    /// Stem thickness (vertical) from FontDescriptor (used for weight inference)
-    /// PDF Spec: ISO 32000-1:2008, Section 9.6.2
-    /// Typical values: <80 = light, 80-110 = normal/medium, >110 = bold
-    pub stem_v: Option<f32>,
     /// Ascent above the baseline (fraction of em, from FontDescriptor /Ascent).
     /// Converted from PDF's 1/1000-em units to a fraction of em (raw value ÷ 1000).
     /// Defaults to 0.95 when the font descriptor is absent (matching Poppler's fallback).
@@ -1228,7 +1224,6 @@ impl FontInfo {
         let (
             font_weight,
             flags,
-            stem_v,
             mut embedded_font_data,
             is_truetype_font,
             raw_ascent,
@@ -1259,13 +1254,6 @@ impl FontInfo {
                     .get("Flags")
                     .and_then(|flags_obj| flags_obj.as_integer())
                     .map(|f| f as i32);
-
-                let stem_v_value = descriptor_dict.get("StemV").and_then(|sv_obj| {
-                    sv_obj
-                        .as_real()
-                        .map(|r| r as f32)
-                        .or_else(|| sv_obj.as_integer().map(|i| i as f32))
-                });
 
                 let ascent_value = descriptor_dict.get("Ascent").and_then(|obj| {
                     obj.as_real()
@@ -1414,7 +1402,6 @@ impl FontInfo {
                 (
                     weight,
                     descriptor_flags,
-                    stem_v_value,
                     embedded_font,
                     is_truetype_font,
                     ascent_value,
@@ -1422,10 +1409,10 @@ impl FontInfo {
                     has_font_program,
                 )
             } else {
-                (None, None, None, None, false, None, None, false)
+                (None, None, None, false, None, None, false)
             }
         } else {
-            (None, None, None, None, false, None, None, false)
+            (None, None, None, false, None, None, false)
         };
 
         // TrueType cmap extraction is now LAZY — deferred until first access via
@@ -2178,7 +2165,6 @@ impl FontInfo {
             inherited_space,
             font_weight,
             flags,
-            stem_v,
             ascent,
             descent,
             embedded_font_data,
@@ -5243,23 +5229,13 @@ impl FontInfo {
         super::character_mapper::glyph_name_to_unicode(self.embedded_glyph_name(gid)?)
     }
 
-    /// Determine the font weight using a comprehensive cascade of PDF spec methods.
-    ///
-    /// Priority order per PDF Spec ISO 32000-1:2008:
-    /// 1. FontWeight field from FontDescriptor (Table 122) - MOST RELIABLE
-    /// 2. ForceBold flag (bit 19) from Flags field (Table 123)
-    /// 3. Font name heuristics (fallback for legacy PDFs)
-    /// 4. StemV analysis (stem thickness correlates with weight)
-    ///
-    /// # Returns
-    ///
-    /// FontWeight enum value (Thin to Black scale)
-    ///
-    /// # PDF Spec References
-    ///
-    /// - Table 122 (page 456): FontWeight values 100-900
-    /// - Table 123 (page 457): ForceBold flag at bit 19 (0x80000)
-    /// - Section 9.6.2: StemV field interpretation
+    /// The weight of the letters, by the first of these that states one:
+    /// 1. the name, where it says bold. /FontWeight is often 400 for the only
+    ///    face of a family, such as Arial Rounded MT Bold.
+    /// 2. /FontWeight of the descriptor (ISO 32000-1:2008, table 122)
+    /// 3. its ForceBold flag, bit 19 (table 123)
+    /// 4. the name, where it says another weight
+    /// 5. the embedded font program
     pub fn get_font_weight(&self) -> FontWeight {
         *self.weight_memo.get_or_init(|| self.compute_font_weight())
     }
@@ -5267,94 +5243,15 @@ impl FontInfo {
     /// Uncached [`Self::get_font_weight`] body. Everything it reads is fixed at
     /// font-load time, so `weight_memo` can hold the answer for the font's life.
     fn compute_font_weight(&self) -> FontWeight {
-        // ==================================================================================
-        // PRIORITY 1: FontWeight Field (PDF Spec Table 122)
-        // ==================================================================================
-        // Most reliable method. If present, use directly.
-        if let Some(weight_value) = self.font_weight {
-            return FontWeight::from_pdf_value(weight_value);
-        }
-
-        // ==================================================================================
-        // PRIORITY 2: ForceBold Flag (PDF Spec Table 123, Bit 19)
-        // ==================================================================================
-        // If ForceBold flag is set, font is explicitly bold.
-        // Bit 19 = 0x80000 (524288 decimal)
-        if let Some(flags_value) = self.flags {
-            const FORCE_BOLD_BIT: i32 = 0x80000; // Bit 19 = 524288
-            if (flags_value & FORCE_BOLD_BIT) != 0 {
-                log::debug!(
-                    "Font '{}': ForceBold flag set (bit 19) → Bold",
-                    self.base_font
-                );
-                return FontWeight::Bold;
-            }
-        }
-
-        // ==================================================================================
-        // PRIORITY 3: Font Name Heuristics
-        // ==================================================================================
-        // Fallback for fonts without FontDescriptor or with missing fields.
-        // Checks for bold-indicating keywords in the font name.
-        let name_lower = self.base_font.to_lowercase();
-
-        // Check for explicit weight keywords in order of strength
-        if name_lower.contains("black") || name_lower.contains("heavy") {
-            return FontWeight::Black; // 900
-        }
-        if name_lower.contains("extrabold") || name_lower.contains("ultrabold") {
-            return FontWeight::ExtraBold; // 800
-        }
-        if name_lower.contains("bold") {
-            // Distinguish between "SemiBold" and "Bold"
-            if name_lower.contains("semibold") || name_lower.contains("demibold") {
-                return FontWeight::SemiBold; // 600
-            }
-            return FontWeight::Bold; // 700
-        }
-        if name_lower.contains("medium") {
-            return FontWeight::Medium; // 500
-        }
-        if name_lower.contains("light") {
-            if name_lower.contains("extralight") || name_lower.contains("ultralight") {
-                return FontWeight::ExtraLight; // 200
-            }
-            return FontWeight::Light; // 300
-        }
-        if name_lower.contains("thin") {
-            return FontWeight::Thin; // 100
-        }
-
-        // ==================================================================================
-        // PRIORITY 4: StemV Analysis (EXPERIMENTAL)
-        // ==================================================================================
-        // StemV measures vertical stem thickness. Empirically:
-        // - StemV > 110: Usually bold (700+)
-        // - StemV 80-110: Medium (500-600)
-        // - StemV < 80: Normal or lighter (400-)
-        //
-        // NOTE: This is a heuristic and may not be reliable for all fonts.
-        // PDF spec does not mandate this correlation.
-        if let Some(stem_v) = self.stem_v {
-            log::debug!(
-                "Font '{}': Using StemV analysis (StemV={})",
-                self.base_font,
-                stem_v
-            );
-
-            if stem_v > 110.0 {
-                return FontWeight::Bold; // 700
-            } else if stem_v >= 80.0 {
-                return FontWeight::Medium; // 500
-            }
-            // If StemV < 80, continue to default (Normal)
-        }
-
-        // ==================================================================================
-        // DEFAULT: Normal Weight (400)
-        // ==================================================================================
-        // If no other method yields a weight, assume normal.
-        FontWeight::Normal
+        const FORCE_BOLD: i32 = 1 << 18; // The lowest bit is number 1.
+        let name = super::weight::by_name(&self.base_font);
+        let forced = self.flags.is_some_and(|flags| flags & FORCE_BOLD != 0);
+        name.filter(FontWeight::is_bold)
+            .or(self.font_weight.map(FontWeight::from_pdf_value))
+            .or(forced.then_some(FontWeight::Bold))
+            .or(name)
+            .or_else(|| super::weight::by_program(self.embedded_font_data.as_deref()?))
+            .unwrap_or_default()
     }
 
     /// Check if this font is bold (convenience method).
