@@ -91,7 +91,7 @@ When several names and their amounts line up inside one ruled row, `load()` can 
 It can join adjacent parts of a table when the lower part starts with data in the same columns.
 For grouped headings, `load()` marks the column names below the group as `<th>` cells and `ingest()` repeats both names in later search units.
 
-In a table without lines, a row that lacks a value has an empty cell in that column. Characters that the file sets more than the size of their font apart are cells of their own: `00040091` over eight columns is eight values.
+In a table without lines, a row that lacks a value has an empty cell in that column, and the header belongs to its rows also where it has no name for the first column. Characters that the file sets more than the size of their font apart are cells of their own: `00040091` over eight columns is eight values.
 
 In a tagged PDF the tags give the rows and cells of a table:
 

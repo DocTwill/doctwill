@@ -873,7 +873,7 @@ fn compose<'a>(
             first += 1;
             continue;
         }
-        let groups = weave::rows(paint::groups(pieces));
+        let groups = columns::headed(weave::rows(paint::groups(pieces)));
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
         }

@@ -110,6 +110,14 @@ def test_a_row_without_a_value_keeps_the_others_in_their_columns(tmp_path, right
     assert tables(doc.content) == [rows]
 
 
+@pytest.mark.parametrize("right", [False, True])
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_header_without_a_name_for_the_labels_stays_with_its_rows(tmp_path, right, angle):
+    path = tmp_path / "debt.pdf"
+    rows = statement(path, 14, YEARS[:5], angle=angle, right=right)
+    assert tables(doctwill.load(path).content) == [rows]
+
+
 def test_column_major_stream_cannot_be_treated_as_a_row_major_grid(tmp_path):
     path = tmp_path / "columns.pdf"
     report(path, order="column")
