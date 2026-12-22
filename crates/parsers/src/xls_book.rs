@@ -15,6 +15,7 @@ use super::{
     xls_flat,
     xls_pages::Page,
     xls_records::{Records, Shown, builtin, characters, long, record, whole, word},
+    xls_texts::{Fonts, Pieces},
 };
 use charts::Chart;
 use doctwill_core::{Error, Result, invalid};
@@ -29,7 +30,6 @@ use std::{
 
 const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
-const CONTINUE: u16 = 0x003c;
 /// The format of a cell whose own one the file should name and does not. It could be one that shows
 /// nothing, so the cell counts as one that does.
 const SILENT: &str = ";;;";
@@ -73,122 +73,6 @@ pub struct Book {
     pub warnings: Vec<String>,
 }
 
-/// A record of any length: its own content and that of the records that continue it.
-struct Pieces<'a> {
-    list: Vec<&'a [u8]>,
-    /// The bytes that are left of the first one.
-    now: &'a [u8],
-    next: usize,
-}
-
-impl<'a> Pieces<'a> {
-    fn new(stream: &'a [u8], at: &mut usize, data: &'a [u8]) -> Self {
-        let mut list = Vec::new();
-        while word(stream, *at) == Some(CONTINUE)
-            && let Some((_, more)) = record(stream, at)
-        {
-            list.push(more);
-        }
-        Self {
-            list,
-            now: data,
-            next: 0,
-        }
-    }
-
-    /// Goes to the next record when this one is read. False at the end.
-    fn more(&mut self) -> bool {
-        while self.now.is_empty() {
-            let Some(&next) = self.list.get(self.next) else {
-                return false;
-            };
-            self.now = next;
-            self.next += 1;
-        }
-        true
-    }
-
-    fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let mut bytes = [0; N];
-        for byte in &mut bytes {
-            if !self.more() {
-                return None;
-            }
-            (*byte, self.now) = self.now.split_first().map(|(&byte, rest)| (byte, rest))?;
-        }
-        Some(bytes)
-    }
-
-    fn word(&mut self) -> Option<u16> {
-        self.bytes().map(u16::from_le_bytes)
-    }
-
-    fn skip(&mut self, mut count: usize) -> Option<()> {
-        while count > 0 {
-            if !self.more() {
-                return None;
-            }
-            let step = count.min(self.now.len());
-            self.now = &self.now[step..];
-            count -= step;
-        }
-        Some(())
-    }
-
-    /// Letters of one or two bytes. Each further record says anew which of the two it has (MS-XLS
-    /// 2.5.293).
-    fn letters(&mut self, mut count: usize, mut wide: bool) -> Option<String> {
-        let mut text = String::new();
-        let mut units = Vec::new();
-        while count > 0 {
-            if self.now.is_empty() {
-                if !self.more() {
-                    return None;
-                }
-                wide = self.bytes::<1>()?[0] & 1 != 0;
-                continue;
-            }
-            let here = count.min(self.now.len() >> u8::from(wide));
-            if here == 0 {
-                // Half a letter in front of the next record
-                self.now = &[];
-                continue;
-            }
-            let (data, rest) = self.now.split_at(here << u8::from(wide));
-            self.now = rest;
-            count -= here;
-            if wide {
-                let pairs = data.as_chunks::<2>().0;
-                units.extend(pairs.iter().map(|&pair| u16::from_le_bytes(pair)));
-            } else if units.is_empty() {
-                text.extend(data.iter().copied().map(char::from));
-            } else {
-                units.extend(data.iter().copied().map(u16::from));
-            }
-        }
-        // Both halves of a letter outside the first plane can stand in different records.
-        if !units.is_empty() {
-            text.push_str(&String::from_utf16_lossy(&units));
-        }
-        Some(text)
-    }
-
-    /// A text with its length in front (MS-XLS 2.5.293). Runs of letters with looks of their own and
-    /// the reading of Japanese words follow it.
-    fn string(&mut self) -> Option<String> {
-        let count = self.word()?;
-        let [flags] = self.bytes()?;
-        let runs = if flags & 8 != 0 { self.word()? } else { 0 };
-        let extra = match flags & 4 != 0 {
-            true => u32::from_le_bytes(self.bytes()?),
-            false => 0,
-        };
-        let text = self.letters(count.into(), flags & 1 != 0)?;
-        self.skip(4 * usize::from(runs) + extra as usize)?;
-        Some(text)
-    }
-}
-
 /// How the cells of one XF look.
 #[derive(Clone, Copy)]
 struct Look {
@@ -212,6 +96,7 @@ struct Entry {
 struct Globals {
     version: Version,
     page: Page,
+    fonts: Fonts,
     looks: Vec<Option<Look>>,
     codes: HashMap<u16, Option<String>>,
     date1904: bool,
@@ -243,6 +128,7 @@ impl Globals {
         let mut globals = Self {
             version,
             page,
+            fonts: Fonts::default(),
             looks: Vec::new(),
             codes: HashMap::new(),
             date1904: false,
@@ -259,6 +145,8 @@ impl Globals {
             match tag {
                 EOF => break,
                 0x0022 => globals.date1904 = word(data, 0) == Some(1),
+                // FONT
+                0x0031 => globals.fonts.add(data),
                 // The name of who wrote it. xlwt, which calculates nothing, leaves out its length.
                 0x005c => {
                     let count = word(data, 0).map_or(0, usize::from);
@@ -415,7 +303,8 @@ impl Globals {
         _ = pieces.skip(4);
         let count = pieces.bytes().map_or(0, u32::from_le_bytes);
         // Some programs write a smaller count than there are.
-        while let Some(text) = pieces.string() {
+        while let Some((text, runs)) = pieces.rich() {
+            let text = self.fonts.plain(text, &runs);
             parts.raw(b"<si><t xml:space=\"preserve\">");
             if keep {
                 parts.mark();

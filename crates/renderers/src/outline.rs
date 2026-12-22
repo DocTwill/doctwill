@@ -2,7 +2,7 @@
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
 use crate::inline::{self, Marks, Span};
-use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described};
+use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described, scripts};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -166,7 +166,8 @@ impl Part<'_> {
 pub fn marks(format: Format) -> Marks {
     use Format::*;
     match format {
-        Txt | Csv | Tsv | Json | Jsonl | Xlsx | Xlsm | Xls | Ods | Dxf | Dwg => Marks::None,
+        Txt | Csv | Tsv | Json | Jsonl | Dxf | Dwg => Marks::None,
+        Xlsx | Xlsm | Xls | Ods => Marks::Scripts,
         _ => Marks::Markdown,
     }
 }
@@ -300,8 +301,8 @@ impl<'a> Walker<'a> {
     /// How to read words that are no Markdown in any format.
     fn typed(&self) -> Marks {
         match self.marks {
-            Marks::Escapes => Marks::Escapes,
-            _ => Marks::None,
+            Marks::Markdown => Marks::None,
+            marks => marks,
         }
     }
 
@@ -368,15 +369,14 @@ impl<'a> Walker<'a> {
         };
         self.enter(Place::of(&block.source), emit)?;
         self.read_from(block.reading);
-        if self.marks != Marks::Markdown {
-            let marks = match doc.unescaped.contains_key(&index) {
-                true => Marks::Escapes,
-                false => Marks::None,
-            };
-            if marks != self.marks {
-                self.close();
-                self.marks = marks;
-            }
+        let marks = marks(doc.metadata.format);
+        let marks = match doc.unescaped.contains_key(&index) {
+            true => marks.escaped(),
+            false => marks,
+        };
+        if marks != self.marks {
+            self.close();
+            self.marks = marks;
         }
         if block.kind != Kind::Code {
             self.close_code();
@@ -688,7 +688,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(pipe_unescape(raw, self.marks), self.marks),
+                    spans: cell_spans(pipe_text(raw, self.marks), self.marks),
                 })
                 .collect();
             rows.push(Row {
@@ -772,7 +772,8 @@ impl<'a> Walker<'a> {
                             while column <= table.columns && covered[column] >= r {
                                 column += 1;
                             }
-                            cells.push((column, rowspan, colspan, Cow::Owned(html_unescape(body))));
+                            let text = html_text(body, self.marks);
+                            cells.push((column, rowspan, colspan, text));
                             column += colspan.max(1) - 1;
                         }
                     }
@@ -798,8 +799,8 @@ impl<'a> Walker<'a> {
                             let field = field.strip_suffix(" ⊕").unwrap_or(field);
                             let (rowspan, colspan) =
                                 merges.get(&(r, c + 1)).copied().unwrap_or((1, 1));
-                            let field = pipe_unescape(field, self.marks);
-                            cells.push((c + 1, rowspan, colspan, field));
+                            let text = pipe_text(field, self.marks);
+                            cells.push((c + 1, rowspan, colspan, text));
                         }
                     }
                 }
@@ -825,7 +826,7 @@ impl<'a> Walker<'a> {
                         _ => None,
                     };
                     let spans = match raw.get(&(r, column)) {
-                        Some(text) => inline::spans(text, self.marks),
+                        Some(&text) => cell_spans(text.into(), self.marks),
                         None => cell_spans(text, self.marks),
                     };
                     out.push(Cell {
@@ -988,11 +989,38 @@ fn pipe_unescape(field: &str, marks: Marks) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The spans of a cell, borrowing its text where unescaping left it unchanged.
+/// The text of a cell between two bars without what its writer escaped. The tags of raised and lowered
+/// text in a workbook become marks first: then a tag that the cell itself holds is no other sign than
+/// any. Its writer puts a backslash before that one.
+fn pipe_text(field: &str, marks: Marks) -> Cow<'_, str> {
+    let tagged = matches!(marks, Marks::Scripts | Marks::EscapedScripts);
+    match tagged.then(|| scripts::untagged_markdown(field)) {
+        Some(Cow::Owned(text)) => pipe_unescape(&text, marks).into_owned().into(),
+        _ => pipe_unescape(field, marks),
+    }
+}
+
+/// The same of a cell in HTML, where a tag of the cell is written with `&lt;`.
+fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
+    let tagged = matches!(marks, Marks::Scripts | Marks::EscapedScripts);
+    match tagged.then(|| scripts::untagged(body)) {
+        Some(Cow::Owned(text)) => html_unescape(&text).into(),
+        _ => html_unescape(body).into(),
+    }
+}
+
+/// The spans of a cell without what its writer escaped, borrowing its text where nothing was.
 fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
+    fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
+        match marks {
+            Marks::Markdown => inline::spans(text, marks),
+            Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
+            Marks::None | Marks::Escapes => inline::spans(text, Marks::None),
+        }
+    }
     match text {
-        Cow::Borrowed(text) => inline::spans(text, marks),
-        Cow::Owned(text) => inline::owned(inline::spans(&text, marks)),
+        Cow::Borrowed(text) => spans(text, marks),
+        Cow::Owned(text) => inline::owned(spans(&text, marks)),
     }
 }
 

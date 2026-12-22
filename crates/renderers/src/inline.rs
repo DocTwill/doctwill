@@ -40,8 +40,23 @@ pub enum Marks {
     None,
     /// The same, with a backslash before each sign that Markdown would take for its own.
     Escapes,
+    /// Text with tags around raised and lowered text, as in a workbook.
+    Scripts,
+    /// The same with such backslashes. A tag behind one is a text of the file.
+    EscapedScripts,
     /// Markdown written by a reader or by a person.
     Markdown,
+}
+
+impl Marks {
+    /// How to read a text of such a document that has backslashes.
+    pub fn escaped(self) -> Self {
+        match self {
+            Marks::None => Marks::Escapes,
+            Marks::Scripts => Marks::EscapedScripts,
+            other => other,
+        }
+    }
 }
 
 /// Nested marks deeper than this are kept as text.
@@ -55,8 +70,35 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             Some(text) => vec![Span::Text(Cow::Owned(text))],
             None => spans(text, Marks::None),
         },
+        Marks::Scripts | Marks::EscapedScripts => {
+            let marked = match marks {
+                Marks::Scripts => scripts::untagged(text),
+                _ => scripts::unescaped(text),
+            };
+            match marked {
+                Cow::Borrowed(text) => spans(text, Marks::None),
+                Cow::Owned(marked) => owned(scripted(&marked)),
+            }
+        },
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
     }
+}
+
+/// The spans of a text with [marks](scripts) around raised and lowered text and no other signs.
+pub fn scripted(text: &str) -> Vec<Span<'_>> {
+    let parts = scripts::parts(text).filter(|(_, text)| !text.is_empty());
+    parts
+        .map(|(script, text)| {
+            let text = Span::Text(Cow::Borrowed(text));
+            match script {
+                Some(script) => Span::Script {
+                    raised: script == Script::Raised,
+                    text: vec![text],
+                },
+                None => text,
+            }
+        })
+        .collect()
 }
 
 /// The same spans, no longer tied to the text they were read from.
@@ -687,6 +729,18 @@ mod tests {
             ]
         );
         assert_eq!(spans("x*y", Marks::None), vec![Span::Text("x*y".into())]);
+        let raised = |text: &'static str| Span::Script {
+            raised: true,
+            text: vec![Span::Text(text.into())],
+        };
+        assert_eq!(
+            spans("*x* m<sup>2</sup><br> <sup>", Marks::Scripts),
+            vec![
+                Span::Text("*x* m".into()),
+                raised("2"),
+                Span::Text("<br> <sup>".into())
+            ]
+        );
         assert_eq!(
             spans("a&lt;", Marks::Markdown),
             vec![Span::Text("a<".into())]
