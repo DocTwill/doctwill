@@ -126,3 +126,29 @@ def test_the_note_below_a_grid_is_no_row(tmp_path):
     level = [(n, *SIDES) for n in range(7)]
     doc = load(draw(tmp_path / "note.pdf", lines, level, [(x, 0, 5) for x in WALLS]))
     assert len(rows(doc.content)) == 5
+
+
+def test_an_open_corner_is_an_empty_cell(tmp_path):
+    # Word leaves out the pieces of the upright rules beside each level rule, and the rules around the
+    # corner above the labels.
+    fields = [
+        ["", "Girls and boys"],
+        ["U8", "Sprint, high jump"],
+        ["U10", "Hurdles, shot"],
+        ["U12", "60 m, 1000 m, disc"],
+    ]
+    lines = [[(-62, label), (-136, what)] for label, what in fields]
+    level = [(0, 130, 310), *((n, *SIDES) for n in range(1, 5))]
+    upright = [(x, n + 2.6 / STEP, n + 1) for n in range(4) for x in [SIDES[0], 130, SIDES[1]][n == 0 :]]
+    doc = load(draw(tmp_path / "corner.pdf", lines, level, upright))
+    assert rows(doc.content) == fields
+
+
+def test_a_narrower_table_above_leaves_no_corner(tmp_path):
+    # Both have their own names. The upper one begins further right.
+    lines = [line(NAMES), *map(line, BODY[:3])]
+    lines += [[(-50, "Method"), *line(NAMES)[1:]], *([(-50, row[0]), *line(row)[1:]] for row in BODY[:3])]
+    level = [*((n, *SIDES) for n in range(5)), *((n, 44, SIDES[1]) for n in range(4, 9))]
+    upright = [(x, 0, 8) for x in [*WALLS, SIDES[1]]] + [(SIDES[0], 0, 4), (44, 4, 8)]
+    doc = load(draw(tmp_path / "two.pdf", lines, level, upright))
+    assert not [c for table in doc.tables for c in table["cells"] if c.get("rowspan", 1) > 1]

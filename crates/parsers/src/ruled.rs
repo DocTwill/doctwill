@@ -328,6 +328,60 @@ fn open_sides(h: &[Edge], v: &[Edge], texts: &[Text]) -> Vec<Edge> {
     sides
 }
 
+/// Closes the corner above the labels and beside the names of a table that the page leaves open
+/// because it has no text, and the one at the other end of the same rows.
+fn open_corners(
+    h: &mut Vec<Edge>,
+    v: &mut Vec<Edge>,
+    xs: &[f32],
+    ys: &[f32],
+    texts: &[Text],
+) -> bool {
+    let (nr, nc) = (ys.len() - 1, xs.len() - 1);
+    let middle = |at: &[f32], k: usize| (at[k] + at[k + 1]) / 2.;
+    let open = |r: &usize| !drawn(v, xs[0], middle(ys, *r));
+    let deep = (0..nr).take_while(open).count();
+    // Two tables below each other that share a rule can begin at different places.
+    if deep == 0 || deep * 2 >= nr {
+        return false;
+    }
+    let mut closed = false;
+    for left in [true, false] {
+        let column = |k: usize| if left { k } else { nc - 1 - k };
+        let open = |k: &usize| !drawn(h, ys[0], middle(xs, column(*k)));
+        let wide = (0..nc).take_while(open).count();
+        if wide == 0 || wide == nc {
+            continue;
+        }
+        let (side, end) = if left {
+            (xs[0], xs[wide])
+        } else {
+            (xs[nc], xs[nc - wide])
+        };
+        let (lo, hi) = (side.min(end), side.max(end));
+        let inside = |p: &Point| lo < p.x && p.x < hi && ys[deep] < p.y && p.y < ys[0];
+        if (0..deep).all(|r| drawn(v, end, middle(ys, r)) && !drawn(v, side, middle(ys, r)))
+            && (0..wide).all(|k| drawn(h, ys[deep], middle(xs, column(k))))
+            && !texts
+                .iter()
+                .any(|(p, s)| inside(p) && !s.text.trim().is_empty())
+        {
+            h.push(Edge {
+                axis: ys[0],
+                lo,
+                hi,
+            });
+            v.push(Edge {
+                axis: side,
+                lo: ys[deep],
+                hi: ys[0],
+            });
+            closed = true;
+        }
+    }
+    closed
+}
+
 fn build(
     frame: &Frame,
     texts: &[Text],
@@ -336,13 +390,12 @@ fn build(
     rules: &dyn Deref<Target = Rules>,
 ) -> Option<Region> {
     let (mut h, mut v) = (single(&frame.level), single(&frame.upright));
-    let assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
+    let mut assumed = axes(&v).len() == 1 || axes(&h).len() < 3;
     h.extend(open_ends(&h, &v, texts, sheet));
-    let h = &h[..];
-    v.extend(open_sides(h, &v, texts));
-    let v = &stacked::cut(v, &frame.titles)[..];
-    let xs = axes(v);
-    let mut ys = axes(h);
+    v.extend(open_sides(&h, &v, texts));
+    let mut v = stacked::cut(v, &frame.titles);
+    let xs = axes(&v);
+    let mut ys = axes(&h);
     ys.reverse();
     if xs.len() < 3 || ys.len() < 3 {
         return None;
@@ -357,9 +410,11 @@ fn build(
         width: xs[nc] - xs[0],
         height: ys[0] - ys[nr],
     };
-    if squared_paper(v, &xs, texts, &bbox) {
+    if squared_paper(&v, &xs, texts, &bbox) {
         return None;
     }
+    assumed |= open_corners(&mut h, &mut v, &xs, &ys, texts);
+    let (h, v) = (&h[..], &v[..]);
     let mut anchors: Vec<Option<(usize, usize)>> = vec![None; nr * nc];
     let mut merges = vec![];
     for r in 0..nr {
@@ -427,8 +482,8 @@ fn build(
     }
     let crowded = drawn.crowded();
     let painted = crowded.then(|| drawn.read(rules)).flatten();
-    // A grid that is none without the ends or sides that are not drawn is only taken where its rows
-    // are known.
+    // A grid that is none without the ends, sides or corners that are not drawn is only taken where its
+    // rows are known.
     if assumed && crowded && !painted.as_ref().is_some_and(|p| p.sure) {
         return None;
     }
