@@ -138,6 +138,57 @@ def test_a_few_lines_between_two_large_tables_join_the_table_below():
     assert [c.places for c in passages(graph)] == [None, None, None]
 
 
+def large(name):
+    rows = "\n".join(f"| {name} {k} | {k * 37} | {k * 11} |" for k in range(80))
+    return f"| {name} | Energia | Acqua |\n| --- | --- | --- |\n{rows}"
+
+
+def test_the_line_right_above_a_large_table_is_its_title():
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    head = graph.add("heading", "Consumi", page)
+    graph.add("normal", long("Prima"), page, head)
+    graph.add("normal", "Le pompe", page, head)
+    graph.add("table", ENERGY, page, head)
+    graph.add("normal", "Fonte: contatori.", page, head)
+    title = graph.add("normal", "**Le valvole nel 2019**", page, head)
+    table = graph.add("table", large("Valvola"), page, head)
+    chunks = list(graph.chunks(700, measure=count_tokens, pack_neighbors=True))
+    parts = [c for c in chunks if table in c.block_ids]
+    # The small table before it has its own title and its note, and leaves the title of the next one alone.
+    assert [c.text for c in chunks if c.places] == [f"Consumi\nLe pompe\n{ENERGY}\nFonte: contatori."]
+    # Each part says what its rows are about.
+    assert len(parts) > 1
+    for part in parts:
+        assert part.text.startswith("Consumi\n**Le valvole nel 2019**\n| Valvola | Energia | Acqua |\n")
+        assert part.block_ids == [table, title]
+
+
+def test_a_line_that_is_no_title_is_not_repeated():
+    for line, where in (
+        (long("Le valvole", 60), {"page": 2}),
+        ("Le valvole\nnel 2019", {"page": 2}),
+        ("* * *", {"page": 2}),
+        ("Le valvole", {"page": 1}),
+    ):
+        graph = DocumentGraph("relazione.pdf", "d")
+        graph.add("normal", line, where)
+        graph.add("table", large("Valvola"), {"page": 2})
+        parts = list(graph.chunks(500, measure=count_tokens, pack_neighbors=True))
+        assert len(parts) > 2 and sum(line in c.text for c in parts) == (line != "* * *")
+    # The title of a section stands above its tables already, and a caption is nearer than any other line.
+    graph = DocumentGraph("relazione.pdf", "d")
+    page = {"page": 1}
+    head = graph.add("heading", "Consumi", page)
+    graph.add("normal", "Tutti gli impianti", page, head)
+    caption = graph.add("caption", "Tabella 1. Le valvole", page, head)
+    table = graph.add("table", large("Valvola"), page, head)
+    graph.link(table, "caption", caption)
+    first, *parts = graph.chunks(700, measure=count_tokens, pack_neighbors=True)
+    assert first.text == "Consumi\nTutti gli impianti"
+    assert all(c.text.startswith("Consumi\nTabella 1. Le valvole\n| Valvola |") for c in parts)
+
+
 def test_text_of_another_sheet_or_layer_never_joins_a_table():
     graph = DocumentGraph("libro.ods", "d")
     graph.add("text", "Note del 2018", {"sheet": "2018"})

@@ -18,6 +18,8 @@ from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
 _BLANK = re.compile(r"\|[| ]*(?:\n[| :-]+(?:\n[| ]*)*)?|(?:\s|<[^>]*>)*")
+# What tells where a block stands: its page, slide or sheet and its part of a drawing.
+_PLACE = ("page", "page_hint", "slide", "sheet", "layout", "layer", "insert")
 
 
 @dataclass
@@ -236,6 +238,10 @@ class DocumentGraph:
             if lookup[k].text and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
+        if pack_neighbors:
+            titles = self._titles(captions, attached)
+            captions.update(titles)
+            attached.update(b.id for b in titles.values())
         from .structure import inherited_names, naming_tables
 
         cuts = self._native is not None and self._numbers is not None
@@ -555,6 +561,42 @@ class DocumentGraph:
 
             return enrich(self, chunks, max_size, measure, index_titles=index_titles)
         return chunks
+
+    def _titles(self, captions, attached):
+        """The short line right above each large table that has no caption, in its section and on its page or slide. It
+        says what the table shows, so each part of the table repeats it as a caption. A small table takes the text
+        beside it as a whole (`_beside`)."""
+        from ._pdf_tables import near
+        from ._units import _WIDEST, FEW, UNIT, count_tokens
+
+        def shorter(text, most):
+            return len(text) <= _WIDEST * most and (len(text.encode()) < most or count_tokens(text) < most)
+
+        def above(line, table):
+            boxes = line.get("bbox_pt"), table.get("bbox_pt")
+            return not all(boxes) or (boxes[0][1] <= boxes[1][1] and near(*boxes))
+
+        found, before = {}, None
+        for b in self.blocks:
+            if not b.text or b.kind in {"footer", "header", "notes"} or self._blank(b):
+                continue
+            if (
+                b.kind == "table"
+                and b.id not in captions
+                and before is not None
+                and before.kind in {"normal", "text"}
+                and before.id not in attached
+                and before.parent == b.parent
+                and all(before.source.get(key) == b.source.get(key) for key in _PLACE)
+                and above(before.source, b.source)
+                and "\n" not in before.text
+                and re.search(r"\w", before.text)
+                and shorter(before.text, FEW)
+                and not shorter(b.text, UNIT - FEW)
+            ):
+                found[b.id] = before
+            before = b
+        return found
 
     def _blank(self, block):
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""

@@ -510,7 +510,8 @@ def ruled(path, parts):
             y -= part
         elif isinstance(part, str):
             y -= 20
-            content.append(f"BT /F 10 Tf 60 {y} Td ({part}) Tj ET")
+            shown = part.replace("(", r"\(").replace(")", r"\)")
+            content.append(f"BT /F 10 Tf 60 {y} Td ({shown}) Tj ET")
             y -= 6
         else:
             for row in part:
@@ -634,11 +635,11 @@ def own_text(passage):
 )
 def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
+    graph = doctwill.layout.read_layout(path)
+    assert not [r for r in graph.relations if r["type"] == "caption"]
+    # The line stands above the table all the same, as any other line does there.
     (passage,) = tables(path, "7301.5")
-    # The line stands above the table as a paragraph of its own.
-    *above, table = (e["kind"] for e in passage["evidence"])
-    assert table == "table" and set(above) == {"normal"}
-    assert own_text(passage).startswith("| Depot |") and line not in own_text(passage)
+    assert f"{line}\n| Depot |" in passage["text"]
 
 
 def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):
