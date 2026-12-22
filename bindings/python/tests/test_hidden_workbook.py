@@ -337,7 +337,7 @@ def test_a_hint_or_a_cell_that_cannot_be_read_costs_no_more(tmp_path, change, lo
         "a cell or formula": before.content.replace("| Person 2 | 2 |", "| Person 2 |  |"),
         # Without its area, the text stands in the first cell only.
         "merged area": before.content.replace(
-            '<table>\n<tr><th colspan="2">Wages of the year</th></tr>\n</table>',
+            '<table>\n<tr><td colspan="2">Wages of the year</td></tr>\n</table>',
             "| Wages of the year |\n| --- |",
         ),
     }

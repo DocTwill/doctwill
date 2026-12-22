@@ -90,8 +90,8 @@ pub fn table_row<'a>(
 mod header;
 pub use header::Header;
 
-use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
-use std::borrow::Cow;
+use doctwill_core::{Document, Error, Merge, Table, TableStyle, invalid};
+use std::{borrow::Cow, ops::RangeInclusive};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
 /// cover empty cells only, except for spreadsheet cells hidden by an explicit merge.
@@ -355,10 +355,43 @@ impl Grid {
         self.table.end_block = out.doc.blocks.len();
         (self.table.headers, self.table.header_rows) =
             self.header.read(&self.table.merges, self.declared);
+        // A PDF page shows no rows of its own. `headed_grid` says there which of them it marks.
+        if out.doc.metadata.format != doctwill_core::Format::Pdf {
+            let last = self.table.header_rows.last().copied().unwrap_or(0);
+            let rows = self.declared + 1..=last.max(self.header_rows);
+            mark_headings(&mut out.doc, &self.table, rows);
+        }
         out.doc.tables.push(self.table);
         Ok(())
     }
 }
+
+/// In some rows of a table that is written as HTML, gives the headings `<th>` cells and the others `<td>`
+/// cells. Which rows these are is known only when the whole table is written. Both tags are as long, so
+/// no text moves.
+pub fn mark_headings(doc: &mut Document, table: &Table, rows: RangeInclusive<usize>) {
+    for r in rows {
+        let at = table.start_block + r - 1;
+        let Some(block) = doc.blocks[..table.end_block].get(at) else {
+            return;
+        };
+        let place = block.start..block.end;
+        let text = &doc.content[place.clone()];
+        if !text.starts_with("<t") {
+            return;
+        }
+        let (old, new) = match table.heads(r) {
+            true => (["<td", "</td>"], ["<th", "</th>"]),
+            false => (["<th", "</th>"], ["<td", "</td>"]),
+        };
+        // The text of a cell is escaped and holds no tag of a table.
+        if text.contains(old[0]) {
+            let text = text.replace(old[0], new[0]).replace(old[1], new[1]);
+            doc.content.replace_range(place, &text);
+        }
+    }
+}
+
 pub fn grid(
     out: &mut Builder,
     fields: &[Vec<String>],
