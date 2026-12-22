@@ -24,6 +24,7 @@
 //! appearance.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
+use crate::extractors::images::extract_image_from_xobject_at;
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
@@ -35,6 +36,7 @@ use crate::optional_content::{
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
+use image::RgbImage;
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
@@ -60,13 +62,13 @@ mod traced;
 const SAME: f32 = 0.04;
 /// A font size, in points on the page, that leaves dots instead of letters.
 const SMALLEST: f32 = 1.0;
-/// How many of the nine points of a glyph must show.
-const ENOUGH: u32 = 3;
 /// The longer side of the largest page that letters and papers have, in points.
 /// A plan is looked at in parts. One that is some times as long may have letters
 /// that are as many times smaller, but not below the second number.
 const PAGE: f32 = 1100.0;
 const ON_A_PLAN: f32 = 0.1;
+/// How many of the nine points of a glyph must show.
+const ENOUGH: u32 = 3;
 /// All points of a glyph.
 const ALL: u16 = 0x1ff;
 /// Letters that say something without the rest of their word. Few words of any
@@ -87,6 +89,10 @@ const DEPTH: usize = 32;
 const PATIENCE: usize = 400_000_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
+/// How many comparisons the decoding of one pixel costs.
+const PIXEL: usize = 8;
+/// How far the colours of two pictures may lie apart that show the same.
+const ALIKE: f32 = 0.1;
 /// An outline with more points is first reduced to those near a text.
 const LONG: usize = 64;
 
@@ -139,13 +145,13 @@ impl PdfDocument {
         let scope = Rc::new(Scope::new(resources, None));
         let read = |smallest: f32, traced: Option<Traced>| {
             let mut walk = Walk::new(self, area, unit);
+            walk.smallest = smallest;
             walk.traced = traced;
             walk.frames.push(Frame {
                 content: Arc::clone(&content),
                 scope: Rc::clone(&scope),
                 drawn: Drawn::Page,
             });
-            walk.smallest = smallest;
             walk.read(0, State::new(area), 0);
             walk.annotate(&drawings);
             walk
@@ -226,6 +232,8 @@ struct Paint {
 #[derive(Clone)]
 struct Picture {
     source: Source,
+    /// From its unit square to the page.
+    place: Matrix,
     /// How wide and high it is on the page.
     sides: [f32; 2],
     /// Whether it is mixed with what lies under it.
@@ -350,10 +358,19 @@ impl Ground<'_> {
 
     /// The colour at a point, if the drawing tells it.
     fn colour(&self, point: Point) -> Option<Colour> {
+        self.colour_with(point, |_| None)
+    }
+
+    /// The same, where `known` may tell what a picture shows at the point.
+    fn colour_with(
+        &self,
+        point: Point,
+        known: impl Fn(&Paint) -> Option<Colour>,
+    ) -> Option<Colour> {
         let mut over: SmallVec<[(Colour, f32); 4]> = SmallVec::new();
         let (mut base, mut light) = (WHITE, 1.0);
         for paint in self.paints().filter(|paint| paint.holds(point)) {
-            match (paint.opaque(), paint.mark) {
+            match (paint.opaque().or_else(|| known(paint)), paint.mark) {
                 (Some(colour), _) => {
                     base = colour;
                     break;
@@ -1242,6 +1259,8 @@ struct Walk<'d> {
     doc: &'d PdfDocument,
     page: Area,
     unit: f32,
+    /// The font size below which letters are dots.
+    smallest: f32,
     frames: Vec<Frame>,
     scopes: HashMap<ObjectRef, Rc<Scope>>,
     paints: Vec<Paint>,
@@ -1259,8 +1278,6 @@ struct Walk<'d> {
     runs: Vec<Run>,
     known: usize,
     replaced: Vec<Replaced>,
-    /// The font size below which letters are dots.
-    smallest: f32,
     notes: Vec<Note>,
     /// What a shape as large as the page hid, as it was before, and the part of
     /// the page that pictures have covered since then.
@@ -1277,6 +1294,8 @@ struct Walk<'d> {
     /// Whether there is any picture, and what those are like that text lies on.
     pictured: bool,
     pixels: RefCell<HashMap<Source, Pixels>>,
+    /// What the pictures show that are seen through letters or lie under them.
+    shown: RefCell<HashMap<ObjectRef, Option<Rc<RgbImage>>>>,
     /// The last run, if the next string goes on where it ends.
     last: Option<usize>,
     /// Open sequences of layers that are off.
@@ -1294,6 +1313,7 @@ impl<'d> Walk<'d> {
             doc,
             page,
             unit,
+            smallest: SMALLEST,
             frames: Vec::new(),
             scopes: HashMap::new(),
             paints: Vec::new(),
@@ -1313,11 +1333,11 @@ impl<'d> Walk<'d> {
             layers: doc.catalog().map_or(true, |catalog| {
                 let catalog = catalog.as_dict();
                 catalog.is_none_or(|catalog| catalog.contains_key("OCProperties"))
-            smallest: SMALLEST,
             }),
             absent: HashMap::new(),
             pictured: false,
             pixels: RefCell::default(),
+            shown: RefCell::default(),
             last: None,
             off: 0,
             traced: None,
@@ -1594,6 +1614,7 @@ impl<'d> Walk<'d> {
         let at = &state.matrix;
         let picture = Picture {
             source,
+            place: *at,
             sides: [at.a.hypot(at.b), at.c.hypot(at.d)],
             mixed: state.mixed || state.masked || state.mixed_group,
         };
@@ -1610,6 +1631,7 @@ impl<'d> Walk<'d> {
     fn paint(&mut self, shape: Shape, mark: Mark, state: &State) {
         let picture = Picture {
             source: Source::Mask,
+            place: state.matrix,
             sides: [0.0; 2],
             mixed: true,
         };
@@ -1668,7 +1690,45 @@ impl<'d> Walk<'d> {
         self.paints.push(paint);
     }
 
-    /// Letters that clip what is painted show where it stands out.
+    /// What a picture shows at a point of the page, if nothing shines through.
+    fn pixel(&self, paint: &Paint, point: Point) -> Option<Colour> {
+        let picture = paint.picture.as_ref()?;
+        let Source::Object(id) = picture.source else {
+            return None;
+        };
+        let Pixels { count, masked } = self.pixels(picture.source);
+        if masked || picture.mixed || paint.mark.1 <= 0.99 {
+            return None;
+        }
+        let decode = || {
+            let [wide, high] = count?;
+            let object = self.doc.load_object(id).ok()?;
+            // Without a look at its pixels a picture is one that shows.
+            let cost = (wide * high) as usize * PIXEL;
+            (cost < self.patience.get() / 2 && self.may(cost)).then_some(())?;
+            // Two pixels for each point of the page are enough.
+            let [across, down] = picture
+                .sides
+                .map(|side| (2.0 * side + 1.0).min(4096.0) as u32);
+            let size = Some((across, down));
+            let image =
+                extract_image_from_xobject_at(Some(self.doc), &object, Some(id), None, size);
+            let image = image.ok()?.to_dynamic_image().ok()?.to_rgb8();
+            (!image.is_empty()).then(|| Rc::new(image))
+        };
+        let mut shown = self.shown.borrow_mut();
+        let image = shown.entry(id).or_insert_with(decode).as_ref()?;
+        let [x, y] = in_unit_square(&picture.place, point);
+        // The first row of a picture is the upper one.
+        let pick = |along: f32, count: u32| (along * count as f32).clamp(0.0, count as f32 - 1.0);
+        let (wide, high) = image.dimensions();
+        let pixel = image.get_pixel(pick(x, wide) as u32, pick(1.0 - y, high) as u32);
+        Some(pixel.0.map(|part| f32::from(part) / 255.0))
+    }
+
+    /// Letters that clip what is painted show where it stands out. A picture
+    /// shows nothing where it is like the one below it: a program that puts all
+    /// layers of a page into one leaves such letters of a layer that is covered.
     fn shine(&mut self, paint: &Paint, letters: Range<usize>) {
         for index in letters {
             let run = &self.runs[index];
@@ -1682,9 +1742,17 @@ impl<'d> Walk<'d> {
             let near = near.as_ref().unwrap_or(paint);
             let (spots, ground) = (self.spots(index), self.ground(&run.core));
             self.may(spots.len() * 9 * near.points());
+            let differ =
+                |own: Colour, under: Colour| (0..3).any(|i| (own[i] - under[i]).abs() > ALIKE);
             let shines = |spot| {
-                let under = || ground.colour(spot);
-                near.holds(spot) && under().is_none_or(|under| stands_out(paint.mark, under))
+                let under = || ground.colour_with(spot, |paint| self.pixel(paint, spot));
+                near.holds(spot)
+                    && under().is_none_or(|under| match paint.mark.0 {
+                        Ink::Unknown => {
+                            self.pixel(paint, spot).is_none_or(|own| differ(own, under))
+                        }
+                        _ => stands_out(paint.mark, under),
+                    })
             };
             let shines: Vec<_> = spots.iter().map(|spots| bits(spots, shines)).collect();
             if let Some(points) = &mut self.runs[index].points {
@@ -2419,6 +2487,26 @@ impl<'d> Walk<'d> {
         gone.contains(&true).then_some(gone)
     }
 
+    /// Letters can be painted, and again be a window at the same place, so that
+    /// the shadow or the light of a picture falls on them. Such painted text is
+    /// looked at together with the windows.
+    fn join_windows(&mut self) {
+        let shows = |run: &&Run| {
+            let points = run.points.iter().flatten();
+            run.clips && points.max() > Some(&0)
+        };
+        let windows = self.runs.iter().filter(shows).map(|run| run.core);
+        let Some(windows) = windows.reduce(|all, core| all.join(&core)) else {
+            return;
+        };
+        for run in &mut self.runs {
+            if !run.clips && !run.layer && run.cut.is_none() && run.core.meets(&windows) {
+                let points = run.points.get_or_insert_with(|| vec![ALL; run.count]);
+                run.cut = Some(points.clone());
+            }
+        }
+    }
+
     /// A page that is painted in parts, each through a clip of its own, holds
     /// the text on the border once for each part, or only the letters that the
     /// part meets. What one of the copies shows is seen, so the copies of a
@@ -2430,11 +2518,15 @@ impl<'d> Walk<'d> {
         if left.flatten().all(|points| *points == 0) {
             return;
         }
+        self.join_windows();
         let (mut letters, mut places) = (Vec::<Letter>::new(), Grid::default());
         // The runs that a clip cuts, and their letters.
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
-            let Some(cut) = run.left() else {
+            // A window that nothing is seen through has no letters to give.
+            let left = run.left();
+            let left = left.filter(|left| !run.clips || left.iter().any(|points| shows(*points)));
+            let Some(cut) = left else {
                 continue;
             };
             let reach = 0.05 * run.size();
@@ -2488,13 +2580,13 @@ impl<'d> Walk<'d> {
             return;
         }
         // Whether the clip of a run hides what another one shows. Equal copies
-        // stay as they are.
+        // stay as they are, but a window is no second text.
         let mut parts = Vec::with_capacity(texts.len());
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
             let own = run.left().unwrap_or_default().iter();
-            parts.push(own.zip(&points).any(|(own, all)| own != all));
+            parts.push(run.clips || own.zip(&points).any(|(own, all)| own != all));
             run.complete(self.operands(run), &mut points, false);
             let own = run.points.iter().flatten();
             for ((letter, points), own) in text.iter().zip(points).zip(own) {
@@ -2503,7 +2595,7 @@ impl<'d> Walk<'d> {
         }
         // How much of its word and of all its text each run shows with a letter.
         // The most of both keeps it, so that a word stays in one piece.
-        let mut worth: Vec<Vec<(usize, usize)>> = Vec::with_capacity(texts.len());
+        let mut worth: Vec<Vec<(usize, usize, bool)>> = Vec::with_capacity(texts.len());
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let shown = |word: Range<usize>| {
@@ -2512,7 +2604,8 @@ impl<'d> Walk<'d> {
             };
             let all = shown(0..text.len());
             let words = run.words(self.operands(run)).into_iter();
-            let words = words.flat_map(|word| vec![(shown(word.clone()), all); word.len()]);
+            let words =
+                words.flat_map(|word| vec![(shown(word.clone()), all, !run.clips); word.len()]);
             worth.push(words.collect());
         }
         for letter in &letters {
@@ -2654,6 +2747,12 @@ impl<'d> Walk<'d> {
         }
         None
     }
+}
+
+/// A point of the page in the unit square of a picture.
+fn in_unit_square(m: &Matrix, [x, y]: Point) -> Point {
+    let (x, y, size) = (x - m.e, y - m.f, m.a * m.d - m.b * m.c);
+    [(m.d * x - m.c * y) / size, (m.a * y - m.b * x) / size]
 }
 
 /// The points of a glyph for which something holds.
