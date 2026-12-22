@@ -619,10 +619,10 @@ fn read(
         streams = (CfbReader::new(Cursor::new(&bytes[..])).ok())
             .and_then(|mut file| crate::ppt_pictures::streams(&mut file));
     }
-    let mut whole = None;
+    let (mut whole, mut guesses) = (None, None);
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
-        package = held::thin(package, photos.take());
+        (package, guesses) = held::thin(package, photos.take(), true);
         whole = (package.more.len() > length)
             .then(|| Joined::new(package.file.clone(), package.more.slice(..length)));
     }
@@ -630,14 +630,25 @@ fn read(
     // has words. Other formats cannot say, so their metafiles give no text.
     session.cut = None;
     session.package = matches!(kind, Office::Docx | Office::Pptx).then(|| package.clone());
-    let deck = (kind == Office::Pptx).then(|| package.clone());
+    let mut deck = (kind == Office::Pptx).then(|| package.clone());
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
-    let mut document = names::open(package, kind, &settings, name, &mut fixed)?;
+    let mut document = names::open(package, kind, &settings, name, &mut fixed);
+    // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
+    if let Some(photos) = guesses.and_then(held::Guesses::wrong)
+        && let Some(whole) = whole.clone()
+    {
+        let (package, _) = held::thin(whole, Some(photos), false);
+        session.package = Some(package.clone());
+        deck = deck.map(|_| package.clone());
+        fixed = names::Fixed::default();
+        document = names::open(package, kind, &settings, name, &mut fixed);
+    }
+    let mut document = document?;
     crate::visibility::left_out(out, "shapes", fixed.hidden);
     if !fixed.lost.is_empty() && !session.settled && salvage::fresh(out, session) {
         return Err(invalid(mend::SKIPPED));
