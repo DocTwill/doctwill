@@ -38,25 +38,17 @@ def test_sections_and_pages_join_and_a_repeated_heading_is_not_repeated():
     assert [c.index for c in parts] == [0, 1]
 
 
-def test_slides_join_and_rows_and_tables_keep_their_own_passages():
+def test_slides_join_and_records_keep_their_own_passages():
     graph = DocumentGraph("deck.pptx", "d")
     graph.add("text", "Agenda", {"slide": 1})
     graph.add("text", "Budget", {"slide": 2})
-    graph.add("table", "| a | b |\n| --- | --- |\n| 1 | 2 |", {"slide": 2})
     graph.add("record", '{"a": 1}', {"slide": 2})
     graph.add("record", '{"a": 2}', {"slide": 2})
     graph.add("text", "Costs", {"slide": 3})
     graph.add("text", "Risks", {"slide": 4})
     chunks = list(graph.chunks(500, pack_neighbors=True))
-    texts = [c.text for c in chunks]
     # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide.
-    assert texts == [
-        "Agenda\nBudget",
-        "| a | b |\n| --- | --- |\n| 1 | 2 |",
-        '{"a": 1}',
-        '{"a": 2}',
-        "Costs\nRisks",
-    ]
+    assert [c.text for c in chunks] == ["Agenda\nBudget", '{"a": 1}', '{"a": 2}', "Costs\nRisks"]
     assert [s["slide"] for s in chunks[0].sources] == [1, 2]
     assert [s["slide"] for s in chunks[-1].sources] == [3, 4]
 
@@ -91,6 +83,11 @@ def test_a_heading_of_two_lines_stands_once_above_its_passage():
         graph.add("normal", f"Pagina {page}.", {"page": page}, head)
     (chunk,) = graph.chunks(500, pack_neighbors=True)
     assert chunk.text == "Consumi\ndel 2019\nPagina 1.\nPagina 2."
+    # A table joins below it, and the heading is no part of the table.
+    table = graph.add("table", "| Nord | 412 |\n| --- | --- |\n| Sud | 388 |", {"page": 3}, head)
+    (chunk,) = graph.chunks(500, pack_neighbors=True)
+    assert chunk.text.count("Consumi") == 1
+    assert chunk.text[slice(*chunk.places[table])] == "| Nord | 412 |\n| --- | --- |\n| Sud | 388 |"
 
 
 def test_an_empty_table_with_merged_cells_goes_like_one_without():

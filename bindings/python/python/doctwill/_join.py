@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._beside import beside, headless
 from ._index import _ADDRESS
 from ._line_budget import LineBudget
 from ._merged import title_lines
@@ -34,7 +35,8 @@ _DRAWING = frozenset("=~+|^`")
 
 
 def join(graph, chunks, max_size, measure):
-    """Join each chunk to the passage before while both belong to one area and their text fits max_size."""
+    """Join each chunk to the passage before while both belong to one area and their text fits max_size. A small
+    table takes the text beside it first (`_beside`)."""
     from .layout import LayoutChunk
 
     lookup = {b.id: b for b in graph.blocks}
@@ -42,7 +44,7 @@ def join(graph, chunks, max_size, measure):
     for chunk in chunks:
         area = _area(lookup, chunk)
         head = _head(lookup, chunk)
-        body = _headless(chunk.text, head)
+        body = headless(chunk.text, head)
         if area is not None and area[0] == "part" and not _WORD.search(body):
             # An empty table with merged cells says no more than one that is only drawn.
             body = _ADDRESS.sub("", body)
@@ -55,8 +57,9 @@ def join(graph, chunks, max_size, measure):
     # document shows.
     shown = {(chunk.parent, head) for chunk, _, head, rule in parts if head is not None and not rule}
     parts = [
-        (chunk, area, head, rule and (head is None or (chunk.parent, head) in shown))
+        (chunk, area, head)
         for chunk, area, head, rule in parts
+        if not (rule and (head is None or (chunk.parent, head) in shown))
     ]
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
@@ -69,9 +72,7 @@ def join(graph, chunks, max_size, measure):
             first = out[-1]
             out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
 
-    for chunk, area, head, rule in parts:
-        if rule:
-            continue
+    for chunk, area, head in beside(parts, lookup, max_size, measure):
         if area is not None and area == area_of_last:
             extra = _rest(chunk.text, area, lines[0], previous, head, told)
             if budget.fits(lines, extra):
@@ -151,11 +152,6 @@ def _head(lookup, chunk):
     return line if newline and (line == whole or line in path) else None
 
 
-def _headless(text, head):
-    """The text of a chunk below its heading, which is None where it has none."""
-    return text if head is None else text[len(head) + 1 :]
-
-
 def _rest(text, area, first, previous, head, told):
     """The text of the next part without the leading context that the passage gives already. `told` are the titles over
     the whole width of a table that stand in the passage: they name the rows below them up to the next one."""
@@ -172,4 +168,4 @@ def _rest(text, area, first, previous, head, told):
         while same < len(lines) - 1 and lines[same] in told:
             same += 1
         return "\n".join(lines[same:])
-    return _headless(text, head) if head == previous else text
+    return headless(text, head) if head == previous else text

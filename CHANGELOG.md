@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-The passages of PDF and DOCX tables with merged cells change, so rebuild an index that holds such files. All other passages and the output of `load()` stay the same.
+Passages change where a document has small tables or tables with merged cells: in PDF, Word, PowerPoint, OpenDocument, RTF, HTML and Markdown files. Rebuild an index that holds such files. The passages of XLSX and XLSM worksheets and the output of `load()` stay the same.
 
+- **A small table shares its passage with the text beside it.** Before, each table ended a passage, so a hit on a table gave the model the table alone, and a hit on the lines above it, which say what it shows, gave those lines alone. Now a table smaller than a search unit takes the nearest paragraphs above and below it while all of it fits in one excerpt, and both are found. The packet keeps the kind, the cells and the headings of its table, and `evidence` says which block is the table.
 - **A hit on a part of a short passage gives the whole passage,** where that fits in an excerpt.
 - A heading of several lines stands once in a passage, and an empty table with merged cells is left out like any other empty table.
 - **The title of a group of rows stands once.** In a table with merged cells, a passage, a search unit or an excerpt that begins inside a group repeats all titles of the group once, at its start and in their order. Inside, a title stands only where the table has it. This removes a known limit of 0.3.2, which wrote the titles before every row: on 4,990 public PDFs the passages of such tables are 8 % shorter, and a table with two titles above each group of short rows loses a third of its length.

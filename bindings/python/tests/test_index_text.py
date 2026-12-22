@@ -50,22 +50,19 @@ def test_evidence_is_unchanged_and_layers_start_with_the_index_view(tmp_path):
     f = tmp_path / "plan.md"
     f.write_text(PLAN)
     doc = ingest(f)
-    first, second, *rest = doc.chunks
+    first, *rest = doc.chunks
     assert first["text"] == (
-        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |"
+        "Plan **2024**\n| Item | EUR |\n| --- | --- |\n| Pump | -5.2 |\n| A \\| B | 1e-6 |\nSee **note** and `a | b`."
     )
-    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B"
-    assert second["text"] == "Plan **2024**\nSee **note** and `a | b`."
-    assert second["index_text"] == "Plan 2024\nSee note and `a | b`."
+    assert first["index_text"] == "Plan 2024\nItem  EUR\nPump\nA | B\nSee note and `a | b`."
     assert {p["kind"] for p in rest} == {"code"}
     assert all(p["index_text"] == p["text"] for p in rest)
     for (text, packet), record in zip(doc.records(), doc.layered_records(), strict=True):
         assert record["layers"][0]["text"] == text == packet["index_text"]
     # A passage that fits in one search unit is that unit.
-    for packet in (first, second):
-        assert not [v for v in packet.layers if v["kind"] == "detail"]
-        (unit,) = packet.units
-        assert unit["text"] == packet["index_text"] and unit["span"] == [0, len(packet["text"])]
+    assert not [v for v in first.layers if v["kind"] == "detail"]
+    (unit,) = first.units
+    assert unit["text"] == first["index_text"] and unit["span"] == [0, len(first["text"])]
 
 
 @pytest.mark.parametrize("size", [40, 90, 4096])

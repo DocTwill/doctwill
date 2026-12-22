@@ -611,6 +611,18 @@ def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path,
         )
 
 
+def tables(path, value):
+    """The passages of tables that hold a value."""
+    (doc,) = doctwill.ingest(path)
+    return [p for p in doc.chunks if p["kind"] == "table" and value in p["text"]]
+
+
+def own_text(passage):
+    """What the passage of a table shows of the table itself, with its caption and without the text beside it."""
+    (table,) = (e for e in passage["evidence"] if e["kind"] == "table")
+    return passage["text"][slice(*table["span"])]
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -622,23 +634,27 @@ def test_a_caption_between_two_tables_goes_with_the_side_of_the_others(tmp_path,
 )
 def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
-    texts = [text for text in excerpts(path) if "7301.5" in text]
-    assert len(texts) == 1 and line not in texts[0]
+    (passage,) = tables(path, "7301.5")
+    # The line stands above the table as a paragraph of its own.
+    *above, table = (e["kind"] for e in passage["evidence"])
+    assert table == "table" and set(above) == {"normal"}
+    assert own_text(passage).startswith("| Depot |") and line not in own_text(passage)
 
 
 def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):
     parts = ["The board met in May.", stock(1, 8), "Table 2. Stocks in the south"]
     parts += ["The sheet of the southern depots was lost.", "Table 3. Stocks in the west", 6, stock(3, 8)]
-    texts = excerpts(ruled(tmp_path / "a.pdf", parts))
-    first, last = (next(text for text in texts if value in text) for value in ("1051.5", "3051.5"))
-    assert "Table 2." not in first and "Table 3. Stocks in the west" in last
+    path = ruled(tmp_path / "a.pdf", parts)
+    (first,), (last,) = tables(path, "1051.5"), tables(path, "3051.5")
+    assert "Table 2." not in own_text(first) and own_text(last).startswith("Table 3. Stocks in the west\n")
 
 
 def test_a_caption_far_from_a_table_names_another_one(tmp_path):
     caption = "Table 3. Stocks of the northern depots in tonnes"
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", caption, 90, stock(7, 30)])
-    texts = [text for text in excerpts(path) if "7251.5" in text]
-    assert len(texts) == 1 and caption not in texts[0]
+    (passage,) = tables(path, "7251.5")
+    assert [e["kind"] for e in passage["evidence"]] == ["normal", "normal", "table"]
+    assert own_text(passage).startswith("| Depot |") and caption in passage["text"]
 
 
 @pytest.mark.parametrize("angle", ["0 1 -1 0", "0 -1 1 0"])
