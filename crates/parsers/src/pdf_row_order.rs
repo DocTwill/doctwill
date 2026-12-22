@@ -609,6 +609,49 @@ fn beside<'a>(row: &Line, titles: &[(String, &'a str)]) -> Option<Vec<&'a str>> 
     (key.is_empty() && found.len() > 1).then_some(found)
 }
 
+/// The labels that end with a colon, each with the text that stands right of it but was painted in
+/// another pass: both go to the first of their places. `behind` tells whether one of the readings
+/// has the second text right behind the first one. The end of a line of prose can be one, too.
+fn labelled(
+    rows: &[Line],
+    lines: &[(String, String)],
+    free: &[bool],
+    behind: impl Fn(&str, &str) -> bool,
+) -> HashMap<usize, String> {
+    let label = |i: usize| lines[i].0.ends_with([':', '\u{ff1a}']);
+    let left = |i: usize| rows[i].cells[0].ink.0;
+    let mut order: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].axis == 0).collect();
+    order.sort_by(|&a, &b| rows[b].y.total_cmp(&rows[a].y));
+    let mut found: HashMap<usize, String> = HashMap::new();
+    let mut from = 0;
+    for (n, &i) in order
+        .iter()
+        .enumerate()
+        .filter(|&(_, &i)| free[i] && label(i))
+    {
+        let near = 0.35 * rows[i].em;
+        while rows[order[from]].y > rows[i].y + near {
+            from += 1;
+        }
+        let end = rows[i].cells[rows[i].cells.len() - 1].ink.1;
+        let below = order[n..]
+            .iter()
+            .take_while(|&&j| rows[j].y >= rows[i].y - near);
+        let beside = order[from..n].iter().chain(below).take(ALIKE * ALIKE);
+        let right = beside.copied().filter(|&j| j != i && left(j) >= end);
+        let next = right.min_by(|&a, &b| left(a).total_cmp(&left(b)));
+        let apart = |j: &usize| free[*j] && !label(*j) && i.abs_diff(*j) > 1;
+        let Some(j) = next.filter(apart).filter(|j| !found.contains_key(j)) else {
+            continue;
+        };
+        if behind(&lines[i].0, &lines[j].0) {
+            found.insert(i.max(j), String::new());
+            found.insert(i.min(j), format!("{} {}", lines[i].1, lines[j].1));
+        }
+    }
+    found
+}
+
 /// The paragraph that begins with this text and goes on with these lines, how many of them it has,
 /// and what stands behind its end in the last one: nothing, unless it may end `within` a line.
 fn paragraph<'a, 'l>(
@@ -1025,7 +1068,14 @@ pub(super) fn recover(
     {
         wanted.retain(|heading| holds(&other, heading));
     }
-    let mut asides: HashMap<usize, String> = HashMap::new();
+    let run = LazyCell::new(|| {
+        let other = displayed(painted.as_deref().unwrap_or_default());
+        [clean_key(current), clean_key(&other)]
+    });
+    let mut asides = labelled(&rows, &lines, &free, |label, text| {
+        let key = clean_key(label) + &clean_key(text);
+        key.len() >= 7 && run.iter().any(|run| run.contains(&key))
+    });
     if !wanted.is_empty() {
         let lines = views.into_iter().flat_map(str::lines).map(str::trim);
         let lines = lines.filter(|line| line.starts_with('#')).take(TITLES);
@@ -1569,6 +1619,42 @@ mod tests {
         let mut table = vec![true, false, false, true];
         assert_eq!(texts(mended(rows(), &mut table, |_| true)).len(), 4);
         assert_eq!(table, [true, false, false, true]);
+    }
+
+    #[test]
+    fn a_label_and_its_value_come_together_if_a_reading_has_them_so() {
+        let texts = [
+            "Report no.:",
+            "Customer:",
+            "Quay 7",
+            "AR-20",
+            "CA-459",
+            "Eld",
+        ];
+        let places = [
+            (50., 700.),
+            (50., 686.),
+            (50., 672.),
+            (150., 700.),
+            (150., 686.),
+            (150., 672.),
+        ];
+        let rows: Vec<_> = texts
+            .iter()
+            .zip(places)
+            .map(|(&text, (x, y))| printed(&[(x, x + 60., text)], y, 9.))
+            .collect();
+        let lines: Vec<_> = texts.map(|text| (bare(text), text.to_owned())).to_vec();
+        let found = labelled(&rows, &lines, &[true; 6], |label, _| {
+            label.starts_with("Rep")
+        });
+        assert_eq!(found.len(), 2);
+        assert_eq!((&*found[&0], &*found[&3]), ("Report no.: AR-20", ""));
+        let found = labelled(&rows, &lines, &[true; 6], |_, _| true);
+        assert_eq!(found.len(), 4);
+        assert_eq!((&*found[&1], &*found[&4]), ("Customer: CA-459", ""));
+        // The rows of the table keep their cells.
+        assert!(labelled(&rows, &lines, &[false; 6], |_, _| true).is_empty());
     }
 
     #[test]

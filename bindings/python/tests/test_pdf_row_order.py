@@ -748,3 +748,28 @@ def test_the_rows_of_a_slanted_scan_stay_whole(tmp_path, slope):
             page.drawString(x, 700 - 15 * i - slope * (x - 42), value)
     page.save()
     assert tables(doctwill.load(path).content) == [rows]
+
+
+def test_a_value_painted_long_after_its_label_stands_behind_it(tmp_path):
+    """The labels of a report are painted in one pass and the values in another one."""
+    labels = {
+        "Report no.:": "AR-20-CA-711",
+        "Batch no.:": "EUDK-20027711",
+        "Customer:": "CA0004597",
+        "Date:": "27.08.2020",
+    }
+
+    def more(page, feet):
+        for font, x, texts in [("Helvetica-Bold", 40, labels), ("Helvetica", 110, labels.values())]:
+            page.setFont(font, 9)
+            for i, text in enumerate(texts):
+                page.drawString(x, feet[-1] - 40 - 13 * i, text)
+        page.drawString(40, feet[-1] - 110, "The samples were taken at the quay.")
+
+    path = tmp_path / "report.pdf"
+    rows = in_runs(path, 14, YEARS[:7], size=6, step=9, missing=True, more=more)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    assert tables(doc.content)[0] == rows
+    words = " ".join(word for word in doc.content.replace("*", "").split() if word not in ("|", "---"))
+    assert " ".join(f"{label} {value}" for label, value in labels.items()) in words, doc.content
