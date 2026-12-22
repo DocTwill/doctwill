@@ -236,10 +236,9 @@ impl Beside {
                 // What stands on the strokes stands for all of them, up to the next field.
                 let mut left = edges[start];
                 if let Some(last) = last.filter(|_| from > part.from) {
-                    let next = marks[n].place.x;
-                    left = marks[last].place.right();
+                    left = marks[n].place.x;
                     if let Some(room) = &mut marks[last].room {
-                        room.1 = room.1.min(next);
+                        room.1 = room.1.min(left);
                     }
                 }
                 from = from.max(end);

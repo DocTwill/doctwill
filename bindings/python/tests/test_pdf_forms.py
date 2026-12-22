@@ -117,6 +117,17 @@ def test_boxes_in_a_table_stand_in_their_cells(tmp_path):
     assert [row for row in table if row[0] in rows] == [["Rent", "☒", "☐"], ["Heating", "☐", "☒"], ["Water", "☒", "☐"]]
 
 
+def test_a_box_stays_apart_from_its_word_in_a_cell(tmp_path):
+    words, boxes = [HEAD], []
+    for i, question in enumerate(["Do you smoke?", "Do you own a vehicle?", "Do you receive a pension?", "Do you live here?"]):
+        words += [(72, 700 - 24 * i, 10, question), (344, 700 - 24 * i, 10, "Yes"), (404, 700 - 24 * i, 10, "No")]
+        boxes += [box(330, 698 - 24 * i, f"/AS/{'Off' if i % 2 else 'Yes'}"), box(390, 698 - 24 * i, f"/AS/{'Yes' if i % 2 else 'Off'}")]
+    path = form(tmp_path / "cells.pdf", words, boxes)
+    text = doctwill.load(path).content + "".join(c["text"] for d in doctwill.ingest(path) for c in d.chunks)
+    assert text.count("☒ Yes") == text.count("☐ No") == 4
+    assert text.count("☐ Yes") == text.count("☒ No") == 4
+
+
 def test_a_value_stands_in_the_line_of_its_label(tmp_path):
     long = "This form is for those who live here and want to bring a guest of theirs to the house."
     words = [HEAD, (72, 720, 10, long), (72, 700, 10, "I,"), (210, 700, 10, "born on"), (330, 700, 10, "agree."), (72, 670, 10, "Place:"), (72, 640, 10, long)]
@@ -271,7 +282,7 @@ def test_a_turned_page_reads_like_a_level_one(tmp_path, turn, matrix, place):
 @pytest.mark.parametrize("tagged", [False, True])
 def test_a_row_of_points_leads_to_its_box(tmp_path, tagged):
     ask, then = "Tick this box if you were married all the year and lived in one house", "Caution: Do not sign before every line is full."
-    points = "".join(f"BT /F 10 Tf {x} 700 Td (.) Tj ET\n" for x in range(396, 540, 12))
+    points = "".join(f"BT /F 10 Tf {x} 700 Td (.) Tj ET\n" for x in range(378, 540, 12))
     first = f"BT /F 10 Tf 72 700 Td ({ask}) Tj ET\n{points}"
     second = f"BT /F 10 Tf 72 686 Td ({then}) Tj ET\n"
     more = {4: stream(f"/P<</MCID 0>>BDC\n{first}EMC\n/P<</MCID 1>>BDC\n{second}EMC".encode())}

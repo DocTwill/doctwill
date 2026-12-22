@@ -17278,15 +17278,15 @@ impl PdfDocument {
             // A sub-em kerned seam — the case this whole path exists for — is
             // ~0.2 em, comfortably inside the band from either side.
             match fused.last_mut() {
+                Some(prev) if continues && (is_lone_box(&prev.text) || is_lone_box(&word.text)) => {
+                    prev.text.push(' ');
+                    prev.absorb(word)
+                }
                 Some(prev)
                     if continues
                         && (word.bbox.x - (prev.bbox.x + prev.bbox.width)).abs()
                             < prev.avg_font_size.max(word.avg_font_size).max(1.0) * 0.5 =>
                 {
-                    prev.absorb(word)
-                }
-                Some(prev) if continues && (is_lone_box(&prev.text) || is_lone_box(&word.text)) => {
-                    prev.text.push(' ');
                     prev.absorb(word)
                 }
                 _ => fused.push(word),
