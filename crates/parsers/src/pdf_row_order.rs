@@ -764,7 +764,7 @@ pub(super) fn recover(
     // The lines above the first row with columns are none of the table.
     let mut above = true;
     let free = rows.iter().zip(&table).map(|(row, &inside)| {
-        above = !inside || above && row.cells.len() < 2;
+        above = inside.is_none() || above && row.cells.len() < 2;
         above
     });
     let views = [current, painted.as_deref().unwrap_or_default()];
