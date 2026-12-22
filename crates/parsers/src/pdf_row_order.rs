@@ -6,7 +6,8 @@ use super::compose::BULLETS;
 use super::{clean_key, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::layout::TextSpan;
-use std::{borrow::Cow, collections::HashMap, ops::Range};
+use std::collections::{HashMap, HashSet};
+use std::{borrow::Cow, ops::Range};
 
 struct Cell<'a> {
     start: f32,
@@ -158,6 +159,10 @@ fn overlap(a: (f32, f32), b: (f32, f32)) -> f32 {
 /// The most lines of a paragraph, and paragraphs with the same first line to look at.
 const PARAGRAPH_LINES: usize = 100;
 const ALIKE: usize = 8;
+/// How often two lines of a page are compared with each other to put them in order.
+const MAX_LOOKS: usize = 1_000_000;
+/// The longest number that is asked whether two lines have made it.
+const GLUED_DIGITS: usize = 32;
 /// The signs that a view puts before a title and around stressed words, and before other signs.
 const MARKS: &str = "#*_\\";
 
@@ -522,6 +527,105 @@ fn bands(rows: &[Line], md: &str) -> Option<Vec<bool>> {
     selected.iter().any(|s| *s).then_some(selected)
 }
 
+/// The rows in the order of the paint, but none behind one that stands below it in its column: a
+/// title can be painted last, a foot first, and the lines of a page from the bottom up. What is
+/// painted together moves together, a table as a whole. None if nothing moves.
+fn downward(rows: &[Line], table: &[Option<usize>]) -> Option<Vec<usize>> {
+    struct Block {
+        rows: Range<usize>,
+        axis: i8,
+        sides: (f32, f32),
+        /// The feet of its first and its last line, and the size of its type.
+        feet: (f32, f32),
+        em: f32,
+    }
+    let mut blocks: Vec<Block> = vec![];
+    for (i, row) in rows.iter().enumerate() {
+        let sides = (row.cells.first()?.start, row.cells.last()?.end);
+        match blocks.last_mut() {
+            Some(last)
+                if table[i].is_some() && table[i] == table[i - 1] && last.axis == row.axis =>
+            {
+                last.rows.end = i + 1;
+                last.sides = (last.sides.0.min(sides.0), last.sides.1.max(sides.1));
+                last.feet = (last.feet.0.max(row.y), last.feet.1.min(row.y));
+                last.em = last.em.max(row.em);
+            }
+            _ => blocks.push(Block {
+                rows: i..i + 1,
+                axis: row.axis,
+                sides,
+                feet: (row.y, row.y),
+                em: row.em,
+            }),
+        }
+    }
+    let higher =
+        |a: &Block, b: &Block| a.axis == b.axis && a.feet.1 > b.feet.0 + 0.5 * a.em.max(b.em);
+    let above = |a: &Block, b: &Block| {
+        let width = |b: &Block| b.sides.1 - b.sides.0;
+        higher(a, b) && 2. * overlap(a.sides, b.sides) >= width(a).min(width(b))
+    };
+    // A line painted right after the one that it goes on below.
+    let goes_on = |a: &Block, b: &Block| above(a, b) && a.feet.1 - b.feet.0 < 3. * a.em.max(b.em);
+    let mut moved = false;
+    let mut looks = 0;
+    let mut at = 1;
+    while at < blocks.len() {
+        looks += at;
+        if looks > MAX_LOOKS {
+            return None;
+        }
+        let Some(to) = blocks[..at].iter().position(|b| above(&blocks[at], b)) else {
+            at += 1;
+            continue;
+        };
+        // What was painted after it and belongs there too, and the lines of a column as a whole.
+        let later = blocks[at + 1..]
+            .iter()
+            .take_while(|b| higher(b, &blocks[to]));
+        let later = at + later.count();
+        looks += (later - at) * (at - to);
+        let joins = |i: &usize| blocks[to..at].iter().any(|b| above(&blocks[*i], b));
+        let last = (at..=later).rev().find(joins)?;
+        let next = blocks[last..=later].windows(2);
+        let end = last + next.take_while(|two| goes_on(&two[0], &two[1])).count() + 1;
+        let before = blocks[to + 1..=at].windows(2).rev();
+        let start = at - before.take_while(|two| goes_on(&two[0], &two[1])).count();
+        // A foot painted first goes behind the lines above it, and behind the other columns of the
+        // page too if no line goes on below into it.
+        let foot = blocks[to..start].iter();
+        let foot = to + foot.take_while(|b| !higher(b, &blocks[to])).count();
+        let top = blocks[to..foot]
+            .iter()
+            .max_by(|a, b| a.feet.0.total_cmp(&b.feet.0))?;
+        let apart = |b: &Block| higher(b, top) && !goes_on(b, top);
+        let (from, end) = if blocks[foot..=later].iter().all(apart) {
+            (foot, later + 1)
+        } else if blocks[foot..end].iter().all(|b| higher(b, top)) {
+            (foot, end)
+        } else {
+            (start, end)
+        };
+        // Nothing comes between two lines of a paragraph but what stands there. What stands above
+        // all of it goes before it, and a column beside it stays behind it.
+        let lines = blocks[..=to].windows(2).rev();
+        let head = to - lines.take_while(|two| goes_on(&two[0], &two[1])).count();
+        let mut place = to;
+        if head < to && !above(&blocks[to - 1], &blocks[from]) {
+            if !blocks[from..end].iter().all(|b| higher(b, &blocks[head])) {
+                at += 1;
+                continue;
+            }
+            place = head;
+        }
+        blocks[place..end].rotate_left(from - place);
+        moved = true;
+        at = place + 1;
+    }
+    moved.then(|| blocks.into_iter().flat_map(|b| b.rows).collect())
+}
+
 pub(super) fn recover(
     spans: &[TextSpan],
     current: &str,
@@ -576,6 +680,19 @@ pub(super) fn recover(
         rows[start..].rotate_right(n);
         table[start..].rotate_right(n);
     }
+    // Each table has a number of its own, also where two of them come to stand together.
+    let mut count = 0;
+    let mut table: Vec<_> = (0..table.len())
+        .map(|i| {
+            count += usize::from(table[i] && (i == 0 || !table[i - 1]));
+            table[i].then_some(count)
+        })
+        .collect();
+    if let Some(order) = downward(&rows, &table) {
+        let mut painted: Vec<_> = rows.into_iter().map(Some).collect();
+        rows = order.iter().filter_map(|&i| painted[i].take()).collect();
+        table = order.iter().map(|&i| table[i]).collect();
+    }
     // Only the table is read in the order of its rows. The lines around it stay the paragraphs that
     // they are, with their headings and stressed words.
     let painted = painted();
@@ -601,7 +718,8 @@ pub(super) fn recover(
     let mut blank = 0;
     let mut at = 0;
     while at < rows.len() {
-        let end = at + table[at..].iter().take_while(|&&t| t).count();
+        let same = |t: &&Option<usize>| t.is_some() && **t == table[at];
+        let end = at + table[at..].iter().take_while(same).count();
         if at > 0 {
             text.push_str("\n\n");
         }
@@ -651,7 +769,7 @@ pub(super) fn recover(
             at = end;
             continue;
         }
-        let end = end.max(at + table[at..].iter().take_while(|&&t| !t).count());
+        let end = end.max(at + table[at..].iter().take_while(|t| t.is_none()).count());
         plain(at, end, &mut text);
         at = end;
     }
@@ -691,7 +809,7 @@ pub(super) fn recover(
         // A converter can place a row inside its inferred grid and again in
         // adjacent prose. Only discard a duplicate if each original digit
         // run is still separately visible and all protected amounts survive.
-        && !(current.contains("|---") && preserves_runs(current,&text))
+        && !(current.contains("|---") && preserves_runs(current, &text, &lines))
     {
         return None;
     }
@@ -707,11 +825,47 @@ fn escape(cell: &str, text: &mut String) {
     }
 }
 
-fn preserves_runs(before: &str, after: &str) -> bool {
-    let split = |c: char| !c.is_ascii_digit();
-    let runs: std::collections::HashSet<_> = after.split(split).filter(|s| !s.is_empty()).collect();
+/// Whether each number of a view is in the text of these lines too. One that the view has put
+/// together from the end of a line and the beginning of another one is none.
+fn preserves_runs(before: &str, after: &str, lines: &[(String, String)]) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    let split = |c: char| !digit(c);
+    let runs: HashSet<_> = after.split(split).filter(|s| !s.is_empty()).collect();
+    let (mut ends, mut starts) = (HashSet::new(), HashSet::new());
+    for (_, line) in lines {
+        ends.insert(&line[line.trim_end_matches(digit).len()..]);
+        starts.insert(&line[..line.len() - line.trim_start_matches(digit).len()]);
+    }
+    let glued = |run: &str| {
+        let mut parts = (1..run.len()).map(|at| run.split_at(at));
+        run.len() <= GLUED_DIGITS && parts.any(|(a, b)| ends.contains(a) && starts.contains(b))
+    };
     before
         .split(split)
         .filter(|s| !s.is_empty())
-        .all(|v| runs.contains(v))
+        .all(|v| runs.contains(v) || glued(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_made_of_two_lines_is_not_missed() {
+        let line = |text: &str| (String::new(), text.to_owned());
+        let lines = [
+            "in the years 2000:01–2007:07",
+            "3 (13)",
+            "45 67",
+            "Total 12",
+        ]
+        .map(line);
+        let keeps =
+            |view: &str| preserves_runs(view, "2000:01–2007:07 | 3 (13) | 45 67 | 12", &lines);
+        assert!(keeps("in the years 2000:01–2007:073 (13)"));
+        assert!(keeps("Total 1245 67"));
+        // The two parts stand in one line, or in the other order.
+        assert!(!keeps("4567"));
+        assert!(!keeps("312"));
+    }
 }
