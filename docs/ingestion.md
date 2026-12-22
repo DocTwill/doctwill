@@ -174,6 +174,7 @@ Valve type 1 | Maker 1 | 1,000.25 | 12.5% | 2023-03-16
 - A row packet can carry the `expression` and `range` of a copied formula in `program.formulas`. Look for `value_source="cached"` on cells with stored results.
 - Rows below a gap that have no header of their own carry the names of the nearest header above, as in [load()](tables.md#interpreting-coordinates). The `header_rows` of the evidence then lie above its `range`.
 - A merged label stands on every row that it covers, and `packet["data"]["merged"]` lists the merged areas, such as `A3:A6`. The group above a column is part of the column's name. In a table with headers and more than 24 columns each value carries its column name, as in `Price: 1,000.00`, and empty cells are left out. A name longer than 200 bytes, or 120 beside a value, ends with `…`. Where another column begins with the same words, the name keeps its start and the part that tells it apart, with `…` between them. A row or a text that is longer than a passage goes on in the next one.
+- A row keeps its empty cells up to the last value, as in `63-01 | received | | 948`, so that the same place is the same column in each row. It does so where names stand above and where at least half of the cells of a table without names are filled. A form leaves its empty cells out.
 - A single label can be repeated above later rows when formatting, indentation or a merged heading supports that interpretation.
 - Small tables on one sheet can share a passage. Each keeps its cells, names and citation.
 - `index_text` holds titles, column names, row labels and words, without the cells that hold nothing but an amount. Many amounts drown the words that a question has in common with a passage. They stay in `text`. Years, dates and numbers with a unit stay in both, as in the tables of other files.
@@ -317,7 +318,7 @@ The reader follows the drawing of each page and leaves out text that is
 - in the colour of what lies under it, such as white on white paper. White letters on a dark bar show, so the colour alone decides nothing.
 - covered by a shape that is painted later, such as a black bar over a name.
 - cut off by a clipping path or by the visible area of the page (`CropBox`). A word at the edge is read if most of it shows, and otherwise left out as a whole.
-- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, over letters that are drawn as lines, or on a page that shows nothing else.
+- smaller than one point, without any opacity, or not painted at all. Text that is not painted stays where it can be the text layer of a scan: over a picture, behind letters that are drawn as lines, or on a page that shows nothing else. For letters that are drawn as lines, a shape is asked for at the place of each letter: one that can be seen and is about as large as the letter. The line of a chart is none.
 
 Form fields, notes, stamps and shapes that were laid over the page count as part of its drawing. The value of a field is left out if its appearance does not show it, and so is the text under a black box that somebody only drew over it. Highlights, comment icons and links hide nothing.
 

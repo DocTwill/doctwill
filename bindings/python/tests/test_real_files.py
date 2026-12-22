@@ -72,7 +72,7 @@ def test_pdf_layout_and_spans(fixtures):
     expected += [(n, "footer", f"Page {n} of 3") for n in (1, 2, 3)]
     assert sorted(furniture) == sorted(expected)
     # The heading of each page is larger than the text: no running head, also where it repeats in place.
-    assert all(f"## Warehouse {n}" in report.content for n in (1, 2, 3))
+    assert all(f"# Warehouse {n}" in report.content.split("\n") for n in (1, 2, 3))
     assert report.metadata["page_routes"] == ["native"] * 3
     for i in range(1, 4):
         assert (

@@ -10,6 +10,7 @@
 //! stays out as well, and its formula is told like one that returns an empty text.
 use super::{
     display::{self, Style},
+    merged_start::uncover,
     spreadsheet::{address, blank, merges, open, options, styles},
     visibility::{Hidden, left_out, worksheets},
 };
@@ -101,6 +102,13 @@ impl Unseen {
         covered
     }
 
+    /// Counts something below a merged cell that begins in a hidden row or column, where the text of
+    /// that cell stands. The address of its first cell counts for it.
+    pub fn under(&mut self, first: Position) {
+        self.covered += 1;
+        self.cells.insert(first);
+    }
+
     /// The text that the sheet shows for a cell, or nothing for one that keeps its content to
     /// itself. A formula without a stored result has no value.
     pub fn text(
@@ -180,8 +188,9 @@ impl Unseen {
     }
 }
 
-/// The addresses of such cells in the visible sheets. When this fails, a reader of the stored values
-/// has to stop, for it would tell what the workbook hides.
+/// The addresses of such cells in the visible sheets, with the first cells of merged areas that begin
+/// in a hidden row or column. When this fails, a reader of the stored values has to stop, for it
+/// would tell what the workbook hides.
 pub fn unseen(bytes: &[u8]) -> Result<BTreeMap<String, [Vec<String>; 2]>> {
     let index = worksheets(bytes)?;
     let mut copy = Vec::new();
@@ -201,6 +210,7 @@ pub fn unseen(bytes: &[u8]) -> Result<BTreeMap<String, [Vec<String>; 2]>> {
             )));
         }
         let (merges, _) = merges(&mut book, name, hidden)?;
+        let moved = uncover(&mut merges.clone(), hidden);
         let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
         let styles = styles(cells.styles());
         let mut unseen = Unseen::new(merges, secret(hidden, cells.styles()));
@@ -208,7 +218,8 @@ pub fn unseen(bytes: &[u8]) -> Result<BTreeMap<String, [Vec<String>; 2]>> {
             let (position, value) = (cell.get_position(), cell.get_value());
             let empty = blank(value);
             // Most cells below a merged one are there for their borders.
-            if hidden.contains(position.0, position.1) || empty && unseen.covers(position) {
+            let hides = hidden.contains(position.0, position.1) && !moved.contains_key(&position);
+            if hides || empty && unseen.covers(position) {
                 continue;
             }
             // An empty cell can still have a formula.
