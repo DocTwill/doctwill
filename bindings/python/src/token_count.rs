@@ -5,18 +5,22 @@
 //! each unfamiliar piece.
 use pyo3::{exceptions::PyValueError, prelude::*};
 use regex_syntax::hir::{Class, HirKind};
-use std::{collections::HashMap, sync::OnceLock};
+use std::sync::OnceLock;
 use tiktoken_rs::o200k_base_singleton;
 
 // Bound stored text independently of the input. A miss always uses the
 // ordinary tokenizer, including when a document has filled the cache.
 const KEY: usize = 96;
-const ENTRIES: usize = 8192;
+/// A register of companies or places has some twenty thousand different words.
+const ENTRIES: usize = 1 << 16;
+
+/// Made for short texts, and seeded anew in each process.
+type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
 
 #[derive(Default)]
 #[pyclass(module = "doctwill._native", name = "_TokenCounter")]
 pub(super) struct Counter {
-    counts: HashMap<String, usize>,
+    counts: HashMap<Box<str>, u32>,
     rows: HashMap<Box<str>, usize>,
     retained: usize,
 }
@@ -53,10 +57,10 @@ impl Counter {
             return Some(true);
         }
         doctwill::quietly(|| {
-            let (mut rest, mut total) = (text, 0);
-            while !rest.is_empty() && total <= limit && total + rest.len() > limit {
-                let (size, count) = self.next(rest);
-                (rest, total) = (&rest[size..], total + count);
+            let (mut at, mut total) = (0, 0);
+            while total <= limit && total + (text.len() - at) > limit {
+                let (end, count) = self.next(text, at);
+                (at, total) = (end, total + count);
             }
             total <= limit
         })
@@ -87,37 +91,43 @@ impl Counter {
 
     pub(super) fn tokens(&mut self, text: &str) -> Option<usize> {
         doctwill::quietly(|| {
-            let (mut rest, mut total) = (text, 0);
-            while !rest.is_empty() {
-                let (size, count) = self.next(rest);
-                (rest, total) = (&rest[size..], total + count);
+            let (mut at, mut total) = (0, 0);
+            while at < text.len() {
+                let (end, count) = self.next(text, at);
+                (at, total) = (end, total + count);
             }
             total
         })
         .ok()
     }
 
-    /// The bytes and the tokens of the first piece of a text, or of all digits at its start.
-    fn next(&mut self, text: &str) -> (usize, usize) {
-        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    /// The end of the piece that starts here, or of all digits, and its tokens.
+    fn next(&mut self, text: &str, at: usize) -> (usize, usize) {
+        let mut end = at;
+        while text.as_bytes().get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
         // The o200k vocabulary has every one-, two- and three-digit ASCII number. Its numeric
         // pattern takes three at a time. Digits of other scripts join those before them.
-        if digits > 0 && kind(text, digits).0 & NUMBER == 0 {
-            return (digits, digits.div_ceil(3));
+        if end > at && kind(text, end).0 & NUMBER == 0 {
+            return (end, (end - at).div_ceil(3));
         }
-        let piece = &text[..boundary(text)];
-        if piece.len() == 1 {
-            return (1, 1);
+        let end = boundary(text, at);
+        if end - at == 1 {
+            return (end, 1);
         }
-        let known = (piece.len() <= KEY).then(|| self.counts.get(piece).copied());
-        let count = known.flatten().unwrap_or_else(|| {
-            let count = o200k_base_singleton().count_ordinary(piece);
-            if known.is_some() && self.counts.len() < ENTRIES {
-                self.counts.insert(piece.to_owned(), count);
-            }
-            count
-        });
-        (piece.len(), count)
+        let piece = &text[at..end];
+        if piece.len() > KEY {
+            return (end, o200k_base_singleton().count_ordinary(piece));
+        }
+        if let Some(&count) = self.counts.get(piece) {
+            return (end, count as usize);
+        }
+        let count = o200k_base_singleton().count_ordinary(piece);
+        if self.counts.len() < ENTRIES {
+            self.counts.insert(piece.into(), count as u32);
+        }
+        (end, count)
     }
 }
 
@@ -129,6 +139,8 @@ const LOWER: u8 = 2;
 const LETTER: u8 = 4;
 const NUMBER: u8 = 8;
 const SPACE: u8 = 16;
+/// Behind the text.
+const END: u8 = 32;
 
 const ASCII: [u8; 128] = {
     let mut kinds = [0; 128];
@@ -172,16 +184,20 @@ fn kinds() -> &'static [u8] {
     })
 }
 
-/// The kind of the character at a place and its length. Behind the text there is a sign of no length.
+/// The kind of the character at a place, and its length.
+#[inline(always)]
 fn kind(text: &str, at: usize) -> (u8, usize) {
     match text.as_bytes().get(at) {
         Some(&byte) if byte.is_ascii() => (ASCII[usize::from(byte)], 1),
-        Some(_) => {
-            let c = text[at..].chars().next().expect("a character");
-            (kinds()[c as usize], c.len_utf8())
-        }
-        None => (0, 0),
+        Some(_) => wide(text, at),
+        None => (END, 0),
     }
+}
+
+#[inline(never)]
+fn wide(text: &str, at: usize) -> (u8, usize) {
+    let c = text[at..].chars().next().expect("a character");
+    (kinds()[c as usize], c.len_utf8())
 }
 
 /// The end of the characters from here on that all have one of these kinds.
@@ -213,34 +229,34 @@ fn word(text: &str, from: usize) -> (Option<usize>, usize) {
     (if end > at { Some(end) } else { both }, at)
 }
 
-/// Length of the first match of tiktoken-rs's O200K_BASE_PAT_STR. Order matters: a single
-/// punctuation mark can start a word, whereas a run of marks belongs together.
-fn boundary(text: &str) -> usize {
+/// The end of the match of tiktoken-rs's O200K_BASE_PAT_STR that starts here. Order matters: a
+/// single punctuation mark can start a word, whereas a run of marks belongs together.
+fn boundary(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     let line = |at: usize| matches!(bytes.get(at), Some(b'\r' | b'\n'));
-    let (first, size) = kind(text, 0);
+    let (first, size) = kind(text, at);
     if first & NUMBER != 0 {
-        return (1..3).fold(size, |end, _| match kind(text, end) {
+        return (1..3).fold(at + size, |end, _| match kind(text, end) {
             (kind, size) if kind & NUMBER != 0 => end + size,
             _ => end,
         });
     }
-    if !line(0) {
+    if !line(at) {
         // Anything but a letter can stand before a word. A mark is also a word of its own, and that
         // goes before capitals alone.
-        let prefix = if first & LETTER == 0 { size } else { 0 };
-        let (whole, capitals) = word(text, prefix);
-        let mark = prefix > 0 && first & UPPER != 0;
-        let end = whole.unwrap_or(if mark { size } else { capitals });
-        if end > prefix || mark {
-            return end + suffix(&text[end..]);
+        let start = if first & LETTER == 0 { at + size } else { at };
+        let (whole, capitals) = word(text, start);
+        let mark = start > at && first & UPPER != 0;
+        let end = whole.unwrap_or(if mark { start } else { capitals });
+        if end > start || mark {
+            return end + suffix(&bytes[end..]);
         }
     }
-    let start = usize::from(bytes[0] == b' ');
+    let start = at + usize::from(bytes[at] == b' ');
     let mut end = start;
     loop {
         match kind(text, end) {
-            (kind, size) if size > 0 && kind & (SPACE | LETTER | NUMBER) == 0 => end += size,
+            (kind, size) if kind & (SPACE | LETTER | NUMBER | END) == 0 => end += size,
             _ => break,
         }
     }
@@ -252,13 +268,13 @@ fn boundary(text: &str) -> usize {
     }
     // A whitespace run ends at its last line break. Otherwise it leaves
     // one space for the following word when the run has more than one.
-    let end = run(text, 0, SPACE);
-    let space = &text[..end];
+    let end = run(text, at, SPACE);
+    let space = &text[at..end];
     if let Some(last) = space.rfind(['\r', '\n']) {
-        return last + 1;
+        return at + last + 1;
     }
     let last = space.chars().next_back().map_or(0, char::len_utf8);
-    if end < text.len() && end > last {
+    if end < text.len() && end - at > last {
         end - last
     } else {
         end
@@ -266,17 +282,14 @@ fn boundary(text: &str) -> usize {
 }
 
 /// Length of `'s`, `'t`, `'re`, `'ve`, `'m`, `'ll` or `'d` in any case at the start of a text.
-fn suffix(text: &str) -> usize {
-    let Some(rest) = text.strip_prefix('\'') else {
+fn suffix(text: &[u8]) -> usize {
+    let Some(rest) = text.strip_prefix(b"'") else {
         return 0;
     };
     // Without regard to case the long s is an s.
-    if rest.starts_with('\u{17f}') {
-        return 1 + '\u{17f}'.len_utf8();
-    }
-    let ends = ["s", "t", "re", "ve", "m", "ll", "d"];
+    let ends = ["s", "t", "re", "ve", "m", "ll", "d", "\u{17f}"];
     let end = ends.iter().find(|end| {
-        (rest.as_bytes().get(..end.len())).is_some_and(|b| b.eq_ignore_ascii_case(end.as_bytes()))
+        (rest.get(..end.len())).is_some_and(|b| b.eq_ignore_ascii_case(end.as_bytes()))
     });
     end.map_or(0, |end| 1 + end.len())
 }
