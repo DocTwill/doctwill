@@ -65,6 +65,8 @@ def book(rows, *, formats=None, bold=(), hide_rows=(), hide_columns=(), merges=(
         (-100, '#,##0.00 "Dr";#,##0.00 "Cr"', "100.00 Cr"),
         (-5, '0.0;"−"0.0', "−5.0"),
         (-5, "0.0;[Red]0.0", "-5.0"),
+        (20260314, "0000\\/00\\/00", "2026/03/14"),
+        (20260314, '0000"/"00"/"00', "2026/03/14"),
     ],
 )
 def test_displayed_number(value, code, shown):
@@ -159,16 +161,17 @@ def test_tables_side_by_side():
 
 def test_merges_count_only_what_shows():
     rows = {n: [None, f"b{n}", f"c{n}", f"d{n}", f"e{n}"] for n in range(2, 7)} | {7: ["end"]}
-    merges = [(1, 1, 0, 4, "Title"), (2, 6, 0, 0, "Group"), (7, 7, 2, 4, "behind a hidden origin")]
+    merges = [(1, 1, 0, 4, "Title"), (2, 6, 0, 0, "Group"), (7, 7, 2, 4, "from a hidden column on")]
     doc = book(rows, merges=merges, hide_rows=(4,), hide_columns=(2,))
     (table,) = doc.tables
     assert (table["range"], table["rows"], table["columns"]) == ("A1:E7", 6, 4)
     assert table["merges"] == [
         {"row": 1, "column": 1, "rowspan": 1, "colspan": 4},
         {"row": 2, "column": 1, "rowspan": 4, "colspan": 1},
+        {"row": 6, "column": 3, "rowspan": 1, "colspan": 2},
     ]
-    assert "c2" not in doc.content and "b4" not in doc.content and "behind" not in doc.content
-    assert cells(doc)[2, 3] == "d2"
+    assert "c2" not in doc.content and "b4" not in doc.content
+    assert cells(doc)[2, 3] == "d2" and cells(doc)[6, 3] == "from a hidden column on"
 
 
 # ---------------------------------------------------------------- limits
@@ -176,10 +179,13 @@ def test_merges_count_only_what_shows():
 
 def test_cells_past_the_limit():
     rows = {n: [f"item-{n}", n] for n in range(1, 40)}
+    doc = book(rows, max_cells=20)
+    assert ranges(doc) == ["A1:B10"] and "item-10 |" in doc.content and "item-11" not in doc.content
+    assert doc.warnings == ["Left out the rows of sheet Data from row 11 on: max_cells (20) is reached."]
+    doc = book(rows, max_output_bytes=40)
+    assert ranges(doc) == ["A1:B1"] and "item-2" not in doc.content and len(doc.warnings) == 1
     with pytest.raises(doctwill.LimitError):
-        book(rows, max_cells=20)
-    with pytest.raises(doctwill.LimitError):
-        book(rows, max_output_bytes=40)
+        book(rows, max_output_bytes=4)
 
 
 def test_a_long_sheet_is_whole_and_says_so():

@@ -449,6 +449,52 @@ def _pieces(x, y, text, count=8):
     return f"% {text}\n" + "".join(f"q {clip}W n\n{_part(x, y, text, *part)}Q\n" for clip, part in paint)
 
 
+# Letters of a plotter, on a grid of four by six. Each line of one is a path of its own.
+STROKES = {
+    "A": ["0 0 2 6 4 0", "1 2 3 2"],
+    "D": ["0 0 0 6 2 6 4 4 4 2 2 0 0 0"],
+    "E": ["4 0 0 0 0 6 4 6", "0 3 3 3"],
+    "I": ["2 0 2 6"],
+    "K": ["0 0 0 6", "4 6 0 3 4 0"],
+    "L": ["0 6 0 0 4 0"],
+    "N": ["0 0 0 6 4 0 4 6"],
+    "O": ["1 0 0 2 0 4 1 6 3 6 4 4 4 2 3 0 1 0"],
+    "R": ["0 0 0 6 3 6 4 5 4 4 3 3 0 3", "2 3 4 0"],
+    "S": ["4 5 3 6 1 6 0 5 1 3 3 3 4 1 3 0 1 0 0 1"],
+    "T": ["0 6 4 6", "2 6 2 0"],
+    "W": ["0 6 1 0 2 4 3 0 4 6"],
+    "_": ["0 0 4 0"],
+}
+
+
+def _drawn(x, y, text, paint="S"):
+    """A text in capital letters that is drawn as lines. Each letter is 7.2 wide."""
+    out = "0.6 w\n"
+    for letter in text:
+        for stroke in STROKES.get(letter, []):
+            way = [float(v) * 1.35 for v in stroke.split()]
+            points = [f"{x + a:.2f} {y + b:.2f}" for a, b in zip(way[::2], way[1::2])]
+            out += f"{points[0]} m {' '.join(f'{point} l' for point in points[1:])} {paint}\n"
+        x += 7.2
+    return out
+
+
+def _behind(drawing, text="LEAK_IN_A_LAYER"):
+    """A page with a drawing, and a text at its place that is not painted, in a font whose letters are 7.2 wide."""
+    content = f"{BODY}{drawing}q 3 Tr\n{_wide(72, 600, text)}Q\n"
+    return content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"
+
+
+def _row(count, shape, step=7.2, start=72.0):
+    """A row of shapes at even distances. Their heights and widths are not all the same."""
+    places = [start + step * n for n in range(count)]
+    return "".join(
+        shape.format(x=x, end=x + 5, high=3 + n * 7 % 6, wide=1 + n * 5 % 3) + "\n"
+        for n, x in enumerate(places)
+    )
+
+
+LONG = "LEAK_IN_A_LAYER AND NO READER SEES IT AT ALL ON THIS SHEET"
 BODY = _t(72, 720, "SEEN_first line of the page") + _t(72, 704, "and SEEN_second below it")
 FORM = "/XObject<</X1 6 0 R>>"
 SHEET = "1 g 0 0 612 792 re f 0 g\n"
@@ -987,6 +1033,104 @@ UNSEEN = {
     ),
     # Not painted at all, and no picture that shows it.
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
+    # Letters drawn as lines, with their text behind them.
+    "drawn letters": _behind(_drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"),
+    "drawn letters in single strings": (
+        "% SEEN_DRAWN\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN LINES")
+        + "3 Tr "
+        + "".join(_t(72 + 7.2 * n, 600, letter) for n, letter in enumerate("SEEN_DRAWN LINES")),
+    ),
+    # Each string alone tells little, and the text is wider than what is drawn.
+    "drawn letters in single strings that are wider": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + "q 0.8 0 0 1 14.4 0 cm "
+        + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES")
+        + "Q 3 Tr "
+        + "".join(
+            f"BT /F2 12 Tf {72 + 7.2 * n:.1f} 600 Td {_hex(letter)} Tj ET\n"
+            for n, letter in enumerate("SEEN_DRAWN LINES AND SEEN_NOTES")
+        ),
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "drawn letters of a word in three strings": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES")
+        + "3 Tr BT /F2 12 Tf 72 600 Td "
+        + "".join(f"{_hex(part)} Tj\n" for part in ("SEEN_DRA", "W", "N LINES AND SEEN_NOTES"))
+        + "ET\n",
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "drawn letters in white on black": _behind(
+        "60 590 300 30 re f 1 G " + _drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"
+    ),
+    # A curve has as many corners as a sentence has letters, but it is no letter.
+    "a curve": _behind(
+        "0.6 w 60 604 m " + " ".join(f"{60 + n} {604 + n % 7} l" for n in range(300)) + " S\n"
+    ),
+    "a curve in pieces": _behind(
+        "0.6 w " + "".join(f"{60 + n} {604 + n % 7} m {61 + n} {604 + (n + 1) % 7} l S\n" for n in range(300))
+    ),
+    "a row of dashes": _behind("".join(f"{70 + 7.2 * n:.1f} 603 5 1 re f\n" for n in range(20))),
+    "drawn letters in the colour of the page": _behind("1 G " + _drawn(72, 600, "LEAK_IN_A_LAYER")),
+    "drawn letters under a sheet": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER") + "1 g 60 590 300 30 re f\n"),
+    "drawn letters without paint": _behind(_drawn(72, 600, "LEAK_IN_A_LAYER", "n")),
+    "drawn letters that are cut off": _behind(
+        "q 60 640 300 30 re W n " + _drawn(72, 600, "LEAK_IN_A_LAYER") + "Q\n"
+    ),
+    # A row of small shapes has one for each letter, but the same letter has not the same shape each time.
+    "a row of squares": _behind(_row(15, "{x:.1f} 600 5 5 re f")),
+    "a row of squares under a text": _behind("0.9 g " + _row(15, "{x:.1f} 600 5 8 re f") + "0 g ", LONG),
+    "a row of squares for a long text": _behind(_row(60, "{x:.1f} 600 5 5 re f"), LONG),
+    "the cells of a form": _behind("0.5 w " + _row(60, "{x:.1f} 599 7.2 10 re S"), LONG),
+    "the bars of a chart": _behind(_row(60, "{x:.1f} 599 5 {high} re f"), LONG),
+    "the bars of a barcode": _behind(_row(60, "{x:.1f} 598 {wide} 12 re f", 3.6), LONG),
+    "a hatch": _behind("0.5 w " + _row(90, "{x:.1f} 598 m {end:.1f} 610 l S", 4.8), LONG),
+    "a row of triangles": _behind(_row(60, "{x:.1f} 600 m {end:.1f} 608 l {end:.1f} 600 l f"), LONG),
+    # Nor are the letters of another sentence its own ones.
+    "another text that is drawn": _behind(_drawn(72, 600, "ROOTS AND STONES ON THE WET ROAD"), "LEAK " * 6),
+    "drawn letters of a text that is wider": _behind(
+        "q 0.8 0 0 1 14.4 0 cm " + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES") + "Q ",
+        "SEEN_DRAWN LINES AND SEEN_NOTES",
+    ),
+    "drawn letters of a text that is narrower": _behind(
+        "q 1.2 0 0 1 -14.4 0 cm " + _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES") + "Q ",
+        "SEEN_DRAWN LINES AND SEEN_NOTES",
+    ),
+    "drawn letters of a text that begins before them": _behind(
+        _drawn(90, 600, "SEEN_DRAWN LINES AND SEEN_NOTES"), "SEEN_DRAWN LINES AND SEEN_NOTES"
+    ),
+    "drawn letters of a text whose second word comes first": (
+        "% SEEN_DRAWN SEEN_NOTES\n"
+        + BODY
+        + _drawn(72, 600, "SEEN_DRAWN SEEN_NOTES")
+        + f"q 3 Tr BT /F2 12 Tf 151.2 600 Td [{_hex('SEEN_NOTES')} 12600 {_hex('SEEN_DRAWN ')}] TJ ET Q\n",
+        *("", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R"),
+    ),
+    "a word more after drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND SEEN_NOTES"), "SEEN_DRAWN LINES AND SEEN_NOTES LEAK"
+    ),
+    "a word more between drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND      SEEN_NOTES"), "SEEN_DRAWN LINES AND LEAK SEEN_NOTES"
+    ),
+    "a word more over squares between drawn letters": _behind(
+        _drawn(72, 600, "SEEN_DRAWN LINES AND      SEEN_NOTES") + _row(4, "{x:.1f} 600 5 8 re f", 7.2, 223.2),
+        "SEEN_DRAWN LINES AND LEAK SEEN_NOTES",
+    ),
+    "a text that goes on after its drawn letters": _behind(
+        _drawn(72, 600, "SEEN_TOTAL LINES"), "SEEN_TOTAL LINES " + "LEAK " * 3
+    ),
+    # Some words of a long line lie at the figures of a chart.
+    "a text with two words at drawn letters": _behind(_drawn(72, 600, "LINE NOTE"), "LEAK " * 9),
+    # The line under a link is no letter, and a space without width has none.
+    "a space without width over a line": (
+        BODY + "% LEAK\n72 598 3 5 re f q 3 Tr\n" + _wide(72, 600, "\u200b") + "Q\n",
+        *("", "", WIDE_FONT | {9: WIDE_FONT[9].replace(b"<0020> <007E> <0020>", b"<0020> <200B> <0020>")}),
+        *("", "0 0 612 792", "/F2 6 0 R"),
+    ),
     # All that is left of a scan without its pictures.
     "not painted on an empty page": (
         "1 g 0 0 612 792 re f BT 3 Tr /F1 12 Tf 72 600 Td (SEEN_layer) Tj ET\n",
@@ -1002,6 +1146,16 @@ def test_only_text_that_the_page_shows_is_read(tmp_path, name):
     _assert_no_leak(path, [word for word in words if word != "LEAK"])
     counted = doctwill.load(path).metadata.get("hidden_content", {})
     assert ("text" in counted) == ("LEAK" in words), counted
+
+
+@pytest.mark.parametrize("wide", [150, 200, 250])
+def test_drawn_letters_are_narrower_than_their_font(tmp_path, wide):
+    # Each letter is a string of its own, and the next one begins before its end.
+    text = "SEEN DRAWN LINES AND SEEN NOTES"
+    strings = (f"BT /F2 12 Tf {72 + 7.2 * n:.1f} 600 Td {_hex(c)} Tj ET\n" for n, c in enumerate(text))
+    content = f"{BODY}{_drawn(72, 600, text)}3 Tr {wide} Tz " + "".join(strings)
+    path = _page(tmp_path / "page.pdf", content, "", "", WIDE_FONT, "", "0 0 612 792", "/F2 6 0 R")
+    assert text in doctwill.load(path).content
 
 
 def test_a_label_painted_twice_keeps_its_words(tmp_path):

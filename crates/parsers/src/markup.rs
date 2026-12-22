@@ -10,6 +10,7 @@ mod shallow;
 mod sheets;
 mod spreadsheetml;
 mod unseen;
+pub mod workbooks;
 mod xhtml;
 pub(crate) mod xml;
 pub(super) use charset::declared;
@@ -18,7 +19,7 @@ use doctwill_renderers::Grid;
 pub(super) use html::{html, html_reading};
 pub(super) use mail::mail;
 pub(super) use rtf::rtf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 pub(super) use xml::xml;
 
 /// Elements that hold one paragraph in common vocabularies.
@@ -184,6 +185,8 @@ struct Words<'a> {
     text: String,
     /// Tables inside, which are rendered on their own.
     tables: Vec<Node<'a>>,
+    /// How long the text was at each of them
+    places: Vec<usize>,
     /// Keep the targets of links. A cell holds its plain value.
     links: bool,
     /// Where the mark of the last entry of a list begins and ends
@@ -320,6 +323,21 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// Whether the page gives the element no place at all. One that is only invisible leaves its
+    /// place empty (CSS 2.2 §9.2.4 and §11.2).
+    fn absent(&self) -> bool {
+        match self {
+            Self::Html(n) => unseen::undisplayed(n),
+            Self::Xml(n) => {
+                n.tag_name().namespace() == Some(xhtml::NAMESPACE)
+                    && unseen::hiding(
+                        self.attr("hidden").as_deref(),
+                        self.attr("style").as_deref(),
+                    ) == Some(unseen::Hiding::Displayed)
+            }
+        }
+    }
+
     /// The copy of a formula for the eye. `aria-hidden` keeps an element from
     /// screen readers only; a person sees it. But KaTeX, MathJax and MediaWiki
     /// write each formula twice, as MathML and as signs or a picture so marked,
@@ -413,6 +431,7 @@ impl<'a> Node<'a> {
         }
         if self.table() {
             words.tables.push(self.clone());
+            words.places.push(words.text.len());
             return Ok(());
         }
         let tag = self.tag();
@@ -570,13 +589,15 @@ fn blank(text: &str) -> bool {
 }
 
 #[derive(Default)]
-struct Plan {
+struct Plan<T = ()> {
     headers: usize,
     caption: String,
     rows: Vec<Vec<(usize, String)>>,
+    /// What else its reader asked of each cell in the rows, in their order
+    more: Vec<T>,
     columns: usize,
     spans: Vec<Merge>,
-    nested: Vec<(usize, usize, Plan)>,
+    nested: Vec<(usize, usize, Plan<T>)>,
     repaired: bool,
     hidden_cols: usize,
 }
@@ -656,8 +677,15 @@ fn row_groups<'a>(table: &Node<'a>) -> Vec<Vec<Node<'a>>> {
     head
 }
 
-impl Plan {
-    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+impl<T: Default> Plan<T> {
+    /// Places the cells of a table. `more` gets each cell that holds something, and its text.
+    fn lay(
+        node: &Node,
+        left: &mut usize,
+        limits: Limits,
+        depth: usize,
+        more: &mut impl FnMut(&Node, &str) -> T,
+    ) -> Result<Self> {
         if depth > 24 {
             return Err(Error::Limit("nested_tables", 24));
         }
@@ -666,7 +694,7 @@ impl Plan {
             .children()
             .find(|n| matches!(n.tag(), "caption" | "title"))
         {
-            plan.caption = label.value(&mut vec![])?;
+            plan.caption = label.cell(&mut vec![])?;
         }
         let group = node.children().find(|n| n.tag() == "tgroup");
         let table = group.as_ref().unwrap_or(node);
@@ -721,9 +749,14 @@ impl Plan {
             let end = plan.rows.len() + rows.len();
             for row in rows {
                 let r = plan.rows.len();
+                // Scripts that merge the cells of a table hide those that others cover.
+                let cells: Vec<Node> = row
+                    .children()
+                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry") && !n.absent())
+                    .collect();
                 if r == plan.headers
-                    && (row.children().any(|cell| cell.tag() == "th")
-                        && !row.children().any(|cell| cell.tag() == "td")
+                    && (cells.iter().any(|cell| cell.tag() == "th")
+                        && !cells.iter().any(|cell| cell.tag() == "td")
                         || match &row {
                             Node::Html(node) => {
                                 node.parent().is_some_and(|p| p.tag_name() == Some("thead"))
@@ -737,10 +770,7 @@ impl Plan {
                 }
                 let mut c = 0;
                 let mut values = vec![];
-                for cell in row
-                    .children()
-                    .filter(|n| matches!(n.tag(), "td" | "th" | "entry"))
-                {
+                for cell in cells {
                     let mut w = cell.number("colspan").unwrap_or(1).max(1);
                     let mut h = cell.number("rowspan").unwrap_or(1);
                     if cals {
@@ -802,10 +832,11 @@ impl Plan {
                             plan.nested.push((
                                 r + 1,
                                 c + 1,
-                                Self::build(&child, left, limits, depth + 1)?,
+                                Self::lay(&child, left, limits, depth + 1, more)?,
                             ));
                         }
                         if !value.is_empty() {
+                            plan.more.push(more(&cell, &value));
                             values.push((c, value))
                         }
                     } else {
@@ -827,10 +858,11 @@ impl Plan {
                                 plan.nested.push((
                                     r + 1,
                                     new_c + 1,
-                                    Self::build(&child, left, limits, depth + 1)?,
+                                    Self::lay(&child, left, limits, depth + 1, more)?,
                                 ));
                             }
                             if !value.is_empty() {
+                                plan.more.push(more(&cell, &value));
                                 values.push((new_c, value));
                             }
                             plan.columns = plan.columns.max(new_c + vis_w);
@@ -858,6 +890,40 @@ impl Plan {
             .ok_or(Error::Limit("max_cells", limits.max_cells))?;
         Ok(plan)
     }
+}
+
+impl Plan {
+    fn build(node: &Node, left: &mut usize, limits: Limits, depth: usize) -> Result<Self> {
+        Self::lay(node, left, limits, depth, &mut |_, _| ())
+    }
+
+    /// Whether the places of the values say what they are: rows of several values below headings,
+    /// or a label beside several rows. A name and its value in each row need no table.
+    fn places(&self) -> bool {
+        let (mut rows, mut columns) = (0, HashSet::new());
+        for row in &self.rows {
+            let filled = row.iter().filter(|(_, text)| !text.trim().is_empty());
+            let filled: Vec<usize> = filled.map(|(column, _)| *column).collect();
+            if filled.len() > 1 {
+                rows += 1;
+                columns.extend(filled);
+            }
+        }
+        let label = |merge: &Merge| {
+            let mut row = self.rows[merge.row - 1].iter();
+            merge.rowspan > 1 && row.any(|(c, text)| c + 1 == merge.column && !text.is_empty())
+        };
+        rows > 1 && (columns.len() > 2 || self.spans.iter().any(label))
+    }
+
+    /// Gives every text in the table and in those inside.
+    fn texts(&self, give: &mut impl FnMut(&str)) {
+        give(&self.caption);
+        self.rows.iter().flatten().for_each(|(_, text)| give(text));
+        for (.., child) in &self.nested {
+            child.texts(give);
+        }
+    }
 
     fn emit(self, out: &mut Builder, parent: Option<ParentCell>) -> Result<()> {
         html::note_hidden(out, &[("columns", self.hidden_cols)]);
@@ -866,7 +932,8 @@ impl Plan {
             element: out.doc.blocks.len() + 1,
         };
         if !self.caption.is_empty() {
-            out.block(&self.caption, Kind::Caption, source.clone(), None)?;
+            let caption = scripts::tagged(&self.caption);
+            out.block(&caption, Kind::Caption, source.clone(), None)?;
         }
         if self.rows.is_empty() || self.columns == 0 {
             return Ok(());

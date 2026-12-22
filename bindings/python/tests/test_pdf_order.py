@@ -627,3 +627,138 @@ def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
     painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
     doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
     assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())
+
+
+INVITATION = [
+    ("Date:", ["Tuesday, the seventh of April"]),
+    ("Time:", ["half past five: social hour", "half past six: dinner", "half past seven: talk"]),
+    ("Place:", ["Colarusso in Moosic", "4500 Birney Avenue, at the second light"]),
+    ("Speaker:", ["George Roberts, engineer of the district", "Department of Transportation, Dunmore"]),
+    ("Program:", ["State of the district and its bridges"]),
+    ("Price:", ["25 dollars for each person", "Guests who do not come may be charged"]),
+]
+
+
+@pytest.mark.parametrize("font", [b"F1", b"F2"])
+def test_labels_stay_with_their_texts_in_letters_of_every_weight(tmp_path, font):
+    """Labels in a column of their own are no column of text, and bold letters change no order."""
+    labels, texts, top = b"", b"", 200
+    for label, lines in INVITATION:
+        labels += t(43, top, label, 10, font)
+        for line in lines:
+            texts += t(151, top, line, 10)
+            top += 12
+        top += 10
+    text = doctwill.load(page(tmp_path / "invitation.pdf", labels + texts)).content
+    told = " ".join(" ".join([label, *lines]) for label, lines in INVITATION)
+    assert re.findall(r"\w+", text) == re.findall(r"\w+", told)
+
+
+TITLES = [
+    [
+        "Creation of a division for the south and of a division",
+        "for the east of Europe",
+        "and for the north of Asia",
+    ],
+    [
+        "Return of the division of the countries in Latin America",
+        "to the group of experts",
+        "of the United Nations",
+    ],
+    [
+        "Declaration on the aims and on the work of the group",
+        "of experts on geographical",
+        "names in all languages",
+    ],
+]
+BODY = [
+    "The Conference,",
+    "Noting that the group of experts has done the work that it was given,",
+    "Noting also that the names of many places are written in several ways,",
+    "Recalling what it said on the names of places in its first resolution,",
+    "Recommends as follows.",
+    "The group meets again before the next conference, in the same place,",
+    "and tells the conference what it has found.",
+]
+
+
+@pytest.mark.parametrize("lines", [1, 2, 3])
+def test_a_title_that_hangs_beside_its_number_stays_whole(tmp_path, lines):
+    """Its second line stands between the numbers, as the label of several table rows does."""
+    content, top, expected = b"", 80, ""
+    for number, title in enumerate(TITLES, 1):
+        content += t(90, top, f"VI/{number}", font=b"F2")
+        for line in title[:lines]:
+            content += t(135, top, line, font=b"F2")
+            top += 12
+        expected += f"VI/{number}" + "".join(title[:lines])
+        for line in BODY:
+            top += 12
+            content += t(90, top, line)
+            expected += line
+        top += 30
+    path = write(
+        tmp_path / "hang.pdf",
+        {
+            1: b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 7 0 R>>",
+            2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 %d]/Contents 4 0 R/StructParents 0"
+            b"/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>" % H,
+            4: stream(b"/P<</MCID 0>>BDC\n" + content + b"EMC\n"),
+            7: b"<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>",
+            8: b"<</Type/StructElem/S/P/P 7 0 R/Pg 3 0 R/K 0>>",
+            **FONTS,
+        },
+    )
+    text = doctwill.load(path).content
+    assert key(text) == key(expected), text
+
+
+@pytest.mark.parametrize("mark", ["", "3"], ids=["bare", "with-a-note"])
+def test_the_words_of_a_scanned_line_stay_on_it_beside_a_large_title(tmp_path, mark):
+    """Text recognition gives every word a baseline of its own, so each stood there like a sign."""
+    lines = [
+        "de costume, bring a lamp with you",
+        "for the way home is dark and long",
+        "and the bridge has not been lit",
+    ]
+    content = t(60, 200, "MUSIC", size=29)
+    left = 60 + width("MUSIC", 29) + 1.5
+    for number, line in enumerate(lines):
+        x, words = left, line.split()
+        for at, word in enumerate(words):
+            top = 184.4 + 7.6 * number + (0.0, 0.4, 0.15, 0.55)[(number + at) % 4]
+            last = at == len(words) - 1
+            content += t(x, top, word + " " * (not last), size=8.7)
+            x += width(word + " " * (not last), 8.7)
+            if last and mark:
+                content += t(x + 0.2, top - 3.4, mark, size=5.6)
+                x += 5
+    text, _ = read(tmp_path / "scan.pdf", content)
+    words = " ".join(re.sub(r"</?sup>", "", text).replace("*", " ").replace("#", " ").split())
+    for line in lines:
+        assert line + mark in words, text
+
+
+def table_of_numbers(x, top, seed, rows):
+    """Labels of different lengths with two numbers each, painted one column after the other."""
+    told, painted = [], [b"", b"", b""]
+    for k in range(rows):
+        y = top + 15 * k
+        label = [WORDS[(seed + 3 * k + n) % len(WORDS)] for n in range(1 + k % 3)]
+        numbers = [str(seed * 10 + 7 * k), str(seed * 20 + 3 * k)]
+        told += label + numbers
+        painted[0] += t(x, y, " ".join(label))
+        for column, number in enumerate(numbers, 1):
+            painted[column] += t(x + 170 + 40 * column - width(number), y, number)
+    return told, b"".join(painted)
+
+
+def test_two_tables_beside_each_other_are_read_one_after_the_other(tmp_path):
+    """No line parts the cells. The numbers of the first table would stand beside the labels of the second."""
+    west, first = table_of_numbers(40, 120, 11, 20)
+    east, second = table_of_numbers(325, 120.5, 53, 26)
+    text = doctwill.load(page(tmp_path / "tables.pdf", first + second)).content
+    words = re.findall(r"\w+", text)
+    assert sorted(words[: len(west)]) == sorted(west)
+    assert sorted(words[len(west) :]) == sorted(east)

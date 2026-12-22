@@ -1,8 +1,11 @@
 use super::read_part;
-use doctwill::{Error, Note, RawRow, Worksheet};
+use doctwill::{Across, Error, Note, RawRow, Worksheet};
 use pyo3::IntoPyObjectExt;
 use pyo3::{prelude::*, types::PyBytes};
-use std::io::{self, Read};
+use std::{
+    collections::HashSet,
+    io::{self, Read},
+};
 
 struct Source {
     read: Py<PyAny>,
@@ -31,19 +34,30 @@ impl Read for Source {
 pub(crate) struct SheetReader(Worksheet<Source>);
 #[pymethods]
 impl SheetReader {
+    /// `centered` are the styles whose text goes on over the blank cells after it, and `most` is how
+    /// many such texts are told.
     #[new]
-    fn new(read: Py<PyAny>, columns: usize, value_bytes: usize) -> Self {
-        Self(Worksheet::new(
-            Source { read, error: None },
-            columns,
-            value_bytes,
-        ))
+    #[pyo3(signature = (read, columns, value_bytes, centered=HashSet::new(), most=0))]
+    fn new(
+        read: Py<PyAny>,
+        columns: usize,
+        value_bytes: usize,
+        centered: HashSet<String>,
+        most: usize,
+    ) -> Self {
+        let source = Source { read, error: None };
+        Self(Worksheet::new(source, columns, value_bytes).centered(centered, most))
+    }
+    /// The texts of the rows read so far that go on over blank cells: the row, the column of the
+    /// text and the last blank one.
+    fn across(&mut self) -> Vec<Across> {
+        std::mem::take(&mut self.0.across)
     }
     fn scan(
         &mut self,
         py: Python<'_>,
         shared: &[u8],
-        temporal: std::collections::HashSet<String>,
+        temporal: HashSet<String>,
     ) -> PyResult<(Vec<doctwill::typed::ScanRow>, Vec<Note>, bool)> {
         let (rows, notes, done) = self.batch(py)?;
         let codes = py.detach(|| {
@@ -59,7 +73,7 @@ impl SheetReader {
         &mut self,
         py: Python<'_>,
         shared: &[u8],
-        temporal: std::collections::HashSet<String>,
+        temporal: HashSet<String>,
     ) -> PyResult<(Py<PyAny>, Vec<Note>, bool)> {
         use doctwill::typed::Scalar;
         let (rows, notes, done) = self.batch(py)?;
@@ -155,8 +169,8 @@ impl BiffSheet {
         self.0.hidden_columns.clone()
     }
     #[getter]
-    fn centered(&self) -> Vec<(u32, u32)> {
-        self.0.centered.iter().copied().collect()
+    fn across(&self) -> Vec<Across> {
+        self.0.across.clone()
     }
     #[getter]
     fn hidden_rows(&self) -> Vec<u32> {
@@ -209,39 +223,62 @@ pub(crate) fn read_biff(
     }
 }
 
-type XlsPackage = (Py<pyo3::types::PyBytes>, Vec<Vec<(u32, u32)>>, Vec<String>);
+type XlsPackage = (Py<PyBytes>, Vec<String>);
 
-/// An old workbook as an XLSX package, for each sheet the cells centred across those after them,
-/// and warnings. `caps` are the most sheets, cells, merged areas, annotations and bytes.
-#[pyfunction]
-pub(crate) fn xls_package(
-    py: Python<'_>,
-    data: &[u8],
-    caps: [usize; 5],
-    formulas: bool,
-) -> PyResult<XlsPackage> {
-    let [sheets, cells, merges, annotations, bytes] = caps;
-    let caps = doctwill::xls_book::Caps {
+fn caps([sheets, cells, merges, annotations, bytes]: [usize; 5]) -> doctwill::xls_book::Caps {
+    doctwill::xls_book::Caps {
         sheets,
         cells,
         merges,
         annotations,
         bytes,
-    };
-    let result = py.detach(|| {
-        doctwill::reading("xls workbook", || {
-            doctwill::xls_book::read(data, &caps, formulas)
-        })
-    });
-    match result {
-        Ok(book) => Ok((
-            pyo3::types::PyBytes::new(py, &book.package).unbind(),
-            book.centered,
-            book.warnings,
-        )),
+    }
+}
+
+fn package(
+    py: Python<'_>,
+    read: impl FnOnce() -> Result<doctwill::xls_book::Book, Error> + Send,
+) -> PyResult<XlsPackage> {
+    match py.detach(|| doctwill::reading("workbook", read)) {
+        Ok(book) => Ok((PyBytes::new(py, &book.package).unbind(), book.warnings)),
         Err(Error::Limit(name, max)) => Err(super::LimitError::new_err((name, max))),
         Err(e) => Err(super::exception(e)),
     }
+}
+
+/// An old workbook as an XLSX package, and warnings. `limits` are the most sheets, cells, merged
+/// areas, annotations and bytes.
+#[pyfunction]
+pub(crate) fn xls_package(
+    py: Python<'_>,
+    data: &[u8],
+    limits: [usize; 5],
+    formulas: bool,
+) -> PyResult<XlsPackage> {
+    package(py, || {
+        doctwill::xls_book::read(data, &caps(limits), formulas)
+    })
+}
+
+/// The same for a workbook that is text, in the format that `route` told. `name` is for the sheet
+/// of a page that names none.
+#[pyfunction]
+pub(crate) fn text_package(
+    py: Python<'_>,
+    data: &[u8],
+    limits: [usize; 5],
+    formulas: bool,
+    format: &str,
+    name: &str,
+) -> PyResult<XlsPackage> {
+    let format = match format {
+        "xml" => doctwill::Format::Xml,
+        "eml" => doctwill::Format::Eml,
+        _ => doctwill::Format::Html,
+    };
+    package(py, || {
+        doctwill::workbooks::read(data, format, name, caps(limits), formulas)
+    })
 }
 
 #[pyclass]

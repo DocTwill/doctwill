@@ -1,5 +1,7 @@
 """Where a paragraph of a PDF begins and ends, told from the lines of its column."""
 
+import re
+
 import doctwill
 import pytest
 from reportlab.pdfgen.canvas import Canvas
@@ -130,7 +132,7 @@ def test_a_title_in_bold_letters_that_fills_its_line(tmp_path):
     edge = max(canvas.stringWidth(line, FONT, SIZE) for line in text)
     room = edge - canvas.stringWidth(title, "Times-Bold", SIZE)
     assert 0 < room - canvas.stringWidth("The", FONT, SIZE) < SIZE
-    assert typed(tmp_path, [f"*{title}", *text]) == [f"## {title}", WORDS, MORE]
+    assert typed(tmp_path, [f"*{title}", *text]) == [f"# {title}", WORDS, MORE]
 
 
 @pytest.mark.parametrize("words", [WORDS, f"{MORE} {LAST}"])
@@ -164,7 +166,7 @@ def test_a_title_of_two_lines_stays_one(tmp_path, second):
     for i, line in enumerate(lines):
         canvas.drawString(LEFT, 715 - 13.2 * i, line)
     canvas.save()
-    assert blocks(tmp_path) == [f"### {' '.join(title)}", WORDS, MORE]
+    assert blocks(tmp_path) == [f"# {' '.join(title)}", WORDS, MORE]
 
 
 def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
@@ -185,7 +187,7 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     return [first, *rest[:-2]]
 
 
-@pytest.mark.parametrize("kind", [(14, FONT, "##"), (11, "Times-Bold", "####")], ids=["large", "bold"])
+@pytest.mark.parametrize("kind", [(14, FONT), (11, "Times-Bold")], ids=["large", "bold"])
 @pytest.mark.parametrize(
     "title",
     [
@@ -202,14 +204,14 @@ def titled(path, lines, *, size=14, font=FONT, step=1.2, middle=0.0):
     ids=["small word at the end", "small letters", "short line first", "number", "three lines"],
 )
 def test_a_title_of_several_lines_is_one_heading(tmp_path, title, kind):
-    size, font, marks = kind
-    assert titled(tmp_path, title, size=size, font=font) == [f"{marks} {' '.join(title)}"]
+    size, font = kind
+    assert titled(tmp_path, title, size=size, font=font) == [f"# {' '.join(title)}"]
 
 
 def test_blank_lines_below_a_bold_title_are_no_heading(tmp_path):
     title = ["Notes on the Harbour", "and the mills of the lower river"]
     lines = [*title, "", " ", " "]
-    assert titled(tmp_path, lines, font="Times-Bold", middle=90) == [f"## {' '.join(title)}"]
+    assert titled(tmp_path, lines, font="Times-Bold", middle=90) == [f"# {' '.join(title)}"]
 
 
 def test_a_long_title_is_a_heading_where_its_letters_are_much_larger(tmp_path):
@@ -220,7 +222,7 @@ def test_a_long_title_is_a_heading_where_its_letters_are_much_larger(tmp_path):
     ]
     words = " ".join(title)
     assert titled(tmp_path, title, size=12) == [words]
-    assert titled(tmp_path, title, size=14.5) == [f"## {words}"]
+    assert titled(tmp_path, title, size=14.5) == [f"# {words}"]
 
 
 @pytest.mark.parametrize("end", [".", '."', ":"])
@@ -232,7 +234,212 @@ def test_a_sentence_in_large_letters_is_no_heading(tmp_path, end):
 
 def test_lines_in_large_letters_that_stand_apart_are_no_title_together(tmp_path):
     lines = ["The council of the lower harbour asks the county for", "New Boats and Mills"]
-    assert titled(tmp_path, lines, step=2) == [lines[0], f"## {lines[1]}"]
+    assert titled(tmp_path, lines, step=2) == [lines[0], f"# {lines[1]}"]
+
+
+def slide(path, lines, sign="", text=3):
+    """The blocks of a page with a title and paragraphs in large letters. Other pages have a text."""
+    canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 720, "Uses of the Money")
+    y = 660
+    for paragraph in lines:
+        canvas.setFont("Helvetica", 19)
+        canvas.drawString(LEFT, y, sign)
+        for line in paragraph:
+            canvas.drawString(LEFT + 27 * bool(sign), y, line)
+            y -= 23
+        y -= 12
+    for _ in range(text):
+        canvas.showPage()
+        canvas.setFont(FONT, SIZE)
+        for i, line in enumerate(wrap(canvas, f"{WORDS} {MORE} {LAST}")):
+            canvas.drawString(LEFT, 760 - 13.2 * i, line)
+    canvas.save()
+    doc = doctwill.load(path / "a.pdf")
+    raw = doc.content.encode()
+    own = [b for b in doc.blocks if b["source"]["page"] == 1]
+    return "\n\n".join(raw[b["start"] : b["end"]].decode().strip() for b in own)
+
+
+SLIDE = [
+    [
+        "The council can use the money of the county for a",
+        "bridge, a school and the mills that the flood took",
+    ],
+    ["The owners of the mills ask for a wheel of iron and", "for the floors of the lower halls"],
+    ["A walk with the clerk of the harbour shows the", "villages what the river took from them"],
+]
+
+
+@pytest.mark.parametrize("sign", ["", "•", "–", "*"])
+def test_the_text_of_a_slide_is_no_heading(tmp_path, sign):
+    title, *rest = slide(tmp_path, SLIDE, sign).replace("\n\n", "\n").split("\n")
+    assert title == "# Uses of the Money"
+    assert [line.lstrip("-–* ") for line in rest] == [" ".join(lines) for lines in SLIDE]
+    assert "#" not in "".join(rest)
+
+
+@pytest.mark.parametrize("font, size", [("Times-Bold", 13), (FONT, 19)], ids=["bold", "large"])
+def test_a_line_in_the_letters_of_its_page_is_no_heading(tmp_path, font, size):
+    """The text of a newspaper can be bold, and that of a programme large."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    lines = [
+        "The Wheel and the River",
+        "Bread for Nine Villages",
+        "A Walk with the Clerk of the Harbour",
+        "What the Flood Took",
+        "The Oven in the Cellar",
+        "Old Stones of the Mill",
+        "Ice Breaks in the Night",
+        "The Inn on the Other Bank",
+        "A Shaft of Iron from the Coast",
+        "The Feast of the Village",
+    ]
+    canvas.setFont(font, size)
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT, 690 - 45 * i, line)
+    canvas.save()
+    title, *rest = blocks(tmp_path)
+    assert title == "# Songs of the Evening"
+    assert [line.strip("*") for line in rest] == lines
+
+
+@pytest.mark.parametrize(
+    "font, title",
+    [("Courier", "Results of the Year"), (FONT, "RESULTS OF THE YEAR")],
+    ids=["font", "capitals"],
+)
+def test_a_title_as_large_as_the_text_of_its_page_is_a_heading(tmp_path, font, title):
+    """Its font or its capitals set it apart from the text of the page."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica-Bold", 28)
+    canvas.drawString(LEFT, 740, "Songs of the Evening")
+    canvas.setFont(FONT, 19)
+    for i, line in enumerate(wrap(canvas, WORDS + " " + MORE, 0)):
+        canvas.drawString(LEFT, 690 - 23 * i, line)
+    canvas.setFont(font, 19)
+    canvas.drawString(LEFT, 300, title)
+    canvas.save()
+    first, *rest = blocks(tmp_path)
+    assert first == "# Songs of the Evening"
+    assert [line for line in rest if line.startswith("#")] == [f"## {title}"]
+
+
+def test_a_title_of_a_page_with_little_text_is_a_heading(tmp_path):
+    lines = [["What the Flood of Last Spring", "Took from the Nine Villages"], ["The council of the county"]]
+    title = " ".join(lines[0])
+    assert f"## {title}" in slide(tmp_path, lines).split("\n\n")
+
+
+@pytest.mark.parametrize(
+    "lines, head",
+    [
+        (["ISLANDS OF THE NORTH, COAST OF", "THE EAST AND BAY OF THE WEST."], True),
+        (["Rules for All Members of the Old", "Harbour and Its Mills e.V."], True),
+        (["The Council of the Harbour Met on", "the Bridge and Went Home."], False),
+    ],
+    ids=["capitals", "short form", "sentence"],
+)
+def test_a_stop_ends_no_title_in_capitals_and_no_short_form(tmp_path, lines, head):
+    (title,) = titled(tmp_path, lines, size=16, font="Helvetica-Bold")
+    assert title.strip("#* ") == " ".join(lines)
+    assert title.startswith("#") == head
+
+
+@pytest.mark.parametrize("words, head", [("ou", False), ("me e", False), ("Ou", True), ("mill", True)])
+def test_syllables_are_no_headings(tmp_path, words, head):
+    (title,) = titled(tmp_path, [words], size=16, font="Helvetica-Bold")
+    assert title.strip("#* ") == words
+    assert title.startswith("#") == head
+
+
+def test_the_titles_of_a_cover_are_headings(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    titles = [
+        ["Order of the County 2020/666", "for the Works at the River"],
+        ["Repair of the Bridges and the Mills", "in the Nine Villages of the Lower Valley"],
+        ["Rules for All Who Bring Stone, Wood", "or Iron to the Harbour (HM-79)"],
+        ["Second Part of the Letter to the Smiths", "and Carpenters of the Town"],
+    ]
+    canvas.setFont("Helvetica-Bold", 16)
+    for i, lines in enumerate(titles):
+        for k, line in enumerate(lines):
+            canvas.drawCentredString(306, 640 - 70 * i - 19 * k, line)
+    for _ in range(2):
+        canvas.showPage()
+        canvas.setFont(FONT, SIZE)
+        for i, line in enumerate(wrap(canvas, f"{WORDS} {MORE} {LAST}")):
+            canvas.drawString(LEFT, 760 - 13.2 * i, line)
+    canvas.save()
+    assert [line.lstrip("# ") for line in blocks(tmp_path)[:4]] == [" ".join(lines) for lines in titles]
+    assert all(line.startswith("#") for line in blocks(tmp_path)[:4])
+
+
+@pytest.mark.parametrize("sign, kept", [("f095", True), ("2022", False)], ids=["telephone", "dot"])
+def test_a_picture_before_a_title_is_no_sign_of_an_item(tmp_path, sign, kept):
+    font = composite(extra=b"/ToUnicode 7 0 R")
+    picture = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <%s>\nendbfchar" % sign.encode(), width=2))}
+    shown = b"/Ink 16 Tf <0041> Tj 24 0 Td /Plain 16 Tf (Ways to Reach the Harbour) Tj /Plain 9 Tf -24 -30 Td"
+    shown += b"".join(
+        b" (%s) Tj 0 -11 Td" % line
+        for line in [b"The office of the harbour is open on every day of the week,"] * 3
+    )
+    plain(tmp_path / "a.pdf", font, shown, picture)
+    assert ("# Ways to Reach the Harbour" in "\n\n".join(blocks(tmp_path))) == kept
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "torn"])
+def test_a_title_is_a_heading_with_all_of_its_lines_or_with_none(tmp_path, cut):
+    # The first letter of a line can be painted alone.
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for y, line in ((760, "New Arrivals of the Year"), (743, "in the stores of the harbour:")):
+        x = LEFT
+        for part in (line[:1], line[1:]) if cut else (line,):
+            canvas.setFont("Times-Italic", 14)
+            canvas.drawString(x, y, part)
+            x += canvas.stringWidth(part, "Times-Italic", 14)
+    canvas.setFont(FONT, SIZE)
+    for i, line in enumerate(wrap(canvas, WORDS)):
+        canvas.drawString(LEFT, 710 - 13.2 * i, line)
+    canvas.save()
+    *title, text = blocks(tmp_path)
+    assert text == WORDS
+    assert not any(line.startswith("#") for line in title)
+
+
+def test_a_tab_before_a_text_does_not_draw_it_into_the_title(tmp_path):
+    font = composite(extra=b"/ToUnicode 7 0 R")
+    tab = {7: stream(to_unicode(b"1 beginbfchar\n<0041> <0009>\nendbfchar", width=2))}
+    text = [
+        "The miller sold the wheel of the old house to the smith and",
+        "bought a horse for the long way to the town at the harbour,",
+        "where the clerk of the council waited with the money of the",
+        "county.",
+    ]
+    shown = (
+        b"/Plain 20 Tf (Notes of the) Tj 0 -24 Td (Harbour Mills) Tj 0 -30 Td /Ink 9 Tf <0041> Tj /Plain 9 Tf"
+    )
+    shown += b"".join(b" (%s) Tj 0 -11 Td" % line.encode() for line in text)
+    plain(tmp_path / "a.pdf", font, shown, tab)
+    assert blocks(tmp_path) == ["# Notes of the Harbour Mills", " ".join(text)]
+
+
+def test_a_blank_before_a_title_does_not_tear_it(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    for y, parts in ((760, [" ", "NOTES OF THE HARBOUR COUNCIL "]), (745, ["      ", "AND ITS MILLS"])):
+        x = LEFT
+        for part in parts:
+            canvas.setFont("Times-Bold", 12.5)
+            canvas.drawString(x, y, part)
+            x += canvas.stringWidth(part, "Times-Bold", 12.5)
+    canvas.setFont(FONT, SIZE)
+    for i, line in enumerate(wrap(canvas, WORDS)):
+        canvas.drawString(LEFT, 710 - 13.2 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == ["# NOTES OF THE HARBOUR COUNCIL AND ITS MILLS", WORDS]
 
 
 def test_a_word_cut_at_the_end_of_a_short_line_goes_on(tmp_path):
@@ -327,11 +534,16 @@ def entry(title, number):
     return f"{title} {'.' * int(room / width('.', FONT, SIZE))} {number}"
 
 
+def brief(line):
+    """An entry as it is read, with a tab for its leaders."""
+    return re.sub(r" \.{5,} ", "\t", line)
+
+
 @pytest.mark.parametrize("numbers", [(3, 7, 12, 15), ("iii", "vii", "xii", "xv")])
 def test_an_entry_of_a_table_of_contents_ends_with_its_number(tmp_path, numbers):
     titles = ["The mill by the river", "The flood", "The second wheel", "The oven in the cellar"]
     lines = [entry(title, number) for title, number in zip(titles, numbers)]
-    assert typed(tmp_path, lines) == lines
+    assert typed(tmp_path, lines) == [brief(line) for line in lines]
 
 
 @pytest.mark.parametrize("step", [12.0, 14.0])
@@ -347,7 +559,7 @@ def test_a_long_title_in_a_table_of_contents_stays_one(tmp_path, step):
             y -= step
         y -= 6
     canvas.save()
-    assert blocks(tmp_path) == [" ".join(lines) for lines in entries]
+    assert blocks(tmp_path) == [brief(" ".join(lines)) for lines in entries]
 
 
 def test_a_line_between_two_entries_with_numbers(tmp_path):
@@ -423,4 +635,4 @@ def test_an_entry_whose_number_stands_apart(tmp_path):
         canvas.drawString(LEFT, 760 - 16 * i, str(i + 1))
         canvas.drawString(LEFT + 30, 760 - 16 * i, text)
     canvas.save()
-    assert blocks(tmp_path) == [f"{i} {text}" for i, text in enumerate(entries, 1)]
+    assert blocks(tmp_path) == [brief(f"{i} {text}") for i, text in enumerate(entries, 1)]

@@ -222,7 +222,7 @@ impl Chunks {
             ChunkKind::Plain => {
                 let text = decode_plain(&chunk.bytes);
                 let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                doctwill_layout::text(&mut child, normalized.trim_matches('\n'), false)
+                plain(&mut child, &normalized)
             }
             ChunkKind::Docx => emit_docx(chunk.bytes.clone(), &mut child, session),
             ChunkKind::Xml => emit_xml(&chunk.bytes, &mut child, session),
@@ -354,14 +354,20 @@ fn emit_mhtml(bytes: &[u8], out: &mut Builder) -> Result<()> {
     }
     if let Some(text) = msg.body_text(0) {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        doctwill_layout::text(out, normalized.trim_matches('\n'), false)?;
+        plain(out, &normalized)?;
     }
     Ok(())
 }
 
+/// Writes a text as a whole. A document around it that ends within it would lose what follows.
+fn plain(out: &mut Builder, text: &str) -> Result<()> {
+    let end = doctwill_layout::text(out, text.trim_matches('\n'), false)?;
+    end.map_or(Ok(()), |end| Err(end.limit))
+}
+
 fn emit_docx(bytes: Vec<u8>, out: &mut Builder, session: &Session<'_>) -> Result<()> {
     let mut child_session = Session::new(session.services, session.options);
-    super::parse(out, bytes, &mut child_session)
+    super::parse(out, bytes.into(), &mut child_session)
 }
 
 fn emit_xml(bytes: &[u8], out: &mut Builder, session: &Session<'_>) -> Result<()> {

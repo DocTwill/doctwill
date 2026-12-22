@@ -1,5 +1,6 @@
 //! How the titles of tables and pictures begin, in many languages: "Table 3", "Abb. 2-1", "表 1",
 //! "1. Taulukko".
+use std::{collections::HashMap, sync::LazyLock};
 
 /// What a title numbers, as its first words say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,9 +13,9 @@ pub enum Named {
     Text,
 }
 
-// All words stand here in small letters, and each in one list only.
+// All words stand here in small letters, and each in one list only, by the first language that has it.
 const TABLES: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
+    // English, German, French, Spanish, Portuguese, Italian, Galician
     "tab",
     "table",
     "tabelle",
@@ -24,23 +25,46 @@ const TABLES: &[&str] = &[
     "tabela",
     "quadro",
     "tabella",
-    // Swedish, Danish, Norwegian, Czech, Slovak, Turkish, Vietnamese
+    "táboa",
+    // Swedish and Norwegian, Icelandic, Welsh and as a short form
     "tabell",
+    "tafla",
+    "tabl",
+    // Czech, Slovak, Croatian and Polish, Slovenian, Romanian
     "tabulka",
     "tabuľka",
+    "tablica",
+    "preglednica",
+    "razpredelnica",
+    "tabelul",
+    // Turkish, Azerbaijani, Vietnamese, Malay
     "tablo",
+    "çizelge",
+    "cədvəl",
     "bảng",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
+    "jadual",
+    // Russian and Bulgarian, Ukrainian, Belarusian, Serbian and Macedonian, Greek
     "табл",
     "таблица",
     "таблиця",
+    "табліца",
+    "табела",
     "πίνακας",
+    "πινακας",
+    // Arabic and Persian, Hebrew, Hindi, Bengali, Korean, Thai
     "جدول",
     "الجدول",
+    "טבלה",
+    "לוח",
+    "सारणी",
+    "तालिका",
+    "সারণি",
     "표",
+    "ตาราง",
+    "ตารางที",
 ];
 const PICTURES: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
+    // English
     "fig",
     "figs",
     "figure",
@@ -51,65 +75,188 @@ const PICTURES: &[&str] = &[
     "video",
     "map",
     "photo",
+    "photograph",
+    "picture",
     "image",
     "illustration",
     "diagram",
     "graph",
+    // German
     "abb",
     "abbildung",
     "grafik",
     "schaubild",
+    "darstellung",
+    "diagramm",
+    "schema",
+    "karte",
+    "skizze",
     "foto",
     "bild",
+    // French
     "graphique",
     "schéma",
+    "diagramme",
+    "carte",
+    "planche",
+    // Spanish, Portuguese, Italian, Catalan
     "figura",
     "gráfico",
     "gráfica",
     "ilustración",
     "imagen",
+    "esquema",
+    "diagrama",
+    "mapa",
+    "lámina",
+    "fotografía",
     "imagem",
     "ilustração",
+    "fotografia",
     "grafico",
-    // Dutch, Swedish, Danish, Norwegian, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
+    "immagine",
+    "mappa",
+    "gràfic",
+    "imatge",
+    // Dutch, Swedish, Danish, Norwegian, Icelandic, Welsh
     "figuur",
     "afbeelding",
     "grafiek",
+    "kaart",
     "figur",
+    "karta",
+    "billede",
+    "bilde",
+    "mynd",
+    "ffigur",
+    // Polish, Czech, Slovak
     "rys",
     "rysunek",
+    "ryc",
+    "rycina",
     "wykres",
+    "schemat",
+    "ilustracja",
+    "fot",
+    "zdjęcie",
     "obr",
     "obrázek",
     "obrázok",
     "graf",
+    // Croatian, Bosnian, Serbian and Slovenian, Romanian, Hungarian
+    "slika",
+    "grafikon",
+    "shema",
+    "crtež",
+    "grafic",
+    "graficul",
+    "imaginea",
+    "harta",
+    "térkép",
+    // Finnish, Estonian, Latvian, Lithuanian
+    "kaavio",
+    "kartta",
+    "skeem",
+    "graafik",
+    "pilt",
+    "diagramma",
+    "grafiks",
+    "shēma",
+    "grafikas",
+    // Turkish, Azerbaijani, Indonesian and Malay, Vietnamese
     "şekil",
+    "şema",
+    "resim",
+    "fotoğraf",
+    "harita",
+    "şəkil",
+    "qrafik",
+    "sxem",
     "gambar",
+    "bagan",
+    "peta",
+    "rajah",
     "hình",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
+    // Russian and Bulgarian
     "рис",
     "рисунок",
     "схема",
     "диаграмма",
     "график",
     "фото",
+    "иллюстрация",
+    "карта",
+    "чертеж",
     "фиг",
     "фигура",
+    "графика",
+    "диаграма",
+    "снимка",
+    // Ukrainian, Belarusian, Serbian and Macedonian
+    "мал",
+    "малюнок",
+    "графік",
+    "діаграма",
+    "малюнак",
+    "рысунак",
+    "рыс",
+    "слика",
+    "графикон",
+    "шема",
+    // Greek, whose capitals have no accents
     "σχήμα",
+    "σχημα",
+    "σχ",
     "εικόνα",
+    "εικονα",
+    "εικ",
     "διάγραμμα",
+    "διαγραμμα",
+    "γράφημα",
+    "γραφημα",
+    "χάρτης",
+    "χαρτης",
+    // Arabic, Persian, Hebrew, Korean
     "شكل",
     "الشكل",
     "صورة",
+    "رسم",
+    "مخطط",
+    "خريطة",
+    "شکل",
+    "نمودار",
+    "تصویر",
+    "איור",
+    "תרשים",
+    "תמונה",
+    "גרף",
     "그림",
     "도표",
     "사진",
+    "รูป",
+    "รูปที",
+    "ภาพ",
+    "ภาพที",
+    "แผนภูมิ",
+    "แผนภูมิที",
 ];
-const EITHER: &[&str] = &["exhibit", "box", "encadré"];
+const EITHER: &[&str] = &[
+    // English, German, French, Spanish, Italian, Croatian, Vietnamese
+    "exhibit",
+    "box",
+    "übersicht",
+    "encadré",
+    "recuadro",
+    "riquadro",
+    "tavola",
+    "prikaz",
+    "biểu",
+];
 const TEXTS: &[&str] = &["algorithm", "listing"];
 
 // Languages that number them as they number a section: "1. Taulukko" is Finnish for "Table 1".
 const COUNTED_TABLES: &[&str] = &[
+    // Finnish, Hungarian, Estonian, Latvian, Lithuanian, Basque and Catalan
     "taulukko",
     "taulu",
     "táblázat",
@@ -117,6 +264,10 @@ const COUNTED_TABLES: &[&str] = &[
     "tabula",
     "lentelė",
     "taula",
+    // Uzbek in both scripts, Kazakh
+    "jadval",
+    "жадвал",
+    "кесте",
 ];
 const COUNTED_PICTURES: &[&str] = &[
     "kuvio",
@@ -128,6 +279,11 @@ const COUNTED_PICTURES: &[&str] = &[
     "pav",
     "paveikslas",
     "irudia",
+    // Uzbek in both scripts, Kazakh, Kyrgyz
+    "rasm",
+    "расм",
+    "сурет",
+    "сүрөт",
 ];
 
 /// These number a line that stands by itself in the text.
@@ -144,6 +300,24 @@ const EQUATIONS: &[&str] = &[
     "vergelijking",
     "уравнение",
     "формула",
+];
+
+/// What can stand between the word and its number: "Table No. 1", "Obrázek č. 3", "جدول رقم 2".
+const SIGNS: &[&str] = &[
+    "no",
+    "nr",
+    "nro",
+    "núm",
+    "num",
+    "č",
+    "čís",
+    "br",
+    "št",
+    "бр",
+    "αρ",
+    "số",
+    "رقم",
+    "شماره",
 ];
 
 /// What can stand before the word: "Supplementary Table S4", "Extended Data Fig. 1".
@@ -163,19 +337,24 @@ const BEFORE: &[&str] = &[
     "si",
 ];
 
+static NAMES: LazyLock<HashMap<&str, Named>> = LazyLock::new(|| {
+    let lists = [
+        (TABLES, Named::Table),
+        (COUNTED_TABLES, Named::Table),
+        (PICTURES, Named::Picture),
+        (COUNTED_PICTURES, Named::Picture),
+        (EITHER, Named::Either),
+        (TEXTS, Named::Text),
+    ];
+    let words = |(words, named): (&'static [&str], _)| words.iter().map(move |word| (*word, named));
+    lists.into_iter().flat_map(words).collect()
+});
+
 /// What a word numbers.
 fn names(word: &str) -> Option<Named> {
-    let word = word.to_lowercase();
-    let has = |words: &[&str]| words.contains(&word.as_str());
-    if has(TABLES) || has(COUNTED_TABLES) {
-        Some(Named::Table)
-    } else if has(PICTURES) || has(COUNTED_PICTURES) {
-        Some(Named::Picture)
-    } else if has(EITHER) {
-        Some(Named::Either)
-    } else {
-        has(TEXTS).then_some(Named::Text)
-    }
+    // The capital of the Turkish i leaves a dot of its own.
+    let word = word.to_lowercase().replace('\u{307}', "");
+    NAMES.get(word.as_str()).copied()
 }
 
 /// Whether a word names a table or a picture in a language that numbers them as it numbers a
@@ -213,8 +392,9 @@ fn captioned(text: &str) -> Option<&str> {
         if word.is_empty() {
             return None;
         }
-        let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+        let behind = behind.trim_start_matches(|c: char| DOTS.contains(&c) || c.is_whitespace());
         if names(word).is_some() {
+            let behind = signed(behind);
             // "3", "S4", "ES-1" and "IV", but no word
             let (number, words) = behind
                 .split_once(char::is_whitespace)
@@ -229,6 +409,9 @@ fn captioned(text: &str) -> Option<&str> {
     None
 }
 
+/// What can stand between the word and its number and is no letter: a full stop, and the sign for the
+/// tone at the end of the Thai word for "Table No."
+const DOTS: [char; 2] = ['.', '\u{e48}'];
 /// Signs within the number of a table: "2-1", "3.4", "5‑4".
 const JOINS: [char; 6] = ['.', '-', '\u{2011}', '–', '\u{2212}', '/'];
 /// The full stops of the scripts that have one of their own. There it is nothing but the end of a
@@ -279,7 +462,8 @@ pub fn title(text: &str) -> Option<(Named, &str)> {
         && !(next.is_some_and(char::is_uppercase) && second.is_some_and(char::is_lowercase));
     let spoken = rest.starts_with([',', ';', ')', ']', '?', '%', '’', '\''])
         || glued
-        || words.len() < rest.len() && !whole && next.is_some_and(|c| c.is_lowercase() || c == ',');
+        || words.len() < rest.len() && !whole && next.is_some_and(|c| c.is_lowercase() || c == ',')
+        || sentence(rest, words);
     // "Boats ........ 12", "Boats\t12"
     let page = words.trim_end();
     let before = page.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -291,6 +475,24 @@ pub fn title(text: &str) -> Option<(Named, &str)> {
     });
     let listed = before.len() < page.len() && (before.ends_with('\t') || dots.sum::<usize>() > 3);
     (!spoken && !listed && !words.ends_with(STOPS)).then_some((named, words))
+}
+
+/// Whether the words behind a number go on as a sentence where no small letter shows it.
+fn sentence(rest: &str, words: &str) -> bool {
+    let begins = words.chars().next();
+    let blank = words.len() < rest.len();
+    // Korean writes a particle next to its number: "표 2은 …".
+    let particle = !blank && begins.is_some_and(|c| ('가'..='힣').contains(&c));
+    // A verb of two signs in the past: "表2列出了…".
+    let past = words.chars().nth(2) == Some('了');
+    // "Table 2 (see the annex) has …", and what ends with a full stop in a script without capitals.
+    let ends = words.trim_end_matches(['*', '_', ' ']).ends_with('.');
+    let inside = words
+        .strip_prefix(OPEN)
+        .and_then(|text| text.split_once(CLOSE));
+    let small = inside.is_some_and(|(_, text)| text.trim_start().starts_with(char::is_lowercase));
+    let plain = |c: char| c.is_alphabetic() && !c.is_lowercase() && !c.is_uppercase();
+    particle || past || ends && (small || blank && begins.is_some_and(plain))
 }
 
 /// What the first words number, and what stands behind the number.
@@ -338,10 +540,44 @@ fn word(text: &str) -> (&str, &str) {
     text.split_at(end.unwrap_or(text.len()))
 }
 
+/// What begins at the number, behind a sign such as "No.", "N°", "n.º" or "№". Without a sign, or
+/// where no number follows it, the text as it is.
+fn signed(text: &str) -> &str {
+    let (sign, rest) = word(text);
+    let short = sign.trim_end_matches('º');
+    // "Table N 1" and "Table N1" have a number that begins with a letter.
+    let marked = short.len() < sign.len() || rest.starts_with(['.', '°', 'º']);
+    let rest = match text.strip_prefix('№') {
+        Some(rest) => rest,
+        None if short.eq_ignore_ascii_case("n") && marked => rest,
+        None if SIGNS.contains(&short.to_lowercase().as_str()) => rest,
+        None => return text,
+    };
+    let rest = rest.trim_start_matches(|c: char| ".:°º".contains(c) || c.is_whitespace());
+    match rest.trim_start_matches(OPEN).starts_with(char::is_numeric) {
+        true => rest,
+        false => text,
+    }
+}
+
+const OPEN: [char; 2] = ['(', '（'];
+const CLOSE: [char; 2] = [')', '）'];
+
+/// What stands behind the number of a table: "3", "No. 3", "(3)". None without one.
+fn number(text: &str) -> Option<&str> {
+    let text = text.trim_start_matches(|c: char| DOTS.contains(&c) || c.is_whitespace());
+    let text = signed(text);
+    let Some((inside, rest)) = text.strip_prefix(OPEN).and_then(|t| t.split_once(CLOSE)) else {
+        return plain_number(text);
+    };
+    // "Table (2019)" says from which year it is.
+    let year = inside.len() == 4 && inside.bytes().all(|b| b.is_ascii_digit());
+    (!year && plain_number(inside)?.is_empty()).then_some(rest)
+}
+
 /// What stands behind a number: "3", "2-1", "S4", "ES-1", "A.2", "1a", "IV", "一", or a letter that a sign
 /// follows as in "Table A:". None without one.
-fn number(text: &str) -> Option<&str> {
-    let text = text.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+fn plain_number(text: &str) -> Option<&str> {
     let digits = |text: &str| -> usize {
         let digits = text.chars().take_while(|c| c.is_numeric());
         digits.map(char::len_utf8).sum()
@@ -522,6 +758,101 @@ mod tests {
     }
 
     #[test]
+    fn titles_are_known_in_many_languages() {
+        for text in [
+            "Tablica 1.: Brodovi",
+            "Preglednica 2: Ladje",
+            "Tabelul 3. Bărci",
+            "ÇİZELGE 1. Tekneler",
+            "Cədvəl 1. Qayıqlar",
+            "1-jadval. Qayiqlar",
+            "Jadval 2",
+            "2-кесте. Қайықтар",
+            "Табела 1. Бродови",
+            "ΠΙΝΑΚΑΣ 1. Βάρκες",
+            "Tabel 5.",
+            "Tafla 1. Bátar",
+            "Jadual 4: Bot",
+            "טבלה 1: סירות",
+            "तालिका 1: नाव",
+            "ตารางที่ 1 เรือ",
+            "ตาราง 2.1: เรือ",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+            assert!(caption(text) || counted(word(&text[2..]).0), "{text}");
+        }
+        for text in [
+            "**Slika 3** Luka",
+            "Grafikon 1.: Brodovi",
+            "Мал. 2. Човни",
+            "Малюнок 1 – Човни",
+            "ŞEKİL 1. Liman",
+            "Şəkil 1. Liman",
+            "2-rasm. Bandargoh",
+            "ΕΙΚΟΝΑ 2: Λιμάνι",
+            "Ryc. 4. Port",
+            "شکل 1: بندر",
+            "รูปที่ ๓ ท่าเรือ",
+            "Picture 2: The harbour",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Picture), "{text}");
+        }
+        assert_eq!(numbers("Übersicht 3: Boote"), Some(Named::Either));
+        for text in [
+            "Slika prikazuje 3 broda",
+            "Tablica 3 prikazuje brodove.",
+            "1. Slika grada",
+            "3. Tablica brodova",
+            "1. Графік прийому громадян",
+            "Карта 2012 года",
+        ] {
+            assert_eq!(title(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_or_brackets_can_stand_at_the_number() {
+        for text in [
+            "Table No. 1: Boats",
+            "Table no 1",
+            "TABLA N° 1. Barcos",
+            "Tabela nº 2 – Barcos",
+            "Tabela n.º 2 – Barcos",
+            "Tabella n. 3: Barche",
+            "Таблица № 1. Лодки",
+            "**Tabulka č. 4:** Lodě",
+            "Tabela br. 5. Brodovi",
+            "Tableau N° 3 : Bateaux",
+            "Table N1: Boats",
+            "جدول رقم (1) القوارب",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+            assert!(caption(text), "{text}");
+        }
+        for text in [
+            "Table (2): Boats",
+            "Table (2-1) Boats",
+            "Table (IV)",
+            "表（3）船",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
+        }
+        assert_eq!(title("Table No. 7 Boats").map(|t| t.1), Some("Boats"));
+        for text in [
+            "Figure no longer shows 3 boats",
+            "Table No. seven",
+            "Table (2019)",
+            "Table (see 3)",
+            "Table (1) shows boats.",
+            "Table (1",
+            "Map (of 3 boats)",
+        ] {
+            assert_eq!(title(text), None, "{text}");
+        }
+        assert_eq!(title(&format!("Table {}", "(".repeat(200_000))), None);
+    }
+
+    #[test]
     fn a_sentence_about_a_table_is_no_title() {
         for text in [
             "Table 1 shows that the north has grown.",
@@ -544,8 +875,31 @@ mod tests {
             "**Table 1 shows that the north has grown.**",
             "**Table 1** shows that the north **has grown**",
             "Table 1shows boats",
+            "Table 2 (see the annex) has the boats of each month.",
+            "**Table 2** (see the annex) has the boats of each month.",
+            "표 2은 배의 수를 보여준다.",
+            "표 2의 배",
+            "表2列出了每个月的船数",
+            "表 2 列出了每个月的船数",
+            "جدول 2 يبين عدد القوارب في كل شهر.",
+            "جدول 2 تعداد قایق‌ها را نشان می‌دهد.",
+            "טבלה 2 מציגה את מספר הסירות.",
         ] {
             assert_eq!(title(text), None, "{text}");
+        }
+        // These are titles all the same.
+        for text in [
+            "Table 2 (continued) boats of each month",
+            "Table 2 (thousands). Boats of each month.",
+            "Table 2 (1,000 boats) Boats of each month.",
+            "표 2 배의 수",
+            "표 2. 배의 수.",
+            "表2船的数量",
+            "جدول 2 عدد القوارب في كل شهر",
+            "جدول 2: عدد القوارب في كل شهر.",
+            "טבלה 2. מספר הסירות.",
+        ] {
+            assert_eq!(numbers(text), Some(Named::Table), "{text}");
         }
     }
 }

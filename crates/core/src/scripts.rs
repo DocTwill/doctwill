@@ -26,6 +26,8 @@ const SIGNS: [[char; 3]; 5] = [
     ['(', '⁽', '₍'],
     [')', '⁾', '₎'],
 ];
+/// The length of a tag that opens.
+const TAG: usize = Script::Raised.tags()[0].len();
 /// Units that people write with a digit behind them, as in `km2` and `s-1`. Any single letter is
 /// taken for one, as in `m2`, `x2` and `R2`.
 const UNITS: [&str; 34] = [
@@ -48,6 +50,15 @@ impl Script {
         match self {
             Self::Raised => ["\u{fdd2}", "\u{fdd3}"],
             Self::Lowered => ["\u{fdd4}", "\u{fdd5}"],
+        }
+    }
+
+    /// What the `vertAlign` of a run says in the parts of an Office package.
+    pub fn named(value: &str) -> Option<Self> {
+        match value {
+            "superscript" => Some(Self::Raised),
+            "subscript" => Some(Self::Lowered),
+            _ => None,
         }
     }
 
@@ -193,6 +204,74 @@ pub fn marked(text: &str) -> bool {
     text.as_bytes().contains(&0xef) && text.as_bytes().windows(3).any(mark)
 }
 
+/// The words of a text with marks. A blank inside of raised or lowered text parts none, so that the
+/// two marks around it stay together.
+pub fn words(text: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    let parts = text.split(move |c: char| {
+        inside = mark(c).map_or(inside, |(_, opens)| opens);
+        !inside && c.is_whitespace()
+    });
+    parts.filter(|word| !word.is_empty())
+}
+
+/// The start of a text with marks that was cut off at its end. Raised or lowered text that was cut in
+/// two is left out, for `10¹…` is not `10¹²`. Where nothing stands before it, what is there of it stays.
+pub fn uncut(start: &str) -> Cow<'_, str> {
+    let last = start.rfind(MARKS).unwrap_or(start.len());
+    match start[last..].chars().next().and_then(mark) {
+        Some((script, true)) if last == 0 => format!("{start}{}", script.marks()[1]).into(),
+        Some((_, true)) => start[..last].into(),
+        _ => start.into(),
+    }
+}
+
+/// Where a text with tags can end early: at `end`, or in front of the raised or lowered text that
+/// `end` is in, for `10<sup>1` is not `10<sup>12</sup>`. Zero where the text begins with it.
+pub fn border(text: &str, end: usize) -> usize {
+    let head = &text[..end];
+    let inside = [Script::Raised, Script::Lowered].into_iter();
+    let inside = inside.filter_map(|script| {
+        let [open, close] = script.tags();
+        let at = head.rfind(open)?;
+        (!head[at..].contains(close)).then_some(at)
+    });
+    // A tag can be cut in two as well.
+    let torn = head.rfind('<').filter(|at| {
+        let tag = &text.as_bytes()[*at..];
+        let tag = &tag[..tag.len().min(TAG)];
+        at + TAG > end
+            && [b"<sup>", b"<sub>"]
+                .iter()
+                .any(|open| open.starts_with(tag))
+    });
+    inside.chain(torn).min().unwrap_or(end)
+}
+
+/// The start of a text with tags, up to `end` or the [border] before it. Where the text begins with
+/// raised or lowered text that goes on behind `end`, the words of that stay, without their tag.
+pub fn start(text: &str, end: usize) -> &str {
+    let at = border(text, end);
+    if at > 0 || end <= TAG {
+        return &text[..at];
+    }
+    let own = &text[TAG..end];
+    let torn = own
+        .rfind('<')
+        .filter(|&at| "</su".starts_with(&own[at..]) || own[at..].starts_with("</su"));
+    &own[..torn.unwrap_or(own.len())]
+}
+
+/// Whether each tag in a part of a text has its partner there.
+pub fn whole(text: &str) -> bool {
+    [Script::Raised, Script::Lowered].iter().all(|script| {
+        let [open, close] = script.tags();
+        let mut parts = text.rsplit(close);
+        let last = parts.next().unwrap_or_default();
+        !last.contains(open) && parts.all(|part| part.contains(open))
+    })
+}
+
 /// The pieces of a text with marks. A mark without its partner is left out: a file that holds one
 /// itself then opens no tag that nothing closes.
 pub fn parts(text: &str) -> impl Iterator<Item = (Option<Script>, &str)> {
@@ -292,6 +371,10 @@ fn level(text: &str) -> Cow<'_, str> {
     out.into()
 }
 
+/// A power, the index of a formula and the mark of a note have no more letters than this. A longer
+/// text is small print: nobody takes it for a part of the number before it.
+const LONG: usize = 128;
+
 /// The same text with marks only where they say something. Files split one raised text into several
 /// runs and raise the blanks beside it, and some text is raised by [custom](customary) or as
 /// [small print](small_print).
@@ -330,7 +413,8 @@ pub fn settled(text: &str) -> Cow<'_, str> {
             out.push_str(&part[..start]);
             let below = line.get(i + 1).map_or("", |(_, text)| text);
             let after = part[end..].chars().chain(below.chars()).next();
-            match customary(script, &out, inner, after) {
+            let long = inner.chars().nth(LONG).is_some();
+            match long || customary(script, &out, inner, after) {
                 true => out.push_str(inner),
                 false => out.push_str(&script.mark(inner)),
             }
@@ -341,8 +425,8 @@ pub fn settled(text: &str) -> Cow<'_, str> {
 }
 
 /// Whether a text is raised or lowered by custom alone: the end of a number or of an abbreviation,
-/// as in `7th`, `1er` and `No`, the sign of a trade mark, or a comma between the marks of two notes.
-/// Anything that could be the mark of a note or an exponent is not.
+/// as in `7th`, `1er` and `No`, the sign of a trade mark, a comma between the marks of two notes, or
+/// the cents of a price. Anything that could be the mark of a note or an exponent is not.
 pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) -> bool {
     const AFTER_DIGIT: [&str; 14] = [
         "st", "nd", "rd", "th", "er", "re", "ere", "ère", "eme", "ème", "ieme", "ième", "nde", "os",
@@ -351,16 +435,42 @@ pub fn customary(script: Script, before: &str, text: &str, after: Option<char>) 
     if text.chars().all(|c| ".,;:()[]/|'\"’”®™©℠".contains(c)) {
         return true;
     }
-    let mut before = before.chars().rev();
-    let previous = before.next();
+    let mut last = before.chars().rev();
+    let previous = last.next();
     if script == Script::Lowered || after.is_some_and(char::is_alphanumeric) {
         return false;
     }
     let end = text.trim_end_matches('.').to_lowercase();
     let abbreviates = matches!(previous, Some('n' | 'N'))
-        && !before.next().is_some_and(char::is_alphanumeric)
+        && !last.next().is_some_and(char::is_alphanumeric)
         && matches!(end.as_str(), "o" | "os");
-    abbreviates || previous.is_some_and(digit) && AFTER_DIGIT.contains(&end.as_str())
+    abbreviates
+        || previous.is_some_and(digit) && AFTER_DIGIT.contains(&end.as_str())
+        || completes(before, text, after)
+}
+
+/// Whether two raised digits end the number before them, behind its point: the cents of a price, `$14.`
+/// and a small 95, or the minutes of a time, `07.` and a small 00. No note has a number that begins
+/// with 0.
+fn completes(before: &str, text: &str, after: Option<char>) -> bool {
+    /// Characters to look back for the sign of the money: `$99,999`. A larger amount is no price of a
+    /// list, but one at the end of a sentence with a note.
+    const LONGEST: usize = 7;
+    let point = ['.', ','];
+    let (whole, part) = match text.strip_prefix(point) {
+        Some(part) => (before, part),
+        None => (before.strip_suffix(point).unwrap_or_default(), text),
+    };
+    let money = |c: char| "$€£¥₹₽₩₺₴".contains(c);
+    let mut back = whole.chars().rev().take(LONGEST);
+    part.len() == 2
+        && part.chars().all(digit)
+        && whole.ends_with(digit)
+        && (part.starts_with('0')
+            || after.is_some_and(money)
+            || back
+                .find(|c| !digit(*c) && !"., *\u{a0}".contains(*c))
+                .is_some_and(money))
 }
 
 /// Whether the raised and lowered text of a line has nothing beside it that it is raised or lowered
@@ -507,11 +617,12 @@ pub fn typed_of(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// The [`typed`] form of a title, which has no tags but the digits and signs of Unicode, or of a text
-/// with tags that is to be compared with it.
-pub fn typed_title(text: &str) -> Cow<'_, str> {
+/// The [`typed`] form of a title, which has no tags but the digits and signs of Unicode. With
+/// `brackets` also of `x^(a)`: to compare a title with a text that may show it, where the same is
+/// done to both.
+pub fn typed_title(text: &str, brackets: bool) -> Cow<'_, str> {
     let marks = untagged(text);
-    match (&marks, lifted(&marks, false)) {
+    match (&marks, lifted(&marks, brackets)) {
         (Cow::Borrowed(_), Cow::Borrowed(_)) => text.into(),
         (_, marks) => typed(&marks).into_owned().into(),
     }
@@ -622,11 +733,11 @@ mod tests {
             assert_eq!(typed(&text), search);
             assert_eq!(untagged(tags), text);
             assert_eq!(plain_of(tags), plain_text);
-            assert_eq!([typed_of(tags), typed_title(tags)], [search; 2]);
-            assert_eq!(typed(&lifted(plain_text, true)), search);
+            assert_eq!([typed_of(tags), typed_title(tags, false)], [search; 2]);
+            assert_eq!(typed_title(plain_text, true), search);
             // In a title only the characters of Unicode are known to be raised or lowered.
             if !plain_text.contains("^(") && !plain_text.contains("_(") {
-                assert_eq!(typed_title(plain_text), search);
+                assert_eq!(typed_title(plain_text, false), search);
             }
         }
     }
@@ -648,6 +759,15 @@ mod tests {
             ("Mill^®^ of 1902", "Mill® of 1902"),
             ("5^1^^,^^2^", "5^1,2^"),
             ("see [1]^)^ or [2]~,~", "see [1]) or [2],"),
+            // Cents and minutes, and notes behind a number
+            ("only $14.^95^ each", "only $14.95 each"),
+            ("€ 1.299^,00^", "€ 1.299,00"),
+            ("9,^95^€", "9,95€"),
+            ("07.^00^–15.^05^", "07.00–15.05"),
+            ("only $14^95^ each", "only $14^95^ each"),
+            ("in 2020.^56^ They", "in 2020.^56^ They"),
+            ("paid $850,000.^30^ They", "paid $850,000.^30^ They"),
+            ("for $14.^2^ They", "for $14.^2^ They"),
             // Text without a base on its line
             ("~Company Name~", "Company Name"),
             ("**~Phone~** ^2^", "**Phone** 2"),
@@ -662,6 +782,10 @@ mod tests {
         ] {
             assert_eq!(settled(&m(text)), m(settled_text), "{text}");
         }
+        // Small print behind a word
+        let text = |letters: usize| m(&format!("a^{}^", "é ".repeat(letters / 2)));
+        assert_eq!(settled(&text(128)).matches(MARKS).count(), 2);
+        assert_eq!(settled(&text(132)).matches(MARKS).count(), 0);
     }
 
     #[test]
@@ -712,7 +836,63 @@ mod tests {
             );
             assert_eq!(plain(&m(marks)), text);
         }
-        assert_eq!(typed_title("Halls_(old), m²"), "Halls_(old), m2");
+        assert_eq!(typed_title("Halls_(old), m²", false), "Halls_(old), m2");
+    }
+
+    #[test]
+    fn a_text_that_is_cut_off_keeps_no_part_of_an_exponent() {
+        for (start, kept) in [
+            ("Tons, 10", "Tons, 10"),
+            ("Tons, 10^1", "Tons, 10"),
+            ("Tons, 10^", "Tons, 10"),
+            ("Tons, 10^12^", "Tons, 10^12^"),
+            ("H~2~O^a", "H~2~O"),
+            ("^all of it is rai", "^all of it is rai^"),
+            ("", ""),
+        ] {
+            assert_eq!(uncut(&m(start)), m(kept));
+        }
+        let text = m("a^b c^  d~e~ ^f\ng^");
+        let words: Vec<_> = words(&text).map(str::to_owned).collect();
+        assert_eq!(words, ["a^b c^", "d~e~", "^f\ng^"].map(m));
+    }
+
+    #[test]
+    fn a_text_with_tags_ends_early_only_outside_of_them() {
+        let text = "Output of 10<sup>12</sup> t<sub>1</sub>";
+        for end in 0..=text.len() {
+            let expected = match end {
+                13..25 => "Output of 10",
+                28..39 => "Output of 10<sup>12</sup> t",
+                _ => &text[..end],
+            };
+            assert_eq!(start(text, end), expected, "{end}");
+        }
+        // The words of a raised text that begins the whole stay, without a part of its tags.
+        let text = "<sup>As of May</sup> 1,234";
+        for (end, expected) in [
+            (3, ""),
+            (5, ""),
+            (10, "As of"),
+            (15, "As of May"),
+            (18, "As of May"),
+            (20, "<sup>As of May</sup>"),
+        ] {
+            assert_eq!(start(text, end).trim_end(), expected, "{end}");
+        }
+        for (text, expected) in [
+            ("m<sup>2</sup> and CO<sub>2</sub>", true),
+            ("no tag, 2 < 3", true),
+            ("m<sup>2</sup", false),
+            ("m<sup>2", false),
+            ("p>2</sup> and", false),
+            ("2</sup> and m<sup>3", false),
+        ] {
+            assert_eq!(whole(text), expected, "{text}");
+        }
+        // The rest of a text that was read only so far
+        assert_eq!(start("10<su", 5), "10");
+        assert_eq!(start("a < b", 3), "a <");
     }
 
     #[test]

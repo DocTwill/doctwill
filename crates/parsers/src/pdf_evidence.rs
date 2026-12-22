@@ -105,6 +105,50 @@ use std::{
     sync::LazyLock,
 };
 
+/// What speaks for a second reading of a page.
+pub struct Doubt {
+    /// The page has many numbers.
+    numeric: bool,
+    /// It has much ink for its text, or shows it in many fragments.
+    complex: bool,
+    fragmented: bool,
+}
+
+impl Doubt {
+    /// None if the first reading of the page is taken as it is.
+    pub fn of(spans: &[TextSpan], md: &str, stream: &[u8]) -> Option<Self> {
+        let long = stream.len() >= 30_000;
+        let chinese = md.chars().any(|c| matches!(c, '一'..='鿿'));
+        if !long && !chinese {
+            return None;
+        }
+        let numbers = NumberShape::of(md);
+        let numeric = chinese && numbers.digits >= 28 && numbers.isolated >= 10
+            || long && numbers.digits >= 80 && numbers.runs >= 20;
+        if !numeric && !long {
+            return None;
+        }
+        let ops = memchr::memchr_iter(b'T', stream)
+            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
+            .count();
+        let fragmented = ops > spans.len() * 4;
+        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
+        if !numeric && !complex {
+            return None;
+        }
+        // Most of these pages have lost nothing. Then the file is not loaded
+        // and the page not read again for an answer that nobody can take. As
+        // each operator shows a letter or more, a page with more than two for
+        // each letter that was read may still have lost most of them.
+        let letters = md.chars().filter(|c| c.is_alphanumeric()).count();
+        (ops > letters * 2 || !whole(spans, md)).then_some(Self {
+            numeric,
+            complex,
+            fragmented,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Secondary {
     source: Option<Option<Reader>>,
@@ -114,16 +158,35 @@ pub struct Secondary {
     pub large: bool,
 }
 
-/// Whether two texts have the same characters of one kind equally often.
-fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+/// How much more often each character of one kind stands in one text than in
+/// another.
+fn surplus(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> HashMap<char, isize> {
     let mut left = HashMap::new();
     for c in a.chars().filter(&kind) {
-        *left.entry(c).or_insert(0isize) += 1;
+        *left.entry(c).or_insert(0) += 1;
     }
     for c in b.chars().filter(&kind) {
         *left.entry(c).or_insert(0) -= 1;
     }
-    left.values().all(|count| *count == 0)
+    left
+}
+
+/// Whether two texts have the same characters of one kind equally often.
+fn same_characters(a: &str, b: &str, kind: impl Fn(&char) -> bool) -> bool {
+    surplus(a, b, kind).values().all(|count| *count == 0)
+}
+
+/// Whether a text has every letter and digit of another. It may have more, and in
+/// another order. A reading that lacks some takes a font for another alphabet or
+/// drops letters.
+fn has_letters_of(text: &str, primary: &str) -> bool {
+    let spelled = |s: &str| {
+        let mut s = s.to_owned();
+        super::pdf_ligatures::expand(&mut s);
+        s
+    };
+    let lacking = surplus(&spelled(primary), &spelled(text), |c| c.is_alphanumeric());
+    lacking.values().all(|count| *count <= 0)
 }
 
 fn vocabulary(text: &str) -> HashSet<String> {
@@ -167,17 +230,51 @@ fn tokens(text: &str) -> Vec<String> {
     words
 }
 
-/// How often some lines have each word, and each two words that stand next to each other.
-fn neighbours(lines: &[Vec<String>]) -> HashMap<(&str, &str), usize> {
-    let mut found = HashMap::new();
-    for line in lines {
-        let words = line.iter().map(|word| (word.as_str(), ""));
-        let pairs = line.windows(2).map(|pair| (&*pair[0], &*pair[1]));
-        for key in words.chain(pairs) {
-            *found.entry(key).or_default() += 1;
+/// Each word of a line, and each two words that stand next to each other.
+fn neighbours(line: &[String]) -> impl Iterator<Item = (&str, &str)> {
+    let words = line.iter().map(|word| (word.as_str(), ""));
+    words.chain(line.windows(2).map(|pair| (&*pair[0], &*pair[1])))
+}
+
+/// What a reading of a page lacks of its printed lines, and what it has beside them.
+struct Faults {
+    /// Words of the lines, and words that no longer stand beside the same next one.
+    lost: usize,
+    /// Words that the lines do not have. They are torn, joined, said twice or hidden.
+    foreign: usize,
+}
+
+impl Faults {
+    /// None if the lines are not known or have no words.
+    fn of(spans: &[TextSpan], reading: &str) -> Option<Self> {
+        let lines = paint::pieces(spans)?;
+        let lines: Vec<_> = lines.iter().map(|line| tokens(&line.text())).collect();
+        let words = tokens(reading);
+        // What the reading has and no line has claimed yet.
+        let mut left = HashMap::<_, usize>::new();
+        for key in neighbours(&words) {
+            *left.entry(key).or_default() += 1;
         }
+        let (mut lost, mut foreign) = (0, words.len());
+        for key in lines.iter().flat_map(|line| neighbours(line)) {
+            match left.get_mut(&key) {
+                Some(n @ 1..) => {
+                    *n -= 1;
+                    foreign -= usize::from(key.1.is_empty());
+                }
+                _ => lost += 1,
+            }
+        }
+        let known = lines.iter().any(|line| !line.is_empty());
+        known.then_some(Self { lost, foreign })
     }
-    found
+}
+
+/// Whether a reading has lost nothing of the printed lines. Then no other one is [better]: it could
+/// only have more letters, and those are said twice or hidden.
+fn whole(spans: &[TextSpan], reading: &str) -> bool {
+    let faults = Faults::of(spans, &TAGS.replace_all(reading, " "));
+    faults.is_some_and(|faults| faults.lost == 0)
 }
 
 /// Whether a second reading of a page is better than the first one.
@@ -185,31 +282,16 @@ fn neighbours(lines: &[Vec<String>]) -> HashMap<(&str, &str), usize> {
 /// The second reader knows no columns, headings, tables or shadows. It has to earn its place: either
 /// the first reading has lost most letters of the page, or the second one keeps more words of the
 /// printed lines, each beside the same next one, and has no more words that the lines do not have.
-/// Those are torn, joined, said twice or hidden.
 fn better(spans: &[TextSpan], first: &str, second: &str) -> bool {
     let first = &TAGS.replace_all(first, " ");
     let count = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
     if count(first) * 2 < count(second) {
         return true;
     }
-    let Some(lines) = paint::pieces(spans) else {
-        return false;
-    };
-    let lines: Vec<_> = lines.iter().map(|line| tokens(&line.text())).collect();
-    let page = neighbours(&lines);
-    let kept = |text: &str| {
-        let words = [tokens(text)];
-        let text = neighbours(&words);
-        let (mut all, mut own) = (0, 0);
-        for (key, n) in &page {
-            let same = text.get(key).map_or(0, |m| *n.min(m));
-            all += same;
-            own += if key.1.is_empty() { same } else { 0 };
-        }
-        (all, words[0].len() - own)
-    };
-    let ((first, added), (second, foreign)) = (kept(first), kept(second));
-    second > first && foreign <= added
+    let faults = |reading: &str| Faults::of(spans, reading);
+    faults(first)
+        .zip(faults(second))
+        .is_some_and(|(first, second)| second.lost < first.lost && second.foreign <= first.foreign)
 }
 
 /// The marks of a table in HTML.
@@ -217,7 +299,10 @@ static TAGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?(?:table|t[rdh]|br)\b[^<>]*>").unwrap());
 
 fn credible(primary: &str, extra: &str, fragmented: bool) -> bool {
-    if extra.contains('\u{fffd}') || extra.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+    if extra.contains('\u{fffd}')
+        || extra.chars().any(|c| c.is_control() && !c.is_whitespace())
+        || !has_letters_of(extra, primary)
+    {
         return false;
     }
     let words = |s: &str| {
@@ -450,26 +535,8 @@ impl Secondary {
         spans: &[TextSpan],
         md: &str,
         stream: &[u8],
+        doubt: &Doubt,
     ) -> Option<String> {
-        if pdf.is_encrypted() || md.is_empty() || md.len() > 24_000 {
-            return None;
-        }
-        let numbers = NumberShape::of(md);
-        let numeric = (numbers.digits >= 28
-            && numbers.isolated >= 10
-            && md.chars().any(|c| matches!(c, '一'..='鿿')))
-            || (numbers.digits >= 80 && numbers.runs >= 20 && stream.len() >= 30_000);
-        if !numeric && stream.len() < 30_000 {
-            return None;
-        }
-        let ops = memchr::memchr_iter(b'T', stream)
-            .filter(|at| matches!(stream.get(at + 1), Some(b'j' | b'J')))
-            .count();
-        let fragmented = ops > spans.len() * 4;
-        let complex = ops >= 60 && (fragmented || stream.len() >= md.len() * 55);
-        if !numeric && !complex {
-            return None;
-        }
         let surface = spans
             .iter()
             .map(|s| s.text.as_str())
@@ -479,8 +546,8 @@ impl Secondary {
         // run, but it must never put the unsupported glyph numbers back.
         let unmapped = pdf.unmapped_glyphs(index).0 != 0;
         let passes = |candidate: &str| {
-            (complex && credible(&surface, candidate, fragmented)
-                || numeric && numeric_recovery(md, candidate))
+            (doubt.complex && credible(&surface, candidate, doubt.fragmented)
+                || doubt.numeric && numeric_recovery(md, candidate))
                 && (!unmapped || same_characters(&surface, candidate, |c| !c.is_whitespace()))
                 && better(spans, md, candidate)
         };
@@ -579,11 +646,31 @@ mod tests {
         // A table in HTML has the same words.
         let table = format!("<table>\n<tr><td colspan=\"2\">{down}</td></tr>\n</table>");
         assert!(!better(&table, &across));
+        // Nobody asks for another reading of a page that has lost nothing.
+        let whole = |text: &str| super::whole(&spans, text);
+        assert!(whole(&down) && whole(&across) && whole(&table));
+        assert!(!whole(&torn) && !whole(&column(true)));
+        assert!(!whole(&down.replace("Look at it", "Look it at")));
         // What is left of a page whose reading failed.
         assert!(better("Bees need honey", &across));
         // A page without lines of its own, as one written from right to left.
         let hebrew = [run("שלום עולם", 50., 700., 5., 0)];
         assert!(!super::better(&hebrew, "םולש שלום עולם", "שלום עולם"));
+        assert!(!super::whole(&hebrew, "שלום עולם"));
+        // One of which only a sign was read.
+        assert!(!super::whole(&[run("•", 50., 700., 5., 0)], "•"));
+    }
+
+    #[test]
+    fn another_reading_has_every_letter_of_the_first() {
+        let credible = |a: &str, b: &str| super::credible(a, b, false);
+        let page = "Annual report of the harbour office for the fiscal year 2021";
+        let more = format!("{page} Imports of grain and coal by month");
+        assert!(credible(page, &more));
+        assert!(credible(&page.replace("ffi", "ﬃ"), &more));
+        // A font read by another alphabet, and an initial that is lost.
+        assert!(!credible(page, &more.replace('r', "3")));
+        assert!(!credible(page, &more.replace("Annual", "nnual")));
     }
 
     #[test]

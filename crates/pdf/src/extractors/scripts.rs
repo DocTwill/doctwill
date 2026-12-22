@@ -172,11 +172,20 @@ pub(super) fn open_lines(spans: &mut Vec<TextSpan>, spacing_after: &HashMap<usiz
     if signs.is_empty() {
         return;
     }
+    // A line that is drawn twice is opened once, for the signs of both copies.
+    let copies = copies(spans, signs.keys().copied().collect());
+    for (copy, line) in &copies {
+        if let Some(more) = signs.remove(copy) {
+            signs.entry(*line).or_default().extend(more);
+        }
+    }
     let whole = std::mem::take(spans);
     spans.reserve(whole.len() + signs.len());
     for (j, span) in whole.into_iter().enumerate() {
         let Some(mut signs) = signs.remove(&j) else {
-            spans.push(span);
+            if !copies.contains_key(&j) {
+                spans.push(span);
+            }
             continue;
         };
         signs.sort_by(|a, b| a.gap.cmp(&b.gap).then(a.left.total_cmp(&b.left)));
@@ -223,6 +232,41 @@ pub(super) fn open_lines(spans: &mut Vec<TextSpan>, spacing_after: &HashMap<usiz
     }
 }
 
+/// Whether two runs are one that a program draws twice, as many do to make it
+/// bold, or once for its outline and once for its filling. The copy stands off
+/// by less than any letter is wide.
+fn twice(a: &TextSpan, b: &TextSpan) -> bool {
+    let near = a.font_size * SCRIPT_TOUCH;
+    a.text == b.text && (a.bbox.x - b.bbox.x).abs() <= near && (a.bbox.y - b.bbox.y).abs() <= near
+}
+
+/// The copies of the `opened` lines, each with the line that stays.
+fn copies(spans: &[TextSpan], mut opened: Vec<usize>) -> HashMap<usize, usize> {
+    opened.sort_unstable();
+    let mut lines: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut out = HashMap::new();
+    // One text can stand at many places of a page.
+    let like = |lines: &[usize], i: usize| {
+        let mut near = lines.iter().rev().take(TRIES);
+        near.find(|&&j| twice(&spans[i], &spans[j])).copied()
+    };
+    for &i in &opened {
+        let lines = lines.entry(&*spans[i].text).or_default();
+        match like(lines, i) {
+            Some(line) => _ = out.insert(i, line),
+            None => lines.push(i),
+        }
+    }
+    for (i, span) in spans.iter().enumerate() {
+        if let Some(lines) = lines.get(&*span.text) {
+            if let Some(line) = like(lines, i).filter(|_| opened.binary_search(&i).is_err()) {
+                out.insert(i, line);
+            }
+        }
+    }
+    out
+}
+
 /// Signs on signs on signs: no page sets them deeper.
 const DEEP: usize = 8;
 
@@ -230,14 +274,44 @@ const DEEP: usize = 8;
 /// the slant of the letter that bears both parts them.
 const PILE_SHIFT: f32 = 0.35;
 
+/// An index has fewer letters than this, or the letters that bear it are fewer.
+const WORD: usize = 3;
+
+/// A word that stands off the line by less than this share of the em is on it,
+/// and has its blank where the page leaves room for one.
+const OFF_LINE: f32 = 0.1;
+
+/// Whether a script, given by its runs from the left, is a word of its own
+/// beside the word that it is set at, and no index or ending of it: both have
+/// letters enough. Small letters behind capitals are an ending or an index,
+/// as in XVIème.
+pub fn own_word<'a>(before: &str, runs: impl Iterator<Item = &'a str>) -> bool {
+    let ends = |letters: &mut dyn Iterator<Item = char>| {
+        let letters: Vec<char> = letters.take(WORD).collect();
+        let all =
+            |kind: fn(char) -> bool| letters.len() == WORD && letters.iter().all(|&c| kind(c));
+        let cased = |c: char| c.is_lowercase() || c.is_uppercase();
+        (all(cased), all(char::is_uppercase), all(char::is_lowercase))
+    };
+    let (word, capitals, _) = ends(&mut before.chars().rev());
+    word && {
+        let (word, _, small) = ends(&mut runs.flat_map(str::chars));
+        word && !(capitals && small)
+    }
+}
+
 /// Put every script on the line of the letter that it, or the sign it stands
 /// on, belongs to.
 ///
 /// A letter can bear an index and an exponent above each other. Set glyph by
 /// glyph, they would mix on one line; each of them becomes one run then, the
 /// index first, but a prime before the index.
-pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
+///
+/// Gives the numbers of the moved runs with the heights at which they were
+/// drawn, by number.
+pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) -> Vec<(usize, f32)> {
     let drawn: Vec<f32> = spans.iter().map(|s| s.bbox.y).collect();
+    let mut heights = Vec::new();
     let mut borne: HashMap<usize, [Vec<usize>; 2]> = HashMap::new();
     for (i, base) in base_of.iter().enumerate() {
         let Some(base) = *base else { continue };
@@ -247,6 +321,7 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             (sign, letter) = (letter, next);
         }
         spans[i].bbox.y = drawn[letter];
+        heights.push((spans[i].sequence, drawn[i]));
         let height = drawn[sign] - drawn[letter];
         // Smaller letters on the line itself are neither index nor exponent.
         if height.abs() > PLACE_SLACK_PT {
@@ -255,6 +330,25 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
     }
     let mut gone = Vec::new();
     for sides in borne.values_mut() {
+        for side in sides.iter_mut().filter(|side| !side.is_empty()) {
+            side.sort_by(|&a, &b| spans[a].bbox.x.total_cmp(&spans[b].bbox.x));
+            let first = side[0];
+            let runs = side.iter().map(|&i| spans[i].text.as_str());
+            let off = |base: usize| (drawn[first] - drawn[base]).abs();
+            if base_of[first].is_some_and(|base| {
+                off(base) > spans[base].font_size * OFF_LINE && own_word(&spans[base].text, runs)
+            }) {
+                let copy = |&&i: &&usize| twice(&spans[i], &spans[first]);
+                let same = side.iter().take_while(copy).count();
+                for &i in &side[..same] {
+                    let run = &mut spans[i];
+                    if run.char_widths.len() == run.text.chars().count() {
+                        run.char_widths.insert(0, 0.0);
+                    }
+                    run.text.insert(0, ' ');
+                }
+            }
+        }
         let [lower, upper] = sides;
         if lower.is_empty() || upper.is_empty() {
             continue;
@@ -295,6 +389,16 @@ pub(super) fn set(spans: &mut Vec<TextSpan>, base_of: &[Option<usize>]) {
             gone.binary_search(&(at - 1)).is_err()
         });
     }
+    heights.sort_unstable_by_key(|(number, _)| *number);
+    heights
+}
+
+/// The height at which a run was drawn. `heights` is from [`set`]. An index
+/// and an exponent begin at one place and stand on one line after it, so that
+/// only this tells the "2" over a "2" from a "2" that is painted twice.
+pub(super) fn height(span: &TextSpan, heights: &[(usize, f32)]) -> f32 {
+    let moved = heights.binary_search_by_key(&span.sequence, |(number, _)| *number);
+    moved.map_or(span.bbox.y, |at| heights[at].1)
 }
 
 /// Put two runs that stand above each other at one letter after one another.
@@ -345,7 +449,11 @@ fn join(spans: &mut [TextSpan], runs: &mut [usize]) -> bool {
     runs.sort_by(|&a, &b| spans[a].bbox.x.total_cmp(&spans[b].bbox.x));
     let mut whole = spans[runs[0]].clone();
     let mut known = whole.char_widths.len() == whole.text.chars().count();
-    for run in runs[1..].iter().map(|&i| &spans[i]) {
+    for pair in runs.windows(2) {
+        let run = &spans[pair[1]];
+        if twice(&spans[pair[0]], run) {
+            continue;
+        }
         if run.mcid != whole.mcid || run.mcid_scope != whole.mcid_scope {
             return false;
         }

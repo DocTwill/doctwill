@@ -78,10 +78,6 @@ def _tables(sheet, digest, unseen=frozenset()):
     hidden, hidden_cols = set(sheet.hidden_rows), set(sheet.hidden_columns)
     closed = {position[0] for ref in unseen if (position := cell_position(ref))}
 
-    def excluded(ref):
-        addr = cell_position(ref)
-        return addr and (addr[0] in hidden or ref.rstrip("0123456789") in hidden_cols or ref in unseen)
-
     def entries(table, rows, cols, grid):
         summaries = set(table.summary_rows)
         for row in rows:
@@ -94,7 +90,8 @@ def _tables(sheet, digest, unseen=frozenset()):
                 original = table.columns[i].name
                 addr = f"{col.letter}{row.number}"
                 val = row.values[i]
-                if excluded(row.filled_from.get(original, addr)):
+                # A merged cell shows its text as long as a part of it shows, as this one does.
+                if row.filled_from.get(original, addr) in unseen:
                     types.append("-")
                     values.append("")
                     continue
@@ -470,7 +467,7 @@ def split_table_text(
 
     if max_size < 1:
         raise ValueError("max_size must be positive")
-    from ._merged import STARTS, chunk_html
+    from ._merged import STARTS, chunk_html, packed
 
     marker = re.compile(r"<!-- (?:page|slide|sheet) [0-9]+ -->")
 
@@ -656,7 +653,7 @@ def split_table_text(
                     leading = "".join(lines[start:i])
                     if leading.strip():
                         result.extend(split_text(leading))
-                    result.extend(chunks)
+                    result.extend(packed(chunks, sheet, max_size, measure))
                     start = i = end + 1
                     continue
         cols = cells(line)

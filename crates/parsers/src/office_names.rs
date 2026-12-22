@@ -2,7 +2,12 @@
 //! local to its declaration, even when another part uses the same spelling.
 //! Resolve each QName in its own scope. Keep the author's bindings too, e.g.
 //! for the list of prefixes in a compatibility Choice.
-use super::package::{self, Package};
+use super::{
+    decks::{self, Read, Run},
+    joined::{Joined, View},
+    package::{self, Package},
+};
+use bytes::Bytes;
 use doctwill_core::{Error, Result, invalid};
 use office_oxide::{Document, DocumentFormat as Office, core::xml::ns, options::ParseOptions};
 use quick_xml::{
@@ -253,48 +258,48 @@ fn refused(error: office_oxide::OfficeError, name: &str) -> Error {
 /// have a visible effect only in the static text that reaches the reader,
 /// and pictures as bullets only where the body text of a slide says nothing.
 pub(super) fn open(
-    bytes: bytes::Bytes,
+    mut bytes: Joined<Bytes>,
+    runs: Vec<Run>,
     kind: Office,
     settings: &ParseOptions,
     name: &str,
     fixed_text: &mut Fixed,
-) -> Result<Document> {
+) -> Result<Read> {
     if !matches!(kind, Office::Docx | Office::Pptx) {
-        return Document::from_reader_with(Cursor::new(bytes), kind, settings)
+        return Document::from_reader_with(Cursor::new(bytes.file), kind, settings)
+            .map(Read::from)
             .map_err(|error| refused(error, name));
     }
     // The shared reader needs a static cursor and the original package can
     // also supply media slices. A Bytes clone keeps that allocation shared.
-    let read =
-        |bytes| Document::from_reader_with(Cursor::new(bytes), kind, settings).map_err(invalid);
-    let mut bytes = bytes;
-    let mut document = read(bytes.clone());
+    let read = |bytes: Joined<Bytes>, runs: &[Run]| {
+        Read::new(bytes, runs, kind, settings).map_err(invalid)
+    };
+    let mut document = read(bytes.clone(), &runs);
+    drop(runs);
     if kind == Office::Docx
         && matches!(&document, Err(Error::Invalid(msg)) if msg.contains("integer parse error"))
-        && let Ok(Some(patched)) = repair_docx_decimals(&bytes)
+        && let Ok(Some(patched)) = repair_docx_decimals(bytes.view())
     {
-        bytes = bytes::Bytes::from(patched);
-        document = read(bytes.clone());
+        bytes = patched.into();
+        document = read(bytes.clone(), &[]);
     }
     let mut dots = false;
     let (order, styles, fixed) = if let Ok(doc) = &document {
-        if let Some(deck) = doc.as_pptx() {
-            dots = super::bullets::undeclared(deck);
+        if kind == Office::Pptx {
+            dots = doc.decks().any(super::bullets::undeclared);
+            let mut listed = doc.decks().flat_map(|deck| &deck.presentation.slides);
             (
-                deck.presentation
-                    .slides
-                    .iter()
-                    .any(|slide| slide.rel_id.is_empty()),
+                listed.any(|slide| slide.rel_id.is_empty()),
                 false,
-                deck.layouts
-                    .iter()
-                    .any(|layout| static_text(&layout.shapes))
-                    || deck
-                        .masters
-                        .iter()
-                        .any(|master| static_text(&master.shapes)),
+                doc.decks().any(|deck| {
+                    let mut layouts = deck.layouts.iter().map(|layout| &layout.shapes);
+                    let mut masters = deck.masters.iter().map(|master| &master.shapes);
+                    layouts.any(|shapes| static_text(shapes))
+                        || masters.any(|shapes| static_text(shapes))
+                }),
             )
-        } else if let Some(word) = doc.as_docx() {
+        } else if let Some(word) = doc.one().as_docx() {
             (
                 false,
                 word.styles.as_ref().is_some_and(|s| s.styles.is_empty()),
@@ -311,9 +316,9 @@ pub(super) fn open(
     if !hides && !styles && !dots {
         return document;
     }
-    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?);
+    let mut package = Package::new(ZipArchive::new(bytes.view()).map_err(invalid)?);
     // A picture bullet matters only on the layouts and masters that the slides have, not on all of them.
-    let deck = document.as_ref().ok().and_then(Document::as_pptx);
+    let deck = document.as_ref().ok().filter(|_| kind == Office::Pptx);
     let used = deck.filter(|_| dots && !hides).and_then(used);
     let used = used.filter(|used| used.iter().all(|n| package.index_for_name(n).is_some()));
     let names: Vec<_> = package
@@ -365,26 +370,27 @@ pub(super) fn open(
         return document;
     }
     // The same text can stand on many layouts, and shows once.
-    let texts = |document: &Result<Document>| {
-        let deck = document.as_ref().ok().and_then(Document::as_pptx);
-        deck.map_or(0, |deck| deck.master_static_text().len())
-    };
+    let texts = |document: &Result<Read>| document.as_ref().map_or(0, Read::fixed);
     let before = texts(&document);
     drop(document);
-    let copy = match super::held::places(&mut package, &parts) {
+    let mut copy = match super::held::places(&mut package, &parts) {
         Some(places) => {
             drop(package);
-            places.put(bytes.into(), &parts)
+            places.put(bytes, &parts)
         }
         None => {
             let copy = package::replace(&mut package, &parts)?;
             drop(package);
             drop(bytes);
-            copy
+            copy.into()
         }
     };
     drop(parts);
-    let document = read(copy.into());
+    let runs = match kind {
+        Office::Pptx => decks::runs(&mut copy),
+        _ => Vec::new(),
+    };
+    let document = read(copy, &runs);
     fixed_text.hidden = before.saturating_sub(texts(&document));
     document
 }
@@ -394,8 +400,8 @@ pub(super) fn open(
 /// `w:after="1e3"`, `w:left="-120.5"`). Rounds them to canonical integers in place
 /// without altering any text or visibility elements.
 #[cold]
-fn repair_docx_decimals(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    let mut package = Package::new(ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?);
+fn repair_docx_decimals(bytes: View<'_>) -> Result<Option<Vec<u8>>> {
+    let mut package = Package::new(ZipArchive::new(bytes).map_err(invalid)?);
     let names: Vec<String> = package
         .file_names()
         .flatten()
@@ -508,28 +514,32 @@ pub(super) struct Fixed {
 }
 
 /// The layouts of all slides and the masters of those. Nothing if the shared reader has missed one.
-fn used(deck: &office_oxide::pptx::PptxDocument) -> Option<HashSet<&str>> {
-    let whole = deck.slides.iter().all(|slide| slide.layout_index.is_some())
-        && deck
-            .layouts
-            .iter()
+fn used(document: &Read) -> Option<HashSet<&str>> {
+    let whole = document.slides().all(|slide| slide.layout_index.is_some())
+        && document
+            .decks()
+            .flat_map(|deck| &deck.layouts)
             .all(|layout| layout.master_index.is_some());
-    let layouts = deck.layouts.iter().map(|layout| &layout.part_name);
-    let names = layouts.chain(deck.masters.iter().map(|master| &master.part_name));
+    let names = document.decks().flat_map(|deck| {
+        let layouts = deck.layouts.iter().map(|layout| &layout.part_name);
+        layouts.chain(deck.masters.iter().map(|master| &master.part_name))
+    });
     whole.then(|| names.map(|name| name.trim_start_matches('/')).collect())
 }
 
 /// The layouts and masters that only hidden slides use.
-fn unshown(deck: &office_oxide::pptx::PptxDocument) -> HashSet<String> {
+fn unshown(document: &Read) -> HashSet<String> {
     let used = |hidden: bool| {
-        let slides = deck.slides.iter().filter(|slide| slide.hidden == hidden);
-        let layouts: HashSet<usize> = slides.filter_map(|slide| slide.layout_index).collect();
-        let layouts = layouts.iter().filter_map(|&i| deck.layouts.get(i));
         let mut names = HashSet::new();
-        for layout in layouts {
-            names.insert(&layout.part_name);
-            let master = layout.master_index.and_then(|i| deck.masters.get(i));
-            names.extend(master.map(|master| &master.part_name));
+        for deck in document.decks() {
+            let slides = deck.slides.iter().filter(|slide| slide.hidden == hidden);
+            let layouts: HashSet<usize> = slides.filter_map(|slide| slide.layout_index).collect();
+            let layouts = layouts.iter().filter_map(|&i| deck.layouts.get(i));
+            for layout in layouts {
+                names.insert(&layout.part_name);
+                let master = layout.master_index.and_then(|i| deck.masters.get(i));
+                names.extend(master.map(|master| &master.part_name));
+            }
         }
         names
     };

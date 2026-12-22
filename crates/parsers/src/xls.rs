@@ -6,21 +6,26 @@
 //! Only what the records prove to show is told. What damaged records leave open stays out, and a
 //! warning says so.
 use super::{
-    bands::{self, Bands, Bold, Hiding, Names, Writer},
+    bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
+    merged_start::{Moved, put_back, uncover},
+    room::{self, Budget, End, Gauge},
     unseen::Unseen,
     visibility::left_out,
     xls_pages::Page,
     xls_records::{Codes, Records, Shown, style},
 };
 use calamine::{DataRef, Dimensions};
-use doctwill_core::{Builder, Error, Result};
+use doctwill_core::{Builder, Result, scripts};
 use office_oxide::{
-    ir::{Element, InlineContent, Paragraph, Section},
+    ir::{Element, Image, InlineContent, Paragraph, Section},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use std::{cell::OnceCell, collections::HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, HashMap},
+};
 
 /// Whether a cell shows something.
 fn filled(value: &CellValue) -> bool {
@@ -131,17 +136,64 @@ impl Looks {
     }
 }
 
-/// What is left for the sheets to come.
-struct Budget {
-    total: usize,
-    remaining: usize,
-    spare: usize,
-}
-
 /// Says that damaged records cost a part of the workbook.
 fn lost(out: &mut Builder, what: String) {
     out.warn(what);
     out.field("incomplete", true);
+}
+
+/// A copy of a sheet with the first cells of these merged areas where the areas begin to show, and
+/// the first cells of those that have something below them there.
+fn uncovered(sheet: &Sheet, spans: &mut [Dimensions], moved: &Moved) -> (Sheet, Vec<(u32, u32)>) {
+    /// The cell at a place. The rows end with their last filled cell.
+    fn at<T: Clone + Default>(rows: &mut Vec<Vec<T>>, (row, column): (u32, u32)) -> &mut T {
+        let (row, column) = (row as usize, column as usize);
+        rows.resize(rows.len().max(row + 1), Vec::new());
+        let cells = &mut rows[row];
+        cells.resize(cells.len().max(column + 1), T::default());
+        &mut cells[column]
+    }
+    let mut copy = Sheet {
+        rows: sheet.rows.clone(),
+        xf: sheet.xf.clone(),
+        ..Default::default()
+    };
+    let (mut below, mut bare) = (Vec::new(), HashMap::new());
+    for (&first, &place) in moved {
+        let look = std::mem::take(at(&mut copy.xf, first));
+        let value = std::mem::take(at(&mut copy.rows, first));
+        bare.extend((!filled(&value)).then_some((place, first)));
+        *at(&mut copy.xf, place) = look;
+        let covered = std::mem::replace(at(&mut copy.rows, place), value);
+        below.extend(filled(&covered).then_some(first));
+    }
+    put_back(spans, &bare);
+    (copy, below)
+}
+
+/// A copy of a sheet with marks around the raised and lowered letters in its cells, if there are any.
+/// office_oxide reads the texts without the fonts in them.
+fn marked(records: &Records, index: usize, sheet: &Sheet) -> Option<Sheet> {
+    let mut texts = records.marked(index).peekable();
+    texts.peek()?;
+    let mut copy = Sheet {
+        rows: sheet.rows.clone(),
+        xf: sheet.xf.clone(),
+        merged_cells: sheet.merged_cells.clone(),
+        ..Default::default()
+    };
+    for (row, column, text) in texts {
+        let cell = copy.rows.get_mut(row).and_then(|row| row.get_mut(column));
+        // Both read the same letters, or else the fonts say nothing about these.
+        if let Some(CellValue::String(own)) = cell
+            && scripts::parts(text)
+                .flat_map(|(_, part)| part.chars())
+                .eq(own.chars())
+        {
+            text.clone_into(own);
+        }
+    }
+    Some(copy)
 }
 
 /// Writes the tables of a worksheet.
@@ -152,11 +204,28 @@ fn table(
     sheet: &Sheet,
     name: &str,
     shown: &Shown,
+    behind: &dyn Fn() -> usize,
 ) -> Result<()> {
+    let mut spans = bands::apart(out, name, merges(sheet));
+    let moved = uncover(&mut spans, shown);
+    let copy;
+    let (sheet, below) = match moved.is_empty() {
+        true => (sheet, Vec::new()),
+        false => {
+            let (uncovered, below) = uncovered(sheet, &mut spans, &moved);
+            copy = uncovered;
+            (&copy, below)
+        }
+    };
     let mut bands = Bands::default();
     let mut unknown = 0;
+    let (before, mut end) = (budget.cells, None);
+    let mut gauge = Gauge::cells(&out.limits, before);
     for (r, cells) in sheet.rows.iter().enumerate() {
         let row = r as u32;
+        if end.is_some() {
+            break;
+        }
         if !cells.iter().any(filled) {
             continue;
         }
@@ -185,9 +254,10 @@ fn table(
                 _ => bands::Value::Other,
             };
             bands.cell(row, column, kind);
-            budget.total += 1;
-            if budget.total > out.limits.max_cells {
-                return Err(Error::Limit("max_cells", out.limits.max_cells));
+            budget.cells += 1;
+            end = gauge.end(budget.cells, row, behind);
+            if end.is_some() {
+                break;
             }
         }
     }
@@ -201,22 +271,61 @@ fn table(
             format!("Left out {cells} of sheet {name} whose number format cannot be read."),
         );
     }
-    let spans = bands::apart(out, name, merges(sheet));
     let (rows, columns) = bands.concealed();
-    let bands = bands::merge(bands.finish(), spans.clone(), shown, &out.limits)?;
+    let mut bands = bands.finish();
+    if let Some(end) = end {
+        bands::cut(&mut bands, end.row);
+    }
+    let bands = bands::merge(bands, spans.clone(), shown, &mut budget.merged)?;
     let bold = looks.bold(sheet, shown, bands::undecided(&bands, shown));
-    let mut unseen = Unseen::new(spans, Vec::new());
     let mut bands = bands::join(bands, shown, &bold, &mut budget.spare);
     bands::attach(&mut bands, shown, budget.remaining, &mut budget.spare);
+    budget.remaining = (bands.iter()).fold(budget.remaining, |n, b| n.saturating_sub(b.area()));
+    let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+        if let Some(end) = end {
+            bands::cut(&mut bands, end.row);
+        }
+        if let Some(full) = bands::fit(&mut bands, out, behind) {
+            *end = Some(full);
+        }
+        let mut unseen = Unseen::new(spans.clone(), Vec::new());
+        for &first in &below {
+            if end.is_none_or(|end| moved[&first].0 < end.row) {
+                unseen.under(first);
+            }
+        }
+        written(out, looks, sheet, name, shown, &bands, unseen, behind)
+    })?;
+    if let Some(end) = end {
+        budget.cells = before + held;
+        budget.lost.rows(name, end);
+    }
+    left_out(out, "rows", rows);
+    left_out(out, "columns", columns);
+    unseen.report(out, name, true);
+    Ok(())
+}
+
+/// Writes the tables of a sheet. Returns what they keep to themselves and how many cells they hold
+/// or, where a limit is reached, the row that the sheet has to end with.
+#[allow(clippy::too_many_arguments)]
+fn written(
+    out: &mut Builder,
+    looks: &Looks,
+    sheet: &Sheet,
+    name: &str,
+    shown: &Shown,
+    bands: &[Band],
+    mut unseen: Unseen,
+    behind: &dyn Fn() -> usize,
+) -> Result<std::result::Result<(Unseen, usize), End>> {
     let mut names = Names::default();
+    let mut held = 0;
+    let mut gauge = Gauge::bytes(&out.limits, out.doc.content.len());
     for band in bands {
-        budget.remaining = budget
-            .remaining
-            .checked_sub(band.area())
-            .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
-        let mut writer = Writer::new(out, name, &band)?;
-        let mut room = out.limits.max_output_bytes;
+        let mut writer = Writer::new(out, name, band)?;
         for &r in &band.rows {
+            let mut room = out.limits.max_output_bytes;
             let mut values = Vec::new();
             let row = sheet.rows.get(r as usize).map_or(&[][..], Vec::as_slice);
             for (c, value) in row.iter().enumerate() {
@@ -224,23 +333,25 @@ fn table(
                     continue;
                 }
                 let (at, cells) = ((r as usize, c), out.include_table_cells);
+                held += 1;
                 let Some((text, stored)) = looks.text(&mut unseen, sheet, at, value, cells) else {
                     continue;
                 };
-                room = room.checked_sub(text.len()).ok_or(Error::Limit(
-                    "max_output_bytes",
-                    out.limits.max_output_bytes,
-                ))?;
+                let Some(rest) = room.checked_sub(text.len()) else {
+                    return Ok(Err(gauge.full(r)));
+                };
+                room = rest;
                 values.push((c as u32, text, stored));
             }
-            writer.row(out, &mut values)?;
+            if let Some(end) = writer.fits(out, &mut values, &mut gauge, r, behind)? {
+                return Ok(Err(end));
+            }
         }
-        writer.finish(out, &mut names)?;
+        if let Some(end) = writer.ends(out, &mut names, &gauge)? {
+            return Ok(Err(end));
+        }
     }
-    left_out(out, "rows", rows);
-    left_out(out, "columns", columns);
-    unseen.report(out, name, true);
-    Ok(())
+    Ok(Ok((unseen, held)))
 }
 
 fn merges(sheet: &Sheet) -> Vec<Dimensions> {
@@ -264,6 +375,7 @@ fn plain(paragraph: &Paragraph) -> Option<&str> {
 }
 
 /// Moves the pictures, which office_oxide puts behind the last sheet, to the sheets that show them.
+/// It does not know those of the workbooks before Excel 97.
 fn pictures(records: &Records, sections: &mut [Section]) {
     let mut images = Vec::new();
     for section in sections.iter_mut() {
@@ -273,7 +385,7 @@ fn pictures(records: &Records, sections: &mut [Section]) {
         images.extend(found);
     }
     let places = match images.is_empty() {
-        true => return,
+        true => HashMap::new(),
         false => records.pictures(),
     };
     for element in images {
@@ -282,6 +394,14 @@ fn pictures(records: &Records, sections: &mut [Section]) {
             && let Some(section) = sections.get_mut(sheet)
         {
             section.elements.push(element);
+        }
+    }
+    for (sheet, data) in records.own_pictures() {
+        if let Some(section) = sections.get_mut(sheet) {
+            section.elements.push(Element::Image(Image {
+                data: Some(data.to_vec()),
+                ..Image::default()
+            }));
         }
     }
 }
@@ -294,6 +414,8 @@ pub(super) struct Sheets<'a> {
     records: Records,
     looks: Looks,
     budget: Budget,
+    /// For each sheet the notes that did not fit, and behind them the texts of charts.
+    notes: BTreeMap<usize, (usize, room::Limit)>,
 }
 
 impl<'a> Sheets<'a> {
@@ -329,11 +451,8 @@ impl<'a> Sheets<'a> {
             book,
             names: names.collect(),
             looks: Looks::new(&mut records),
-            budget: Budget {
-                total: 0,
-                remaining: out.limits.max_cells,
-                spare: out.limits.max_cells / 8,
-            },
+            budget: Budget::new(&out.limits),
+            notes: BTreeMap::new(),
             records,
         }
     }
@@ -420,13 +539,70 @@ impl<'a> Sheets<'a> {
         }
     }
 
+    /// Writes the title of a sheet. False where there is no room for it, nor for the sheets behind.
+    pub fn title(
+        &mut self,
+        out: &mut Builder,
+        index: usize,
+        write: impl FnOnce(&mut Builder) -> Result<()>,
+    ) -> Result<bool> {
+        let name = self.names.get(index).map_or("", String::as_str);
+        let sheets = self.records.sheets.get(index..).unwrap_or_default();
+        let count = sheets.iter().filter(|sheet| sheet.open == Some(true));
+        self.budget.lost.title(out, name, count.count(), write)
+    }
+
+    /// Writes a note of a sheet, or a text of a chart.
+    pub fn beside(
+        &mut self,
+        out: &mut Builder,
+        index: usize,
+        write: impl FnOnce(&mut Builder) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(limit) = room::whole(out, write)? {
+            let index = index.min(self.names.len());
+            self.notes.entry(index).or_insert((0, limit)).0 += 1;
+        }
+        Ok(())
+    }
+
+    /// Says what there was no room for.
+    pub fn report(&mut self, out: &mut Builder) {
+        for (index, (count, limit)) in std::mem::take(&mut self.notes) {
+            match self.names.get(index) {
+                Some(name) => room::missing(out, "note", &format!("sheet {name}"), count, limit),
+                None => room::missing(out, "text", "charts", count, limit),
+            }
+        }
+        std::mem::take(&mut self.budget.lost).report(out);
+    }
+
     /// Writes the tables of a sheet in place of the one that office_oxide made.
     pub fn write(&mut self, out: &mut Builder, index: usize) -> Result<()> {
         let sheet = self.book.sheets.get(index);
         match sheet.zip(self.records.sheets.get(index)) {
             Some((sheet, shown)) => {
                 let name = &self.names[index];
-                table(out, &self.looks, &mut self.budget, sheet, name, shown)
+                let marked = marked(&self.records, index, sheet);
+                let sheet = marked.as_ref().unwrap_or(sheet);
+                let (sheets, records) = (&self.book.sheets, &self.records);
+                let behind = || {
+                    let rows = sheets[index + 1..].iter().flat_map(|sheet| &sheet.rows);
+                    let cells: usize = rows.map(|cells| cells.len() + 1).sum();
+                    let more = (index..sheets.len())
+                        .map(|i| sheets[i].comments.len() + records.captions(i).visible.len() + 1);
+                    // As many bytes as one of them takes in a file at least.
+                    26 * (cells + more.sum::<usize>() - 1)
+                };
+                table(
+                    out,
+                    &self.looks,
+                    &mut self.budget,
+                    sheet,
+                    name,
+                    shown,
+                    &behind,
+                )
             }
             None => Ok(()),
         }

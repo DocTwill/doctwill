@@ -18,7 +18,7 @@ These examples run with `pip install doctwill`. The converter needs no Python ex
 
 ## What goes in
 
-`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, include_macro_source=False)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
+`convert(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, include_macro_source=False, limits=None)` reads one document from a path, `bytes`, `bytearray`, `memoryview` or a file opened in binary mode. It reads an open file from its current position. Give a folder, a ZIP or a TAR archive, or a list of inputs, to `convert_all`.
 
 A recognized signature usually determines the reader. A Markdown file named `report.pdf` is read as Markdown and `convert()` emits a `doctwill.DocumentWarning`. Text formats without a signature can use a recognized text extension. For example, CSV data named `notes.txt` reads as plain text. With no recognized text extension, DocTwill samples the contents. When text has no declared encoding, DocTwill uses UTF-8 if valid and reports any inferred encoding or replacement of damaged bytes. `load`, `ingest` and the command line use the same format detection and decoding for documents. Streaming chooses by extension. [Streaming rows and records](loaders.md#streaming-rows-and-records)
 
@@ -59,7 +59,7 @@ Aliases such as `.jpg`, `.tif`, `.heif`, `.ndjson`, `.markdown` and `.xhtml` sha
 | `"json"` | `str` | The document model of `Document.to_dict()` with its `schema_version`: content, blocks with their sources, tables, metadata, warnings. |
 | `"chunks"` or `"chunk"` | `list[dict]` | Passages of at most `size` tokens, below. |
 
-XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
+XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. The rows that name the columns of a table, its `header_rows`, have `<th>` cells in HTML and `header="true"` in XML, and so has a title over the whole width right above them. A table without names has neither. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
 
 ## Chunks
 
@@ -103,6 +103,8 @@ text = doctwill.convert("report.pdf", to="text")
 
 For one document, handle `FileNotFoundError` or `IsADirectoryError` for an invalid path, `TypeError` for a text stream or unsupported source type, and `ValueError` for a bad output or layer. Download web resources yourself before conversion. A bad OCR setting can raise `doctwill.OCRSettingError`, a subclass of `ValueError`. Reader errors include `doctwill.UnsupportedFormatError`, `doctwill.DocumentError` and `doctwill.LimitError`.
 
+`limits` changes the [reading limits](loaders.md#loader-options) by their names, for example `limits={"max_blocks": 3_000_000}`. A long workbook can need this for its JSON or XML: with the default of 128 MiB for `max_output_bytes`, JSON has room for about 250,000 rows of five columns, and a longer output raises `doctwill.LimitError`.
+
 DocTwill can read PDFs that only restrict printing or copying. It can open supported XLS files and Standard AES-128 XLSX or XLSM files that use Excel’s built-in default password. XLSX and XLSM files are subject to the [package limits](loaders.md#limits-for-office-and-opendocument-packages). For Agile encryption or files that require a password from you, supply an unlocked copy.
 
 ## Text in images
@@ -117,7 +119,7 @@ All outputs include recognized text. Structured outputs also identify the source
 
 ## Many files
 
-Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
+Use `convert_all(source, to="markdown", *, size=4096, layers=None, ocr=None, video=None, max_video_seconds=None, max_video_calls=32, workers=None, max_batch_bytes=None, include_macro_source=False, limits=None)` for a folder, a ZIP, TAR, TGZ or TAR.GZ archive, or an iterable of paths, bytes and binary files. It yields one `doctwill.Converted(path, status, output, warnings, format)` per file in order. A bad file gets its own result.
 
 By default four workers read ahead, or one when you pass your own recognizer or recording callback. An explicit worker count takes precedence. `max_batch_bytes` defaults to 256 MiB and controls admission of new inputs while earlier ones are being read or waiting for delivery. A single file runs on the caller. [Batch memory and closing](loaders.md#reading-many-files)
 
@@ -128,7 +130,7 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 | `needs_ocr` | Picture content without a usable transcription. Check `warnings`. |
 | `empty` | Nothing to read. |
 | `unsupported` | Unsupported format. `output` is `None`. |
-| `limit` | Beyond a reading limit. `output` is `None`. |
+| `limit` | Beyond a reading limit. `output` is `None`. Worksheets, CSV files and texts are read [up to the limit](loaders.md#loader-options) and are `partial`. |
 | `failed` | Could not be read; `warnings` says why. `output` is `None`. |
 
 ## Command line
@@ -208,10 +210,10 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `list` | `ordered` | `item` elements |
 | `item` | `number` | Entry text, then nested lists |
 | `table` | `columns`, `range`; `entity`, `layer`, `handle` for a drawing table | `row` elements |
-| `row` | `number` (sheet or file row), `header` | `cell` elements |
+| `row` | `number` (sheet or file row), `header` for a row that names the columns and for a title right above it | `cell` elements |
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
-| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text |
+| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
 | `strong`, `em`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
 
 `heading`, `p`, `object`, `list`, `table`, `pre` and `figure` can have a `reading` attribute. It gives the zero-based index of the OCR or recording reading behind the text.

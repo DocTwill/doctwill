@@ -142,9 +142,14 @@ pub(super) fn left_out(node: &Dom) -> bool {
     found(node).is_some()
 }
 
+/// Whether the page being read leaves out an element that is not displayed, not only invisible.
+pub(super) fn undisplayed(node: &Dom) -> bool {
+    matches!(found(node), Some((Hiding::Displayed, _)))
+}
+
 /// How an element hides itself. A child can show itself again inside an element that only
 /// `visibility:hidden` hides, never inside one that is not displayed.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hiding {
     Displayed,
     Visible,

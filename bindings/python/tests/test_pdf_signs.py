@@ -33,7 +33,7 @@ def document(path, lines, size=11, step=16, signs=SIGNS, moves=False):
     return page(path, b"\n".join(content), signs)
 
 
-def page(path, content, signs):
+def page(path, content, signs, tree=None):
     pairs = b"".join(b"<%02X> <%04X>\n" % (n, ord(c)) for n, c in enumerate(signs, 1))
     cmap = (
         b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
@@ -51,6 +51,9 @@ def page(path, content, signs):
         b"/Widths[%s]/ToUnicode 7 0 R>>" % (len(signs), widths),
         7: stream(cmap),
     }
+    if tree:
+        objects[1] = b"<</Type/Catalog/Pages 2 0 R/StructTreeRoot 8 0 R/MarkInfo<</Marked true>>>>"
+        objects.update(tree)
     return write(path, objects)
 
 
@@ -161,6 +164,42 @@ def test_a_sign_at_one_end_of_a_line_is_text(tmp_path: Path, line):
     assert ("— to" in text or "- to" in text) == ("— to" in line)
 
 
+@pytest.mark.parametrize("moves", [False, True], ids=["spaces", "moves"])
+def test_a_bar_at_the_end_of_a_line_parts_two_names(tmp_path: Path, moves):
+    """The second name begins the next line. Around a value the bars touch it."""
+    lines = [BEFORE, "Elena Ross | Family care | University of Dover |", "Open on all days", AFTER]
+    path = document(tmp_path / "a.pdf", lines, signs=BRACKETS, moves=moves)
+    text = " ".join(doctwill.load(path).content.replace("\\", "").split())
+    assert "Elena Ross | Family care | University of Dover | Open on all days" in text
+    path = document(tmp_path / "b.pdf", [BEFORE, "For all x the value is |x|", AFTER], signs="|")
+    assert "the value is |x|" in doctwill.load(path).content.replace("\\", "")
+
+
+@pytest.mark.parametrize("line", ["| 3 |", "The left column ends here" + " " * 7 + "|"])
+def test_a_bar_far_from_words_is_an_ornament(tmp_path: Path, line):
+    path = document(tmp_path / "a.pdf", [BEFORE, line, AFTER], signs=BRACKETS)
+    text = doctwill.load(path).content
+    assert line.strip("| ") in text and "|" not in text
+
+
+@pytest.mark.parametrize("dot", [".", "·"])
+def test_three_dots_of_a_formula_are_no_leader(tmp_path: Path, dot):
+    # TeX sets each dot of "x, . . . , y" 0.44 em behind the one before it, in the font of the signs.
+    dots = b"[(;) -167 (:) -166 (:) -167 (:) -167 (;)]".translate(bytes.maketrans(b":;", b"\1\2"))
+    line = (
+        b"BT 72 700 Td /F 11 Tf (to compute the value f\\(x) Tj /S 11 Tf %s TJ /F 11 Tf (y\\) here) Tj ET"
+        % dots
+    )
+    # A row of more dots leads to the number of a page.
+    leader = b"BT 72 660 Td /F 11 Tf (Introduction) Tj /S 11 Tf [%s] TJ /F 11 Tf 300 0 Td (17) Tj ET"
+    leader %= b" ".join([b"<01> -900"] * 9)
+    text = doctwill.load(page(tmp_path / "dots.pdf", line + b"\n" + leader, dot + ",")).content
+    assert f"{dot} {dot} {dot}" in text, text
+    assert "".join(text.split()).startswith(f"tocomputethevaluef(x,{dot * 3},y)here"), text
+    assert f"{dot} {dot} {dot} {dot}" not in text, text
+    assert "Introduction" in text and "17" in text, text
+
+
 def test_a_point_drawn_back_over_the_digit_before_it(tmp_path: Path):
     """In formulas the box of a digit can end behind the point, whose loss makes another number."""
     lines = [
@@ -208,6 +247,42 @@ def test_a_soft_hyphen_of_its_own_joins_the_word(tmp_path: Path, step):
     path = document(tmp_path / "a.pdf", [BEFORE, *lines, AFTER], step=step, signs="\xad")
     text = " ".join(doctwill.load(path).content.split())
     assert "both laboratories once more" in text
+
+
+def swapped(path, lines):
+    """A paragraph whose tags give its third line before the second."""
+    content = b"\n".join(
+        b"/P<</MCID %d>>BDC BT /F 11 Tf 72 %d Td (%s) Tj%s ET EMC"
+        % (
+            n,
+            700 - 12 * n,
+            line.rstrip("\xad").encode(),
+            b" /S 11 Tf <01> Tj" * line.endswith("\xad"),
+        )
+        for n, line in enumerate(lines)
+    )
+    tree = {
+        8: b"<</Type/StructTreeRoot/K 9 0 R>>",
+        9: b"<</Type/StructElem/S/P/P 8 0 R/Pg 3 0 R/K[0 2 1 3]>>",
+    }
+    return page(path, content, "\xad", tree)
+
+
+def test_a_divided_word_does_not_go_on_two_lines_below(tmp_path: Path):
+    lines = [
+        "The auditor confirms the closing bal\xad",
+        "ance of the year and the annual re\xad",
+        "port must cover nine months of",
+        "spending before the plan is approved",
+    ]
+    text = doctwill.load(swapped(tmp_path / "a.pdf", lines)).content
+    assert "balport" not in text and "respending" not in text
+
+
+def test_a_word_does_not_go_on_with_a_capital(tmp_path: Path):
+    lines = ["Every branch reports its figures and the inter\xad", "And so the board decides in spring"]
+    text = doctwill.load(document(tmp_path / "a.pdf", lines, signs="\xad")).content
+    assert "interAnd" not in text
 
 
 def test_a_speck_of_a_scan_is_no_sign_of_the_line_beside_it(tmp_path: Path):

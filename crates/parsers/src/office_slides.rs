@@ -4,13 +4,15 @@
 //! through columns, parts a label from its value and puts every shape which
 //! inherits its place from the layout last. The shape tree is the order that
 //! PowerPoint lists as reading order and hands to screen readers. Without
-//! positions the reader's stable sort keeps it. A drawing that was taken apart
-//! into text boxes may list them from the bottom up; it is read by place, each
-//! group as one shape.
+//! positions the reader's stable sort keeps it. Where the places of two shapes
+//! contradict it, the shapes are put into the order in which one reads them,
+//! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Scene};
+use super::scene::{Cover, Family, Look, Order, Scene, Shared};
 use super::xml::Tags;
+use crate::picture_signs::Picture;
 use crate::symbol_fonts::{self, Font};
+use crate::threads;
 use crate::visibility::truth;
 use doctwill_core::{Error, Result, invalid};
 use memchr::memmem;
@@ -24,6 +26,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     ops::Range,
+    sync::OnceLock,
 };
 
 /// A slide that does not show and holds nothing.
@@ -48,6 +51,26 @@ pub(super) struct Concealed {
     pub guessed: bool,
 }
 
+/// The changed parts of a deck, and the pictures of each slide in the order of the deck.
+type Arranged = (HashMap<String, String>, Vec<Vec<Picture>>);
+
+/// What came of one part of a presentation.
+#[derive(Default)]
+struct Done {
+    parts: HashMap<String, String>,
+    skipped: Vec<String>,
+    hidden: Concealed,
+    /// The part as it was, if it plays a sound or a film.
+    plays: Option<String>,
+    /// Its placeholders stood there in the long form.
+    long: bool,
+    /// The pictures that show on it.
+    pictures: Vec<Picture>,
+}
+
+/// For as many bytes of slides one more thread pays.
+const EACH: u64 = 96 << 10;
+
 /// Prepare every slide part, keeping only the ones needing a change.
 /// `skipped` gets a warning for each slide too large to read, and for each one
 /// that counts as hidden because nobody can tell what of it shows.
@@ -57,146 +80,224 @@ pub(super) fn arrange(
     hidden: &mut Concealed,
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
-) -> Result<HashMap<String, String>> {
-    let names: Vec<String> = package
-        .file_names()
-        .filter_map(|name| name.ok())
-        .filter(|name| {
-            name.ends_with(".xml")
-                && (name.starts_with("ppt/slides/")
-                    || name.starts_with("ppt/diagrams/")
-                    || name.starts_with("ppt/notesSlides/"))
-        })
-        .map(|name| name.into_owned())
-        .collect();
-    let mut parts = HashMap::new();
-    let mut numbers = None;
-    let mut long = false;
-    let mut scene = Scene::new(*limits);
-    for name in names {
-        let diagram = name.starts_with("ppt/diagrams/");
-        let xml = match package::text(package, &name) {
-            Err(error @ Error::Limit(..)) => {
-                let step = if diagram {
-                    "Line breaks"
-                } else {
-                    "Shape order"
-                };
-                skipped.push(format!("{step} of {name} skipped: {error}"));
-                None
-            }
-            xml => xml?,
+) -> Result<Arranged> {
+    let (mut names, mut size) = (Vec::new(), 0_u64);
+    for at in 0..package.len() {
+        let Ok(part) = package.by_index_data(at) else {
+            continue;
         };
-        let short = xml.as_deref().and_then(package::shortened);
-        let mut drawn = short.is_some();
-        long |= drawn;
-        let xml = short.or(xml);
-        let signs = xml.as_deref().and_then(draw_signs);
-        drawn |= signs.is_some();
-        let mut xml = signs.or(xml);
-        if name.starts_with("ppt/slides/")
-            && let Some(text) = &xml
-            && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+        let Ok(name) = part.name() else { continue };
+        if name.ends_with(".xml")
+            && (name.starts_with("ppt/slides/")
+                || name.starts_with("ppt/diagrams/")
+                || name.starts_with("ppt/notesSlides/"))
         {
-            let numbers = numbers.get_or_insert_with(|| slide_numbers(package));
-            let own = numbers.get(&name);
-            if let Some(updated) = own.and_then(|own| number(text, own)) {
-                (xml, drawn) = (Some(updated), true);
-            }
+            size = size.saturating_add(part.size());
+            names.push(name.into_owned());
         }
-        if !name.starts_with("ppt/slides/") && !diagram {
-            if let Some(mut text) = xml {
-                let mut changed = drawn;
-                if let Some(updated) = super::names::canonical(&text) {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = resolve_alternate_content(&text, limits)? {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = spoken(&text, &name, skipped, hidden) {
-                    text = updated;
-                    changed = true;
-                }
-                if let Some(updated) = enrich_slide_xml(&text, limits)? {
-                    text = updated;
-                    changed = true;
-                }
-                if changed {
-                    parts.insert(name, text);
-                }
-            }
-            continue;
+    }
+    let numbers = OnceLock::new();
+    let zip = &package.zip;
+    let ask = |shared: &Shared, threads: usize| {
+        let hand = || (Package::new(zip.clone()), Scene::new(shared));
+        threads::each(names.len(), threads, hand, |(package, scene), at| {
+            let mut done = one(names[at].clone(), package, scene, &numbers, limits)?;
+            done.pictures = scene.pictures.remove(&names[at]).unwrap_or_default();
+            Ok::<_, Error>((done, package.broken, package.transcode))
+        })
+    };
+    let shared = Shared::new(*limits);
+    let threads = usize::try_from(size / EACH).unwrap_or(usize::MAX);
+    let mut done = ask(&shared, threads);
+    if let Some(shared) = shared.again().filter(|_| threads > 0) {
+        done = ask(&shared, 0);
+    }
+    let (mut parts, mut pictures) = (HashMap::new(), HashMap::new());
+    let mut long = false;
+    for (name, (done, broken, transcode)) in names.iter().zip(done?) {
+        package.broken |= broken;
+        package.transcode |= transcode;
+        parts.extend(done.parts);
+        skipped.extend(done.skipped);
+        hidden.shapes += done.hidden.shapes;
+        hidden.pictures += done.hidden.pictures;
+        hidden.guessed |= done.hidden.guessed;
+        long |= done.long;
+        if !done.pictures.is_empty() {
+            pictures.insert(name.clone(), done.pictures);
         }
-        if diagram {
-            if let Some(text) = xml {
-                let updated = prepare_diagram(&text, limits, false)?;
-                if let Some(updated) = updated.or(drawn.then_some(text)) {
-                    parts.insert(name, updated);
-                }
-            }
-            continue;
-        }
-        if let Some(text) = &xml {
-            media.slide(package, limits, &name, text);
-        }
-        if let Some(text) = xml {
-            let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
-            let zero_ole_spids = if has_ole {
-                zero_size_ole_spids(&text)
-            } else {
-                Some(std::collections::HashSet::new())
-            };
-            let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
-            let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
-            let backup = needs_post.then(|| text.clone());
-            scene.enter(&name);
-            let mut stage = Some((&mut scene, &mut *package));
-            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
-                let mut changed = drawn || updated.is_some();
-                let mut body = updated.or(backup);
-                if let Some(ref current) = body
-                    && let Some(enriched) = enrich_slide_xml(current, limits)?
-                {
-                    body = Some(enriched);
-                    changed = true;
-                }
-                if pictures
-                    && let Some(ref current) = body
-                    && let Some(dotted) = super::bullets::dots(current)
-                {
-                    body = Some(dotted);
-                    changed = true;
-                }
-                if let Some(ref current) = body
-                    && let Some(ref zero_spids) = zero_ole_spids
-                    && let Some((patched_slide, rels_path, patched_rels)) =
-                        attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
-                {
-                    body = Some(patched_slide);
-                    parts.insert(rels_path, patched_rels);
-                    changed = true;
-                }
-                if changed && let Some(body) = body {
-                    parts.insert(name, body);
-                }
-                continue;
-            }
-        }
-        // A slide that cannot be followed stays as stored, for the shared reader to judge. That
-        // one would tell what the slide hides.
-        if conceals(package.by_name(&name).map_err(invalid)?)? {
-            skipped.push(unclear(&name));
-            hidden.guessed = true;
-            parts.insert(name, EMPTY.into());
+        if let Some(xml) = done.plays {
+            media.slide(package, limits, name, &xml);
         }
     }
     // A program that writes placeholders in the long form does so in every part.
     if long {
         shorten_layouts(package, &mut parts);
     }
-    Ok(parts)
+    let mut pages = Vec::new();
+    if !pictures.is_empty()
+        && let Some((_, order)) = super::silent::slide_parts(&mut package.zip)
+    {
+        let pictures = |part| pictures.get(part).cloned().unwrap_or_default();
+        pages.extend(order.iter().map(pictures));
+    }
+    Ok((parts, pages))
+}
+
+/// Prepare one part.
+fn one(
+    name: String,
+    package: &mut Package<'_>,
+    scene: &mut Scene<'_>,
+    numbers: &OnceLock<HashMap<String, String>>,
+    limits: &doctwill_core::Limits,
+) -> Result<Done> {
+    let mut done = Done::default();
+    let Done {
+        parts,
+        skipped,
+        hidden,
+        plays,
+        long,
+        pictures: _,
+    } = &mut done;
+    let diagram = name.starts_with("ppt/diagrams/");
+    let xml = match package::text(package, &name) {
+        Err(error @ Error::Limit(..)) => {
+            let step = if diagram {
+                "Line breaks"
+            } else {
+                "Shape order"
+            };
+            skipped.push(format!("{step} of {name} skipped: {error}"));
+            None
+        }
+        xml => xml?,
+    };
+    let short = xml.as_deref().and_then(package::shortened);
+    let mut drawn = short.is_some();
+    *long |= drawn;
+    let xml = short.or(xml);
+    let signs = xml.as_deref().and_then(draw_signs);
+    drawn |= signs.is_some();
+    let mut xml = signs.or(xml);
+    if name.starts_with("ppt/slides/")
+        && let Some(text) = &xml
+        && memmem::find(text.as_bytes(), NUMBERED.as_bytes()).is_some()
+    {
+        let numbers = numbers.get_or_init(|| slide_numbers(package));
+        let own = numbers.get(&name);
+        if let Some(updated) = own.and_then(|own| number(text, own)) {
+            (xml, drawn) = (Some(updated), true);
+        }
+    }
+    if !name.starts_with("ppt/slides/") && !diagram {
+        if let Some(mut text) = xml {
+            let mut changed = drawn;
+            if let Some(updated) = super::names::canonical(&text) {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = resolve_alternate_content(&text, limits)? {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = spoken(&text, &name, skipped, hidden) {
+                text = updated;
+                changed = true;
+            }
+            if let Some(updated) = enrich_slide_xml(&text, limits)? {
+                text = updated;
+                changed = true;
+            }
+            if changed {
+                parts.insert(name, text);
+            }
+        }
+        return Ok(done);
+    }
+    if diagram {
+        if let Some(text) = xml {
+            let updated = prepare_diagram(&text, limits, false)?;
+            if let Some(updated) = updated.or(drawn.then_some(text)) {
+                parts.insert(name, updated);
+            }
+        }
+        return Ok(done);
+    }
+    *plays = (xml.as_ref())
+        .filter(|xml| crate::media_files::plays(package, &name, xml))
+        .cloned();
+    if let Some(text) = xml {
+        let has_ole = memmem::find(text.as_bytes(), b"oleObj").is_some();
+        let zero_ole_spids = if has_ole {
+            zero_size_ole_spids(&text)
+        } else {
+            Some(std::collections::HashSet::new())
+        };
+        let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
+        let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
+        let backup = needs_post.then(|| text.clone());
+        scene.enter(&name);
+        let mut stage = Some((&mut *scene, &mut *package));
+        if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
+            let mut changed = drawn || updated.is_some();
+            let mut body = updated.or(backup);
+            if let Some(ref current) = body
+                && let Some(enriched) = enrich_slide_xml(current, limits)?
+            {
+                body = Some(enriched);
+                changed = true;
+            }
+            if pictures
+                && let Some(ref current) = body
+                && let Some(dotted) = super::bullets::dots(current)
+            {
+                body = Some(dotted);
+                changed = true;
+            }
+            if let Some(ref current) = body
+                && let Some(ref zero_spids) = zero_ole_spids
+                && let Some((patched_slide, rels_path, patched_rels)) =
+                    attach_vml_ole_previews(package, &name, current, zero_spids, limits)?
+            {
+                body = Some(patched_slide);
+                parts.insert(rels_path, patched_rels);
+                changed = true;
+            }
+            if changed && let Some(body) = body {
+                parts.insert(name, ended(body));
+            }
+            return Ok(done);
+        }
+    }
+    // A slide that cannot be followed stays as stored, for the shared reader to judge. That
+    // one would tell what the slide hides.
+    if conceals(package.by_name(&name).map_err(invalid)?)? {
+        skipped.push(unclear(&name));
+        hidden.guessed = true;
+        parts.insert(name, EMPTY.into());
+    }
+    Ok(done)
+}
+
+/// The shared reader makes sure that a slide is whole. It looks for the closing tag in the last 64 KB,
+/// at every byte from the front, which takes a tenth of its time for a deck. A slide that ends with
+/// the tag shows it in a comment at the front too.
+fn ended(mut slide: String) -> String {
+    const TAIL: usize = 64 << 10;
+    const TAG: &str = "<!--</sld>-->";
+    let front = match slide.starts_with("<?xml ") {
+        true => slide.find("?>").map(|end| end + 2),
+        false => slide.starts_with('<').then_some(0),
+    };
+    if let Some(front) = front
+        && slide.ends_with("</p:sld>")
+        && slide.len() + TAG.len() <= TAIL
+    {
+        slide.insert_str(front, TAG);
+    }
+    slide
 }
 
 fn unclear(name: &str) -> String {
@@ -704,7 +805,7 @@ fn prepare(
     skipped: &mut Vec<String>,
     hidden: &mut Concealed,
     limits: &doctwill_core::Limits,
-    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
+    stage: &mut Option<(&mut Scene<'_>, &mut Package<'_>)>,
 ) -> Result<quick_xml::Result<Option<String>>> {
     let loose = package::ampersands(&xml);
     let mut renamed = loose.is_some();
@@ -1658,8 +1759,9 @@ fn quiet(xml: &str) -> Option<(Range<usize>, String, bool)> {
 pub(super) struct Shape {
     /// Where it stands in the part.
     pub span: Range<usize>,
-    /// The number that an animation names it by.
+    /// The number that an animation names it by, and where the element with it stands.
     pub id: Option<u32>,
+    named: Range<usize>,
     /// The placeholder that it is, and its number in the layout.
     pub holder: Option<(Family, Option<u32>)>,
     /// How far it is turned, in 60,000ths of a degree, and whether it is mirrored across and over.
@@ -1671,25 +1773,35 @@ pub(super) struct Shape {
     pub cover: Cover,
     pub clear: bool,
     pub square: Option<bool>,
-    /// Where its parent begins: the shapes of one group share it.
-    parent: usize,
+    /// Whether it says that it has a ground and an outline, and whether its style gives it them.
+    painted: [Option<bool>; 2],
+    styled: [bool; 2],
+    pub table: bool,
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     pub filled: bool,
+    /// Where its text stands.
+    body: Option<Range<usize>>,
     /// Where its properties as part of a slide begin, unless it is a placeholder.
     plain: Option<Range<usize>>,
     /// Whether it shows the number of its slide, and whether other words.
-    number: bool,
-    words: bool,
+    pub number: bool,
+    pub words: bool,
     pub kind: Kind,
     /// The shape that it stands in.
     pub owner: Option<usize>,
     /// The left, top, width and height that it sets itself.
     pub place: Option<[i64; 4]>,
-    /// The element that holds its left and top.
-    corner: Option<Range<usize>>,
     /// How far its own frame is read: `spPr`, then `xfrm` in it, and the corner and size.
     frame: Frame,
+}
+
+impl Shape {
+    /// Whether one sees its frame: a ground, or an outline.
+    pub fn framed(&self) -> bool {
+        let mut sides = self.painted.into_iter().zip(self.styled);
+        sides.any(|(own, styled)| own.unwrap_or(styled))
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1711,8 +1823,9 @@ struct Frame {
     corner: Option<Option<[i64; 2]>>,
     size: Option<Option<[i64; 2]>>,
     inner: [Option<[i64; 2]>; 2],
-    /// Where the picture that fills it begins.
+    /// Where the picture that fills it begins, and what is said of its outline.
     fill: Option<usize>,
+    line: Option<usize>,
 }
 
 /// What an open element of the shape tree is to this pass.
@@ -1723,7 +1836,7 @@ enum Role {
     Shape {
         hidden: Option<bool>,
         parent_shape: Option<usize>,
-        undo: [usize; 6],
+        undo: [usize; 7],
         /// How many pictures the slide had before it.
         blips: usize,
     },
@@ -1734,6 +1847,18 @@ enum Role {
     /// A field for the number of the slide.
     Number,
     Text(bool),
+    /// The words of a shape, or else of a cell, a paragraph of them, and a run of that.
+    Body(bool),
+    Paragraph,
+    Run,
+    /// The look of a run, or of a line break: where its content begins, whether it says more, and
+    /// how many pictures the slide had before it.
+    Look(usize, bool, usize),
+    /// The look of a box or a line: where its content begins, the first frame in it, and how many
+    /// frames and pictures the slide had before it.
+    Outline(usize, Option<Range<usize>>, [usize; 2]),
+    /// What nobody asks for unless it holds a picture. A crop of that one counts everywhere.
+    Idle(usize),
 }
 
 struct Open {
@@ -1754,12 +1879,16 @@ pub(super) struct Slide {
     hidden: usize,
     /// Hidden shapes that hold a picture, counted as above.
     pictures: usize,
-    /// The pictures met so far.
+    /// The pictures met so far, and the frames.
     blips: usize,
+    frames: usize,
+    /// What neither the shared reader nor a later pass looks at: colours, outlines, fonts, and what
+    /// follows the shapes. It makes up a third of the slides of most decks.
+    idle: Edits,
 }
 
 impl Slide {
-    fn lengths(&self) -> [usize; 6] {
+    fn lengths(&self) -> [usize; 7] {
         let Self {
             current: _,
             edits,
@@ -1769,6 +1898,8 @@ impl Slide {
             hidden,
             pictures,
             blips: _,
+            frames: _,
+            idle,
         } = self;
         [
             edits.len(),
@@ -1777,16 +1908,24 @@ impl Slide {
             *count,
             *hidden,
             *pictures,
+            idle.len(),
         ]
     }
 
-    fn undo(&mut self, [edits, positions, shapes, count, hidden, pictures]: [usize; 6]) {
+    fn undo(&mut self, [edits, positions, shapes, count, hidden, pictures, idle]: [usize; 7]) {
         self.edits.truncate(edits);
         self.positions.truncate(positions);
         self.shapes.truncate(shapes);
         self.count = count;
         self.hidden = hidden;
         self.pictures = pictures;
+        self.idle.truncate(idle);
+    }
+
+    fn drop(&mut self, range: Range<usize>) {
+        if !range.is_empty() {
+            self.idle.push((range, String::new()));
+        }
     }
 }
 
@@ -1863,7 +2002,7 @@ fn worded(piece: &str, placeholders: bool) -> bool {
 fn slide(
     xml: &str,
     hidden: &mut Concealed,
-    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
+    stage: &mut Option<(&mut Scene<'_>, &mut Package<'_>)>,
 ) -> quick_xml::Result<Option<String>> {
     let (found, shows) = scan(xml)?;
     let Slide {
@@ -1873,12 +2012,26 @@ fn slide(
         count,
         hidden: mut concealed,
         mut pictures,
+        mut idle,
         ..
     } = found;
-    // What nobody sees was drawn with the rest and says how the slide was made.
-    let from_below = count > 1 && upward(&shapes);
+    let mut order = None;
     if let Some((scene, package)) = stage {
-        for at in scene.unseen(package, xml, &shapes) {
+        let look: Look = scene.look(package, xml, &shapes);
+        order = look.order;
+        for at in look.filled {
+            // The shared reader passes over a box without words, but not one that somebody described and
+            // that has no place for words.
+            edits.extend(shapes[at].body.clone().map(|body| (body, String::new())));
+            let named = shapes[at].named.clone();
+            let tag = &xml[named.clone()];
+            let name = tag.find(|c: char| c.is_ascii_whitespace() || "/>".contains(c));
+            if let (Some(name), false) = (name, tag.contains("descr=")) {
+                let place = named.start + name;
+                edits.push((place..place, " descr=\" \"".to_owned()));
+            }
+        }
+        for at in look.unseen {
             let shape = &mut shapes[at];
             match shape.kind {
                 Kind::Picture => pictures += 1,
@@ -1897,13 +2050,12 @@ fn slide(
     }
     // The reader takes one title per slide and drops the text of every other
     // title placeholder. Those become plain text in their place.
-    let mut titled = false;
-    for shape in &shapes {
-        if let Some(title) = &shape.title {
-            if titled || !shape.filled {
-                edits.push((title.clone(), String::new()));
-            }
-            titled |= shape.filled;
+    let read = order.iter().flat_map(Order::values).flatten().copied();
+    let titled = |&at: &usize| shapes[at].filled && shapes[at].title.is_some();
+    let first = read.chain(0..shapes.len()).find(titled);
+    for (at, shape) in shapes.iter().enumerate() {
+        if let Some(title) = shape.title.clone().filter(|_| Some(at) != first) {
+            edits.push((title, String::new()));
         }
     }
     // A text box that shows the number of its slide and nothing else is what a placeholder for that
@@ -1925,12 +2077,42 @@ fn slide(
             });
         }
     }
-    if from_below {
-        edits.extend(ranks(xml, &shapes));
-    } else if count > 1 {
+    if count > 1 {
         edits.append(&mut positions);
     }
-    Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
+    edits.append(&mut idle);
+    Ok(match order {
+        Some(order) => Some(ordered(xml, edits, &shapes, &order)),
+        None => (!edits.is_empty()).then(|| package::splice(xml, edits)),
+    })
+}
+
+/// The slide with its shapes in this order, after the edits.
+fn ordered(xml: &str, mut edits: Edits, shapes: &[Shape], order: &Order) -> String {
+    package::sort(&mut edits);
+    let mut out = String::with_capacity(xml.len());
+    // What is still to be written, the next one last: a piece of the slide, with the shape that it is.
+    let mut todo = vec![(None, 0..xml.len(), true)];
+    while let Some((at, piece, whole)) = todo.pop() {
+        let Some(members) = order.get(&at).filter(|_| whole) else {
+            package::piece(xml, &edits, piece, &mut out);
+            continue;
+        };
+        // The members were found in the order of the file. Between them stands what is not theirs.
+        let mut places = members.clone();
+        places.sort_unstable();
+        let mut from = piece.start;
+        let first = todo.len();
+        for (&place, &member) in places.iter().zip(members) {
+            let old = &shapes[place].span;
+            todo.push((None, from..old.start, false));
+            todo.push((Some(member), shapes[member].span.clone(), true));
+            from = old.end;
+        }
+        todo.push((None, from..piece.end, false));
+        todo[first..].reverse();
+    }
+    out
 }
 
 /// What a tree of shapes holds, with the edits that take out its hidden shapes, and whether the
@@ -1943,6 +2125,7 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
     let mut open: Vec<Open> = Vec::new();
     let mut tree = None;
     let mut shows = true;
+    let mut behind = None;
     loop {
         let start = reader.buffer_position() as usize;
         let event = reader.read_event()?;
@@ -1970,16 +2153,26 @@ pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
                     }
                 }
             }
+            // Transitions, animations and what programs add for themselves.
+            Event::End(ref tag) if tree == Some(false) => match tag.local_name().as_ref() {
+                "cSld" => behind = Some(end),
+                "sld" => {
+                    let behind = behind.take().map(|at| at..start);
+                    let plain = |range: &Range<usize>| !xml[range.clone()].contains("blip");
+                    (behind.filter(plain).into_iter()).for_each(|range| found.drop(range));
+                }
+                _ => {}
+            },
             _ if tree != Some(true) || open.is_empty() => {}
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let role = begin(&mut found, &mut open, tag, start..end);
                 open.push(Open { start, role });
                 if matches!(event, Event::Empty(_)) {
-                    close(&mut found, &mut open, end);
+                    close(&mut found, &mut open, end..end);
                 }
             }
             Event::End(_) => {
-                close(&mut found, &mut open, end);
+                close(&mut found, &mut open, start..end);
                 if open.is_empty() {
                     tree = Some(false);
                 }
@@ -2032,7 +2225,6 @@ fn begin(
             let undo = found.lengths();
             found.count += usize::from(matches!(name, "sp" | "pic" | "graphicFrame"));
             found.shapes.push(Shape {
-                parent: open[parent].start,
                 kind: match name {
                     "sp" => Kind::Text,
                     "grpSp" => Kind::Group,
@@ -2066,6 +2258,7 @@ fn begin(
                 *hidden = Some(value.as_deref().is_some_and(crate::visibility::flagged));
                 if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
                     shape.id = attribute("id").and_then(|id| id.trim().parse().ok());
+                    shape.named = start..end;
                 }
             }
             Role::Other
@@ -2074,7 +2267,45 @@ fn begin(
             found.blips += 1;
             Role::Other
         }
-        "xfrm" => Role::Transform,
+        "xfrm" => {
+            found.frames += 1;
+            if let Role::Outline(_, frame @ None, _) = &mut open[parent].role {
+                *frame = Some(start..start);
+            }
+            Role::Transform
+        }
+        "spPr" | "style" if matches!(open[parent].role, Role::Shape { .. }) => {
+            let shape = sp.and_then(|at| found.shapes.get(at));
+            match shape.map(|shape| shape.kind) {
+                Some(Kind::Text | Kind::Line) if name == "style" => Role::Idle(found.blips),
+                Some(Kind::Text | Kind::Line) => {
+                    Role::Outline(end, None, [found.frames, found.blips])
+                }
+                _ => Role::Other,
+            }
+        }
+        "txBody" => Role::Body(matches!(open[parent].role, Role::Shape { .. })),
+        "p" if matches!(open[parent].role, Role::Body(_)) => Role::Paragraph,
+        "r" if matches!(open[parent].role, Role::Paragraph) => Role::Run,
+        "br" if matches!(open[parent].role, Role::Paragraph) => Role::Look(end, false, found.blips),
+        "rPr" if matches!(open[parent].role, Role::Run) => Role::Look(end, false, found.blips),
+        "endParaRPr" if matches!(open[parent].role, Role::Paragraph) => Role::Idle(found.blips),
+        "tcPr" => Role::Idle(found.blips),
+        "hlinkClick" => {
+            if let Role::Look(_, more, _) = &mut open[parent].role {
+                *more = true;
+            }
+            Role::Other
+        }
+        "latin" => {
+            // The shared reader refuses a slide with a font that it cannot read.
+            if let Role::Look(_, more, _) = &mut open[parent].role {
+                let font = tag.try_get_attribute("typeface");
+                let reads = font.is_ok_and(|font| font.is_none_or(|f| !f.value.contains('&')));
+                *more |= !reads;
+            }
+            Role::Other
+        }
         "nvPr" if matches!(open[parent].role, Role::Names) => {
             if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
                 shape.plain = Some(start..end);
@@ -2093,6 +2324,7 @@ fn begin(
                 _ => Role::Other,
             }
         }
+
         "fld" if attribute("type").as_deref() == Some("slidenum") => Role::Number,
         "t" => Role::Text(false),
         _ => Role::Other,
@@ -2100,6 +2332,8 @@ fn begin(
     // The frame that a shape sets itself: the first `xfrm` of its first `spPr`. That of a table or
     // chart stands in the shape itself.
     if let Some(index) = sp {
+        let owner = found.shapes[index].owner;
+        let ground = owner.is_some_and(|owner| found.shapes[owner].painted[0] == Some(true));
         let shape = &mut found.shapes[index];
         let frame = &mut shape.frame;
         let at = open[parent].start;
@@ -2109,6 +2343,16 @@ fn begin(
             // The format limits a coordinate to far less than this.
             value.parse().ok().map(|n: i32| i64::from(n))
         };
+        if name.ends_with("Fill") {
+            let of = [frame.properties, frame.line].map(|start| start == Some(at));
+            if let Some(part) = of.into_iter().position(|own| own) {
+                shape.painted[part] = Some(match name {
+                    "noFill" => false,
+                    "grpFill" => ground,
+                    _ => true,
+                });
+            }
+        }
         match name {
             "spPr" | "grpSpPr" if direct && frame.properties.is_none() => {
                 frame.properties = Some(start);
@@ -2118,9 +2362,12 @@ fn begin(
                 let flag = |key: &str| attribute(key).as_deref().and_then(truth) == Some(true);
                 shape.turn = (number("rot").unwrap_or(0), flag("flipH"), flag("flipV"));
             }
+            "ln" if frame.properties == Some(at) => frame.line = Some(start),
+            "fillRef" => shape.styled[0] = attribute("idx").as_deref() != Some("0"),
+            "lnRef" => shape.styled[1] = attribute("idx").as_deref() != Some("0"),
+            "tbl" => shape.table = true,
             "off" if frame.transform == Some(at) && frame.corner.is_none() => {
                 frame.corner = Some(number("x").zip(number("y")).map(|(x, y)| [x, y]));
-                shape.corner = Some(start..end);
             }
             "ext" if frame.transform == Some(at) && frame.size.is_none() => {
                 frame.size = Some(number("cx").zip(number("cy")).map(|(x, y)| [x, y]));
@@ -2168,11 +2415,12 @@ fn begin(
     role
 }
 
-/// The end of the innermost open element, which ends before `end`.
-fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
+/// The end of the innermost open element, with the place of its closing tag.
+fn close(found: &mut Slide, open: &mut Vec<Open>, tag: Range<usize>) {
     let Some(Open { start, role }) = open.pop() else {
         return;
     };
+    let end = tag.end;
     // Restore the surrounding shape on pop. Searching all open XML
     // elements twice per tag is quadratic for deep non-shape markup.
     if let Role::Shape { parent_shape, .. } = role {
@@ -2195,7 +2443,32 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
             }
             found.edits.push((start..end, String::new()));
         }
-        Role::Transform => found.positions.push((start..end, String::new())),
+        Role::Transform => {
+            found.positions.push((start..end, String::new()));
+            if let Some(Role::Outline(_, Some(frame), _)) = open.last_mut().map(|o| &mut o.role)
+                && frame.start == start
+            {
+                frame.end = end;
+            }
+        }
+        Role::Idle(blips) if found.blips == blips => found.drop(start..end),
+        Role::Look(from, false, blips) if found.blips == blips => found.drop(from..tag.start),
+        // A picture that fills a box can be all that a slide shows.
+        Role::Outline(from, frame, [frames, blips]) if found.blips == blips => {
+            let frame = frame.unwrap_or(tag.start..tag.start);
+            // The shared reader takes the last frame, also one further inside.
+            if found.frames - frames == usize::from(!frame.is_empty()) {
+                found.drop(from..frame.start);
+                found.drop(frame.end..tag.start);
+            }
+        }
+        Role::Body(own) => {
+            if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at))
+                && own
+            {
+                shape.body = Some(start..end);
+            }
+        }
         // A group or picture suspends the outer shape just as a nested text shape does.
         Role::Title | Role::Text(true) => {
             let number = matches!(
@@ -2231,65 +2504,6 @@ fn shown(open: &mut [Open], visible: bool) {
     {
         *filled |= visible;
     }
-}
-
-/// Edits that number the shapes from the top of the slide, for the shared reader to sort them by. A
-/// group counts as one shape: the places in it are its own, and say nothing about the slide.
-fn ranks(xml: &str, shapes: &[Shape]) -> Edits {
-    let mut members: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-    for (at, shape) in shapes.iter().enumerate() {
-        members.entry(shape.owner).or_default().push(at);
-    }
-    for members in members.values_mut() {
-        // Those without a place come last. They are read from the top of the stack.
-        members.sort_by_key(|&at| {
-            let corner = shapes[at].place.map(|[x, y, ..]| (y, x));
-            (corner.is_none(), corner)
-        });
-        members.reverse();
-    }
-    let mut edits = Edits::new();
-    let mut todo = members.remove(&None).unwrap_or_default();
-    while let Some(at) = todo.pop() {
-        let shape = &shapes[at];
-        if shape.kind == Kind::Group {
-            todo.extend(members.remove(&Some(at)).unwrap_or_default());
-        } else if let Some(corner) = &shape.corner {
-            let tag = &xml[corner.clone()];
-            let name = tag.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
-            let name = name.into_iter().next().unwrap_or(tag);
-            let end = if tag.ends_with("/>") { "/>" } else { ">" };
-            edits.push((
-                corner.clone(),
-                format!("{name} x=\"0\" y=\"{}\"{end}", edits.len()),
-            ));
-        }
-    }
-    edits
-}
-
-/// Whether the tree mostly climbs from one text to the next within a column.
-/// People fill a column from the top, so this is the order of a drawing.
-fn upward(shapes: &[Shape]) -> bool {
-    let (mut up, mut down) = (0, 0);
-    let mut previous: Option<(usize, [i64; 4])> = None;
-    for shape in shapes.iter().filter(|shape| shape.filled) {
-        let Some(here) = shape.place else {
-            continue;
-        };
-        if let Some((parent, [x, y, width, height])) = previous
-            && parent == shape.parent
-        {
-            let shared = (x + width).min(here[0] + here[2]) - x.max(here[0]);
-            let middle = here[1] + here[3] / 2;
-            if shared > 0 && shared * 2 >= width.min(here[2]) {
-                up += usize::from(middle <= y);
-                down += usize::from(middle >= y + height);
-            }
-        }
-        previous = Some((shape.parent, here));
-    }
-    up > 2 && up > down
 }
 
 #[cfg(test)]
@@ -2330,6 +2544,76 @@ mod tests {
                 "<spTree><sp><pic><t>caption</t></pic></sp>{next}<sp><t>Details</t></sp></spTree>"
             )
         );
+    }
+
+    #[test]
+    fn a_whole_slide_shows_its_end_at_the_front() {
+        const TAG: &str = "<!--</sld>-->";
+        let slide = |words: &str| format!("<p:sld><p:cSld>{words}</p:cSld></p:sld>");
+        let head = "<?xml version=\"1.0\"?>\n";
+        let body = slide("合計");
+        assert_eq!(ended(body.clone()), format!("{TAG}{body}"));
+        let front = head.trim_end();
+        let shown = format!("{front}{TAG}\n{body}");
+        assert_eq!(ended(format!("{head}{body}")), shown);
+        for other in [
+            body.replace("</p:sld>", ""),
+            format!("{body}\n"),
+            format!("\u{feff}{body}"),
+            format!(" {head}{body}"),
+            // The end of a longer one is all that is searched.
+            slide(&"x".repeat(64 << 10)),
+        ] {
+            assert_eq!(ended(other.clone()), other);
+        }
+        // The front is searched as long as all of it is the end.
+        let room = (64 << 10) - TAG.len() - slide("").len();
+        assert!(ended(slide(&"x".repeat(room))).starts_with(TAG));
+        assert!(!ended(slide(&"x".repeat(room + 1))).starts_with(TAG));
+    }
+
+    #[test]
+    fn what_nobody_reads_is_cut_and_the_rest_stays() {
+        let cut = |xml: &str| {
+            let changed = slide(xml, &mut Concealed::default(), &mut None).unwrap();
+            changed.unwrap_or_else(|| xml.to_owned())
+        };
+        let fill = r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#;
+        let place = r#"<a:xfrm rot="9"><a:off x="1" y="2"/><a:ext cx="3" cy="4"/></a:xfrm>"#;
+        let picture = r#"<a:blipFill><a:blip r:embed="i"/></a:blipFill>"#;
+        let deck = |sp: &str, body: &str, after: &str| {
+            format!(
+                "<p:sld><p:cSld><p:spTree>{sp}<p:txBody><a:bodyPr/>{body}</p:txBody></p:sp></p:spTree></p:cSld>{after}</p:sld>"
+            )
+        };
+        let shape = |more: &str| format!("<p:sp><p:spPr>{more}</p:spPr>");
+        let run =
+            |more: &str| format!(r#"<a:p><a:r><a:rPr b="1">{more}</a:rPr><a:t>W</a:t></a:r>"#);
+        // The last frame of a shape counts, and it stays.
+        let sp = shape(&format!("{fill}{place}{fill}")).replace("</p:spPr>", "</p:spPr><p:style/>");
+        let body = format!("{}<a:endParaRPr>{fill}</a:endParaRPr></a:p>", run(fill));
+        assert_eq!(
+            cut(&deck(&sp, &body, "<p:timing><p:tnLst/></p:timing>")),
+            deck(&shape(place), &format!("{}</a:p>", run("")), "")
+        );
+        // Links, a font that the shared reader cannot read, pictures and a second frame stay.
+        let link = format!(r#"{fill}<a:hlinkClick r:id="i"/>"#);
+        let font = format!(r#"{fill}<a:latin typeface="&none;"/>"#);
+        for look in [&link, &font, picture] {
+            let xml = deck(&shape(place), &format!("{}</a:p>", run(look)), "");
+            assert_eq!(cut(&xml), xml);
+        }
+        for more in [
+            picture.to_owned(),
+            format!("{place}<a:sp3d>{place}</a:sp3d>"),
+        ] {
+            let xml = deck(
+                &shape(&more),
+                "",
+                &format!("<p:extLst>{picture}</p:extLst>"),
+            );
+            assert_eq!(cut(&xml), xml);
+        }
     }
 
     #[test]

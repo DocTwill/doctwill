@@ -12,7 +12,7 @@ pub mod parser;
 
 pub use crate::lexer::name_text;
 pub use graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
-pub use inline_image::{inline_data, InlineData};
+pub use inline_image::{inline_data, InlineData, InlinePictures};
 pub use operators::{Operator, TextElement};
 pub use parser::parse_and_execute_text_only;
 pub use parser::parse_content_stream;

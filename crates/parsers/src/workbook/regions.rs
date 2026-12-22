@@ -9,6 +9,7 @@ use super::{
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
+use calamine::Dimensions;
 
 /// Lines below a name that show what its column holds.
 const BELOW: usize = 6;
@@ -326,7 +327,7 @@ impl<'a> Cutter<'a, '_> {
         let cells = lines.iter().zip(&rows).flat_map(|(line, &row)| {
             line.cells.iter().map(move |cell| {
                 let value = match cell.kind {
-                    Kind::Text => Value::Text(sheet.shown(cell)),
+                    Kind::Text => Value::Text(sheet.plain(cell)),
                     Kind::Number => Value::Number(cell.number),
                     Kind::Date => Value::Date(cell.number.to_bits()),
                     _ => Value::Other,
@@ -360,6 +361,27 @@ impl<'a> Cutter<'a, '_> {
 
     fn is_title(&self, line: &Line<'a>) -> bool {
         line.cells.len() <= 2 && line.cells.iter().all(|cell| self.proud(cell))
+    }
+
+    /// Whether the line above the last one has the outer names of the same header: all of it is
+    /// labels, and one of them is merged over some of the names below it, but not over all. In the
+    /// middle of a table it looks like a name.
+    fn spans(&self, lines: &[Line<'a>]) -> bool {
+        let [before @ .., above, names] = lines else {
+            return false;
+        };
+        let merges = &self.block.merges;
+        let from = merges.partition_point(|m| m.start.0 < above.row);
+        let mut merges = merges[from..].iter().take_while(|m| m.start.0 == above.row);
+        above.cells.iter().all(is_label)
+            && merges.any(|m| {
+                let column = |edge| names.cells.partition_point(|cell| cell.column < edge);
+                let over = column(m.end.1 + 1) - column(m.start.1);
+                (names.at == above.at + 1 || m.end.0 + 1 == names.row)
+                    && (2..names.cells.len()).contains(&over)
+                    && cell_at(above, m.start.1)
+                        .is_some_and(|cell| before.is_empty() || self.proud(cell))
+            })
     }
 
     fn cut(&mut self, lines: Vec<Line<'a>>, titles: Vec<&'a Cell>, depth: usize) {
@@ -396,7 +418,10 @@ impl<'a> Cutter<'a, '_> {
                 continue;
             }
             let mut at = i;
-            while at > 0 && i - at < TITLES && self.is_title(&lines[at - 1]) {
+            while at > 0
+                && i - at < TITLES
+                && (self.is_title(&lines[at - 1]) || self.spans(&lines[..=at]))
+            {
                 at -= 1;
             }
             let about = |up| self.is_title(&lines[up]) || is_note(&lines, up);
@@ -440,8 +465,17 @@ impl<'a> Cutter<'a, '_> {
         }
     }
 
+    /// Whether a label that is merged over some rows has several of them right beside it.
+    fn reaches(&self, merge: &Dimensions) -> bool {
+        let ((top, left), (bottom, right)) = (merge.start, merge.end);
+        let beside = |&row: &u32| self.sheet.at(row, right + 1).is_some();
+        self.sheet.at(top, left).is_some_and(is_label)
+            && (top..=bottom).take(64).filter(beside).nth(1).is_some()
+    }
+
     /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
-    /// reaches across, and the right side has labels of its own.
+    /// reaches across, no label at the left names some rows at the right, and these have labels of
+    /// their own.
     fn seam(&self, lines: &[Line<'a>], top: usize, runs: &[Run]) -> Option<(u32, u32)> {
         let mut filled = std::collections::BTreeSet::new();
         for line in lines {
@@ -466,7 +500,10 @@ impl<'a> Cutter<'a, '_> {
         seams.into_iter().find(|&(left, right)| {
             let crossed = runs.iter().any(|r| r.left <= left && r.right >= right)
                 || self.block.merges.iter().any(|m| {
-                    m.start.1 <= left && m.end.1 >= right && m.start.0 <= last && m.end.0 >= first
+                    m.start.1 <= left
+                        && m.start.0 <= last
+                        && m.end.0 >= first
+                        && (m.end.1 >= right || m.end.1 + 1 == right && self.reaches(m))
                 });
             if crossed {
                 return false;
@@ -497,12 +534,10 @@ mod tests {
         for row in rows {
             for i in 0..256 {
                 let first = 4 * i;
-                book.cell((row, first), &DataRef::Int(1), 0, "1").unwrap();
+                book.cell((row, first), &DataRef::Int(1), 0, "1");
                 if row != 2 {
-                    book.cell((row, first + 1), &DataRef::Int(2), 0, "2")
-                        .unwrap();
-                    book.cell((row, first + 2), &DataRef::Int(3), 0, "3")
-                        .unwrap();
+                    book.cell((row, first + 1), &DataRef::Int(2), 0, "2");
+                    book.cell((row, first + 2), &DataRef::Int(3), 0, "3");
                 }
             }
         }

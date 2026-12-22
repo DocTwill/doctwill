@@ -1,6 +1,6 @@
 //! Markdown emitted directly into the document's bounded output buffer, and the
 //! other outputs of a document read back from it: text, HTML, XML and JSON.
-use doctwill_core::{Builder, Kind, Result, Source, scripts};
+use doctwill_core::{Builder, Kind, Result, Source, scripts, signs};
 
 pub mod inline;
 pub mod outline;
@@ -30,9 +30,8 @@ fn escaped(out: &mut Builder, text: &str, html: bool) -> Result<()> {
         let replacement = match byte {
             b'\\' if !html => "\\\\",
             b'|' if !html => "\\|",
-            b'>' if html => "&gt;",
-            b'<' => "&lt;",
-            b'&' => "&amp;",
+            b'<' if signs::opens_tag(&bytes[i + 1..]) => "&lt;",
+            b'&' if signs::opens_reference(&bytes[i + 1..]) => "&amp;",
             b'\r' if bytes.get(i + 1) == Some(&b'\n') => "",
             // The space keeps words apart for readers that only drop the tags.
             b'\r' | b'\n' if html => "<br> ",
@@ -90,8 +89,8 @@ pub fn table_row<'a>(
 mod header;
 pub use header::Header;
 
-use doctwill_core::{Error, Merge, Table, TableStyle, invalid};
-use std::borrow::Cow;
+use doctwill_core::{Document, Error, Merge, Table, TableStyle, invalid};
+use std::{borrow::Cow, ops::RangeInclusive};
 
 /// A shared renderer for Office, ruled PDF and worksheet grids. A span may
 /// cover empty cells only, except for spreadsheet cells hidden by an explicit merge.
@@ -111,12 +110,24 @@ impl Grid {
         source: Source,
         rows: usize,
         columns: usize,
-        mut merges: Vec<Merge>,
+        merges: Vec<Merge>,
         range: Option<String>,
     ) -> Result<Self> {
         if rows.saturating_mul(columns) > out.limits.max_cells {
             return Err(Error::Limit("max_cells", out.limits.max_cells));
         }
+        Self::sparse(out, source, rows, columns, merges, range)
+    }
+    /// The same for a worksheet. Its reader counts the cells that hold something. An empty place
+    /// costs nothing but the few bytes that it takes in the text, and those have a limit too.
+    pub fn sparse(
+        out: &Builder,
+        source: Source,
+        rows: usize,
+        columns: usize,
+        mut merges: Vec<Merge>,
+        range: Option<String>,
+    ) -> Result<Self> {
         if rows == 0 || columns == 0 {
             return Err(invalid("empty table"));
         }
@@ -343,10 +354,43 @@ impl Grid {
         self.table.end_block = out.doc.blocks.len();
         (self.table.headers, self.table.header_rows) =
             self.header.read(&self.table.merges, self.declared);
+        // A PDF page shows no rows of its own. `headed_grid` says there which of them it marks.
+        if out.doc.metadata.format != doctwill_core::Format::Pdf {
+            let last = self.table.header_rows.last().copied().unwrap_or(0);
+            let rows = self.declared + 1..=last.max(self.header_rows);
+            mark_headings(&mut out.doc, &self.table, rows);
+        }
         out.doc.tables.push(self.table);
         Ok(())
     }
 }
+
+/// In some rows of a table that is written as HTML, gives the headings `<th>` cells and the others `<td>`
+/// cells. Which rows these are is known only when the whole table is written. Both tags are as long, so
+/// no text moves.
+pub fn mark_headings(doc: &mut Document, table: &Table, rows: RangeInclusive<usize>) {
+    for r in rows {
+        let at = table.start_block + r - 1;
+        let Some(block) = doc.blocks[..table.end_block].get(at) else {
+            return;
+        };
+        let place = block.start..block.end;
+        let text = &doc.content[place.clone()];
+        if !text.starts_with("<t") {
+            return;
+        }
+        let (old, new) = match table.heads(r) {
+            true => (["<td", "</td>"], ["<th", "</th>"]),
+            false => (["<th", "</th>"], ["<td", "</td>"]),
+        };
+        // The text of a cell is escaped and holds no tag of a table.
+        if text.contains(old[0]) {
+            let text = text.replace(old[0], new[0]).replace(old[1], new[1]);
+            doc.content.replace_range(place, &text);
+        }
+    }
+}
+
 pub fn grid(
     out: &mut Builder,
     fields: &[Vec<String>],
@@ -489,23 +533,25 @@ mod drawable_tests {
 
     #[test]
     fn a_cell_shows_every_sign_that_would_mean_something_else_in_a_table() {
-        let signs = ["\\", "|", "<", "&", "\r", "\n", "a", "é", "漢"];
+        let all = ["\\", "|", "<", "&", "\r", "\n", "a", "é", ";"];
         let mut texts = vec![String::new()];
         for from in 0..820 {
             // All texts of up to four of these signs.
-            texts.extend(signs.map(|sign| format!("{}{sign}", texts[from])));
+            texts.extend(all.map(|sign| format!("{}{sign}", texts[from])));
         }
         assert_eq!(texts.last().unwrap().chars().count(), 4);
         for text in texts {
             let mut out = builder();
             cell(&mut out, &text, false).unwrap();
-            let lines = text.replace('&', "&amp;").replace('<', "&lt;");
-            let lines = lines.replace("\r\n", "\n").replace('\r', "\n");
+            let read = text.replace("\r\n", "\n").replace('\r', "\n");
+            let lines = signs::escaped(&read);
             let shown = lines.replace('\\', "\\\\").replace('|', "\\|");
             assert_eq!(out.doc.content, shown.replace('\n', "<br>"), "{text:?}");
+            assert_eq!(outline::pipe_unescape(&out.doc.content), read, "{text:?}");
             let mut out = builder();
             cell(&mut out, &text, true).unwrap();
             assert_eq!(out.doc.content, lines.replace('\n', "<br> "), "{text:?}");
+            assert_eq!(outline::html_unescape(&out.doc.content), read, "{text:?}");
         }
     }
 
@@ -526,7 +572,7 @@ mod drawable_tests {
                 ],
             ]
         };
-        let row = "| CO<sub>2</sub> &amp; &lt;x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
+        let row = "| CO<sub>2</sub> & &lt;x> | 1,234<sup>a</sup> | 10<sup>3</sup> |";
         let mut out = builder();
         out.include_table_cells = true;
         let source = || Source::Element { element: 1 };
@@ -558,7 +604,7 @@ mod drawable_tests {
         let mut fields = cells("a>b".into());
         fields[0][1].clear();
         grid(&mut out, &fields, merges, source()).unwrap();
-        let cell = "CO<sub>2</sub> &amp; &lt;x&gt;</td>";
+        let cell = "CO<sub>2</sub> & &lt;x></td>";
         assert!(out.doc.content.contains(cell), "{}", out.doc.content);
         assert!(out.doc.content.contains(">1,234<sup>a</sup></td>"));
     }

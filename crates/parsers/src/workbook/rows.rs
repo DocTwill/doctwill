@@ -5,6 +5,7 @@ use super::{
     packet::{CELL, Maker, Packet, letters, node, placed, range},
 };
 use crate::{folders, spreadsheet::address};
+use doctwill_core::scripts;
 use serde_json::{Map, Value, json};
 use std::{
     cell::RefCell,
@@ -61,7 +62,7 @@ pub(super) fn clip(text: &str, most: usize) -> String {
         .rfind(' ')
         .filter(|&i| i > most / 2)
         .unwrap_or(end);
-    format!("{}…", &text[..end])
+    format!("{}…", scripts::start(&text, end).trim_end())
 }
 
 /// The same for what a cell shows, in words about it: a local file has lost its folders there. The
@@ -144,6 +145,8 @@ struct Frame<'a> {
     cost: usize,
     /// Whether each value has the name of its column.
     paired: bool,
+    /// Whether the cells of a table without names keep their places.
+    grid: bool,
     told: &'a RefCell<Told>,
 }
 
@@ -209,6 +212,7 @@ pub(super) fn passages(
             .collect(),
         cost: maker.count(name),
         paired: !table.headers().is_empty() && table.columns.len() > BY_PLACE,
+        grid: is_grid(table),
         told,
     };
     let groups = frame.groups(maker);
@@ -216,6 +220,14 @@ pub(super) fn passages(
     for (n, (group, lines)) in groups.iter().zip(frame.shares(&groups, &under)).enumerate() {
         frame.write(maker, group, &lines, &under, n == 0);
     }
+}
+
+/// Whether a table has no names and at least half of its cells are filled, so that a value is known
+/// by its place in the row. In a form the places say nothing.
+fn is_grid(table: &Table<'_>) -> bool {
+    let cells: usize = table.lines.iter().map(|line| line.cells.len()).sum();
+    let columns = table.columns.len();
+    table.headers().is_empty() && columns > 2 && cells * 2 >= table.lines.len() * columns
 }
 
 /// The sheet and the titles of a table in one line, and the titles alone.
@@ -448,16 +460,14 @@ impl<'a> Frame<'a> {
     ) -> (String, Vec<Place>) {
         let table = self.table;
         let (mut text, mut places) = (String::new(), Vec::with_capacity(line.cells.len()));
-        let mut named = !table.headers().is_empty() && !loose;
+        let named = !table.headers().is_empty() && !loose;
         let filled = group
             .iter()
             .filter(|&&i| cell_at(line, table.columns[i]).is_some())
             .count();
         // Most cells of the row are empty, so that the values name their columns themselves.
         let sparse = named && (self.paired || (group.len() > 3 && filled * 5 < group.len() * 2));
-        if sparse {
-            named = false;
-        }
+        let placed = self.grid || named && !sparse;
         let sheet = table.sheet;
         let pairs = table.columns.len() == 2
             && table.headers().is_empty()
@@ -470,11 +480,11 @@ impl<'a> Frame<'a> {
                 None => (!loose)
                     .then_some(tall)
                     .and_then(|tall| tall.over(line.row, column))
+                    .filter(|cell| flat(sheet.plain(cell)).len() <= REPEAT)
                     .map(|cell| flat(sheet.shown(cell)))
-                    .filter(|text| text.len() <= REPEAT)
                     .unwrap_or_default(),
             };
-            if value.is_empty() && !named {
+            if value.is_empty() && !placed {
                 continue;
             }
             if value.is_empty() {
@@ -485,7 +495,7 @@ impl<'a> Frame<'a> {
                 continue;
             }
             empty = 0;
-            if !text.is_empty() || (n > 0 && named) {
+            if !text.is_empty() || (n > 0 && placed) {
                 text.push_str(if pairs && !text.ends_with(':') {
                     ": "
                 } else if pairs {
@@ -906,7 +916,7 @@ impl<'a> Frame<'a> {
                     (head.as_str(), maker.size - taken)
                 };
                 maker
-                    .cell_parts(value, room)
+                    .cell_parts(value, sheet.plain(cell).trim(), room)
                     .into_iter()
                     .map(|v| {
                         let text = if head.is_empty() {
@@ -959,7 +969,7 @@ impl<'a> Frame<'a> {
                     self.program(maker, &mut packet, std::iter::once(cell), over);
                 }
                 if parts > 1 {
-                    packet.part = Some(piece);
+                    packet.part = Some(self.book.untagged(piece));
                     // Parts of one text stay apart, as their evidence is the same cell.
                     packet.cost.1 = maker.budget;
                 }
@@ -1079,7 +1089,9 @@ impl<'a> Frame<'a> {
             evidence,
             sheet: Some(sheet.clone()),
             cells,
-            names: group.iter().map(|&i| table.name(i, NAME)).collect(),
+            names: (group.iter())
+                .map(|&i| self.book.untagged(table.name(i, NAME)))
+                .collect(),
             data,
             nodes,
             ..Default::default()
@@ -1118,7 +1130,7 @@ impl<'a> Frame<'a> {
         if let Some(&(i, key)) = row.cells.first()
             && i < table.labels
             && row.cells.len() > 1
-            && sheet.shown(key).len() <= REPEAT
+            && sheet.plain(key).len() <= REPEAT
         {
             head.push_str(" › ");
             head.push_str(&flat(sheet.shown(key)));
@@ -1157,7 +1169,7 @@ impl<'a> Frame<'a> {
                 metadata = 0;
             }
             if cost > room || 3 * cost + 2 * taken + fields > maker.budget {
-                let pieces = maker.cell_parts(value, room - named);
+                let pieces = maker.cell_parts(value, sheet.plain(cell).trim(), room - named);
                 let count = pieces.len();
                 ready.extend(pieces.into_iter().enumerate().map(|(n, piece)| {
                     let part = Some((piece.to_owned(), n + 1, count));
@@ -1215,7 +1227,7 @@ impl<'a> Frame<'a> {
             if let Some((piece, n, count)) = part {
                 packet.evidence[0]["part"] = json!(n);
                 packet.evidence[0]["parts"] = json!(count);
-                packet.part = Some(piece);
+                packet.part = Some(self.book.untagged(piece));
             }
             if again {
                 packet.program = None;

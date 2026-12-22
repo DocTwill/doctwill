@@ -584,6 +584,8 @@ def _furniture(graph):
     for b in graph.blocks:
         if b.text and b.source.get("page") is not None:
             pages.setdefault(b.source["page"], []).append(b)
+    if len(pages) < 3:
+        return set()
     seen = {}
     for page, blocks in pages.items():
         lettered = [i for i, b in enumerate(blocks) if any(c.isalpha() for c in b.text)]
@@ -593,8 +595,9 @@ def _furniture(graph):
             above = bool(lettered) and lettered[0] < i
             below = bool(lettered) and lettered[-1] > i
             place = "head" if below and not above else "foot" if above and not below else ""
-            numbers = [int(n) for n in re.findall(r"\d+", _clean(b.text))]
-            seen.setdefault(_shape(b.text), {}).setdefault(page, (numbers, place))
+            parts = re.split(r"(\d+)", _clean(b.text))
+            shape, numbers = tuple(parts[::2]), [int(n) for n in parts[1::2]]
+            seen.setdefault(shape, {}).setdefault(page, (numbers, place))
     out = set()
     for shape, found in seen.items():
         if len(found) < 3:
@@ -713,7 +716,16 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
                 view = _without_furniture(view, _ancestors(original, c.block_ids), furniture)
         result.append(
             GraphChunk(
-                c.text, c.block_ids, c.sources, c.parent, c.index, view, refs, rows=c.rows, places=c.places
+                c.text,
+                c.block_ids,
+                c.sources,
+                c.parent,
+                c.index,
+                view,
+                refs,
+                rows=c.rows,
+                columns=c.columns,
+                places=c.places,
             )
         )
     return result

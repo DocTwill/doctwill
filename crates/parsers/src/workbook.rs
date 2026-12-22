@@ -131,6 +131,7 @@ pub(crate) fn describe(
     measure: &dyn Fn(&str) -> usize,
 ) -> Result<Workbook> {
     let mut maker = Maker::new(size, measure);
+    maker.tagged = book.tagged;
     let mut structured = structured::Tables::default();
     let marks = marks::read(&book, bytes, &mut structured);
     let sheets = book.sheets.iter().zip(&marks);
@@ -229,7 +230,11 @@ pub(crate) fn describe(
         &queries,
     );
     maker.finish();
-    if document.metadata.fields.contains_key("package_recovered") {
+    let fields = &document.metadata.fields;
+    if ["package_recovered", "incomplete"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+    {
         for packet in &mut maker.packets {
             packet.limitations.push("partial document".into());
         }

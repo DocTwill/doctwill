@@ -5,7 +5,7 @@
 //! The amounts in the cells of a table do the same. Only marks whose role is proved by their own
 //! syntax are dropped, and amounts only where they fill a cell. Code, JSON, logs, formulas and
 //! everything unrecognized come back unchanged.
-use doctwill_core::{is_amount, scripts};
+use doctwill_core::{is_amount, is_covered, scripts, signs};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -16,9 +16,9 @@ pub(super) const GAP: &str = "  ";
 ///
 /// - Markdown table rows become their cells. Rule rows and empty cells are dropped, and the
 ///   escapes a table needs (`\|`, `&lt;`, `<br>`) are undone.
-/// - A cell that only holds an amount or a dash is dropped. The names of the columns stay, and so
-///   do years, dates, codes such as `007` and a whole number that opens a row. A passage that has
-///   nothing else keeps its amounts.
+/// - A cell that only holds an amount or a dash is dropped, and so is `←` or `↑`, the sign that a
+///   merged cell covers it. The names of the columns stay, and so do years, dates, codes such as
+///   `007` and a whole number that opens a row. A passage that has nothing else keeps its amounts.
 /// - The flat `<tr>` rows DocTwill writes for merged tables are treated the same way.
 /// - Paired `**strong**` marks are dropped where no formula or path could use them.
 /// - Raised and lowered text stands as people type it: `m2`, `CO2`, but `10^3` and `1,234^2`, as a
@@ -447,8 +447,7 @@ pub(super) fn plain(text: &str) -> String {
 pub(super) fn escape(text: &str) -> String {
     let text = scripts::untagged(text);
     let text = text.replace('\\', "\\\\").replace('|', "\\|");
-    let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    scripts::tagged(&text).into_owned()
+    scripts::tagged(&signs::escaped(&text)).into_owned()
 }
 
 /// A line of prose.
@@ -458,10 +457,10 @@ pub(super) fn line(text: &str) -> String {
     out
 }
 
-/// Appends a cell, and tells whether it is filled.
+/// Appends a cell, and tells whether it is filled. The sign that a merged cell covers it is no text.
 fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], keep: Keep) -> bool {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() || is_covered(text) {
         return false;
     }
     let end = out.len();
@@ -488,9 +487,9 @@ fn frame(line: &str) -> bool {
 }
 
 /// Appends the cells of one `<tr>` line, which can lack its start or end where `cut` allows it.
-/// Returns false for any other markup. Cell text is escaped, so a bare `<` or `>` can only
-/// belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left out adds
-/// nothing.
+/// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
+/// can only belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left
+/// out adds nothing.
 fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
@@ -509,6 +508,12 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
     let mut at = 0;
     let mut from = 0;
     while let Some(open) = line[at..].find('<').map(|i| at + i) {
+        let after = line.as_bytes().get(open + 1);
+        if after.is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'/') {
+            // `p < 0.05`
+            at = open + 1;
+            continue;
+        }
         let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
             // The end of the passage cuts this tag.
             cell(out, start, &line[from..open], HTML, keep(filled));
@@ -521,7 +526,7 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
             let mut text = &line[from..open];
             if from == 0
                 && let Some((cut, rest)) = text.split_once('>')
-                && !cut.contains('<')
+                && ends_tag(cut)
             {
                 // The passage begins inside a tag.
                 text = rest;
@@ -536,6 +541,16 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
 
 /// The tags of the text of a cell.
 const INSIDE: [&str; 5] = ["<br>", "<sup>", "</sup>", "<sub>", "</sub>"];
+
+/// Whether a text before a `>` can be what a cut leaves of a tag: `d`, `/td`, `colspan="3"`.
+fn ends_tag(text: &str) -> bool {
+    let spans = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =\"".contains(&b);
+    let name = text.strip_prefix('/').unwrap_or(text);
+    matches!(
+        name,
+        "d" | "h" | "r" | "td" | "th" | "tr" | "br" | "sup" | "sub"
+    ) || text.ends_with('"') && text.bytes().all(spans)
+}
 
 fn tag(name: &str) -> bool {
     let cell = name.strip_prefix("td").or(name.strip_prefix("th"));

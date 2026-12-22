@@ -53,6 +53,10 @@ _FORMATS = {".xlsx": "xlsx", ".xlsm": "xlsm", ".xls": "xls", ".csv": "csv", ".ts
 # Templates and add-ins are workbooks with another ending.
 _FORMATS |= {".xltx": "xlsx", ".xltm": "xlsm", ".xlam": "xlsm", ".xlt": "xls", ".xla": "xls"}
 _ZIP, _OLE2 = b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+# What else a file with the name of a workbook can be: text in fields, and markup with tables in it.
+_FIELDS, _MARKUP = ("csv", "tsv", "txt", "md"), ("html", "eml", "xml")
+_SHEETS_2003 = b"urn:schemas-microsoft-com:office:spreadsheet"
+_HEAD = 64 << 10  # bytes that tell the format
 _ENCRYPTED = "EncryptedPackage".encode("utf-16-le")
 _MAX_SAMPLES = 1_000  # formulas without a stored value listed per sheet
 _MAX_FORMULA = 8_192  # characters, Excel's own limit
@@ -72,8 +76,9 @@ def read_workbook(
     Args:
         source: a path, a binary file object (seekable or not) or the file's bytes. Formats: ``.xlsx``,
             ``.xlsm``, ``.xls`` (Excel 2 to 2003), their templates and add-ins (``.xltx``, ``.xltm``,
-            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The format comes from the extension of
-            the path, of ``filename`` or of the stream's ``name``, else from the content.
+            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The content decides, not the extension:
+            a web page, a web archive, Excel 2003 XML or plain text named ``.xls`` is read as what it is,
+            and :attr:`Workbook.format` tells it. Only text named ``.csv`` or ``.tsv`` is always read as such.
         limits: bounds on the work the file may cause (:class:`WorkbookLimits`; its defaults when None).
         include_formulas: expose worksheet formulas by cell address, including cached ones.
         filename: the file's name, when ``source`` is a stream or bytes.
@@ -99,7 +104,7 @@ def read_workbook(
     state = _State()
     closers: list[Callable[[], None]] = []
     try:
-        stream, fmt, stem = _open(source, filename, limits, closers)
+        stream, fmt, stem = _open(source, filename, limits, closers, xls_engine == "libreoffice")
         if fmt == "encrypted":
             from doctwill._native import DocumentError, LimitError, _excel_package
 
@@ -121,7 +126,7 @@ def read_workbook(
             clock.check()
         unseen = dict
         notices = ()
-        if fmt in ("csv", "tsv"):
+        if fmt in _FIELDS:
             sheets = _DelimitedBook(stream, fmt, stem, limits, clock, state).read()
         else:
             sheets = damage = None
@@ -134,19 +139,17 @@ def read_workbook(
                 sheets, cells = sheets
                 unseen = cells.copy
             else:
-                centered = ()
                 if fmt == "xls" and xls_engine == "libreoffice":
                     stream = _from_xls(stream, clock, closers)
-                elif fmt == "xls":
+                elif fmt == "xls" or fmt in _MARKUP:
                     try:
-                        stream, centered, notices = _from_records(stream, limits, clock, include_formulas)
+                        stream, notices = _packaged(stream, fmt, stem, limits, clock, include_formulas)
                     except InvalidWorkbookError as exc:
                         raise damage or exc from None
 
                 def scan(source):
                     book = _XlsxBook(source, limits, clock, state)
                     book.include_formulas = include_formulas
-                    book.centered = centered
                     closers.append(book.close)
                     return book, book.read()
 
@@ -155,7 +158,7 @@ def read_workbook(
                 except InvalidWorkbookError:
                     from doctwill._native import DocumentError, LimitError, _recover_package
 
-                    if fmt == "xls" or stream.seek(0, 2) > 64 << 20:
+                    if fmt not in ("xlsx", "xlsm") or stream.seek(0, 2) > 64 << 20:
                         raise
                     clock.check()
                     stream.seek(0)
@@ -197,8 +200,9 @@ class _State:
 # --------------------------------------------------------------------------- opening the source
 
 
-def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers: list):
-    """``(seekable binary stream, format, name without extension)``."""
+def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers: list, converted: bool):
+    """``(seekable binary stream, format, name without extension)``. ``converted``: LibreOffice gets what
+    is named ``.xls``, whatever it holds."""
     if isinstance(source, (str, os.PathLike)):
         path = Path(source)
         name = Path(filename or path.name)
@@ -210,7 +214,7 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
             )
         stream = open(path, "rb")  # noqa: SIM115 - owned by the workbook until close()
         closers.append(stream.close)
-        return stream, _checked(stream, fmt), name.stem
+        return stream, _checked(stream, fmt, name, converted), name.stem
     if isinstance(source, (bytes, bytearray, memoryview)):
         stream = io.BytesIO(bytes(source))
     elif isinstance(source, io.TextIOBase) or not hasattr(source, "read"):
@@ -223,8 +227,8 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
     name = filename or getattr(source, "name", None)
     name = Path(name) if isinstance(name, str) else None
     fmt = _FORMATS.get(name.suffix.lower()) if name is not None else None
-    fmt = fmt or _sniff(stream)
-    return stream, _checked(stream, fmt), (name.stem if name is not None else "Sheet1")
+    fmt = _sniff(stream) if fmt is None else _checked(stream, fmt, name, converted)
+    return stream, fmt, (name.stem if name is not None else "Sheet1")
 
 
 def _spooled(stream, limits: WorkbookLimits):
@@ -248,38 +252,65 @@ def _spooled(stream, limits: WorkbookLimits):
     return copy
 
 
-def _sniff(stream) -> str:
+def _head(stream) -> bytes:
     stream.seek(0)
-    head = stream.read(8)
+    head = stream.read(_HEAD)
+    stream.seek(0)
+    return head
+
+
+def _signed(stream, head: bytes, fmt: str | None) -> str | None:
+    """The format of a workbook that its first bytes tell, else None: an .xls named .xlsx is read as .xls, an
+    .xlsx named .xls as .xlsx. A password-protected one is ``encrypted``."""
     if head.startswith(_ZIP):
-        return "xlsx"
-    if head == _OLE2:
-        return "xls"
+        return fmt if fmt in ("xlsx", "xlsm") else "xlsx"
+    if not head.startswith(_OLE2):
+        return None
+    start = stream.read(1 << 20)
+    stream.seek(max(0, stream.seek(0, 2) - (1 << 16)))
+    encrypted = _ENCRYPTED in start or _ENCRYPTED in stream.read()
     stream.seek(0)
-    line = stream.read(1 << 16).split(b"\n", 1)[0]
+    return "encrypted" if encrypted else "xls"
+
+
+def _markup(found: str, head: bytes) -> bool:
+    """Whether this is markup that can hold tables. Of XML only the one of Excel 2003 does."""
+    return found in _MARKUP and (found != "xml" or _SHEETS_2003 in head.replace(b"\0", b""))
+
+
+def _sniff(stream) -> str:
+    """The format of a file without a name that tells one. What looks like nothing else is text in fields."""
+    from doctwill._native import DocumentError, route
+
+    head = _head(stream)
+    if signed := _signed(stream, head, None):
+        return signed
+    with suppress(DocumentError, UnsupportedFormatError):
+        found, _ = route("", head)
+        if found == "xls" or _markup(found, head):
+            return found
+    line = head.split(b"\n", 1)[0]
     return "tsv" if line.count(b"\t") > max(line.count(b","), line.count(b";")) else "csv"
 
 
-def _checked(stream, fmt: str) -> str:
-    """The format the content has: an .xls named .xlsx is read as .xls, an .xlsx named .xls as .xlsx; a
-    password-protected workbook is refused."""
-    if fmt in ("csv", "tsv"):
+def _checked(stream, fmt: str, name: Path, converted: bool) -> str:
+    """The format that the content has, by the rules of ``load()``. Programs on the web give the name ``.xls`` to
+    whatever Excel opens."""
+    from doctwill._native import DocumentError, route
+
+    head = _head(stream)
+    if signed := _signed(stream, head, fmt):
+        return signed
+    if fmt in ("csv", "tsv") or converted and fmt == "xls":
         return fmt
-    stream.seek(0)
-    head = stream.read(8)
-    if head == _OLE2:
-        stream.seek(0)
-        start = stream.read(1 << 20)
-        stream.seek(max(0, stream.seek(0, 2) - (1 << 16)))
-        if _ENCRYPTED in start or _ENCRYPTED in stream.read():
-            return "encrypted"
-        fmt = "xls"
-    elif head.startswith(_ZIP):
-        fmt = "xlsx" if fmt == "xls" else fmt
-    elif fmt != "xls":
-        raise InvalidWorkbookError(f"not an .{fmt} file")
-    stream.seek(0)
-    return fmt
+    try:
+        found, notice = route(name.name, head)
+    except (DocumentError, UnsupportedFormatError) as exc:
+        raise InvalidWorkbookError(str(exc)) from exc
+    if found in _FIELDS or found == "xls" or _markup(found, head):
+        return found
+    what = (notice or "").rpartition(": read as")[0]
+    raise InvalidWorkbookError(what or f"not an .{fmt} file")
 
 
 def _whole(stream, limits: WorkbookLimits, clock: Clock) -> bytes:
@@ -296,9 +327,10 @@ def _whole(stream, limits: WorkbookLimits, clock: Clock) -> bytes:
     return data.getvalue()
 
 
-def _from_records(stream, limits: WorkbookLimits, clock: Clock, include_formulas: bool):
-    """``(package, centred cells of each sheet, warnings)``: a legacy workbook, written as .xlsx in memory."""
-    from doctwill._native import DocumentError, LimitError, xls_package
+def _packaged(stream, fmt: str, name: str, limits: WorkbookLimits, clock: Clock, include_formulas: bool):
+    """``(package, centred cells of each sheet, warnings)``: a workbook of Excel 2 to 2003, or one that is markup,
+    written as .xlsx in memory."""
+    from doctwill._native import DocumentError, LimitError, text_package, xls_package
 
     caps = (
         limits.max_sheets,
@@ -307,17 +339,19 @@ def _from_records(stream, limits: WorkbookLimits, clock: Clock, include_formulas
         limits.max_annotations,
         limits.max_total_bytes,
     )
+    caps = [min(int(cap), 1 << 62) for cap in caps]
     data = _whole(stream, limits, clock)
     try:
-        package, centered, warnings = xls_package(
-            data, [min(int(cap), 1 << 62) for cap in caps], include_formulas
-        )
+        if fmt == "xls":
+            package, warnings = xls_package(data, caps, include_formulas)
+        else:
+            package, warnings = text_package(data, caps, include_formulas, fmt, name)
     except LimitError as exc:
         raise WorkbookLimitError(*exc.args) from exc
     except (DocumentError, OSError) as exc:  # what is read lies in memory, so an OSError is damage too
         raise InvalidWorkbookError(str(exc)) from exc
     clock.check()
-    return io.BytesIO(package), centered, tuple(warnings)
+    return io.BytesIO(package), tuple(warnings)
 
 
 def _from_xls(stream, clock: Clock, closers: list):
@@ -393,8 +427,6 @@ class _Cursor:
 
 class _SheetSource:
     """Reads a sheet's rows: ``(number, hidden, columns, values, {column: formula} or None)``."""
-
-    centered: set[tuple[int, int]] | None = None
 
     def __init__(self, limits: WorkbookLimits):
         self.limits = limits
@@ -581,7 +613,7 @@ def _make_tables(
     labels: dict[tuple[int, int], str] = {}
     tables = []
     for plan in plans:
-        names = _names(plan, found, source.centered)
+        names = _names(plan, found)
         for row in plan.header_rows:
             for column in range(plan.low, plan.high + 1):
                 if (row, column) in found:
@@ -638,7 +670,7 @@ def _column(name: str, column: int, kind: str, hint: str | None):
     return Column(name, get_column_letter(column), column, kind, hint)
 
 
-def _names(plan: TablePlan, found, centered=None) -> list[str]:
+def _names(plan: TablePlan, found) -> list[str]:
     """Column names: the header rows' texts, top-down, joined with ``/``; unique."""
     covering: dict[tuple[int, int], tuple[int, int]] = {}
     for merge in plan.header_merges:
@@ -646,19 +678,6 @@ def _names(plan: TablePlan, found, centered=None) -> list[str]:
             if merge.first_row <= row <= merge.last_row:
                 for column in range(max(plan.low, merge.first_column), min(plan.high, merge.last_column) + 1):
                     covering[(row, column)] = (merge.first_row, merge.first_column)
-    if centered:
-        # Center Across Selection affects header context only. A blank
-        # data cell under the same alignment must still be blank.
-        for row in plan.header_rows:
-            origin = None
-            for column in range(plan.low, plan.high + 1):
-                cell = (row, column)
-                if cell not in centered or cell in covering:
-                    origin = None
-                elif cell in found:
-                    origin = cell
-                elif origin is not None:
-                    covering[cell] = origin
     names: list[str] = []
     used: set[str] = set()
     following: dict[str, int] = {}  # the next suffix to try for a repeated name
@@ -693,7 +712,6 @@ class _BiffSheet(_SheetSource):
         super().__init__(limits)
         self.sheet = sheet
         self.hidden = set(sheet.hidden_rows)
-        self.centered = set(sheet.centered)
         self.formats = formats
         self.cells = CellReader(None, formats, date1904)
 
@@ -751,7 +769,7 @@ class _BiffSheet(_SheetSource):
             raise WorkbookLimitError("max_columns", self.limits.max_columns)
         merges = self.sheet.merges
         budget.add("merges", len(merges), "max_merges")
-        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.centered)
+        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.sheet.across)
         tables, _ = _make_tables(
             self.sheet.name,
             grid,
@@ -898,7 +916,6 @@ class _XlsxBook:
         self.cells: CellReader | None = None
         self._sources: list[_SheetSource] = []
         self.include_formulas = False
-        self.centered: Sequence[Sequence[tuple[int, int]]] = ()
 
     def close(self) -> None:
         for source in self._sources:
@@ -986,7 +1003,7 @@ class _XlsxBook:
         formulas = {}
         kind, pictures = self.cells.kind, self.cells.pictures
         with self.package.open(part) as stream:
-            xml = SheetXml(stream, part, clock, limits)
+            xml = SheetXml(stream, part, clock, limits, self.styles.centered)
             for number, hidden, codes, cells in xml.scan(self._shared_kinds, self._temporal):
                 if hidden:
                     hidden_rows.append(number)
@@ -1014,8 +1031,7 @@ class _XlsxBook:
         if len(used) > limits.max_columns:
             raise WorkbookLimitError("max_columns", limits.max_columns, f"sheet {name!r}")
         budget.add("merges", len(xml.merges), "max_merges")
-        centered = self.centered[index] if index < len(self.centered) else ()
-        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check, centered)
+        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check, xml.across)
         rels = self.package.relationships(part)
         links, sheet_links = self._links(xml.links, rels)
         comments, sheet_comments = self._comments(rels)
@@ -1033,7 +1049,6 @@ class _XlsxBook:
                 )
             images.append(replace(looked[picture], from_cell=reference, to_cell=reference))
         source = _XlsxSheet(self, part)
-        source.centered = set(centered)
         self._sources.append(source)
         tables, headers = _make_tables(
             name,

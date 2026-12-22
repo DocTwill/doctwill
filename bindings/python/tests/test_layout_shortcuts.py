@@ -220,3 +220,19 @@ def test_links_are_looked_for_only_where_one_can_be_left():
     assert left == [plain(text) for text in texts]
     assert _index.unlinked('[![p](/q "Q")](https://r.s) [[1]](/c)') == 'p "Q" [[1]]'
     assert sum(a != b for a, b in zip(texts, left, strict=True)) > 1000
+
+
+def test_running_heads_are_looked_for_from_the_third_page_on(monkeypatch):
+    def document(pages):
+        graph = DocumentGraph("a.pdf", "d")
+        for page in range(1, pages + 1):
+            for text in (f"**Annual report**  {page} of 9", f"Body {page * 7}", "Foot"):
+                graph.add("text", text, {"page": page})
+        return graph
+
+    assert structure._furniture(document(3)) == {("Annual report ", " of ", ""), ("Foot",)}
+    cleaned, clean = [], structure._clean
+    monkeypatch.setattr(structure, "_clean", lambda text: cleaned.append(text) or clean(text))
+    assert structure._furniture(document(2)) == set() and not cleaned
+    # One look at a text gives its words and its numbers.
+    assert structure._furniture(document(4)) and len(cleaned) == 12

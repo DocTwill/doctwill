@@ -20,6 +20,12 @@ pub(super) fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
     Some(head)
 }
 
+/// The stream with the tables of the file, which its header names.
+pub(super) fn table_name(doc: &[u8]) -> Option<&'static str> {
+    let first = word(doc, 10)? & 0x200 != 0;
+    Some(if first { "1Table" } else { "0Table" })
+}
+
 /// A FibRgFcLcb97 pair: a zero size means the offset is undefined.
 pub(super) fn part<'a>(doc: &[u8], table: &'a [u8], pair: usize) -> Option<&'a [u8]> {
     let len = long(doc, pair + 4)? as usize;
@@ -45,6 +51,10 @@ pub(super) struct Props {
     huge: Option<u32>,
     /// The font and the code of a character inserted from a symbol font.
     pub symbol: Option<(u16, u16)>,
+    /// The font of its letters.
+    pub font: Option<u16>,
+    /// There is a line below it.
+    pub underlined: bool,
     pub table: bool,
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
@@ -198,6 +208,8 @@ pub(super) fn properties(data: &[u8]) -> Option<Props> {
             0x4a30 => props.character_style = word(value, 0),
             0x2a48 => props.script = Some(value[0]),
             0x6a09 => props.symbol = word(value, 0).zip(word(value, 2)),
+            0x4a4f => props.font = word(value, 0),
+            0x2a3e => props.underlined = value[0] != 0,
             0x300a => props.title_page = value[0] != 0,
             _ => {}
         }
@@ -489,9 +501,30 @@ pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Opt
     })
 }
 
+/// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
+/// Empty where it says nothing. PAPX descriptors are 13 bytes, CHPX descriptors are single bytes.
+pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
+    let runs = page[511] as usize;
+    let offset = *page.get((runs + 1) * 4 + i * if para { 13 } else { 1 })? as usize * 2;
+    if offset == 0 {
+        return Some(&[]);
+    }
+    let mut record = page.get(offset..511)?;
+    let mut len = take(&mut record, 1)?[0] as usize;
+    if para {
+        // PapxInFkp: a leading zero introduces an even-sized
+        // GrpPrlAndIstd. Otherwise its size is 2*cw - 1.
+        len = if len == 0 {
+            take(&mut record, 1)?[0] as usize * 2
+        } else {
+            len * 2 - 1
+        };
+    }
+    take(&mut record, len)
+}
+
 impl Runs {
-    /// A PlcfBte indexes 512-byte formatting pages by file offset. PAPX
-    /// descriptors are 13 bytes, CHPX descriptors are single bytes.
+    /// A PlcfBte indexes 512-byte formatting pages by file offset.
     pub fn read(doc: &[u8], index: &[u8], data: &[u8], para: bool) -> Option<Self> {
         let mut runs = Vec::new();
         if index.is_empty() {
@@ -511,21 +544,10 @@ impl Runs {
                 if start >= end || runs.last().is_some_and(|&(_, prev, _)| prev > start) {
                     return None;
                 }
-                let offset =
-                    *page.get((count + 1) * 4 + i * if para { 13 } else { 1 })? as usize * 2;
                 let mut props = Props::default();
-                if offset != 0 {
-                    let mut record = page.get(offset..511)?;
-                    let len = take(&mut record, 1)?[0] as usize;
+                let block = record(page, i, para)?;
+                if !block.is_empty() {
                     if para {
-                        // PapxInFkp: a leading zero introduces an even-sized
-                        // GrpPrlAndIstd. Otherwise its size is 2*cw - 1.
-                        let len = if len == 0 {
-                            take(&mut record, 1)?[0] as usize * 2
-                        } else {
-                            len * 2 - 1
-                        };
-                        let block = take(&mut record, len)?;
                         props = properties(block.get(2..)?)?;
                         if let Some(at) = props.huge {
                             // sprmPHugePapx references PrcData in Data. Read
@@ -541,7 +563,7 @@ impl Runs {
                         }
                         props.style = props.style.or(word(block, 0));
                     } else {
-                        props = properties(take(&mut record, len)?)?;
+                        props = properties(block)?;
                     }
                 }
                 runs.push((start, end, props));
