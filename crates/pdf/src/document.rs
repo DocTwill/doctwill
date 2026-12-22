@@ -632,6 +632,71 @@ fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
     }
 }
 
+/// Modified by DocTwill: the letters of a page by their height, to find those
+/// that stand on the line of a piece of text.
+struct Baselines<'a> {
+    letters: &'a [TextChar],
+    /// Places of the letters, the lowest first, and their heights.
+    by_y: Vec<u32>,
+    ys: Vec<f32>,
+    /// The letters between two heights, from the left. All pieces of a line ask
+    /// for the same ones, also where a raised sign divides it, so each line is
+    /// put in order once.
+    lines: HashMap<(usize, usize), Vec<&'a TextChar>>,
+    /// Letters in `lines`. Those of one height stand in one line only, but lines
+    /// of several heights can share letters.
+    kept: usize,
+}
+
+impl<'a> Baselines<'a> {
+    /// How many times the letters of a page can stand in the lines that stay.
+    const TIMES: usize = 8;
+
+    fn new(letters: &'a [TextChar], slanted: bool) -> Self {
+        let mut by_y: Vec<u32> = (0..letters.len() as u32).collect();
+        if slanted {
+            by_y.retain(|&i| !crate::layout::is_slanted(letters[i as usize].rotation_degrees));
+        }
+        let y = |i: u32| letters[i as usize].origin_y;
+        from_the_lowest(&mut by_y, y);
+        let ys = by_y.iter().map(|&i| y(i)).collect();
+        Self {
+            letters,
+            by_y,
+            ys,
+            lines: HashMap::new(),
+            kept: 0,
+        }
+    }
+
+    /// The letters at most `off` above or below `y`, from the left, those of one
+    /// place in the order of the page. Nothing stands at a height without end.
+    fn line(&mut self, y: f32, off: f32) -> &[&'a TextChar] {
+        // A difference grows with the height, also when it is rounded.
+        let from = self.ys.partition_point(|&at| at - y < -off);
+        let to = self.ys.partition_point(|&at| at - y <= off);
+        if from >= to || !y.is_finite() {
+            return &[];
+        }
+        if !self.lines.contains_key(&(from, to)) {
+            if self.kept > Self::TIMES * self.ys.len() {
+                self.lines.clear();
+                self.kept = 0;
+            }
+            let letters = self.letters;
+            let x = |i: u32| letters[i as usize].origin_x;
+            let mut order = self.by_y[from..to].to_vec();
+            order.sort_unstable_by(|&a, &b| {
+                crate::utils::safe_float_cmp(x(a), x(b)).then(a.cmp(&b))
+            });
+            let line = order.iter().map(|&i| &letters[i as usize]).collect();
+            self.lines.insert((from, to), line);
+            self.kept += to - from;
+        }
+        &self.lines[&(from, to)]
+    }
+}
+
 /// Modified by DocTwill: whether content can draw a picture, by its name or
 /// inline. An operator cannot be there without its letters, and most pages of
 /// text have neither. Those are not parsed to look for pictures.
@@ -12541,22 +12606,7 @@ impl PdfDocument {
             _ => return,
         };
 
-        // Baseline index: char positions ordered by `origin_y`, so each span's
-        // baseline slice is a binary-searched range rather than a linear scan
-        // over every glyph on the page (that scan made this pass
-        // O(spans x chars) — the dominant per-page cost on long documents).
-        let mut by_y: Vec<u32> = (0..accurate.len() as u32).collect();
-        if slanted {
-            by_y.retain(|&i| !crate::layout::is_slanted(accurate[i as usize].rotation_degrees));
-        }
-        from_the_lowest(&mut by_y, |i| accurate[i as usize].origin_y);
-        let ys: Vec<f32> = by_y
-            .iter()
-            .map(|&i| accurate[i as usize].origin_y)
-            .collect();
-        // Equal baselines are disjoint runs. Sort each once even if
-        // thousands of vertical columns revisit it, one glyph at a time.
-        let mut lines: HashMap<usize, Vec<&TextChar>> = HashMap::new();
+        let mut baselines = Baselines::new(&accurate, slanted);
 
         for i in 0..spans.len() {
             let (before, after) = spans.split_at_mut(i + 1);
@@ -12588,36 +12638,7 @@ impl PdfDocument {
 
             // Accurate chars sharing this span's baseline, left-to-right.
             let baseline_tol = 0.6 * span.font_size.max(1.0);
-            // Chars sharing this span's baseline, left-to-right. The y-sorted
-            // index brackets a candidate range; the exact `abs()` predicate then
-            // selects from it, so the result matches a full linear scan even
-            // where the bracket arithmetic rounds differently. The widened
-            // bracket keeps that range a superset. Ordering by
-            // (origin_x, source index) reproduces the previous stable
-            // filter-then-sort: ties on origin_x keep their `accurate` order.
-            let bracket = baseline_tol + baseline_tol.abs() * 1e-6 + f32::EPSILON;
-            let lo = ys.partition_point(|&y| y < span.bbox.y - bracket);
-            let hi = ys.partition_point(|&y| y <= span.bbox.y + bracket);
-            if lo == hi {
-                continue;
-            }
-            let mut separate = Vec::new();
-            let line = if ys[lo] == ys[hi - 1] && (ys[lo] - span.bbox.y).abs() <= baseline_tol {
-                lines.entry(lo).or_default()
-            } else {
-                &mut separate
-            };
-            if line.is_empty() {
-                let mut idx: Vec<_> = (lo..hi)
-                    .filter(|&p| (ys[p] - span.bbox.y).abs() <= baseline_tol)
-                    .map(|p| by_y[p])
-                    .collect();
-                let x = |p: u32| accurate[p as usize].origin_x;
-                idx.sort_unstable_by(|&a, &b| {
-                    crate::utils::safe_float_cmp(x(a), x(b)).then(a.cmp(&b))
-                });
-                line.extend(idx.into_iter().map(|p| &accurate[p as usize]));
-            }
+            let line = baselines.line(span.bbox.y, baseline_tol);
             if line.is_empty() {
                 continue;
             }
@@ -22886,6 +22907,77 @@ mod header_pass_tests {
             &[1.0, 2.0, 3.0],
         ] {
             sorted(ys);
+        }
+    }
+
+    /// Letters by their places, in the order of the page.
+    fn letters(places: impl IntoIterator<Item = (f32, f32)>) -> Vec<TextChar> {
+        let letter = |(origin_x, origin_y)| TextChar {
+            origin_x,
+            origin_y,
+            ..TextChar::default()
+        };
+        places.into_iter().map(letter).collect()
+    }
+
+    #[test]
+    fn the_letters_of_a_line_are_put_in_order_once() {
+        // A line of 2,000 letters with a raised sign behind each fourth one.
+        let of = |i: u32| (i as f32 * 5.0, if i % 5 == 4 { 704.0 } else { 700.0 });
+        let line = letters((0..2500).map(of));
+        let mut found = Baselines::new(&line, false);
+        for _ in 0..500 {
+            assert_eq!(found.line(700.0, 7.2).len(), 2500);
+            assert_eq!(found.line(704.0, 3.6).len(), 500);
+        }
+        assert_eq!((found.lines.len(), found.kept), (2, 3000));
+
+        // A step down for each letter: every piece has another line, and only a
+        // part of them stays.
+        let steps = letters((0..2000).map(|i| (i as f32 * 5.0, 700.0 - i as f32 * 0.01)));
+        let mut found = Baselines::new(&steps, false);
+        for letter in &steps {
+            assert!(found.line(letter.origin_y, 4.8).len() > 400);
+            let held: usize = found.lines.values().map(Vec::len).sum();
+            assert_eq!(held, found.kept);
+            assert!(held <= (Baselines::TIMES + 1) * steps.len());
+        }
+    }
+
+    #[test]
+    fn a_line_has_the_letters_near_its_height_from_the_left() {
+        let mut seed = 1u32;
+        let mut next = |most: u32| {
+            seed = seed.wrapping_mul(48_271) % 0x7fff_ffff;
+            seed % most
+        };
+        let mut place = |_| (next(40) as f32 * 2.5, 700.0 - next(90) as f32 * 0.7);
+        let mut page = letters((0..600).map(&mut place));
+        for (letter, y) in page
+            .iter_mut()
+            .zip([f32::NAN, f32::INFINITY, -f32::INFINITY, -0.0, 0.0])
+        {
+            letter.origin_y = y;
+        }
+        page[7].origin_x = f32::NAN;
+        page[8].rotation_degrees = 30.0;
+        for slanted in [false, true] {
+            let mut found = Baselines::new(&page, slanted);
+            for (i, letter) in page.iter().enumerate() {
+                for off in [0.6, 0.7, 1.4, 7.2, f32::INFINITY] {
+                    let y = letter.origin_y + [0.0, 0.7, -0.35][i % 3];
+                    let mut expected: Vec<&TextChar> = page
+                        .iter()
+                        .filter(|c| !(slanted && crate::layout::is_slanted(c.rotation_degrees)))
+                        .filter(|c| y.is_finite() && (c.origin_y - y).abs() <= off)
+                        .collect();
+                    expected.sort_by(|a, b| crate::utils::safe_float_cmp(a.origin_x, b.origin_x));
+                    let line = found.line(y, off);
+                    let same = |(a, b): (&&TextChar, &&TextChar)| std::ptr::eq(*a, *b);
+                    assert_eq!(line.len(), expected.len(), "{y} {off}");
+                    assert!(line.iter().zip(&expected).all(same), "{y} {off}");
+                }
+            }
         }
     }
 
