@@ -3,6 +3,7 @@ use super::{arrange, clean_key, columns, covers::Edges, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
 use doctwill_pdf::{
+    extractors::forms::{ends_in_box, has_box},
     geometry::Rect,
     layout::TextSpan,
     pipeline::{
@@ -255,7 +256,7 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
         return false;
     }
     let (last, first) = (a.last(), b.first());
-    if b.bullet() || b.item || a.bold != b.bold {
+    if b.bullet() || b.item || a.bold != b.bold || ends_in_box(last) {
         return false;
     }
     let lower = first
@@ -439,6 +440,7 @@ fn title(text: &str, large: bool) -> bool {
         && !text.starts_with(|c: char| c.is_ascii_digit() || "+-$€£¥%<>=".contains(c))
         && !text.ends_with(['-', ','])
         && !text.contains("....")
+        && !has_box(text)
         && !(words >= 5 && first.is_some_and(char::is_lowercase))
         && !text
             .as_bytes()
