@@ -91,6 +91,7 @@ PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side 
 - Of 323 made-up files with hidden words, 36 still give one: 9 did so in 0.3.1, and 27 do so through drawings that are read for the first time. In 25 of these 27, LibreOffice shows the word on its page too.
 - In XLSX and XLSM tables with long names, a word search over `records()` finds the right place among the first five for 77 % of the values, and did for 84 % before; over the search units it is 73 %, up from 53 %.
 - The passages of macros and of Power Query queries can print the path of a local file, and such a path can hold a person's name. Look at them before you share an index.
+- In a table with merged cells, the passages of `ingest()` say the title of a group of rows before every row of the group, not once. Such passages are up to twice as long, and a search result holds fewer rows. This concerns about one in twenty Word files and one in thirty PDFs.
 - A table with upright rules only can still come with all its rows in one, mostly where the file paints it column by column.
 - A slide whose stored bytes are damaged still costs the whole deck, and a sheet whose content is no XML the whole workbook. With other damage the rest of the file is read, with a warning.
 - A deck that shows one large picture on hundreds of slides can end in a `LimitError` with `extract_images=True`.
