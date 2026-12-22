@@ -19,6 +19,8 @@ _SUB = re.compile(
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
+# Leaders of a list of contents, and three numbers in a row.
+_LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 _TEXT = {"normal", "text", "paragraph", "heading", "title", "section"}
 _ANCHORS = {"heading", "sheet", "grid"}
 _BOUND = {
@@ -43,7 +45,9 @@ def _scope(b):
 
 
 def _clean(text):
-    return " ".join(_MARKUP.sub("", text).split())
+    if "**" in text or "__" in text or text.startswith("#"):
+        text = _MARKUP.sub("", text)
+    return " ".join(text.split())
 
 
 def _height(b):
@@ -79,10 +83,8 @@ def _candidates(graph):
         text = _clean(b.text)
         if not 2 <= len(text) <= 150 or not any(c.isalpha() for c in text):
             continue
-        if "|" in text or re.search(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}", text):
-            continue
         level = _numbering(text)
-        bold = b.text.strip().startswith("**") and b.text.strip().endswith("**")
+        bold = "**" in b.text and b.text.strip().startswith("**") and b.text.strip().endswith("**")
         capitals = text.isupper() and sum(v.isalpha() for v in text) >= 5
         large = body > 0 and _height(b) >= body * 1.25 and "\n" not in b.text
         if not (level or bold or capitals or large or b.kind == "heading"):
@@ -90,6 +92,9 @@ def _candidates(graph):
         if not level and (
             len(text) > 112 or text.endswith((".", ",", "。", "；", ";")) or len(text.split()) > 14
         ):
+            continue
+        # The slowest question comes last, for the few lines that are left.
+        if "|" in text or _LISTED.search(text):
             continue
         if b.kind == "heading":
             reason = "native"
