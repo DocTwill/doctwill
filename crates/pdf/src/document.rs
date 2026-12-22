@@ -19256,7 +19256,7 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
-            .filter(|t| !bars_deny(t, input_spans, &bars))
+            .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
             .collect();
 
         if raw_count != tables.len() {
@@ -19415,7 +19415,7 @@ impl PdfDocument {
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
                 .filter(|t| !listed(t))
-                .filter(|t| !bars_deny(t, input_spans, &bars))
+                .filter(|t| !bars_deny(t, input_spans, &bars) && (ruled || !cuts_at_blanks(t)))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -20818,6 +20818,36 @@ fn bars_deny(
             left > 0 && denies(cell, bar)
         })
     })
+}
+
+/// Whether most neighbouring cells of a guessed table stand only a blank apart: then its
+/// columns are the words of lines of text, as in "Telefon: +49 40 5544" below each other.
+///
+/// Modified by DocTwill: this function is new.
+fn cuts_at_blanks(table: &crate::structure::Table) -> bool {
+    let (mut pairs, mut cut) = (0, 0);
+    for row in &table.rows {
+        let filled = row.cells.iter().filter(|cell| !cell.spans.is_empty());
+        for (left, right) in filled.clone().zip(filled.skip(1)) {
+            let last = left
+                .spans
+                .iter()
+                .max_by(|a, b| a.bbox.right().total_cmp(&b.bbox.right()));
+            let first = right
+                .spans
+                .iter()
+                .min_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+            if let (Some(last), Some(first)) = (last, first) {
+                let size = last.font_size.max(first.font_size);
+                pairs += 1;
+                cut += usize::from(
+                    (last.bbox.y - first.bbox.y).abs() <= 0.3 * size
+                        && first.bbox.x - last.bbox.right() <= 0.4 * size,
+                );
+            }
+        }
+    }
+    2 * cut > pairs
 }
 
 /// Heuristic: does this candidate table actually look like wrapped prose

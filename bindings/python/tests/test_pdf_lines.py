@@ -300,3 +300,23 @@ def test_bars_that_part_the_columns_of_a_printout_stand_between_two_values(tmp_p
     cells = [[c for c in row if c] for row in cells]
     for label, values in rows:
         assert [label.replace("\\", "").strip(), *values] in cells, out
+
+
+def test_words_a_blank_apart_are_no_cells(tmp_path):
+    """The words of short lines often stand below each other."""
+    days = [
+        ("Friday 16th July:", "Ezek. 13: 1 - 16", "2 Cor. 9: 6 - end"),
+        ("Saturday 17th July:", "Ezek. 14: 1 - 11", "2 Cor. 10: 1 - 9"),
+        ("Monday 19th July:", "Ezek. 14: 12 - end", "2 Cor. 11: 1 - 15"),
+        ("Tuesday 20th July:", "Ezek. 18: 1 - 20", "2 Cor. 11: 16 - end"),
+    ]
+    content, y = text(51, 780, "Readings", b"F2", 18), 740
+    for day in days:
+        for line in day:
+            content += text(51, y, line, size=12)
+            y -= 14.4
+        y -= 12
+    out = doctwill.load(page(tmp_path / "readings.pdf", content, (595, 842))).content
+    assert "|" not in out, out
+    for day in days:
+        assert " ".join(day) in " ".join(re.sub("[#*]", "", out).split()), out
