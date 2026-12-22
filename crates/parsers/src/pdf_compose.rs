@@ -110,11 +110,16 @@ impl<'a, 'b> Line<'a, 'b> {
             let n = b.text.chars().filter(|c| c.is_alphanumeric()).count();
             count[usize::from(b.span.font_weight.is_bold())] += n;
         }
+        // The sign of an item can be larger than its text.
+        let text = match &pieces[..] {
+            [sign, text @ ..] if !text.is_empty() && columns::enumerator(&sign.text()) => text,
+            all => all,
+        };
         Self {
+            em: text.iter().map(|p| p.em).fold(0., f32::max),
             x0: pieces.iter().map(|p| p.x0).fold(f32::MAX, f32::min),
             x1: pieces.iter().map(|p| p.x1).fold(f32::MIN, f32::max),
             y: pieces[0].y,
-            em: pieces.iter().map(|p| p.em).fold(0., f32::max),
             bold: count[1] > 0 && count[0] == 0,
             chars: count[0] + count[1],
             dash: false,
@@ -2159,6 +2164,12 @@ mod tests {
             assert_eq!(tables, Vec::<Vec<Vec<String>>>::new());
             let items: Vec<_> = items.iter().map(|item| format!("- {item}")).collect();
             assert_eq!(text[1..], items, "{sign}");
+            // A sign that is larger than its text does not part the first line from the next one.
+            let mut large = spans.clone();
+            for sign in large.iter_mut().skip(1).step_by(3) {
+                (sign.font_size, sign.bbox.height) = (13., 13.);
+            }
+            assert_eq!(bodies(&large).1, text, "{sign}");
         }
     }
 
