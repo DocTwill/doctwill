@@ -106,7 +106,7 @@ impl<'a, 'b> Line<'a, 'b> {
     // A bullet stands apart from the word after it: in ◦C the circle is a degree.
     fn bullet(&self) -> bool {
         let bits = &self.pieces[0].bits;
-        bits[0].text.starts_with(|c| BULLETS.contains(c))
+        bits[0].text.starts_with(bullet)
             && bits[0].apart().unwrap_or_else(|| {
                 bits.get(1)
                     .is_none_or(|next| paint::space(&bits[0], next) == " ")
@@ -136,7 +136,12 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
     out
 }
 
-const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇";
+const BULLETS: &str = "•●○▪■□◦‣⁃►▶➢➤✓✔❖◆◇❏❑❍⚫⚪♦▸";
+
+/// The sign before an item of a list. The signs of many symbol fonts have a code for private use.
+fn bullet(c: char) -> bool {
+    BULLETS.contains(c) || matches!(c, '\u{e000}'..='\u{f8ff}')
+}
 
 // "1.", "(a)", "iv)" at the start of a line.
 fn marker(text: &str) -> bool {
@@ -587,7 +592,7 @@ impl Composer<'_> {
             }
             None => {
                 let text = paragraph(lines, Some(self.links));
-                match text.strip_prefix(|c| BULLETS.contains(c)) {
+                match text.strip_prefix(bullet) {
                     Some(rest) if lines[0].bullet() => {
                         Body::Text(format!("- {}", rest.trim_start()))
                     }
@@ -1857,6 +1862,30 @@ mod tests {
                 ["Sum", "30,941 €", "6,814 €"],
             ])
         );
+    }
+
+    #[test]
+    fn a_list_with_the_signs_of_a_symbol_font_is_no_table() {
+        let items = [
+            "All windows on the north side.",
+            "The doors to the garden.",
+            "Both gates of the yard, and the ramp.",
+            "Lamps.",
+        ];
+        // A sign for private use, and one that few fonts have.
+        for sign in ["\u{f0b7}", "\u{f0a7}", "❏"] {
+            let item = |(i, text): (usize, &&'static str)| {
+                let y = 700. - 14. * i as f32;
+                [
+                    run(sign, 72., y, 5., 2 * i),
+                    run(text, 90., y, 5., 2 * i + 1),
+                ]
+            };
+            let spans: Vec<_> = items.iter().enumerate().flat_map(item).collect();
+            let (tables, text) = bodies(&spans);
+            assert_eq!(tables, Vec::<Vec<Vec<String>>>::new());
+            assert_eq!(text, items.map(|item| format!("- {item}")));
+        }
     }
 
     #[test]
