@@ -15,6 +15,7 @@ NAMES = {
 }
 SPACES = " ".join(f'xmlns:{k}="urn:oasis:names:tc:opendocument:xmlns:{v}:1.0"' for k, v in NAMES.items())
 SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
+XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
 def load(fmt, body, styles="", common=None, **options):
@@ -545,6 +546,52 @@ def test_slide_tables_and_hidden_slides():
     assert [b["source"] for b in doc.blocks] == [{"type": "slide", "slide": n} for n in (1, 1, 1, 3)]
     assert len(doc.tables) == 1 and doc.metadata["slide_count"] == 3
     assert "<!-- slide 3 -->\n\nThree" in doc.content
+
+
+def test_the_title_of_a_slide_heads_it():
+    def frame(text, kind="", extra=""):
+        keys = f' presentation:class="{kind}"' if kind else ""
+        return f"<draw:frame{keys}{extra}><draw:text-box>{text}</draw:text-box></draw:frame>"
+
+    bullets = entries(entry("Two pumps", entries(entry("Pump A"))))
+    slides = [
+        frame(p("Pumps"), "title") + frame(bullets, "outline"),
+        # The title can stand last in the file, in lines, or in a list of its own.
+        frame(p("Shown below"), "outline") + frame(p("Late") + p("title"), "title"),
+        frame(entries(entry("Old<text:line-break/>way")), "title") + frame(p("Text")),
+        frame(p("Free text")),
+        # What the file hides or leaves empty is no title.
+        frame(p("secret"), "title", ' draw:layer="off"') + frame("<text:p/>", "title") + frame(p("Rest")),
+        frame(p("One"), "title") + frame(p("Two"), "title"),
+        frame(p(f'See <text:a {XLINK} xlink:href="https://example.org/">the plan</text:a>'), "title"),
+    ]
+    layers = (
+        '<office:master-styles><draw:layer-set><draw:layer draw:name="off" draw:display="none"/>'
+        "</draw:layer-set></office:master-styles>"
+    )
+    body = "".join(f"<draw:page>{slide}</draw:page>" for slide in slides)
+    doc = load("odp", body, common=layers)
+    assert doc.content.split("\n\n") == [
+        "## Pumps",
+        "- Two pumps\n    - Pump A",
+        "## Late title",
+        "Shown below",
+        "## Old way",
+        "Text",
+        "Free text",
+        "Rest",
+        "## One",
+        "Two",
+        "## See [the plan](https://example.org/)",
+    ]
+    headings = [b for b in doc.blocks if b["kind"] == "heading"]
+    assert [(doc.content[b["start"] : b["end"]], b["level"], b["source"]["slide"]) for b in headings] == [
+        ("## Pumps", 2, 1),
+        ("## Late title", 2, 2),
+        ("## Old way", 2, 3),
+        ("## One", 2, 6),
+        ("## See [the plan](https://example.org/)", 2, 7),
+    ]
 
 
 # Worksheets

@@ -883,7 +883,7 @@ impl<'a> Styles<'a> {
         aside: &mut Vec<Element<'a>>,
         depth: usize,
     ) -> Result<()> {
-        self.placed_lines(node, None, lines, aside, depth)
+        self.placed_lines(node, None, lines, aside, depth, false)
     }
 
     fn placed_lines(
@@ -893,12 +893,13 @@ impl<'a> Styles<'a> {
         lines: &mut Vec<String>,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<()> {
         nested(depth)?;
         match tag(node) {
             "p" | "h" => {
                 let mut inside = Vec::new();
-                let line = self.paragraph(node, &mut inside, depth + 1, false)?;
+                let line = self.paragraph(node, &mut inside, depth + 1, links)?;
                 let label = (!line.hidden).then(|| self.label(node, place)).flatten();
                 lines.push(match label {
                     // A number can be all that a cell shows.
@@ -922,7 +923,7 @@ impl<'a> Styles<'a> {
                     _ => place,
                 };
                 for (child, place) in lists::within(node, place) {
-                    self.placed_lines(child, place, lines, aside, depth + 1)?;
+                    self.placed_lines(child, place, lines, aside, depth + 1, links)?;
                 }
             }
             "table" | "note" | "annotation" => aside.push(node),
@@ -935,7 +936,7 @@ impl<'a> Styles<'a> {
             }
             _ => {
                 for child in node.children().filter(|n| n.is_element()) {
-                    self.lines(child, lines, aside, depth + 1)?;
+                    self.placed_lines(child, None, lines, aside, depth + 1, links)?;
                 }
             }
         }
@@ -1602,6 +1603,15 @@ impl<'a> Reader<'a, '_, '_, '_> {
                     out.mark("slide", self.slide);
                 }
                 self.master(out, node)?;
+                let title = self.title(out, node, depth)?;
+                let parts = node.children().filter(|n| n.is_element());
+                for child in parts.filter(|n| title != Some(*n)) {
+                    self.block(out, child, depth + 1)?;
+                }
+                if let Some(pictures) = &mut self.pictures {
+                    pictures.session.read_media(out, self.slide)?;
+                }
+                return Ok(());
             }
             "title" | "desc" if !self.styles.gone(node) => {
                 if let Some(text) = description(node) {
@@ -1624,12 +1634,55 @@ impl<'a> Reader<'a, '_, '_, '_> {
         for child in node.children().filter(|n| n.is_element()) {
             self.block(out, child, depth + 1)?;
         }
-        if tag(node) == "page"
-            && let Some(pictures) = &mut self.pictures
-        {
-            pictures.session.read_media(out, self.slide)?;
-        }
         Ok(())
+    }
+
+    /// The title of a slide heads it, wherever the file has it, as in PowerPoint files. Returns the
+    /// frame that is read with it.
+    fn title(
+        &mut self,
+        out: &mut Builder,
+        page: Element<'a>,
+        depth: usize,
+    ) -> Result<Option<Element<'a>>> {
+        let titled = |n: &Element<'a>| {
+            tag(*n) == "frame"
+                && attr(*n, "class") == Some("title")
+                && !self.styles.gone(*n)
+                && worded(*n)
+        };
+        let Some(frame) = page.children().find(titled) else {
+            return Ok(None);
+        };
+        let (mut lines, mut aside) = (Vec::new(), Vec::new());
+        for child in frame.children().filter(|n| n.is_element()) {
+            match tag(child) {
+                "text-box" => self.styles.placed_lines(
+                    child,
+                    None,
+                    &mut lines,
+                    &mut aside,
+                    depth + 1,
+                    true,
+                )?,
+                _ => aside.push(child),
+            }
+        }
+        // Old files keep a title in a list.
+        let lines = lines.iter().flat_map(|line| line.split('\n'));
+        let words: Vec<_> = lines
+            .map(|line| line.strip_prefix("- ").unwrap_or(line).trim())
+            .filter(|line| !line.is_empty())
+            .collect();
+        if !words.is_empty() {
+            let source = self.source(out);
+            let text = format!("## {}", words.join(" "));
+            out.block(&text, Kind::Heading, source, Some(2))?;
+        }
+        for node in aside {
+            self.block(out, node, depth + 1)?;
+        }
+        Ok(Some(frame))
     }
 
     /// A picture, by the part of the package that holds it or written in.
