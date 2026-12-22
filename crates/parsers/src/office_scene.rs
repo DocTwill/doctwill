@@ -11,11 +11,10 @@ use super::{
     xml::Tags,
 };
 use crate::{
-    pdf_evidence::right_to_left,
     picture_signs::{File, LEAST, Picture},
     pictures,
     sheet_media::links,
-    slide_order::{self, Frames, Thing},
+    slide_order::{self, Letters, Node, Order, Side, Thing},
     threads::Table,
 };
 use doctwill_core::{Format, Limits};
@@ -26,7 +25,6 @@ use std::{
     io::Read,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
-use unicode_normalization::char::is_combining_mark;
 
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
 /// by hand differ by less than the rest.
@@ -324,9 +322,6 @@ impl Space {
     }
 }
 
-/// The members of the slide and of each group on it, in order.
-pub(super) type Order = BTreeMap<Option<usize>, Vec<usize>>;
-
 /// What a look at a slide gives. Each shape is named by its place in the list of shapes.
 #[derive(Default)]
 pub(super) struct Look {
@@ -573,80 +568,34 @@ impl<'a> Scene<'a> {
         gone: &BTreeSet<usize>,
         size: [f64; 2],
     ) -> Option<Order> {
-        // Who reads from the right to the left finds everything as in a mirror.
-        let mirrored = match self.side {
-            Side::Left => false,
-            Side::Right => true,
-            Side::Unsure => return None,
-        };
-        let way = |[left, top, right, bottom]: [f64; 4]| match mirrored {
-            true => [size[0] - right, top, size[0] - left, bottom],
-            false => [left, top, right, bottom],
-        };
-        let mut things = together(shapes, |at| {
+        let nodes = shapes.iter().map(|shape| Node {
+            owner: shape.owner,
+            group: shape.kind == Kind::Group,
+        });
+        let nodes: Vec<Node> = nodes.collect();
+        let single = |at: usize| {
             let spot = spots[at].filter(|spot| !gone.contains(&at) && !spot.beside(size))?;
-            thing(&shapes[at], &spot, size, way(spot.sides))
-        });
-        let mut work = slide_order::WORK;
-        let mut order = Order::new();
-        for (at, shape) in shapes.iter().enumerate() {
-            if (shape.owner).is_none_or(|owner| shapes[owner].kind == Kind::Group) {
-                order.entry(shape.owner).or_default().push(at);
-            }
-        }
-        let on = |things: &[Option<Thing>], members: &[usize]| -> Vec<Thing> {
-            members.iter().filter_map(|&at| things[at]).collect()
+            thing(&shapes[at], &spot, size)
         };
-        let mut ask = |members| slide_order::frames(&on(&things, members), size, &mut work);
-        let mut wrong: Vec<_> = (order.iter())
-            .map(|(key, members)| (*key, ask(members)))
-            .filter(|(_, frames)| *frames != Frames::Agree)
-            .collect();
-        if wrong.is_empty() {
-            return None;
-        }
+        let side = self.side;
         // The frame of a text says little about its place, unless one sees the frame.
-        things = together(shapes, |at| {
-            let (shape, spot, mut thing) = (&shapes[at], spots[at]?, things[at]?);
-            if shape.kind == Kind::Text && shape.filled && spot.upright && !shape.framed() {
-                let usual = match shape.holder {
-                    Some(own) => self.holder(package, own).map(|holder| holder.letters),
-                    None => Some(self.shared.deck(package).1),
-                };
-                let markup = &xml[shape.span.clone()];
-                thing.seen = way(letters::seen(
-                    markup,
-                    &usual.unwrap_or_default(),
-                    spot.sides,
-                ));
+        let seen = |at: usize| {
+            let (shape, spot) = (&shapes[at], spots[at]?);
+            if shape.kind != Kind::Text || !shape.filled || !spot.upright || shape.framed() {
+                return None;
             }
-            Some(thing)
-        });
-        wrong.retain(|(key, frames)| {
-            let things = on(&things, &order[key]);
-            *frames == Frames::Contradict || slide_order::wrong(&things, size, &mut work)
-        });
-        if wrong.is_empty() {
-            return None;
-        }
-        for (key, _) in wrong {
-            let members = order.get_mut(&key)?;
-            let Some(read) = slide_order::read(&on(&things, members), size, &mut work) else {
-                continue;
+            let usual = match shape.holder {
+                Some(own) => self.holder(package, own).map(|holder| holder.letters),
+                None => Some(self.shared.deck(package).1),
             };
-            // What is no thing of its own stays behind the one that was drawn before it.
-            let mut runs = vec![Vec::new()];
-            for at in members.drain(..) {
-                if things[at].is_some() {
-                    runs.push(Vec::new());
-                }
-                runs.last_mut()?.push(at);
-            }
-            members.append(&mut runs[0]);
-            read.into_iter()
-                .for_each(|at| members.append(&mut runs[at + 1]));
-        }
-        Some(order)
+            let markup = &xml[shape.span.clone()];
+            Some(letters::seen(
+                markup,
+                &usual.unwrap_or_default(),
+                spot.sides,
+            ))
+        };
+        slide_order::order(&nodes, size, side, single, seen)
     }
 
     /// The file of the picture in a shape.
@@ -838,19 +787,8 @@ fn reach(spots: &[Option<Spot>]) -> [f64; 2] {
 }
 
 /// The side from which one reads a slide.
-#[derive(Clone, Copy)]
-enum Side {
-    Left,
-    Right,
-    /// Nobody can tell, so the order of the file stands.
-    Unsure,
-}
-
-/// One reads a slide from the right if most of its letters are of a script that runs this way, or stand in
-/// upright lines, which follow one another from the right as well. A paragraph can say so of itself, but
-/// programs leave that word on English ones. Where it alone tips the scale nobody can tell.
 fn side(xml: &str) -> Side {
-    let (mut right, mut said, mut left) = (0_usize, 0_usize, 0_usize);
+    let mut letters = Letters::default();
     let (mut upright, mut says, mut text) = (false, false, false);
     let mut tags = Tags::new(xml, false);
     while let Ok(event) = tags.read_event() {
@@ -867,28 +805,12 @@ fn side(xml: &str) -> Side {
                 _ => {}
             },
             Event::End(tag) if tag.local_name().as_ref() == "t" => text = false,
-            Event::Text(words) if text => {
-                // The vowels of a verse of the Quran are signs on its letters.
-                let letters = words.chars().filter(|own| own.is_alphabetic());
-                for letter in letters.filter(|own| !is_combining_mark(*own)) {
-                    *match (upright || right_to_left(letter), says) {
-                        (true, _) => &mut right,
-                        (_, true) => &mut said,
-                        _ => &mut left,
-                    } += 1;
-                }
-            }
+            Event::Text(words) if text => letters.count(words.chars(), upright, says),
             Event::Eof => break,
             _ => {}
         }
     }
-    if right > said + left {
-        Side::Right
-    } else if right + said >= left.max(1) {
-        Side::Unsure
-    } else {
-        Side::Left
-    }
+    letters.side()
 }
 
 /// Whether these attributes of a paragraph say that it runs from the right.
@@ -899,7 +821,7 @@ pub(super) fn from_right(attributes: &str) -> bool {
 
 /// What a shape is for the order of reading, if it says or shows something at this spot. A foot stands
 /// behind all others anyway.
-fn thing(shape: &Shape, spot: &Spot, size: [f64; 2], frame: [f64; 4]) -> Option<Thing> {
+fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
     use Family::{Date, Foot, Head, Number, Title};
     let family = shape.holder.map(|(family, _)| family);
     if matches!(family, Some(Head | Foot | Date | Number)) || shape.number && !shape.words {
@@ -918,40 +840,12 @@ fn thing(shape: &Shape, spot: &Spot, size: [f64; 2], frame: [f64; 4]) -> Option<
         Kind::Group | Kind::Line => return None,
     };
     Some(Thing {
-        frame,
-        seen: frame,
+        frame: spot.sides,
+        seen: spot.sides,
         words: shape.filled || shape.kind == Kind::Other,
         picture,
         title: shape.filled && family == Some(Title),
     })
-}
-
-/// The things that shapes are on their slide, a group with all in it as one. `single` tells of a shape
-/// that is no group.
-fn together(
-    shapes: &[Shape],
-    mut single: impl FnMut(usize) -> Option<Thing>,
-) -> Vec<Option<Thing>> {
-    let mut things: Vec<Option<Thing>> = vec![None; shapes.len()];
-    // A group is listed before its members.
-    for (at, shape) in shapes.iter().enumerate().rev() {
-        let owner = shape.owner.filter(|&at| shapes[at].kind == Kind::Group);
-        if shape.owner.is_some() && owner.is_none() {
-            continue;
-        }
-        if shape.kind != Kind::Group {
-            things[at] = single(at);
-        }
-        if let (Some(owner), Some(own)) = (owner, things[at]) {
-            let all = things[owner].map_or(own, |all| all.with(&own));
-            things[owner] = Some(Thing {
-                picture: false,
-                title: false,
-                ..all
-            });
-        }
-    }
-    things
 }
 
 /// What the list of styles with this name in a master or a presentation says of letters.

@@ -166,12 +166,36 @@ def test_lines_that_only_look_like_headings(rows):
     assert len(found) == len(texts)
 
 
+def test_a_title_that_every_page_repeats_is_one_heading():
+    title = ("PROGRAMME OF WORKS", BOLD, CENTRED)
+    found = headings(title, TEXT, title, MORE, title, TEXT, ("Roads", BOLD), MORE, title, TEXT)
+    assert [line.strip("# ") for line in found] == ["PROGRAMME OF WORKS", "Roads", "PROGRAMME OF WORKS"]
+
+
+def test_a_name_beside_its_amount_is_no_heading_and_the_one_above_it_stays():
+    amount = ("Cost of all the works: 1.179,00 EUR", BOLD)
+    rows = [row for name in ("Piles", "Cranes") for row in ((name, BOLD), amount, TEXT)]
+    assert headings(MORE, *rows) == ["# Piles", "# Cranes"]
+
+
+def test_many_lines_of_one_look_at_the_head_of_a_document_are_not_one_heading():
+    names = [(f"Pile {chr(97 + at // 26)}{chr(97 + at % 26)}", BOLD) for at in range(600)]
+    found = headings(*names, *(row for name in names for row in (name, TEXT)))
+    assert len(found) > 600
+    assert max(len(line.split()) for line in found) <= 41
+
+
 def test_the_title_of_a_document_may_end_with_a_stop():
     title = "Survey of the quay and of all its piles in the spring of this year."
     assert headings((title, BOLD), "Ann Doe", TEXT, MORE) == ["# " + title]
     # Further down, a line of that length with a stop is a sentence that is stressed.
     assert headings(("Quay", BOLD), TEXT, (title, BOLD), MORE) == ["# Quay"]
     assert headings(TEXT, (title, BOLD), MORE) == []
+
+
+def test_names_in_the_middle_below_a_title_are_not_as_loud_as_it_is():
+    names = [(name, "", CENTRED) for name in ("Ann Doe", "School of the harbour", "March 2025")]
+    assert headings(("A study of quays", BOLD, CENTRED), *names, TEXT, MORE) == ["# A study of quays"]
 
 
 def test_a_stamp_above_a_title_is_none():

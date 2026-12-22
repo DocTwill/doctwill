@@ -164,3 +164,18 @@ def test_a_workbook_tells_raised_text_from_a_tag_that_somebody_typed(name, make)
         *(["Not 10<sup>3</sup> but <sup>2</sup> or *b*"] if box else []),
     ):
         assert line in told
+
+
+@pytest.mark.parametrize(("look", "mark"), [("<w:i/>", "*"), ("<w:b/>", "**"), ("<w:b/><w:i/>", "***")])
+def test_a_note_in_italics_keeps_its_own_stars(look, mark):
+    notes = {
+        "Price*: net": r"Price\*: net",
+        "Smith*, Jones* and Lee": r"Smith\*, Jones\* and Lee",
+        "Rate 5*, 6** and 7***.": r"Rate 5\*, 6\*\* and 7\*\*\*.",
+    }
+    file = word("".join(paragraph(run(note, look)) for note in notes))
+    doc = doctwill.load_bytes("notes.docx", file)
+    assert doc.content.split("\n\n") == [mark + note + mark for note in notes.values()]
+    assert doc.render("text").strip().split("\n\n") == list(notes)
+    page = doc.render("html")
+    assert all(f">{note}<" in page for note in notes), page

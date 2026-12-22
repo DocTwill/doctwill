@@ -230,25 +230,10 @@ pub fn resolve_bdc_properties(
     let prop_name = properties.as_name()?;
     let resources = resources?;
     let doc = doc?;
-    let res_dict = if let Some(res_ref) = resources.as_reference() {
-        doc.load_object(res_ref).ok()?
-    } else {
-        resources.clone()
-    };
-    let res_dict = res_dict.as_dict()?;
-    let properties_dict_obj = res_dict.get("Properties")?;
-    let properties_dict = if let Some(r) = properties_dict_obj.as_reference() {
-        doc.load_object(r).ok()?
-    } else {
-        properties_dict_obj.clone()
-    };
-    let properties_dict = properties_dict.as_dict()?;
-    let prop_obj = properties_dict.get(prop_name)?;
-    let resolved = if let Some(r) = prop_obj.as_reference() {
-        doc.load_object(r).ok()?
-    } else {
-        prop_obj.clone()
-    };
+    // Modified by DocTwill: only the entry is copied, not the lists around it.
+    let res_dict = doc.held(resources).ok()?;
+    let properties_dict = doc.held(res_dict.as_dict()?.get("Properties")?).ok()?;
+    let resolved = doc.held(properties_dict.as_dict()?.get(prop_name)?).ok()?;
     resolved.as_dict().cloned()
 }
 
