@@ -229,7 +229,7 @@ impl Reader {
         let (text, changes) = super::shallow::prepare(text);
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
-        let mut unseen = Unseen::find(&tree.root());
+        let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
         // Keep recursive inline renderers away from excessively deep documents.
         let mut node = tree.root();
@@ -261,9 +261,9 @@ impl Reader {
                     .ok_or_else(|| invalid("invalid HTML parent"))?;
             }
         }
-        let title = tree
-            .root()
-            .find(|n| n.tag_name() == Some("head"))
+        let head = tree.root().find(|n| n.tag_name() == Some("head"));
+        let stated = head.as_ref().map(stated).unwrap_or_default();
+        let title = head
             .and_then(|head| head.find(|n| n.tag_name() == Some("title")))
             .map(|node| Node::Html(node).value(&mut vec![]))
             .transpose()?
@@ -298,6 +298,7 @@ impl Reader {
         Ok(Page {
             changes,
             title,
+            stated,
             text,
             tables,
             pictures: self.pictures.load(Ordering::Relaxed),
@@ -313,6 +314,52 @@ impl Reader {
             .lock()
             .map_err(|_| invalid("invalid table collector"))
     }
+}
+
+/// The names of a `meta` element that say what the documents of other formats say about themselves,
+/// from HTML, Open Graph and Dublin Core. The first name of a property that a page uses counts.
+const STATED: [(&str, &str); 13] = [
+    ("description", "description"),
+    ("og:description", "description"),
+    ("dc.description", "description"),
+    ("author", "author"),
+    ("dc.creator", "author"),
+    ("keywords", "keywords"),
+    ("article:published_time", "created"),
+    ("dcterms.created", "created"),
+    ("dc.date", "created"),
+    ("date", "created"),
+    ("article:modified_time", "modified"),
+    ("dcterms.modified", "modified"),
+    ("og:updated_time", "modified"),
+];
+
+/// What the head of a page says about it, apart from its title.
+fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
+    let mut found: [Option<String>; STATED.len()] = Default::default();
+    let mut next = head.first_child();
+    while let Some(node) = next {
+        next = node.next_sibling();
+        if node.tag_name() != Some("meta") {
+            continue;
+        }
+        let Some(name) = node.attr("name").or_else(|| node.attr("property")) else {
+            continue;
+        };
+        let at = STATED
+            .iter()
+            .position(|(known, _)| name.trim().eq_ignore_ascii_case(known));
+        if let Some(value) = at.map(|at| &mut found[at]).filter(|value| value.is_none()) {
+            *value = node
+                .attr("content")
+                .filter(|text| !text.trim().is_empty())
+                .map(|t| t.to_string());
+        }
+    }
+    let known = STATED.iter().zip(found);
+    known
+        .filter_map(|(&(_, key), value)| Some((key, value?)))
+        .collect()
 }
 
 /// The converter of a reader, which passes over the elements of the tags `skipped` that nothing on
@@ -447,6 +494,8 @@ pub(super) fn note_hidden(out: &mut Builder, counts: &[(&'static str, usize)]) {
 pub(super) struct Page {
     changes: super::shallow::Changes,
     title: String,
+    /// What else its head says about it
+    stated: Vec<(&'static str, String)>,
     text: String,
     tables: Vec<Option<Result<Plan>>>,
     pictures: usize,
@@ -997,6 +1046,16 @@ pub(crate) fn html_reading(
     let mail = out.doc.metadata.format == Format::Eml;
     if !page.title.is_empty() && !mail {
         out.field("title", page.title.as_str());
+    }
+    if !mail {
+        let stated = page
+            .stated
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()));
+        crate::properties::publish(
+            out,
+            [("title", page.title.as_str())].into_iter().chain(stated),
+        );
     }
     let shows = page.shows();
     // A page that only shows pictures, such as a scan, has no text to give,
