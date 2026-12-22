@@ -320,3 +320,16 @@ def test_a_label_alone_in_its_row_ends_at_the_upright_rule(tmp_path):
     level = [(n, *SIDES) for n in (0, 1, 6, 8)]
     doc = load(draw(tmp_path / "labels.pdf", lines, level, [(x, 0, 8) for x in [*SIDES, 220]]))
     assert {(2, 1, 1, 1, "Eye disorders"), (7, 1, 1, 1, "Skin disorders")} <= cells(doc)
+
+
+def test_the_words_of_a_justified_line_are_no_fields(tmp_path):
+    # A form with empty fields. The first line of two labels is stretched to the width of its column.
+    label = [(-60, "Share"), (-104, "of"), (-133, "what"), (-172, "each"), (-207, "partner")]
+    whole = "Share of what each partner delivers"
+    lines = [[(-60, "1. Name of the partner")], label, [(-60, "delivers")]]
+    lines += [[(-60, "Address")], label, [(-60, "delivers")]]
+    lines += [[(-60, "Size"), (-250, "a) small")], [(-250, "b) medium")], [(-250, "c) large")]]
+    level = [(n, *SIDES) for n in (0, 1, 3, 4, 6, 9)]
+    path = draw(tmp_path / "form.pdf", lines, level, [(x, 0, 9) for x in [*SIDES, 244]])
+    found = [row[0] for row in rows(doctwill.load(path).content)]
+    assert found == ["1. Name of the partner", whole, "Address", whole, "Size"]

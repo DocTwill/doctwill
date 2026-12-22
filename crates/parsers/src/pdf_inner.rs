@@ -315,7 +315,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
             let Some(own) = first.get(home) else {
                 continue;
             };
-            if own.len() > 1 || next.len() > 1 {
+            if own.len() > 1 && next.len() > 1 {
                 return Some(true);
             }
             shared += 1;
@@ -324,11 +324,13 @@ impl<'a, 'b> Drawn<'a, 'b> {
                 (alike, numbers) = (alike + 1, true);
                 continue;
             }
-            let (last, line) = (&own[0].lines[own[0].lines.len() - 1], &next[0].lines[0]);
+            let (last, line) = (own[own.len() - 1], &next[0].lines[0]);
+            let last = &last.lines[last.lines.len() - 1];
             let (before, word) = (first_word(&own[0].lines[0]), first_word(line));
             let figure = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
             alike += usize::from(before == word || figure(before) && figure(word));
-            let width = last.x1 - last.x0 + 0.5 * line.em * word.chars().count() as f32;
+            let from = if own.len() > 1 { own[0].x0 } else { last.x0 };
+            let width = last.x1 - from + 0.5 * line.em * word.chars().count() as f32;
             let anywhere = alone && word.contains(cjk);
             if !anywhere && self.room(*home) - width > 1.5 * line.em {
                 return Some(true);
