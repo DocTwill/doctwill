@@ -6,7 +6,7 @@ use super::{
     slide_feet::Feet,
 };
 use doctwill_core::{
-    Builder, Error, Format, Kind, Merge, ParentCell, Result, Source, invalid,
+    Builder, Error, Format, Kind, Limits, Merge, ParentCell, Result, Source, invalid,
     scripts::{self, Script},
 };
 use doctwill_renderers::Grid;
@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 mod lists;
+mod split;
 use lists::{Lists, Place};
 
 pub(super) type Element<'a> = Node<'a, 'a>;
@@ -294,6 +295,8 @@ pub(super) struct Styles<'a> {
     data: HashMap<&'a str, &'a str>,
     /// Layers of drawings that do not show (`draw:display="none"`)
     layers: HashSet<&'a str>,
+    /// The width of the columns of a style, and their share of the table. 0 where it gives none
+    widths: HashMap<&'a str, [f32; 2]>,
     /// Graphic styles whose `fo:clip` crops their picture.
     cropped: HashSet<&'a str>,
     /// Graphic styles whose `fo:clip` explicitly leaves their picture uncropped.
@@ -698,6 +701,12 @@ impl<'a> Styles<'a> {
                         }
                         "table-column-properties" => {
                             own.size = attr(set, "column-width").and_then(points);
+                            let share = attr(set, "rel-column-width")
+                                .and_then(|share| share.trim_end_matches('*').parse().ok());
+                            let widths = [own.size, share].map(|width: Option<f32>| {
+                                width.filter(|w| (0. ..1e6).contains(w)).unwrap_or_default()
+                            });
+                            styles.widths.insert(name, widths);
                             None
                         }
                         "table-cell-properties" => {
@@ -2347,7 +2356,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
             crate::visibility::left_out(out, "tables", 1);
             return Ok(());
         }
-        let mut layout = Layout::new(&self.styles, node, out.limits.max_cells, depth)?;
+        let mut layout = Layout::new(&self.styles, node, out.limits, depth)?;
         crate::visibility::left_out(out, "rows", layout.concealed.0);
         crate::visibility::left_out(out, "columns", layout.concealed.1);
         let aside = std::mem::take(&mut layout.aside);
@@ -2426,10 +2435,14 @@ struct Layout<'a> {
     concealed: (usize, usize),
     size: (usize, usize),
     headers: usize,
+    /// Where the columns that show begin and end on the page, if that is known
+    edges: Option<Vec<f64>>,
 }
 
 impl<'a> Layout<'a> {
-    fn new(styles: &Styles<'a>, node: Element<'a>, limit: usize, depth: usize) -> Result<Self> {
+    fn new(styles: &Styles<'a>, node: Element<'a>, limits: Limits, depth: usize) -> Result<Self> {
+        nested(depth)?;
+        let limit = limits.max_cells;
         let mut hidden = (Runs::default(), Runs::default());
         let mut at = 0usize;
         for (column, gone, _) in axis(node, "table-column") {
@@ -2444,6 +2457,8 @@ impl<'a> Layout<'a> {
         // For each column, the first row below the cell that reaches into it
         let mut covered: Vec<usize> = Vec::new();
         let (mut at, mut height, mut width, mut headers, mut steps) = (0usize, 0, 0, 0, 0);
+        // The split cells, and whether the rows of the table can take theirs
+        let (mut parts, mut whole) = (Vec::new(), None);
         for (row, gone, header) in axis(node, "table-row") {
             let repeat = count(row, "number-rows-repeated")?;
             let next = at.saturating_add(repeat);
@@ -2471,9 +2486,18 @@ impl<'a> Layout<'a> {
                 while covered.get(column).is_some_and(|&row| row > at) {
                     column += 1;
                 }
+                let split = if n > 1 || gone || hidden.1.contains(column) {
+                    None
+                } else {
+                    split::table(styles, cell)
+                        .filter(|_| *whole.get_or_insert_with(|| split::single(node)))
+                };
                 let (mut lines, mut inside) = (Vec::new(), Vec::new());
                 let (before, pictures) = (styles.concealed.get(), styles.unseen.get());
-                for child in cell.children().filter(|n| n.is_element()) {
+                for child in cell
+                    .children()
+                    .filter(|n| n.is_element() && split.is_none())
+                {
                     styles.lines(child, &mut lines, &mut inside, depth + 1)?;
                 }
                 lines.retain(|line| !line.trim().is_empty());
@@ -2490,7 +2514,7 @@ impl<'a> Layout<'a> {
                 let mut wide = count(cell, "number-columns-spanned")?;
                 let tall = count(cell, "number-rows-spanned")?;
                 let spanned = wide > 1 || tall > 1;
-                let blank = text.is_empty() && inside.is_empty();
+                let blank = text.is_empty() && inside.is_empty() && split.is_none();
                 let mut end = column.saturating_add(if spanned { wide } else { n });
                 if blank && !spanned && n > 1 {
                     // An empty run at the end only fills the page.
@@ -2515,7 +2539,9 @@ impl<'a> Layout<'a> {
                     covered[column..end].fill(bottom);
                     if single {
                         height = height.max(bottom);
-                        spans.push([at, column, tall, wide]);
+                        if split.is_none() {
+                            spans.push([at, column, tall, wide]);
+                        }
                     } else if wide > 1 && !blank {
                         steps = steps.saturating_add(repeat.saturating_mul(wide));
                         if steps > limit {
@@ -2531,7 +2557,23 @@ impl<'a> Layout<'a> {
                 }
                 // The cells under a merge come next, each with an element of its own.
                 let after = if spanned { column + 1 } else { end };
-                cells.push((column, after, text));
+                if let Some(table) = split {
+                    let grid = Layout::new(styles, table, limits, depth + 1)?;
+                    parts.push(split::Part {
+                        table,
+                        grid,
+                        row: at,
+                        column,
+                        tall,
+                        wide: end - column,
+                        counted: [
+                            styles.concealed.get() - before,
+                            styles.unseen.get() - pictures,
+                        ],
+                    });
+                } else {
+                    cells.push((column, after, text));
+                }
                 column = after;
             }
             if filled {
@@ -2548,7 +2590,7 @@ impl<'a> Layout<'a> {
         }
         let height = height.min(at);
         spans.retain(|span| !hidden.0.contains(span[0]) && !hidden.1.contains(span[1]));
-        Ok(Self {
+        let mut layout = Self {
             size: (hidden.0.index(height), hidden.1.index(width)),
             rows,
             spans,
@@ -2556,7 +2598,12 @@ impl<'a> Layout<'a> {
             hidden,
             concealed: (concealed_rows, concealed_columns.len()),
             headers,
-        })
+            edges: None,
+        };
+        if !parts.is_empty() {
+            layout.join(styles, node, parts, limits)?;
+        }
+        Ok(layout)
     }
 
     /// The merges as a reader sees them, without hidden rows and columns.

@@ -179,10 +179,13 @@ def test_merges_count_only_what_shows():
 
 def test_cells_past_the_limit():
     rows = {n: [f"item-{n}", n] for n in range(1, 40)}
+    doc = book(rows, max_cells=20)
+    assert ranges(doc) == ["A1:B10"] and "item-10 |" in doc.content and "item-11" not in doc.content
+    assert doc.warnings == ["Left out the rows of sheet Data from row 11 on: max_cells (20) is reached."]
+    doc = book(rows, max_output_bytes=40)
+    assert ranges(doc) == ["A1:B1"] and "item-2" not in doc.content and len(doc.warnings) == 1
     with pytest.raises(doctwill.LimitError):
-        book(rows, max_cells=20)
-    with pytest.raises(doctwill.LimitError):
-        book(rows, max_output_bytes=40)
+        book(rows, max_output_bytes=4)
 
 
 def test_a_long_sheet_is_whole_and_says_so():

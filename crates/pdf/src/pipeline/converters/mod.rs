@@ -499,6 +499,14 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 }
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
+    if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
+        // The run that is read next can stand on either side of this one. The
+        // runs of such a stretch hold their blanks; a word that was cut out of
+        // one knows how many letters are read before it.
+        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
+        let end = || from.1 as usize + prev.text.chars().count();
+        return from.0 != to.0 || word && end() != to.1 as usize;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a

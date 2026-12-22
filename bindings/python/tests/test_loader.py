@@ -91,7 +91,7 @@ def test_bindings(tmp_path):
     with pytest.raises(doctwill.UnsupportedFormatError):
         doctwill.load_bytes("test.unknown", bytes(range(256)) * 4)
     with pytest.raises(doctwill.LimitError):
-        doctwill.load(path, max_blocks=1)
+        doctwill.load(path, max_input_bytes=len(raw) - 1)
     with pytest.raises(ValueError):
         doctwill.Loader().batch(tmp_path, workers=0)
 
