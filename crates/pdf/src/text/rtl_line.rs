@@ -225,8 +225,13 @@ fn units(text: &str, words: &[Range<usize>]) -> Vec<Unit> {
 
 /// The pairs of brackets of a painted line, each with whether it faces away
 /// from what it holds, `)text(`. Such a pair was written from right to left, and
-/// the file gives the signs that were written, not the ones that are seen.
+/// the file gives the signs that were written, not the ones that are seen. The
+/// end of one pair and the begin of the next, `(a) text (b)`, are none.
 fn pairs(units: &[Unit]) -> Vec<(usize, usize, bool)> {
+    let blank = |at: Option<usize>| {
+        let unit = at.and_then(|at| units.get(at));
+        unit.is_none_or(|unit| unit.class == BLANK)
+    };
     let mut open: Vec<usize> = Vec::new();
     let mut out = Vec::new();
     for (i, unit) in units.iter().enumerate() {
@@ -236,7 +241,14 @@ fn pairs(units: &[Unit]) -> Vec<(usize, usize, bool)> {
         match open.last() {
             Some(&j) if Some(units[j].first) == mirrored(unit.first) => {
                 open.pop();
-                out.push((j, i, closes(units[j].first)));
+                let away = closes(units[j].first);
+                // A bracket belongs to the side on which it touches the text.
+                let apart = (blank(Some(j + 1)) && !blank(j.checked_sub(1)))
+                    || (blank(i.checked_sub(1)) && !blank(Some(i + 1)));
+                match away && apart {
+                    true => open.push(i),
+                    false => out.push((j, i, away)),
+                }
             }
             _ => open.push(i),
         }
@@ -575,6 +587,18 @@ fn own_direction(units: &[Unit]) -> Option<bool> {
     };
     if pairs(units).iter().any(around_latin) {
         return Some(true);
+    }
+    // The page of an address, `https://a.b/page`, stands at the right of its
+    // host only in a line that is read from the left.
+    let mut words = units.split(|u| u.class == BLANK);
+    if words.any(|word| {
+        let host = word
+            .windows(3)
+            .position(|s| s.iter().map(|u| u.first).eq("://".chars()));
+        let mut path = word[host.unwrap_or(word.len())..].windows(2);
+        path.any(|s| matches!(s[0].first, '/' | '=') && s[1].class == RIGHT)
+    }) {
+        return Some(false);
     }
     let next = units.get(1)?;
     if ends_clause(units[0].first) && (next.class == RIGHT || next.first != units[0].first) {
