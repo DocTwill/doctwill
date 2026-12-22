@@ -1284,6 +1284,10 @@ impl MarkdownOutputConverter {
         // monospace is a code line; consecutive ones are fused into a fenced
         // block by `fence_monospace_blocks` after rendering.
         let mut current_line_all_mono = true;
+        // Modified by DocTwill: whether it is a running head, a running foot
+        // or a page number, by a tag of the file or by the guess of the
+        // header pass.
+        let mut current_line_aside = true;
 
         /// Close any open bold/italic markers on `line`.
         ///
@@ -1592,6 +1596,7 @@ impl MarkdownOutputConverter {
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
+                                current_line_aside,
                             );
                             current_line.clear();
                         }
@@ -1880,6 +1885,7 @@ impl MarkdownOutputConverter {
                                 &mut result,
                                 current_line.trim(),
                                 current_line_all_mono,
+                                current_line_aside,
                             );
                         }
                         current_line.clear();
@@ -2245,9 +2251,14 @@ impl MarkdownOutputConverter {
                 .is_empty()
             {
                 current_line_all_mono = true;
+                current_line_aside = true;
             }
             if span.span.text.chars().any(|c| !c.is_whitespace()) {
                 current_line_all_mono &= span.span.is_monospace;
+                current_line_aside &= matches!(
+                    span.span.artifact_type,
+                    Some(crate::extractors::text::ArtifactType::Pagination(_))
+                );
             }
 
             current_line.push_str(&linkified);
@@ -2328,6 +2339,7 @@ impl MarkdownOutputConverter {
                             &mut result,
                             current_line.trim(),
                             current_line_all_mono,
+                            current_line_aside,
                         );
                     }
                     current_line.clear();
@@ -2355,6 +2367,7 @@ impl MarkdownOutputConverter {
                 result.push(MONO_SENTINEL);
                 result.push('\n');
             } else {
+                push_aside_sign(&mut result, current_line.trim(), current_line_aside);
                 result.push_str(current_line.trim());
                 result.push('\n');
             }
@@ -2381,6 +2394,9 @@ impl MarkdownOutputConverter {
         // Merge key-value pairs that were split across lines due to column-based
         // reading order (e.g. "Grand Total\n$750.00" → "Grand Total $750.00").
         final_result = super::merge_key_value_pairs(&final_result);
+        if final_result.contains(super::ASIDE_SENTINEL) {
+            final_result = final_result.replace(super::ASIDE_SENTINEL, "");
+        }
 
         // Band-aid post-processing for known extraction-quality issues
         // reported against v0.3.51/v0.3.52 markdown output. The deeper
@@ -3101,15 +3117,25 @@ const MONO_SENTINEL: char = '\u{0}';
 /// Emit a plain (non-heading, non-list) paragraph, wrapping it in
 /// [`MONO_SENTINEL`] markers when it is entirely monospace so the fence pass
 /// can fuse a run of them into one code block.
-fn push_plain_paragraph(result: &mut String, line: &str, mono: bool) {
+fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool) {
     if mono && !line.is_empty() {
         result.push(MONO_SENTINEL);
         result.push_str(line);
         result.push(MONO_SENTINEL);
     } else {
+        push_aside_sign(result, line, aside);
         result.push_str(line);
     }
     result.push_str("\n\n");
+}
+
+/// Modified by DocTwill: mark a running line of the page for
+/// [`super::merge_key_value_pairs`]. A page number is no value of the text
+/// that ends above it.
+fn push_aside_sign(result: &mut String, line: &str, aside: bool) {
+    if aside && !line.is_empty() {
+        result.push(super::ASIDE_SENTINEL);
+    }
 }
 
 /// Fuse consecutive monospace paragraphs (each flagged with [`MONO_SENTINEL`])

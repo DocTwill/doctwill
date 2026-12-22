@@ -598,3 +598,20 @@ def test_a_folio_cannot_change_the_order_of_an_inserted_graphic(tmp_path):
         return sorted(["West", "East", "Graph of winds"], key=doc.content.index)
 
     assert sequence(b"Page 12") == sequence(b"Part 12")
+
+
+def test_a_page_number_is_no_value_of_the_text_above_it(tmp_path):
+    # The sentence goes on on the next page. The page number does not belong
+    # to its last words, as the sum does in "Total 418".
+    path = tmp_path / "count.pdf"
+    page = canvas(path)
+    for n in (1, 2, 3):
+        text(page, n, count=30)
+        page.drawString(72, 320, f"In week {n} the observers of the board counted no more birds than")
+        page.drawString(300, 40, str(n + 6))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    ends = [p.split("no more birds than")[1] for p in doc.content.split("\n\n") if "no more birds" in p]
+    assert ends == ["", "", ""]
+    assert furniture(doc) == [(n, "footer", str(n + 6)) for n in (1, 2, 3)]
