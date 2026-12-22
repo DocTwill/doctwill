@@ -2,14 +2,17 @@
 //! the last one, without a tree of the whole file.
 use super::formula;
 use crate::{
-    markup::spreadsheetml::{NAMESPACE, named_format},
+    markup::spreadsheetml::{NAMESPACE, named_format, script},
     xls_book::{
         Book, Caps,
         sheets::{Cell, Kind, Look, MAX_COLUMNS, MAX_ROWS, Sheets},
     },
 };
 use chrono::{NaiveDate, NaiveTime, Timelike};
-use doctwill_core::{Error, Result, invalid};
+use doctwill_core::{
+    Error, Result, invalid,
+    scripts::{self, Script},
+};
 use quick_xml::{
     Reader,
     escape::unescape,
@@ -254,11 +257,15 @@ impl<'t> Walk<'t> {
         }
     }
 
-    /// Passes over the rest of the element that was opened last, and gives its text.
+    /// Passes over the rest of the element that was opened last, and gives its text. What stands
+    /// higher or lower than the rest has its plain form: `10³`.
     fn text(&mut self) -> Result<String> {
         let mut text = String::new();
         self.rest(Some(&mut text))?;
-        Ok(text)
+        Ok(match scripts::plain(&text) {
+            Cow::Owned(plain) => plain,
+            Cow::Borrowed(_) => text,
+        })
     }
 
     fn skip(&mut self) -> Result<()> {
@@ -267,18 +274,36 @@ impl<'t> Walk<'t> {
 
     fn rest(&mut self, mut text: Option<&mut String>) -> Result<()> {
         let mut depth = 1usize;
+        // The open elements that raise or lower their text, and how deep they stand.
+        let mut around: Vec<(usize, Script)> = Vec::new();
         while depth > 0 {
-            match (self.xml.read_event().map_err(invalid)?, &mut text) {
-                (Event::Start(_), _) => depth += 1,
-                (Event::End(_), _) => depth -= 1,
-                (Event::Eof, _) => return Err(invalid("the XML ends early")),
-                (Event::Text(part), Some(text)) => text.push_str(&part.xml10_content()),
-                (Event::CData(part), Some(text)) => text.push_str(&part.xml10_content()),
-                (Event::GeneralRef(name), Some(text)) => {
-                    let sign = format!("&{};", name.xml10_content());
-                    text.push_str(&unescape(&sign).map_err(invalid)?);
+            let event = self.xml.read_event().map_err(invalid)?;
+            let part = match (&event, &text) {
+                (Event::Start(tag), _) => {
+                    depth += 1;
+                    let script = script(tag.local_name().as_ref());
+                    around.extend(script.map(|script| (depth, script)));
+                    continue;
                 }
-                _ => {}
+                (Event::End(_), _) => {
+                    around.pop_if(|(at, _)| *at == depth);
+                    depth -= 1;
+                    continue;
+                }
+                (Event::Eof, _) => return Err(invalid("the XML ends early")),
+                (Event::Text(part), Some(_)) => part.xml10_content(),
+                (Event::CData(part), Some(_)) => part.xml10_content(),
+                (Event::GeneralRef(name), Some(_)) => {
+                    let sign = format!("&{};", name.xml10_content());
+                    unescape(&sign).map_err(invalid)?.into_owned().into()
+                }
+                _ => continue,
+            };
+            if let Some(text) = &mut text {
+                match around.last() {
+                    Some((_, script)) => text.push_str(&script.mark(&part)),
+                    None => text.push_str(&part),
+                }
             }
         }
         Ok(())

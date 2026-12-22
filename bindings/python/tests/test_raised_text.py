@@ -206,7 +206,9 @@ def excel_2003(rows):
     for row in rows:
         texts = [tagged(text).replace("su", "Su") if "<" in tagged(text) else text for text in row]
         cells = [
-            f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
+            f'<Cell><Data ss:Type="Number">{text}</Data></Cell>'
+            if text.isdigit()
+            else f'<Cell><ss:Data ss:Type="String" xmlns="{words}"><B>{text}</B></ss:Data></Cell>'
             for text in texts
         ]
         lines += f"<Row>{''.join(cells)}</Row>"
@@ -679,7 +681,7 @@ def test_a_cell_with_a_raised_blank_is_empty():
         assert content.endswith("| Station | Area |\n| --- | --- |\n| A |  |\n|  | 17 |\n| B | 19 |"), name
 
 
-@pytest.mark.parametrize("make", [xlsx, lambda rows: xlsx(rows, inline=True), xls])
+@pytest.mark.parametrize("make", [xlsx, lambda rows: xlsx(rows, inline=True), xls, excel_2003])
 def test_raised_text_in_the_typed_cells_of_a_workbook(make):
     names = ["Station", "Area, m^2^", "Output^1^"]
     rows = [["A^1^", "17", "1,234^2^"], ["B", "19", "10^-6^"], ["CO~2~", "23", "7^th^ day"]]
