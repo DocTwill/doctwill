@@ -2964,33 +2964,6 @@ impl PdfDocument {
         spans.clone_from_slice(&reordered);
     }
 
-    /// Modified by DocTwill: the lines of `column` that go on below a line of a
-    /// row. The second line of a title that hangs beside its number stands
-    /// between the numbers, as the label of several rows does, but the line
-    /// right above it, at the same left edge, has a number beside it.
-    fn hanging_lines(
-        spans: &[crate::layout::TextSpan],
-        column: &[usize],
-        in_row: impl Fn(f32) -> bool,
-    ) -> std::collections::HashSet<usize> {
-        // Runs of one line between a line and the one above it, at most.
-        const BETWEEN: usize = 8;
-        let mut lines = column.to_vec();
-        lines.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
-        let mut hanging = std::collections::HashSet::new();
-        for (at, &i) in lines.iter().enumerate() {
-            let (line, em) = (&spans[i].bbox, spans[i].font_size);
-            let above = lines[..at].iter().rev().take(BETWEEN).find(|&&j| {
-                let (edge, step) = (spans[j].bbox.x - line.x, spans[j].bbox.y - line.y);
-                edge.abs() <= 0.1 * em && step > 0.5 * em && step <= 1.5 * em
-            });
-            if above.is_some_and(|j| in_row(spans[*j].bbox.y) || hanging.contains(j)) {
-                hanging.insert(i);
-            }
-        }
-        hanging
-    }
-
     pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
         use std::collections::HashMap;
 
@@ -3165,13 +3138,8 @@ impl PdfDocument {
                         && !numbered_excluded.contains(&i)
                 })
                 .collect();
-            if in_data.len() < 2 {
-                continue;
-            }
-            let hanging = Self::hanging_lines(spans, col, |y| dense_bands.contains(&band_of(y)));
-            let labelled = in_data.iter().filter(|i| !hanging.contains(i));
-            if labelled.clone().count() >= 2 {
-                labels.extend(labelled);
+            if in_data.len() >= 2 {
+                labels.extend(in_data);
             }
         }
         if labels.is_empty() {
@@ -11896,7 +11864,6 @@ impl PdfDocument {
                          falling back to row-aware sort"
                     );
                     Self::sort_spans_by_snapped_rows(&mut spans);
-                    Self::reorder_rowspan_labels(&mut spans);
                 }
             }
         } else {
@@ -11910,9 +11877,12 @@ impl PdfDocument {
             // 5 pt label beside an 8 pt name is 3.3 pt — further than the row
             // spacing itself, so the name banded with the row below the one it
             // is printed on.
+            //
+            // Modified by DocTwill: every run stays where it stands. A run
+            // between two rows was taken for a label of several rows here and
+            // went to the first of them. Most of them were lines of a paragraph,
+            // raised endings and the first column of a table without rules.
             Self::sort_spans_by_snapped_rows(&mut spans);
-            // Lift multi-row-spanning labels to the top of their block.
-            Self::reorder_rowspan_labels(&mut spans);
         }
 
         // Per-span rotation firewall. Runs drawn with a rotated text matrix
