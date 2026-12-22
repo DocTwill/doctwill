@@ -940,6 +940,29 @@ def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
     assert len(seen) == 240
 
 
+@pytest.mark.parametrize("labels", [("Westfield", "Steel"), ("7", "Westfield", "Steel"), ("Westfield", "Steel", "Rolled")])
+def test_a_part_of_a_row_gives_all_the_labels_at_its_left(labels):
+    names = [*(f"Key {k}" for k in range(len(labels))), *(f"Reading {c} of the main valve" for c in range(80))]
+    rows = [[*labels, *(f"1{c:03}" for c in range(80))], ["8", "Kiel", "Brass", "Cast"][-len(labels) :] + ["2"] * 80]
+    lines = [f"| {' | '.join(row)} |" for row in (names, *rows)]
+    text = "\n".join([lines[0], "| --- " * len(names) + "|", *lines[1:]])
+    seen = 0
+    for unit in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units:
+        assert count_tokens(unit["text"]) <= UNIT
+        if found := re.findall(r"\b1\d{3}\b", text[slice(*unit["span"])]):
+            seen += len(found)
+            assert all(label in unit[told] for label in labels for told in ("text", "excerpt")), unit
+    assert seen == 80
+
+
+def test_a_word_behind_an_amount_is_no_label_of_its_row():
+    names = ["Yard", "Year", "Goods", *(f"Reading {c} of the main valve" for c in range(80))]
+    row = ["Westfield", "12.5", "Steel", *(f"1{c:03}" for c in range(80))]
+    text = f"| {' | '.join(names)} |\n{'| --- ' * len(names)}|\n| {' | '.join(row)} |"
+    parts = [u for u in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units if "Westfield" in u["text"]]
+    assert len(parts) > 2 and sum("Steel" in unit["text"] for unit in parts) == 1
+
+
 def test_a_row_of_many_columns_is_cut_in_linear_time():
     def seconds(columns):
         row = " | ".join(f"v{c}" for c in range(columns))

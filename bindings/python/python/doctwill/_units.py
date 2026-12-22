@@ -323,8 +323,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         pipes = _cells(row)
         cells, cells_to, count = _between(row, pipes), _counts(row, pipes, tokens), len(pipes) - 1
         # The cells that say which row it is, of the passage and of the index: up to the first one with a word, or the
-        # first alone, such as a year. A long one ends early.
+        # first alone, such as a year. A long one ends early. Several stand side by side, as a region and its goods, where
+        # a cell without words follows them.
         few = next((k for k, p in enumerate(pipes[1:4], 1) if _LETTER.search(row, pipes[k - 1], p)), 1)
+        few = next((k for k, cell in enumerate(cells[:4]) if k >= few and not _LETTER.search(cell)), few)
         labels = [
             [
                 _shorter(line[: pipes[k]] + "|", size // 8, tokens) if any(cells[:k]) else ""
