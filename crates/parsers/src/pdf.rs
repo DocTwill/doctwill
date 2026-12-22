@@ -967,7 +967,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
     let ruled = !session.ocr() && !estimate;
     let cells = out.limits.max_cells;
     let notes = links::Annotations::of(pdf);
-    let ahead = Some(&notes).filter(|_| steady && pages >= super::pdf_ahead::MIN_PAGES);
+    let ahead = (steady && pages >= super::pdf_ahead::MIN_PAGES).then_some(&notes);
     let pictures = session.media() || session.options.image_references || estimate;
     let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
     super::pdf_ahead::in_order(pages, steady, view, |view| {
