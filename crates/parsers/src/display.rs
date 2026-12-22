@@ -7,7 +7,8 @@ use calamine::{CellErrorType, DataRef};
 use doctwill_core::quietly;
 use ooxml_numfmt::{
     DateSystem, FormatOptions, NumberFormat,
-    ast::{Condition, DatePart, DigitPlaceholder, FormatPart},
+    ast::{AmPmStyle, Condition, DatePart, DigitPlaceholder, FormatPart},
+    date_serial::{serial_to_date, serial_to_time, serial_to_weekday},
 };
 use std::sync::LazyLock;
 
@@ -506,9 +507,86 @@ fn moment(format: &NumberFormat, serial: f64, options: &FormatOptions) -> String
             date_system: DateSystem::Date1904,
             ..options.clone()
         };
-        return format.format(serial - 1462.0, &options);
+        return written(format, serial - 1462.0, &options);
     }
-    format.format(serial, options)
+    written(format, serial, options)
+}
+
+fn written(format: &NumberFormat, serial: f64, options: &FormatOptions) -> String {
+    let parts = format.sections()[0].parts();
+    fields(parts, serial, options).unwrap_or_else(|| format.format(serial, options))
+}
+
+/// A day and a time in the usual fields, or nothing where a format has another one. The renderer
+/// makes a text of each field and joins them. This writes what it would, in one go.
+fn fields(parts: &[FormatPart], serial: f64, options: &FormatOptions) -> Option<String> {
+    use DatePart::{
+        Day, Day2, DayAbbr, DayFull, Hour, Hour2, Minute, Minute2, Month, Month2, MonthAbbr,
+        MonthFull, Second, Second2, Year2, Year4,
+    };
+    if !(0.0..=LAST_DAY).contains(&serial) || options.fill_count > 0 {
+        return None;
+    }
+    // Below one there is a time but no day.
+    let (year, month, day) = match serial >= 1.0 {
+        true => serial_to_date(serial, options.date_system)?,
+        false => (1900, 1, 0),
+    };
+    let whole = serial.round();
+    let near = (serial - whole).abs() < 1e-10;
+    let (hour, minute, second) = serial_to_time(if near { whole } else { serial });
+    let halves = parts.iter().any(|p| matches!(p, FormatPart::AmPm(_)));
+    let shown = if halves { (hour + 11) % 12 + 1 } else { hour };
+    let weekday = || serial_to_weekday(serial, options.date_system) as usize - 1;
+    let (locale, month_name) = (&options.locale, month as usize - 1);
+    let mut text = String::with_capacity(24);
+    for part in parts {
+        let (n, width) = match part {
+            FormatPart::DatePart(Year4) => (year as u32, 4),
+            FormatPart::DatePart(Year2) => (year as u32 % 100, 2),
+            FormatPart::DatePart(Month) => (month, 1),
+            FormatPart::DatePart(Month2) => (month, 2),
+            FormatPart::DatePart(Day) => (day, 1),
+            FormatPart::DatePart(Day2) => (day, 2),
+            FormatPart::DatePart(Hour) => (shown, 1),
+            FormatPart::DatePart(Hour2) => (shown, 2),
+            FormatPart::DatePart(Minute) => (minute, 1),
+            FormatPart::DatePart(Minute2) => (minute, 2),
+            FormatPart::DatePart(Second) => (second, 1),
+            FormatPart::DatePart(Second2) => (second, 2),
+            // Between two fields they are signs like any other.
+            FormatPart::DecimalPoint => {
+                text.push(locale.decimal_separator);
+                continue;
+            }
+            FormatPart::ThousandsSeparator => {
+                text.push(locale.thousands_separator);
+                continue;
+            }
+            other => {
+                text.push_str(match other {
+                    FormatPart::Literal(s) | FormatPart::EscapedLiteral(s) => s,
+                    FormatPart::DatePart(MonthAbbr) => locale.month_names_short[month_name],
+                    FormatPart::DatePart(MonthFull) => locale.month_names_full[month_name],
+                    FormatPart::DatePart(DayAbbr) => locale.day_names_short[weekday()],
+                    FormatPart::DatePart(DayFull) => locale.day_names_full[weekday()],
+                    FormatPart::AmPm(AmPmStyle::Upper | AmPmStyle::Lower) => match hour {
+                        ..12 => locale.am_string,
+                        _ => locale.pm_string,
+                    },
+                    FormatPart::Skip(_) => " ",
+                    FormatPart::Fill(_) | FormatPart::Locale(_) => "",
+                    _ => return None,
+                });
+                continue;
+            }
+        };
+        let digits = n.checked_ilog10().unwrap_or(0) + 1;
+        for place in (0..digits.max(width)).rev() {
+            text.push(char::from(b'0' + (n / 10_u32.pow(place) % 10) as u8));
+        }
+    }
+    Some(text)
 }
 
 /// Half a second before midnight already shows as the next day's 00:00.
@@ -1227,6 +1305,98 @@ mod tests {
         };
         let section = Section::new("*-0", "0").unwrap();
         assert_eq!(section.plain.unwrap().write(5.0, &filled), None);
+    }
+
+    #[test]
+    fn usual_dates_are_those_of_the_renderer() {
+        let usual = [
+            "mm-dd-yy",
+            "d-mmm-yy",
+            "d-mmm",
+            "mmm-yy",
+            "h:mm AM/PM",
+            "h:mm:ss am/pm",
+            "h:mm",
+            "h:mm:ss",
+            "m/d/yy h:mm",
+            "mm:ss",
+            "yyyy\\-mm\\-dd",
+            "yyyy-mm-dd hh:mm:ss",
+            "dd.mm.yyyy",
+            "[$-409]dddd, mmmm d, yyyy",
+            "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy",
+            "ddd d/m",
+            "yyyy\"年\"m\"月\"d\"日\"",
+            "_(* d/m/yy_)",
+            "[Red]hh\"h\"",
+            "mmmm",
+            "s",
+            "hh AM/PM s",
+        ];
+        let other = [
+            "[h]:mm:ss",
+            "mm:ss.0",
+            "h:mm A/P",
+            "mmmmm-yy",
+            "yyy",
+            "bbbb",
+            "[mm]:ss",
+            "B2yyyy",
+            "d 0",
+        ];
+        let rounds = if cfg!(debug_assertions) { 300 } else { 100_000 };
+        let systems = [DateSystem::Date1900, DateSystem::Date1904].map(|date_system| {
+            let options = FormatOptions::default();
+            FormatOptions {
+                date_system,
+                ..options
+            }
+        });
+        let mut random = 5_u64;
+        let mut next = |below: u64| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (random >> 20) % below
+        };
+        let codes = usual.map(|code| (code, true)).into_iter();
+        for (code, is_usual) in codes.chain(other.map(|code| (code, false))) {
+            let format = read(code).unwrap();
+            let parts = format.sections()[0].parts();
+            assert!(format.sections()[0].has_date_parts(), "{code}");
+            let edges = [
+                0.0, 0.5, 0.999_994, 0.999_995, 1.0, 31.0, 32.0, 59.0, 60.0, 60.75, 61.0,
+            ];
+            let ends = [
+                366.0,
+                367.0,
+                1462.0,
+                LAST_DAY - 0.25,
+                LAST_DAY,
+                2.0 - 1e-11,
+                3.0 - 1e-9,
+            ];
+            let days = (0..rounds).map(|i| {
+                let seconds = next(86_400) as f64 / 86_400.0;
+                let day = next([400, 60_000, 2_958_465][i % 3]) as f64;
+                // Whole days, whole seconds, and any moment between them.
+                [
+                    day,
+                    day + seconds,
+                    day + seconds + next(1000) as f64 / 86_400_000.0,
+                ][i / 3 % 3]
+            });
+            for serial in edges.into_iter().chain(ends).chain(days) {
+                for options in &systems {
+                    let text = fields(parts, serial, options);
+                    let expected = is_usual.then(|| format.format(serial, options));
+                    assert_eq!(text, expected, "{code} {serial:?}");
+                }
+            }
+            for serial in [-1.0, LAST_DAY + 0.5, f64::NAN, f64::INFINITY] {
+                assert_eq!(fields(parts, serial, &systems[0]), None);
+            }
+        }
     }
 
     #[test]
