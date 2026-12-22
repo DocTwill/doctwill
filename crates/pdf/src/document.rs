@@ -775,12 +775,15 @@ pub struct PdfDocument {
     /// Cached font sets keyed by /Font dictionary ObjectRef.
     /// Pages sharing the same /Font dict skip the entire load_fonts() loop.
     /// Bounded at 256 entries.
-    font_set_cache: Mutex<BoundedEntryCache<ObjectRef, Vec<(String, Arc<crate::fonts::FontInfo>)>>>,
+    /// Modified by DocTwill: neither these nor the next ones are copied for
+    /// each page or form.
+    font_set_cache:
+        Mutex<BoundedEntryCache<ObjectRef, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
     /// Fingerprint-based font set cache for direct /Font dictionaries.
     /// Keyed by sorted font ObjectRefs hash, catches pages with different
     /// /Resources but same font references. Bounded at 256 entries.
     font_fingerprint_cache:
-        Mutex<BoundedEntryCache<u64, Vec<(String, Arc<crate::fonts::FontInfo>)>>>,
+        Mutex<BoundedEntryCache<u64, Arc<Vec<(String, Arc<crate::fonts::FontInfo>)>>>>,
     /// Name-based font set cache keyed by hash of sorted font names.
     /// Catches pages with different font ObjectRefs but the same font name→base font
     /// mapping (common in PDFs that create new font objects per page).
@@ -18693,11 +18696,7 @@ impl PdfDocument {
         use crate::fonts::FontInfo;
 
         // Resources can be a reference or a dictionary
-        let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            &self.load_object(res_ref)?
-        } else {
-            resources
-        };
+        let resources_obj = self.held(resources)?;
 
         let resources_dict = match resources_obj.as_dict() {
             Some(d) => d,
@@ -18714,11 +18713,7 @@ impl PdfDocument {
         if let Some(font_obj) = resources_dict.get("Font") {
             // Font can be a reference or direct dictionary - need to dereference
             let font_dict_ref = font_obj.as_reference();
-            let font_dict_obj = if let Some(font_ref) = font_dict_ref {
-                &self.load_object(font_ref)?
-            } else {
-                font_obj
-            };
+            let font_dict_obj = self.held(font_obj)?;
 
             // Layer 2: Check font set cache for the /Font dictionary.
             // Pages sharing the same /Font dict skip the entire per-font loop.
@@ -18729,7 +18724,7 @@ impl PdfDocument {
                     .get(&font_dict_ref)
                     .cloned();
                 if let Some(cached_set) = cached_set_opt {
-                    for (name, font_arc) in &cached_set {
+                    for (name, font_arc) in cached_set.iter() {
                         extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
                     }
                     return Ok(());
@@ -18772,7 +18767,7 @@ impl PdfDocument {
                     None
                 };
                 if let Some(cached_set) = cached_fingerprint_opt {
-                    for (name, font_arc) in &cached_set {
+                    for (name, font_arc) in cached_set.iter() {
                         extractor.add_font_shared(name.clone(), Arc::clone(font_arc));
                     }
                     return Ok(());
@@ -18974,17 +18969,18 @@ impl PdfDocument {
                 // which shadow a caller's font.
                 let mut font_set = extractor.get_font_set();
                 font_set.retain(|(name, _)| font_dict.contains_key(name));
+                let font_set = Arc::new(font_set);
                 if let Some(fdr) = font_dict_ref {
                     self.font_set_cache
                         .lock_or_recover()
-                        .insert(fdr, font_set.clone());
+                        .insert(fdr, Arc::clone(&font_set));
                 }
                 if !all_indirect {
                     return Ok(());
                 }
                 self.font_fingerprint_cache
                     .lock_or_recover()
-                    .insert(fingerprint, font_set.clone());
+                    .insert(fingerprint, Arc::clone(&font_set));
 
                 if !all_from_cache {
                     let combined_check_hash = {
@@ -19002,7 +18998,7 @@ impl PdfDocument {
                     };
                     self.font_name_set_cache
                         .lock_or_recover()
-                        .insert(name_hash, (Arc::new(font_set), combined_check_hash));
+                        .insert(name_hash, (font_set, combined_check_hash));
                 }
 
                 return Ok(());
