@@ -185,6 +185,19 @@ def test_a_title_above_a_heading_goes_with_the_section_that_it_opens():
     assert first == f"Manual\n{blocks[0]}" and second.startswith(f"**Part two**\nValves\n{blocks[2]}")
 
 
+def test_a_unit_that_begins_with_a_title_stands_below_what_stood_above_it():
+    # The unit is not half full where the title and the heading come, and has no room for the text below them.
+    blocks = [_sentence(0), "**Part two**", _sentence(1, 60)]
+    packet = _packet("Manual", blocks)
+    packet["text"] = packet["text"].replace(blocks[2], f"Valves\n{blocks[2]}")
+    for entry in packet["evidence"]:
+        del entry["span"]
+    assert place(packet, {f"g{i}": b for i, b in enumerate(blocks)})
+    _, (text, start, _, _, names) = units(packet)
+    assert packet["text"].startswith("**Part two**\nValves\n", start)
+    assert text == f"Manual\nPart two\nValves\n{blocks[2]}" and names == "Manual"
+
+
 def _deck(where):
     """A short passage of five small blocks on three slides or three pages: 1, 1, 2, 3, 3."""
     blocks = ["Quarterly review", "Sales rose in the north.", "Pilotprojekt Nord", "Coûts", "Budget 2,4 M€"]
@@ -925,6 +938,41 @@ def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
             for told in (unit["text"], unit["excerpt"]):
                 assert towns[value[0]] in told and f"Reading {int(value[1:])} of the main valve" in told, unit
     assert len(seen) == 240
+
+
+@pytest.mark.parametrize(
+    "labels", [("Westfield", "Steel"), ("7", "Westfield", "Steel"), ("Westfield", "Steel", "Rolled")]
+)
+def test_a_part_of_a_row_gives_all_the_labels_at_its_left(labels):
+    names = [
+        *(f"Key {k}" for k in range(len(labels))),
+        *(f"Reading {c} of the main valve" for c in range(80)),
+    ]
+    rows = [
+        [*labels, *(f"1{c:03}" for c in range(80))],
+        ["8", "Kiel", "Brass", "Cast"][-len(labels) :] + ["2"] * 80,
+    ]
+    lines = [f"| {' | '.join(row)} |" for row in (names, *rows)]
+    text = "\n".join([lines[0], "| --- " * len(names) + "|", *lines[1:]])
+    seen = 0
+    for unit in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units:
+        assert count_tokens(unit["text"]) <= UNIT
+        if found := re.findall(r"\b1\d{3}\b", text[slice(*unit["span"])]):
+            seen += len(found)
+            assert all(label in unit[told] for label in labels for told in ("text", "excerpt")), unit
+    assert seen == 80
+
+
+def test_a_word_behind_an_amount_is_no_label_of_its_row():
+    names = ["Yard", "Year", "Goods", *(f"Reading {c} of the main valve" for c in range(80))]
+    row = ["Westfield", "12.5", "Steel", *(f"1{c:03}" for c in range(80))]
+    text = f"| {' | '.join(names)} |\n{'| --- ' * len(names)}|\n| {' | '.join(row)} |"
+    parts = [
+        u
+        for u in ChunkPacket({"kind": "table", "text": text, "evidence": [{"id": "g1"}]}).units
+        if "Westfield" in u["text"]
+    ]
+    assert len(parts) > 2 and sum("Steel" in unit["text"] for unit in parts) == 1
 
 
 def test_a_row_of_many_columns_is_cut_in_linear_time():

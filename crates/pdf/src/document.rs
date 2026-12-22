@@ -2889,6 +2889,52 @@ impl PdfDocument {
         spans.clone_from_slice(&reordered);
     }
 
+    /// Modified by DocTwill: the lines of `column` that go on below a line of a
+    /// row. The second line of a title that hangs beside its number stands
+    /// between the numbers, as the label of several rows does, but the line
+    /// right above it, at the same left edge, has a number beside it.
+    fn hanging_lines(
+        spans: &[crate::layout::TextSpan],
+        column: &[usize],
+        in_row: impl Fn(f32) -> bool,
+    ) -> std::collections::HashSet<usize> {
+        // Runs of one line between a line and the one above it, at most.
+        const BETWEEN: usize = 8;
+        let mut lines = column.to_vec();
+        lines.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
+        let mut hanging = std::collections::HashSet::new();
+        for (at, &i) in lines.iter().enumerate() {
+            let (line, em) = (&spans[i].bbox, spans[i].font_size);
+            let above = lines[..at].iter().rev().take(BETWEEN).find(|&&j| {
+                let (edge, step) = (spans[j].bbox.x - line.x, spans[j].bbox.y - line.y);
+                edge.abs() <= 0.1 * em && step > 0.5 * em && step <= 1.5 * em
+            });
+            if above.is_some_and(|j| in_row(spans[*j].bbox.y) || hanging.contains(j)) {
+                hanging.insert(i);
+            }
+        }
+        hanging
+    }
+
+    /// Modified by DocTwill: whether a run reaches across the fields of the row
+    /// above or below it. The label of several rows stands beside them. A line of
+    /// a paragraph whose other lines are cut into runs reaches across those, and
+    /// so does a title between the rows of a table. `rows` has the runs of the
+    /// dense column from the top down.
+    fn reaches_across(spans: &[crate::layout::TextSpan], rows: &[usize], i: usize) -> bool {
+        // The runs of one row that are looked at.
+        const FIELDS: usize = 64;
+        let (line, em) = (&spans[i].bbox, spans[i].font_size);
+        let at = rows.partition_point(|&j| spans[j].bbox.y > line.y);
+        let crossed = |row: &mut dyn Iterator<Item = &usize>| {
+            let mut row = row.take(FIELDS).map(|&j| &spans[j].bbox).peekable();
+            let y = row.peek().map_or(0.0, |b| b.y);
+            row.take_while(|b| (b.y - y).abs() <= 0.1 * em)
+                .any(|b| line.x < b.x - em && line.right() > b.x + em)
+        };
+        crossed(&mut rows[..at].iter().rev()) || crossed(&mut rows[at..].iter())
+    }
+
     pub(crate) fn reorder_rowspan_labels(spans: &mut Vec<crate::layout::TextSpan>) {
         use std::collections::HashMap;
 
@@ -3043,12 +3089,14 @@ impl PdfDocument {
         // it belongs to has at least two entries inside that range —
         // single-span sparse cells are almost always stray annotations,
         // not labels.
-        let mut labels: Vec<usize> = Vec::new();
+        let (mut labels, mut across): (Vec<usize>, usize) = (Vec::new(), 0);
+        let mut rows = dense_col.clone();
+        rows.sort_by(|&a, &b| crate::utils::safe_float_cmp(spans[b].bbox.y, spans[a].bbox.y));
         for col in &columns {
             if col.len() < 2 || col.len() * 2 >= max_count {
                 continue;
             }
-            let in_data: Vec<usize> = col
+            let mut in_data: Vec<usize> = col
                 .iter()
                 .copied()
                 .filter(|&i| {
@@ -3063,11 +3111,21 @@ impl PdfDocument {
                         && !numbered_excluded.contains(&i)
                 })
                 .collect();
-            if in_data.len() >= 2 {
-                labels.extend(in_data);
+            let all = in_data.len();
+            in_data.retain(|&i| !Self::reaches_across(spans, &rows, i));
+            across += all - in_data.len();
+            if in_data.len() < 2 {
+                continue;
+            }
+            let hanging = Self::hanging_lines(spans, col, |y| dense_bands.contains(&band_of(y)));
+            let labelled = in_data.iter().filter(|i| !hanging.contains(i));
+            if labelled.clone().count() >= 2 {
+                labels.extend(labelled);
             }
         }
-        if labels.is_empty() {
+        // Modified by DocTwill: a page with as many lines across the fields as
+        // labels beside them is text with its headings.
+        if labels.is_empty() || across >= labels.len() {
             return;
         }
 
@@ -6442,6 +6500,7 @@ impl PdfDocument {
                                 text.push('\n');
                             }
                         } else if prev.font_name != span.font_name
+                            && !Self::one_formula(prev, span, gap)
                             && span_end_x > prev_end_x + 0.5
                             && !text.ends_with(' ')
                             && !text.ends_with('\n')
@@ -6514,6 +6573,11 @@ impl PdfDocument {
                         if !text.ends_with('\n') {
                             text.push('\n');
                         }
+                    } else if gap > 0.0
+                        && prev.font_name != span.font_name
+                        && Self::one_formula(prev, span, gap)
+                    {
+                        // Modified by DocTwill: less than a blank.
                     } else if prev.font_name != span.font_name
                         && gap > 0.5
                         && gap < prev.font_size.max(span.font_size).max(6.0) * 3.0
@@ -7354,6 +7418,22 @@ impl PdfDocument {
                 }
                 n >= 3
             }
+    }
+
+    /// Modified by DocTwill: whether two runs in different fonts stand together
+    /// without a blank, as in a formula. TeX adds the slant of a letter behind it
+    /// and half a point behind an index. That is less than a blank, and a bracket,
+    /// a comma or an exponent goes on with the letter. An exponent begins where
+    /// the index of its letter does, and an accent where its letter does.
+    fn one_formula(prev: &TextSpan, span: &TextSpan, gap: f32) -> bool {
+        if gap < 0.0 {
+            return span.bbox.x - prev.bbox.x <= 0.35 * span.font_size;
+        }
+        let em = prev.font_size.max(span.font_size);
+        gap <= 0.15 * em
+            && (span.font_size < 0.85 * em
+                || span.text.starts_with(|c| "()[]{}⟨⟩,.;:!?′″".contains(c))
+                || prev.text.ends_with(['(', '[', '{', '⟨']))
     }
 
     /// # Returns
@@ -17225,14 +17305,12 @@ impl PdfDocument {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
-                let both = merged.last().and_then(|w| w.rtl_place).zip(word.rtl_place);
-                if both.is_some() {
-                    let prev = merged.last_mut().unwrap();
-                    if prev.goes_on_in(&word) {
-                        prev.absorb(word);
-                        continue;
-                    }
-                } else if let Some(prev) = merged.last_mut() {
+                let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
+                if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
+                    prev.absorb(word);
+                    continue;
+                }
+                if let Some(prev) = merged.last_mut().filter(|_| goes_on.is_none()) {
                     let gap = word.bbox.x - (prev.bbox.x + prev.bbox.width);
                     let y_diff = (word.bbox.y - prev.bbox.y).abs();
                     let delta_x = word.bbox.x - prev.bbox.x;
@@ -19612,9 +19690,20 @@ impl PdfDocument {
         // value pairs that align horizontally, form fillable boxes drawn
         // with thin lines). Drop tables that don't look like real grids.
         let raw_count = raw_tables.len();
+        // Modified by DocTwill: the entries of a table of contents are no grid, unless rules
+        // between their fields draw one.
+        let ruled = paths.iter().any(|p| p.is_vertical_line(2.0));
+        let listed = |t: &crate::structure::Table| {
+            let lines = t.rows.iter().map(|row| {
+                let cells: Vec<&str> = row.cells.iter().map(|c| c.text.trim()).collect();
+                cells.join(" ")
+            });
+            !ruled && crate::pipeline::converters::listed(lines)
+        };
         let mut tables: Vec<crate::structure::Table> = raw_tables
             .into_iter()
             .filter(|t| t.is_real_grid())
+            .filter(|t| !listed(t))
             // Prose-shape filter — applies to line-based detection too: a
             // PDF with decorative horizontal rules (newsletter mastheads,
             // press-release banners) can hand `is_real_grid` a "wide data
@@ -19779,6 +19868,7 @@ impl PdfDocument {
                 // running sentences), so a high comma-tail ratio is the
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
+                .filter(|t| !listed(t))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -22529,11 +22619,12 @@ mod header_pass_tests {
     #[test]
     fn a_logical_rtl_replacement_has_the_same_glyphs_after_a_header_scan() {
         let stream = |s: &str| format!("<</Length {}>>\nstream\n{s}\nendstream", s.len());
-        for (show, expected_text) in [
-            ("<00010002> Tj <0004> Tj", "AשלוםB"),
-            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB"),
-            ("[<0004>] TJ <00010002> Tj", "ABשלום"),
-            ("[<0004>] TJ [<00010002>] TJ", "ABשלום"),
+        // The line has twice as many letters that are read from the right.
+        for (show, painted, in_order) in [
+            ("<00010002> Tj <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0001> 20 <0002>] TJ <0004> Tj", "AשלוםB", "AשלוםB"),
+            ("[<0004>] TJ <00010002> Tj", "ABשלום", "שלוםAB"),
+            ("[<0004>] TJ [<00010002>] TJ", "ABשלום", "שלוםAB"),
         ] {
             let page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</Font<</F 6 0 R>>>>/Contents 5 0 R>>";
             let objects = [
@@ -22552,15 +22643,12 @@ mod header_pass_tests {
             let actual = read(&warmed, 1);
             let expected = read(&fresh, 1);
             let glyphs = fresh.extract_chars(1).unwrap();
-            assert_eq!(
-                glyphs.iter().map(|g| g.char).collect::<String>(),
-                expected_text
-            );
+            assert_eq!(glyphs.iter().map(|g| g.char).collect::<String>(), painted);
             assert_eq!(warmed.extract_chars(1).unwrap(), glyphs, "{show}");
             assert_eq!(actual, expected, "{show}");
             assert_eq!(
                 actual.iter().map(|s| s.0.as_str()).collect::<String>(),
-                expected_text,
+                in_order,
                 "{show}"
             );
         }

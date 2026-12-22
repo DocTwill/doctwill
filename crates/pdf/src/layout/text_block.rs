@@ -678,13 +678,14 @@ impl TextBlock {
         }
     }
 
-    /// Whether `other` is read right behind this block, without a blank. Both
-    /// belong to lines that were put in reading order.
-    pub(crate) fn goes_on_in(&self, other: &TextBlock) -> bool {
-        let end = self
-            .rtl_place
-            .map(|p| (p.0, p.1 as usize + self.glyph_count));
-        end.is_some() && end == other.rtl_place.map(|p| (p.0, p.1 as usize))
+    /// Whether `other` is read right behind this block, without a blank, if a
+    /// line that was put in reading order tells. Of two stretches of one line
+    /// only one may have a place, and no word goes on from the one to the other.
+    pub(crate) fn goes_on_in(&self, other: &TextBlock) -> Option<bool> {
+        let end = |p: (u32, u32)| (p.0, p.1 as usize + self.glyph_count);
+        let start = |p: (u32, u32)| (p.0, p.1 as usize);
+        (self.rtl_place.is_some() || other.rtl_place.is_some())
+            .then(|| self.rtl_place.map(end) == other.rtl_place.map(start))
     }
 
     /// Append `other`'s glyphs to this block, growing the bbox to their union
@@ -797,5 +798,30 @@ mod tests {
         assert!(word.is_bold && word.is_italic);
         assert_eq!((word.text.as_str(), word.avg_font_size), ("六百plus", 10.0));
         assert!(!std::mem::needs_drop::<TextChar>());
+    }
+
+    #[test]
+    fn a_word_goes_on_only_in_its_own_stretch_of_the_line() {
+        let word = |text: &str, place| {
+            let span = TextSpan {
+                text: text.into(),
+                ..Default::default()
+            };
+            let mut word = Word::from_span(&span, &span.to_chars());
+            word.rtl_place = place;
+            word
+        };
+        let name = word("שנתון", Some((0, 9)));
+        for (next, goes_on) in [
+            (word("ים", Some((0, 14))), Some(true)),
+            (word("חדש", Some((0, 15))), Some(false)),
+            (word("ים", Some((1, 14))), Some(false)),
+            // The number of the journal, at the other end of the line.
+            (word("ISSN", None), Some(false)),
+        ] {
+            assert_eq!(name.goes_on_in(&next), goes_on);
+        }
+        // Without a place on either side the gap between the two tells.
+        assert_eq!(word("Vol", None).goes_on_in(&word("ume", None)), None);
     }
 }

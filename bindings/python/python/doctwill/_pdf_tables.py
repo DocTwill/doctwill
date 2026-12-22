@@ -10,6 +10,8 @@ _LABEL = re.compile(
     r"^(?:\d{1,4}\s+)?(?:supplementary\s+)?(?:table|tab\.|表)\s*([a-z]?\s*\d+(?:[.-]\d+)*[a-z]?)\b",
     re.IGNORECASE,
 )
+# What stands before each match of `_LABEL` in the text of a block, so that no other block is cleaned for it.
+_OPENS = re.compile(r"[\s*_#|]*(?:<table|\d|supplementary|table|tab\.|表)", re.IGNORECASE)
 _CONT = re.compile(r"^[\s.:–—-]*[（(]?\s*(?:cont(?:inued|inuation|['’]?d)?\b|續|続|续)", re.IGNORECASE)
 _VERB = re.compile(
     r"^\s+(?:presents?|shows?|reports?|lists?|illustrates?|summarizes?|includes?|contains?|indicates?|is|was|provides?|displays?)\b",
@@ -41,7 +43,7 @@ def _resumes(suffix):
 
 def _markers(rows):
     for i, b in enumerate(rows):
-        if b.kind not in ("table", "text", "normal", "heading", "caption"):
+        if b.kind not in ("table", "text", "normal", "heading", "caption") or not _OPENS.match(b.text):
             continue
         text = _text(b)
         m = _LABEL.match(text)
@@ -137,8 +139,8 @@ _NUMBERED = re.compile(
     r"\s*(?:[a-z]{0,2}[.-]?\s?\d+(?:[.–-]\d+)*[a-z]?|[ivxl]+)\b|(?:[續续]\s*)?表\s*[a-z]?\d+(?:[.–-]\d+)*)",
     re.IGNORECASE,
 )
-# An entry in a list of tables: the title, dots and a page number.
-_LISTED = re.compile(r"(?:\.\s?){4,}\s*\d+\W*$")
+# An entry in a list of tables: the title, dots or a tab, and a page number.
+_LISTED = re.compile(r"(?:\t|(?:\.\s?){4,})\s*\d+\W*$")
 _LONGEST = 600
 # How far a caption can stand from its table, in points.
 _APART = 80

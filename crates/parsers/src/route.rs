@@ -221,6 +221,15 @@ fn packaged(format: Format) -> bool {
     )
 }
 
+/// Formats of Excel and of Word, whose names programs give to web pages and plain text too.
+fn workbook(format: Format) -> bool {
+    matches!(format, Format::Xls | Format::Xlsx | Format::Xlsm)
+}
+
+fn document(format: Format) -> bool {
+    matches!(format, Format::Doc | Format::Docx)
+}
+
 /// Formats that one reader takes, so the name may choose between them.
 fn family(format: Format) -> Format {
     match format {
@@ -1101,7 +1110,14 @@ fn text_format(data: &[u8], named: Option<Format>, recover: bool) -> Option<Form
         json
     } else if let Some(table) = delimited(head, cut, &['\t', ',', ';']) {
         // Before Markdown: a quoted cell may hold lines that look like a list.
-        table
+        // Excel takes the quotes around a field away, and TSV keeps them.
+        if table == Format::Tsv && named.is_some_and(workbook) && quoted(head) {
+            Format::Csv
+        } else {
+            table
+        }
+    } else if named.is_some_and(|format| workbook(format) || document(format)) && page(head) {
+        Format::Html
     } else if markdown(head) {
         Format::Md
     } else if let Some(table) = delimited(head, cut, &['|']) {
@@ -1201,6 +1217,15 @@ pub(super) fn markup(head: &str, recover: bool) -> Option<Format> {
     }
     // A lone `<word>` at the start of prose is not yet markup.
     (declared || head.contains("</") || head.contains("/>")).then_some(Format::Xml)
+}
+
+/// Whether a text holds a table of a web page. The page then begins with words, such as a title or
+/// the notices of the program that wrote it.
+fn page(head: &str) -> bool {
+    let small = head.to_ascii_lowercase();
+    let table = small.split_once("<table").map_or("", |(_, rest)| rest);
+    let row = table.split_once("<tr").map_or("", |(_, rest)| rest);
+    row.contains("<td") || row.contains("<th")
 }
 
 /// RFC 5322 header fields from the first line. Every message has at least the
@@ -1404,6 +1429,16 @@ fn delimited(head: &str, cut: bool, delimiters: &[char]) -> Option<Format> {
         });
     }
     None
+}
+
+/// Whether a text in fields, with tabs between them, has quotes around one of them.
+fn quoted(head: &str) -> bool {
+    head.lines().flat_map(|line| line.split('\t')).any(|field| {
+        let inner = field
+            .strip_prefix('"')
+            .and_then(|field| field.strip_suffix('"'));
+        inner.is_some_and(|inner| !inner.is_empty())
+    })
 }
 
 /// The width and the number of non-empty fields of every record of a delimited
@@ -1664,6 +1699,21 @@ mod tests {
             format("", b"<?xml version=\"1.0\"?><table><row/></table>"),
             Format::Xml
         );
+    }
+
+    #[test]
+    fn a_page_that_begins_with_words_is_told_by_its_table() {
+        let page = b"Data by year\n\n<TABLE border=1><tr><td>a, b</td></tr></TABLE>";
+        for name in ["a.xls", "a.xlsx", "a.doc"] {
+            assert_eq!(format(name, page), Format::Html, "{name}");
+        }
+        for name in ["", "a.txt", "a.md"] {
+            assert_ne!(format(name, page), Format::Html, "{name}");
+        }
+        assert_eq!(format("a.xls", b"a <table> of <tr> words"), Format::Txt);
+        // Fields that hold pages stay fields.
+        let fields = b"id,text\n1,<table><tr><td>a</td></tr></table>\n2,<p>b</p>\n";
+        assert_eq!(format("a.xls", fields), Format::Csv);
     }
 
     #[test]
