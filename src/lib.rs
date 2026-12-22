@@ -37,7 +37,7 @@ use std::{borrow::Cow, fs::File, io::Read, path::Path};
 // What OCR reads and the standard form of its pictures.
 #[doc(hidden)]
 pub use doctwill_parsers::video_client;
-pub use doctwill_parsers::{Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
+pub use doctwill_parsers::{Beside, Clip, Scope, Statement, VideoAnswer, VideoReader, picture};
 
 /// Reusable local document reader. The default reads visible text without OCR or a disk cache.
 #[derive(Default, Clone)]

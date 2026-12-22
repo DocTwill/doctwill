@@ -77,7 +77,7 @@ pub(crate) mod xml;
 use crate::{
     charts::Exchange,
     picture_signs::{Sign, Signs},
-    services::Session,
+    services::{Beside, Session},
 };
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
 use joined::Joined;
@@ -860,7 +860,7 @@ fn read(
             if heard > limit {
                 return Err(Error::Limit("max_output_bytes", limit));
             }
-            notes.push((index + 1, text.to_string()));
+            notes.push((Beside::Slide(index + 1), text.to_string()));
         }
         if let Some(sheets) = &sheets
             && !sheets.strip(out, index, &mut section)
@@ -985,8 +985,9 @@ fn read(
                 render(out, session, &mut writer, note, Source::Element { element })?;
             }
         }
-        if let Some(sheets) = &sheets {
+        if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;
         if kind == Office::Pptx {

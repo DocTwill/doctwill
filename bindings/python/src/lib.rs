@@ -810,22 +810,24 @@ impl PyLoader {
             .map(PyDocument::new)
             .map_err(exception)
     }
-    /// The document of a PPTX, PPT or PPS deck, and the speaker notes of each shown slide by its
-    /// one-based number, which the document leaves out.
-    fn _deck(
+    /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
+    /// out: those of each shown slide by its number from one, or those of each cell that shows by
+    /// the names of its sheet and of itself.
+    #[allow(clippy::type_complexity)]
+    fn _noted(
         &self,
         py: Python<'_>,
         name: PathBuf,
         data: &[u8],
-    ) -> PyResult<(PyDocument, Vec<(usize, String)>)> {
+    ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
         if data.len() > self.0.options.limits.max_input_bytes {
             return Err(exception(Error::Limit(
                 "max_input_bytes",
                 self.0.options.limits.max_input_bytes,
             )));
         }
-        py.detach(move || self.0.services.deck(&name, data.to_vec(), self.0.options))
-            .map(|(doc, _, notes)| (PyDocument::new(doc), notes))
+        py.detach(move || self.0.services.noted(&name, data.to_vec(), self.0.options))
+            .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
             .map_err(exception)
     }
     /// The document of a workbook without its cells, the packets that hold them, and what is

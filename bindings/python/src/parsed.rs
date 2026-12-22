@@ -3,8 +3,8 @@
 //! the Python layout pass needs a second view.
 use super::{PyDocument, Stream, exception, options, workbook};
 use doctwill::{
-    Batch, BatchInput, BatchItem, Document, Error, Format, Inputs, Loader, Result, label, reading,
-    route, workbook::Workbook,
+    Batch, BatchInput, BatchItem, Beside, Document, Error, Format, Inputs, Loader, Result, label,
+    reading, route, workbook::Workbook,
 };
 use pyo3::{exceptions::PyStopIteration, prelude::*, pybacked::PyBackedBytes, types::PyList};
 use std::path::{Path, PathBuf};
@@ -14,13 +14,29 @@ enum Read {
     Workbook(Box<Workbook>),
 }
 
+/// Where a note stands: the number of its slide, or the names of its sheet and of its cell.
+#[derive(IntoPyObject)]
+pub(super) enum Place {
+    Slide(usize),
+    Cell(String, String),
+}
+
+pub(super) fn places(notes: Vec<(Beside, String)>) -> Vec<(Place, String)> {
+    let place = |beside| match beside {
+        Beside::Slide(slide) => Place::Slide(slide),
+        Beside::Cell(sheet, cell) => Place::Cell(sheet, cell),
+    };
+    let notes = notes.into_iter();
+    notes.map(|(beside, text)| (place(beside), text)).collect()
+}
+
 struct Parsed {
     read: Read,
     name: String,
     notice: Option<String>,
     package: Option<Vec<u8>>,
-    /// The speaker notes of each shown slide of a deck, by its one-based number.
-    notes: Vec<(usize, String)>,
+    /// The notes of a deck or an XLS workbook.
+    notes: Vec<(Beside, String)>,
 }
 
 impl Parsed {
@@ -36,7 +52,13 @@ impl Parsed {
             + self
                 .notes
                 .iter()
-                .map(|(_, text)| size_of::<(usize, String)>() + text.capacity())
+                .map(|(beside, text)| {
+                    let names = match beside {
+                        Beside::Slide(_) => 0,
+                        Beside::Cell(sheet, cell) => sheet.capacity() + cell.capacity(),
+                    };
+                    size_of::<(Beside, String)>() + names + text.capacity()
+                })
                 .sum::<usize>()
     }
 
@@ -109,12 +131,12 @@ impl Parsed {
                 &measure,
             )?;
             (Read::Workbook(Box::new(book)), None)
-        } else if matches!(routed.format, Format::Pptx | Format::Ppt | Format::Pps) {
-            // The passages give the speaker notes of each shown slide after its text.
+        } else if Beside::format(routed.format) {
+            // The passages give the notes of each shown slide, and those of the cells of a sheet.
             let (doc, recovered, spoken) =
                 loader
                     .services
-                    .deck(Path::new(&name), bytes, loader.options)?;
+                    .noted(Path::new(&name), bytes, loader.options)?;
             notes = spoken;
             (Read::Document(Box::new(doc)), recovered.or(package))
         } else {
@@ -148,7 +170,7 @@ type Parts<'py> = (
     PyDocument,
     Option<Bound<'py, PyAny>>,
     Option<(Bound<'py, PyList>, Vec<String>)>,
-    Vec<(usize, String)>,
+    Vec<(Place, String)>,
 );
 
 #[pymethods]
@@ -232,7 +254,7 @@ impl Parsed {
             PyDocument::new(document),
             package.transpose()?,
             packets,
-            self.notes,
+            places(self.notes),
         ))
     }
 }
