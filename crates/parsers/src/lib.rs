@@ -36,6 +36,7 @@ pub use data::{Records, Rows};
 #[doc(hidden)]
 pub use digest::Digest;
 #[doc(hidden)]
+pub use markup::workbooks;
 pub use media_files::client as video_client;
 pub use media_files::{Clip, Statement, VideoAnswer, VideoReader};
 #[doc(hidden)]
@@ -111,6 +112,7 @@ mod services;
 mod sheet_media;
 mod sheet_shapes;
 mod slide_feet;
+mod slide_order;
 mod spreadsheet;
 mod spreadsheet_links;
 mod symbol_fonts;
