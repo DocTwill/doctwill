@@ -70,6 +70,7 @@ class Document:
     @property
     def tables(self) -> list[dict[str, Any]]: ...
     def _table_layout(self) -> list[dict[str, Any]]: ...
+    def _titles(self) -> list[tuple[int, int, int | None]]: ...
     def _table_cells(self, index: int) -> list[dict[str, Any]] | None: ...
     def _compat_blocks(
         self, *, plain: bool = False
@@ -82,7 +83,7 @@ class Document:
         measure: Callable[[str], int] | None = None,
         counter: _TokenCounter | None = None,
         *,
-        caption: int | None = None,
+        caption: list[int] | None = None,
         names: list[str] | None = None,
         lines: bool = False,
     ) -> list[tuple[str, list[int], tuple[int, int] | None, tuple[int, int] | None]]: ...

@@ -865,6 +865,10 @@ fn read(
                 continue;
             }
             let source = location.clone().unwrap_or(Source::Element { element });
+            if location.is_none() {
+                let pictures = out.doc.pictures.get_or_insert_default();
+                pictures.extend(pictures::holds(&item).then_some(element));
+            }
             let start = out.doc.blocks.len();
             render(out, session, &mut writer, item, source)?;
             feet.element(index + 1, at, start..out.doc.blocks.len());
@@ -982,7 +986,7 @@ fn render(
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let captions = captions.unwrap_or_else(|| text::is_caption(&text));
         let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {

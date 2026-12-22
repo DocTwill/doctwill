@@ -3,9 +3,10 @@
 use crate::{
     grid::{Cell, Rows},
     index, place, same_area,
+    titles::Titles,
 };
 use doctwill_core::{
-    Document, Error, Kind, Merge, Result, Shown, Source, Table, is_amount, is_number, scripts,
+    Document, Error, Merge, Result, Shown, Source, Table, is_amount, is_number, scripts,
 };
 use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
 
@@ -110,14 +111,26 @@ pub struct Style<'a> {
     pub rule: bool,
     /// Whether each title has a line of its own. Otherwise ` › ` stands between them.
     pub lines: bool,
-    /// The block of the caption, where the caller found it. It can also stand below the table.
-    pub caption: Option<usize>,
+    /// The blocks of the caption, which can also stand below the table: see [`Titles::of`].
+    pub caption: &'a [usize],
     /// The names of the columns, where the table goes on with another one and has none itself.
     pub names: Option<&'a [String]>,
 }
 
-/// Fills passages with the rows of `doc.tables[at]`.
+/// Fills passages with the rows of `doc.tables[at]`. Where `style` names no caption, this reads the
+/// titles of the whole document to find it. For many tables read [`Titles`] once and use
+/// [`titled_pieces`].
 pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Vec<Piece>> {
+    if !style.caption.is_empty() {
+        return titled_pieces(doc, at, room, style);
+    }
+    let titles = Titles::read(doc);
+    let caption = titles.of(at);
+    titled_pieces(doc, at, room, Style { caption, ..style })
+}
+
+/// Fills passages with the rows of `doc.tables[at]`. It has the caption that `style` names, or none.
+pub fn titled_pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Vec<Piece>> {
     let invalid = || Error::Invalid("invalid table blocks".into());
     let table = doc.tables.get(at).ok_or_else(invalid)?;
     let blocks = doc.blocks.get(table.start_block..table.end_block);
@@ -152,6 +165,7 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
     };
     let mut filler = Filler::new(doc, at, &texts, head.clone(), room, style, above);
     let mut rows = Rows::new(table);
+    let mut filled = false;
     for (i, text) in texts.iter().enumerate() {
         if i > 0 && !same_area(&blocks[i - 1].source, &blocks[i].source) {
             filler.close();
@@ -163,11 +177,16 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
             text,
             cells: rows.read(text),
         };
+        filled |= row.filled().next().is_some();
         if i < filler.head.end {
             filler.head(&row);
         } else {
             filler.row(&row);
         }
+    }
+    // The frame of a picture has a title and no text.
+    if !filled {
+        return Ok(Vec::new());
     }
     filler.end();
     // In the order of the document, and groups of columns beside each other.
@@ -1198,9 +1217,9 @@ struct Above {
     blocks: Vec<usize>,
 }
 
-/// The place in a drawing, and the caption that the caller found or the one right above the table,
-/// or the title over the columns, which a sheet can hold in a small table of its own.
-fn above(doc: &Document, at: usize, caption: Option<usize>) -> Above {
+/// The place in a drawing, and the caption, or else the title over the columns, which a sheet can hold
+/// in a small table of its own.
+fn above(doc: &Document, at: usize, caption: &[usize]) -> Above {
     let table = &doc.tables[at];
     let start = table.start_block;
     let titles: Vec<_> = place(&table.source).into_iter().collect();
@@ -1208,25 +1227,19 @@ fn above(doc: &Document, at: usize, caption: Option<usize>) -> Above {
         titles,
         ..Above::default()
     };
-    if let Some(caption) = caption
-        && let Some(text) = doc.plain_text(caption)
-        && let text = text.trim()
-        && !text.is_empty()
-    {
-        above.titles.push(shorten(text, LABEL));
-        above.caption = (!short(text)).then(|| text.to_owned());
-        above.blocks.push(caption);
+    let mut text = String::new();
+    for line in caption.iter().filter_map(|&block| doc.plain_text(block)) {
+        text.push_str(if text.is_empty() { "" } else { " " });
+        text.push_str(line.trim());
+    }
+    if !text.is_empty() {
+        above.titles.push(shorten(&text, LABEL));
+        above.caption = (!short(&text)).then_some(text);
+        above.blocks.extend(caption);
         return above;
     }
     let block = start.checked_sub(1).map(|i| &doc.blocks[i]);
-    let Some(block) = block.filter(|block| same_area(&block.source, &table.source)) else {
-        return above;
-    };
-    if block.kind == Kind::Caption
-        && let Some(text) = doc.plain_text(start - 1)
-    {
-        above.titles.push(shorten(text.trim(), LABEL));
-        above.blocks.extend(short(text.trim()).then_some(start - 1));
+    if !block.is_some_and(|block| same_area(&block.source, &table.source)) {
         return above;
     }
     let small = at.checked_sub(1).map(|i| &doc.tables[i]).filter(|small| {

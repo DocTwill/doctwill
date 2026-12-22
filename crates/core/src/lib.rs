@@ -12,6 +12,8 @@ mod quiet;
 #[doc(hidden)]
 pub mod scripts;
 mod shown;
+#[doc(hidden)]
+pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
 pub use names::shorter_names;
@@ -426,6 +428,11 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub unescaped: BTreeMap<usize, String>,
+    /// The elements that are pictures or hold some, by their number in [`Source::Element`]. Most
+    /// of these say nothing, so no block shows where they stand. None if the reader does not tell.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pictures: Option<Vec<usize>>,
 }
 
 /// One picture or page given to OCR: where it is, what became of it, and who read it.
@@ -678,6 +685,7 @@ impl Builder {
                 cad: None,
                 readings: vec![],
                 unescaped: BTreeMap::new(),
+                pictures: None,
             },
             limits,
             reading: None,

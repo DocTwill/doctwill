@@ -17,6 +17,7 @@ brotli = "9"
 byteorder = "1.5"
 bytes = "1.12"
 cbc = "0.2"
+doctwill-core.workspace = true
 encoding_rs = "0.8"
 fast_image_resize = "6"
 fax = "0.3"
