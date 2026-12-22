@@ -611,6 +611,32 @@ def test_a_clip_beside_a_pdf_leaves_the_words_of_the_records(tmp_path):
     assert "The text of a picture is not read: parts of it may be hidden." in doc.warnings
 
 
+def tiny(drawing):
+    """The same drawing on a device a hundred times as fine: 3.2 by 1.6 pixels."""
+    return drawing[:24] + pack("4i", 0, 0, 85, 42) + drawing[40:72] + pack("2i", 96000, 96000) + drawing[80:]
+
+
+def test_a_drawing_of_a_few_pixels_is_looked_at_as_closely(tmp_path):
+    words = [clip(0, 0, 100, 160), run(20, 20, "SEENa"), run(90, 60, "LEAKa"), run(98, 100, "LEAKb")]
+    pdf = multiformats(one_page_pdf("LEAK in the PDF"))
+    for records in (words, [pdf, clip(0, 0, 250, 160), run(20, 20, "SEENa")]):
+        doc, texts, _ = everything(deck(("emf", tiny(emf(FONT, *records)))), tmp_path)
+        assert doc.content == "SEENa" and not any("LEAK" in text for text in texts)
+
+
+def scaled(by):
+    """What follows is drawn this much larger or smaller."""
+    return emr(35, pack("6f", by, 0, 0, by, 0, 0))
+
+
+def test_letters_too_small_to_read_stay_out(tmp_path):
+    # The drawing is 320 pixels wide. On a slide of 720 points, 0.44 of them are one point.
+    small = [scaled(0.01), run(2000, 2000, "LEAKa"), scaled(0.02), run(1000, 4000, "LEAKb")]
+    check([*small, scaled(0.03), run(1000, 4000, "SEENa")], tmp_path)
+    fine = [(0x020C, pack("hh", 16000, 32000)), wtext(2000, 2000, b"LEAKa")]
+    check([*fine, (0x020C, pack("hh", 160, 320)), wtext(20, 60, b"SEENa")], tmp_path, "wmf")
+
+
 def test_pictures_count_their_hidden_runs_together(tmp_path):
     first = emf(
         FONT, clip(0, 0, 150, 160), run(20, 20, "SEENa"), run(200, 20, "LEAKa"), run(200, 60, "LEAKb")

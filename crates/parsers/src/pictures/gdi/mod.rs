@@ -719,7 +719,9 @@ impl Drawing<'_> {
         let mut b = Point::from_xy(rect.right(), rect.bottom());
         t.map_point(&mut a);
         t.map_point(&mut b);
-        let (sx, sy) = (1. + 0.01 * self.frame.x, 1. + 0.01 * self.frame.y);
+        // A pixel is much of a drawing that is only a few pixels large.
+        let near = |size: f32| (1. + 0.01 * size).min(0.05 * size);
+        let (sx, sy) = (near(self.frame.x), near(self.frame.y));
         a.x.min(b.x) <= sx
             && a.y.min(b.y) <= sy
             && a.x.max(b.x) >= self.frame.x - sx
@@ -727,7 +729,7 @@ impl Drawing<'_> {
     }
     /// Gather the runs of text while the records are walked once.
     fn gather(&mut self, size: Point) {
-        self.scene = Some(sight::Scene::default());
+        self.scene = Some(sight::Scene::sized(size));
         self.frame = size;
     }
     /// The words that the walk gathered. A record that could not be read ends

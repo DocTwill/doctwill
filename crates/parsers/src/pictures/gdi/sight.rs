@@ -21,6 +21,10 @@ const BODY: f32 = 0.6;
 /// not fill their advance.
 const EDGE: f32 = 0.1;
 
+/// Letters lower than this part of the longer side of a picture are smaller than one point
+/// where it fills a slide of ten inches. No one can read them there.
+const SMALL: f32 = 1. / 720.;
+
 fn meet(a: Span, b: Span) -> Option<Span> {
     let both = [
         a[0].max(b[0]),
@@ -31,13 +35,15 @@ fn meet(a: Span, b: Span) -> Option<Span> {
     (both[0] < both[2] && both[1] < both[3]).then_some(both)
 }
 
-/// Whether the outer box holds the inner one, but for the rounding of device pixels.
+/// Whether the outer box holds the inner one, but for the rounding of device pixels. In a
+/// drawing whose letters are smaller than that, only a part of a letter may stick out.
 fn holds(outer: Span, inner: Span) -> bool {
-    const SLACK: f32 = 0.75;
-    inner[0] >= outer[0] - SLACK
-        && inner[1] >= outer[1] - SLACK
-        && inner[2] <= outer[2] + SLACK
-        && inner[3] <= outer[3] + SLACK
+    let short = (inner[2] - inner[0]).min(inner[3] - inner[1]);
+    let slack = (0.25 * short).min(0.75);
+    inner[0] >= outer[0] - slack
+        && inner[1] >= outer[1] - slack
+        && inner[2] <= outer[2] + slack
+        && inner[3] <= outer[3] + slack
 }
 
 /// The box around some points. `None` without any, or when one has no place.
@@ -393,9 +399,18 @@ pub(super) struct Scene {
     trace: Option<Trace>,
     /// The clip of the EMF+ records that stand beside the others and draw the same.
     pub(super) beside: Option<plus::Beside>,
+    /// The height that letters need to be read.
+    least: f32,
 }
 
 impl Scene {
+    /// Of a drawing that shows a part of this size.
+    pub(super) fn sized(shown: Point) -> Self {
+        Self {
+            least: SMALL * shown.x.max(shown.y),
+            ..Self::default()
+        }
+    }
     /// The path bracket that takes what is drawn now.
     fn bracket(&mut self) -> Option<&mut Trace> {
         self.trace.as_mut().filter(|trace| !trace.ended)
@@ -1065,6 +1080,7 @@ impl Drawing<'_> {
             return;
         };
         let above = scene.areas.len();
+        let large = body.size >= scene.least;
         let run = |span: Span, grounded: bool| Run {
             piece,
             body,
@@ -1074,7 +1090,7 @@ impl Drawing<'_> {
             below,
             above,
         };
-        match (shown.filter(|_| fits), scene.bracket()) {
+        match (shown.filter(|_| fits && large), scene.bracket()) {
             (Some(span), Some(path)) => {
                 path.curve(body.cell().map(|cell| cell.0));
                 path.runs.push(run(span, false));
