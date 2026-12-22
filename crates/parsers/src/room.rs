@@ -174,6 +174,30 @@ pub(super) fn sheet<T>(
     }
 }
 
+/// What the sheets of a workbook have used, and what they lack.
+pub(super) struct Budget {
+    /// The cells of the sheets that are read, down to the row where each ends.
+    pub cells: usize,
+    /// The places that are left for the tables, with those that are empty.
+    pub remaining: usize,
+    /// How many of them may go to empty rows and columns that join two tables.
+    pub spare: usize,
+    pub merged: Merged,
+    pub lost: Lost,
+}
+
+impl Budget {
+    pub fn new(limits: &Limits) -> Self {
+        Self {
+            cells: 0,
+            remaining: limits.max_cells,
+            spare: limits.max_cells / 8,
+            merged: Merged::new(limits),
+            lost: Lost::default(),
+        }
+    }
+}
+
 /// What a workbook lacks because a limit was reached. The warnings come at the end, for the sheets
 /// of which nothing is read share one.
 #[derive(Default)]
@@ -186,6 +210,25 @@ pub(super) struct Lost {
 impl Lost {
     pub fn rows(&mut self, sheet: &str, end: End) {
         self.sheets.push((sheet.to_owned(), end));
+    }
+
+    /// Writes the title of a sheet. Without room for it, this sheet and those behind it are left
+    /// out, `count` of them, and the answer is false.
+    pub fn title(
+        &mut self,
+        out: &mut Builder,
+        name: &str,
+        count: usize,
+        write: impl FnOnce(&mut Builder) -> Result<()>,
+    ) -> Result<bool> {
+        let Some(limit) = whole(out, write)? else {
+            return Ok(true);
+        };
+        if out.doc.blocks.is_empty() {
+            return Err(Error::Limit(limit.0, limit.1));
+        }
+        self.sheets(name, count, limit);
+        Ok(false)
     }
 
     /// The last sheets, none of which is read.

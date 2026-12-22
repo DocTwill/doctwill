@@ -8,14 +8,14 @@
 use super::{
     bands::{self, Band, Bands, Hiding, Names, Writer},
     display::{self, Style},
-    room::{self, End, Gauge, Lost, Merged},
+    room::{self, Budget, End, Gauge},
     unseen::Unseen,
     visibility::left_out,
     xls_pages::Page,
     xls_records::{Codes, Records, Shown, style},
 };
 use calamine::{DataRef, Dimensions};
-use doctwill_core::{Builder, Error, Result};
+use doctwill_core::{Builder, Result};
 use office_oxide::{
     ir::{Element, InlineContent, Paragraph, Section},
     xls::{CellValue, Sheet, XlsDocument},
@@ -133,18 +133,6 @@ impl Looks {
     }
 }
 
-/// What is left for the sheets to come.
-struct Budget {
-    /// The cells of the sheets above, and the rows that did not fit.
-    total: usize,
-    lost: Lost,
-    /// For each sheet the notes that did not fit, and behind them the texts of charts.
-    notes: BTreeMap<usize, (usize, room::Limit)>,
-    remaining: usize,
-    spare: usize,
-    merged: Merged,
-}
-
 /// Says that damaged records cost a part of the workbook.
 fn lost(out: &mut Builder, what: String) {
     out.warn(what);
@@ -163,7 +151,7 @@ fn table(
 ) -> Result<()> {
     let mut bands = Bands::default();
     let mut unknown = 0;
-    let (before, mut end) = (budget.total, None);
+    let (before, mut end) = (budget.cells, None);
     let mut gauge = Gauge::cells(&out.limits, before);
     for (r, cells) in sheet.rows.iter().enumerate() {
         let row = r as u32;
@@ -196,8 +184,8 @@ fn table(
                 _ => bands::Value::Other,
             };
             bands.cell(row, column, kind);
-            budget.total += 1;
-            end = gauge.end(budget.total, row, behind);
+            budget.cells += 1;
+            end = gauge.end(budget.cells, row, behind);
             if end.is_some() {
                 break;
             }
@@ -235,7 +223,7 @@ fn table(
         written(out, looks, sheet, name, shown, &bands, unseen, behind)
     })?;
     if let Some(end) = end {
-        budget.total = before + held;
+        budget.cells = before + held;
         budget.lost.rows(name, end);
     }
     left_out(out, "rows", rows);
@@ -343,6 +331,8 @@ pub(super) struct Sheets<'a> {
     records: Records,
     looks: Looks,
     budget: Budget,
+    /// For each sheet the notes that did not fit, and behind them the texts of charts.
+    notes: BTreeMap<usize, (usize, room::Limit)>,
 }
 
 impl<'a> Sheets<'a> {
@@ -378,14 +368,8 @@ impl<'a> Sheets<'a> {
             book,
             names: names.collect(),
             looks: Looks::new(&mut records),
-            budget: Budget {
-                total: 0,
-                lost: Lost::default(),
-                notes: BTreeMap::new(),
-                remaining: out.limits.max_cells,
-                spare: out.limits.max_cells / 8,
-                merged: Merged::new(&out.limits),
-            },
+            budget: Budget::new(&out.limits),
+            notes: BTreeMap::new(),
             records,
         }
     }
@@ -479,18 +463,10 @@ impl<'a> Sheets<'a> {
         index: usize,
         write: impl FnOnce(&mut Builder) -> Result<()>,
     ) -> Result<bool> {
-        let Some(limit) = room::whole(out, write)? else {
-            return Ok(true);
-        };
-        if out.doc.blocks.is_empty() {
-            return Err(Error::Limit(limit.0, limit.1));
-        }
-        if let Some(name) = self.names.get(index) {
-            let sheets = self.records.sheets[index..].iter();
-            let shown = sheets.filter(|sheet| sheet.open == Some(true)).count();
-            self.budget.lost.sheets(name, shown, limit);
-        }
-        Ok(false)
+        let name = self.names.get(index).map_or("", String::as_str);
+        let sheets = self.records.sheets.get(index..).unwrap_or_default();
+        let count = sheets.iter().filter(|sheet| sheet.open == Some(true));
+        self.budget.lost.title(out, name, count.count(), write)
     }
 
     /// Writes a note of a sheet, or a text of a chart.
@@ -502,14 +478,14 @@ impl<'a> Sheets<'a> {
     ) -> Result<()> {
         if let Some(limit) = room::whole(out, write)? {
             let index = index.min(self.names.len());
-            self.budget.notes.entry(index).or_insert((0, limit)).0 += 1;
+            self.notes.entry(index).or_insert((0, limit)).0 += 1;
         }
         Ok(())
     }
 
     /// Says what there was no room for.
     pub fn report(&mut self, out: &mut Builder) {
-        for (index, (count, limit)) in std::mem::take(&mut self.budget.notes) {
+        for (index, (count, limit)) in std::mem::take(&mut self.notes) {
             match self.names.get(index) {
                 Some(name) => room::missing(out, "note", &format!("sheet {name}"), count, limit),
                 None => room::missing(out, "text", "charts", count, limit),

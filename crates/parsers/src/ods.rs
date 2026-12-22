@@ -6,7 +6,7 @@ use super::{
     media::Pictures,
     odf::{Element, Runs, Styles, attr, axis, count, tag},
     office::sheet_title,
-    room::Merged,
+    room::{self, Budget, End, Gauge},
     spreadsheet::address,
     uncached::Uncached,
     unseen::Unseen,
@@ -239,10 +239,9 @@ pub(super) fn parse<'a>(
         })
     };
     let mut names = Vec::new();
-    let mut remaining = out.limits.max_cells;
-    let mut spare = out.limits.max_cells / 8;
-    let mut merged = Merged::new(&out.limits);
+    let mut budget = Budget::new(&out.limits);
     let mut uncached = Uncached::new(&out.limits);
+    let mut sheets = Vec::new();
     let mut end = 0;
     for table in body.descendants().filter(|n| tag(*n) == "table") {
         // A table inside a cell is not a sheet. Neither is the stored copy of linked data.
@@ -255,22 +254,31 @@ pub(super) fn parse<'a>(
             crate::visibility::left_out(out, "sheets", 1);
             continue;
         }
+        sheets.push(table);
+    }
+    for (index, &table) in sheets.iter().enumerate() {
         let name = attr(table, "name").unwrap_or("Sheet");
-        names.push(name);
-        if markers {
-            out.mark("sheet", names.len());
+        let rest = sheets.len() - index;
+        let title = |out: &mut Builder| {
+            if markers {
+                out.mark("sheet", index + 1);
+            }
+            sheet_title(out, name, markers)
+        };
+        if !budget.lost.title(out, name, rest, title)? {
+            break;
         }
-        sheet_title(out, name, markers)?;
+        names.push(name);
+        let more = rest > 1;
         let found = sheet(
             out,
             styles,
             &all,
             name,
             table,
-            &mut remaining,
-            &mut spare,
-            &mut merged,
+            &mut budget,
             &mut uncached,
+            more,
         )?;
         // With OCR, the pictures of the shapes, at their row of the sheet.
         if let Some(pictures) = pictures.as_mut() {
@@ -300,10 +308,13 @@ pub(super) fn parse<'a>(
         out.warn(warning);
     }
     uncached.report(out);
+    budget.lost.report(out);
     out.field("sheet_names", names);
     Ok(())
 }
 
+/// The cells, drawings and notes of a sheet. Returns the pictures, each with its row. `more` says
+/// whether another sheet follows.
 #[allow(clippy::too_many_arguments)]
 fn sheet<'a, 's: 'f, 'f>(
     out: &mut Builder,
@@ -311,10 +322,9 @@ fn sheet<'a, 's: 'f, 'f>(
     all: &dyn Fn() -> &'f Styles<'s>,
     name: &str,
     table: Element<'a>,
-    remaining: &mut usize,
-    spare: &mut usize,
-    merged: &mut Merged,
+    budget: &mut Budget,
     uncached: &mut Uncached,
+    more: bool,
 ) -> Result<Vec<(Option<usize>, Element<'a>)>> {
     let limit = out.limits.max_cells;
     let mut hidden = Hidden::default();
@@ -368,8 +378,15 @@ fn sheet<'a, 's: 'f, 'f>(
         .filter(|n| tag(*n) == "shapes")
         .map(|n| (None, n))
         .collect();
-    let (mut at, mut total) = (0usize, 0usize);
-    let mut overflow = Vec::new();
+    // A few bytes can stand for any number of cells, so another sheet may need all that is left.
+    let follows = || if more { usize::MAX } else { 0 };
+    let mut gauge = Gauge::cells(&out.limits, budget.cells);
+    // The cells that show, those with a value in a column that does not, and the bytes of both.
+    let before = budget.cells;
+    let (mut used, mut aside, mut size) = (before, 0usize, 0usize);
+    let mut end = None;
+    let mut at = 0usize;
+    let (mut overflow, mut beyond) = (Vec::new(), 0usize);
     let mut abbreviated = false;
     for (node, gone, _) in axis(table, "table-row") {
         let start = at;
@@ -412,7 +429,8 @@ fn sheet<'a, 's: 'f, 'f>(
                     text += &uncached.beside(&crate::uncached::spoken(formula));
                 }
                 let columns = first..column.min(MAX_COLUMNS as usize);
-                let shown = columns.filter(|&column| !gone && !hidden.columns.contains(column));
+                let there = !gone && end.is_none();
+                let shown = columns.filter(|&column| there && !hidden.columns.contains(column));
                 let shown: Vec<_> = shown.collect();
                 let place =
                     || address(start as u32, shown.first().copied().unwrap_or(first) as u32);
@@ -446,67 +464,80 @@ fn sheet<'a, 's: 'f, 'f>(
             // Do not fill the sheet with copies or relocate later cells.
             if first >= MAX_COLUMNS as usize || start >= MAX_ROWS as usize {
                 if !gone && !hidden.columns.contains(first) {
-                    if overflow.len() >= out.limits.max_blocks {
-                        return Err(Error::Limit("max_blocks", out.limits.max_blocks));
+                    match overflow.len() < out.limits.max_blocks {
+                        true => overflow.push((start + 1, first + 1, text)),
+                        false => beyond += 1,
                     }
-                    total = total.saturating_add(1);
-                    overflow.push((start + 1, first + 1, text));
                     abbreviated = true;
                 }
                 continue;
             }
-            let end = if column > MAX_COLUMNS as usize {
+            let last = if column > MAX_COLUMNS as usize {
                 abbreviated = true;
                 first + 1
             } else {
                 column
             };
-            filled += end - first;
+            filled += last - first;
             cells.push(Cell {
-                columns: first as u32..end as u32,
+                columns: first as u32..last as u32,
                 node: cell,
                 text,
             });
+        }
+        // Below the last row that is told, only drawings and values outside the grid are.
+        if end.is_some() {
+            continue;
         }
         // Even a valid whole-column fill can contain more rows than
         // the default output block budget. Preserve the first occurrence
         // and keep later rows at their true addresses. Lower user limits
         // on otherwise representable grids still apply.
-        let mut end = at;
+        let mut last = at;
         if filled > 0
             && (at > MAX_ROWS as usize
                 || (repeat > doctwill_core::Limits::default().max_blocks
                     && repeat > out.limits.max_blocks))
         {
             abbreviated = true;
-            end = start + 1;
-        }
-        total = total.saturating_add(filled.saturating_mul(end - start));
-        if total > limit {
-            return Err(Error::Limit("max_cells", limit));
+            last = start + 1;
         }
         if gone || start >= MAX_ROWS as usize {
             if !cells.is_empty() {
-                (start..end).for_each(|row| bands.hidden_row(row as u32));
+                bands.hidden_rows(start as u32..last as u32);
             }
             continue;
         }
         let row = Row {
-            rows: start as u32..end.min(MAX_ROWS as usize) as u32,
+            rows: start as u32..last.min(MAX_ROWS as usize) as u32,
             node,
             cells,
             spans,
         };
         if !row.cells.is_empty() {
             for r in row.rows.clone() {
+                let left = used;
                 for cell in &row.cells {
                     for c in cell.columns.clone() {
                         if hidden.column(c) {
                             bands.hidden_column(r, c);
                         } else {
                             bands.cell(r, c, cell.value());
+                            used += 1;
+                            size = size.saturating_add(cell.text.len());
                         }
                     }
+                }
+                aside += filled - (used - left);
+                end = gauge.end(used, r, &follows);
+                if used - before + aside > limit {
+                    end.get_or_insert(End {
+                        row: r,
+                        limit: ("max_cells", limit),
+                    });
+                }
+                if end.is_some() {
+                    break;
                 }
             }
         }
@@ -517,10 +548,21 @@ fn sheet<'a, 's: 'f, 'f>(
     let (concealed_rows, concealed_columns) = bands.concealed();
     crate::visibility::left_out(out, "rows", concealed_rows);
     crate::visibility::left_out(out, "columns", concealed_columns);
-    let bands = bands.finish();
+    let mut bands = bands.finish();
+    if let Some(end) = end {
+        bands::cut(&mut bands, end.row);
+    }
     let last = bands.last().and_then(|band| band.rows.last()).copied();
-    let spans = merges(&rows, last, limit)?;
-    let bands = bands::merge(bands, spans.clone(), &hidden, merged)?;
+    let (spans, over) = merges(&rows, last, limit);
+    if let Some(row) = over {
+        // What stands below may lie behind an area that is not known.
+        bands::cut(&mut bands, row);
+        end = Some(End {
+            row,
+            limit: ("max_cells", limit),
+        });
+    }
+    let bands = bands::merge(bands, spans.clone(), &hidden, &mut budget.merged)?;
     let bold = |cell: &Cell<'a>, row: &Row<'a>| {
         style(cell.node, cell.columns.start as usize, row.node)
             .is_some_and(|style| all().is_bold("table-cell", style))
@@ -534,66 +576,108 @@ fn sheet<'a, 's: 'f, 'f>(
             shown.all(|cell| bold(cell, row))
         })
         .collect();
-    let mut bands = bands::join(bands, &hidden, &heavy, spare);
-    bands::attach(&mut bands, &hidden, *remaining, spare);
-    let mut unseen = Unseen::new(spans, Vec::new());
-    let mut shown = Vec::new();
-    let mut rows = rows.into_iter().peekable();
-    let mut names = Names::default();
-    for band in &bands {
-        *remaining = remaining
-            .checked_sub(band.area())
-            .ok_or(Error::Limit("max_cells", limit))?;
-        let mut writer = Writer::new(out, name, band)?;
-        let mut budget = out.limits.max_output_bytes;
-        for &r in &band.rows {
-            while rows.next_if(|row| row.rows.end <= r).is_some() {}
-            let mut values = Vec::new();
-            if let Some(row) = rows.peek_mut().filter(|row| row.rows.start <= r) {
-                let again = r + 1 < row.rows.end;
-                for cell in &mut row.cells {
-                    let columns = cell.columns.clone();
-                    shown.clear();
-                    shown.extend(columns.filter(|&c| !hidden.column(c) && !unseen.below((r, c))));
-                    let tells = || {
-                        let style = style(cell.node, cell.columns.start as usize, row.node);
-                        style.is_none_or(|s| all().tells(s, sized(cell.node)) == Some(true))
-                    };
-                    let cells = out.include_table_cells && !shown.is_empty();
-                    let stored = cells
-                        .then(|| behind(cell.node, &cell.text, tells))
-                        .flatten();
-                    let size = cell.text.len() + stored.as_ref().map_or(0, String::len);
-                    let size = shown.len().saturating_mul(size);
-                    budget = budget.checked_sub(size).ok_or(Error::Limit(
-                        "max_output_bytes",
-                        out.limits.max_output_bytes,
-                    ))?;
-                    let shown = shown.iter().copied();
-                    if !again && cell.columns.len() == 1 {
-                        let text = &mut cell.text;
-                        values.extend(shown.map(|c| (c, std::mem::take(text), stored.clone())));
-                    } else {
-                        values.extend(shown.map(|c| (c, cell.text.clone(), stored.clone())));
+    let mut bands = bands::join(bands, &hidden, &heavy, &mut budget.spare);
+    bands::attach(&mut bands, &hidden, budget.remaining, &mut budget.spare);
+    let area = (bands.iter()).fold(0usize, |n, band| n.saturating_add(band.area()));
+    budget.remaining = budget.remaining.saturating_sub(area);
+    // A sheet that may come near the limit keeps its texts, for it may have to be written again. A
+    // letter can take several in the document, and a cell of a table with merged areas has tags.
+    let each = if spans.is_empty() { 4 } else { 60 };
+    let most = size
+        .saturating_mul(8)
+        .saturating_add(area.saturating_mul(each));
+    let left = out.limits.max_output_bytes - out.doc.content.len();
+    let near = out.include_table_cells || most > left;
+    let over = |end: End| match near {
+        true => Ok(Err(end)),
+        false => Err(Error::Limit(end.limit.0, end.limit.1)),
+    };
+    // What follows can need any part of the room.
+    let follows = || match more || !shapes.is_empty() || !overflow.is_empty() {
+        true => usize::MAX,
+        false => 0,
+    };
+    let ((unseen, held), end) = room::sheet(out, end, |out, end| {
+        if let Some(end) = end {
+            bands::cut(&mut bands, end.row);
+        }
+        if let Some(full) = bands::fit(&mut bands, out, &follows) {
+            *end = Some(full);
+        }
+        let (mut unseen, mut held) = (Unseen::new(spans.clone(), Vec::new()), 0);
+        let mut shown = Vec::new();
+        let mut rows = rows.iter_mut().peekable();
+        let mut names = Names::default();
+        let mut gauge = Gauge::bytes(&out.limits, out.doc.content.len());
+        for band in &bands {
+            let mut writer = Writer::new(out, name, band)?;
+            for &r in &band.rows {
+                let mut budget = out.limits.max_output_bytes;
+                while rows.next_if(|row| row.rows.end <= r).is_some() {}
+                let mut values = Vec::new();
+                if let Some(row) = rows.peek_mut().filter(|row| row.rows.start <= r) {
+                    let again = near || r + 1 < row.rows.end;
+                    for cell in &mut row.cells {
+                        let columns = cell.columns.clone();
+                        shown.clear();
+                        shown.extend(
+                            columns.filter(|&c| !hidden.column(c) && !unseen.below((r, c))),
+                        );
+                        let tells = || {
+                            let style = style(cell.node, cell.columns.start as usize, row.node);
+                            style.is_none_or(|s| all().tells(s, sized(cell.node)) == Some(true))
+                        };
+                        let cells = out.include_table_cells && !shown.is_empty();
+                        let stored = cells
+                            .then(|| behind(cell.node, &cell.text, tells))
+                            .flatten();
+                        let size = cell.text.len() + stored.as_ref().map_or(0, String::len);
+                        let size = shown.len().saturating_mul(size);
+                        let Some(rest) = budget.checked_sub(size) else {
+                            return over(gauge.full(r));
+                        };
+                        budget = rest;
+                        held += shown.len();
+                        let shown = shown.iter().copied();
+                        if !again && cell.columns.len() == 1 {
+                            let text = &mut cell.text;
+                            values.extend(shown.map(|c| (c, std::mem::take(text), stored.clone())));
+                        } else {
+                            values.extend(shown.map(|c| (c, cell.text.clone(), stored.clone())));
+                        }
                     }
                 }
+                if let Some(end) = writer.fits(out, &mut values, &mut gauge, r, &follows)? {
+                    return over(end);
+                }
             }
-            writer.row(out, &mut values)?;
+            if let Some(end) = writer.ends(out, &mut names, &gauge)? {
+                return over(end);
+            }
         }
-        writer.finish(out, &mut names)?;
+        Ok(Ok((unseen, held)))
+    })?;
+    budget.cells = used;
+    if let Some(end) = end {
+        budget.cells = before + held;
+        budget.lost.rows(name, end);
     }
+    let place = format!("sheet {name}");
     if abbreviated {
         out.warn(format!("Sheet {name} has repetitions beyond the supported grid or block budget. Oversized runs are shown once and cells outside the grid are listed by position."));
+        let mut full = (beyond > 0).then_some(("max_blocks", out.limits.max_blocks));
         for (row, column, text) in overflow {
-            out.block(
-                &format!("Row {row}, column {column}: {text}"),
-                Kind::Text,
-                Source::Sheet {
-                    sheet: name.into(),
-                    row: Some(row),
-                },
-                None,
-            )?;
+            let source = Source::Sheet {
+                sheet: name.into(),
+                row: Some(row),
+            };
+            let text = format!("Row {row}, column {column}: {text}");
+            let written = room::whole(out, |out| out.block(&text, Kind::Text, source, None))?;
+            beyond += usize::from(written.is_some());
+            full = written.or(full);
+        }
+        if let Some(limit) = full {
+            room::missing(out, "value", &place, beyond, limit);
         }
     }
     crate::visibility::left_out(out, "cells", concealed);
@@ -601,17 +685,24 @@ fn sheet<'a, 's: 'f, 'f>(
     unseen.report(out, name, true);
     // With OCR, the pictures of the shapes, for the caller to read.
     let mut images = Vec::new();
+    let mut full: Option<(usize, room::Limit)> = None;
     for (row, shape) in shapes {
         let mut lines = Vec::new();
         collect(styles, &[shape], &mut lines, 0)?;
-        for line in lines.iter().map(|line| line.trim()) {
-            if !line.is_empty() {
-                let source = Source::Sheet {
-                    sheet: name.into(),
-                    row,
-                };
-                out.block(&line.replace('\n', "  \n"), Kind::Text, source, None)?;
+        let written = room::whole(out, |out| {
+            for line in lines.iter().map(|line| line.trim()) {
+                if !line.is_empty() {
+                    let source = Source::Sheet {
+                        sheet: name.into(),
+                        row,
+                    };
+                    out.block(&line.replace('\n', "  \n"), Kind::Text, source, None)?;
+                }
             }
+            Ok(())
+        })?;
+        if let Some(limit) = written {
+            full = Some((full.map_or(1, |(count, _)| count + 1), limit));
         }
         let mut found = Vec::new();
         styles.shown_pictures(shape, &mut found);
@@ -619,11 +710,15 @@ fn sheet<'a, 's: 'f, 'f>(
             images.extend(found.into_iter().map(|n| (row, n)));
         }
     }
+    if let Some((count, limit)) = full {
+        room::missing(out, "text box", &place, count, limit);
+    }
     Ok(images)
 }
 
-/// The merges down to the last row with data. Where two of them overlap, the first one counts.
-fn merges(rows: &[Row<'_>], last: Option<u32>, limit: usize) -> Result<Vec<Dimensions>> {
+/// The merges down to the last row with data. Where two of them overlap, the first one counts. From
+/// the row on that comes back with them, they are not known.
+fn merges(rows: &[Row<'_>], last: Option<u32>, limit: usize) -> (Vec<Dimensions>, Option<u32>) {
     let mut merges = Vec::new();
     // For each column, the first row below the merge that reaches into it
     let mut covered: Vec<u32> = Vec::new();
@@ -637,7 +732,7 @@ fn merges(rows: &[Row<'_>], last: Option<u32>, limit: usize) -> Result<Vec<Dimen
                 let mut right = (column + wide).min(MAX_COLUMNS);
                 steps += wide as usize;
                 if steps > limit {
-                    return Err(Error::Limit("max_cells", limit));
+                    return (merges, Some(r));
                 }
                 covered.resize(covered.len().max(right as usize), 0);
                 if covered[column as usize] > r {
@@ -657,5 +752,5 @@ fn merges(rows: &[Row<'_>], last: Option<u32>, limit: usize) -> Result<Vec<Dimen
             }
         }
     }
-    Ok(merges)
+    (merges, None)
 }

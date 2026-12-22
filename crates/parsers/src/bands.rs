@@ -390,6 +390,22 @@ impl Bands {
         }
     }
 
+    /// Hidden rows, each with a filled cell.
+    pub fn hidden_rows(&mut self, rows: Range<u32>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.hidden_row(rows.start);
+        self.concealed.0 += rows.len() - 1;
+        self.concealed.1 = Some(rows.end - 1);
+        if self.last.is_some_and(|last| rows.end - 1 > last) {
+            self.last = Some(rows.end - 1);
+            if !self.separated {
+                self.bands.last_mut().unwrap().last = rows.end - 1;
+            }
+        }
+    }
+
     fn is_open(&self, row: u32) -> bool {
         self.bands
             .last()

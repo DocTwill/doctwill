@@ -80,13 +80,21 @@ fn tsv_does_not_consume_quotes() {
 }
 
 #[test]
-fn limits_are_errors_not_partial_documents() {
+fn a_table_ends_at_a_limit_and_other_texts_are_refused() {
     let mut loader = Loader::default();
     loader.options.limits.max_cells = 5;
     let doc = loader.load_bytes("x.csv", b"a,b\nc,d,e".to_vec()).unwrap();
     assert_eq!(doc.tables[0].columns, 3);
+    let doc = loader
+        .load_bytes("x.csv", b"a,b,\nc,d,e".to_vec())
+        .unwrap();
+    assert_eq!(doc.metadata.fields["incomplete"], true);
+    assert_eq!(
+        doc.warnings,
+        ["Left out the rows from row 2 on: max_cells (5) is reached."]
+    );
     assert!(matches!(
-        loader.load_bytes("x.csv", b"a,b,\nc,d,e".to_vec()),
+        loader.load_bytes("x.csv", b"a,b,c,d,e,f".to_vec()),
         Err(Error::Limit("max_cells", 5))
     ));
     loader.options.limits.max_output_bytes = 4;
