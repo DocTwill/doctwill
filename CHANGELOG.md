@@ -10,6 +10,10 @@
 - A file on a server has its name in the steps of a macro: `opens file [folder]\stock.xlsx`, where 0.3.2 says `opens a file`. `File.Contents` says `[folder]\prices.xlsx`, where 0.3.2 says `prices.xlsx`.
 - In SQL text and in Power Query, the value of a field with a name such as `pw`, `pin` or `password` stays out: `WHERE pw='[withheld]'`. A warning says so.
 
+### Memory
+
+- **A process that reads many files of mixed formats holds about as much memory as with 0.3.1 again.** Over 1,760 public files, at the median, it holds 118 MiB in `load()` (204 with 0.3.2, 113 with 0.3.1) and 171 MiB in `ingest()` (253 with 0.3.2, 204 with 0.3.1). The allocator gives free memory back after a hundredth of a second, as before 0.3.2, and not after a tenth. That costs about 2.5 % of the processor time. `MIMALLOC_PURGE_DELAY=100` in the environment sets the tenth of a second of 0.3.2.
+
 ## 0.3.2 (22 December 2026)
 
 PDF, Office, OpenDocument, RTF, web, mail and text files were read side by side with other readers on public files, and again with files made for the purpose. What DocTwill got wrong was traced to its cause and repaired by general rules, with tests. Passages change in three of four PDFs and in about three of ten other files, so rebuild an existing index.
