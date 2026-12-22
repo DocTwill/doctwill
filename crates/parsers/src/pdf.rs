@@ -267,9 +267,10 @@ impl<'a> Positions<'a> {
     }
 
     /// Where a paragraph stands. `runs` tells whether a running line has the
-    /// letters of a paragraph too.
+    /// letters of a paragraph too. The page does not show where a link leads.
     fn locate(&mut self, text: &str, runs: impl Fn(&str) -> bool) -> Option<Rect> {
         self.matched.clear();
+        let text = &*links::shown(text);
         let key = (self.key)(text);
         let mut rest = key.as_str();
         while !rest.is_empty() {
@@ -303,7 +304,7 @@ impl<'a> Positions<'a> {
         let [_, tail @ ..] = &self.matched[..] else {
             return None;
         };
-        let key = (self.key)(text);
+        let key = (self.key)(&links::shown(text));
         for indices in [&self.matched[..tail.len()], tail] {
             if indices
                 .iter()
@@ -1098,6 +1099,7 @@ fn prepare(
         pdf,
         unverified,
         steady,
+        fonts,
     } = super::pdf_fonts::corrected(pdf, pages);
     // The page check already saw the decoded instructions. Only a
     // document that uses ActualText needs the pass over those entries.
@@ -1106,7 +1108,8 @@ fn prepare(
     } else {
         pdf
     };
-    let threads = steady && content >= super::pdf_ahead::HIDDEN;
+    let work = content.saturating_add(fonts * super::pdf_ahead::FONT);
+    let threads = steady && work >= super::pdf_ahead::HIDDEN;
     let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, threads);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
@@ -1693,6 +1696,7 @@ fn write<'p>(
                     reflowed.push(page);
                 }
                 let view = grown.as_deref().unwrap_or(view);
+                converted.push(page);
                 let mut merged = merged::Tables::of(pdf, i).with(shapes.unwrap_or_default());
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
@@ -1715,7 +1719,6 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
-                    converted.push(page);
                     page_text(
                         out,
                         &spans,
@@ -1730,7 +1733,7 @@ fn write<'p>(
                 let areas: Vec<_> = regions.iter().map(|r| r.bbox).collect();
                 let ctx = compose::Context {
                     regions: &areas,
-                    links: &Default::default(),
+                    links: &notes.links(pdf, i),
                     view: Some(&md),
                     listed: &listed,
                     marks: Some(&pdf.heading_marks(i)),
@@ -1971,7 +1974,8 @@ fn write<'p>(
 }
 
 // The converter puts a backslash before a bar that begins a line, so that
-// no reader takes the line for a row of a table. `pages` are those it wrote.
+// no reader takes the line for a row of a table, and before a number sign, so
+// that none takes it for a title. `pages` are those it wrote.
 fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
     for (i, block) in doc.blocks.iter().enumerate() {
         let Source::Page { page } = block.source else {
@@ -1980,7 +1984,10 @@ fn plain_bars(doc: &mut doctwill_core::Document, pages: &[usize]) {
         let Some(text) = doc.content.get(block.start..block.end) else {
             continue;
         };
-        let bar = |line: &str| line.trim_start().starts_with("\\|");
+        let bar = |line: &str| {
+            let line = line.trim_start();
+            line.starts_with("\\|") || line.starts_with("\\#")
+        };
         if block.kind != Kind::Text || !text.lines().any(bar) || pages.binary_search(&page).is_err()
         {
             continue;
