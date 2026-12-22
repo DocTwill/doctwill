@@ -22,6 +22,9 @@ use std::{
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
 /// by hand differ by less than the rest.
 const WHOLE: f64 = 0.99;
+/// How many times higher or wider than its frame the words have to be that hang out of it. They are
+/// measured by rule of thumb.
+const HANGING: f64 = 1.5;
 /// How much of a title has to lie behind other words for them to stand in its place.
 const REPLACED: f64 = 0.5;
 /// How many covers of a slide are looked at: the largest ones, and those on top.
@@ -86,6 +89,9 @@ struct Holders {
 struct Spot {
     sides: [f64; 4],
     upright: bool,
+    /// Its left, top, width and height, and the space that they count in.
+    place: [f64; 4],
+    space: Space,
 }
 
 impl Spot {
@@ -104,6 +110,107 @@ impl Spot {
     fn beside(&self, [width, height]: [f64; 2]) -> bool {
         let [left, top, right, bottom] = self.sides;
         left >= width || top >= height || right <= 0.0 && left < 0.0 || bottom <= 0.0 && top < 0.0
+    }
+
+    /// The spot with the room that its words take. A frame stays small when somebody writes more into it
+    /// or a program does not measure it, and the words show below it, above it or beside it, as they are
+    /// aligned. Each of these counts here.
+    fn reach(&self, words: &Words) -> Self {
+        let [x, y, width, height] = self.place;
+        let [a, b, c, d, ..] = self.space.0;
+        // Letters keep their size in a group that is drawn smaller.
+        let (across, down) = (a.hypot(b).max(1e-9), c.hypot(d).max(1e-9));
+        let [wide, high] = words.room(width * across);
+        let more = |needs: f64, has: f64| {
+            if needs > has * HANGING {
+                needs - has
+            } else {
+                0.0
+            }
+        };
+        let (wide, high) = (more(wide / across, width), more(high / down, height));
+        let place = [x - wide, y - high, width + 2.0 * wide, height + 2.0 * high];
+        self.space.spot(place)
+    }
+}
+
+/// How much room the words of a shape need at least.
+#[derive(Default)]
+struct Words {
+    /// How long they are in one line.
+    long: f64,
+    letters: f64,
+    rows: f64,
+    /// Whether a row goes on beyond the frame instead of a new one.
+    open: bool,
+}
+
+impl Words {
+    /// Count them in the markup of a shape. `usual` is the size of letters that nothing else is said of, in
+    /// hundredths of a point. The rows of a table are at least one line high.
+    fn count(shape: &str, usual: f64) -> Self {
+        let mut tags = Tags::new(shape, false);
+        let (mut words, mut table) = (Self::default(), 0.0);
+        let (mut size, mut text, mut fresh, mut begun) = (usual, false, false, false);
+        while let Ok(event) = tags.read_event() {
+            match event {
+                Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
+                    // What stands in the shape counts for itself.
+                    "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp" => {
+                        if std::mem::replace(&mut begun, true) {
+                            break;
+                        }
+                    }
+                    "bodyPr" => {
+                        let wrap = tag.try_get_attribute("wrap").ok().flatten();
+                        words.open = wrap.is_some_and(|wrap| &*wrap.value == "none");
+                    }
+                    "tr" => table += 1.0,
+                    "p" | "br" => fresh = true,
+                    "r" | "fld" => size = usual,
+                    "rPr" => {
+                        let own = tag.try_get_attribute("sz").ok().flatten();
+                        let own = own.and_then(|own| own.value.trim().parse().ok());
+                        size = own.filter(|own| *own > 0.0).unwrap_or(size);
+                    }
+                    "t" => text = true,
+                    _ => {}
+                },
+                Event::End(tag) if tag.local_name().as_ref() == "t" => text = false,
+                Event::Text(own) if text && !own.trim().is_empty() => {
+                    words.rows += f64::from(u8::from(std::mem::take(&mut fresh)));
+                    // A letter is about half as wide as it is high, and one of East Asia as wide.
+                    let half = |c: char| if c < '\u{1100}' { 1.0 } else { 2.0 };
+                    let halves: f64 = own.chars().map(half).sum();
+                    words.letters += halves;
+                    words.long += halves * size / 2.0;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if table > 0.0 {
+            words = Self {
+                long: usual,
+                letters: 2.0,
+                rows: table,
+                open: true,
+            };
+        }
+        words
+    }
+
+    /// The width and the height that they need in a frame of this width.
+    fn room(&self, width: f64) -> [f64; 2] {
+        /// English Metric Units in a hundredth of a point.
+        const POINT: f64 = 127.0;
+        let size = 2.0 * self.long / self.letters.max(1.0) * POINT;
+        let long = self.long * POINT;
+        let rows = self.rows.max(1.0);
+        match self.open {
+            true => [long / rows, rows * size * 1.2],
+            false => [0.0, rows.max(long / width.max(1.0)) * size * 1.2],
+        }
     }
 }
 
@@ -177,6 +284,8 @@ impl Space {
                 side(1, f64::max),
             ],
             upright: a > 0.0 && d > 0.0 && b.abs() < a / 1000.0 && c.abs() < d / 1000.0,
+            place: [x, y, width, height],
+            space: *self,
         }
     }
 }
@@ -229,10 +338,21 @@ impl Scene {
         // A line or a box without words says nothing, wherever it stands.
         let speaks =
             |shape: &Shape| shape.filled || matches!(shape.kind, Kind::Picture | Kind::Other);
+        // Few shapes come so far that their words are counted. PowerPoint sets a foot small.
+        let reach = |at: usize, spot: &Spot| {
+            use Family::{Date, Foot, Head, Number};
+            let shape = &shapes[at];
+            let foot = matches!(shape.holder, Some((Head | Foot | Date | Number, _)));
+            let usual = if foot { 1200.0 } else { 1800.0 };
+            spot.reach(&Words::count(&xml[shape.span.clone()], usual))
+        };
         let mut gone = vec![false; shapes.len()];
         for (at, spot) in spots.iter().enumerate() {
-            let beside = spot.is_some_and(|spot| spot.beside(size));
-            gone[at] = beside && still(at) && speaks(&shapes[at]);
+            let beside = |spot: &Spot| {
+                spot.beside(size)
+                    && (shapes[at].kind == Kind::Picture || reach(at, spot).beside(size))
+            };
+            gone[at] = still(at) && speaks(&shapes[at]) && spot.as_ref().is_some_and(beside);
         }
         let mut covers: Vec<_> = (spots.iter().zip(shapes).enumerate())
             .filter(|&(at, (_, shape))| still(at) && !gone[at] && !shape.clear)
@@ -250,9 +370,11 @@ impl Scene {
             let (Some(spot), true) = (spot, still(at) && !gone[at] && shapes[at].filled) else {
                 continue;
             };
+            let mut words = None;
             gone[at] = covers.iter().zip(&mut solid).any(|((over, cover), solid)| {
                 *over > at
                     && spot.under(cover) >= WHOLE
+                    && words.get_or_insert_with(|| reach(at, spot)).under(cover) >= WHOLE
                     && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over]))
             });
         }
@@ -368,13 +490,15 @@ impl Scene {
         let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
         let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
         self.pixels = self.pixels.saturating_sub(pixels);
-        let pale = || {
-            page.image
-                .to_rgba8()
-                .pixels()
-                .any(|pixel| pixel[3] < u8::MAX)
-        };
-        Some(!page.image.color().has_alpha() || !pale())
+        // The points are looked at where they are. A copy of them can be larger than the file.
+        use image::DynamicImage::*;
+        Some(!match &page.image {
+            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
+            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
+            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
+            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
+            other => other.color().has_alpha(),
+        })
     }
 
     /// The placeholder of the layout that one of the slide stands for, or that of the master.
@@ -509,11 +633,9 @@ mod tests {
     #[test]
     fn a_frame_of_no_size_in_the_corner_is_on_the_slide() {
         let beside = |sides| {
-            Spot {
-                sides,
-                upright: true,
-            }
-            .beside([100.0, 50.0])
+            let [x, y, right, bottom]: [f64; 4] = sides;
+            let place = [x, y, right - x, bottom - y];
+            Space::SLIDE.spot(place).beside([100.0, 50.0])
         };
         assert!(!beside([0.0, 0.0, 0.0, 0.0]));
         assert!(!beside([-10.0, 0.0, 1.0, 10.0]));

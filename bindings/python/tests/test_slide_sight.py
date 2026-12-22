@@ -217,16 +217,75 @@ def test_places_come_from_the_layout_and_its_master():
     assert "LEAK" in read(data, "a.pptx").content
 
 
-def test_what_stands_beside_the_slide_says_nothing():
-    table = (
+def lines(count, text="SEEN hangs out of the frame", size=""):
+    run = f"<a:r><a:rPr{size}/><a:t>{text}</a:t></a:r>"
+    return "".join(f"<a:p>{run}</a:p>" for _ in range(count))
+
+
+def open_row(place, align):
+    """One long row that begins, ends or has its middle at a small frame."""
+    long = shape("", place, paragraphs=lines(1, "SEEN words of one row that is far longer than its frame"))
+    long = long.replace("<a:bodyPr/>", '<a:bodyPr wrap="none"/>')
+    return long.replace("<a:p>", f'<a:p><a:pPr algn="{align}"/>')
+
+
+def table(place, rows):
+    x, y, width, height = (side * 1000 for side in place)
+    cell = "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></a:txBody></a:tc>".format
+    body = "".join(f'<a:tr h="9">{cell(row)}</a:tr>' for row in rows)
+    return (
         "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='5' name='t'/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
-        '<p:xfrm><a:off x="-9000000" y="0"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic>'
-        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/></a:tblGrid>'
-        '<a:tr h="9"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>LEAK</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData>'
-        "</a:graphic></p:graphicFrame>"
+        f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></p:xfrm><a:graphic>'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/>'
+        f"</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
     )
+
+
+LOW = (1000, 1500, 5000, 400)
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        shape("", LOW, paragraphs=lines(7)) + picture(LOW),
+        shape("", LOW, paragraphs=lines(7)) + box(LOW),
+        shape("", LOW, paragraphs=lines(1, "SEEN " + "and more words " * 12)) + picture(LOW),
+        shape("", LOW, paragraphs=lines(1, "SEEN", size=' sz="6000"')) + picture(LOW),
+        shape("", (1000, -500, 5000, 450), paragraphs=lines(7)),
+        shape("", (1000, HEIGHT + 5, 5000, 400), paragraphs=lines(8)),
+        open_row((WIDTH + 5, 2000, 300, 400), "r"),
+        open_row((WIDTH + 5, 2000, 300, 400), "ctr"),
+        open_row((1000, 2000, 400, 400), "l") + picture((950, 1950, 500, 500)),
+        table((500, -400, 6000, 300), ["SEEN"] * 21),
+    ],
+)
+def test_words_that_hang_out_of_their_frame_show(shapes):
+    doc = read(slides(shapes), "a.pptx")
+    assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        # The words fit, also those of a frame that is a little low.
+        shape("", LOW, paragraphs=lines(1, "LEAK")) + picture(LOW),
+        shape("", LOW, paragraphs=lines(2, "LEAK", size=' sz="1200"')) + picture(LOW),
+        shape("", (1000, 1500, 5000, 150), kind="dt", paragraphs=lines(1, "LEAK")) + picture(LOW),
+        # The picture is as large as they are, or they hang where the slide is not.
+        shape("", (1000, 1500, 5000, 100), paragraphs=lines(3, "LEAK")) + picture((900, 100, 5200, 3000)),
+        shape("", (-6000, 1500, 5000, 100), paragraphs=lines(9, "LEAK")),
+        table((-7000, 1000, 6000, 300), ["LEAK"] * 21),
+    ],
+)
+def test_words_that_do_not_come_out_of_the_cover_stay_out(shapes):
+    doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
+    assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1}
+
+
+def test_what_stands_beside_the_slide_says_nothing():
     parked = picture((WIDTH + 100, 0, 900, 900)).replace("name='x'", "name='x' descr='LEAK of a pump'")
-    doc = read(slides(shape("SEEN", BOX) + table + parked), "a.pptx")
+    aside = table((-9000, 0, 3000, 1000), ["LEAK"])
+    doc = read(slides(shape("SEEN", BOX) + aside + parked), "a.pptx")
     assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1, "pictures": 1}
 
 
