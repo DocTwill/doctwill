@@ -4429,7 +4429,7 @@ impl<'doc> TextExtractor<'doc> {
         self.deduplicate_overlapping_spans();
 
         // Merge adjacent spans on the same line to reconstruct complete words
-        Self::defer_layout_blanks(&mut self.spans);
+        Self::settle_blanks(&mut self.spans);
         self.merge_adjacent_spans(has_rtl);
 
         if !slanted.is_empty() {
@@ -6094,55 +6094,59 @@ impl<'doc> TextExtractor<'doc> {
         None
     }
 
-    // A layout artifact (§14.8.2.2) may be a blank drawn on top of an
-    // earlier part of a word's line. Keep it, but let the ordinary run
-    // merger see both halves of the word before the column cut.
-    fn defer_layout_blanks(spans: &mut [TextSpan]) {
-        let mut i = 1;
-        while i + 1 < spans.len() {
-            let start = i;
-            let left = &spans[i - 1];
-            let end = left.bbox.x + left.bbox.width;
-            while let Some(blank) = spans.get(i) {
-                if blank.artifact_type != Some(ArtifactType::Layout)
-                    || blank.mcid.is_some()
-                    || blank.mcid_scope != left.mcid_scope
-                    || blank.bbox.width < 0.
-                    || (blank.bbox.y - left.bbox.y).abs() > PLACE_SLACK_PT
-                    || blank.bbox.x < left.bbox.x
-                    || blank.bbox.x + blank.bbox.width > end
-                    || !blank.text.trim().is_empty()
-                {
-                    break;
-                }
-                i += 1;
+    /// Takes out the blanks that are painted over the words before them, and gives the others that a file
+    /// leaves out of its marks to the marked item around them.
+    ///
+    /// Acrobat can write the blanks between the words of a page once more, in a layer of their own
+    /// (§14.8.2.2), and other programs paint one over the number of a field. Over the words they say
+    /// nothing, and would part a word or a column. A blank that is painted after one word and before the
+    /// next one parts them, also where a letter reaches over it. Where the next words of the line begin
+    /// over these words too, the widths of the font are wrong, and only the blank tells that a word ends.
+    fn settle_blanks(spans: &mut Vec<TextSpan>) {
+        let level = |s: &TextSpan| s.wmode == 0 && s.rotation_degrees == 0. && !s.mirrored;
+        let beside = |a: &TextSpan, b: &TextSpan| {
+            level(b) && (a.bbox.y - b.bbox.y).abs() <= 0.5 * a.font_size.max(b.font_size)
+        };
+        let mut over = Vec::new();
+        let mut last = None;
+        for at in 0..spans.len() {
+            if spans[at].text.trim().is_empty() {
+                continue;
             }
-            if i > start && i < spans.len() {
-                let right = &spans[i];
-                if left.mcid.is_some()
-                    && right.mcid == left.mcid
-                    && right.mcid_scope == left.mcid_scope
-                    && left.artifact_type.is_none()
-                    && right.artifact_type.is_none()
-                    && !left.mirrored
-                    && !right.mirrored
-                    && left.wmode == 0
-                    && right.wmode == 0
-                    && left.rotation_degrees == 0.
-                    && right.rotation_degrees == 0.
-                    && left.font_name == right.font_name
-                    && left.font_size == right.font_size
-                    && left.text_rise == right.text_rise
-                    && right.bbox.y == left.bbox.y
-                    && (right.bbox.x - end).abs() <= left.font_size * SCRIPT_TOUCH
-                    && left.text.ends_with(char::is_alphabetic)
-                    && right.text.starts_with(char::is_alphabetic)
+            let Some(from) = last.replace(at).filter(|from| from + 1 < at) else {
+                continue;
+            };
+            let (words, rest) = spans[from..=at].split_at_mut(1);
+            let (blanks, next) = rest.split_at_mut(at - from - 1);
+            let (words, next) = (&words[0], &next[0]);
+            let end = words.bbox.x + words.bbox.width;
+            let near = words.font_size * SCRIPT_TOUCH;
+            let known = level(words) && !(beside(words, next) && next.bbox.x + near < end);
+            let turns = words.sequence.min(next.sequence)..words.sequence.max(next.sequence);
+            let one = words.mcid.is_some()
+                && (words.mcid, &words.mcid_scope) == (next.mcid, &next.mcid_scope)
+                && words.artifact_type == next.artifact_type;
+            for (n, blank) in blanks.iter_mut().enumerate() {
+                let right = blank.bbox.x + blank.bbox.width;
+                if known
+                    && beside(words, blank)
+                    && blank.bbox.x > words.bbox.x
+                    && right + near < end
+                    && !turns.contains(&blank.sequence)
                 {
-                    spans[start..=i].rotate_right(1);
+                    over.push(from + 1 + n);
+                } else if one && blank.mcid.is_none() {
+                    blank.mcid = words.mcid;
+                    blank.mcid_scope.clone_from(&words.mcid_scope);
+                    blank.artifact_type.clone_from(&words.artifact_type);
                 }
             }
-            i += 1;
         }
+        let (mut at, mut over) = (0, over.into_iter().peekable());
+        spans.retain(|_| {
+            at += 1;
+            over.next_if_eq(&(at - 1)).is_none()
+        });
     }
 
     /// Strict intra-word merge for consecutive rotated (`rotation != 0`)
@@ -11783,32 +11787,35 @@ mod combined_tests {
     }
 
     #[test]
-    fn only_overlaid_layout_blanks_leave_a_tagged_word_intact() {
-        let read = |label: &str, x: u32, next: u32, marker: &str| {
+    fn only_overlaid_blanks_leave_a_tagged_word_intact() {
+        let blank = |x: u32, marker: &str| {
+            format!("/Artifact <</Type /Layout>> BDC BT /F 10 Tf {x} 700 Td ({marker}) Tj ET EMC ")
+        };
+        let read = |before: &str, between: &str, next: u32| {
             let stream = format!(
-                "/Artifact <</Type /{label}>> BDC BT /F 10 Tf {x} 700 Td ({marker}) Tj ET EMC \
-                 /P <</MCID 2>> BDC BT /F 10 Tf 40 700 Td (Rain) Tj ET EMC \
-                 /P <</MCID {next}>> BDC BT /F 10 Tf 60 700 Td (bow) Tj ET EMC"
+                "{before}/P <</MCID 2>> BDC BT /F 10 Tf 40 700 Td (Rain) Tj ET EMC \
+                 {between}/P <</MCID {next}>> BDC BT /F 10 Tf 60 700 Td (bow) Tj ET EMC"
             );
             TextExtractor::new()
                 .extract_text_spans(stream.as_bytes())
                 .unwrap()
         };
-        let spans = read("Layout", 48, 2, " ");
-        let word = spans.iter().find(|s| s.text == "Rainbow").unwrap();
-        assert_eq!(word.mcid, Some(2));
-        assert_eq!(word.char_widths.len(), 7);
-        assert!(spans
-            .iter()
-            .any(|s| s.artifact_type == Some(ArtifactType::Layout) && s.text == " "));
+        let spans = read(&blank(48, " "), "", 2);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "Rainbow");
+        assert_eq!(spans[0].mcid, Some(2));
+        assert_eq!(spans[0].char_widths.len(), 7);
         for separate in [
-            read("Layout", 48, 3, " "),
-            read("Layout", 58, 2, " "),
-            read("Layout", 48, 2, "x"),
-            read("Pagination", 48, 2, " "),
+            read(&blank(48, " "), "", 3),
+            read(&blank(58, " "), "", 2),
+            read(&blank(48, "x"), "", 2),
+            read("", &blank(48, " "), 2),
         ] {
             assert!(separate.iter().all(|s| s.text != "Rainbow"));
         }
+        // A blank behind the words belongs to their item.
+        let spans = read(&blank(58, " "), "", 2);
+        assert!(spans.iter().all(|s| s.mcid == Some(2)));
     }
 
     #[test]
