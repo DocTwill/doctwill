@@ -15,6 +15,7 @@ use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{caption, caption_number, depth, numbered_title};
 use serde_json::{Map, Value};
 use std::{
+    cell::{Cell as Count, OnceCell},
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
@@ -43,6 +44,8 @@ const NEAR: usize = 8;
 const BOLD: usize = 1_000;
 /// Rules right above and right below a title that are looked at.
 const RULES: usize = 8;
+/// As many edges and lines of a page are looked at for them.
+const DRAWN: usize = 1_000_000;
 /// The same words at the same height of so many pages are a running head.
 const PAGES: usize = 3;
 /// So many titles that stand above running text show how the titles of a file look.
@@ -176,6 +179,7 @@ impl Titles {
         if heavy == 0 || heavy * 5 > all * 2 {
             return;
         }
+        let drawn = Drawn::of(frame);
         let mut count = 0;
         for block in blocks.start..blocks.end.saturating_sub(1) {
             if self.found.len() >= MAX_TITLES || count >= BOLD {
@@ -211,7 +215,7 @@ impl Titles {
             let Some(sure) = sure.then_some(true).or_else(below) else {
                 continue;
             };
-            if known.is_none() && in_table(frame, height, (place, &print)) {
+            if known.is_none() && drawn.in_table(height, (place, &print)) {
                 continue;
             }
             let (small, parts) = look(&words);
@@ -614,82 +618,144 @@ fn alone(
     Some(Print { size, lines: print })
 }
 
-/// Whether a title stands in a row of a table: between two rules of the same length, and from the lower
-/// one a line goes down between the cells of the next row, or both are parted between the columns.
-fn in_table(frame: &Frame, height: f32, (place, print): (Place, &Print)) -> bool {
-    let (top, bottom, size) = (height - place.y0, height - place.y1, print.size);
-    let over = |edge: &&Area| edge.x0 <= place.x0 + 2. && edge.x1 >= place.x1 - 2.;
-    let between = |low: f32, high: f32| {
-        let edges = [frame.edges(true), frame.edges(false)].into_iter();
-        edges.flat_map(move |edges| {
-            // From the top down.
-            let from = edges.partition_point(|edge| edge.y0 > high);
-            edges[from..].iter().take_while(move |edge| edge.y0 >= low)
-        })
-    };
-    let above: Vec<_> = between(top - 0.5 * size, top + 1.2 * size)
-        .filter(over)
-        .take(RULES)
-        .collect();
-    if above.is_empty() {
-        return false;
-    }
-    let row = |edge: &&Area| {
-        above.iter().any(|a| {
-            let ends = (a.x0 - edge.x0).abs().max((a.x1 - edge.x1).abs());
-            ends < 8. && a.y0 - edge.y0 > 0.8 * size
-        })
-    };
-    let below = between(bottom - 1.2 * size, bottom + 0.4 * size);
-    let mut below = below.filter(over).filter(row).take(RULES);
-    // Beside a title the row of a table is empty, or holds values.
-    let cells = frame.lines[print.lines.clone()].iter();
-    let mut others = cells
-        .flat_map(|line| &line.cells)
-        .filter(|c| c.x1 <= place.x0 || c.x0 >= place.x1);
-    let single = others.all(|c| letters(&c.text) < 2);
-    let parted = |edge: &Area| {
-        let same = |a: f32, b: f32| (a - b).abs() < 3.;
-        let lower = gaps(frame, edge.y0, place);
-        let mut upper = above.iter().flat_map(|edge| gaps(frame, edge.y0, place));
-        upper.any(|a| lower.iter().any(|b| same(a.0, b.0) && same(a.1, b.1)))
-    };
-    below.any(|edge| {
-        single && parted(edge)
-            || frame.boxes.iter().any(|area| {
-                let line = area.width() <= 2.5 && area.height() >= 6.;
-                let cell = area.width() >= 12. && area.height() >= 14.;
-                let inside = |x: f32| edge.x0 + 8. < x && x < edge.x1 - 8.;
-                (line || cell)
-                    && (area.y1 - edge.y0).abs() < 3.
-                    && (inside(area.x0) || inside(area.x1))
-            })
-    })
+/// What a page draws, for the question whether a title stands in a row of a table.
+struct Drawn<'a> {
+    frame: &'a Frame,
+    /// The wide boxes at the heights of their upper and lower edges.
+    wide: OnceCell<Vec<(f32, &'a Area)>>,
+    /// Where a line goes down, at the heights of the upper ends.
+    down: OnceCell<Vec<(f32, f32)>>,
+    /// How many of them are still looked at on the page.
+    left: Count<usize>,
 }
 
-/// The gaps in a rule at the height `y`, if it runs over a title in one piece.
-fn gaps(frame: &Frame, y: f32, title: Place) -> Vec<(f32, f32)> {
-    let at = |area: &&Area| (area.y0 - y).abs() < 1.5 || (area.y1 - y).abs() < 1.5;
-    let rules = frame.boxes.iter().filter(|area| area.width() >= 8.);
-    let mut rules: Vec<_> = rules.filter(at).collect();
-    rules.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-    let mut out = Vec::new();
-    let mut end = f32::INFINITY;
-    for rule in rules {
-        if rule.x0 - end > 1. {
-            out.push((end, rule.x0));
+impl<'a> Drawn<'a> {
+    fn of(frame: &'a Frame) -> Self {
+        Self {
+            frame,
+            wide: OnceCell::new(),
+            down: OnceCell::new(),
+            left: Count::new(DRAWN),
         }
-        end = if end.is_finite() {
-            end.max(rule.x1)
-        } else {
-            rule.x1
+    }
+
+    /// Those that stand less than `distance` from a height.
+    fn near<'b, T>(&self, all: &'b [(f32, T)], y: f32, distance: f32) -> &'b [(f32, T)] {
+        let from = all.partition_point(|(at, _)| *at <= y - distance);
+        let to = from + all[from..].partition_point(|(at, _)| *at < y + distance);
+        self.count(to - from);
+        &all[from..to]
+    }
+
+    fn count(&self, n: usize) {
+        self.left.set(self.left.get().saturating_sub(n));
+    }
+
+    /// Whether a title stands in a row of a table: between two rules of the same length, and from the
+    /// lower one a line goes down between the cells of the next row, or both are parted between the
+    /// columns. Where a page draws too much to tell, it does.
+    fn in_table(&self, height: f32, (place, print): (Place, &Print)) -> bool {
+        if self.left.get() == 0 {
+            return true;
+        }
+        let (top, bottom, size) = (height - place.y0, height - place.y1, print.size);
+        let over = |edge: &&Area| edge.x0 <= place.x0 + 2. && edge.x1 >= place.x1 - 2.;
+        let between = |low: f32, high: f32| {
+            let edges = [self.frame.edges(true), self.frame.edges(false)].into_iter();
+            edges.flat_map(move |edges| {
+                // From the top down.
+                let from = edges.partition_point(|edge| edge.y0 > high);
+                let to = from + edges[from..].partition_point(|edge| edge.y0 >= low);
+                self.count(to - from);
+                &edges[from..to]
+            })
         };
+        let above: Vec<_> = between(top - 0.5 * size, top + 1.2 * size)
+            .filter(over)
+            .take(RULES)
+            .collect();
+        if above.is_empty() {
+            return false;
+        }
+        let row = |edge: &&Area| {
+            above.iter().any(|a| {
+                let ends = (a.x0 - edge.x0).abs().max((a.x1 - edge.x1).abs());
+                ends < 8. && a.y0 - edge.y0 > 0.8 * size
+            })
+        };
+        let below = between(bottom - 1.2 * size, bottom + 0.4 * size);
+        let mut below = below.filter(over).filter(row).take(RULES);
+        // Beside a title the row of a table is empty, or holds values.
+        let cells = self.frame.lines[print.lines.clone()].iter();
+        let mut others = cells
+            .flat_map(|line| &line.cells)
+            .filter(|c| c.x1 <= place.x0 || c.x0 >= place.x1);
+        let single = others.all(|c| letters(&c.text) < 2);
+        let upper: OnceCell<Vec<_>> = OnceCell::new();
+        let parted = |edge: &Area| {
+            let same = |a: f32, b: f32| (a - b).abs() < 3.;
+            let gaps = |edge: &Area| self.gaps(edge.y0, place);
+            let upper = upper.get_or_init(|| above.iter().flat_map(|edge| gaps(edge)).collect());
+            let lower = gaps(edge);
+            (upper.iter()).any(|a| lower.iter().any(|b| same(a.0, b.0) && same(a.1, b.1)))
+        };
+        below.any(|edge| {
+            let mut down = self.near(self.down(), edge.y0, 3.).iter();
+            single && parted(edge) || down.any(|(_, x)| edge.x0 + 8. < *x && *x < edge.x1 - 8.)
+        })
     }
-    let over = |gap: &(f32, f32)| gap.0 < title.x1 - 2. && gap.1 > title.x0 + 2.;
-    if out.iter().any(over) {
-        out.clear();
+
+    fn down(&self) -> &[(f32, f32)] {
+        self.down.get_or_init(|| {
+            let boxes = self.frame.boxes.iter().filter(|area| {
+                area.width() <= 2.5 && area.height() >= 6.
+                    || area.width() >= 12. && area.height() >= 14.
+            });
+            let sides = boxes.flat_map(|area| [(area.y1, area.x0), (area.y1, area.x1)]);
+            sorted(sides.collect())
+        })
     }
-    out
+
+    /// The gaps in a rule at the height `y`, if it runs over a title in one piece.
+    fn gaps(&self, y: f32, title: Place) -> Vec<(f32, f32)> {
+        let wide = self.wide.get_or_init(|| {
+            let boxes = self.frame.boxes.iter().filter(|area| area.width() >= 8.);
+            sorted(
+                boxes
+                    .flat_map(|area| [(area.y0, area), (area.y1, area)])
+                    .collect(),
+            )
+        });
+        let mut rules: Vec<_> = self
+            .near(wide, y, 1.5)
+            .iter()
+            .map(|(_, area)| area)
+            .collect();
+        rules.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut out = Vec::new();
+        let mut end = f32::INFINITY;
+        for rule in rules {
+            if rule.x0 - end > 1. {
+                out.push((end, rule.x0));
+            }
+            end = if end.is_finite() {
+                end.max(rule.x1)
+            } else {
+                rule.x1
+            };
+        }
+        let over = |gap: &(f32, f32)| gap.0 < title.x1 - 2. && gap.1 > title.x0 + 2.;
+        if out.iter().any(over) {
+            out.clear();
+        }
+        out
+    }
+}
+
+/// From the bottom up.
+fn sorted<T>(mut all: Vec<(f32, T)>) -> Vec<(f32, T)> {
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all
 }
 
 /// Whether a cell left of a text is its number, or a sign.
