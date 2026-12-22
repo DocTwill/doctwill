@@ -169,11 +169,11 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
             out.push(Line::new(r.cells.iter().flat_map(|c| &c.lines).collect()));
         } else {
             let mut cells = &r.cells[..];
-            // The sign of an item stands beside the first line of its text.
+            // The sign of an item or the number of a section stands beside the first line of its text.
             if let [mark, text, rest @ ..] = cells
                 && let ([mark], [first, next @ ..]) = (&mark.lines[..], &text.lines[..])
                 && (mark.y - first.y).abs() < 0.4 * r.em()
-                && sign(r).is_some()
+                && (sign(r).is_some() || label(&mark.text()))
             {
                 out.push(Line::new(vec![mark, first]));
                 out.extend(next.iter().map(|l| Line::new(vec![l])));
@@ -2173,6 +2173,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_list_in_a_field_of_a_table_leaves_the_table_whole() {
+        let mut spans = Vec::new();
+        for (row, work) in ["Windows", "Doors", "Gates", "Lamps"]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 700. - 60. * row as f32;
+            for (text, x, y) in [
+                (work, 72., y),
+                ("The painter goes over them twice:", 180., y),
+                ("•", 180., y - 14.),
+                ("in the spring", 198., y - 14.),
+                ("•", 180., y - 28.),
+                ("before the winter", 198., y - 28.),
+                ("1,250", 420., y),
+            ] {
+                spans.push(run(text, x, y, 5., spans.len()));
+            }
+        }
+        let (tables, text) = bodies(&spans);
+        assert_eq!(text, Vec::<String>::new());
+        let list = "The painter goes over them twice: • in the spring • before the winter";
+        let row = |work: &str| [work, list, "1,250"].map(str::to_owned).to_vec();
+        assert_eq!(
+            tables,
+            [["Windows", "Doors", "Gates", "Lamps"].map(row).to_vec()]
+        );
+    }
+
     /// Lines of text one below the other, each with a number in a column of its own where there is one.
     fn numbered(lines: &[(&str, &str)]) -> Vec<String> {
         let mut spans = Vec::new();
@@ -2250,6 +2280,34 @@ mod tests {
         assert_eq!(reading(&spans, &apart), None);
         let table = format!("{title}\n\n| {} |\n|---|", items.join(" "));
         assert_eq!(reading(&spans, &table), None);
+    }
+
+    #[test]
+    fn a_sign_in_the_field_of_the_sentence_above_stands_before_its_item() {
+        // The number of the section, the sentence and the signs below it, the items.
+        let rows = [
+            (700., &[("2.3", 57.), ("The observers visit:", 93.)][..]),
+            (
+                686.,
+                &[("\u{f0b7}", 93.), ("courts and the vans that go", 111.)],
+            ),
+            (672., &[("to them from the prisons;", 111.)]),
+            (658., &[("\u{f0b7}", 93.), ("police stations;", 111.)]),
+            (644., &[("\u{f0b7}", 93.), ("prisons with a gate.", 111.)]),
+        ];
+        let mut spans = Vec::new();
+        for (y, fields) in rows {
+            for (text, x) in fields {
+                spans.push(run(text, *x, y, 5., spans.len()));
+            }
+        }
+        let text = [
+            "2.3 The observers visit:",
+            "- courts and the vans that go to them from the prisons;",
+            "- police stations;",
+            "- prisons with a gate.",
+        ];
+        assert_eq!(bodies(&spans), (vec![], text.map(str::to_owned).to_vec()));
     }
 
     #[test]
