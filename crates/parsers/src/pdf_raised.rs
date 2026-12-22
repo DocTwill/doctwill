@@ -10,7 +10,7 @@
 //! are: a wrong mark is worse than none.
 use doctwill_core::{Block, Document, Kind, Source};
 use doctwill_pdf::extractors::raised::{Script, Scripts, letters, own_word, plain, unseen};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,8 +25,10 @@ const WIDE: (usize, usize) = (60, 60);
 const TELLING: usize = 5;
 /// Fewer still tell nothing.
 const LEAST: usize = 2;
-/// Bytes to search in one file.
-const MAX_WORK: usize = 1 << 28;
+/// Bytes to search for the runs of one page, and what each place counts that is
+/// looked at there.
+const MAX_WORK: usize = 1 << 26;
+const PLACE: usize = 1 << 10;
 /// Bytes of a line in which the stars of its Markdown are counted, and bytes
 /// between two letters in which a sign is looked for.
 const MAX_LINE: usize = 4096;
@@ -193,14 +195,10 @@ impl Raised {
             }
         }
         let mut marks = BTreeMap::new();
-        let mut work = 0;
         for (page, runs) in &self.0 {
             if let Some(blocks) = blocks.get(page) {
                 let found = Letters::of(&doc.content, blocks);
-                find(&doc.content, &found, runs, &mut marks, &mut work);
-            }
-            if work > MAX_WORK {
-                break;
+                find(&doc.content, &found, runs, &mut marks);
             }
         }
         write(doc, marks, limit);
@@ -211,7 +209,7 @@ impl Raised {
 type Window = (Range<usize>, Rule);
 
 /// Which places of these letters count.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Rule {
     Each,
     /// Those that are all that a cell holds.
@@ -258,59 +256,64 @@ fn windows(page: &Scripts, run: &Script) -> Vec<Vec<Window>> {
 }
 
 /// Find each run of a page in its text.
-fn find(
-    content: &str,
-    found: &Letters,
-    page: &Scripts,
-    marks: &mut BTreeMap<usize, Mark>,
-    work: &mut usize,
-) {
+fn find(content: &str, found: &Letters, page: &Scripts, marks: &mut BTreeMap<usize, Mark>) {
+    let mut work = 0;
+    // What came of a window. The runs of lines that are alike share it: the
+    // first of them has looked at all their places.
+    let mut known: HashMap<_, Option<bool>> = HashMap::new();
     for run in page.runs.iter().filter(|run| !ordinal(page, run)) {
         // A window shows the run in doubt: narrower ones do so all the more.
         let mut look = |(window, rule): &Window| {
-            *work += found.text.len() + page.text.len();
-            if *work > MAX_WORK {
-                return Some(true);
-            }
             let wanted = &page.text[window.clone()];
             let shift = run.at.start - window.start;
-            let mut any = false;
-            let mut here = Vec::new();
-            let mut seen = 0;
-            for at in places(&found.text, wanted) {
-                let own = at + shift..at + shift + run.at.len();
-                let all = at..at + wanted.len();
-                seen += 1;
-                let counts = match rule {
-                    Rule::Each => true,
-                    Rule::Cell => whole(content, found, all),
-                    Rule::Count => {
-                        *work += page.text.len() * 2;
-                        *work <= MAX_WORK && words(content, found, page, all)
+            let first = run.at.start == run.line.start;
+            let shown = (&run.shown, &run.after, run.raised, run.before, first);
+            *known.entry((wanted, shift, *rule, shown)).or_insert_with(|| {
+                work += found.text.len() + page.text.len();
+                let mut here = Vec::new();
+                let mut seen = 0;
+                for at in places(&found.text, wanted) {
+                    work += PLACE;
+                    if work > MAX_WORK {
+                        return None;
                     }
-                };
-                if counts {
-                    here.extend(place(content, found, run, own));
+                    let own = at + shift..at + shift + run.at.len();
+                    let all = at..at + wanted.len();
+                    seen += 1;
+                    let counts = match rule {
+                        Rule::Each => true,
+                        Rule::Cell => whole(content, found, all),
+                        Rule::Count => {
+                            work += page.text.len() * 2;
+                            words(content, found, page, all)
+                        }
+                    };
+                    if counts {
+                        here.extend(place(content, found, run, own));
+                    }
                 }
-            }
-            if here.is_empty() {
-                return None;
-            }
-            // The page shows these letters only with this run at its height. A
-            // run of signs is seen in the text itself.
-            let clear = run.at.is_empty()
-                || places(&page.text, wanted).all(|at| {
-                    let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
-                    !counts || twin(page, run, at + shift)
-                });
-            // The end of one line and the beginning of the next can look alike.
-            let clear =
-                clear && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
-            for mark in here.into_iter().filter(|_| clear) {
-                any = true;
-                marks.entry(mark.text.start).or_insert(mark);
-            }
-            Some(any)
+                if here.is_empty() {
+                    return None;
+                }
+                // The page shows these letters only with this run at its height.
+                // A run of signs is seen in the text itself.
+                let clear = run.at.is_empty()
+                    || places(&page.text, wanted).all(|at| {
+                        work += PLACE;
+                        let counts = *rule != Rule::Cell || page.whole(at..at + wanted.len());
+                        !counts || twin(page, run, at + shift)
+                    });
+                // The end of one line and the beginning of the next can look
+                // alike.
+                let clear =
+                    clear && (*rule != Rule::Count || seen == places(&page.text, wanted).count());
+                if clear {
+                    for mark in here {
+                        marks.entry(mark.text.start).or_insert(mark);
+                    }
+                }
+                Some(clear)
+            })
         };
         for group in windows(page, run) {
             let seen = group.iter().find_map(&mut look);
@@ -319,7 +322,7 @@ fn find(
                 break;
             }
         }
-        if *work > MAX_WORK {
+        if work > MAX_WORK {
             return;
         }
     }
@@ -791,6 +794,29 @@ mod tests {
         ] {
             assert_eq!(text(&[line], plain), wanted);
         }
+    }
+
+    #[test]
+    fn each_of_many_lines_that_are_alike_is_marked() {
+        const LINES: usize = 3000;
+        let line = "we count 103 cells here\n";
+        let mut out = Builder::new(
+            std::path::Path::new("a.pdf"),
+            Format::Pdf,
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        let mut raised = Raised::default();
+        for page in 1..=3 {
+            let text = line.repeat(LINES);
+            out.block(&text, Kind::Text, Source::Page { page }, None)
+                .unwrap();
+            let lines = ["we count 10^3^ cells here"; LINES];
+            raised.read(page, Some(Arc::new(runs(&lines))));
+        }
+        raised.mark(&mut out.doc, usize::MAX);
+        assert_eq!(out.doc.content.matches("<sup>").count(), 3 * LINES);
     }
 
     #[test]
