@@ -13,11 +13,57 @@ const PIECE: usize = 192;
 const KEY: usize = 30;
 const SLOTS: usize = 1 << 14;
 
-#[derive(Clone, Copy)]
 struct Slot {
     size: u8,
     count: u8,
     word: [u8; KEY],
+}
+
+/// The words that were measured. Most workbooks have few, so there are slots only for those.
+#[derive(Default)]
+struct Words {
+    /// For each hash the place of its slot, counted from one, or none.
+    places: Vec<u16>,
+    slots: Vec<Slot>,
+}
+
+impl Words {
+    fn count(&mut self, word: &str, measure: &dyn Fn(&str) -> usize) -> usize {
+        let bytes = word.as_bytes();
+        if self.places.is_empty() {
+            self.places = vec![0; SLOTS];
+        }
+        let place = &mut self.places[hash(bytes) as usize % SLOTS];
+        if *place == 0 {
+            self.slots.push(Slot {
+                size: 0,
+                count: 0,
+                word: [0; KEY],
+            });
+            *place = self.slots.len() as u16;
+        }
+        let slot = &mut self.slots[usize::from(*place) - 1];
+        if usize::from(slot.size) != bytes.len() || &slot.word[..bytes.len()] != bytes {
+            slot.size = bytes.len() as u8;
+            slot.word[..bytes.len()].copy_from_slice(bytes);
+            slot.count = measure(word).min(255) as u8;
+        }
+        usize::from(slot.count)
+    }
+}
+
+/// Takes eight bytes at a time. Words of one hash only push each other out.
+fn hash(word: &[u8]) -> u64 {
+    let mix = |hash: u64, part: u64| {
+        let hash = (hash ^ part).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash ^ (hash >> 32)
+    };
+    let (parts, rest) = word.as_chunks();
+    let hash = parts.iter().fold(word.len() as u64, |hash, part| {
+        mix(hash, u64::from_le_bytes(*part))
+    });
+    let rest = rest.iter().fold(0, |rest, &b| rest << 8 | u64::from(b));
+    mix(hash, rest)
 }
 
 fn is_space(b: u8) -> bool {
@@ -35,7 +81,7 @@ fn is_word(b: u8) -> bool {
 
 pub(super) struct Tally<'m> {
     measure: &'m dyn Fn(&str) -> usize,
-    words: RefCell<Vec<Slot>>,
+    words: RefCell<Words>,
     digits: [usize; 3],
 }
 
@@ -43,38 +89,17 @@ impl<'m> Tally<'m> {
     pub fn new(measure: &'m dyn Fn(&str) -> usize) -> Self {
         Self {
             measure,
-            words: RefCell::new(Vec::new()),
+            words: RefCell::default(),
             // Tokenizers take digits in groups of three, and all groups of one length alike.
             digits: ["7", "42", "365"].map(|digits| measure(digits).max(1)),
         }
     }
 
     fn word(&self, word: &str) -> usize {
-        let bytes = word.as_bytes();
-        if bytes.len() > KEY {
+        if word.len() > KEY {
             return (self.measure)(word);
         }
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &b in bytes {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-        }
-        let at = (hash ^ (hash >> 29)) as usize % SLOTS;
-        let mut slots = self.words.borrow_mut();
-        if slots.is_empty() {
-            let empty = Slot {
-                size: 0,
-                count: 0,
-                word: [0; KEY],
-            };
-            slots.resize(SLOTS, empty);
-        }
-        let slot = &mut slots[at];
-        if slot.size as usize != bytes.len() || &slot.word[..bytes.len()] != bytes {
-            slot.size = bytes.len() as u8;
-            slot.word[..bytes.len()].copy_from_slice(bytes);
-            slot.count = (self.measure)(word).min(255) as u8;
-        }
-        usize::from(slot.count)
+        self.words.borrow_mut().count(word, self.measure)
     }
 
     /// Goes through the pieces of a text with the start, the end and the count of each one, until
@@ -216,6 +241,25 @@ mod tests {
         assert_eq!(tally.count(line), 10);
         assert_eq!(calls.get() - before, 4);
         assert!(tally.count(line) >= measure(line));
+    }
+
+    #[test]
+    fn words_that_take_each_others_place_keep_their_own_counts() {
+        // Every word has a count of its own, and more words than places come back again and again.
+        let measure = |word: &str| {
+            word.bytes()
+                .fold(7, |sum, b| (sum * 31 + usize::from(b)) % 251)
+        };
+        let tally = Tally::new(&measure);
+        let words: Vec<_> = (0..3 * SLOTS)
+            .map(|n| {
+                format!(" w{}", "xyz".repeat(n % 9)) + &(n * 7919).to_string().replace('1', "é")
+            })
+            .collect();
+        for word in words.iter().chain(words.iter().step_by(3)).chain(&words) {
+            assert_eq!(tally.word(word), measure(word), "{word}");
+        }
+        assert!(tally.words.borrow().slots.len() > SLOTS * 3 / 4);
     }
 
     #[test]
