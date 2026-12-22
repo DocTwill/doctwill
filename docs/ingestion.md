@@ -239,7 +239,7 @@ For procedures and controls, inspect `program.nodes` for source locations, summa
 | `unsupported` | No supported reader was identified | Route to a different loader |
 | `limit` or `failed` | An extraction limit or read error stopped this input | Inspect the warning and keep the original |
 
-When `ingest()` recovers verifiable parts of a damaged [Office or OpenDocument package](loaders.md#limits-for-office-and-opendocument-packages), the status is `partial`. The warning identifies the damaged ZIP directory or the affected part. A cut worksheet can retain complete cells from its last readable row.
+When `ingest()` recovers verifiable parts of a damaged [Office or OpenDocument package](loaders.md#limits-for-office-and-opendocument-packages), the status is `partial`. The warning identifies the damaged ZIP directory or the affected part. A cut worksheet can retain complete cells from its last readable row. A slide or document body whose checksum is wrong is read up to the first fault in its markup, and the warning names it: check such words against the original.
 
 For damaged XML, check the document status and warnings even when no passages were returned. Recovered text can give `partial`, a file with no visible text can give `empty`, and an unrecoverable parse error gives `failed`. A damaged SVG that is flagged `incomplete_svg` gives `partial` even when no text survives. In a cut DOCX document, PPTX slide or OpenDocument body, the reader can keep complete paragraphs, rows or shapes when it can verify their structure and visibility.
 

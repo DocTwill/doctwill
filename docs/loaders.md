@@ -107,7 +107,11 @@ The [workbook guide](tables.md) explains the difference between stored and displ
 
 The reader can recover verifiable parts of a DOCX, PPTX, XLSX, XLSM, ODT, ODP or ODS package after some ZIP damage, subject to the same limits and visibility rules. When it rebuilds a package in memory, it sets `doc.metadata["package_recovered"]` and keeps the digest of the original bytes.
 
-If a package member is cut, recovery can keep complete paragraphs, table rows or drawing shapes before the break. Worksheets can keep complete cells from an unfinished row. Even without a rebuild, check `doc.metadata.get("incomplete")` and `doc.warnings` for a damaged part. For a typed workbook, use `Workbook.incomplete` and `Workbook.warnings`.
+If a package member is cut, recovery can keep complete paragraphs, table rows or drawing shapes before the break. Worksheets can keep complete cells from an unfinished row.
+
+If the checksum of the document body, a slide or the shared strings is wrong, its text is read up to the first fault in its markup, and a notice names the part, because words of it can be wrong. A part that hides text, rows or shapes is left out instead: the mark that hides them can be damaged too. So is a worksheet, whose numbers can be wrong without a sign. The other slides and sheets are read as always.
+
+Even without a rebuild, check `doc.metadata.get("incomplete")` and `doc.warnings` for a damaged part. For a typed workbook, use `Workbook.incomplete` and `Workbook.warnings`.
 
 ## Reading many files
 
