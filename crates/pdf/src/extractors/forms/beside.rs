@@ -202,14 +202,13 @@ impl Beside {
         let [part] = &covered[..] else {
             return false;
         };
-        let run = &mut spans[part.run];
-        let signs: Vec<char> = run.text.chars().collect();
+        let signs: Vec<char> = spans[part.run].text.chars().collect();
         let from = (part.from..part.to).find(|&at| !signs[at].is_whitespace());
         let from = from.unwrap_or(part.from);
         // The page can print a box of its own before the word.
         if is_box(signs[from]) {
             let own = |(i, c)| if i == from { sign } else { c };
-            run.text = signs.into_iter().enumerate().map(own).collect();
+            spans[part.run].text = signs.into_iter().enumerate().map(own).collect();
             return true;
         }
         let apart = |at: Option<&char>| at.is_none_or(|c| !c.is_alphanumeric());
@@ -220,21 +219,35 @@ impl Beside {
         if signs.iter().any(|&c| crate::text::bidi::rtl_letter(c)) {
             return false;
         }
-        let edges = letters(run);
+        let edges = letters(&spans[part.run]);
         let mut widths: Vec<f32> = edges.windows(2).map(|e| e[1] - e[0]).collect();
         let first = signs[..from].iter().all(|c| c.is_whitespace());
         if first {
-            // The first word of the run has the room from the edge of its box on.
-            let least = 0.2 * run.font_size;
-            let left = place.x.min(edges[from] - least);
+            // The sign and a blank stand between the word before the box and the one in it.
+            let (word, line) = (edges[from], &spans[part.run]);
+            let (y, size) = (line.bbox.y, line.font_size);
+            let ends = self.near(y - 0.5 * size, y + 0.5 * size).filter_map(|i| {
+                let b = &spans[i].bbox;
+                let own = i != part.run && (b.y - y).abs() <= 0.5 * size && b.x < word;
+                own.then(|| b.right())
+            });
+            let end = ends.fold(f32::NEG_INFINITY, f32::max).min(word);
+            let mut left = place.x.min(word - 0.5 * size);
+            let mut blank = 0.25 * size;
+            if left < end + blank {
+                blank = 0.35 * (word - end);
+                left = end + blank;
+            }
+            let run = &mut spans[part.run];
             run.bbox.width = run.bbox.right() - left;
             run.bbox.x = left;
-            widths.splice(..from, [edges[from] - left, 0.0]);
+            widths.splice(..from, [word - blank - left, blank]);
         } else {
             // The others have the blank before them.
             let room = widths[from - 1] / 3.0;
             widths.splice(from - 1..from, [room; 3]);
         }
+        let run = &mut spans[part.run];
         let ahead = if first { &[] } else { &signs[..from] };
         let words = ahead.iter().copied().chain([sign, ' ']);
         run.text = words.chain(signs[from..].iter().copied()).collect();

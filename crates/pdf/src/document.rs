@@ -16863,6 +16863,10 @@ impl PdfDocument {
         for (idx, (word, word_continues)) in words.into_iter().zip(continues_prev).enumerate() {
             let cur_rotated = rotated_word_indices.contains(&idx);
             let word_rtl = crate::text::bidi::looks_rtl(&word.text);
+            // Modified by DocTwill: a box to tick is a word of its own, however near its label is.
+            let after_box = merged.last().is_some_and(|prev| is_lone_box(&prev.text));
+            let boxed = after_box || is_lone_box(&word.text);
+            let mut continues = word_continues;
             if !cur_rotated && !prev_rotated && !split_boundary_word_indices.contains(&idx) {
                 let goes_on = merged.last().and_then(|prev| prev.goes_on_in(&word));
                 if let (Some(true), Some(prev)) = (goes_on, merged.last_mut()) {
@@ -16899,17 +16903,20 @@ impl PdfDocument {
                         // Incremental merge — O(k) per merge, O(total_chars) overall.
                         // Avoids the O(n²) clone+from_chars pattern that caused
                         // catastrophic slowdown on TOC dot-leader pages.
-                        prev.absorb(word);
-                        if let Some(flag) = merged_rtl.last_mut() {
-                            *flag |= word_rtl;
+                        if !boxed {
+                            prev.absorb(word);
+                            if let Some(flag) = merged_rtl.last_mut() {
+                                *flag |= word_rtl;
+                            }
+                            continue;
                         }
-                        continue;
+                        continues |= after_box;
                     }
                 }
             }
             merged.push(word);
             merged_rtl.push(word_rtl);
-            merged_continues.push(word_continues);
+            merged_continues.push(continues);
             merged_turned.push(turned_word_indices.contains(&idx));
             prev_rotated = cur_rotated;
         }

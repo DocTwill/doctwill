@@ -86,6 +86,21 @@ pub fn ends_in_box(line: &str) -> bool {
         && line.trim_end().ends_with([TICKED, EMPTY])
 }
 
+/// Whether a blank stands between two texts because one of them ends or begins with a box to tick. It
+/// is a word of its own, however near its label is.
+pub(crate) fn parted_by_box(before: &str, after: &str) -> bool {
+    let (Some(last), Some(next)) = (before.chars().next_back(), after.chars().next()) else {
+        return false;
+    };
+    let closes = matches!(
+        next,
+        ')' | ']' | '/' | ',' | '.' | ';' | ':' | '?' | '!' | '、' | '。' | '，' | '）' | '：'
+    );
+    let opens = matches!(last, '(' | '[' | '/' | '（' | '【');
+    is_state(last) && !next.is_whitespace() && !closes
+        || is_state(next) && !last.is_whitespace() && !opens
+}
+
 /// Whether a run is what a field shows.
 pub fn is_field(run: &TextSpan) -> bool {
     run.font_name == FIELD_FONT
@@ -93,6 +108,10 @@ pub fn is_field(run: &TextSpan) -> bool {
 
 /// Whether a word is a box to tick and nothing else.
 pub(crate) fn is_lone_box(word: &str) -> bool {
+    // Nearly every word is longer or a letter of one byte.
+    if !matches!(word.len(), 3 | 4) {
+        return false;
+    }
     let mut chars = word.chars();
     chars.next().is_some_and(is_box) && chars.next().is_none()
 }
