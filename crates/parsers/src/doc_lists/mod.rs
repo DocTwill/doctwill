@@ -3,10 +3,12 @@
 //! within the run as well as numbering on headings and in cells. Read the
 //! marks in logical order, then put the labels on the existing IR so its
 //! text, links, source positions and other formatting are preserved.
+mod boxes;
 mod dense;
 mod forms;
 mod levels;
 mod notes;
+mod old;
 mod pictures;
 mod records;
 mod symbols;
@@ -30,13 +32,14 @@ pub(super) struct Labels {
     skipped: bool,
     pictures: pictures::Hidden,
     pages: dense::Pages,
-    text: Option<(Vec<u8>, usize)>,
+    text: Option<(Vec<u8>, records::Withheld)>,
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
     symbols: symbols::Symbols,
     notes: notes::Notes,
     forms: forms::Forms,
+    boxes: boxes::Boxes,
 }
 
 #[derive(Default)]
@@ -57,6 +60,7 @@ impl Labels {
             return Self {
                 pages: labels.pages,
                 conflict: labels.conflict,
+                boxes: labels.boxes,
                 even: labels.even,
                 title_pages: labels.title_pages,
                 skipped: true,
@@ -78,16 +82,17 @@ impl Labels {
     }
 
     fn collect(&mut self, bytes: &[u8], available: &mut usize) -> Option<()> {
+        if old::flat(bytes) {
+            self.before_97(bytes.to_vec());
+            return Some(());
+        }
         let Ok(mut file) = CfbReader::new(Cursor::new(bytes)) else {
             return Some(());
         };
         let mut doc = file.open_stream("WordDocument").ok()?;
         let magic = word(&doc, 0)?;
-        if magic == 0xa5dc {
-            if let Some(lid) = records::word6_lid(&doc) {
-                doc[6..8].copy_from_slice(&lid.to_le_bytes());
-                self.text = Some((doc, 0));
-            }
+        if old::wrote(magic) && word(&doc, 10)? & 0x100 == 0 {
+            self.before_97(doc);
             return Some(());
         }
         if magic != 0xa5ec || word(&doc, 10)? & 0x100 != 0 {
@@ -99,6 +104,9 @@ impl Labels {
         } else {
             "0Table"
         };
+        let boxed = [0x64, 0x68].map(|at| long(&doc, at).unwrap_or(0)) != [0, 0];
+        // Until the walk below has seen all of the text.
+        self.boxes.unchecked = boxed;
         let Ok(table) = file.open_stream(name) else {
             self.conflict = records::may_hide(&doc, &[]);
             return None;
@@ -108,14 +116,15 @@ impl Labels {
         let may_hide = records::may_hide(&doc, &table);
         let expanded = records::expand_visible_fields(&mut doc, &table);
         let mut notes = notes::Notes::read(&doc, &table).unwrap_or_default();
-        let boxes = long(&doc, 0x22e).unwrap_or(0) != 0;
+        let drawn = long(&doc, 0x22e).unwrap_or(0) != 0;
         if !numbered
             && !file.has_stream("Data")
-            && !boxes
+            && !drawn
+            && !boxed
             && !may_hide
             && notes.references.is_empty()
         {
-            self.keep(doc, &table, 0, expanded);
+            self.keep(doc, &table, Default::default(), expanded);
             return Some(());
         }
         let mut lists = levels::Lists::from_table(&doc, &table);
@@ -175,15 +184,16 @@ impl Labels {
                 Some(())
             },
         );
-        if let Some((count, conflict)) = complete {
+        if let Some(withheld) = complete {
+            self.boxes = std::mem::take(&mut anchors.boxes);
             self.pictures = anchors.resolve(&doc, &table, &data);
-            if conflict {
+            if withheld.conflict {
                 self.pictures.fail_closed();
             }
-            self.conflict = conflict;
+            self.conflict = withheld.conflict;
             notes.stand_in(&mut doc, &table);
             self.notes = notes;
-            self.keep(doc, &table, count, expanded);
+            self.keep(doc, &table, withheld, expanded);
         } else {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
@@ -192,25 +202,48 @@ impl Labels {
                 return None;
             }
             if !may_hide {
-                self.keep(doc, &table, 0, expanded);
+                self.keep(doc, &table, Default::default(), expanded);
             }
         }
         Some(())
     }
 
-    /// Keep the changed stream for `conceal`. `count` stretches of hidden text left it.
-    fn keep(&mut self, mut doc: Vec<u8>, table: &[u8], count: usize, expanded: bool) {
+    /// The text of a file before Word 97, in the right language and without what Word hides.
+    fn before_97(&mut self, mut doc: Vec<u8>) {
+        let language = records::word6_lid(&doc);
+        if let Some(lid) = language {
+            doc[6..8].copy_from_slice(&lid.to_le_bytes());
+        }
+        let withheld = old::conceal(&mut doc);
+        self.conflict = withheld.is_none() && old::may_hide(&doc);
+        let withheld = withheld.unwrap_or_default();
+        if language.is_some() || withheld.any {
+            self.text = Some((doc, withheld));
+        }
+    }
+
+    /// Keep the changed stream for `conceal`.
+    fn keep(
+        &mut self,
+        mut doc: Vec<u8>,
+        table: &[u8],
+        withheld: records::Withheld,
+        expanded: bool,
+    ) {
         let symbols = symbols::Symbols::mark(&mut doc, table);
-        if count > 0 || expanded || symbols.is_some() || self.notes.stands() {
-            self.text = Some((doc, count));
+        if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
+            self.text = Some((doc, withheld));
         }
         self.symbols = symbols.unwrap_or_default();
     }
 
     pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
-        if let Some((text, count)) = self.text.take() {
+        if let Some((text, withheld)) = self.text.take() {
             let mut copy = bytes.clone();
             let mut replace = || {
+                if old::flat(&text) {
+                    return copy.as_mut_slice().write_all(&text);
+                }
                 let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
                 let mut stream = file.open_stream("/WordDocument")?;
                 stream.write_all(&text)?;
@@ -218,11 +251,10 @@ impl Labels {
             };
             if replace().is_ok() {
                 *bytes = copy;
-                if count > 0 {
-                    crate::visibility::left_out(out, "text", count);
-                }
-            } else if count > 0 {
-                self.conflict = true;
+                crate::visibility::left_out(out, "text", withheld.count);
+            } else {
+                self.conflict |= withheld.any;
+                self.boxes.fail_closed();
             }
         }
         if self.conflict {
@@ -241,6 +273,7 @@ impl Labels {
 
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder) -> Marks {
+        self.boxes.apply(ir, out);
         self.symbols.show(ir);
         self.forms.show(ir);
         self.pictures.strip(ir, out);

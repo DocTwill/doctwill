@@ -52,7 +52,7 @@ mod slides;
 mod strings;
 #[path = "office_text.rs"]
 mod text;
-pub(crate) use text::comment_marker;
+pub(crate) use text::{comment_marker, note};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -705,6 +705,9 @@ fn read(
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
+        if matches!(kind, Office::Doc | Office::Docx) {
+            text::entitle(&mut section.elements);
+        }
         let shows = silent.note(&mut section, index + 1, slides);
         if section.hidden {
             // Hidden sheets and slides.
@@ -871,11 +874,13 @@ fn render(
         Element::Heading(h) => (Kind::Heading, Some(h.clamped_level())),
         _ => (Kind::Text, None),
     };
+    let captions = text::captions(&item);
     let md = writer.markdown(&mut item);
     let (text, charts) = session.charts.cut(md.trim());
     let (text, alt_chunks) = writer.chunks.cut(&text);
     if !text.is_empty() {
-        let kind = if kind == Kind::Text && text::is_caption(text.trim_matches('*')) {
+        let captions = captions.unwrap_or_else(|| text::is_caption(text.trim_matches('*')));
+        let kind = if kind == Kind::Text && captions {
             Kind::Caption
         } else {
             kind

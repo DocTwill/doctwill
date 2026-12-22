@@ -3,7 +3,7 @@
 //! chose its mark for more of the note before it. So a control character stands in the stream for
 //! each reference, and for the paragraph mark that ends each note. In the finished document the
 //! first become references again, and the others show where one note ends and the next begins.
-use super::records::{Part, Text, long, part, story, word};
+use super::records::{Part, State, Text, long, part, story, word};
 use super::{Marks, contents, symbols};
 use office_oxide::{
     DocumentIR,
@@ -29,17 +29,6 @@ const COMMENTS: usize = 2;
 const NAMES: [&str; 3] = ["footnote", "endnote", "comment"];
 /// Word takes a mark of up to ten characters.
 const LONGEST: usize = 10;
-
-/// What Word shows of the text that refers to a note.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum State {
-    /// No text that can be read refers to it. The note stays at the end of the document.
-    #[default]
-    Lost,
-    Shown,
-    Hidden,
-    Deleted,
-}
 
 pub(super) struct Reference {
     /// The position of its first character in the text.
@@ -118,6 +107,10 @@ impl Notes {
 
     /// Put the control characters into the stream, once it is known what refers to the notes.
     pub fn stand_in(&mut self, doc: &mut [u8], table: &[u8]) -> Option<()> {
+        // Most files have no text of notes, and their stream stays as it is.
+        if [0x50, 0x5c, 0x60].map(|at| long(doc, at)) == [Some(0); 3] {
+            return None;
+        }
         let stand = *symbols::free(doc, &self.text)?.first()?;
         let (mut places, mut dropped) = (Vec::new(), Vec::new());
         let mut starts = [const { Vec::new() }; 3];

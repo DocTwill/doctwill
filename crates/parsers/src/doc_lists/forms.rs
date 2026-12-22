@@ -27,16 +27,17 @@ pub(super) struct Forms(char, Vec<String>);
 
 impl Forms {
     pub fn mark(doc: &mut [u8], table: &[u8], data: &[u8]) -> Option<Self> {
-        // Few files have such a field, and this search is quick.
-        if !(NAMES.iter()).any(|name| memchr::memmem::find(doc, name).is_some()) {
+        // What a field shows stands there. Most files have no such stream.
+        if data.is_empty() {
             return None;
         }
         let text = Text::read(doc, table)?;
+        let finders = NAMES.map(memchr::memmem::Finder::new);
         let mut names = Vec::new();
         for piece in &text.pieces {
             let bytes = doc.get(piece.at..)?.get(..piece.len * piece.width)?;
-            for name in &NAMES[2 * piece.width - 2..2 * piece.width] {
-                let places = memchr::memmem::find_iter(bytes, name);
+            for name in &finders[2 * piece.width - 2..2 * piece.width] {
+                let places = name.find_iter(bytes);
                 let places = places.filter(|at| at % piece.width == 0);
                 names.extend(places.map(|at| piece.cp + at / piece.width));
             }

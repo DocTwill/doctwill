@@ -470,6 +470,24 @@ def test_footnotes_and_comments_follow_the_text_that_refers_to_them(tmp_path):
     assert texts.index("Check Monday.") < texts.index("Last chapter") < texts.index("Final words.")
 
 
+def test_a_table_and_a_list_stay_inside_their_note():
+    """Markdown ends a note at a line that is not indented, so a table of which only the first row was
+    indented was no table any more."""
+    look = numbering(level(0, "%1."), level(1, "%2."))
+    broken = "<w:p><w:r><w:t>Over</w:t><w:br/><w:t>under.</w:t></w:r></w:p>"
+    notes = (
+        paragraph("By size:") + table(map(paragraph, "AB"), map(paragraph, "CD")) + paragraph("Without tax."),
+        listed("One") + listed("Deeper", 1) + listed("Two") + broken,
+    )
+    notes = "".join(NOTE("footnote", i, "", note) for i, note in enumerate(notes, 1))
+    body = paragraph(run("Prices.") + reference("footnote", 1) + reference("footnote", 2))
+    doc = read(word(body, numbering=look, footnotes=notes))
+    assert doc.content.split("\n\n", 1)[1] == (
+        "[^1]: By size:\n\n    | A | B |\n    | --- | --- |\n    | C | D |\n\n    Without tax.\n\n"
+        "[^2]: 1. One\n       1. Deeper\n    2. Two\n\n    Over  \n    under."
+    )
+
+
 def test_notes_of_lists_and_tables_keep_to_their_item_and_table():
     look = numbering(level(0, "%1."), level(1, "%2)", "lowerLetter"))
     notes = "".join(NOTE("footnote", i, "", paragraph(f"Note {i}.")) for i in range(1, 8))
@@ -940,6 +958,100 @@ def test_headings_carry_no_weight_of_their_own():
     body = paragraph(run("Key", "<w:b/>") + "<w:r><w:br/></w:r>" + run("dates", "<w:b/>"), big)
     body += paragraph(run("Only ") + run("this", "<w:b/>"), big)
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
+
+
+def test_the_caption_style_names_a_caption_in_any_language(tmp_path):
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/></w:style>'
+        for i, name in (("Beschriftung", "caption"), ("Abbildungsverzeichnis", "table of figures"))
+    )
+    caption, entry = (f'<w:pStyle w:val="{i}"/>' for i in ("Beschriftung", "Abbildungsverzeichnis"))
+    rows = [[paragraph("Stadt"), paragraph("Regen in Millimetern")]]
+    rows += [[paragraph(f"Ort {i}"), paragraph(f"{i} {'mm am Tag ' * 9}")] for i in range(80)]
+    marked = paragraph(run("Tabelle 7: Niederschlag im Mai") + reference("footnote", 2), caption)
+    note = f'<w:footnote w:id="2">{paragraph("Gemessen um sieben Uhr.")}</w:footnote>'
+    body = paragraph("Figure 1 The harbour", entry) + paragraph("Es regnete viel.")
+    body += marked + table(*rows) + paragraph("Im Juni blieb es trocken.")
+    path = tmp_path / "regen.docx"
+    path.write_bytes(word(body, styles=styles, footnotes=note))
+    doc = doctwill.load(path)
+    kinds = [(b["kind"], block_text(doc, b)[:30]) for b in doc.blocks if not b["kind"].startswith("table")]
+    assert kinds == [
+        ("text", "Figure 1 The harbour"),
+        ("text", "Es regnete viel."),
+        ("caption", "Tabelle 7: Niederschlag im Mai"),
+        ("text", "[^1]: Gemessen um sieben Uhr."),
+        ("text", "Im Juni blieb es trocken."),
+    ]
+    # Every part of the long table names it.
+    [result] = doctwill.ingest(path, chunk_size=2048)
+    parts = [chunk["text"] for chunk in result.chunks if "| Ort " in chunk["text"]]
+    assert len(parts) > 1 and all("Tabelle 7: Niederschlag im Mai" in part for part in parts)
+
+
+def test_a_drop_cap_stands_in_its_word():
+    def cap(letters, kind, wrapper="{}"):
+        frame = (
+            f'<w:framePr w:dropCap="{kind}" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+        )
+        return wrapper.format(paragraph(run(letters, '<w:position w:val="-6"/><w:sz w:val="116"/>'), frame))
+
+    sheet = numbering(level(0, "%1."))
+    number = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    deleted = f'<w:del w:id="9">{run("X").replace("w:t", "w:delText")}</w:del>'
+    body = [
+        cap("O", "drop") + paragraph("nce upon a time there was a mill."),
+        cap("I", "margin") + paragraph("t stood by the river."),
+        cap("“T", "drop") + paragraph("he wheel turns,” she said.", number),
+        # Other frames stand beside the text.
+        cap("Note", "none") + paragraph("The mill was sold."),
+        # Nothing follows the letters, or they are gone.
+        cap("Z", "drop") + table([paragraph("cell")]),
+        f'<w:p><w:pPr><w:framePr w:dropCap="drop"/></w:pPr>{deleted}</w:p>' + paragraph("Last."),
+    ]
+    assert read(word("".join(body), numbering=sheet)).content.split("\n\n") == [
+        "Once upon a time there was a mill.",
+        "It stood by the river.",
+        "1. “The wheel turns,” she said.",
+        "Note",
+        "The mill was sold.",
+        "Z",
+        "| cell |\n| --- |",
+        "Last.",
+    ]
+
+
+def test_the_title_of_a_word_file_is_a_heading(tmp_path):
+    names = {"Titel": "Title", "Untertitel": "Subtitle", "berschrift1": "heading 1"}
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/><w:rPr><w:b/></w:rPr></w:style>'
+        for i, name in names.items()
+    )
+    title, subtitle, heading = (f'<w:pStyle w:val="{i}"/>' for i in names)
+    text = "The quay was measured in spring, and every bollard on it was given a number. " * 4
+    body = paragraph(run("Repair of") + "<w:r><w:br/></w:r>" + run("the northern quay"), title)
+    body += paragraph("For the harbour board", subtitle) + paragraph("", title)
+    for part in ("Survey of the quay", "Cost of the work"):
+        body += paragraph(part, heading) + paragraph(text)
+    body += table([paragraph("Annex", title)])
+    path = tmp_path / "quay.docx"
+    path.write_bytes(word(body, styles=styles))
+    doc = doctwill.load(path)
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == [
+        "# Repair of the northern quay",
+        "# Survey of the quay",
+        "# Cost of the work",
+    ]
+    assert "\n**For the harbour board**\n" in doc.content and "| Annex |" in doc.content
+    # A passage names the document by its title and not by its first chapter.
+    [result] = doctwill.ingest(path)
+    titles = {packet["document"].get("title") for _, packet in result.records()}
+    assert titles == {"Repair of the northern quay"}
+    # A row of such paragraphs is a form in large type.
+    form = [paragraph(f"{name}:", title) for name in ("Name", "School", "Address", "Phone", "Seats")]
+    doc = read(word(paragraph("Seat booking", title) + paragraph(text) + "".join(form), styles=styles))
+    assert [block_text(doc, b) for b in doc.blocks if b["kind"] == "heading"] == ["# Seat booking"]
+    assert "\n\n**Address:**\n\n" in doc.content
 
 
 def shape(text, place=None, kind="", hidden=False, paragraphs=None):
@@ -1638,6 +1750,37 @@ def test_docx_decimal_and_scientific_formatting_measurements_load_cleanly():
     assert "Locale comma and hex." in doc.content
     assert "| Col1 | Col2 |" in doc.content
     assert "SECRET_VANISHED" not in doc.content
+
+
+def test_tables_and_counts_of_a_chunk_refer_to_the_whole_document(tmp_path):
+    """The tables of an embedded page kept the block numbers of that page, so its header row was
+    missing from the later passages of a long table."""
+    rows = "".join(f"<tr><td>Item {i}</td><td>{i} euros</td></tr>" for i in range(200))
+    page = (
+        "<p>Inside.</p><table><tr><th>Name</th><th>Price</th></tr>{}</table><p style='display:none'>LEAK</p>"
+    )
+    space = f'xmlns:w="{WORD}" xmlns:r="{OFFICE}"'
+    body = paragraph("First.") + paragraph("Second.") + '<w:altChunk r:id="c1"/>'
+    body += paragraph("Between.") + '<w:altChunk r:id="c2"/>' + paragraph("Last.")
+    files = {
+        "word/document.xml": f"<w:document {space}><w:body>{body}</w:body></w:document>",
+        "word/a.html": page.format("<tr><td>Bolt</td><td>4</td></tr>"),
+        "word/b.html": page.format(rows),
+    }
+    links = {"word/document.xml": [("c1", "aFChunk", "a.html"), ("c2", "aFChunk", "b.html")]}
+    data = package("word/document.xml", "wordprocessingml.document", files, links)
+    doc = read(data)
+    assert "LEAK" not in doc.content and doc.metadata["hidden_content"] == {"text": 2}
+    small, large = doc.tables
+    for table, count in ((small, 2), (large, 201)):
+        blocks = doc.blocks[table["start_block"] : table["end_block"]]
+        assert [b["kind"] for b in blocks] == ["table_header"] + ["table_row"] * (count - 1)
+    assert block_text(doc, doc.blocks[small["end_block"]]) == "Between."
+    file = tmp_path / "a.docx"
+    file.write_bytes(data)
+    (result,) = doctwill.ingest(file, chunk_size=1024)
+    parts = [c["text"] for c in result.chunks if "euros |" in c["text"]]
+    assert len(parts) > 1 and all("| Name | Price |" in text for text in parts)
 
 
 def test_docx_altchunk_isolation_plain_spacing_flat_opc_and_nested_docx():

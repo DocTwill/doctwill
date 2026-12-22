@@ -625,7 +625,7 @@ pub(super) fn literal(ir: &mut DocumentIR, marked: bool) -> Option<String> {
     let text = super::cell_text(ir);
     let typed = numbering::typed(&text);
     let value = match typed.trim() {
-        "" => numbering::shown(&text),
+        "" => numbering::numbers(&text),
         _ => typed,
     };
     Some(value.trim().to_owned())
