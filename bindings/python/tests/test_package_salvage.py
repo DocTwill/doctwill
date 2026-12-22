@@ -157,8 +157,8 @@ def test_cut_inside_a_cell_preserves_complete_cells_of_the_same_row(tmp_path, fm
     assert all("partial document" in chunk["limitations"] for chunk in item.chunks)
     with doctwill.read_workbook(path) as typed:
         assert typed.incomplete and typed.sheets[0].hidden_rows == (2,)
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load_bytes(path.name, cut, max_cells=1)
+    short = doctwill.load_bytes(path.name, cut, max_cells=1)
+    assert any("Left out" in warning and "max_cells (1) is reached" in warning for warning in short.warnings)
 
 
 def test_sheet_visibility_is_never_reconstructed_from_filenames():

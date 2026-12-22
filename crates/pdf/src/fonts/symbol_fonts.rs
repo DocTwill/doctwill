@@ -8,6 +8,9 @@
 //! The signs are those of Adobe's `Symbol` encoding and, for the other fonts, of the sources that the
 //! Unicode Consortium names (UTC L2/12-368). Where these name an arrow or a check mark that few fonts
 //! have, the plain one stands here: `→` for U+1F86A.
+//!
+//! WordPerfect brought fonts of its own, and the letters that stand for their signs live on in Word files:
+//! `NHTSA=s`, `ALTVs@`, `5 Fg`. Their signs follow each other as in the character sets 4 and 6 of its manual.
 
 const GAPS: &str = "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}";
 /// The signs from 0x20 to 0xFF, 32 to a row. U+FFFD stands where a font has none.
@@ -57,16 +60,54 @@ const WEBDINGS: [&str; 7] = [
     "🌜🌡🛋🛏🍽🍸🛎🛍Ⓟ♿🛆🖈🎓🗤🗥🗦🗧🛪🐿🐦🐟🐕🐈🙬🙮🙭🙯🗺🌍🌏🌎🕊",
 ];
 
+const WP_TYPOGRAPHIC: [&str; 7] = [
+    " ●○■•*¶§¡¿«»£¥₧ƒªº½¼¢²ⁿ®©¤¾³‛’‘‟",
+    "”“–—‹›○□†‡™℠℞●◦■▪□▫‒ﬀﬃﬄﬁﬂ…$₣₢₠₤‚",
+    "„⅓⅔⅛⅜⅝⅞ⓂⓅ€℅℆‰№—¹␉␌␍␊␤␋♼₩₦₨\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+    GAPS,
+    GAPS,
+    GAPS,
+    GAPS,
+];
+const WP_MATH: [&str; 7] = [
+    " −±≤≥∝/∕∖÷∣⟨⟩∼≈≡∈∩∥∑∞¬→←↑↓↔↕▸◂▴▾",
+    "⋅·∘∙Å°µ‾×∫∏∓∇∂′″→ℯℓℏℑℜ℘⇄⇆⇒⇐⇑⇓⇔⇕↗",
+    "↘↖↙∪⊂⊃⊆⊇∍∅⌈⌉⌊⌋≪≫∠⊗⊕⊖⨸⊙∧∨⊻⊤⊥⌒⊢⊣□\u{fffd}",
+    GAPS,
+    GAPS,
+    GAPS,
+    GAPS,
+];
+
 /// A symbol font by its place in `FONTS`, or [`Font::DINGBATS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Font(u8);
 
-static FONTS: [(&str, [&str; 7]); 5] = [
+static FONTS: [(&str, [&str; 7]); 7] = [
     ("Symbol", SYMBOL),
     ("Wingdings", WINGDINGS),
     ("Wingdings 2", WINGDINGS_2),
     ("Wingdings 3", WINGDINGS_3),
     ("Webdings", WEBDINGS),
+    ("WP TypographicSymbols", WP_TYPOGRAPHIC),
+    ("WP MathA", WP_MATH),
+];
+/// The names of these fonts in small letters and without blanks.
+const NAMES: [(&str, Font); 14] = [
+    ("symbol", Font(0)),
+    ("symbolmt", Font(0)),
+    ("symbolps", Font(0)),
+    ("symbolpropbt", Font(0)),
+    ("wingdings", Font(1)),
+    ("wingdings2", Font(2)),
+    ("wingdings3", Font(3)),
+    ("webdings", Font(4)),
+    ("wptypographicsymbols", Font(5)),
+    ("wpmatha", Font(6)),
+    ("zapfdingbats", Font::DINGBATS),
+    ("itczapfdingbats", Font::DINGBATS),
+    ("zapfdingbatsitc", Font::DINGBATS),
+    ("monotypesorts", Font::DINGBATS),
 ];
 
 impl Font {
@@ -74,21 +115,19 @@ impl Font {
     /// `Symbola`, whose letters are letters.
     pub fn named(name: &str) -> Option<Self> {
         // This runs for each run of text.
-        if !matches!(name.bytes().next()?, b'S' | b's' | b'W' | b'w' | b' ') {
+        if !b"SWZIM swzim".contains(name.as_bytes().first()?) {
             return None;
         }
         // Text pasted from a browser names a list of fonts: `Symbol,Sans-Serif`.
-        let first = name.split(',').next()?.split_whitespace();
-        Some(Self(
-            match first.collect::<String>().to_lowercase().as_str() {
-                "symbol" | "symbolmt" | "symbolps" | "symbolpropbt" => 0,
-                "wingdings" => 1,
-                "wingdings2" => 2,
-                "wingdings3" => 3,
-                "webdings" => 4,
-                _ => return None,
-            },
-        ))
+        let first = name.split(',').next()?;
+        let same = |known: &str| {
+            let letters = first.chars().filter(|c| !c.is_whitespace());
+            letters.map(|c| c.to_ascii_lowercase()).eq(known.chars())
+        };
+        NAMES
+            .iter()
+            .find(|(known, _)| same(known))
+            .map(|name| name.1)
     }
 
     /// The font that every reader of PDF files has for signs, and which Monotype sells as Sorts.
@@ -148,6 +187,8 @@ mod tests {
             "WINGDINGS 2",
             "wingdings3",
             "Webdings",
+            "WP TypographicSymbols",
+            "WP MathA",
         ] {
             let font = Font::named(name).unwrap();
             let (known, rows) = &FONTS[usize::from(font.0)];
@@ -167,11 +208,25 @@ mod tests {
         assert_eq!(sign("Wingdings 2", 0x50), Some('✓'));
         assert_eq!(sign("Wingdings 3", 0x7D), Some('🞂'));
         assert_eq!(sign("Webdings", 0x61), Some('✔'));
+        let quoted =
+            ['A', '@', '=', 'B', 'C', '\''].map(|c| sign("WP TypographicSymbols", c.into()));
+        assert_eq!(quoted, ['“', '”', '’', '–', '—', '§'].map(Some));
+        let compared = ['F', '#', '$', '"', 'E'].map(|c| sign("WP MathA", c.into()));
+        assert_eq!(compared, ['µ', '≤', '≥', '±', '°'].map(Some));
+        for name in ["Monotype Sorts", "ITC Zapf Dingbats", "ZapfDingbats"] {
+            assert_eq!(
+                (sign(name, 0x72), sign(name, 0x34)),
+                (Some('❒'), Some('✔')),
+                "{name}"
+            );
+        }
         for name in [
             "Arial",
             "Segoe UI Symbol",
             "Symbola",
             "Wingdings 4",
+            "WP MathB",
+            "MS Mincho",
             ",",
             "",
         ] {

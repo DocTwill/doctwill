@@ -2,7 +2,7 @@
 //! Keep the part that fits the recursive renderers, then read deeper content
 //! as text. A missing end tag on an old page must not cost the whole page.
 use super::{charset, elements, skipped, xhtml};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 // Leave room below the walk's 160 nodes for generated html, head, body,
 // tbody and text nodes. A table path can add one implicit tbody per table.
@@ -15,6 +15,22 @@ pub(super) struct Changes {
     pub missing: Vec<&'static str>,
     /// Whether the page has a style sheet
     pub styled: bool,
+}
+
+impl Changes {
+    /// What has to be said about them
+    pub(super) fn notices(&self) -> Vec<String> {
+        let missing = self.missing.iter();
+        let mut notices: Vec<String> = missing
+            .map(|name| {
+                format!("Missing HTML closing tag </{name}>. The element may have ended early.")
+            })
+            .collect();
+        if self.flat {
+            notices.push("Deeply nested HTML was flattened to keep its text.".into());
+        }
+        notices
+    }
 }
 
 struct Open<'a> {
@@ -39,6 +55,29 @@ fn ends(last: &str, next: &str) -> bool {
         "option" => matches!(next, "option" | "optgroup"),
         _ => false,
     }
+}
+
+/// How many of the open elements a start tag leaves open. A cell ends the one before it, a row also
+/// the row before it, with all that is still open in them. `last` holds the places of the open
+/// elements of each name.
+fn left_open(open: &[Open], last: &HashMap<String, Vec<usize>>, tag: &str) -> usize {
+    let at = |name: &str| last.get(name)?.last().copied();
+    let parts: &[&str] = match tag {
+        "td" | "th" => &["td", "th"],
+        "tr" => &["td", "th", "tr"],
+        "tbody" | "thead" | "tfoot" => &["td", "th", "tr", "tbody", "thead", "tfoot"],
+        _ => &[],
+    };
+    let table = if parts.is_empty() { None } else { at("table") };
+    let ended = parts.iter().filter_map(|part| at(part));
+    let mut left = ended
+        .filter(|&part| table.is_none_or(|table| part > table))
+        .min()
+        .unwrap_or(open.len());
+    while left > 0 && ends(&open[left - 1].name.to_ascii_lowercase(), tag) {
+        left -= 1;
+    }
+    left
 }
 
 fn tag_end(text: &str) -> Option<usize> {
@@ -206,7 +245,7 @@ pub(super) fn prepare(text: &str) -> (Cow<'_, str>, Changes) {
     let mut open = Vec::<Open>::new();
     let (mut at, mut copied, mut tables) = (0, 0, 0);
     let mut hidden = false;
-    let mut last = std::collections::HashMap::<String, Vec<usize>>::new();
+    let mut last = HashMap::<String, Vec<usize>>::new();
     while let Some(start) = memchr::memchr(b'<', &text.as_bytes()[at..]).map(|n| at + n) {
         at = start + 1;
         let rest = &text[at..];
@@ -242,18 +281,13 @@ pub(super) fn prepare(text: &str) -> (Cow<'_, str>, Changes) {
         if hidden {
             copied = at;
         }
-        if closing
-            || open
-                .last()
-                .is_some_and(|o| ends(&o.name.to_ascii_lowercase(), tag))
-        {
-            let target = if closing {
-                last.get(tag)
-                    .and_then(|ids| ids.last().copied())
-                    .unwrap_or(open.len())
-            } else {
-                open.len() - 1
-            };
+        let target = if closing {
+            last.get(tag).and_then(|ids| ids.last().copied())
+        } else {
+            Some(left_open(&open, &last, tag))
+        };
+        let target = target.unwrap_or(open.len());
+        if closing || target < open.len() {
             while open.len() > target {
                 let Some(o) = open.pop() else { break };
                 let key = o.name.to_ascii_lowercase();

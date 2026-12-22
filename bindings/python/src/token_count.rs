@@ -107,7 +107,7 @@ impl Counter {
             return Ok(Some(true));
         }
         let mut text = std::mem::take(&mut self.json);
-        if json_size::write(packet, &mut text, 0).is_none() {
+        if json_size::packet(packet, &mut text).is_none() {
             self.keep(text);
             return Ok(None);
         }

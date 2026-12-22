@@ -229,7 +229,11 @@ pub(crate) fn describe(
         &queries,
     );
     maker.finish();
-    if document.metadata.fields.contains_key("package_recovered") {
+    let fields = &document.metadata.fields;
+    if ["package_recovered", "incomplete"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+    {
         for packet in &mut maker.packets {
             packet.limitations.push("partial document".into());
         }
