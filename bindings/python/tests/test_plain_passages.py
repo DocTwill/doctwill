@@ -197,7 +197,7 @@ def test_a_sign_beside_a_mark_of_its_kind_keeps_its_backslash():
 
 def test_equal_indexes_are_told_apart_with_the_words_of_the_file():
     # Two tables that differ in their amounts alone get one index text for each row.
-    body = "<p>One.</p>{}<p>Two.</p>{}".format(
+    body = "{}{}".format(
         *(
             "<table><tr><th>R&amp;D</th><th>p &lt; 1</th></tr>"
             f"<tr><td>a &amp; b</td><td>{n}1.5</td></tr><tr><td>c</td><td>{n}2.5</td></tr></table>"
@@ -237,10 +237,10 @@ def test_words_that_a_picture_draws_itself_are_told_as_they_are():
 
 def test_a_markdown_file_keeps_the_lines_of_its_author():
     data = b"# R&amp;D\n\nA \\*star\\* and $\\{x\\}$.\n\n| a | b |\n| --- | --- |\n| R&amp;D \\| x | y |\n"
-    prose, table = passages("notes.md", data, 4096)
-    assert "A \\*star\\* and $\\{x\\}$." in prose["text"]
-    assert "| R&amp;D \\| x | y |" in table["text"]
-    assert "R&D | x  y" in table["embed"][0]["text"]
+    (passage,) = passages("notes.md", data, 4096)
+    assert "A \\*star\\* and $\\{x\\}$." in passage["text"]
+    assert "| R&amp;D \\| x | y |" in passage["text"]
+    assert "R&D | x  y" in passage["embed"][0]["text"]
     native = doctwill.load_bytes("notes.md", data).passages(400)
     assert any("R&D | x  y" in p["index_text"] for p in native)
 

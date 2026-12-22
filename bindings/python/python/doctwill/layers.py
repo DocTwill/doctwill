@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
+from itertools import accumulate
 from typing import Literal, TypedDict
 
-from ._index import passage, projections, table, unlinked
+from ._index import passage, projections, shared, table, unlinked
 from ._native import count_tokens
 from ._units import UNIT, counter, heads, units, widen
 
@@ -183,10 +184,10 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     # were counted when its text was cut.
     measure = counter()
     # Where the cited blocks stand in the passage, in passage order, where ingest() could place them all. They
-    # neither overlap nor go back (_units.place).
+    # neither overlap nor go back (_units.place), but a caption can stand within the place of its table.
     placed = [(e["span"], e["id"]) for e in packet.get("evidence", ()) if "span" in e and e.get("id")]
     starts = [a for (a, _), _ in placed]
-    ends = [b for (_, b), _ in placed]
+    ends = list(accumulate((b for (_, b), _ in placed), max))
 
     def touched(start, end, sources):
         """The blocks that [start, end) of the passage touches, with `sources`, in passage order: as a unit cites the
@@ -194,7 +195,9 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         known."""
         if not placed:
             return _unique(evidence + sources)
-        near = {key for _, key in placed[bisect_right(ends, start) : bisect_left(starts, end)]}
+        near = {
+            key for (_, b), key in placed[bisect_right(ends, start) : bisect_left(starts, end)] if b > start
+        }
         return _unique([key for key in evidence if key in near or key in sources] + sources)
 
     def add(kind: LayerKind, text, sources, span=None, names=""):
@@ -222,7 +225,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
     add("content", primary, evidence, [0, len(packet["text"])])
     if budget < 8:
         return layers
-    header, lines = _table(packet["text"])
+    place = shared(packet)
+    header, lines = _table(packet["text"][slice(*place)] if place else packet["text"])
     if header:
         header, _ = table(packet, header, lines)
     anchor = ""

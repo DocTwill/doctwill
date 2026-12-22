@@ -101,8 +101,8 @@ def test_what_a_page_hides_in_a_list_stays_out(tmp_path):
     (item,) = doctwill.ingest([path])
     passages = "\n".join(chunk["text"] for chunk in item.chunks)
     assert (doc.content.count("LEAK"), doc.content.count("SEEN")) == (0, 10)
-    # A passage repeats its heading.
-    assert (passages.count("LEAK"), passages.count("SEEN")) == (0, 11)
+    # The table and the text beside it share one passage.
+    assert (passages.count("LEAK"), passages.count("SEEN")) == (0, 10)
     assert "LEAK" not in str(list(item.records()))
     # What does not show does not count.
     assert "4.  SEEN" in doc.content and "| SEEN | 1. SEEN |" in doc.content

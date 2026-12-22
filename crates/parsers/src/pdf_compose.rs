@@ -2,7 +2,14 @@
 use super::{arrange, clean_key, columns, covers::Edges, paint, weave};
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
-use doctwill_pdf::{geometry::Rect, layout::TextSpan, pipeline::HeadingMarks};
+use doctwill_pdf::{
+    geometry::Rect,
+    layout::TextSpan,
+    pipeline::{
+        HeadingMarks,
+        converters::{Items, Look, depth, numbered_title},
+    },
+};
 use paint::{Bit, Cell, Group, Joints, Piece, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -351,6 +358,8 @@ fn body_size(pieces: &[Piece]) -> f32 {
 }
 
 fn title(text: &str, large: bool) -> bool {
+    // The number of a section is neither a value nor the end of a sentence.
+    let text = numbered_title(text).unwrap_or(text);
     let words = text.split_whitespace().count();
     let n = text.chars().count();
     // Papers can have long titles. They are no sentences.
@@ -393,6 +402,18 @@ fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
     }
 }
 
+/// Whether a line in the type of a title begins with the number of a section, so that it goes on
+/// from no line above it.
+fn section(line: &Line, body: f32) -> bool {
+    let ratio = line.em / body;
+    let first = line.first();
+    if !(ratio >= 1.2 || line.bold) || !first.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let deep = |n| ratio >= 1.05 || n > 1;
+    depth(&paragraph(std::slice::from_ref(line), None)).is_some_and(deep)
+}
+
 struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
@@ -403,6 +424,10 @@ struct Composer<'c> {
     /// The edges of the boxes, for each writing direction with a table.
     edges: HashMap<i8, Edges>,
     parts: Vec<Part>,
+    /// How the texts among the parts look, with their first letters.
+    looks: HashMap<usize, (Look, String)>,
+    /// Numbered lines that only their type makes headings, as the paragraphs that they are in a list.
+    numbered: Vec<(usize, String)>,
     evidence: Evidence,
 }
 
@@ -550,7 +575,8 @@ impl Composer<'_> {
                 let (left, right) = margins(&lines, end, all);
                 // Lists of short entries have no right margin to wrap at.
                 let wide = right - left >= 14. * em;
-                if !continues(&lines[end - 1], &lines[end], right, pitch, item)
+                if section(&lines[end], self.body)
+                    || !continues(&lines[end - 1], &lines[end], right, pitch, item)
                     || !wide
                         && !lines[end]
                             .first()
@@ -583,24 +609,57 @@ impl Composer<'_> {
             return;
         };
         let known = self.headings.get(&clean_key(&plain)).copied();
-        let body = match known.or_else(|| level(&lines[0], &plain, self.body)) {
+        let paragraph = || {
+            let text = paragraph(lines, Some(self.links));
+            match text.strip_prefix(bullet) {
+                Some(rest) if lines[0].bullet() => format!("- {}", rest.trim_start()),
+                _ => text,
+            }
+        };
+        let place = self.parts.len();
+        let level = known.or_else(|| level(&lines[0], &plain, self.body));
+        let look = Look {
+            size: lines[0].em,
+            bold: lines[0].bold,
+            x: lines[0].x0,
+            plain: level.is_none(),
+        };
+        let start = plain.chars().take(24).collect();
+        self.looks.insert(place, (look, start));
+        let body = match level {
             Some(n) => {
+                if known.is_none() && numbered_title(&plain).is_some() {
+                    self.numbered.push((place, paragraph()));
+                }
                 let runs = lines.iter().flat_map(|l| &l.pieces).flat_map(|p| &p.bits);
                 // The size of a title shows that it is one, but not what it stands under.
                 let marked = (self.marks).and_then(|marks| marks.level(runs.map(|b| b.span)));
                 Body::Heading(plain, marked.unwrap_or(n))
             }
-            None => {
-                let text = paragraph(lines, Some(self.links));
-                match text.strip_prefix(bullet) {
-                    Some(rest) if lines[0].bullet() => {
-                        Body::Text(format!("- {}", rest.trim_start()))
-                    }
-                    _ => Body::Text(text),
-                }
-            }
+            None => Body::Text(paragraph()),
         };
         self.parts.push(Part { rect, body });
+    }
+
+    /// The items of a list in large type are no headings.
+    fn lists(&mut self) {
+        if self.numbered.is_empty() {
+            return;
+        }
+        let mut items = Items::default();
+        for at in 0..self.parts.len() {
+            match self.looks.get(&at) {
+                Some((look, text)) => items.line(at, *look, text),
+                None => items.end(),
+            }
+        }
+        for (at, text) in self
+            .numbered
+            .drain(..)
+            .filter(|(at, _)| items.contains(*at))
+        {
+            self.parts[at].body = Body::Text(text);
+        }
     }
 
     fn table(&mut self, rows: &[Row], axis: i8) -> bool {
@@ -849,6 +908,8 @@ fn compose<'a>(
         boxes: ctx.boxes,
         edges: HashMap::new(),
         parts: Vec::new(),
+        looks: HashMap::new(),
+        numbered: Vec::new(),
         evidence: Evidence::default(),
     };
     // Text around a ruled table can continue after it in the paint order.
@@ -973,6 +1034,7 @@ fn compose<'a>(
             _ => (),
         }
     }
+    composer.lists();
     Some((composer.parts, composer.evidence))
 }
 

@@ -8,9 +8,9 @@ mod shapes;
 use super::{
     bands::Hiding,
     display::{self, Style},
+    xls_pages::Page,
 };
 use calamine::DataRef;
-use encoding_rs::{Encoding, WINDOWS_1252};
 use office_oxide::cfb::CfbReader;
 use ooxml_numfmt::FormatOptions;
 use shapes::{Art, Caption, TEXTBOX, TXO};
@@ -174,19 +174,9 @@ fn hides(code: &str) -> bool {
     })
 }
 
-/// Text of Excel 5 and before, in the code page that the file names.
-fn legacy(data: &[u8], count: usize, page: Option<u16>) -> Option<String> {
-    let label = match page {
-        Some(932) => "shift_jis".to_owned(),
-        Some(936) => "gbk".to_owned(),
-        Some(949) => "euc-kr".to_owned(),
-        Some(950) => "big5".to_owned(),
-        Some(10000) => "macintosh".to_owned(),
-        page => format!("windows-{}", page.unwrap_or(1252)),
-    };
-    let encoding = Encoding::for_label(label.as_bytes()).unwrap_or(WINDOWS_1252);
-    let (text, _) = encoding.decode_without_bom_handling(data.get(..count)?);
-    Some(text.into_owned())
+/// Text of Excel 5 and before, in the code page of the file.
+fn legacy(data: &[u8], count: usize, page: Page) -> Option<String> {
+    data.get(..count).map(|bytes| page.letters(bytes))
 }
 
 /// The records of a drawing (MS-ODRAW 2.2.1): the number in the head of each, its kind and its
@@ -542,7 +532,11 @@ impl Shown {
         let mut depth = 0usize;
         let mut art = Art::new(chart);
         let mut embedded = None;
-        let (mut page, mut formats) = (None, 0);
+        let mut formats = 0;
+        let page = match biff {
+            Biff::Single => Page::of(stream),
+            _ => Page::default(),
+        };
         loop {
             let start = *at;
             let (tag, data) = record(stream, at)?;
@@ -649,8 +643,6 @@ impl Shown {
                         characters(text, count.into(), flags == 1)
                     });
                 }
-                // CODEPAGE
-                0x0042 if biff == Biff::Single => page = word(data, 0),
                 // FORMAT. Sequential 0-based index in BIFF2–4; offset past OWN (164) so BIFF3/4
                 // indices never collide with BIFF5/8 built-in format numbers (e.g. 14, 22).
                 0x001e | 0x041e if biff == Biff::Single => {
@@ -779,6 +771,8 @@ pub(super) struct Records {
     /// numbers as they are.
     pub looks: Option<Vec<Option<(u16, bool)>>>,
     pub codes: Codes,
+    /// How office_oxide should have read the texts.
+    pub page: Page,
     /// The sheets in the order of office_oxide. A workbook that cannot be followed has none.
     pub sheets: Vec<Shown>,
     /// The records end in the middle of a sheet or before the first one.
@@ -842,6 +836,7 @@ impl Records {
         if !matches!(word(head, 2), Some(0x0010 | 0x0040)) {
             return;
         }
+        self.page = Page::of(bytes);
         let mut styles = SingleStyles::default();
         let Some(mut sheet) = Shown::read(bytes, &mut at, Biff::Single, false, Some(&mut styles))
         else {
@@ -885,7 +880,11 @@ impl Records {
     fn follow(&mut self, stream: &[u8], pictures: bool, verified: bool) -> Option<()> {
         // BIFF8 begins with Excel 97. The records of Excel 5 and 95 differ in their texts.
         let wide = word(stream, 0)? == BOF && word(stream, 4)? == 0x0600;
-        let (mut fonts, mut looks, mut page) = (Vec::new(), Vec::new(), None);
+        let (mut fonts, mut looks) = (Vec::new(), Vec::new());
+        if !wide {
+            self.page = Page::of(stream);
+        }
+        let page = self.page;
         // Where each sheet begins, and whether it shows, if its entry says that.
         let (mut places, mut names) = (HashMap::new(), Vec::new());
         let (mut entries, mut all_show) = (0usize, true);
@@ -899,8 +898,6 @@ impl Records {
                 0x002f if !verified => return None,
                 // DATEMODE
                 0x0022 => self.date1904 = word(data, 0) == Some(1),
-                // CODEPAGE
-                0x0042 => page = word(data, 0),
                 // HIDEOBJ: all show, gray boxes, or none
                 0x008d => {
                     let says = word(data, 0);

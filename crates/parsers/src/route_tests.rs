@@ -455,3 +455,136 @@ fn office_part_names_decide_routing_before_archive_expansion() {
     let data = package(&[("Word/Docüment.xml", b"<x/>")]);
     assert_eq!(archive(&data), Some("ZIP"));
 }
+
+/// Files from before the compound file, under old and new Office names and without one. They have the
+/// first record of Excel or the header of Word, and are told by it.
+#[test]
+fn old_office_files_without_a_container_are_told_by_their_content() {
+    let sheet = |first: &[u8]| {
+        let label = b"\x04\x02\x0c\0\0\0\0\0\0\0\x04\0Bolt";
+        [first, label, b"\x0a\0\0\0"].concat()
+    };
+    let mut word = vec![0; 0x400];
+    word[..4].copy_from_slice(b"\xdb\xa5\x2d\0");
+    word[0x18..0x20].copy_from_slice(b"\0\x03\0\0\x05\x03\0\0");
+    let names = [
+        "a.xls", "a.xlt", "a.doc", "a.ppt", "a.xlsx", "a.csv", "a.txt", "a.bak", "",
+    ];
+    for (data, format) in [
+        (sheet(b"\x09\0\x04\0\x02\0\x10\0"), Format::Xls),
+        (sheet(b"\x09\x02\x06\0\0\0\x10\0\0\0"), Format::Xls),
+        (sheet(b"\x09\x04\x06\0\0\0\x10\0\0\0"), Format::Xls),
+        // What the pages of countless programs print: version 0.
+        (sheet(b"\x09\x08\x08\0\0\0\x10\0\0\0\0\0"), Format::Xls),
+        (word, Format::Doc),
+    ] {
+        for name in names {
+            let read = route(Path::new(name), &data).unwrap();
+            assert_eq!(read.format, format, "{name}");
+            let own = matches!(
+                (name, format),
+                ("a.xls", Format::Xls) | ("a.doc", Format::Doc)
+            );
+            let unknown = matches!(name, "a.xlt" | "a.bak" | "");
+            assert_eq!(read.notice.is_none(), own || unknown, "{name}");
+        }
+    }
+}
+
+/// What Office programs wrote before the formats that are read here, and what others wrote.
+#[test]
+fn files_of_older_and_other_office_programs_say_what_they_are() {
+    let said = |data: &[u8], name: &str| route(Path::new(name), data).unwrap_err().to_string();
+    for (start, kind) in [
+        (
+            &b"\xed\xde\xad\x0b\x03\0\0\0"[..],
+            "a PowerPoint 3 presentation",
+        ),
+        (
+            b"\xfe\x37\0\x23\0\0\0\0",
+            "a Word 5 document for the Macintosh",
+        ),
+        (
+            b"\x31\xbe\0\0\0\xab\0\0",
+            "a Word for DOS or Windows Write document",
+        ),
+        (b"\xffWPC\x40\x01\0\0\x01\x0a", "a WordPerfect document"),
+        (b"\xffWPC\x10\0\0\0\x01\x16", "a WordPerfect file"),
+        (b".\\\\\\ WRITER 5 \\\\\\\r\n", "a StarWriter document"),
+    ] {
+        let data = [start, &[0; 200]].concat();
+        for name in ["old.doc", "old.ppt", "old.docx", "old", ""] {
+            assert!(
+                said(&data, name).contains(&format!(" is {kind}, which")),
+                "{kind}: {name}"
+            );
+        }
+    }
+    for (streams, kind) in [
+        (&["PP40", "Current User"][..], "a PowerPoint 4 presentation"),
+        (&["StarWriterDocument"], "a StarWriter document"),
+        (&["MatOST", "CONTENTS"], "a Works document"),
+    ] {
+        assert!(said(&compound(streams), "old.ppt").contains(&format!(" is {kind}, which")));
+    }
+    // PowerPoint 95 can hold a second copy for PowerPoint 97.
+    let both = compound(&["PP97_DUALSTORAGE", "PP40"]);
+    assert_eq!(
+        route(Path::new("old.doc"), &both).unwrap().format,
+        Format::Ppt
+    );
+    // Nothing that is known, under a name that promises something.
+    let noise: Vec<u8> = (0..999u32)
+        .map(|k| (k.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let said = said(&noise, "old.doc");
+    assert!(
+        said.contains("old.doc is not a Word 97-2003 document (DOC), and its content"),
+        "{said}"
+    );
+}
+
+/// Programs give the names of Office files to plain text, also to text from before Windows.
+#[test]
+fn text_under_an_old_office_name_is_read_as_text() {
+    let format = |data: &[u8], name: &str| route(Path::new(name), data).unwrap().format;
+    let dos = "Report on the shed.\r\nThe bolts are in it.\r\n".repeat(3);
+    let mut padded = dos.clone().into_bytes();
+    padded.resize(padded.len().next_multiple_of(128) + 128, 0x1a);
+    let mut zeros = dos.clone().into_bytes();
+    zeros.resize(zeros.len().next_multiple_of(512), 0);
+    let struck: String = dos
+        .chars()
+        .flat_map(|c| {
+            if c.is_alphabetic() {
+                vec![c, '\u{8}', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    let japanese =
+        "倉庫の在庫報告\r\nボルトは小屋にあります。ナットは棚の上にあります。\r\n".repeat(2);
+    let russian = "ОТЧЁТ О СКЛАДЕ\r\nБолты лежат в сарае, а гайки на полке.\r\n".repeat(3);
+    for data in [
+        padded,
+        zeros,
+        struck.into_bytes(),
+        encoding_rs::SHIFT_JIS.encode(&japanese).0.into_owned(),
+        encoding_rs::IBM866.encode(&russian).0.into_owned(),
+    ] {
+        for name in [
+            "old.doc", "old.xls", "old.ppt", "old.rtf", "old.docx", "old",
+        ] {
+            assert_eq!(format(&data, name), Format::Txt, "{name}");
+        }
+    }
+    let table = "部品,数量,価格\r\nボルト,12,3.5\r\nナット,40,0.25\r\n座金,7,1.75\r\n".repeat(2);
+    let table = encoding_rs::SHIFT_JIS.encode(&table).0.into_owned();
+    assert_eq!(format(&table, "stock.xls"), Format::Csv);
+    // RTF has a first word of its own, so its name proves nothing about other text.
+    let page = b"<html><body><h1>Report</h1></body></html>";
+    assert_eq!(format(page, "old.rtf"), Format::Html);
+    assert_eq!(format(b"\r\n {\\rtf1\\ansi Hello}", "old.rtf"), Format::Rtf);
+    assert_eq!(format(b"junk {\\rtf1\\ansi Hello}", "old.rtf"), Format::Rtf);
+}

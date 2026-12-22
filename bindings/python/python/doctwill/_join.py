@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._beside import beside, headless
+from ._index import _ADDRESS
 from ._line_budget import LineBudget
 from ._merged import title_lines
 
@@ -26,12 +28,15 @@ _ALONE = frozenset(
 # These join only parts of themselves.
 _WHOLE = frozenset({"table", "chart", "image"})
 _RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?")
+# A letter that no cell address holds: a quick look that spares nearly every table the search for addresses.
+_WORD = re.compile(r"[^\W\d_RC]")
 # Signs of ASCII that draw rules besides punctuation: = ~ + | ^ `.
 _DRAWING = frozenset("=~+|^`")
 
 
 def join(graph, chunks, max_size, measure):
-    """Join each chunk to the passage before while both belong to one area and their text fits max_size."""
+    """Join each chunk to the passage before while both belong to one area and their text fits max_size. A small
+    table takes the text beside it first (`_beside`)."""
     from .layout import LayoutChunk
 
     lookup = {b.id: b for b in graph.blocks}
@@ -39,7 +44,10 @@ def join(graph, chunks, max_size, measure):
     for chunk in chunks:
         area = _area(lookup, chunk)
         head = _head(lookup, chunk)
-        body = chunk.text if head is None else chunk.text.partition("\n")[2]
+        body = headless(chunk.text, head)
+        if area is not None and area[0] == "part" and not _WORD.search(body):
+            # An empty table with merged cells says no more than one that is only drawn.
+            body = _ADDRESS.sub("", body)
         parts.append((chunk, area, head, area is not None and _drawn(body)))
     # A rule goes, unless the document has nothing else.
     if all(rule for *_, rule in parts):
@@ -49,8 +57,9 @@ def join(graph, chunks, max_size, measure):
     # document shows.
     shown = {(chunk.parent, head) for chunk, _, head, rule in parts if head is not None and not rule}
     parts = [
-        (chunk, area, head, rule and (head is None or (chunk.parent, head) in shown))
+        (chunk, area, head)
         for chunk, area, head, rule in parts
+        if not (rule and (head is None or (chunk.parent, head) in shown))
     ]
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
@@ -63,9 +72,7 @@ def join(graph, chunks, max_size, measure):
             first = out[-1]
             out[-1] = LayoutChunk("\n".join(lines), ids, sources, first.parent, first.index, rows=rows)
 
-    for chunk, area, head, rule in parts:
-        if rule:
-            continue
+    for chunk, area, head in beside(parts, lookup, max_size, measure):
         if area is not None and area == area_of_last:
             extra = _rest(chunk.text, area, lines[0], previous, head, told)
             if budget.fits(lines, extra):
@@ -126,7 +133,7 @@ def _area(lookup, chunk):
 
 
 def _head(lookup, chunk):
-    """The heading path on the first line of a chunk, when the chunker put it there."""
+    """The heading path above the text of a chunk, when the chunker put it there. A heading can have several lines."""
     path = []
     parent = lookup[chunk.block_ids[0]].parent
     seen = set()
@@ -138,10 +145,11 @@ def _head(lookup, chunk):
         parent = node.parent
     if not path:
         return None
+    whole = " › ".join(reversed(path))
+    if "\n" in whole:
+        return next((x for x in (whole, *path) if chunk.text.startswith(x + "\n")), None)
     line, newline, _ = chunk.text.partition("\n")
-    if newline and (line == " › ".join(reversed(path)) or line in path):
-        return line
-    return None
+    return line if newline and (line == whole or line in path) else None
 
 
 def _rest(text, area, first, previous, head, told):
@@ -160,6 +168,4 @@ def _rest(text, area, first, previous, head, told):
         while same < len(lines) - 1 and lines[same] in told:
             same += 1
         return "\n".join(lines[same:])
-    if head is not None and head == previous:
-        return text.partition("\n")[2]
-    return text
+    return headless(text, head) if head == previous else text

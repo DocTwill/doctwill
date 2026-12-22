@@ -23,7 +23,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
-from ._index import _ADDRESS, LITERAL, passage, project, table, unlinked
+from ._index import _ADDRESS, LITERAL, passage, project, shared, table, unlinked
 from ._merged import TITLE, wide
 from ._native import _shorter_names, _TokenCounter, count_tokens, token_ends
 from ._title import shows
@@ -33,6 +33,8 @@ from ._workflows import stretch_view
 UNIT = 384
 # A title takes at most this share of a unit, so that it cannot outweigh a short stretch.
 _SHARE = 4
+# Text beside a table of fewer tokens is found with its table: it is too short to be a unit.
+FEW = UNIT // 8
 _PIPE = re.compile(r"(?<!\\)\|")
 # Tokens of names that an excerpt repeats above its stretch: half a unit, the room that a unit gives the column
 # names of its table, so that a reader sees each name that the search found it by. A title or heading that does
@@ -89,14 +91,17 @@ def place(packet, texts) -> bool:
     cited block with text stands there whole, on whole lines and in citation order. `texts` maps
     citation IDs to block text. A packet with any block found elsewhere gets no span at all."""
     text = packet["text"]
+    if shared(packet) is not None:
+        # The passage was put together from its blocks, each with its place.
+        return True
     found, at = [], 0
     for entry in packet.get("evidence", ()):
         body = texts.get(entry.get("id"))
         if not body:
             continue
         start = text.find(body, at)
-        while start >= 0 and not _whole(text, start, start + len(body)):
-            start = text.find(body, start + 1)
+        if start >= 0 and not _whole(text, start, start + len(body)):
+            start = find(text, body, start + 1)
         if start < 0:
             return False
         found.append((entry, start, start + len(body)))
@@ -104,6 +109,14 @@ def place(packet, texts) -> bool:
     for entry, start, end in found:
         entry["span"] = [start, end]
     return bool(found)
+
+
+def find(text, body, at=0):
+    """Where `body` stands in `text` on whole lines, from `at` on, or -1."""
+    start = text.find(body, at)
+    while start >= 0 and not _whole(text, start, start + len(body)):
+        start = text.find(body, start + 1)
+    return start
 
 
 def _whole(text, start, end):
@@ -125,6 +138,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         for e in evidence
         if "span" in e and e.get("slide") is not None
     }
+    # A passage that shows the text beside its table: the search finds each of them for itself.
+    spot = shared(packet)
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
     # The index text of a table with merged cells leaves out their addresses. A hit gives them, so that they count too.
     merged = packet.get("kind") == "table" and _ADDRESS.search(text) is not None
@@ -132,7 +147,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         len(t.encode()) <= size or count_tokens(t) <= size
         for t in ((primary, text) if merged else (primary,))
     )
-    if len(set(slide.values())) < 2 and fits:
+    fits = fits and len(set(slide.values())) < 2
+    if fits and spot is None:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
     tokens = measure or counter()
@@ -146,17 +162,35 @@ def units(packet, primary=None, size=UNIT, measure=None):
         start += len(line) + 1
     owner = [None] * len(lines)
     spans = [(e["span"], e["id"]) for e in evidence if "span" in e]
-    k = 0
     for (a, b), key in spans:
-        while k < len(lines) and lines[k][0] < a:
-            k += 1
+        # A caption stands within the lines of its table, which the packet cites before it.
+        k = bisect_left(lines, (a,))
         while k < len(lines) and lines[k][1] <= b:
             owner[k] = key
             k += 1
     path = packet.get("context") or []
     first = text[: lines[0][1]]
+    # The first line of the table, or the heading line right above it, and the first line below the table. That heading
+    # names the text below the table too.
+    top, below, over = 0, len(lines), ""
+    borders = ()
+    if spot is not None:
+        top = next(i for i, (a, _) in enumerate(lines) if a >= spot[0])
+        below = next((i for i, (a, _) in enumerate(lines) if a > spot[1]), below)
+        borders = top, below
+        named = next((i for i in reversed(range(top)) if owner[i] is None), None)
+        if named is not None:
+            over = text[slice(*lines[named])]
+            top -= named == top - 1
+        # A few words, such as a source, stay with their table.
+        if count_tokens(text[: lines[top][0]]) < FEW:
+            top = 0
+        if below < len(lines) and count_tokens(text[lines[below][0] :]) < FEW:
+            below = len(lines)
+        if fits and not top and below == len(lines):
+            return [(primary, 0, len(text), ids, "")]
     # Each Markdown table of the passage, by its rule line, and the table that each of its rows belongs to.
-    table_of, headers = _tables(lettering, lines)
+    table_of, headers = _tables(lettering, lines, borders)
     # The column names of a table repeat on every unit of its rows, in at most half of it.
     columns = {r: _shorter(header, size // 2, tokens) for r, header in headers.items()}
     # An excerpt gives them as the passage writes them, also where a drawing is searched in lower case.
@@ -164,7 +198,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # The lines that name a table's columns and the rule below them, which a unit of its rows repeats.
     marks = {i for r in headers for i in (r - 1, r)}
     # A table near the start: the lines above it name it too.
-    rule = next((r for r in headers if r < 6), None)
+    rule = next((r for r in headers if top <= r < top + 6), None)
     # Rows that go on from a table on an earlier page without names of their own repeat the names of that table,
     # which the packet cites as context.
     if goes_on := _continued(packet, text, lines, table_of, headers):
@@ -184,13 +218,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
         groups, titles = _titles(packet, text, lines, placed, size // _SHARE, tokens)
         labels = (i for i in range(len(lines) - 1) if placed[i + 1] and not placed[i])
         proc_openers = {*proc_openers, *titles, *labels}
+        groups = {i: names for i, names in groups.items() if top <= i < below}
     # A line without a cited block of its own is context: a heading line, or the header of a table.
     context = [
         a < b
         and (
             (i == 0 and bool(path) and (first == " › ".join(path) or first in path))
             or bool(spans and owner[i] is None)
-            or (rule is not None and i <= rule)
+            or (rule is not None and top <= i <= rule)
             or i in marks
             or i in proc_headers
         )
@@ -342,11 +377,16 @@ def units(packet, primary=None, size=UNIT, measure=None):
         current = []
         used = 0
 
-    def carry_heading():
-        """Keep the trailing context or dangling procedure condition in order, with its measured cost."""
+    def carry_heading(shown=()):
+        """Keep the trailing context or dangling procedure condition in order, with its measured cost, but no line of
+        the blocks in `shown`."""
         nonlocal current, used
         split = len(current)
-        while split and (current[split - 1][4] or current[split - 1][5] in proc_openers):
+        while (
+            split
+            and (current[split - 1][4] or current[split - 1][5] in proc_openers)
+            and current[split - 1][3] not in shown
+        ):
             split -= 1
         carry = current[split:]
         del current[split:]
@@ -363,7 +403,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if i in proc_scopes and not context[i]:
             heading = proc_scopes[i]
         else:
-            heading = "" if context[i] or tokens(above) > size // 4 else above
+            own = context[i] and not (i == top and owner[i])
+            heading = "" if own or tokens(above) > size // 4 else above
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
         room -= tokens(names) + 1 if names else 0
@@ -382,11 +423,14 @@ def units(packet, primary=None, size=UNIT, measure=None):
 
     for i, (a, b) in enumerate(lines):
         n = tokens(text[a:b])
+        if i and i in (top, below):
+            flush()
+            above = over
         if current and owner[i] in slide and showing() not in (None, slide[owner[i]]):
             # A new slide starts a new unit; a heading line at the end goes with the slide below it. A
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
-            carry_heading()
+            carry_heading(slide)
         if (
             current
             and owner[i] is not None
@@ -613,14 +657,14 @@ def _shorter(header, room, measure):
     return f"| {' | '.join(names)} |" if names else ""
 
 
-def _tables(text, lines):
+def _tables(text, lines, borders=()):
     """The Markdown tables of a passage: for each line, the rule line of the table that it is a row of, or None;
     and for each rule line, the column names on the line above it. A table's rows follow its rule line, each
-    starting with a pipe, until a line does not."""
+    starting with a pipe, until a line does not or another block starts at one of the `borders`."""
     table_of, headers, current = [None] * len(lines), {}, None
     for i, (a, b) in enumerate(lines):
         line = text[a:b]
-        if current is not None and line.startswith("|"):
+        if current is not None and line.startswith("|") and i not in borders:
             table_of[i] = current
             continue
         current = None
@@ -799,14 +843,17 @@ def _pieces(text, a, b, budget, measure):
 def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
-    Whole lines around the unit join it, one below and one above in turn, while the names and the stretch hold at
-    most `size` tokens and the lines above at most half of the room that the unit and its names leave; then a
-    piece of the next line below fills what is left, cut at a sentence end, else between words. Rows above join
+    A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
+    and one above in turn, while the names and the stretch hold at most `size` tokens and the lines above at most half
+    of the room that the unit and its names leave; then a piece of the next line below fills what is left, cut at a
+    sentence end, else between words. Rows above join
     only from the unit's own table, whose column names the names repeat: a row is never given without them, and a
     table above is not entered from below. A line of the names that the lines above the unit show already is not
     repeated. Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
+    if len(text) <= _WIDEST * size and measure(text) <= size:
+        return 0, len(text), ""
     room = size - (measure(names) + 1 if names else 0) - measure(text[start:end])
     if room <= 0:
         return start, end, names
