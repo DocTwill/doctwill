@@ -173,16 +173,19 @@ def test_every_kind_of_passage_says_the_group_of_its_rows_once(tmp_path):
     )
 
 
-def test_the_names_of_the_columns_stay_with_each_row(tmp_path):
-    groups = [group(n, 15) for n in range(3)]
-    passages, index, excerpts = texts(word(tmp_path / "a.docx", groups), 700)
-    for _, body in groups:
-        for item, weight, price in body:
-            line = rf"^Item R\d+C1={item} \| Weight R\d+C2={weight} \| Price R\d+C3={price}$"
-            assert all(
-                any(re.search(line, text, re.MULTILINE) for text in kind) for kind in (passages, excerpts)
-            )
-            assert any(f"\nItem {item}  Weight {weight}  Price {price}" in text for text in index)
+def test_the_names_of_the_columns_stand_above_the_rows_once(tmp_path):
+    groups = [group(n, 15) for n in range(5)]
+    for path in (word(tmp_path / "a.docx", groups), html(tmp_path / "a.html", groups)):
+        passages, index, excerpts = texts(path, 300)
+        for kind, names, form in (
+            (passages, f"| {' | '.join(NAMES)} |", "| {} | {} | {} |"),
+            (excerpts, f"| {' | '.join(NAMES)} |", "| {} | {} | {} |"),
+            (index, "  ".join(NAMES), "{}"),
+        ):
+            assert len(kind) > 1 and all(text.count(names) == 1 for text in kind)
+            for row in (row for _, body in groups for row in body):
+                found = [text for text in kind if f"\n{form.format(*row)}" in text]
+                assert found and all(text.index(names) < text.index(row[0]) for text in found)
 
 
 def test_no_search_unit_ends_with_the_title_of_the_rows_behind_it(tmp_path):

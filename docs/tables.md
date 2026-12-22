@@ -73,7 +73,7 @@ Text in objects above the cells of an XLS, XLSX or XLSM worksheet belongs to tha
 
 ## Passages of a table
 
-`Document.passages()` fills each passage with whole rows and repeats what a reader of that passage alone would miss. `ingest()`, `read_agent()` and `read_layout()` do the same for the tables of every format except XLSX, XLSM, PPTX, DOCX and PDF, which have readers of their own:
+`Document.passages()` fills each passage with whole rows and repeats what a reader of that passage alone would miss. `ingest()` and `read_agent()` do the same in every format except XLSX, XLSM and PDF, which have readers of their own, and in DOCX for tables with merged cells. `read_layout()` also has its own readers for PPTX and DOCX:
 
 - what stands above the table: its caption, a title in a small table directly above it, or the place in a drawing,
 - the names of the columns, in one line with ` | ` between them, as in `Region | 2024 / Net`, also where only a table further up on the sheet has them,
@@ -86,7 +86,7 @@ For a table in the native reader, a packet of `ingest()` can begin with a sheet 
 
 ## Chunking choices
 
-Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. The passages of `ingest()` for DOCX and PDF have these labels too. Their index text leaves them out, because no question asks for them: `Load R3C2=44` reads `Load 44` there. A long value repeats its range on each fragment. A cell as wide as the table is the title of the rows below it. A passage, a search unit or an excerpt that begins below such titles repeats them once, at its start and with their addresses, as in `R18C1:R18C5=Northern depots`. Inside, a title stands only where the table has it. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
+Use `read_layout(path).chunks(max_size=256, measure=token_count)` for a layout graph with references. Supply a tokenizer callable to count tokens. The default unit is a Unicode character. `split_table_text` handles saved Markdown via the caller's prose splitter. For merged grids it produces table-local labels such as `R4C3:R5C4=Under renovation`, and so does the layout graph of a Word, PDF or XLSX file. The passages of `ingest()` for PDF have these labels too. Their index text leaves them out, because no question asks for them: `Load R3C2=44` reads `Load 44` there. A long value repeats its range on each fragment. A cell as wide as the table is the title of the rows below it. A passage, a search unit or an excerpt that begins below such titles repeats them once, at its start and with their addresses, as in `R18C1:R18C5=Northern depots`. Inside, a title stands only where the table has it. Preserve the source and table identity with the chunk. Identical coordinates can occur in multiple tables.
 
 A numbered caption of a PDF table, such as `Table 3. Stocks in tonnes`, stands above each passage of the table on its page and in each of its search units there; the passages of later pages often lack it. The reader takes it from directly above the table, or from directly below in a document that prints most of its captions there.
 

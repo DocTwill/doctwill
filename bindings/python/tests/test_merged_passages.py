@@ -109,3 +109,50 @@ def test_a_long_text_over_several_columns_stands_once(tmp_path):
     (packet,) = passages(path)
     assert packet["text"].count("counted by hand") == 3
     assert shown(packet["text"])[1] == [f"| Slab | {long.strip()} |", "| Rod | sold out | sold out |"]
+
+
+def word(path, lines, merges, header=None):
+    """A Word table with merged cells as (first row, first column, last row, last column)."""
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    if header:
+        cells = document.sections[0].header.add_table(1, len(header), docx.shared.Cm(9)).rows[0].cells
+        for cell, text in zip(cells, header, strict=True):
+            cell.text = text
+    document.add_paragraph("Stocks")
+    table = document.add_table(len(lines), len(lines[0]))
+    for r, line in enumerate(lines):
+        for c, text in enumerate(line):
+            table.cell(r, c).text = text
+    for top, left, bottom, right in merges:
+        text = table.cell(top, left).text
+        table.cell(top, left).merge(table.cell(bottom, right)).text = text
+    document.save(path)
+    return path
+
+
+@pytest.mark.parametrize("size", [4096, 300, 200])
+def test_each_passage_of_a_word_table_has_all_levels_of_its_names_and_the_labels_of_its_rows(tmp_path, size):
+    lines = [["Yard", "Rail", "", "Road", ""], ["", "tons", "crowns", "tons", "crowns"]]
+    merges = [(0, 0, 1, 0), (0, 1, 0, 2), (0, 3, 0, 4)]
+    for n in range(12):
+        merges.append((len(lines), 0, len(lines) + 2, 0))
+        merges.append((len(lines) + 1, 1, len(lines) + 1, 2))
+        lines += [[f"North {n}", f"1{n}", f"2{n}", f"3{n}", f"4{n}"], ["", "none", "", f"5{n}", f"6{n}"]]
+        lines += [["", f"7{n}", f"8{n}", f"9{n}", f"0{n}"]]
+    path = word(tmp_path / "a.docx", lines, merges, header=["Office", "Page"])
+    packets = [packet for packet in passages(path, size) if "Office" not in packet["text"]]
+    assert (len(packets) > 1) == (size < 4096)
+    found = []
+    for packet in packets:
+        names, body = shown(packet["text"])
+        assert names == "| Yard | Rail / tons | Rail / crowns | Road / tons | Road / crowns |"
+        found += body
+        assert all("| Rail / tons | Rail / crowns |" in unit["excerpt"] for unit in packet.units)
+        first, last = packet["data"]["rows"]
+        assert last - first + 1 == len(body) + 2 * (first == 1)
+    assert found == [
+        f"| North {n} | {row} |"
+        for n in range(12)
+        for row in (f"1{n} | 2{n} | 3{n} | 4{n}", f"none | none | 5{n} | 6{n}", f"7{n} | 8{n} | 9{n} | 0{n}")
+    ]

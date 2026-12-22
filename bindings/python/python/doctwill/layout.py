@@ -403,7 +403,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._native is not None:
+            if b.kind == "table" and self._native is not None and "table_index" in b.source:
                 parts = self._cut_table(b, heading, lookup, max_size, measure)
                 shown = parts[0].block_ids[1:] if parts else []
                 while chunks and chunks[-1].block_ids == shown:
@@ -876,12 +876,20 @@ def _pages(graph, path, ocr, native=None):
     from doctwill.compat import UnifiedDocumentLoader, as_document
 
     pdf = path.suffix.lower() == ".pdf"
+    # Where a Word document comes with the graph, as for `ingest()`, the native reader cuts its tables with merged
+    # cells, as it does for the other formats. A graph that is read by itself gives such cells with their addresses.
+    cut = native is not None and not pdf
     if native is None and pdf and ocr is None:
         native = Loader(image_references=True).load(path)
     elif native is None:
         loader = UnifiedDocumentLoader(ocr_provider=ocr)
         native = loader.load(path, extract_images=True, ocr_images=ocr is not None).native
-    doc = as_document(native, plain=True)
+    blocks = []
+    doc = as_document(native, plain=True, blocks=blocks)
+    tables = iter(())
+    if cut:
+        graph._native, graph._ids = native, {}
+        tables = iter(enumerate(native._table_layout()))
     if not pdf and doc.metadata.extra.get("incomplete"):
         graph.warnings.extend(doc.metadata.extra["warnings"])
     result = {"content": doc.json_content}
@@ -892,10 +900,14 @@ def _pages(graph, path, ocr, native=None):
     items = result["content"]
     if pdf:
         items = _parallel_sections(items)
-    for item in items:
+    for i, item in enumerate(items):
         kind = item.get("region") or item["type"].removeprefix("text:")
         text = item["content"] if kind != "image" else ""
         loc = dict(item.get("source", {}))
+        if item["type"] == "table":
+            number, table = next(tables, (0, {}))
+            if table.get("merges") and kind == "table":
+                loc["table_index"] = number
         loc["page" if pdf else "page_hint"] = item["page"]
         if item.get("bbox"):
             loc["bbox_pt"] = item["bbox"]
@@ -919,6 +931,8 @@ def _pages(graph, path, ocr, native=None):
         # there; it is never a heading itself.
         above = stack[-2:-1] if stack and stack[-1].ended else stack[-1:]
         block = graph.add(kind, text, loc, above[0].id if above else None)
+        if cut:
+            graph._ids[blocks[i]] = block
         if kind == "heading":
             stack.append(_Heading(level, block, item["page"], box))
             if box:
