@@ -264,6 +264,26 @@ thread_local! {
     static RECURSION_DEPTH: RefCell<u32> = const { RefCell::new(0) };
 }
 
+/// Modified by DocTwill: an object that this thread is resolving, marked as
+/// long as this lives. A panic inside is caught further out, and the thread
+/// goes on with the next file, where the same number is another object.
+struct Resolving(ObjectRef);
+
+impl Resolving {
+    fn enter(id: ObjectRef) -> Self {
+        RESOLVING_STACK.with(|s| s.borrow_mut().insert(id));
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        Self(id)
+    }
+}
+
+impl Drop for Resolving {
+    fn drop(&mut self) {
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
+        RESOLVING_STACK.with(|s| s.borrow_mut().remove(&self.0));
+    }
+}
+
 /// Modified by DocTwill: the runs in the top and bottom bands of each page,
 /// with their boxes, indexed by page. See [`PdfDocument::band_runs`].
 pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
@@ -2173,20 +2193,8 @@ impl PdfDocument {
                         );
 
                         // Mark as being resolved (per-thread cycle detection)
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().insert(obj_ref);
-                        });
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-
-                        // Load the object
-                        let result = self.load_uncompressed_object(obj_ref, offset);
-
-                        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                        RESOLVING_STACK.with(|s| {
-                            s.borrow_mut().remove(&obj_ref);
-                        });
-
-                        return result;
+                        let _resolving = Resolving::enter(obj_ref);
+                        return self.load_uncompressed_object(obj_ref, offset);
                     }
                     Err(_) => {
                         // PDF Spec §7.3.10: missing object reference "shall be treated as null"
@@ -2235,16 +2243,8 @@ impl PdfDocument {
                     obj_ref.id,
                     scanned_offset
                 );
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().insert(obj_ref);
-                });
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
-                let result = self.load_uncompressed_object(obj_ref, scanned_offset);
-                RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-                RESOLVING_STACK.with(|s| {
-                    s.borrow_mut().remove(&obj_ref);
-                });
-                return result;
+                let _resolving = Resolving::enter(obj_ref);
+                return self.load_uncompressed_object(obj_ref, scanned_offset);
             }
 
             // Recovery path 2 — the object may be compressed inside a
@@ -2272,17 +2272,14 @@ impl PdfDocument {
         }
 
         // Mark as being resolved (per-thread cycle detection)
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().insert(obj_ref);
-        });
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        let _resolving = Resolving::enter(obj_ref);
 
         // Handle different entry types
         use crate::xref::XRefEntryType;
         let entry_type = entry.entry_type;
         let entry_offset = entry.offset;
         let entry_gen = entry.generation;
-        let result = match entry_type {
+        match entry_type {
             XRefEntryType::Compressed => {
                 // Type 2 entry: object is in an object stream
                 // entry.offset = stream object number
@@ -2311,14 +2308,7 @@ impl PdfDocument {
                     .insert(obj_ref, Object::Null);
                 Ok(Object::Null)
             }
-        };
-
-        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
-        RESOLVING_STACK.with(|s| {
-            s.borrow_mut().remove(&obj_ref);
-        });
-
-        result
+        }
     }
 
     /// Follow the chain of indirect references only, without expanding names
@@ -21728,5 +21718,23 @@ mod header_pass_tests {
             "expected 't' at ~100.0, got {:?}",
             merged.char_x_offsets
         );
+    }
+}
+
+#[cfg(test)]
+mod resolving_tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_leaves_no_object_marked() {
+        let id = ObjectRef::new(7, 0);
+        let broken = std::panic::catch_unwind(|| {
+            let _resolving = Resolving::enter(id);
+            assert!(RESOLVING_STACK.with(|s| s.borrow().contains(&id)));
+            panic!("inside the object");
+        });
+        assert!(broken.is_err());
+        assert!(RESOLVING_STACK.with(|s| s.borrow().is_empty()));
+        assert_eq!(RECURSION_DEPTH.with(|d| *d.borrow()), 0);
     }
 }
