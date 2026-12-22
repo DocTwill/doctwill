@@ -10,6 +10,7 @@
 use crate::color::cmyk_to_rgb;
 
 use super::cells::{spread, Columns, Parted};
+use super::scopes::{Key, Scopes};
 use crate::content::graphics_state::{GraphicsState, GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
@@ -230,7 +231,7 @@ fn append_byte(out: &mut String, font: &FontInfo, byte: u8, table: &[char; 256])
 }
 
 use crate::layout::{Color, FontWeight, TextChar, TextSpan};
-use crate::object::{Object, ObjectRef};
+use crate::object::{Held, Object, ObjectRef};
 use crate::pipeline::config::WordBoundaryMode;
 use crate::text::rtl_line::{self, Painted};
 use crate::text::{BoundaryContext, CharacterInfo, DocumentScript, WordBoundaryDetector};
@@ -3519,6 +3520,14 @@ struct InheritedFont {
     size: u32,
 }
 
+/// What the names of a form stand for.
+#[derive(Debug, Default)]
+struct FormScope {
+    resources: Option<Object>,
+    fonts: HashMap<String, PageFont>,
+    names: HashMap<String, Option<ObjectRef>>,
+}
+
 /// Two views through different clips can expose different parts of the
 /// same drawing at exactly the same coordinates (ISO 32000-1 §8.10.1).
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -3599,6 +3608,9 @@ pub struct TextExtractor<'doc> {
     /// Cached XObject name → ObjectRef mapping for current resources context.
     /// Avoids expensive repeated resolution of the resources/XObject dict chain.
     cached_xobject_refs: HashMap<String, Option<ObjectRef>>,
+    /// Modified by DocTwill: the same for the forms that were drawn before,
+    /// with their fonts.
+    form_scopes: Scopes<FormScope>,
     /// Current XObject recursion depth (0 = page level)
     xobject_depth: u32,
     /// Number of XObjects decoded on this page (for budget limiting)
@@ -3785,6 +3797,7 @@ impl<'doc> TextExtractor<'doc> {
             document: None,
             processed_xobjects: HashSet::new(),
             cached_xobject_refs: HashMap::new(),
+            form_scopes: Scopes::default(),
             xobject_depth: 0,
             xobject_decode_count: 0,
             form_failed: false,
@@ -4260,26 +4273,9 @@ impl<'doc> TextExtractor<'doc> {
     ///
     /// Returns the resolved color space array if the name refers to a resource entry.
     fn resolve_color_space(&self, name: &str) -> Option<Vec<Object>> {
-        let resources = self.resources.as_ref()?;
-        let res_dict = if let Some(res_ref) = resources.as_reference() {
-            self.document?.load_object(res_ref).ok()?
-        } else {
-            resources.clone()
-        };
-        let res_dict = res_dict.as_dict()?;
-        let cs_dict_obj = res_dict.get("ColorSpace")?;
-        let cs_dict = if let Some(r) = cs_dict_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_dict_obj.clone()
-        };
-        let cs_dict = cs_dict.as_dict()?;
-        let cs_obj = cs_dict.get(name)?;
-        let resolved = if let Some(r) = cs_obj.as_reference() {
-            self.document?.load_object(r).ok()?
-        } else {
-            cs_obj.clone()
-        };
+        let res_dict = self.resource(self.resources.as_ref()?)?;
+        let cs_dict = self.resource(res_dict.as_dict()?.get("ColorSpace")?)?;
+        let resolved = self.resource(cs_dict.as_dict()?.get(name)?)?;
         resolved.as_array().cloned()
     }
 
@@ -9390,37 +9386,21 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Cache miss — resolve the full chain once and populate cache
-        let resources = match &self.resources {
-            Some(res) => res.clone(),
-            None => return Ok(None),
-        };
-
-        let doc = match self.document {
-            Some(d) => d,
-            None => return Ok(None),
+        let (Some(resources), Some(doc)) = (&self.resources, self.document) else {
+            return Ok(None);
         };
 
         // Resolve resources → XObject dict
-        let resources_obj = if let Some(res_ref) = resources.as_reference() {
-            doc.load_object(res_ref)?
-        } else {
-            resources
-        };
+        let resources_obj = doc.held(resources)?;
 
         let resources_dict = match resources_obj.as_dict() {
             Some(d) => d,
             None => return Ok(None),
         };
 
-        let xobject_entry = match resources_dict.get("XObject") {
-            Some(xobj) => xobj.clone(),
+        let xobject_obj = match resources_dict.get("XObject") {
+            Some(xobj) => doc.held(xobj)?,
             None => return Ok(None),
-        };
-
-        let xobject_obj = if let Some(xobj_ref) = xobject_entry.as_reference() {
-            doc.load_object(xobj_ref)?
-        } else {
-            xobject_entry
         };
 
         let xobject_dict = match xobject_obj.as_dict() {
@@ -9436,6 +9416,15 @@ impl<'doc> TextExtractor<'doc> {
 
         // Return the requested name
         Ok(self.cached_xobject_refs.get(name).copied().flatten())
+    }
+
+    /// Take the resources of a form or of what draws it, and give the others.
+    fn set_scope(&mut self, scope: FormScope) -> FormScope {
+        FormScope {
+            resources: std::mem::replace(&mut self.resources, scope.resources),
+            fonts: std::mem::replace(&mut self.fonts, scope.fonts),
+            names: std::mem::replace(&mut self.cached_xobject_refs, scope.names),
+        }
     }
 
     /// Whether a second reading of the page would find the same. It decodes a
@@ -9583,7 +9572,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Load the XObject (now known to be Form or unknown — worth the full load)
-        let xobject = doc.load_object(xobject_ref)?;
+        let xobject = doc.shared_object(xobject_ref)?;
 
         // Check if it's a Form XObject (has Subtype /Form)
         let xobject_dict = match xobject.as_dict() {
@@ -9724,41 +9713,31 @@ impl<'doc> TextExtractor<'doc> {
 
                 // Only save/restore fonts+resources when XObject has its own Resources.
                 // Avoids expensive HashMap clone for XObjects that inherit page fonts.
-                let has_own_resources = xobject_dict.contains_key("Resources");
+                let own_resources = xobject_dict.get("Resources");
+                let has_own_resources = own_resources.is_some();
 
                 let fallbacks_before = self.font_fallbacks;
                 let mut loaded = true;
-                let saved_resources;
-                let saved_xobj_cache;
+                let mut outer = None;
 
-                if has_own_resources {
-                    self.parent_fonts.push(std::mem::take(&mut self.fonts));
-                    saved_resources = self.resources.take();
-                    saved_xobj_cache = Some(std::mem::take(&mut self.cached_xobject_refs));
-
-                    // Safety: has_own_resources was set by contains_key("Resources")
-                    // so get("Resources") will always return Some here
-                    let xobj_resources = xobject_dict
-                        .get("Resources")
-                        .expect("contains_key confirmed Resources exists");
-                    let xobj_res = if let Some(res_ref) = xobj_resources.as_reference() {
-                        match doc.load_object(res_ref) {
-                            Ok(obj) => obj,
-                            Err(_) => xobj_resources.clone(),
+                if let Some(own) = own_resources {
+                    let key = Key::of(xobject_ref, own);
+                    let known = self.form_scopes.take(key);
+                    let new = known.is_none();
+                    let inner = known.unwrap_or_else(|| FormScope {
+                        resources: doc.resolve_object(own).ok().or_else(|| Some(own.clone())),
+                        ..FormScope::default()
+                    });
+                    let mut caller = self.set_scope(inner);
+                    self.parent_fonts.push(std::mem::take(&mut caller.fonts));
+                    outer = Some((key, caller));
+                    if let (true, Some(resources)) = (new, self.resources.take()) {
+                        if let Err(e) = doc.load_fonts(&resources, self) {
+                            loaded = false;
+                            log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
                         }
-                    } else {
-                        xobj_resources.clone()
-                    };
-
-                    if let Err(e) = doc.load_fonts(&xobj_res, self) {
-                        loaded = false;
-                        log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
+                        self.resources = Some(resources);
                     }
-
-                    self.resources = Some(xobj_res);
-                } else {
-                    saved_resources = None;
-                    saved_xobj_cache = None;
                 }
 
                 // A hit replays only the emitted spans. Store a form only
@@ -9976,12 +9955,12 @@ impl<'doc> TextExtractor<'doc> {
                 }
 
                 self.state_stack = caller;
-                if has_own_resources {
-                    self.fonts = self.parent_fonts.pop().expect("saved on form entry");
-                    self.resources = saved_resources;
-                }
-                if let Some(cache) = saved_xobj_cache {
-                    self.cached_xobject_refs = cache;
+                if let Some((key, mut outer)) = outer {
+                    outer.fonts = self.parent_fonts.pop().expect("saved on form entry");
+                    let inner = self.set_scope(outer);
+                    if loaded {
+                        self.form_scopes.keep(key, inner);
+                    }
                 }
                 // Re-evaluate ink exclusion against the restored color space
                 // and resources. The XObject may have set an excluded ink that
@@ -11068,14 +11047,11 @@ impl<'doc> TextExtractor<'doc> {
 
     // Borrow direct dictionaries. In particular the ExtGState dictionary
     // can hold hundreds of entries and be addressed once per mark.
-    fn resource<'a>(&self, obj: &'a Object) -> Option<std::borrow::Cow<'a, Object>> {
-        match obj.as_reference() {
-            Some(id) => self
-                .document?
-                .load_object(id)
-                .ok()
-                .map(std::borrow::Cow::Owned),
-            None => Some(std::borrow::Cow::Borrowed(obj)),
+    fn resource<'a>(&self, obj: &'a Object) -> Option<Held<'a>> {
+        match (obj, self.document) {
+            (Object::Reference(_), None) => None,
+            (Object::Reference(_), Some(doc)) => doc.held(obj).ok(),
+            _ => Some(Held::Here(obj)),
         }
     }
 
