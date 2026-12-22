@@ -5754,7 +5754,7 @@ fn is_ligature_char(c: char) -> bool {
 /// assert_eq!(expand_ligature_char('ﬂ'), Some("fl"));
 /// assert_eq!(expand_ligature_char('A'), None);
 /// ```ignore
-fn expand_ligature_char(c: char) -> Option<&'static str> {
+pub(super) fn expand_ligature_char(c: char) -> Option<&'static str> {
     match c {
         'ﬀ' => Some("ff"),  // U+FB00
         'ﬁ' => Some("fi"),  // U+FB01

@@ -7,6 +7,8 @@
 //! arbitrary. In nearly every font the glyphs stand in the order of the
 //! characters, so that one shift leads from the number to the character. It is 0
 //! where the number is the code of the character, and 29 in the fonts of Windows.
+//! For the characters behind `~` there are a few orders that all makers of fonts
+//! know.
 //!
 //! Which shift it is, and whether there is one, is a guess, and wrong letters are
 //! worse than none. So the glyphs must prove it by their form. A guess counts if
@@ -14,9 +16,10 @@
 //! their widths go with the widths of common fonts. Without that the glyphs stay
 //! without a character, and so does a glyph that does not fit its own one,
 //! whatever the others prove.
-use super::character_order::{ascii, ADOBE, WINDOWS};
-use super::font_dict::{Encoding, FontInfo};
-use super::glyph_likeness::{heights, is_like, is_same, likeness};
+use super::character_order::{ascii, Order, ADOBE, WINDOWS};
+use super::far_glyphs;
+use super::font_dict::{expand_ligature_char, Encoding, FontInfo};
+use super::glyph_likeness::{heights, is_like, is_same, likeness, Likeness};
 use super::shown_glyphs::{shown_glyphs, Numbering, Shown, NUMBERINGS};
 use std::collections::HashMap;
 
@@ -48,10 +51,11 @@ pub(super) struct Reading {
     /// The glyphs that fit their characters, and those that do not.
     pub text: Vec<(u16, char)>,
     misfits: Vec<(u16, char)>,
-    alike: Option<f32>,
+    pub likeness: Option<Likeness>,
     /// The part of the glyphs that it gives a character, without those that have
     /// one of another script already.
     pub share: f32,
+    pub heights: (f32, f32),
 }
 
 impl Reading {
@@ -81,8 +85,9 @@ impl Reading {
         let keys =
             |read: Vec<(&Shown, char)>| read.iter().map(|(glyph, c)| (glyph.key, *c)).collect();
         Some(Self {
-            alike: likeness(&read),
+            likeness: likeness(&read),
             share: guessed.len() as f32 / open.max(1) as f32,
+            heights,
             text: keys(right),
             misfits: keys(wrong),
         })
@@ -98,15 +103,16 @@ impl Reading {
         {
             return false;
         }
-        match self.alike {
-            Some(found) => found >= alike,
+        match self.likeness {
+            Some(likeness) => likeness.alike >= alike,
             // All letters of a typewriter have one width. More must fit.
             None => alike == ALIKE && 2 * fits >= 3 * LEAST && 20 * self.misfits.len() <= fits,
         }
     }
 
     pub fn rank(&self) -> f32 {
-        self.text.len() as f32 - 3. * self.misfits.len() as f32 + self.alike.unwrap_or(0.)
+        let alike = self.likeness.map_or(0., |likeness| likeness.alike);
+        self.text.len() as f32 - 3. * self.misfits.len() as f32 + alike
     }
 }
 
@@ -126,8 +132,16 @@ impl GlyphOrder {
         if glyphs.len() < LEAST {
             return None;
         }
-        let mut proven = proven(&glyphs, font.subtype == "Type0").into_iter();
-        let (numbering, shift, best) = proven.next()?;
+        let family = Order::of_family(&font.base_font);
+        let mut proven = proven(&glyphs, font.subtype == "Type0", family.is_some()).into_iter();
+        let Some((numbering, shift, best)) = proven.next() else {
+            let text = read_as_a_whole(&glyphs, family)?;
+            return Some(Self {
+                text: text.into_iter().collect(),
+                blank: None,
+                is_unicode: false,
+            });
+        };
         let mut latin: HashMap<u16, char> = best.text.iter().copied().collect();
         // Two guesses that both hold and differ prove nothing.
         let mut others = proven.flat_map(|(_, _, other)| other.text);
@@ -146,6 +160,13 @@ impl GlyphOrder {
         if !matches!(shift, 0 | WINDOWS | ADOBE) && !latin.values().any(is_beside) {
             latin.retain(|_, c| !c.is_ascii_digit());
         }
+        let far = far_glyphs::Font {
+            family: family.filter(|_| shift == WINDOWS),
+            heights: best.heights,
+            likeness: best.likeness,
+            widths: far_glyphs::widths(&glyphs, &latin),
+        };
+        latin.extend(far.read(&glyphs, numbering, shift));
         // The number of the blank is the CID or the byte itself.
         let is_key = |glyph: &Shown| glyph.numbers[numbering as usize] == Some(glyph.key.into());
         let blank = u16::try_from(32 - shift).ok();
@@ -161,7 +182,7 @@ impl GlyphOrder {
 
 /// The guesses for the characters from `!` to `~` that the glyphs prove, the best
 /// one first.
-fn proven(glyphs: &[Shown], is_composite: bool) -> Vec<(Numbering, i32, Reading)> {
+fn proven(glyphs: &[Shown], is_composite: bool, is_family: bool) -> Vec<(Numbering, i32, Reading)> {
     let mut proven = Vec::new();
     for numbering in NUMBERINGS {
         for shift in SHIFTS {
@@ -170,9 +191,13 @@ fn proven(glyphs: &[Shown], is_composite: bool) -> Vec<(Numbering, i32, Reading)
                 continue;
             }
             let guess = |number: u32| ascii(number, shift);
-            let Some(reading) = Reading::new(glyphs, numbering, &guess) else {
+            let Some(mut reading) = Reading::new(glyphs, numbering, &guess) else {
                 continue;
             };
+            // What the other glyphs are is known by the name of the font.
+            if shift == WINDOWS && is_family {
+                reading.share = 1.;
+            }
             let is_proven = match shift {
                 0 | WINDOWS => reading.is_proven(0, 10, ALIKE),
                 _ => reading.is_proven(2, 3, VERY_ALIKE),
@@ -184,6 +209,24 @@ fn proven(glyphs: &[Shown], is_composite: bool) -> Vec<(Numbering, i32, Reading)
     }
     proven.sort_by(|a, b| b.2.rank().total_cmp(&a.2.rank()));
     proven
+}
+
+/// Read a font for another script. It can have a few Latin letters only, too few
+/// to prove a shift. Then the order as a whole must be proven.
+fn read_as_a_whole(glyphs: &[Shown], family: Option<Order>) -> Option<Vec<(u16, char)>> {
+    let orders = family.map_or(vec![Order::ARIAL, Order::VERDANA], |order| vec![order]);
+    let guesses = orders
+        .iter()
+        .flat_map(|order| [Numbering::Place, Numbering::Code].map(|numbering| (*order, numbering)));
+    let mut readings = guesses.filter_map(|(order, numbering)| {
+        let guess = |number: u32| match number {
+            4..98 => ascii(number, WINDOWS),
+            _ => order.character(number, WINDOWS),
+        };
+        let reading = Reading::new(glyphs, numbering, &guess)?;
+        reading.is_proven(2, 5, 0.85).then_some(reading.text)
+    });
+    readings.next()
 }
 
 /// Whether the CIDs of a font can be numbers of Unicode, if those of its Latin
@@ -219,7 +262,7 @@ impl FontInfo {
             let c = char::from_u32(key.into()).filter(is_told);
             c.filter(|_| order.is_unicode)
         })?;
-        Some(c.to_string())
+        Some(expand_ligature_char(c).map_or_else(|| c.to_string(), str::to_owned))
     }
 
     /// The character that the file itself tells for a CID or a byte.

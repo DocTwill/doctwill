@@ -17,6 +17,7 @@ pub mod cmap;
 pub mod font_dict; // Private module - only used internally by font_dict
 
 mod character_order;
+mod far_glyphs;
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
 mod glyph_forms;

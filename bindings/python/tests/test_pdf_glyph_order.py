@@ -22,14 +22,19 @@ LETTERS = measures("""
 T 611 0 688 a 556 -10 538 b 556 -10 725 c 500 -10 538 d 556 -10 725 e 556 -10 538 f 278 0 724 g 556 -208 537
 h 556 0 725 i 222 0 725 j 222 -208 725 k 500 0 725 l 222 0 725 m 833 0 538 n 556 0 538 o 556 -10 538 p 556 -208 538
 q 556 -208 538 r 333 0 538 s 500 -10 537 t 278 -8 646 u 556 -10 528 v 500 0 528 w 722 0 528 x 500 0 528
-y 500 -208 528 z 500 0 528
+y 500 -208 528 z 500 0 528 – 556 220 287 ’ 222 465 688 “ 333 465 688 ” 333 465 688
 """)
+
+# An accent, drawn as one closed line or more above the letter e.
+ACUTE = [[(240, 600), (300, 736), (400, 736), (300, 600)]]
+GRAVE = [[(256, 600), (156, 736), (256, 736), (316, 600)]]
 
 
 def drawn(c):
-    """A letter as a box with its edges."""
-    width, low, high = LETTERS[c]
-    return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)]]
+    """A letter as a box with its edges, and its accent if it has one."""
+    base, accent = {"é": ("e", ACUTE), "è": ("e", GRAVE)}.get(c, (c, []))
+    width, low, high = LETTERS[base]
+    return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)], *accent]
 
 
 def sfnt(tables):
@@ -220,4 +225,26 @@ def test_a_place_with_the_form_of_another_letter(tmp_path):
     draws = {"a": "j", "e": "l", "o": "g", "u": "h"}
     found, warnings = by_cid(tmp_path / "other.pdf", TEXT, cids, draws=draws)
     assert not found
+    assert any("Page 1" in w and "Orchid" in w for w in warnings)
+
+
+# Places behind ~ in Arial, Times New Roman and Courier New.
+ARIAL = {"é": 112, "è": 113, "–": 177, "“": 179, "”": 180, "’": 182}
+
+
+@pytest.mark.parametrize("name", [b"BCDEFG+ArialMT", b"BCDEFG+Orchid"])
+def test_signs_and_letters_with_an_accent(tmp_path, name):
+    text = "The quick brown fox “the é’s” – è"
+    cids = {c: ARIAL.get(c, ord(c) - 29) for c in set(text)}
+    found, warnings = by_cid(tmp_path / "signs.pdf", text, cids, name=name)
+    assert found == text
+    assert not warnings
+
+
+def test_an_accent_that_leans_the_other_way(tmp_path):
+    text = "The quick brown fox “the é’s” – è"
+    cids = {c: ARIAL.get(c, ord(c) - 29) for c in set(text)}
+    found, warnings = by_cid(tmp_path / "accent.pdf", text, cids, draws={"é": "è"})
+    assert "é" not in found
+    assert found.startswith("The quick brown fox")
     assert any("Page 1" in w and "Orchid" in w for w in warnings)

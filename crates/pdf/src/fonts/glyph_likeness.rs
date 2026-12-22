@@ -40,7 +40,7 @@ impl Form {
 
 /// Greek and Cyrillic letters and drawn signs. A few of them behind Latin letters
 /// are more likely glyphs of another order that look alike.
-fn script(c: char) -> Option<usize> {
+pub(super) fn script(c: char) -> Option<usize> {
     match c {
         '\u{370}'..'\u{400}' => Some(0),
         '\u{400}'..'\u{530}' => Some(1),
@@ -50,7 +50,7 @@ fn script(c: char) -> Option<usize> {
 }
 
 /// What the two common fonts tell of a character.
-fn known_form(c: char) -> Option<&'static [i16; 6]> {
+pub(super) fn known_form(c: char) -> Option<&'static [i16; 6]> {
     let code = u16::try_from(u32::from(c)).ok()?;
     let place = FORMS.binary_search_by_key(&code, |(code, _)| *code).ok()?;
     Some(&FORMS[place].1)
@@ -86,13 +86,13 @@ pub(super) fn heights(read: &[(char, Form)]) -> Option<(f32, f32)> {
 }
 
 /// The characters that hang below the line in some fonts only.
-fn can_hang(c: char) -> bool {
+pub(super) fn can_hang(c: char) -> bool {
     matches!(c, 'f' | 'J' | 'Q' | 'ƒ' | 'ﬁ' | 'ﬂ')
 }
 
 /// Whether a glyph has the edges of a character in one of the common fonts,
 /// carried over to the heights of this one.
-fn fits(c: char, form: Form, (small, capital): (f32, f32)) -> bool {
+pub(super) fn fits(c: char, form: Form, (small, capital): (f32, f32)) -> bool {
     let Some(known) = known_form(c) else {
         return false;
     };
@@ -145,7 +145,7 @@ fn fits(c: char, form: Form, (small, capital): (f32, f32)) -> bool {
 }
 
 /// The accent above a letter, or the one that a sign is.
-fn accent(c: char) -> Option<char> {
+pub(super) fn accent(c: char) -> Option<char> {
     Some(match c {
         '´' => '\u{301}',
         'ˆ' => '\u{302}',
@@ -204,10 +204,19 @@ pub(super) fn is_like(c: char, form: Form, heights: (f32, f32)) -> Option<bool> 
     })
 }
 
-/// How much the widths of letters and figures go with those of one of the two
-/// common fonts, from -1 to 1 (correlation).
+/// How much the widths of letters and figures go with those of a common font.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Likeness {
+    /// From -1 to 1 (correlation).
+    pub alike: f32,
+    /// Which of the two common fonts it is, and how much wider this one is.
+    font: usize,
+    scale: f32,
+}
+
+/// Compare the widths of letters and figures with those of the two common fonts.
 /// `None` if they are too few or all the same.
-pub(super) fn likeness(read: &[(char, Form)]) -> Option<f32> {
+pub(super) fn likeness(read: &[(char, Form)]) -> Option<Likeness> {
     let by = |font: usize| {
         let read = read.iter().filter(|(c, _)| c.is_alphanumeric());
         let widths = read.filter_map(|(c, form)| Some((known_form(*c)?[3 * font], form.width?)));
@@ -228,10 +237,30 @@ pub(super) fn likeness(read: &[(char, Form)]) -> Option<f32> {
             own += b * b;
         }
         let varies = known > 0. && own > 1e-5 * mean.1 * mean.1 * count;
-        varies.then(|| both / (known * own).sqrt())
+        varies.then(|| Likeness {
+            alike: both / (known * own).sqrt(),
+            font,
+            scale: mean.1 / mean.0,
+        })
     };
     let both = [by(0), by(1)].into_iter().flatten();
-    both.max_by(f32::total_cmp)
+    both.max_by(|a, b| a.alike.total_cmp(&b.alike))
+}
+
+/// Whether a character is about as wide as in the common font, measured by the
+/// letters. Its edges alone do not tell a euro from a fraction. In thousands of
+/// fonts nearly all of these are from 0.8 to 1.3 times as wide. Thin characters
+/// vary more, and so do Greek and Cyrillic letters, which have other forms in
+/// italics.
+pub(super) fn is_as_wide(c: char, width: f32, likeness: Option<Likeness>) -> bool {
+    let is_money = matches!(c, '£' | '¥' | '€' | '¢' | '₣' | '₤');
+    let is_checked = (c.is_alphanumeric() || is_money) && script(c).is_none();
+    let known = likeness.zip(known_form(c)).filter(|_| is_checked);
+    known.is_none_or(|(likeness, known)| {
+        let usual = f32::from(known[3 * likeness.font]);
+        let wide = width / likeness.scale / usual;
+        usual < 400. || (0.75..1.5).contains(&wide)
+    })
 }
 
 /// The same character for the file and for a guess.
