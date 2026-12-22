@@ -9,6 +9,7 @@
 
 use crate::color::cmyk_to_rgb;
 
+use super::cells::{spread, Columns, Parted};
 use crate::content::graphics_state::{GraphicsStateStack, Matrix};
 use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
@@ -3006,7 +3007,9 @@ fn tracking_threshold(
         let starts = stray(inner.iter().map(|p| p.1 + p.0).collect());
         let middles = stray(inner.iter().map(|p| p.0 + (p.1 + p.2) * 0.5).collect());
         let ends = stray(inner.iter().map(|p| p.0 + p.2).collect());
-        if starts.min(middles).min(ends) < gaps {
+        // Many letters of a font share one width, so equal moves stray by
+        // rounding alone.
+        if starts.min(middles).min(ends) < gaps - 0.01 * usual {
             return None;
         }
     }
@@ -3029,6 +3032,7 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
     let mut moves = Vec::new();
     let mut pairs = Vec::new();
     let mut spaces = Vec::new();
+    let mut places = 0;
     let mut previous: Option<&TextSpan> = None;
     let mut space = false;
     for s in line {
@@ -3038,7 +3042,6 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
             || s.text_rise != 0.
             || s.offset_semantic
             || s.split_boundary_before
-            || s.char_widths.len() != 1
             || s.bbox.y != first.bbox.y
             || s.mcid_scope != first.mcid_scope
             || s.mcid != first.mcid
@@ -3053,23 +3056,33 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
             space = true;
             continue;
         }
-        let c = s.text.chars().next()?;
-        if s.text.len() != c.len_utf8()
-            || !c.is_alphabetic()
-            || !spaced_script(c)
-            || crate::text::rtl_detector::is_rtl_text(c as u32)
-        {
+        let part = |c: char| {
+            let sign =
+                c.is_ascii_punctuation() || matches!(c, '\u{2010}'..='\u{2026}' | '©' | '®' | '·');
+            (c.is_alphanumeric() || sign)
+                && spaced_script(c)
+                && !crate::text::rtl_detector::is_rtl_text(c as u32)
+        };
+        if !s.text.chars().all(part) {
             return None;
         }
+        // Digits, signs and two letters that kerning keeps together stand in a
+        // tracked line as well, but prove nothing.
+        let letter = |s: &TextSpan| {
+            let mut text = s.text.chars();
+            text.next().is_some_and(char::is_alphabetic) && text.next().is_none()
+        };
+        places += s.text.chars().count() - 1;
         if let Some(p) = previous {
             let gap = s.bbox.x - (p.bbox.x + p.bbox.width);
+            places += usize::from(!space);
             if space {
                 spaces.push(gap);
-            } else if gap > 0. {
+            } else if gap <= 0. {
+                return None;
+            } else if letter(s) && letter(p) {
                 moves.push(gap);
                 pairs.push((gap, p.bbox.width, s.bbox.width));
-            } else {
-                return None;
             }
         }
         previous = Some(s);
@@ -3078,7 +3091,7 @@ fn positioned_tracking(line: &[TextSpan]) -> Option<f32> {
     if spaces.is_empty() {
         return None;
     }
-    tracking_threshold(&moves, &pairs, &spaces, moves.len())
+    tracking_threshold(&moves, &pairs, &spaces, places)
 }
 
 #[derive(Clone, Copy)]
@@ -3203,6 +3216,9 @@ pub struct TextExtractor<'doc> {
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
     fonts: HashMap<String, Arc<FontInfo>>,
+    /// Cells that the words of this content stream are spread over, once an
+    /// array looks like it.
+    columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<HashMap<String, Arc<FontInfo>>>,
@@ -3391,6 +3407,7 @@ impl<'doc> TextExtractor<'doc> {
         Self {
             state_stack: GraphicsStateStack::new(),
             fonts: HashMap::new(),
+            columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
             spans: Vec::new(),
@@ -4516,6 +4533,30 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     fn run_content_stream(&mut self, content_stream: &[u8]) -> Result<()> {
+        let outer = self.columns.take();
+        let result = self.run_operators(content_stream);
+        self.columns = outer;
+        result
+    }
+
+    /// Look for words spread over cells, once an array may hold one.
+    fn look_for_columns(&mut self, op: &Operator, content: &[u8]) {
+        if let (None, Operator::TJ { array }) = (&self.columns, op) {
+            if spread(array) {
+                self.columns = Some(Columns::find(content, &self.fonts));
+            }
+        }
+    }
+
+    /// Which moves of an array part words, if its letters fill cells.
+    fn parted(&self, array: &[TextElement]) -> Option<Parted> {
+        let state = self.state_stack.current();
+        let plain = state.char_space == 0.0 && state.word_space == 0.0 && state.text_wmode == 0;
+        let columns = self.columns.as_ref().filter(|_| plain)?;
+        columns.parted(array, state.font.as_deref()?, state.font_size)
+    }
+
+    fn run_operators(&mut self, content_stream: &[u8]) -> Result<()> {
         // The large-stream pre-scan visits isolated text objects and can
         // lose an enclosing placement or clip, also in a nested form.
         let drawing =
@@ -4526,11 +4567,15 @@ impl<'doc> TextExtractor<'doc> {
                 if drawing && self.clip_points(&op) {
                     continue;
                 }
+                self.look_for_columns(&op, content_stream);
                 self.execute_operator(op)?;
             }
             incomplete
         } else {
-            execute_with_recovery(content_stream, |op| self.execute_operator(op))?
+            execute_with_recovery(content_stream, |op| {
+                self.look_for_columns(&op, content_stream);
+                self.execute_operator(op)
+            })?
         };
         if incomplete {
             if let Some(document) = self.document {
@@ -7100,7 +7145,8 @@ impl<'doc> TextExtractor<'doc> {
         let font = self.state_stack.current().font.clone();
         let mut letters: Option<Option<f32>> = None;
         let mut tracking = None;
-        for element in array {
+        let parted = self.parted(array);
+        for (idx, element) in array.iter().enumerate() {
             if self.extract_spans && self.glyph_limit == 0 {
                 break;
             }
@@ -7128,13 +7174,18 @@ impl<'doc> TextExtractor<'doc> {
                     // This adapts to different font sizes and families.
                     // Fallback: static threshold if font unavailable or adaptive disabled.
                     let threshold = self.calculate_adaptive_tj_threshold();
-                    if *offset < threshold
-                        && *offset
-                            < threshold
-                                + *tracking.get_or_insert_with(|| self.negative_tracking(array))
-                        && letters
-                            .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
-                            .is_none_or(|bound| *offset < bound)
+                    let mut wide = || {
+                        *offset < threshold
+                            && *offset
+                                < threshold
+                                    + *tracking.get_or_insert_with(|| self.negative_tracking(array))
+                            && letters
+                                .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
+                                .is_none_or(|bound| *offset < bound)
+                    };
+                    if parted
+                        .as_ref()
+                        .map_or_else(&mut wide, |parted| parted.moves[idx])
                     {
                         let text_matrix = state.text_matrix;
                         let ctm = state.ctm;
@@ -9550,6 +9601,9 @@ impl<'doc> TextExtractor<'doc> {
         // Where the runs of this show begin, and the moves that part its words.
         let (first, runs) = (self.span_fonts.len(), self.arabic_runs.len());
         let mut gaps = Vec::new();
+        let parted = self.parted(array);
+        let start = self.spans.len();
+        let unit = font_size / 1000.0 * horizontal_scaling * buffer.user_h_scale;
 
         for (idx, element) in array.iter().enumerate() {
             _element_count += 1;
@@ -9626,14 +9680,18 @@ impl<'doc> TextExtractor<'doc> {
                     // Per PDF spec: negative offsets increase spacing
                     // Use geometry-based adaptive threshold
                     let threshold = self.calculate_adaptive_tj_threshold();
-                    if *offset < threshold
-                        && *offset
-                            < threshold
-                                + *tracking.get_or_insert_with(|| self.negative_tracking(array))
-                        && letters
-                            .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
-                            .is_none_or(|bound| *offset < bound)
-                    {
+                    let mut wide = || {
+                        *offset < threshold
+                            && *offset
+                                < threshold
+                                    + *tracking.get_or_insert_with(|| self.negative_tracking(array))
+                            && letters
+                                .get_or_insert_with(|| letter_spacing(array, font.as_deref()))
+                                .is_none_or(|bound| *offset < bound)
+                    };
+                    let blank = parted.as_ref().map(|parted| parted.moves[idx]);
+                    // Before the first word of cells the place tells.
+                    if blank.map_or_else(&mut wide, |blank| blank || buffer.is_empty()) {
                         // Note: #365 split-word symptoms ("diffe rent", "cha nge",
                         // "equivalen t") are handled at the higher level by the
                         // intra-word kerning guard in `should_insert_space`. An
@@ -9677,7 +9735,10 @@ impl<'doc> TextExtractor<'doc> {
                         };
 
                         // Only insert space if neither side already has whitespace
-                        if !buffer_ends_with_space && !next_element_starts_with_space {
+                        if !buffer_ends_with_space
+                            && !next_element_starts_with_space
+                            && blank != Some(false)
+                        {
                             // Insert space character as separate span
                             self.insert_space_as_span()?;
                         }
@@ -9778,7 +9839,36 @@ impl<'doc> TextExtractor<'doc> {
         if self.arabic_runs.len() > runs {
             self.find_joining_forms(font.as_deref(), array, &gaps, first);
         }
+        if let Some(parted) = parted {
+            self.fill_cells(start, &parted, unit);
+        }
         Ok(())
+    }
+
+    /// Give the first and the last of some new spans the room that belongs to
+    /// their cells, so that words without a blank cell between them touch.
+    fn fill_cells(&mut self, start: usize, parted: &Parted, unit: f32) {
+        let level = |span: &&mut TextSpan| span.rotation_degrees == 0.0 && !span.mirrored;
+        let spans = self.spans.get_mut(start..).unwrap_or_default();
+        if let Some(first) = spans.first_mut().filter(level) {
+            let room = parted.before * unit;
+            first.bbox.x -= room;
+            first.bbox.width += room;
+            first
+                .char_widths
+                .iter_mut()
+                .take(1)
+                .for_each(|width| *width += room);
+        }
+        if let Some(last) = spans.last_mut().filter(level) {
+            let room = parted.after * unit;
+            last.bbox.width += room;
+            last.char_widths
+                .iter_mut()
+                .rev()
+                .take(1)
+                .for_each(|width| *width += room);
+        }
     }
 
     /// Look for joined forms in all words of a TJ array.
