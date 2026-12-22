@@ -33,6 +33,10 @@ CELLS = [
     # An office hides small numbers. The section without a condition is for those below zero.
     (r"[>=5]##,###,##0;;\<\5", 1, "<5"),
     (r"[>=5]##,###,##0;;\<\5", 1234, "1,234"),
+    # No condition holds for a negative number, and the section for all others writes no sign.
+    ('[>=1000000]0.0,,"M";[>=1000]0.0,"K";0', 5000, "5.0K"),
+    ('[>=1000000]0.0,,"M";[>=1000]0.0,"K";0', -5000, "-5000"),
+    ('[>=1000]0.0,"K";[Red]0', -5000, "-5000"),
 ]
 
 

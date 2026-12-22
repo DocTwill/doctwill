@@ -1118,17 +1118,33 @@ fn number(n: f64, sections: &[Section], options: &FormatOptions) -> String {
     };
     let text = text.trim();
     // Colour can mark a negative number on a sheet. It does not reach the text, so the minus does,
-    // unless the section marks the sign itself: with a minus or brackets, or with other words or
-    // symbols than the section of positive numbers, such as "Cr", "▼" or U+2212.
+    // unless the section marks the sign itself: with a minus or brackets, or as one for negative
+    // numbers only with other words or symbols than the positive ones have, such as "Cr", "▼" or
+    // U+2212. A section for others too tells no sign by the lack of a "K".
     // Asked only of negative numbers: most cells hold positive ones.
     let marked = || {
         (section.signed && sections.len() > 1)
-            || choose(size, sections).is_some_and(|positive| positive.marks != section.marks)
+            || below_zero(section, sections)
+                && choose(size, sections).is_some_and(|positive| positive.marks != section.marks)
     };
     if n < 0.0 && !text.is_empty() && !marked() {
         format!("-{text}")
     } else {
         text.to_owned()
+    }
+}
+
+/// Whether a section shows no other numbers than those below zero.
+fn below_zero(section: &Section, sections: &[Section]) -> bool {
+    match section.condition {
+        Some(Condition::LessThan(limit)) => limit <= 0.0,
+        Some(Condition::LessOrEqual(limit) | Condition::Equal(limit)) => limit < 0.0,
+        Some(_) => false,
+        // The second one, but not where it has all numbers that the condition of the first leaves.
+        None => {
+            sections.get(1).is_some_and(|it| std::ptr::eq(it, section))
+                && (sections.len() > 2 || sections[0].condition.is_none())
+        }
     }
 }
 
@@ -2021,6 +2037,35 @@ mod tests {
         }
         let masked = |n| masks(&DataRef::Float(n), Some(&Style::new(small, None)));
         assert!(masked(1.0) && masked(-1.0) && !masked(5.0));
+    }
+
+    #[test]
+    fn a_negative_number_shows_its_minus_beside_sections_for_thousands() {
+        for (code, n, text) in [
+            // These conditions hold for no negative number, and the last section is for all others.
+            (
+                "[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0",
+                -5000.0,
+                "-5000",
+            ),
+            (
+                "[>=1000000]0.0,,\"M\";[>=1000]0.0,\"K\";0",
+                -2e6,
+                "-2000000",
+            ),
+            ("[<1000]0;[<1000000]0.0,\"K\";0.0,,\"M\"", -5000.0, "-5000"),
+            ("[>=1000]0.0,\"K\";0", -5000.0, "-5000"),
+            ("[<1000]0\" €\";0.0,\" K€\"", -5000.0, "-5000 €"),
+            ("[<100]0.0;(0.00)", -100.0, "-100.0"),
+            // The section is for negative numbers only and has a mark of its own.
+            ("[>=1000]0,\"K\";[<=-1000]-0,\"K\";0", -5000.0, "-5K"),
+            ("[>0]0\" up\";[<0]0\" down\";0", -5.0, "5 down"),
+            ("[<-5]\"low \"0;0", -10.0, "low 10"),
+            ("\"Dr \"0;\"Cr \"0", -5.0, "Cr 5"),
+            ("0\" up\";0\" down\";0", -5.0, "5 down"),
+        ] {
+            assert_eq!(shown(code, n), text, "{code}");
+        }
     }
 
     #[test]
