@@ -63,6 +63,12 @@ is dated where it stands.
    no log of a session that changed the reader holds a question or an answer (the longest stretch that one of them shares
    with one is 31 characters long, a common phrase), and of these logs only the coordinating session's holds the name of
    a file of set E.
+
+   *Changed on 22 December, 19:23, before the first score, at the owner's word:* The README, the results page, the
+   report and the web page give the labels in a short form: "blind" for E, "not blind" for A to D, with one sentence:
+   "Only set E is blind. The other four were known, and partly used, while the reader was being developed." How each
+   set was used, and every rule that was not kept, stands on this page and in [CONDITIONS.md](CONDITIONS.md), and the
+   texts link here.
 5. **The main number** of each set is the mean of the five formats (PDF, DOCX, PPTX, XLSX, and XLSM by its values, text,
    tables and charts), each format once and by its makers where one maker made more than a fifth of its files, given the
    right file and searching all files, for `ingest()` and `load()`, with its 95 % interval, **on the questions whose
