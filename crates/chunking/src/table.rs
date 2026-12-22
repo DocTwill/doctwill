@@ -6,8 +6,8 @@ use crate::{
     titles::Titles,
 };
 use doctwill_core::{
-    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
-    is_number, scripts,
+    ABOVE, Document, Error, Merge, Result, SAME, Shown, Source, Table, brief_names, end_name,
+    is_amount, is_number, scripts,
 };
 use std::{borrow::Cow, collections::HashSet, mem, ops::Range};
 
@@ -716,7 +716,7 @@ impl<'a> Filler<'a> {
                         name = name.replace(plain, text).into();
                     }
                 }
-                shorten(&name, LABEL)
+                shorten_name(&name, LABEL)
             });
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());
@@ -1293,7 +1293,7 @@ impl<'a> Filler<'a> {
         above.columns.push(0..self.labels);
         let mut fields = Vec::new();
         for (n, cell) in cells.iter().enumerate() {
-            let name = match shorten(&self.names[cell.column], quarter) {
+            let name = match shorten_name(&self.names[cell.column], quarter) {
                 name if name.is_empty() => name,
                 name => name + ": ",
             };
@@ -1516,6 +1516,15 @@ fn shorten(text: &str, most: usize) -> String {
     let word = text[..end].rfind(' ').filter(|at| *at > end / 2);
     let start = scripts::uncut(&text[..word.unwrap_or(end)]);
     scripts::tagged(&format!("{}…", start.trim_end())).into_owned()
+}
+
+/// The name of a column, whose own level ends last.
+fn shorten_name(name: &str, most: usize) -> String {
+    if short_of(name, most) {
+        return shorten(name, most);
+    }
+    let name = end_name(&scripts::untagged(name), most, shorten);
+    scripts::tagged(&name).into_owned()
 }
 
 /// The texts of a row as a title, as many as make a short one. And whether this shows the whole

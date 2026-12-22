@@ -117,7 +117,7 @@ def test_readme_example_runs_as_written(place):
 
 def test_every_line_of_the_example_returns_what_it_says(place):
     markdown = doctwill.convert("plant.xlsm")
-    assert isinstance(markdown, str) and "| Pump |" in markdown and "Gasket & seal &lt;kit>" in markdown
+    assert isinstance(markdown, str) and "| Pump |" in markdown and r"Gasket & seal \<kit>" in markdown
     data = json.loads(doctwill.convert("plant.xlsm", to="json"))
     assert data["schema_version"] == 1 and data["content"] == markdown
     assert data["tables"][0]["cells"], "JSON carries the table cells"
