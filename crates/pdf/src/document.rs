@@ -12464,6 +12464,13 @@ impl PdfDocument {
                 // < 60% matched
                 continue;
             }
+            // A script that was put on the line of its letter keeps its glyphs
+            // where they are drawn, too far off to be in `line`. The first
+            // equal glyph then stands behind the end of the run, in another one.
+            let end = span.bbox.x + span.bbox.width + 0.5;
+            if assigned.iter().flatten().next().is_some_and(|x| *x > end) {
+                continue;
+            }
 
             // Fill the gaps: each unmatched glyph takes the nearest preceding
             // anchor plus the prefix sum of the (locally accurate) char_widths

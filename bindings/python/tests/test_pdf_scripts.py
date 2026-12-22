@@ -369,3 +369,21 @@ def test_the_second_line_beside_a_large_mark_is_no_index_of_it(tmp_path):
         ),
     )
     assert "Moi, je le dis Mais je me fixe des buts et je les tiens." in text, text
+
+
+@pytest.mark.parametrize("rise", [0.36, 0.5, 0.6])
+def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise):
+    """The note 2 of 126 and the exponent of a power make no other number, also with a 2 behind."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 676, 652, 628))
+    rules += b" " + b" ".join(b"%d 628 m %d 700 l S" % (x, x) for x in (72, 192, 312, 432))
+    rows = [(b"Bacteria", b"Mean", b"Sample"), (b"Coliform", b"126", b"235"), (b"Cocci", b"10", b"20")]
+    runs = [
+        (10, 80 + 120 * column, 684 - 24 * row, text)
+        for row, texts in enumerate(rows)
+        for column, text in enumerate(texts)
+    ]
+    marks = [(b"126", 200, 660, b"2"), (b"235", 320, 660, b"3"), (b"10", 200, 636, b"7")]
+    runs += [(6.5, x + w(number, 10), y + 10 * rise, mark) for number, x, y, mark in marks]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
+    assert "|126²|235³|" in content and "|10⁷|20|" in content, content

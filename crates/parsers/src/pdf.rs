@@ -654,7 +654,9 @@ fn drawn(
     let chars = pdf.extract_chars(i).unwrap_or_default();
     let blanks = super::pdf_sheet::Blank::of(&chars);
     let sheet = Sheet::new(i + 1, size, spans, &blanks, &paths, false);
-    let regions = ruled::regions(&paths, spans, cells);
+    // A number and the digit of its note or exponent share a cell.
+    let runs = paint::rebase_shared(spans, || Some(chars.clone()));
+    let regions = ruled::regions(&paths, &runs, cells);
     let rules = regions.is_empty().then(|| {
         paths.retain(PathContent::is_table_primitive);
         paths
