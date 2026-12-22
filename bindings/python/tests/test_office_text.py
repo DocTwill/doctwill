@@ -971,6 +971,16 @@ def test_headings_carry_no_weight_of_their_own():
     assert read(word(body, styles=style)).content == "## Key dates\n\n## Only **this**"
 
 
+def test_a_line_above_a_table_may_repeat_its_alternative_title():
+    grid = table([paragraph("Town"), paragraph("Rain")], [paragraph("Mill"), paragraph("7 mm")])
+    title = '<w:tblCaption w:val="Rain in May"/>'
+    for told in (title, title.replace("/>", "></w:tblCaption>"), title.replace("May", "June")):
+        named = grid.replace("<w:tbl>", f"<w:tbl><w:tblPr>{told}</w:tblPr>")
+        lines = read(word(paragraph("It rained.") + paragraph("Rain in May") + named)).content.split("\n\n")
+        # Word shows the line and never the title.
+        assert lines == ["It rained.", "Rain in May", "| Town | Rain |\n| --- | --- |\n| Mill | 7 mm |"]
+
+
 def test_the_caption_style_names_a_caption_in_any_language(tmp_path):
     styles = "".join(
         f'<w:style w:type="paragraph" w:styleId="{i}"><w:name w:val="{name}"/></w:style>'
