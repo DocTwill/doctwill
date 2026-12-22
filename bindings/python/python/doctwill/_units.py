@@ -374,6 +374,9 @@ def units(packet, primary=None, size=UNIT, measure=None):
     result = []
     taken = {" ".join(primary.split())}
     current, above, heading, room = [], "", "", size
+    # The heading above each line. A unit that takes a title along from the one before it starts at that title, and the
+    # heading below the title is not above it.
+    stood = {}
     # A line costs its own tokens and one separator. Charge the separator
     # after the last line too, as required by the fit tests below.
     used = 0
@@ -452,7 +455,8 @@ def units(packet, primary=None, size=UNIT, measure=None):
             heading = proc_scopes[i]
         else:
             own = context[i] and not (i == top and owner[i])
-            heading = "" if own or tokens(above) > size // 4 else above
+            higher = above and stood.get(i, above)
+            heading = "" if own or tokens(higher) > size // 4 else higher
         room = size - named - (tokens(heading) + 1 if heading else 0)
         names = columns.get(table_at(i), "")
         room -= tokens(names) + 1 if names else 0
@@ -498,6 +502,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
             # slide has its own title: a heading above an earlier slide is not repeated above it.
             above = ""
             carry_heading(slide)
+        stood[i] = above
         if (
             current
             and owner[i] is not None

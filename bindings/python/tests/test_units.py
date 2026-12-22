@@ -185,6 +185,19 @@ def test_a_title_above_a_heading_goes_with_the_section_that_it_opens():
     assert first == f"Manual\n{blocks[0]}" and second.startswith(f"**Part two**\nValves\n{blocks[2]}")
 
 
+def test_a_unit_that_begins_with_a_title_stands_below_what_stood_above_it():
+    # The unit is not half full where the title and the heading come, and has no room for the text below them.
+    blocks = [_sentence(0), "**Part two**", _sentence(1, 60)]
+    packet = _packet("Manual", blocks)
+    packet["text"] = packet["text"].replace(blocks[2], f"Valves\n{blocks[2]}")
+    for entry in packet["evidence"]:
+        del entry["span"]
+    assert place(packet, {f"g{i}": b for i, b in enumerate(blocks)})
+    _, (text, start, _, _, names) = units(packet)
+    assert packet["text"].startswith("**Part two**\nValves\n", start)
+    assert text == f"Manual\nPart two\nValves\n{blocks[2]}" and names == "Manual"
+
+
 def _deck(where):
     """A short passage of five small blocks on three slides or three pages: 1, 1, 2, 3, 3."""
     blocks = ["Quarterly review", "Sales rose in the north.", "Pilotprojekt Nord", "Coûts", "Budget 2,4 M€"]
