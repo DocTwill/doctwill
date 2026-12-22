@@ -111,23 +111,38 @@ pub(crate) struct Line<'a> {
     joined: Option<(usize, usize)>,
 }
 
-/// What a character is, as `is_alphanumeric`, `is_uppercase` and `is_lowercase` say it. Their
-/// tables are slow, and every letter of a document is counted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sign {
-    Large,
-    Small,
-    /// A digit, or a letter of a script that has one kind of letters.
-    Letter,
-    Other,
-}
-
-impl Sign {
-    fn of(c: char) -> Self {
-        match c {
-            'a'..='z' | 'а'..='џ' | 'ά'..='ώ' => Self::Small,
-            'A'..='Z' | 'Ѐ'..='Я' => Self::Large,
-            '0'..='9' => Self::Letter,
+/// How many capital letters, small letters, and other letters and digits a text has, as
+/// `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it. Every letter of a document is counted
+/// and their tables are slow: common scripts are known by their range.
+fn signs(text: &str) -> [usize; 3] {
+    let mut counts = [0; 3];
+    // The counts of so few fit into a byte, and the compiler reads sixteen at once.
+    for part in text.as_bytes().chunks(255) {
+        let (mut large, mut small, mut digits) = (0u8, 0u8, 0u8);
+        for sign in part {
+            large += u8::from(sign.is_ascii_uppercase());
+            small += u8::from(sign.is_ascii_lowercase());
+            digits += u8::from(sign.is_ascii_digit());
+        }
+        for (count, more) in counts.iter_mut().zip([large, small, digits]) {
+            *count += usize::from(more);
+        }
+    }
+    if text.is_ascii() {
+        return counts;
+    }
+    for c in text.chars().filter(|c| !c.is_ascii()) {
+        let kind = match c {
+            // Signs, and the private codes of symbol fonts
+            '\u{80}'..='\u{a9}'
+            | '\u{ab}'..='\u{b1}'
+            | '\u{2000}'..='\u{206f}'
+            | '\u{20a0}'..='\u{20cf}'
+            | '\u{2190}'..='\u{245f}'
+            | '\u{2500}'..='\u{2775}'
+            | '\u{e000}'..='\u{f8ff}' => continue,
+            'Ѐ'..='Я' => 0,
+            'ά'..='ώ' | 'а'..='џ' => 1,
             // Hebrew, Arabic, Devanagari, Thai, Japanese, Chinese, Korean
             '\u{5d0}'..='\u{5ea}'
             | '\u{620}'..='\u{657}'
@@ -138,21 +153,15 @@ impl Sign {
             | '\u{3041}'..='\u{3096}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{4e00}'..='\u{9fff}'
-            | '\u{ac00}'..='\u{d7a3}' => Self::Letter,
-            // Signs, and the private codes of symbol fonts
-            '\0'..='\u{a9}'
-            | '\u{ab}'..='\u{b1}'
-            | '\u{2000}'..='\u{206f}'
-            | '\u{20a0}'..='\u{20cf}'
-            | '\u{2190}'..='\u{245f}'
-            | '\u{2500}'..='\u{2775}'
-            | '\u{e000}'..='\u{f8ff}' => Self::Other,
-            _ if c.is_uppercase() => Self::Large,
-            _ if c.is_lowercase() => Self::Small,
-            _ if c.is_alphanumeric() => Self::Letter,
-            _ => Self::Other,
-        }
+            | '\u{ac00}'..='\u{d7a3}' => 2,
+            _ if c.is_uppercase() => 0,
+            _ if c.is_lowercase() => 1,
+            _ if c.is_alphanumeric() => 2,
+            _ => continue,
+        };
+        counts[kind] += 1;
     }
+    counts
 }
 
 /// The value that most letters of a line have. Of a line with very many, only the first ones count.
@@ -196,13 +205,8 @@ impl<'a> Line<'a> {
 
     /// Add the next run of its text.
     pub fn push(&mut self, text: &'a str, run: Run) {
-        let (mut letters, mut large, mut small) = (0, 0, 0);
-        for c in text.chars() {
-            let sign = Sign::of(c);
-            letters += usize::from(sign != Sign::Other);
-            large += usize::from(sign == Sign::Large);
-            small += usize::from(sign == Sign::Small);
-        }
+        let [large, small, others] = signs(text);
+        let letters = large + small + others;
         self.raised |= run.raised && !text.trim().is_empty();
         if self.text.is_empty() {
             self.text = Cow::Borrowed(text);
@@ -1162,8 +1166,9 @@ fn depth(number: &str, words: &str) -> usize {
 /// where a part has a number: `Step IV: Rinse`, `Program: 1003 Roads`. A short number behind the
 /// colon is a day or an amount.
 fn name(words: &str) -> Option<&str> {
-    let (name, value) = words.split_once([':', '：'])?;
-    let (name, value) = (name.trim_end(), value.trim_start());
+    let colon = |sign: char| Some((words.find(sign)?, sign.len_utf8()));
+    let (at, sign) = [':', '：'].into_iter().filter_map(colon).min()?;
+    let (name, value) = (words[..at].trim_end(), words[at + sign..].trim_start());
     let last = name.split_whitespace().skip(1).last();
     let roman = |last: &str| last.bytes().all(|b| b"IVX".contains(&b));
     let letter = |last: &str| last.len() == 1 && last.starts_with(char::is_uppercase);
@@ -1357,15 +1362,16 @@ mod tests {
 
     #[test]
     fn letters_are_what_the_standard_library_says() {
+        let mut signs_of = [0; 4];
         for c in '\0'..=char::MAX {
-            let sign = match (c.is_uppercase(), c.is_lowercase(), c.is_alphanumeric()) {
-                (true, _, true) => Sign::Large,
-                (_, true, true) => Sign::Small,
-                (false, false, true) => Sign::Letter,
-                _ => Sign::Other,
-            };
-            assert_eq!(Sign::of(c), sign, "{c:?}");
+            let (large, small) = (c.is_uppercase(), c.is_lowercase());
+            let others = !large && !small && c.is_alphanumeric();
+            let own = [large, small, others].map(usize::from);
+            assert_eq!(signs(c.encode_utf8(&mut [0; 4])), own, "{c:?}");
+            signs_of[own.iter().position(|own| *own == 1).unwrap_or(3)] += 1;
         }
+        assert!(signs_of.iter().all(|count| *count > 1000));
+        assert_eq!(signs(&"Ab1, Äß二 —".repeat(300)), [600, 600, 600]);
     }
 
     #[test]
