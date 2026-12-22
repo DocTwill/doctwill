@@ -124,6 +124,14 @@ def test_the_lines_of_a_dialogue_keep_their_dashes(tmp_path: Path):
     assert "\n- " not in text
 
 
+def test_the_same_sign_at_both_ends_of_a_line_adorns_it(tmp_path: Path):
+    lines = [[BEFORE], [], [0, " The goods of the year ", 0], [], [BEFORE]]
+    assert "\nThe goods of the year\n" in document(tmp_path, lines, "ABCDEF+Garamond", "*")
+    # The hyphen of a word that goes on in the next line is no such sign.
+    lines = [[BEFORE], [0, " the keys of the ware-"], ["house and of the mill"], [BEFORE]]
+    assert "- the keys of the warehouse and of the mill" in document(tmp_path, lines, "ABCDEF+Garamond", "-")
+
+
 def test_the_words_between_dots_are_no_items(tmp_path: Path):
     line = "•  Flour  •  Butter  •  Honey  •  Salt  •"
     text = page(tmp_path, body(72, BEFORE, line, BEFORE))
