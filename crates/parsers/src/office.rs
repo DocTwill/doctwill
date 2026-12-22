@@ -542,7 +542,7 @@ fn read(
     if let Some(labels) = labels {
         even = labels.even();
         session.cut = Some(labels.cut(document.as_doc()));
-        labels.apply(&mut ir, out);
+        marks = labels.apply(&mut ir, out);
     }
     if let Some(ppt_raw) = ppt_raw.as_deref() {
         crate::ppt_tables::apply(ppt_raw, &mut ir);
@@ -659,7 +659,7 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
-    if kind == Office::Docx
+    if matches!(kind, Office::Doc | Office::Docx)
         && let Some(last) = ir.sections.last_mut()
     {
         writer.set_aside(&mut last.elements);

@@ -9,6 +9,14 @@ from test_hidden_pictures import compound_file
 # Where the file information block keeps the length of each story, in the order of the text.
 BODY, FOOTNOTES, HEADERS, MACROS, COMMENTS, ENDNOTES, BOXES, HEADER_BOXES = range(0x4C, 0x6C, 4)
 HIDDEN = struct.pack("<HB", 0x083C, 1)
+DELETED = struct.pack("<HB", 0x0800, 1)
+SPECIAL = struct.pack("<HB", 0x0855, 1)
+# The story of each kind of note, where the file names its references and its texts, and what it says about each.
+NOTES = {
+    "footnote": (FOOTNOTES, 0xAA, 0xB2, 2),
+    "endnote": (ENDNOTES, 0x20A, 0x212, 2),
+    "comment": (COMMENTS, 0xBA, 0xC2, 30),
+}
 
 
 def symbol(font, code):
@@ -95,3 +103,136 @@ def test_a_word_97_file_with_many_symbols(tmp_path, wide):
     assert words[1::2] == [str(i) for i in range(16)]
     shown = "".join(words[::2])
     assert shown == signs if wide else shown[:12] == signs[:12] and set(shown[12:]) == {"\ufffd"}
+
+
+def note(kind, text, properties=b"", mark="", by=0):
+    """A run that refers to a note, for `noted`."""
+    return kind, text, properties, mark, by
+
+
+def noted(body, authors=(), late=0, **more):
+    """A Word 97 file whose body holds runs and notes. The first `late` references name the character after theirs."""
+    runs, texts, marks, at = [], {}, {}, 0
+    for item in body:
+        if len(item) == 2:
+            runs.append(item)
+        else:
+            kind, text, properties, mark, by = item
+            sign = mark or ("\5" if kind == "comment" else "\2")
+            runs.append((sign, properties if mark else SPECIAL + properties))
+            texts.setdefault(kind, []).append(sign + text + "\r")
+            about = (
+                struct.pack("<H", 0 if mark else 1)
+                if kind != "comment"
+                else bytes(20) + struct.pack("<H8x", by)
+            )
+            marks.setdefault(kind, []).append((at + (late > 0), about))
+            late -= 1
+        at += len(runs[-1][0])
+    stories, tables = {BODY: runs}, []
+    for kind, (story, references, places, _) in NOTES.items():
+        if kind in texts:
+            stories[story] = [("".join(texts[kind]) + "\r", b"")]
+            ends = [sum(map(len, texts[kind][:i])) for i in range(len(texts[kind]) + 1)]
+            tables.append((places, struct.pack(f"<{len(ends) + 1}I", *ends, ends[-1] + 1)))
+            cps = struct.pack(f"<{len(ends)}I", *(cp for cp, _ in marks[kind]), at)
+            tables.append((references, cps + b"".join(about for _, about in marks[kind])))
+    names = b"".join(struct.pack("<H", len(name)) + name.encode("utf-16-le") for name in authors)
+    return word_97(stories, tables=[*tables, (0x1BA, names)], **more)
+
+
+def shown(doc):
+    """The paragraphs of a document, and the texts of its passages and search units."""
+    [result] = doctwill.ingest(doc)
+    units = [text for text, _ in result.records()]
+    return doctwill.load(doc).content.split("\n\n"), [chunk["text"] for chunk in result.chunks], units
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_notes_and_comments_of_a_word_97_file_stand_after_the_text_that_refers_to_them(tmp_path, wide):
+    body = [
+        ("The mill stands since 1870", b""),
+        note("footnote", " Built by the river."),
+        (" and grinds rye", b""),
+        note("comment", "Really rye?", by=1),
+        (".\r", b""),
+        ("It has two stones", b""),
+        note("footnote", " One is cracked.\rIt still turns.", mark="*"),
+        (" of granite", b""),
+        note("endnote", " After the survey."),
+        (" and a wheel", b""),
+        note("footnote", " Of oak."),
+        (".\r", b""),
+        ("Nobody lives there.\r", b""),
+    ]
+    path = tmp_path / "mill.doc"
+    path.write_bytes(noted(body, authors=["Ada", "Bob"], wide=wide))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == [
+        "The mill stands since 1870[^1] and grinds rye.",
+        "[^1]: Built by the river.",
+        "**Comment (Bob):** Really rye?",
+        "It has two stones[^*] of granite[^i] and a wheel[^2].",
+        "[^*]: \\* One is cracked.",
+        "    It still turns.",
+        "[^2]: Of oak.",
+        "Nobody lives there.",
+        "[^i]: After the survey.",
+    ]
+    assert any("since 1870[^1]" in text and "Built by the river" in text for text in passages)
+    assert any("since 1870" in text and "Built by the river" in text for text in units)
+
+
+def test_notes_of_a_word_97_file_that_only_hidden_or_deleted_text_refers_to(tmp_path):
+    body = [
+        ("SEEN one", b""),
+        note("footnote", " LEAK in a deleted note.", DELETED),
+        note("footnote", " SEEN two."),
+        (" LEAK", HIDDEN),
+        note("footnote", " LEAK in a hidden note.", HIDDEN),
+        note("comment", "LEAK about hidden words.", HIDDEN),
+        (" SEEN three.\r", b""),
+        ("LEAK", HIDDEN),
+        note("footnote", " LEAK in a hidden paragraph.", HIDDEN, mark="**"),
+        note("endnote", " LEAK in a hidden endnote.", HIDDEN),
+        note("comment", "LEAK about a hidden paragraph."),
+        ("\r", HIDDEN),
+        ("SEEN four", b""),
+        note("comment", "SEEN five."),
+        note("comment", "LEAK of a deleted comment.", DELETED),
+        note("footnote", " SEEN six.", mark="**"),
+        (".\r", b""),
+    ]
+    path = tmp_path / "held.doc"
+    path.write_bytes(noted(body, authors=["Ada"]))
+    paragraphs, passages, units = shown(path)
+    assert paragraphs == [
+        "SEEN one[^1] SEEN three.",
+        "[^1]: SEEN two.",
+        "SEEN four[^**].",
+        "**Comment (Ada):** SEEN five.",
+        "[^**]: \\** SEEN six.",
+    ]
+    for texts in (passages, units):
+        text = "\n".join(texts)
+        assert "LEAK" not in text
+        assert all(f"SEEN {n}" in text for n in ("one", "two", "three", "four", "five", "six"))
+    assert doctwill.load(path).metadata["hidden_content"] == {"text": 2, "notes": 3, "comments": 2}
+
+
+def test_references_of_a_word_97_file_that_name_the_next_character(tmp_path):
+    body = [
+        ("Advocates", b""),
+        note("footnote", " Natural persons."),
+        (" and banks", b""),
+        note("footnote", " With a licence."),
+        (".\rNothing else.\r", b""),
+    ]
+    path = tmp_path / "late.doc"
+    path.write_bytes(noted(body, late=2))
+    assert doctwill.load(path).content.split("\n\n") == [
+        "Advocates[^1] and banks[^2].",
+        "[^1]: Natural persons.",
+        "[^2]: With a licence.",
+        "Nothing else.",
+    ]

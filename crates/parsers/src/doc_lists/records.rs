@@ -1,6 +1,10 @@
 //! Read the Word 97+ properties needed for numbers and visibility. The
 //! shared reader exposes neither the paragraph's ilfo nor its position.
-use std::collections::HashMap;
+use super::notes::{Notes, State};
+use std::{collections::HashMap, ops::Range};
+
+/// How far from the mark of a comment the text that it is about is looked for.
+const NEAR: usize = 64;
 
 pub(super) fn word(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..)?.first_chunk().copied()?))
@@ -47,7 +51,11 @@ pub(super) struct Props {
 
 impl Props {
     pub fn hidden(self) -> bool {
-        matches!(self.vanish, Some(1 | 0x81)) || self.deleted == Some(true)
+        self.veiled() || self.deleted == Some(true)
+    }
+
+    fn veiled(self) -> bool {
+        matches!(self.vanish, Some(1 | 0x81))
     }
 
     /// Visibility in the shared paragraph reader before style resolution.
@@ -447,6 +455,12 @@ impl Runs {
         Some(Self(runs))
     }
 
+    /// How many bytes from `fc` on have the same properties.
+    fn rest(&self, fc: u32) -> usize {
+        let i = self.0.partition_point(|&(_, end, _)| end <= fc);
+        self.0.get(i).map_or(0, |run| (run.1 - fc) as usize)
+    }
+
     fn at(&self, fc: u32) -> Props {
         let i = self.0.partition_point(|&(_, end, _)| end <= fc);
         self.0
@@ -586,9 +600,9 @@ pub(super) fn paragraphs(
     doc: &mut [u8],
     table: &[u8],
     data: &[u8],
-    even: bool,
-    title_pages: &[bool],
+    (even, title_pages): (bool, &[bool]),
     pictures: &mut super::pictures::Anchors,
+    notes: &mut Notes,
     mut emit: impl FnMut(Part, usize, Props, bool, bool) -> Option<()>,
 ) -> Option<(usize, bool)> {
     let mut stories = Stories::read(doc, table)?;
@@ -633,7 +647,11 @@ pub(super) fn paragraphs(
     let mut conflict = false;
     let mut scanned = false;
     let mut count = 0;
-    let mut spans: Vec<(std::ops::Range<usize>, usize, Props)> = Vec::new();
+    let mut spans: Vec<(Range<usize>, usize, Props)> = Vec::new();
+    // Where the paragraph begins, the references to notes in it, and the next one.
+    let (mut first, mut cited, mut next) = (0, Vec::new(), 0);
+    let place = |notes: &Notes, i: usize| notes.references.get(i).map_or(usize::MAX, |n| n.cp);
+    let mut due = place(notes, next);
     for i in 0..pieces {
         if cp == text_len {
             break;
@@ -660,6 +678,13 @@ pub(super) fn paragraphs(
             } else {
                 word(ch, 0)?
             };
+            if cp > due {
+                if instructions == 0 {
+                    cited.push((next, fc, extra));
+                }
+                next += 1;
+                due = place(notes, next);
+            }
             // Inline and floating picture anchors, including in all
             // subsidiary stories. Apply the paragraph style at its mark.
             if matches!(unit, 1 | 8) {
@@ -699,6 +724,42 @@ pub(super) fn paragraphs(
                     let run = chars.at(pos).resolve(piece, props, &styles);
                     pictures.add(anchor, run.hidden() || story_hidden);
                 }
+                for (i, pos, piece) in cited.drain(..) {
+                    let direct = chars.at(pos);
+                    let run = direct.resolve(piece, props, &styles);
+                    let note = &notes.references[i];
+                    // What a comment is about stands before its mark, or else after it. The mark
+                    // itself can be hidden without the comment.
+                    let veiled = |cp: usize| {
+                        let (piece, place) = notes.text.find(cp)?;
+                        notes.text.unit(doc, cp).filter(|&unit| unit > 32)?;
+                        let piece = piece_props(piece.prm, &groups)?;
+                        let run = chars.at(place.start as u32);
+                        Some(run.resolve(piece, props, &styles).veiled())
+                    };
+                    let about = || {
+                        let before = (first..note.cp).rev().take(NEAR);
+                        before.chain((note.cp + 1..cp).take(NEAR)).find_map(veiled)
+                    };
+                    let state = if run.deleted == Some(true) {
+                        State::Deleted
+                    } else if !note.comments() {
+                        [State::Shown, State::Hidden][usize::from(run.veiled())]
+                    } else if about() == Some(true) {
+                        State::Hidden
+                    } else {
+                        let mut mark = piece;
+                        mark.inherit(direct);
+                        // The shared reader leaves such a character out.
+                        [State::Shown, State::Lost][usize::from(mark.excluded())]
+                    };
+                    let note = &mut notes.references[i];
+                    note.state = state;
+                    note.symbol = direct.symbol;
+                    let width = notes.text.find(note.cp).map_or(1, |found| found.0.width);
+                    note.run = chars.rest(pos) / width;
+                }
+                first = cp;
                 let mut stretch = false;
                 for (range, size, piece) in spans.drain(..) {
                     let mut pos = range.start;
@@ -812,34 +873,126 @@ pub(super) fn paragraphs(
     (cp == text_len && !visible && spans.is_empty()).then_some((count, conflict))
 }
 
-/// The pieces of the text in order: where each begins in the stream, how many characters it
-/// holds, and how many bytes each of them takes.
-pub(super) fn pieces(doc: &[u8], table: &[u8]) -> Option<Vec<(usize, usize, usize)>> {
-    let mut clx = part(doc, table, 0x1a2)?;
-    while clx.first() == Some(&1) {
-        let size = word(take(&mut clx, 3)?, 1)?;
-        take(&mut clx, size as usize)?;
-    }
-    if take(&mut clx, 1)?[0] != 2 {
-        return None;
-    }
-    let size = long(take(&mut clx, 4)?, 0)? as usize;
-    let plc = take(&mut clx, size)?;
-    let count = size.checked_sub(4)? / 12;
-    // Pieces can share bytes. Together they are not longer than a real text can be.
-    if long(plc, 4 * count)? as usize > doc.len().saturating_mul(2) {
-        return None;
-    }
-    let piece = |i: usize| {
-        let len = long(plc, 4 * i + 4)?.checked_sub(long(plc, 4 * i)?)? as usize;
-        let fc = long(plc, 4 * (count + 1) + 8 * i + 2)? as usize;
-        Some(if fc & 0x4000_0000 == 0 {
-            (fc, len, 2)
+/// A stretch of the text whose characters follow each other in the stream.
+#[derive(Clone, Copy)]
+pub(super) struct Piece {
+    /// The position of its first character in the text, and where that stands in the stream.
+    pub cp: usize,
+    pub at: usize,
+    /// How many characters it holds, and how many bytes each of them takes.
+    pub len: usize,
+    pub width: usize,
+    prm: u16,
+}
+
+fn pieces(plc: &[u8], count: usize, text_len: usize) -> Option<Vec<Piece>> {
+    let mut pieces = Vec::new();
+    for i in 0..count {
+        let cp = long(plc, 4 * i)? as usize;
+        if cp >= text_len {
+            break;
+        }
+        let end = text_len.min(long(plc, 4 * i + 4)? as usize);
+        let place = 4 * (count + 1) + 8 * i;
+        let fc = long(plc, place + 2)? as usize;
+        let (at, width) = if fc & 0x4000_0000 != 0 {
+            ((fc & 0x3fff_ffff) / 2, 1)
         } else {
-            ((fc & 0x3fff_ffff) / 2, len, 1)
+            (fc, 2)
+        };
+        pieces.push(Piece {
+            cp,
+            at,
+            len: end.checked_sub(cp)?,
+            width,
+            prm: word(plc, place + 6)?,
+        });
+    }
+    Some(pieces)
+}
+
+/// The text of all stories, for the few places that must be found again.
+#[derive(Default)]
+pub(super) struct Text {
+    pub pieces: Vec<Piece>,
+    uses: Vec<u8>,
+}
+
+impl Text {
+    pub fn read(doc: &[u8], table: &[u8]) -> Option<Self> {
+        let text_len = Stories::read(doc, table)?.parts.last()?.1;
+        if text_len > doc.len().saturating_mul(2) {
+            return None;
+        }
+        let mut clx = part(doc, table, 0x1a2)?;
+        while clx.first() == Some(&1) {
+            let size = word(take(&mut clx, 3)?, 1)?;
+            take(&mut clx, size as usize)?;
+        }
+        if take(&mut clx, 1)?[0] != 2 {
+            return None;
+        }
+        let size = long(take(&mut clx, 4)?, 0)? as usize;
+        let plc = take(&mut clx, size)?;
+        let count = size.checked_sub(4)? / 12;
+        Some(Self {
+            pieces: pieces(plc, count, text_len)?,
+            uses: shared_bytes(plc, count, text_len, doc.len())?,
         })
-    };
-    (0..count).map(piece).collect()
+    }
+
+    fn find(&self, cp: usize) -> Option<(Piece, Range<usize>)> {
+        let i = self.pieces.partition_point(|p| p.cp + p.len <= cp);
+        let piece = *self.pieces.get(i).filter(|p| p.cp <= cp)?;
+        let at = piece.at + (cp - piece.cp) * piece.width;
+        Some((piece, at..at + piece.width))
+    }
+
+    /// The character at a position of the text.
+    pub fn unit(&self, doc: &[u8], cp: usize) -> Option<u16> {
+        match *doc.get(self.find(cp)?.1)? {
+            [byte] => Some(byte.into()),
+            ref bytes => word(bytes, 0),
+        }
+    }
+
+    /// Where the character at `cp` stands in the stream, if its bytes stand for no other as well.
+    pub fn alone(&self, doc: &[u8], cp: usize) -> Option<Range<usize>> {
+        let place = self.find(cp)?.1;
+        doc.get(place.clone())?;
+        let shared = !self.uses.is_empty() && self.uses.get(place.clone())?.contains(&2);
+        (!shared).then_some(place)
+    }
+
+    /// The characters at some positions of the text.
+    pub fn read_out(&self, doc: &[u8], range: Range<usize>) -> String {
+        let bytes = range.filter_map(|cp| doc.get(self.find(cp)?.1));
+        bytes
+            .map(|bytes| match bytes {
+                [_] => encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned(),
+                _ => String::from_utf16_lossy(&[word(bytes, 0).unwrap_or_default()]),
+            })
+            .collect()
+    }
+}
+
+/// Where the story of a part begins in the text, and how long it is.
+pub(super) fn story(doc: &[u8], part: Part) -> Option<(usize, usize)> {
+    let mut start = 0usize;
+    for (kind, ccp) in [
+        (Part::Body, 0x4c),
+        (Part::Footnote, 0x50),
+        (Part::Header, 0x54),
+        (Part::Comment, 0x5c),
+        (Part::Endnote, 0x60),
+    ] {
+        let len = long(doc, ccp)? as usize;
+        if kind == part {
+            return Some((start, len));
+        }
+        start = start.checked_add(len)?;
+    }
+    None
 }
 
 /// Expand resultless visible Word fields (`EQ` phonetic guides/equations and
@@ -1047,26 +1200,14 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
     modified
 }
 
-fn shared_bytes(plc: &[u8], pieces: usize, text_len: usize, len: usize) -> Option<Vec<u8>> {
-    if pieces < 2 {
+fn shared_bytes(plc: &[u8], count: usize, text_len: usize, len: usize) -> Option<Vec<u8>> {
+    if count < 2 {
         return Some(Vec::new());
     }
     let mut uses = vec![0u8; len];
-    for i in 0..pieces {
-        let start = long(plc, i * 4)? as usize;
-        if start >= text_len {
-            break;
-        }
-        let n = text_len
-            .min(long(plc, i * 4 + 4)? as usize)
-            .checked_sub(start)?;
-        let fc = long(plc, (pieces + 1) * 4 + i * 8 + 2)?;
-        let (at, width) = if fc & 0x40000000 != 0 {
-            ((fc as usize & 0x3fffffff) / 2, 1)
-        } else {
-            (fc as usize, 2)
-        };
-        for b in uses.get_mut(at..)?.get_mut(..n.checked_mul(width)?)? {
+    for piece in pieces(plc, count, text_len)? {
+        let size = piece.len.checked_mul(piece.width)?;
+        for b in uses.get_mut(piece.at..)?.get_mut(..size)? {
             *b = (*b + 1).min(2);
         }
     }

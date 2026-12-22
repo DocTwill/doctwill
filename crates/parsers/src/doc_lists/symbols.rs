@@ -3,11 +3,11 @@
 //! [MS-DOC] §2.6.1), and the shared reader shows the parenthesis. Most of these texts take one
 //! byte for a character, which has no room for the sign. So a control character stands in for it
 //! in the stream, and the sign takes its place in the finished document.
-use super::records::{Runs, part, pieces, take, word};
-use office_oxide::{
-    DocumentIR,
-    ir::{Element, InlineContent, List},
+use super::{
+    contents,
+    records::{Runs, Text, part, take, word},
 };
+use office_oxide::{DocumentIR, ir::InlineContent};
 
 /// Control characters that mean nothing in Word and that the shared reader hands on.
 const FREE: [u8; 13] = [
@@ -20,6 +20,21 @@ const UNKNOWN: char = char::REPLACEMENT_CHARACTER;
 #[derive(Default)]
 pub(super) struct Symbols(Vec<(char, char)>);
 
+/// The controls among `FREE` that the text does not hold.
+pub(super) fn free(doc: &[u8], text: &Text) -> Option<Vec<u8>> {
+    let mut used = [false; 32];
+    for piece in &text.pieces {
+        let bytes = piece.len.checked_mul(piece.width)?;
+        for unit in doc.get(piece.at..)?.get(..bytes)?.chunks(piece.width) {
+            if unit[0] < 32 && unit[1..].iter().all(|&byte| byte == 0) {
+                used[usize::from(unit[0])] = true;
+            }
+        }
+    }
+    let free = FREE.into_iter().filter(|&c| !used[usize::from(c)]);
+    Some(free.collect())
+}
+
 impl Symbols {
     /// Take the inserted characters of all stories out of the stream, after the hidden text went.
     /// `None` when there are none, or when the file cannot be read.
@@ -29,29 +44,22 @@ impl Symbols {
         let fonts = fonts(part(doc, table, 0x112)?);
         let mut runs = Runs::read(doc, part(doc, table, 0xfa)?, &[], false)?.0;
         runs.retain(|(_, _, run)| run.symbol.is_some());
-        let (mut places, mut used) = (Vec::new(), [false; 32]);
-        for (base, count, width) in pieces(doc, table)? {
-            let end = base.checked_add(count.checked_mul(width)?)?;
-            let text = doc.get(base..end)?;
-            for unit in text.chunks_exact(width) {
-                if unit[0] < 32 && unit[1..].iter().all(|&b| b == 0) {
-                    used[usize::from(unit[0])] = true;
-                }
-            }
+        let text = Text::read(doc, table)?;
+        let mut free = free(doc, &text)?;
+        let mut places = Vec::new();
+        for piece in &text.pieces {
+            let (base, width) = (piece.at, piece.width);
+            let end = base + piece.len * width;
             let first = runs.partition_point(|run| run.1 as usize <= base);
             for &(from, to, run) in &runs[first..] {
                 if from as usize >= end {
                     break;
                 }
-                let sign = run.symbol.map(|(font, code)| {
-                    let font = fonts.get(usize::from(font));
-                    sign(font.map_or("", String::as_str), code)
-                })?;
+                let sign = run.symbol.map(|(font, code)| sign(&fonts, font, code))?;
                 let from = (from as usize).saturating_sub(base).next_multiple_of(width);
-                let to = (to as usize).min(end) - base;
-                for at in (from..to).step_by(width) {
-                    if text.get(at..at + width) == Some(&[b'(', 0][..width]) {
-                        places.push((base + at, width, sign));
+                for at in (base + from..end.min(to as usize)).step_by(width) {
+                    if doc.get(at..at + width) == Some(&[b'(', 0][..width]) {
+                        places.push((at, width, sign));
                     }
                 }
             }
@@ -59,9 +67,6 @@ impl Symbols {
         if places.is_empty() {
             return None;
         }
-        let mut free: Vec<_> = (FREE.into_iter())
-            .filter(|&c| !used[usize::from(c)])
-            .collect();
         // This one stands in for all signs that the others leave no room for.
         let rest = free.pop()?;
         let mut symbols = Self::default();
@@ -98,73 +103,40 @@ impl Symbols {
             return;
         }
         let sign = |c| self.0.iter().find(|(stand, _)| *stand == c);
-        texts(ir, &mut |text| {
+        let show = |text: &mut String| {
             if text.contains(|c| sign(c).is_some()) {
                 let shown = text.chars().map(|c| sign(c).map_or(c, |(_, sign)| *sign));
                 *text = shown.collect();
             }
-        });
-    }
-}
-
-/// Call `f` with each text of a Word document.
-fn texts(ir: &mut DocumentIR, f: &mut impl FnMut(&mut String)) {
-    ir.metadata.title.iter_mut().for_each(&mut *f);
-    for section in &mut ir.sections {
-        section.title.iter_mut().for_each(&mut *f);
-        blocks(&mut section.elements, f);
-        let margins = [
-            &mut section.header,
-            &mut section.footer,
-            &mut section.first_page_header,
-            &mut section.first_page_footer,
-            &mut section.even_page_header,
-            &mut section.even_page_footer,
-        ];
-        for margin in margins.into_iter().flatten() {
-            blocks(&mut margin.content, f);
-        }
-    }
-}
-
-fn blocks(elements: &mut [Element], f: &mut impl FnMut(&mut String)) {
-    for element in elements {
-        match element {
-            Element::Heading(heading) => spans(&mut heading.content, f),
-            Element::Paragraph(paragraph) => spans(&mut paragraph.content, f),
-            Element::Table(table) => {
-                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
-                    blocks(&mut cell.content, f);
+        };
+        let mut paragraph = |content: &mut Vec<InlineContent>| {
+            for item in content {
+                if let InlineContent::Text(span) = item {
+                    show(&mut span.text);
                 }
             }
-            Element::List(list) => items(list, f),
-            Element::TextBox(frame) => blocks(&mut frame.content, f),
-            Element::Footnote(note) | Element::Endnote(note) => blocks(&mut note.content, f),
-            Element::CodeBlock(code) => f(&mut code.content),
-            _ => {}
-        }
-    }
-}
-
-fn items(list: &mut List, f: &mut impl FnMut(&mut String)) {
-    for item in &mut list.items {
-        blocks(&mut item.content, f);
-        if let Some(nested) = &mut item.nested {
-            items(nested, f);
-        }
-    }
-}
-
-fn spans(content: &mut [InlineContent], f: &mut impl FnMut(&mut String)) {
-    for item in content {
-        if let InlineContent::Text(span) = item {
-            f(&mut span.text);
+        };
+        ir.metadata.title.iter_mut().for_each(show);
+        for section in &mut ir.sections {
+            section.title.iter_mut().for_each(show);
+            contents(&mut section.elements, &mut paragraph);
+            let margins = [
+                &mut section.header,
+                &mut section.footer,
+                &mut section.first_page_header,
+                &mut section.first_page_footer,
+                &mut section.even_page_header,
+                &mut section.even_page_footer,
+            ];
+            for margin in margins.into_iter().flatten() {
+                contents(&mut margin.content, &mut paragraph);
+            }
         }
     }
 }
 
 /// The names in the font table ([MS-DOC] §2.9.286): 39 bytes of each entry come before its name.
-fn fonts(mut table: &[u8]) -> Vec<String> {
+pub(super) fn fonts(mut table: &[u8]) -> Vec<String> {
     let mut names = Vec::new();
     let count = take(&mut table, 4).and_then(|head| word(head, 0));
     for _ in 0..count.unwrap_or(0) {
@@ -181,15 +153,17 @@ fn fonts(mut table: &[u8]) -> Vec<String> {
     names
 }
 
-/// The character that `font` draws for a code. As in a DOCX file, a font without a table here
-/// keeps the code, except for the two signs that galleries take from any symbol font.
-fn sign(font: &str, code: u16) -> char {
+/// The character that the font with this number draws for a code. As in a DOCX file, a font
+/// without a table here keeps the code, except for the two signs that galleries take from any
+/// symbol font.
+pub(super) fn sign(fonts: &[String], font: u16, code: u16) -> char {
     // A control character would be a mark of the text, such as the end of a cell.
     let plain = |code: u16| char::from_u32(code.into()).filter(|c| !c.is_control());
     let byte = match code {
         0xf000..=0xf0ff => code as u8,
         _ => return plain(code).unwrap_or(UNKNOWN),
     };
+    let font = fonts.get(usize::from(font)).map_or("", String::as_str);
     let name = font.replace(char::is_whitespace, "").to_lowercase();
     let signs = match name.as_str() {
         "symbol" => &SYMBOL,
