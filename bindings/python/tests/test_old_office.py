@@ -4,6 +4,7 @@ import struct
 
 import doctwill
 import pytest
+from test_hidden_pictures import compound_file
 from test_word_6 import style, word_2, word_6
 
 ROWS = [["Part", "Count"], ["Bolt", 12], ["Nut", 3.5]]
@@ -112,6 +113,26 @@ def test_a_document_is_read_under_every_name(tmp_path, ending):
         assert "The bolts are in the shed." in passages
 
 
+@pytest.mark.parametrize(
+    ("data", "kind"),
+    [
+        (compound_file({"PP40": bytes(4096)}), "a PowerPoint 4 presentation"),
+        (compound_file({"StarCalcDocument": bytes(4096)}), "a StarCalc spreadsheet"),
+        (b"\xffWPC\x40\x01\0\0\x01\x0a" + bytes(600), "a WordPerfect document"),
+        (b"\xfe\x37\0\x1c" + bytes(600), "a Word 4 document for the Macintosh"),
+        (b"\x0b\xad\xde\xed\0\0\0\x03" + bytes(600), "a PowerPoint 3 presentation"),
+    ],
+)
+def test_a_file_of_another_program_says_what_it_is(tmp_path, data, kind):
+    for ending in ("doc", "xls", "ppt", "bin"):
+        path = tmp_path / f"old.{ending}"
+        path.write_bytes(data)
+        with pytest.raises(
+            doctwill.UnsupportedFormatError, match=f"old.{ending} is {kind}, which DocTwill does not read"
+        ):
+            doctwill.load(path)
+
+
 def test_text_under_the_name_of_an_office_file(tmp_path):
     prose = "The bolts are in the shed.\r\nThe nuts are on the shelf.\r\n"
     page = "<html><body><h1>Report</h1><p>The bolts are in the shed.</p></body></html>"
@@ -129,3 +150,12 @@ def test_text_under_the_name_of_an_office_file(tmp_path):
         path.write_bytes(japanese.encode("shift_jis"))
         doc, passages = texts(path)
         assert "ナットは棚の上にあります。" in doc.content and "ナットは棚の上にあります。" in passages
+
+
+def test_what_is_nothing_known_says_so(tmp_path):
+    path = tmp_path / "old.doc"
+    path.write_bytes(bytes(k * 197 % 256 for k in range(3000)))
+    with pytest.raises(
+        doctwill.DocumentError, match="old.doc is not a Word 97-2003 document .DOC., and its content"
+    ):
+        doctwill.load(path)

@@ -144,6 +144,13 @@ fn identify(
         ))),
         // The name's reader reports what is wrong with a damaged file best.
         Content::Binary | Content::Empty => match named {
+            Some(said) if content == Content::Binary && unknown(said, data) => {
+                Err(Error::Invalid(format!(
+                    "{} is not {}, and its content is in no format that DocTwill reads",
+                    file.as_deref().unwrap_or("the file"),
+                    describe(said)
+                )))
+            }
             Some(said) => Ok(plain(Some(said))),
             None if content == Content::Empty => Ok(plain(Some(Format::Txt))),
             None => Err(Error::Unsupported(match name.extension() {
@@ -181,6 +188,19 @@ fn textual(format: Format) -> bool {
         format,
         Txt | Md | Csv | Tsv | Json | Jsonl | Html | Xml | Eml | Rtf | Dxf
     )
+}
+
+/// Whether data under the name of an old Office format has nothing of one: neither a compound file
+/// nor the first number of a file from before those. What is left of a cut file is still told apart
+/// by its reader.
+fn unknown(said: Format, data: &[u8]) -> bool {
+    matches!(said, Format::Doc | Format::Xls | Format::Ppt | Format::Pps)
+        && data.len() >= 8
+        && !data.starts_with(b"\xd0\xcf\x11\xe0")
+        && !matches!(
+            u16_at(data, 0),
+            Some(0x0009 | 0x0209 | 0x0409 | 0x0809 | 0xa59b | 0xa5db)
+        )
 }
 
 /// Whether this is for the reader of RTF: with the start of its text, or with its words alone, as in
@@ -347,6 +367,9 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     if early_word(data) {
         return Content::Proven(Doc);
     }
+    if let Some(kind) = early(data) {
+        return Content::Foreign(kind);
+    }
     // A download can stop in the signature. When the name agrees,
     // the surviving prefix alone is no evidence of a plain text file.
     if data.len() < 8 && named.is_some_and(|format| fragment(format, data)) {
@@ -413,6 +436,10 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
     if named.is_some_and(textual) {
         return Content::Text;
     }
+    // The first line of StarWriter for DOS is text, so a name that says text keeps the file.
+    if data.starts_with(br".\\\ WRITER ") {
+        return Content::Foreign("a StarWriter document");
+    }
     if looks_like_text(&data[..data.len().min(SAMPLE)])
         || data.len() <= SAMPLE && filled(data).is_some_and(looks_like_text)
     {
@@ -437,6 +464,37 @@ fn early_word(data: &[u8]) -> bool {
         && matches!(u16_at(data, 2), Some(0x10..0x60))
         && matches!((place(0x18), place(0x1c)), (Some(start), Some(end))
             if (0x100..=end).contains(&start) && end <= data.len())
+}
+
+/// Office files from before the formats that are read here, and those of other office programs, by
+/// their first bytes.
+fn early(data: &[u8]) -> Option<&'static str> {
+    const STARTS: [(&[u8], &str); 12] = [
+        (b"\xed\xde\xad\x0b\x02\0", "a PowerPoint 2 presentation"),
+        (b"\xed\xde\xad\x0b\x03\0", "a PowerPoint 3 presentation"),
+        (b"\x0b\xad\xde\xed\0\0\0\x02", "a PowerPoint 2 presentation"),
+        (b"\x0b\xad\xde\xed\0\0\0\x03", "a PowerPoint 3 presentation"),
+        (b"\xfe\x32\0\0", "a Word 1 document for the Macintosh"),
+        (b"\xfe\x34\0\0", "a Word 3 document for the Macintosh"),
+        (b"\xfe\x37\0\x1c", "a Word 4 document for the Macintosh"),
+        (b"\xfe\x37\0\x23", "a Word 5 document for the Macintosh"),
+        (
+            b"\x31\xbe\0\0\0\xab",
+            "a Word for DOS or Windows Write document",
+        ),
+        (b"\x32\xbe\0\0\0\xab", "a Windows Write document"),
+        (b"\0\0\x02\0\x04\x04", "a Lotus 1-2-3 worksheet"),
+        (b"\0\0\x02\0\x06\x04", "a Lotus 1-2-3 worksheet"),
+    ];
+    if data.starts_with(b"\xffWPC") {
+        // Its other files are macros, dictionaries, pictures and the like.
+        return Some(match data.get(9) {
+            Some(10 | 44 | 45) => "a WordPerfect document",
+            _ => "a WordPerfect file",
+        });
+    }
+    let known = STARTS.iter().find(|(start, _)| data.starts_with(start));
+    known.map(|(_, kind)| *kind)
 }
 
 fn fragment(format: Format, data: &[u8]) -> bool {
@@ -676,9 +734,8 @@ fn zip(data: &[u8], named: Option<Format>) -> Content {
 
 /// The streams at the top of a compound file (OLE2) name its application.
 fn compound(data: &[u8]) -> Content {
-    let names = match root_streams(data) {
-        Some(names) => names,
-        None => return Content::Binary,
+    let Some((names, class)) = root_streams(data) else {
+        return Content::Binary;
     };
     let has = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
     if has("EncryptedPackage") {
@@ -690,8 +747,34 @@ fn compound(data: &[u8]) -> Content {
     if has("Workbook") || has("Book") {
         return Content::Proven(Format::Xls);
     }
-    if has("PowerPoint Document") {
+    // PowerPoint 95 can store a second copy for PowerPoint 97, in a storage of its own.
+    if has("PowerPoint Document") || has("PP97_DUALSTORAGE") {
         return Content::Proven(Format::Ppt);
+    }
+    // Programs from before Office 97 and beside it.
+    const OTHERS: [(&str, &str); 10] = [
+        ("PP40", "a PowerPoint 4 presentation"),
+        ("StarWriterDocument", "a StarWriter document"),
+        ("StarCalcDocument", "a StarCalc spreadsheet"),
+        ("StarDrawDocument", "a StarImpress or StarDraw document"),
+        ("StarDrawDocument3", "a StarImpress or StarDraw document"),
+        ("WksSSWorkBook", "a Works spreadsheet"),
+        ("MatOST", "a Works document"),
+        ("PerfectOffice_MAIN", "a WordPerfect Office document"),
+        ("Quill", "a Publisher document"),
+        ("VisioDocument", "a Visio drawing"),
+    ];
+    if let Some((_, kind)) = OTHERS.iter().find(|(name, _)| has(name)) {
+        return Content::Foreign(kind);
+    }
+    // The text of Works 3 to 6 lies in a stream of a common name. Its class names the program.
+    const WORKS: [[u8; 8]; 3] = [
+        [0x02, 0x13, 0x02, 0, 0, 0, 0, 0],
+        [0xc2, 0xdb, 0xcd, 0x28, 0xe2, 0x0a, 0xce, 0x11],
+        [0xb2, 0x5a, 0xa4, 0x0e, 0x0a, 0x9e, 0xd1, 0x11],
+    ];
+    if WORKS.contains(&class) {
+        return Content::Foreign("a Works document");
     }
     if names.iter().any(|n| n.starts_with("__substg1.0_")) || has("__properties_version1.0") {
         return Content::Foreign("an Outlook message (MSG)");
@@ -699,9 +782,9 @@ fn compound(data: &[u8]) -> Content {
     Content::Binary
 }
 
-/// Names of the root storage's children (MS-CFB 2.6), reading only the
-/// header, the FAT sectors on the directory chain and the directory itself.
-fn root_streams(data: &[u8]) -> Option<Vec<String>> {
+/// Names of the root storage's children (MS-CFB 2.6) and the first half of its class, reading only
+/// the header, the FAT sectors on the directory chain and the directory itself.
+fn root_streams(data: &[u8]) -> Option<(Vec<String>, [u8; 8])> {
     if u16_at(data, 0x1c)? != 0xfffe {
         return None;
     }
@@ -782,7 +865,7 @@ fn root_streams(data: &[u8]) -> Option<Vec<String>> {
         todo.push(u32_at(&item, 68)?);
         todo.push(u32_at(&item, 72)?);
     }
-    Some(names)
+    Some((names, root[80..88].try_into().ok()?))
 }
 
 /// Whether `data` begins with a UTF-32LE (`FF FE 00 00`) or UTF-32BE (`00 00 FE FF`)

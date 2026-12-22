@@ -491,6 +491,59 @@ fn old_office_files_without_a_container_are_told_by_their_content() {
     }
 }
 
+/// What Office programs wrote before the formats that are read here, and what others wrote.
+#[test]
+fn files_of_older_and_other_office_programs_say_what_they_are() {
+    let said = |data: &[u8], name: &str| route(Path::new(name), data).unwrap_err().to_string();
+    for (start, kind) in [
+        (
+            &b"\xed\xde\xad\x0b\x03\0\0\0"[..],
+            "a PowerPoint 3 presentation",
+        ),
+        (
+            b"\xfe\x37\0\x23\0\0\0\0",
+            "a Word 5 document for the Macintosh",
+        ),
+        (
+            b"\x31\xbe\0\0\0\xab\0\0",
+            "a Word for DOS or Windows Write document",
+        ),
+        (b"\xffWPC\x40\x01\0\0\x01\x0a", "a WordPerfect document"),
+        (b"\xffWPC\x10\0\0\0\x01\x16", "a WordPerfect file"),
+        (b".\\\\\\ WRITER 5 \\\\\\\r\n", "a StarWriter document"),
+    ] {
+        let data = [start, &[0; 200]].concat();
+        for name in ["old.doc", "old.ppt", "old.docx", "old", ""] {
+            assert!(
+                said(&data, name).contains(&format!(" is {kind}, which")),
+                "{kind}: {name}"
+            );
+        }
+    }
+    for (streams, kind) in [
+        (&["PP40", "Current User"][..], "a PowerPoint 4 presentation"),
+        (&["StarWriterDocument"], "a StarWriter document"),
+        (&["MatOST", "CONTENTS"], "a Works document"),
+    ] {
+        assert!(said(&compound(streams), "old.ppt").contains(&format!(" is {kind}, which")));
+    }
+    // PowerPoint 95 can hold a second copy for PowerPoint 97.
+    let both = compound(&["PP97_DUALSTORAGE", "PP40"]);
+    assert_eq!(
+        route(Path::new("old.doc"), &both).unwrap().format,
+        Format::Ppt
+    );
+    // Nothing that is known, under a name that promises something.
+    let noise: Vec<u8> = (0..999u32)
+        .map(|k| (k.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let said = said(&noise, "old.doc");
+    assert!(
+        said.contains("old.doc is not a Word 97-2003 document (DOC), and its content"),
+        "{said}"
+    );
+}
+
 /// Programs give the names of Office files to plain text, also to text from before Windows.
 #[test]
 fn text_under_an_old_office_name_is_read_as_text() {
