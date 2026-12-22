@@ -262,6 +262,12 @@ def test_merged_names(tmp_path):
             ["||", "|Morning|Evening", "Anna|yes|no", "Bela|no|yes", "Carl|yes|yes"],
             [1, 2],
         ),
+        # Questions over the columns of their answers, each beside a number that reaches down over both.
+        (
+            {"A1:A3": "1.", "A4:A6": "2.", "B1:C1": "Why paint the sheds?", "B4:C4": "Who counts the ropes?"},
+            ["||", "|a|When they are dry", "|b|Before the frost", "||", "|a|Anna", "|b|Bela"],
+            [],
+        ),
         # Names above the values beside a label. No name beside it is divided below it.
         (
             {"A1:A4": "Ramp-up"},
@@ -283,6 +289,7 @@ def test_a_label_merged_down_over_a_group_is_no_name(tmp_path, labels, rows, hea
             sheet.merge_range(place, text)
     (table,) = doctwill.load(path).tables
     assert table["header_rows"] == header, table
+
 
 @pytest.mark.parametrize("below", ["Loss", "Loss and delay"])
 def test_names_are_as_deep_as_the_label_at_their_left(tmp_path, below):

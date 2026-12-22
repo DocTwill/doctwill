@@ -453,8 +453,16 @@ impl<'a> Lines<'a> {
         (cell.column == 0 && cell.top == row && cell.bottom > row).then_some(cell.bottom)
     }
 
-    /// Whether a name over several columns in one of these rows stands above several cells of the next row.
+    /// Whether a name over several columns in one of these rows stands above several cells of the next row. The label
+    /// at the left ends in the row behind them. Where the next one reaches down too, beside a text over the same
+    /// columns, these texts are no names: each is a question above its answers.
     fn divided(&self, mut rows: Range<usize>) -> bool {
+        let next = rows.end + 1;
+        let others = self.tall(next).map_or_else(Vec::new, |_| self.own(next));
+        let again = |group: &Cell| {
+            let mut others = others.iter();
+            others.any(|cell| (cell.column, cell.right) == (group.column, group.right))
+        };
         rows.any(|row| {
             let own = self.own(row);
             let mut groups = (own.iter())
@@ -462,7 +470,7 @@ impl<'a> Lines<'a> {
             let below = self.own(row + 1);
             groups.any(|group| {
                 let inside = |cell: &&&Cell| (group.column..=group.right).contains(&cell.column);
-                below.iter().filter(inside).count() > 1
+                !again(group) && below.iter().filter(inside).count() > 1
             })
         })
     }
