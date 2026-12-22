@@ -168,8 +168,13 @@ struct Words {
 }
 
 impl Words {
+    /// English Metric Units in a hundredth of a point.
+    const POINT: f64 = 127.0;
+    /// How far the next line is, in sizes of its letters.
+    const LINE: f64 = 1.2;
+
     /// Count them in the markup of a shape. `usual` is the size of letters that nothing else is said of, in
-    /// hundredths of a point. The rows of a table are at least one line high.
+    /// hundredths of a point. The rows of a table are at least one line high, and as high as they say.
     fn count(shape: &str, usual: f64) -> Self {
         let mut tags = Tags::new(shape, false);
         let (mut words, mut table) = (Self::default(), 0.0);
@@ -187,7 +192,12 @@ impl Words {
                         let wrap = tag.try_get_attribute("wrap").ok().flatten();
                         words.open = wrap.is_some_and(|wrap| &*wrap.value == "none");
                     }
-                    "tr" => table += 1.0,
+                    "tr" => {
+                        let own = tag.try_get_attribute("h").ok().flatten();
+                        let own = own.and_then(|own| own.value.trim().parse::<f64>().ok());
+                        let lines = own.unwrap_or(0.0) / (usual * Self::POINT * Self::LINE);
+                        table += lines.max(1.0);
+                    }
                     "p" | "br" => fresh = true,
                     "r" | "fld" => size = usual,
                     "rPr" => {
@@ -224,14 +234,12 @@ impl Words {
 
     /// The width and the height that they need in a frame of this width.
     fn room(&self, width: f64) -> [f64; 2] {
-        /// English Metric Units in a hundredth of a point.
-        const POINT: f64 = 127.0;
-        let size = 2.0 * self.long / self.letters.max(1.0) * POINT;
-        let long = self.long * POINT;
+        let line = 2.0 * self.long / self.letters.max(1.0) * Self::POINT * Self::LINE;
+        let long = self.long * Self::POINT;
         let rows = self.rows.max(1.0);
         match self.open {
-            true => [long / rows, rows * size * 1.2],
-            false => [0.0, rows.max(long / width.max(1.0)) * size * 1.2],
+            true => [long / rows, rows * line],
+            false => [0.0, rows.max(long / width.max(1.0)) * line],
         }
     }
 }
@@ -672,15 +680,18 @@ impl<'a> Scene<'a> {
             covers.sort_by_key(|(at, spot)| Reverse((spot.area() as u128, *at)));
             covers.truncate(COVERS);
         }
-        // A picture is opened when it lies on words, and once.
+        // A picture is opened when it lies on words or on a table, and once.
         let mut solid = vec![None; covers.len()];
         for (at, spot) in spots.iter().enumerate() {
-            let (Some(spot), true) = (spot, still(at) && !gone[at] && shapes[at].filled) else {
+            let says = shapes[at].filled || shapes[at].kind == Kind::Other;
+            let (Some(spot), true) = (spot, still(at) && !gone[at] && says) else {
                 continue;
             };
             let mut words = None;
+            // The picture of an embedded object stands in its frame.
             gone[at] = covers.iter().zip(&mut solid).any(|((over, cover), solid)| {
                 *over > at
+                    && shapes[*over].owner != Some(at)
                     && spot.under(cover) >= WHOLE
                     && words.get_or_insert_with(|| reach(at, spot)).under(cover) >= WHOLE
                     && *solid.get_or_insert_with(|| self.hides(package, &shapes[*over]))
