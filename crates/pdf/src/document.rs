@@ -579,6 +579,10 @@ impl PendingSpans {
     }
 }
 
+/// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
+/// up to twelve ahead of the one that is needed, and ask for each again.
+const KEPT_PAGES: usize = 16;
+
 /// The marked content of each page, in the order of the structure tree.
 type StructureContent = HashMap<u32, Vec<crate::structure::OrderedContent>>;
 
@@ -1511,8 +1515,8 @@ impl PdfDocument {
             )),
             page_content_cache: Mutex::new(crate::cache::PageContents::new()),
             earlier_contents: Mutex::default(),
-            page_spans_cache: Mutex::new(BoundedEntryCache::new(8)),
-            page_chars_cache: Mutex::new(BoundedEntryCache::new(8)),
+            page_spans_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
+            page_chars_cache: Mutex::new(BoundedEntryCache::new(KEPT_PAGES)),
             reuse_header_spans: false,
             pending_spans: Mutex::default(),
             running_artifact_signatures: Mutex::new(None),
