@@ -7,7 +7,8 @@
   A heading opens a section that runs to the next heading of the same or a higher level, or to
   the end of its place. Tables keep their rows and cells; a cell names its column, its A1 address
   when it lies on a sheet, its spans and, on sheets, its formula. Text taken from a drawing is an
-  object with its entity, layer and handle. Inline text marks are strong, em, code, link, sup, sub and br.
+  object with its entity, layer and handle. Inline text marks are strong, em, del, code, link, sup, sub
+  and br.
   Picture OCR and recording readings follow the warnings, as in the JSON's readings.
   Text from either has a reading attribute with the index of its reading.
   Characters that XML 1.0 forbids are written as U+FFFD.
@@ -244,6 +245,7 @@
     <xs:choice>
       <xs:element name="strong" type="span"/>
       <xs:element name="em" type="span"/>
+      <xs:element name="del" type="span"/>
       <xs:element name="code" type="xs:string"/>
       <xs:element name="link" type="link"/>
       <xs:element name="sup" type="span"/>

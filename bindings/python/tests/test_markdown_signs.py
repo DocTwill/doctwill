@@ -210,6 +210,20 @@ def test_a_merged_table_has_the_signs_of_the_file_in_every_way_out():
         assert [html.unescape(cell) for cell in cells[1::2]] == texts
 
 
+def test_struck_text_is_struck_in_every_way_out():
+    fee = run("Fee ") + run("$40", "<w:strike/>") + run(" $35, 10~12 ~~ or so")
+    data = word(paragraph(fee))
+
+    def shown(to):
+        return doctwill.convert(named("fee.docx", data), to=to)
+
+    assert "Fee ~~$40~~ $35, 10~12 ~~ or so" in shown("markdown")
+    for to in ("html", "xml"):
+        assert "<p>Fee <del>$40</del> $35, 10~12 ~~ or so</p>" in shown(to)
+    # Without its signs the old price would be one more price.
+    assert "Fee ~~$40~~ $35, 10~12 ~~ or so" in shown("text")
+
+
 def test_plain_text_has_the_numbers_as_they_were_typed():
     lines = ["12) twelve", "13) thirteen", "007. seven", "- - -x"]
     data = word("".join(map(paragraph, lines)))

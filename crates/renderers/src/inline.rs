@@ -16,6 +16,8 @@ pub enum Span<'a> {
     Text(Cow<'a, str>),
     Strong(Vec<Span<'a>>),
     Emphasis(Vec<Span<'a>>),
+    /// Text that is crossed out, `~~old~~`.
+    Struck(Vec<Span<'a>>),
     Code(Cow<'a, str>),
     Link {
         href: Cow<'a, str>,
@@ -118,6 +120,7 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
             Span::Code(t) => Span::Code(Cow::Owned(t.into_owned())),
             Span::Strong(inner) => Span::Strong(owned(inner)),
             Span::Emphasis(inner) => Span::Emphasis(owned(inner)),
+            Span::Struck(inner) => Span::Struck(owned(inner)),
             Span::Link { href, text } => Span::Link {
                 href: Cow::Owned(href.into_owned()),
                 text: owned(text),
@@ -136,7 +139,8 @@ pub fn owned(spans: Vec<Span<'_>>) -> Vec<Span<'static>> {
 }
 
 /// The characters a reader sees, without the signs of Markdown. Raised and lowered text has its plain
-/// form, as `10³` would read `103` without its tags.
+/// form, as `10³` would read `103` without its tags. Struck text keeps its signs, because `~~40~~ 35`
+/// would read as two prices without them.
 pub fn plain(spans: &[Span<'_>]) -> String {
     let mut out = String::new();
     flat(spans, &mut out);
@@ -151,6 +155,11 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
         match span {
             Span::Text(t) | Span::Code(t) => out.push_str(t),
             Span::Strong(inner) | Span::Emphasis(inner) => flat(inner, out),
+            Span::Struck(inner) => {
+                out.push_str("~~");
+                flat(inner, out);
+                out.push_str("~~");
+            }
             Span::Script { raised, text } => {
                 let [open, close] = match raised {
                     true => Script::Raised.marks(),
@@ -193,7 +202,7 @@ enum Piece<'a> {
     Row(Row),
 }
 
-/// A row of stars, or an underscore.
+/// A row of stars, an underscore, or two tildes.
 struct Row {
     /// The signs that have found no partner.
     at: usize,
@@ -329,7 +338,7 @@ impl<'a> Parser<'a> {
         while at < end {
             let b = bytes[at];
             match b {
-                b'\\' | b'`' | b'*' | b'_' | b'!' if self.cell => at += 1,
+                b'\\' | b'`' | b'*' | b'_' | b'~' | b'!' if self.cell => at += 1,
                 b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
                     flush(&mut out, plain_from, at);
                     add(&mut out, Span::Text(Cow::Borrowed(&text[at + 1..at + 2])));
@@ -364,10 +373,15 @@ impl<'a> Parser<'a> {
                         None => at = open_end.min(end),
                     }
                 }
-                b'*' | b'_' if depth < DEPTH => {
+                b'*' | b'_' | b'~' if depth < DEPTH => {
                     let size = bytes[at..end].iter().take_while(|&&c| c == b).count();
-                    // No reader writes `__`: a row of them is a place to fill in.
-                    if b == b'*' || size == 1 {
+                    let marks = match b {
+                        b'*' => true,
+                        // No reader writes `__`: a row of them is a place to fill in.
+                        b'_' => size == 1,
+                        _ => size == 2,
+                    };
+                    if marks {
                         flush(&mut out, plain_from, at);
                         out.push(Piece::Row(Row::new(&text[start..end], at - start, size)));
                         plain_from = at + size;
@@ -516,17 +530,21 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Pairs the rows of stars and underscores. One that finds no partner is text.
+/// Pairs the rows of stars, underscores and tildes. One that finds no partner is text.
 fn emphasis<'a>(text: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Span<'a>> {
     let mut out: Vec<Piece<'a>> = Vec::with_capacity(pieces.len());
     // Where the rows stand that can open.
-    let mut open: [Vec<usize>; 2] = Default::default();
+    let mut open: [Vec<usize>; 3] = Default::default();
     for piece in pieces {
         let Piece::Row(mut row) = piece else {
             out.push(piece);
             continue;
         };
-        let kind = usize::from(row.sign == b'_');
+        let kind = match row.sign {
+            b'*' => 0,
+            b'_' => 1,
+            _ => 2,
+        };
         while row.close && row.left > 0 {
             let partner = |at: &usize| matches!(&out[*at], Piece::Row(other) if other.pairs(&row));
             let Some(back) = open[kind].iter().rev().take(64).position(partner) else {
@@ -562,6 +580,7 @@ fn emphasis<'a>(text: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Span<'a>> {
                 _ => open[kind].push(at),
             }
             let span = match width {
+                _ if row.sign == b'~' => Span::Struck(inner),
                 1 => Span::Emphasis(inner),
                 2 => Span::Strong(inner),
                 _ => Span::Strong(vec![Span::Emphasis(inner)]),
@@ -727,6 +746,11 @@ mod tests {
         );
         assert_eq!(flat("price (in USD) [note]"), "price (in USD) [note]");
         assert_eq!(flat("m<sup>2</sup> and H<sub>2</sub>O"), "m² and H₂O");
+        // Without its signs the old price would be one more price.
+        assert_eq!(
+            flat("~~**40**~~ 35, 10~12 ~~~x~~~"),
+            "~~40~~ 35, 10~12 ~~~x~~~"
+        );
         assert_eq!(
             flat("10<sup>**3**</sup>, the 7<sup>th</sup>"),
             "10³, the 7th"

@@ -63,6 +63,8 @@ In Markdown a sign of the file that a reader would take for a mark has a backsla
 
 Raised and lowered text has tags in Markdown, HTML and XML and in passages: `10<sup>3</sup>`, `H<sub>2</sub>O`. Plain text has the signs of Unicode, `10³` and `H₂O`, or `x^(ab)` and `y_(max)` where there are none. The search text of a passage has `10^3` and `H2O`.
 
+Text that is crossed out is `<del>` in HTML and XML. In Markdown, passages and plain text it is `~~40~~ 35`, because without the signs both prices would read as valid.
+
 XML turns on workbook formulas. JSON also turns on structured table cells and workflow facts. Plain text, HTML and XML render the Markdown's words in order, removing layout marks such as heading hashes and table pipes. Plain text displays `A & B`. HTML and XML escape it in their markup. Links, code languages and ordered-list numbers can be represented in HTML and XML attributes. Plain text writes a link target after its label, as in `text (https://...)`, when the label does not already show it. Adjacent links to one target name it once.
 
 ## Chunks
@@ -218,7 +220,7 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
 | `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
-| `strong`, `em`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
+| `strong`, `em`, `del`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
 
 `heading`, `p`, `object`, `list`, `table`, `pre` and `figure` can have a `reading` attribute. It gives the zero-based index of the OCR or recording reading behind the text.
 
