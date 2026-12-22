@@ -6,7 +6,7 @@ use super::compose::{bullet, displayed};
 use super::{clean_key, contents, paint, pdf_evidence, pdf_numbers};
 use doctwill_core::is_currency;
 use doctwill_pdf::{
-    layout::TextSpan,
+    layout::{TextSpan, had_room, line_runs_on},
     pipeline::converters::{entry, listed},
 };
 use std::collections::{HashMap, HashSet};
@@ -434,10 +434,13 @@ fn wrapped(lines: Vec<Line<'_>>) -> Vec<Line<'_>> {
             if wrap || (right >= prev.em * 0.45 && n + line.cells.len() <= 48) {
                 prev.digits |= line.digits;
                 if wrap {
+                    let room = (next.ink.1 - c.ink.1) / prev.em;
                     c.end = c.end.max(next.end);
                     c.ink = (c.ink.0.min(next.ink.0), c.ink.1.max(next.ink.1));
                     c.runs.clear();
-                    c.text.push(' ');
+                    if !line_runs_on(&c.text, &next.text) || had_room(&next.text, room) {
+                        c.text.push(' ');
+                    }
                     c.text.push_str(&next.text);
                 } else {
                     prev.cells.append(&mut line.cells);
