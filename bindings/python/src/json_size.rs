@@ -23,21 +23,31 @@ pub(super) fn _json(value: &Bound<'_, PyAny>) -> Option<String> {
     Some(out)
 }
 
-pub(super) fn write(value: &Bound<'_, PyAny>, out: &mut String, depth: usize) -> Option<()> {
+/// A packet as [_json] writes it. A finished passage is a dictionary of a class of its own.
+pub(super) fn packet(dict: &Bound<'_, PyDict>, out: &mut String) -> Option<()> {
+    entries(dict, out, 0)
+}
+
+fn entries(dict: &Bound<'_, PyDict>, out: &mut String, depth: usize) -> Option<()> {
+    out.push('{');
+    for (at, (key, value)) in dict.iter().enumerate() {
+        out.push_str(if at == 0 { "" } else { "," });
+        quote(key.cast_exact().ok()?, out)?;
+        out.push(':');
+        write(&value, out, depth + 1)?;
+    }
+    out.push('}');
+    Some(())
+}
+
+fn write(value: &Bound<'_, PyAny>, out: &mut String, depth: usize) -> Option<()> {
     if depth > 32 {
         return None;
     }
     if let Ok(text) = value.cast_exact::<PyString>() {
         quote(text, out)?;
     } else if let Ok(dict) = value.cast_exact::<PyDict>() {
-        out.push('{');
-        for (at, (key, value)) in dict.iter().enumerate() {
-            out.push_str(if at == 0 { "" } else { "," });
-            quote(key.cast_exact().ok()?, out)?;
-            out.push(':');
-            write(&value, out, depth + 1)?;
-        }
-        out.push('}');
+        entries(dict, out, depth)?;
     } else if let Ok(list) = value.cast_exact::<PyList>() {
         out.push('[');
         for (at, item) in list.iter().enumerate() {

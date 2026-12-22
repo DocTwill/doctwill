@@ -1533,10 +1533,21 @@ pub(crate) fn xml(out: &mut Builder, text: &str, raw: Option<&[u8]>) -> Result<(
         }
         return crate::xml_salvage::document(out, text, raw, error, limit, svg);
     }
-    // Never stack repairs. The whole document must be well-formed afterwards.
-    let undefined = matches!(error, roxmltree::Error::UnknownEntityReference(..));
+    // An ampersand that begins no reference stands for itself. This loses nothing, so names of
+    // characters may be read after it.
+    let mut undefined = matches!(error, roxmltree::Error::UnknownEntityReference(..));
+    let mut escaped = None;
+    if matches!(error, roxmltree::Error::MalformedEntityReference(..)) {
+        escaped = crate::office::ampersands(text);
+        match escaped.as_deref().map(|xml| (xml, parse(xml, limit))) {
+            Some((xml, Ok(document))) => return write(out, xml, &document),
+            Some((_, Err(roxmltree::Error::UnknownEntityReference(..)))) => undefined = true,
+            _ => {}
+        }
+    }
+    // Never stack other repairs. The whole document must be well-formed afterwards.
     let repaired = if undefined {
-        xhtml::entities(text)
+        xhtml::entities(escaped.as_deref().unwrap_or(text))
     } else {
         repair_quoted_names(text, limit)
     };

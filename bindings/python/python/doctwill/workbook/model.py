@@ -379,7 +379,8 @@ class Workbook:
 
     Fields:
 
-    * ``format``: ``xlsx``, ``xlsm``, ``xls``, ``csv`` or ``tsv``.
+    * ``format``: ``xlsx``, ``xlsm``, ``xls``, ``csv`` or ``tsv``. For a file named ``.xls`` that is something
+      else also ``xml`` (Excel 2003 XML), ``html``, ``eml`` (a web archive), ``txt`` or ``md``.
     * ``sheets``: every sheet, in workbook order.
     * ``schema_version``: :data:`WORKBOOK_SCHEMA_VERSION`.
     """
