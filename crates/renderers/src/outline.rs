@@ -1064,9 +1064,11 @@ fn row_texts(text: &str) -> Vec<Written<'_>> {
     if let Some(at) = text.find("<tr>") {
         return vec![Written::Html(html_cells(&text[at + 4..]))];
     }
-    text.split('\n')
+    // The Markdown grid style has a line about the merged cells above them.
+    let lines = text.split('\n').filter(|line| line.contains('|'));
+    lines
         .enumerate()
-        .filter(|(at, line)| line.contains('|') && !(*at == 1 && is_separator(line)))
+        .filter(|(at, line)| *at != 1 || !is_separator(line))
         .map(|(_, line)| Written::Pipes(pipe_fields(line)))
         .collect()
 }

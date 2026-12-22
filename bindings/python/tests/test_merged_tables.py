@@ -165,3 +165,16 @@ def test_oversized_pipe_label_does_not_break_other_merged_tables():
     assert parts[0] == "R1C1:R1C2=SKU"
     assert "qty" in "".join(parts)
     assert sum(t.count("x") for t in parts) == 110
+
+
+def rows_of(page):
+    rows = re.findall(r"<tr>(.*?)</tr>", page, re.DOTALL)
+    return [re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.DOTALL) for row in rows]
+
+
+def test_the_rule_of_a_grid_is_no_row():
+    page = b'<table><tr><td colspan="2">Ways</td></tr><tr><td>-</td><td>---</td></tr></table>'
+    for style in ("markdown_grid", "minimal_html"):
+        doc = doctwill.load_bytes("ways.html", page, table_style=style)
+        assert rows_of(doc.render("html")) == [["Ways"], ["-", "---"]]
+        assert doc.render("text") == "Ways\n-\t---\n"
