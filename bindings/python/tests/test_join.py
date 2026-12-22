@@ -39,6 +39,45 @@ def test_sections_and_pages_join_and_a_repeated_heading_is_not_repeated():
     assert [c.index for c in parts] == [0, 1]
 
 
+def evenings(kind="normal", text="Pensions for the self-employed."):
+    """A programme in which two evenings have the same title, each below its date."""
+    graph = DocumentGraph("programme.pdf", "d")
+    main = graph.add("heading", "Programme", {"page": 1}, level=1)
+    talk = graph.add("heading", "Evening with a talk", {"page": 1}, main, level=2)
+    graph.add("normal", "Staying well in a loud world.", {"page": 1}, talk)
+    graph.add("heading", "14 October", {"page": 1}, talk, level=3)
+    talk = graph.add("heading", "Evening with a talk", {"page": 1}, main, level=2)
+    graph.add(kind, text, {"page": 1}, talk)
+    return graph
+
+
+def test_a_heading_with_the_same_words_stands_again_behind_another_heading():
+    talk = "## Programme › Evening with a talk"
+    text = f"{talk}\nStaying well in a loud world.\n### 14 October\n{talk}\nPensions for the self-employed."
+    (whole,) = evenings().chunks(400, pack_neighbors=True)
+    assert whole.text == text
+    # The date goes with the evening below it where the text of both does not fit.
+    first, second = evenings().chunks(len(text) - 1, pack_neighbors=True)
+    assert first.text == f"{talk}\nStaying well in a loud world."
+    assert second.text == f"{talk}\n### 14 October\n{talk}\nPensions for the self-employed."
+
+
+def test_a_table_below_a_heading_with_the_same_words_keeps_it():
+    talk, table = "## Programme › Evening with a talk", "| Seat | Price |\n| --- | --- |\n| Hall | 12 |"
+    (shared,) = evenings("table", table).chunks(400, measure=count_tokens, pack_neighbors=True)
+    assert shared.text == f"{talk}\nStaying well in a loud world.\n### 14 October\n{talk}\n{table}"
+    assert shared.text[slice(*shared.places["d:b6"])] == table
+
+
+def test_headings_of_one_section_without_text_stand_below_its_line_once():
+    graph = DocumentGraph("results.pdf", "d")
+    main = graph.add("heading", "Results", {"page": 1}, level=1)
+    for page, name in enumerate(("Juniors", "Seniors", "Veterans"), 1):
+        graph.add("heading", name, {"page": page}, main, level=2)
+    (whole,) = graph.chunks(400, pack_neighbors=True)
+    assert whole.text == "# Results\n## Juniors\n## Seniors\n## Veterans"
+
+
 def test_slides_join_and_records_keep_their_own_passages():
     graph = DocumentGraph("deck.pptx", "d")
     graph.add("text", "Agenda", {"slide": 1})

@@ -1378,6 +1378,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<worksheet::DelimitedReader>()?;
     m.add_function(wrap_pyfunction!(worksheet::read_biff, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::xls_package, m)?)?;
+    m.add_function(wrap_pyfunction!(worksheet::text_package, m)?)?;
     m.add_function(wrap_pyfunction!(worksheet::unseen, m)?)?;
     m.add_class::<PyDocument>()?;
     m.add_class::<PyRows>()?;
