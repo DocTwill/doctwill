@@ -160,8 +160,7 @@ def test_packet_without_room_for_index_text_gets_the_same_view():
     assert packet.layers[0]["text"] == index
 
 
-def test_the_index_of_merged_cells_has_their_names_and_values_only(tmp_path):
-    """An address tells where a cell stands. No question asks for it, and a reader of the hit still gets it."""
+def test_the_index_of_a_word_table_with_merged_cells_has_its_names_and_words_only(tmp_path):
     docx = pytest.importorskip("docx")
     document = docx.Document()
     rows = [
@@ -178,15 +177,21 @@ def test_the_index_of_merged_cells_has_their_names_and_values_only(tmp_path):
     document.save(tmp_path / "site.docx")
     (packet,) = ingest(tmp_path / "site.docx").chunks
     assert packet["text"].split("\n") == [
-        "R1C1=Item | R1C2=Place | R1C3=Load",
-        "R2C1:R2C3=Northern depots",
-        "Item R3C1=Pump | Place R3C2=hall | yard | Load R3C3=44",
-        "Item R4C1=Valve | Load R4C3=9",
+        "| Item | Place | Load |",
+        "| --- | --- | --- |",
+        "| Northern depots |",
+        "| Pump | hall \\| yard | 44 |",
+        "| Valve |  | 9 |",
     ]
-    said = "Item  Place  Load\nNorthern depots\nItem Pump  Place hall | yard  Load 44\nItem Valve  Load 9"
+    said = "Item  Place  Load\nNorthern depots\nPump  hall | yard\nValve"
     ((index, _),) = IngestedDocument("a", "ok", chunks=[packet]).records()
     assert index == said and [unit["text"] for unit in packet.units] == [said]
     assert packet.units[0]["excerpt"] == packet["text"]
+    # The layout graph of the same file tells where each cell stands.
+    chunk = next(
+        chunk for chunk in doctwill.read_layout(tmp_path / "site.docx").chunks() if "Pump" in chunk.text
+    )
+    assert "Item R3C1=Pump | Place R3C2=hall | yard | Load R3C3=44" in chunk.text.split("\n")
 
 
 def test_merged_cells_keep_their_address(tmp_path):

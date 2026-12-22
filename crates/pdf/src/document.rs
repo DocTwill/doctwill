@@ -16285,13 +16285,25 @@ impl PdfDocument {
                 if trimmed.is_empty() {
                     continue;
                 }
-                if !Self::in_chrome_band(&s.bbox, page_width, page_height, vertical) {
-                    continue;
-                }
+                let margin = Self::in_chrome_band(&s.bbox, page_width, page_height, vertical);
+                // Modified by DocTwill: a line that the file tags as
+                // pagination can stand anywhere on the page.
+                let said = matches!(
+                    s.artifact_type,
+                    Some(crate::extractors::text::ArtifactType::Pagination(_))
+                );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
-                if !vertical && s.rotation_degrees == 0.0 && finite && band[pi].len() < BAND_RUNS {
+                if (margin || said)
+                    && !vertical
+                    && s.rotation_degrees == 0.0
+                    && finite
+                    && band[pi].len() < BAND_RUNS
+                {
                     band[pi].push((s.bbox, trimmed.to_string()));
+                }
+                if !margin {
+                    continue;
                 }
                 let sig = Self::normalize_artifact_signature(trimmed);
                 if sig.is_empty() || sig.chars().count() < 2 {
@@ -16388,10 +16400,11 @@ impl PdfDocument {
     }
 
     /// Modified by DocTwill: the horizontal runs in the top and bottom bands
-    /// of each page, with their boxes, as the running header pass read them
-    /// before any later step. `None` until that pass has run, which it does
-    /// when the first page of a document with two or more pages is read; an
-    /// empty list for a document of one page.
+    /// of each page, and those that the file tags as pagination, with their
+    /// boxes, as the running header pass read them before any later step.
+    /// `None` until that pass has run, which it does when the first page of a
+    /// document with two or more pages is read; an empty list for a document
+    /// of one page.
     pub fn band_runs(&self) -> Option<BandRuns> {
         self.running_band.lock_or_recover().clone()
     }

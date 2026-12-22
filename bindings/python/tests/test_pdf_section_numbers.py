@@ -67,6 +67,7 @@ def test_values_dates_and_steps_are_no_headings(tmp_path):
         ("0.7 ISO", 24, False),
         ("1 Sam. 16: 14 - end", 24, False),
         ("1. Open the lid.", 16, False),
+        ("1. Taulukko", 16, False),
         ("7.1 The Supplier shall deliver the goods in good order;", 12, True),
     ]
     assert headings(page_of(tmp_path / "values.pdf", lines)) == []
