@@ -63,6 +63,37 @@ fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
     })
 }
 
+/// The words that the cells of a table hold, from the top of the page down.
+///
+/// Modified by DocTwill: several cells can share the words of one run, such as the values of a row
+/// that a producer paints at once.
+struct CellWords<'a>(Vec<&'a TextSpan>);
+
+impl<'a> CellWords<'a> {
+    fn of(table: &'a Table) -> Self {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        let mut words: Vec<_> = cells.flat_map(|cell| &cell.spans).collect();
+        words.sort_by(|a, b| b.bbox.center().y.total_cmp(&a.bbox.center().y));
+        Self(words)
+    }
+
+    /// Whether every letter of a run is in a cell, at its place on the page.
+    fn hold(&self, run: &TextSpan) -> bool {
+        let b = run.bbox;
+        let from = (self.0).partition_point(|word| word.bbox.center().y > b.y + b.height);
+        let line = self.0[from..]
+            .iter()
+            .take_while(|word| word.bbox.center().y >= b.y);
+        let mut words: Vec<_> = line
+            .filter(|word| b.contains_point(&word.bbox.center()))
+            .collect();
+        words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        let letters = |text: &'a str| text.chars().filter(|c| !c.is_whitespace());
+        let run = run.text.chars().filter(|c| !c.is_whitespace());
+        run.eq(words.iter().flat_map(|word| letters(&word.text)))
+    }
+}
+
 #[test]
 fn the_same_label_elsewhere_cannot_supply_a_missing_row() {
     use crate::geometry::Rect;
@@ -2223,6 +2254,10 @@ impl MarkdownOutputConverter {
                     !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
                 })
                 .collect();
+            if !orphans.is_empty() {
+                let words = CellWords::of(&tables[table_idx]);
+                orphans.retain(|s| !words.hold(&s.span));
+            }
             if !orphans.is_empty()
                 && !complete_rows(
                     &tables[table_idx],

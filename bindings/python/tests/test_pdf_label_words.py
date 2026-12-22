@@ -83,3 +83,12 @@ def test_the_lines_of_addresses_are_no_table(tmp_path, font):
     content = page(tmp_path / "a.pdf", [[line] for line in lines], font=font)
     assert tables(content) == []
     assert all(line in content for line in lines)
+
+
+def test_a_run_that_several_cells_share_is_not_repeated_below_the_table(tmp_path):
+    rows = numbers(TOWNS)
+    content = page(tmp_path / "a.pdf", rows, joined=(2, 3, 5))
+    assert tables(content) == [rows]
+    for row in rows:
+        for value in row:
+            assert content.count(value) == 1
