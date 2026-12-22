@@ -55,6 +55,10 @@ const OVERLAP: f32 = 0.15;
 /// Letters further apart than this many font sizes stand in different columns
 /// or cells; the text keeps what the layout made of them.
 const CUT: f32 = 2.;
+/// How far the gaps within a word that is spread over cells differ, and how wide they are at least, as
+/// shares of the font size.
+const EVEN: f32 = 0.0025;
+const SPREAD: f32 = 0.02;
 /// Letters around a place that identify it.
 const CONTEXT: usize = 8;
 /// How near a glyph's origin and the origin of a letter of a run stand when
@@ -379,6 +383,20 @@ fn line_move_space(moves: &[(usize, f32, bool)], inside: f32, usual: f32) -> f32
     }
 }
 
+/// Whether the words of a line are spread over cells of one width, as the LaTeX package listings sets
+/// code: the letters of a word stand apart by one gap, and those of another word by another gap. A gap
+/// beside narrow letters is as wide as a space there, and tells nothing.
+fn over_cells(moves: &[(usize, f32, bool)]) -> bool {
+    let words = moves.chunk_by(|a, b| b.0 == a.0 + 1 && (b.1 - a.1).abs() <= EVEN);
+    let gaps = words.filter(|word| word.len() > 2 && word[0].1 >= SPREAD);
+    let ends = gaps
+        .map(|word| word[0].1)
+        .fold((f32::MAX, 0f32), |ends, gap| {
+            (ends.0.min(gap), ends.1.max(gap))
+        });
+    ends.1 - ends.0 >= SPREAD
+}
+
 impl Page {
     /// The places of the page where the pen parts two words: for the
     /// library's runs by every test, for the glyphs one by one by their gap.
@@ -587,6 +605,9 @@ impl Page {
         if page.is_none() {
             self.parts.extend(&line.spaced);
             self.punct_parts.extend(line.punct_spaced);
+            if over_cells(&line.moves) {
+                return;
+            }
         }
         let mut gaps: Vec<f32> = line.moves.iter().map(|m| m.1).collect();
         // Most letters of a line stand inside words.
@@ -1027,6 +1048,38 @@ mod tests {
         let mut noisy = line(0.12, 0.14);
         noisy.char_x_offsets[2] += 0.9;
         assert_eq!(restore(&[noisy, spaced(680.)], &prose), None);
+    }
+
+    /// Each word has as many cells as letters, and shares out the room that they leave.
+    #[test]
+    fn letters_spread_over_cells_stay_together() {
+        let width = |c: char| match c {
+            ' ' | '.' | '(' | ')' | 'f' | 't' => 2.8,
+            'i' | 'l' => 2.2,
+            'm' => 8.3,
+            _ => 5.6,
+        };
+        // Without cells, the letters and the spaces stand side by side.
+        let line = |y: f32, text: &str, cell: Option<f32>| {
+            let mut run = run(50., y, text, &[]);
+            let (mut at, mut k) = (50., 0);
+            let chars: Vec<char> = text.chars().collect();
+            for word in chars.chunk_by(|a, b| a.is_alphabetic() && b.is_alphabetic()) {
+                let used: f32 = word.iter().copied().map(width).sum();
+                let gap = cell.map_or(0., |cell| cell - used / word.len() as f32);
+                for &c in word {
+                    (run.char_x_offsets[k], run.char_widths[k]) = (at, width(c));
+                    at += width(c) + gap;
+                    k += 1;
+                }
+            }
+            run
+        };
+        let usual = line(680., "title of the tall filter at the tent", None);
+        for text in ["flag.called(little)", "limit(allowed.still)"] {
+            let spans = [line(700., text, Some(6.)), usual.clone()];
+            assert_eq!(restore(&spans, text), None, "{text}");
+        }
     }
 
     #[test]
