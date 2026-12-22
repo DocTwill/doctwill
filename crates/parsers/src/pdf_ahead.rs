@@ -1,9 +1,9 @@
 //! Read the pages of a document ahead of their use, on a few threads.
 //!
-//! At the first page the library looks through all pages once, in their order.
-//! From then on it reads each page for itself, so a page can be read before it
-//! is needed. The pages are still handed on one after the other, and all that
-//! depends on the pages before stays with the caller.
+//! The library reads each page for itself once it has looked through all pages
+//! for running headers, which is one of these passes, so a page can be read
+//! before it is needed. The pages are still handed on one after the other, and
+//! all that depends on the pages before stays with the caller.
 use std::{
     collections::BTreeMap,
     num::NonZero,
@@ -20,8 +20,8 @@ const THREADS: usize = 4;
 /// Pages that are read or ready, from the one that is needed. The library
 /// keeps what it found on the last eight pages, and the caller asks for more.
 const AHEAD: usize = 6;
-/// A document with fewer pages is done before a thread would help.
-pub const MIN_PAGES: usize = 4;
+/// One page is read by the caller.
+pub const MIN_PAGES: usize = 2;
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
 
@@ -158,7 +158,7 @@ fn with<T: Send, R>(
 ) -> R {
     let state = State {
         needed: 0,
-        next: 1,
+        next: 0,
         ready: BTreeMap::new(),
         closed: false,
     };
@@ -170,18 +170,12 @@ fn with<T: Send, R>(
     };
     thread::scope(|scope| {
         let _close = Close(&pages);
-        work(&mut |page| {
-            if page > 0 {
-                return pages.take(page);
-            }
-            let first = (pages.read)(0);
-            for _ in 0..helpers {
-                let helper = thread::Builder::new().stack_size(STACK);
-                // Without a thread the caller reads all pages alone.
-                let _ = helper.spawn_scoped(scope, || pages.help());
-            }
-            first
-        })
+        for _ in 0..helpers {
+            let helper = thread::Builder::new().stack_size(STACK);
+            // Without a thread the caller reads all pages alone.
+            let _ = helper.spawn_scoped(scope, || pages.help());
+        }
+        work(&mut |page| pages.take(page))
     })
 }
 
@@ -196,7 +190,7 @@ mod tests {
     /// letter of its own. One form has another F, one has no resources, and one
     /// shows a G that only the pages have, with a form inside.
     #[test]
-    fn the_library_reads_pages_in_any_order_after_the_first() {
+    fn the_library_reads_pages_in_any_order() {
         let font = |letter: &str| {
             format!(
                 "<</Type/Font/Subtype/Type1/BaseFont/Helvetica\
@@ -243,7 +237,7 @@ mod tests {
         };
         let expected = read([0, 1, 2, 3, 4, 5]);
         assert_eq!(read([0, 5, 4, 3, 2, 1]), expected);
-        assert_eq!(read([0, 3, 1, 5, 2, 4]), expected);
+        assert_eq!(read([3, 0, 1, 5, 2, 4]), expected);
         // The form omits its Font dictionary. Recovery must use the
         // current caller's G each time, even when the placement repeats.
         for (page, letter) in letters.into_iter().enumerate() {
@@ -281,6 +275,23 @@ mod tests {
             let expected: Vec<_> = (0..count).map(|page| page * page).collect();
             assert_eq!(all, expected);
             assert_eq!(reads.into_inner(), count);
+        }
+    }
+
+    /// Each page waits for the others, for a while.
+    #[test]
+    fn the_first_page_is_read_together_with_the_next() {
+        for count in [2, 4] {
+            let (reading, all) = (Mutex::new(0), Condvar::new());
+            let read = |_| {
+                let mut reading = reading.lock().unwrap();
+                *reading += 1;
+                all.notify_all();
+                let limit = Duration::from_secs(20);
+                let waited = all.wait_timeout_while(reading, limit, |n| *n < count);
+                !waited.unwrap().1.timed_out()
+            };
+            assert!(with(count - 1, count, read, |next| (0..count).all(&mut *next)));
         }
     }
 
