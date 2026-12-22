@@ -148,6 +148,68 @@ def test_empty_cells_pass_only_in_the_lenient_count():
     assert "Spring>Orders" in false and "Autumn>Refunds" not in kept
 
 
+ARROWS = markdown(
+    [
+        ["Branch", "\u2190", "Spring", "\u2190", "Autumn", "\u2190"],
+        ["\u2191", "\u2190", "Sales", "Costs", "Orders", "Refunds"],
+        ["North", "Oslo", *values(1)],
+        ["\u2191", "Bergen", *values(2)],
+        ["South", "Rome", *values(3)],
+        ["\u2191", "Bari", *values(4)],
+    ]
+)
+
+
+def test_an_arrow_alone_stands_for_the_text_on_its_left_or_above_it():
+    assert judge(ARROWS) == judge(REPEATED) == (EVERY, set())
+    assert judge(ARROWS.replace("| \u2191 | \u2190 | Sales", "| \u2191 | **\u2191** | Sales")) == (
+        EVERY,
+        set(),
+    )
+    # An arrow too many is the same fault as a text that is repeated once too often.
+    far = judge(ARROWS.replace("| Autumn | \u2190 |", "| \u2190 | Autumn |"))
+    assert far == judge(REPEATED.replace("| Autumn | Autumn |", "| Spring | Autumn |"))
+    assert far == (EVERY - {"Autumn>Refunds"}, {"Spring>Orders"})
+    # It reads in its own direction only, and says nothing where nothing stands there.
+    assert judge(ARROWS.replace("Spring | \u2190", "Spring | \u2191")) == (EVERY - {"Spring>Costs"}, set())
+    # An empty cell stays an empty cell, and an arrow beside other words is a part of them.
+    assert judge(ARROWS.replace("Spring | \u2190", "Spring | "))[0] == EVERY - {"Spring>Costs"}
+    assert judge(ARROWS.replace("Spring | \u2190", "Spring | \u2190 back"))[0] == EVERY - {"Spring>Costs"}
+
+
+def test_an_arrow_alone_in_html_and_in_the_cells_of_a_converter():
+    row = "<tr>" + "<td><p>{}</p></td>" * 6 + "</tr>"
+    lines = [[c.strip() for c in x.strip("|").split("|")] for x in ARROWS.split("\n") if "---" not in x]
+    assert judge("<table>" + "".join(row.format(*x) for x in lines) + "</table>") == (EVERY, set())
+    # The nearest cell on the left can be one that reaches down from a row above.
+    spans = SPANS.replace("<td>Bergen</td>", "<td>\u2190</td>").replace("<td>Bari</td>", "<td>\u2191</td>")
+    texts = [x[4] for x in cells.grids(spans, "markdown")[0][0].cells]
+    assert (
+        texts.count("North") == texts.count("Rome") == 2 and "\u2190" not in texts and "\u2191" not in texts
+    )
+    # The cells of a converter come in any order.
+    body = [[r, c, 1, 1, text] for r, line in enumerate(lines) for c, text in enumerate(line)]
+    assert judge(json.dumps([[6, 6, body[::-1]]]), "structured") == (EVERY, set())
+
+
+def test_an_arrow_before_an_amount_is_that_amount():
+    rows = [["Machine", "North", "South", "West"], ["Hammer"], ["Weight", "71", "82", "93"]]
+    filled = [(r, c, 1, 1, text) for r, row in enumerate(rows) for c, text in enumerate(row)]
+    for amount in ("5,000", "12 %", "$1.2M"):
+        good, bad = truth.pairs([table(3, 4, *filled, (1, 1, 1, 3, amount))])
+        assert [p.texts[:2] for p in good] == [[amount, "82"], [amount, "93"]]
+        for again, right in (
+            (f"\u2190{amount}", True),
+            ("\u2190", True),
+            ("\u21906,111", False),
+            ("", False),
+        ):
+            body = markdown([rows[0], ["Hammer", amount, again, again], rows[2]])
+            for text, form in ((body, "markdown"), (passages(body), "passages")):
+                kept, false = cells.judged(text, good, bad, form)
+                assert kept == [right, right] and not any(false), (amount, again, form)
+
+
 def test_empty_cells_of_xhtml():
     row = "<tr>" + "<td><p>{}</p></td>" * 6 + "</tr>"
     lines = [[c.strip() for c in x.strip("|").split("|")] for x in BLANK.split("\n") if "---" not in x]
@@ -404,6 +466,22 @@ def test_rows_of_a_worksheet_passage():
         "South>Bari",
         "Branch>Sales",
     }
+
+
+def test_arrows_in_the_passages_of_a_worksheet():
+    rows = [line.strip("|").strip() for line in ARROWS.split("\n") if "---" not in line]
+    assert judge(passages("\n".join(["Report!A1:F6", *rows])), "passages") == (EVERY, set())
+    # An arrow stands for a text of its own passage.
+    parts = passages("\n".join(["Report!A1:F2", *rows[:2]]), "\n".join(["Report!A4:F4", rows[3]]))
+    assert judge(parts, "passages")[0] == {"Branch>Sales", "Spring>Costs", "Autumn>Refunds"}
+    # An arrow among the names of the columns gives the name to its own column too.
+    named = "Branch | City | Sales | \u2190\nBranch: North | City: Oslo | Sales: 5 | Sales: 7\nBranch: \u2191 | Sales: \u2190"
+    (grid,) = cells.grids(passages("Report!A1:D3\n" + named), "passages")[0]
+    assert [(x[0], x[1], x[4].strip()) for x in grid.cells[2:]] == [
+        *((0, 2, "Sales"), (0, 3, "Sales")),
+        *((1, 0, "North"), (1, 1, "Oslo"), (1, 2, "5"), (1, 3, "7")),
+        *((2, 0, "North"), (2, 2, "North")),
+    ]
 
 
 def test_name_and_value():
@@ -1001,6 +1079,56 @@ def test_slides(tmp_path):
         (0, 3, 1, 1, "Last"),
         *((1, c, 1, 1, t) for c, t in ((1, "a"), (2, "b"), (3, "c"))),
     }
+
+
+def test_a_table_wholly_outside_its_slide_is_not_counted(tmp_path):
+    def xfrm(x, y, w, h, tag="p:xfrm", more=""):
+        return f'<{tag}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>{more}</{tag}>'
+
+    def frame(place, height=50):
+        text = "<a:txBody><a:p><a:r><a:t>{}</a:t></a:r></a:p></a:txBody>"
+        row = f'<a:tr h="{height}"><a:tc gridSpan="2">{text.format("Head")}</a:tc><a:tc hMerge="1"/>'
+        row += f"<a:tc>{text.format('Next')}</a:tc></a:tr>"
+        row += f'<a:tr h="{height}">' + "".join(f"<a:tc>{text.format(t)}</a:tc>" for t in "abc") + "</a:tr>"
+        grid = "<a:tblGrid>" + '<a:gridCol w="60"/>' * 3 + "</a:tblGrid>"
+        return f"<p:graphicFrame>{place}<a:tbl>{grid}{row}</a:tbl></p:graphicFrame>"
+
+    def group(inner, x, y, turned=""):
+        inside = '<a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/>'
+        place = xfrm(x, y, 200, 200, "a:xfrm", inside).replace("<a:xfrm>", f"<a:xfrm{turned}>")
+        return f"<p:grpSp><p:grpSpPr>{place}</p:grpSpPr>{inner}</p:grpSp>"
+
+    # The slide is 1000 wide and 500 high, each table 200 wide and 100 high. (what the slide holds, is it counted)
+    made = [
+        (frame(xfrm(100, 100, 200, 100)), True),
+        (frame(xfrm(100, -400, 200, 100)), False),
+        (frame(xfrm(100, -100, 200, 100)), False),
+        (frame(xfrm(100, -99, 200, 100)), True),
+        (frame(xfrm(100, 500, 200, 100)), False),
+        (frame(xfrm(-200, 100, 200, 100)), False),
+        (frame(xfrm(1000, 100, 200, 100)), False),
+        # The rows are higher than the frame says, and reach into the slide.
+        (frame(xfrm(100, -110, 200, 100), height=60), True),
+        # Without a place it stands where its layout says.
+        (frame(""), True),
+        # A group moves and scales what it holds; a turned one is taken for seen.
+        (group(frame(xfrm(0, 0, 200, 100)), 100, -400), False),
+        (group(frame(xfrm(0, 0, 200, 100)), 100, -150), True),
+        (group(frame(xfrm(0, 0, 200, 100)), 100, -400, ' rot="5400000"'), True),
+    ]
+    path = package(
+        tmp_path,
+        "a.pptx",
+        **{
+            "ppt/presentation.xml": f'<p:presentation {P} {R}><p:sldIdLst><p:sldId id="1" r:id="rId1"/>'
+            '</p:sldIdLst><p:sldSz cx="1000" cy="500"/></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": RELATIONS.format(relation(1, "slide", "slides/slide1.xml")),
+            "ppt/slides/slide1.xml": f"<p:sld {A} {P}>{''.join(x for x, _ in made)}</p:sld>",
+        },
+    )
+    found = truth.tables(path, "pptx")
+    assert [t.counted for t in found] == [seen for _, seen in made]
+    assert len(truth.pairs(found)[0]) == sum(seen for _, seen in made)
 
 
 def workbook(tmp_path, rows, merges, before="", sheets='<sheet name="One" r:id="rId1"/>', **more):
