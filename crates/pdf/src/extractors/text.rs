@@ -15,7 +15,7 @@ use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_recovery, operators_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::FontInfo;
+use crate::fonts::{FontInfo, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -2245,7 +2245,7 @@ struct TjBuffer {
     accumulated_width: f32,
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
-    cached_font: Option<Arc<FontInfo>>,
+    cached_font: Option<PageFont>,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -3366,7 +3366,7 @@ pub(crate) struct FormSpans {
     mcid: Option<u32>,
     artifact: Option<ArtifactType>,
     /// Each run with its font and the spacing behind its last glyph.
-    spans: Vec<(TextSpan, Option<Arc<FontInfo>>, Option<f32>)>,
+    spans: Vec<(TextSpan, Option<PageFont>, Option<f32>)>,
 }
 
 /// Text extractor that processes content streams.
@@ -3382,13 +3382,13 @@ pub struct TextExtractor<'doc> {
     /// Graphics state stack for handling q/Q operators
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
-    fonts: HashMap<String, Arc<FontInfo>>,
+    fonts: HashMap<String, PageFont>,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
     /// For damaged forms that select an undeclared name, try the caller's
     /// resources as before. Such placements cannot be cached across pages.
-    parent_fonts: Vec<HashMap<String, Arc<FontInfo>>>,
+    parent_fonts: Vec<HashMap<String, PageFont>>,
     font_fallbacks: usize,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
@@ -3485,7 +3485,7 @@ pub struct TextExtractor<'doc> {
     tj_span_buffer: Option<TjBuffer>,
     /// Indexed by TextSpan::sequence through sorting and merging. Aliases
     /// may already have a different meaning when a form returns to the page.
-    span_fonts: Vec<Option<Arc<FontInfo>>>,
+    span_fonts: Vec<Option<PageFont>>,
     /// How much of a run follows its last glyph, by its number in
     /// `span_fonts`: the character spacing (`Tc`), where it is wide enough to
     /// part a sign from its letter.
@@ -4392,19 +4392,19 @@ impl<'doc> TextExtractor<'doc> {
     /// * `name` - The font resource name (e.g., "F1", "TT1")
     /// * `font` - The font information
     pub fn add_font(&mut self, name: String, font: FontInfo) {
-        self.fonts.insert(name, Arc::new(font));
+        self.add_font_shared(name, Arc::new(font));
     }
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
-        self.fonts.insert(name, font);
+        self.fonts.insert(name, font.into());
     }
 
     /// Return the current font set for caching purposes.
     pub fn get_font_set(&self) -> Vec<(String, Arc<FontInfo>)> {
         self.fonts
             .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .map(|(k, v)| (k.clone(), Arc::clone(v.shared())))
             .collect()
     }
 
@@ -6064,7 +6064,7 @@ impl<'doc> TextExtractor<'doc> {
         let key = |s: &TextSpan| {
             self.span_fonts[s.sequence]
                 .as_ref()
-                .map(|font| (Arc::as_ptr(font), s.font_size.to_bits()))
+                .map(|font| (Arc::as_ptr(font.shared()), s.font_size.to_bits()))
         };
         let shaped: HashSet<_> = self
             .spans
@@ -6399,7 +6399,7 @@ impl<'doc> TextExtractor<'doc> {
                 self.span_fonts[span.sequence].as_ref(),
             ) {
                 (Some(a), Some(b)) => {
-                    Arc::ptr_eq(a, b)
+                    a.is(b)
                         && (cur.mcid_scope != span.mcid_scope || cur.font_name == span.font_name)
                 }
                 (None, None) => cur.font_name == span.font_name,
@@ -6648,7 +6648,7 @@ impl<'doc> TextExtractor<'doc> {
             // Across streams the same alias carries no such information.
             let same_face = match (font, &self.span_fonts[span.sequence]) {
                 (Some(a), Some(b)) => {
-                    Arc::ptr_eq(a, b)
+                    a.is(b)
                         && (current.mcid_scope != span.mcid_scope
                             || current.font_name == span.font_name)
                 }
@@ -6924,7 +6924,7 @@ impl<'doc> TextExtractor<'doc> {
                         space_gap,
                         current.font_size,
                         font.map_or(&current.font_name, |f| &f.base_font),
-                        font.map(Arc::as_ref),
+                        font.map(|font| &**font),
                         tj_offset_triggered_override,
                         &self.merging_config,
                         Some(&current.bbox),
@@ -7664,7 +7664,7 @@ impl<'doc> TextExtractor<'doc> {
                         .find_map(|outer| outer.get(&font))
                 });
                 let same_font = match (&state.font, selected) {
-                    (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                    (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
                     _ => false,
                 };
@@ -7903,7 +7903,7 @@ impl<'doc> TextExtractor<'doc> {
                                     .cached_font
                                     .as_ref()
                                     .zip(state.font.as_ref())
-                                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b)) =>
+                                    .is_some_and(|(a, b)| a.is(b)) =>
                         {
                             // Ghostscript `pdfwrite` splits long visual-order RTL
                             // lines mid-word across `TJ` + touching `tx 0 Td` + `TJ`.
@@ -9280,7 +9280,10 @@ impl<'doc> TextExtractor<'doc> {
         ];
         let state = self.state_stack.current();
         let inherited = InheritedFont {
-            font: state.font.as_ref().map(|f| FontKey(Arc::downgrade(f))),
+            font: state
+                .font
+                .as_ref()
+                .map(|f| FontKey(Arc::downgrade(f.shared()))),
             size: state.font_size.to_bits(),
         };
         let drawing = self.inside_placed_pdf.then(|| DrawingState {
@@ -9928,7 +9931,7 @@ impl<'doc> TextExtractor<'doc> {
     /// A run consisting solely of missing glyphs advances the pen, but
     /// never reaches layout. Keep it for the diagnostic without moving
     /// later text past spans from a cached form in the paint order.
-    fn push_span(&mut self, mut span: TextSpan, font: Option<Arc<FontInfo>>) {
+    fn push_span(&mut self, mut span: TextSpan, font: Option<PageFont>) {
         if span.text.contains('\u{fffd}') && !self.can_paint(span.page_bbox()) {
             // Searchable text in an invisible OCR layer stays searchable.
             // An unassigned code there does not hide any visible letters.
@@ -10022,7 +10025,7 @@ impl<'doc> TextExtractor<'doc> {
                     && b.cached_font
                         .as_ref()
                         .zip(state.font.as_ref())
-                        .is_some_and(|(a, f)| Arc::ptr_eq(a, f))
+                        .is_some_and(|(a, f)| a.is(f))
             });
             if matches {
                 let mut prev = self.tj_span_buffer.take().expect("checked above");

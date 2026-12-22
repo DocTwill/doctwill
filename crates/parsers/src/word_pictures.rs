@@ -18,7 +18,7 @@ use zip::ZipArchive;
 
 /// What the styles of a document say about hidden runs.
 #[derive(Default)]
-struct Styles {
+pub(crate) struct Styles {
     /// Each style with its parent and its own `w:vanish`, if it sets one.
     own: HashMap<String, (Option<String>, Option<bool>)>,
     /// `w:vanish` of the document defaults
@@ -26,7 +26,7 @@ struct Styles {
 }
 
 impl Styles {
-    fn read<R: Read + Seek>(package: &mut ZipArchive<R>) -> Self {
+    pub(crate) fn read<R: Read + Seek>(package: &mut ZipArchive<R>) -> Self {
         // Without readable styles no style hides a run, and every picture stays.
         let Ok(xml) = crate::tree::text(package, "word/styles.xml") else {
             return Self::default();
@@ -66,7 +66,7 @@ impl Styles {
 
     /// Whether a style, or the nearest style it is based on that says so,
     /// hides its runs.
-    fn hides(&self, id: Option<&str>) -> Option<bool> {
+    pub(crate) fn hides(&self, id: Option<&str>) -> Option<bool> {
         let mut next = id;
         // A chain of styles can be a circle in a damaged file.
         for _ in 0..32 {
@@ -81,6 +81,16 @@ impl Styles {
 
     fn can_hide(&self) -> bool {
         self.defaults == Some(true) || self.own.values().any(|(_, own)| *own == Some(true))
+    }
+
+    /// Whether a part of the document names a style that hides its runs. Most files have such a
+    /// style, for the controls of forms from the web, and few use it.
+    pub(crate) fn hide_in(&self, xml: &str) -> bool {
+        let plain = |id: &str| id.bytes().all(|b| b.is_ascii_alphanumeric());
+        self.can_hide()
+            && self.own.keys().any(|id| {
+                self.hides(Some(id)) == Some(true) && (!plain(id) || xml.contains(id.as_str()))
+            })
     }
 }
 

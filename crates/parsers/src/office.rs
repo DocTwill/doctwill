@@ -12,6 +12,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_heads.rs"]
+mod heads;
 #[path = "office_held.rs"]
 pub(crate) mod held;
 #[path = "office_links.rs"]
@@ -752,10 +754,11 @@ fn read(
     }
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
-    if matches!(kind, Office::Doc | Office::Docx)
-        && let Some(last) = ir.sections.last_mut()
-    {
-        writer.set_aside(&mut last.elements);
+    if matches!(kind, Office::Doc | Office::Docx) {
+        if let Some(last) = ir.sections.last_mut() {
+            writer.set_aside(&mut last.elements);
+        }
+        heads::correct(&mut ir.sections);
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;

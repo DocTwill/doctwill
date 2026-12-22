@@ -1,6 +1,6 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
-    bands::{self, Bands, Hiding, Names, Writer},
+    bands::{self, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     office::sheet_title,
     services::Session,
@@ -14,7 +14,7 @@ use doctwill_core::{Builder, Error, Result, invalid};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io::Cursor,
 };
 
@@ -167,16 +167,10 @@ fn endless(cell: &DataRef<'_>) -> bool {
     }
 }
 
-/// Which of these rows show bold text only. The formula reader has no styles, so this reads the
+/// Reads which of these rows show bold text. The formula reader has no styles, so this reads the
 /// sheet again, and only when a decision needs it.
-fn bold_rows(
-    book: &mut Book<'_>,
-    sheet: &str,
-    hidden: &Hidden,
-    rows: BTreeSet<u32>,
-) -> Result<HashSet<u32>> {
-    let mut bold: HashSet<u32> = rows.iter().copied().collect();
-    let Some(&last) = rows.last() else {
+fn bold_rows(book: &mut Book<'_>, sheet: &str, hidden: &Hidden, mut bold: Bold) -> Result<Bold> {
+    let Some(last) = bold.rows().into_iter().max() else {
         return Ok(bold);
     };
     let mut cells = book.worksheet_cells_reader(sheet).map_err(invalid)?;
@@ -191,11 +185,8 @@ fn bold_rows(
         if r > last {
             break;
         }
-        if !blank(cell.get_value())
-            && !heavy.get(style).is_some_and(|&heavy| heavy)
-            && !hidden.contains(r, c)
-        {
-            bold.remove(&r);
+        if !blank(cell.get_value()) && !hidden.contains(r, c) {
+            bold.add(r, heavy.get(style).is_some_and(|&heavy| heavy));
         }
     }
     Ok(bold)
@@ -431,6 +422,7 @@ fn read(
                 if !shows {
                     continue;
                 }
+                bands.reached(r, hidden);
                 if hidden.row(r) {
                     bands.hidden_row(r);
                 } else {
@@ -478,6 +470,7 @@ fn read(
             if !shows {
                 continue;
             }
+            bands.reached(r, hidden);
             let band = bands.cell(r, c, value(&cell.value));
             inputs.observe(&mut band.links, r, c, &cell.value, formula.as_deref());
             total += 1;
@@ -530,7 +523,7 @@ fn read(
         crate::visibility::left_out(out, "rows", rows);
         crate::visibility::left_out(out, "columns", columns);
         let bands = bands::merge(bands.finish(), spans.clone(), hidden, &out.limits)?;
-        let bold = bold_rows(&mut book, name, hidden, bands::undecided(&bands))?;
+        let bold = bold_rows(&mut book, name, hidden, bands::undecided(&bands, hidden))?;
         let mut bands = bands::join(bands, hidden, &bold, &mut spare);
         let mut required = bands
             .iter()

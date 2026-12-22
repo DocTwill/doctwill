@@ -564,8 +564,8 @@ def test_old_workbooks_hide_the_same(tmp_path):
     assert "***" in said["load"] and "***" in said["ingest"]
 
 
-@pytest.mark.parametrize("ending", ["xlsx", "xls"])
-def test_general_for_texts_shows_them_and_nothing_or_other_words_hide_them(tmp_path, ending):
+@pytest.mark.parametrize(("ending", "formula"), [("xlsx", False), ("xls", False), ("xls", True)])
+def test_general_for_texts_shows_them_and_nothing_or_other_words_hide_them(tmp_path, ending, formula):
     codes = {
         "SEEN1": "0;-0;0;General",
         "SEEN2": "#,##0;[Red]-#,##0;0;[Blue]General",
@@ -590,6 +590,8 @@ def test_general_for_texts_shows_them_and_nothing_or_other_words_hide_them(tmp_p
         for r, (word, code) in enumerate(codes.items()):
             sheet.write(r, 0, f"Item {r}")
             sheet.write(r, 1, word, xlwt.easyxf(num_format_str=code))
+        if formula:
+            book.add_sheet("Sums").write(0, 0, xlwt.Formula("1+1"))
         book.save(str(f))
     said = everything(f)
     assert not [reader for reader, text in said.items() if "LEAK" in text]
@@ -598,12 +600,12 @@ def test_general_for_texts_shows_them_and_nothing_or_other_words_hide_them(tmp_p
 
 
 def test_a_converted_workbook_hides_the_same(tmp_path, monkeypatch):
-    """Old workbooks with formulas go through LibreOffice. What it writes is asked the same."""
+    """Old workbooks with formulas are written as new ones first. What that gives is asked the same."""
     from doctwill.workbook import reader
 
     data = wages(tmp_path / "converted.xlsx")
     monkeypatch.setattr(reader, "_read_biff", lambda *_: None)
-    monkeypatch.setattr(reader, "_from_xls", lambda *_: io.BytesIO(data))
+    monkeypatch.setattr(reader, "_from_records", lambda *_: (io.BytesIO(data), (), ()))
     f = tmp_path / "wages.xls"
     f.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600))
     text = READERS["rows"](f)
@@ -634,8 +636,9 @@ def test_formulas_hide_on_protected_sheets_only(tmp_path):
 # ---------------------------------------------------------------- legacy workbooks
 
 
-def legacy(path, *, flat=False):
-    """A workbook of the old format with a secret in each kind of hiding."""
+def legacy(path, *, flat=False, formula=False):
+    """A workbook of the old format with a secret in each kind of hiding. One with a formula takes another way
+    through the reader of typed tables."""
     xlwt = pytest.importorskip("xlwt")
     book = xlwt.Workbook()
     plan = book.add_sheet("Ablesung", cell_overwrite_ok=True)
@@ -677,12 +680,15 @@ def legacy(path, *, flat=False):
     closed = book.add_sheet("Zu")
     closed.write(0, 0, "secret-sheet")
     closed.visibility = 1
+    if formula:
+        book.add_sheet("Rechnung").write(0, 0, xlwt.Formula("1+1"))
     book.save(str(path))
 
 
-def test_no_field_tells_what_a_legacy_workbook_hides(tmp_path):
+@pytest.mark.parametrize("formula", [False, True])
+def test_no_field_tells_what_a_legacy_workbook_hides(tmp_path, formula):
     f = tmp_path / "ablesung.xls"
-    legacy(f)
+    legacy(f, formula=formula)
     secrets = ["secret", "81000", "82000", "83000", "84000", "85000", "86000", "81001", "82001", "TRUE"]
     assert leaks(f, secrets) == []
     said = everything(f)

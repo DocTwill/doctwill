@@ -1201,6 +1201,7 @@ fn write<'p>(
     let mut words = super::pdf_divided::Divided::default();
     let mut wrapped = super::pdf_wrapped::Wrapped::default();
     let mut raised = super::pdf_raised::Raised::default();
+    let mut titles = super::pdf_titles::Titles::default();
     let mut recovered = Vec::new();
     let mut restored = Vec::new();
     let mut review = Vec::new();
@@ -1702,6 +1703,10 @@ fn write<'p>(
                 )?;
             }
         }
+        if let Some(current) = sheet.as_ref().filter(|_| !read) {
+            let blocks = first_block..out.doc.blocks.len();
+            titles.read(&out.doc, &boxes, (current, height), blocks);
+        }
         if let Some(turn) = upright.get(&i) {
             let blocks = first_block..out.doc.blocks.len();
             turn.restore(&mut boxes, blocks, &mut figure_text[first_figure..]);
@@ -1769,6 +1774,7 @@ fn write<'p>(
     }
     words.join(&mut out.doc);
     wrapped.join(&mut out.doc);
+    titles.settle(&mut out.doc);
     if estimate {
         out.field("ocr_candidates", page_inputs + distinct.len());
     }
