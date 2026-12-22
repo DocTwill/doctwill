@@ -369,3 +369,10 @@ def test_a_stamp_tears_no_line(tmp_path):
     fields = [text(150, 95, 180, "", "/Ff 1", look=60)]
     read = " ".join(lines(form(tmp_path / "stamp.pdf", words, fields, more={60: stamp})))
     assert read.endswith("Check the switch of the pump as the list of parts says Nobody may copy this page or a part of it.")
+
+def test_small_words_beside_a_title_are_no_part_of_it(tmp_path):
+    sign = look("BT /F 6 Tf 2 20 Td 7 TL (Signed by Marit Solheim) Tj T* (Date: 2021.02.15) Tj ET", 120, 30)
+    field = "<</Type/Annot/Subtype/Widget/FT/Sig/F 132/Rect[20 734 140 764]/AP<</N 40 0 R>>>>"
+    words = [(300, 740, 28, "Notice"), *((72, 690 - 14 * i, 10, f"Line {i} of the letter stands here for all to read.") for i in range(8))]
+    read = lines(form(tmp_path / "beside.pdf", words, [field], more={40: sign}))
+    assert "# Notice" in read and "Signed by Marit Solheim Date: 2021.02.15" in read

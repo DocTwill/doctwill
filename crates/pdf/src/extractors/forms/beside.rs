@@ -264,6 +264,10 @@ impl Beside {
         let (low, high) = (place.y, place.y + place.height);
         let beside = |i: usize| {
             let run = &spans[i];
+            // The letters of one line are not twice as large as others in it.
+            if mark.side == Side::Field && run.font_size > 2.0 * line.size {
+                return None;
+            }
             let middle = run.bbox.y + 0.3 * run.font_size;
             let more = (0.6 * run.font_size - 0.5 * place.height).max(0.1 * run.font_size);
             let (before, after) = (left - run.bbox.right(), run.bbox.x - right);
