@@ -327,7 +327,10 @@ impl Beside {
     /// under a field stand on lines of their own.
     fn anchor(&self, spans: &[TextSpan], mark: &Mark) -> Option<usize> {
         let (place, line) = (&mark.place, &mark.words);
-        let (left, right) = (place.x, place.right());
+        let (mut left, mut right) = (place.x, place.right());
+        if let Some((from, to)) = mark.room.filter(|_| mark.typed) {
+            (left, right) = (left.min(from), right.max(to));
+        }
         // The middle of the letters beside a field lies between its lower and its upper edge.
         let (low, high) = (place.y, place.y + place.height);
         let beside = |i: usize| {
