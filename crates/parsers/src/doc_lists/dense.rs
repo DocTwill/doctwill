@@ -1,9 +1,10 @@
 //! [MS-DOC] 2.9.33 permits 101 runs on a ChpxFkp. The shared reader
-//! ignores pages with 64 or more, including every revision and visibility
-//! flag on those pages. Give it the same runs over two smaller pages.
+//! ignores pages with 64 or more: hidden and deleted text would come out,
+//! `10³` would read `103`, and no word on them would be bold. Give it the
+//! same runs over two smaller pages.
 //! Append the new pages and index to private streams. No character, file
 //! offset of the text, or offset of a property block within its page moves.
-use super::records::{long, part, properties};
+use super::records::{long, part};
 use std::{
     collections::HashSet,
     io::{Cursor, Seek, SeekFrom, Write},
@@ -40,19 +41,7 @@ impl Pages {
             let page = doc.get(id * 512..)?.get(..512)?;
             let n = page[511] as usize;
             pages.index.extend_from_slice(&plc[i * 4..i * 4 + 4]);
-            // This repair is for visibility. Leave pages carrying only
-            // typography alone so unrelated styling is unchanged.
-            let excluded = |&offset: &u8| {
-                let at = usize::from(offset) * 2;
-                if at == 0 {
-                    return false;
-                }
-                let len = usize::from(page[at]);
-                page.get(at + 1..at + 1 + len)
-                    .and_then(properties)
-                    .is_some_and(|p| p.excluded())
-            };
-            if n < 64 || (n <= 101 && !page[4 * (n + 1)..4 * (n + 1) + n].iter().any(excluded)) {
+            if n < 64 {
                 numbers.extend_from_slice(&plc[slot..slot + 4]);
                 continue;
             }

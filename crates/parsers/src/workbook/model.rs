@@ -4,6 +4,7 @@
 //! keeps its answers, so that passages never say something else than the document does.
 use crate::{
     bands::{Band, Hiding},
+    folders,
     sheet_shapes::Shape,
     visibility::Hidden,
 };
@@ -89,6 +90,8 @@ pub(crate) struct Area {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub rows: Vec<u32>,
+    /// Columns that a person sees side by side, although the sheet has others between.
+    pub neighbours: Vec<(u32, u32)>,
     pub areas: Vec<Area>,
     pub merges: Vec<Dimensions>,
 }
@@ -366,12 +369,12 @@ impl Book {
     }
 
     pub fn formula(&mut self, row: u32, column: u32, text: &str, array_end: Option<(u32, u32)>) {
-        let text = text.trim_start_matches('=');
+        let text = folders::formula(text.trim_start_matches('='));
         // The cell keeps its sign of a formula without the text.
         let text = match self.code_left.checked_sub(text.len()) {
             Some(left) => {
                 self.code_left = left;
-                text
+                &*text
             }
             None => {
                 self.dropped += 1;
@@ -394,6 +397,7 @@ impl Book {
         sheet.merged.extend_from_slice(band.merges());
         sheet.blocks.push(Block {
             rows: band.rows.clone(),
+            neighbours: band.neighbours(hidden),
             areas: band
                 .regions()
                 .into_iter()

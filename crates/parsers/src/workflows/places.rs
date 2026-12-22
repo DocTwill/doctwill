@@ -3,10 +3,14 @@
 use super::{
     analysis::Symbols,
     lex::{Syntax, Words, identifier},
+    paths::Masks,
     values::{Values, public},
     words::Teller,
 };
-use crate::spreadsheet::{address, area};
+use crate::{
+    folders::{self, Last},
+    spreadsheet::{address, area},
+};
 use std::collections::{HashMap, HashSet};
 
 /// An unqualified Range in a worksheet module belongs to that sheet. Global
@@ -26,7 +30,7 @@ impl Book {
     pub fn display(&self) -> String {
         match self {
             Self::This => "this workbook".into(),
-            Self::Opened(name) => format!("workbook {name}"),
+            Self::Opened(name) => format!("workbook {}", folders::path(name, Last::File)),
             Self::New => "the new workbook".into(),
             Self::Unknown => "the active workbook".into(),
         }
@@ -446,6 +450,8 @@ pub(super) struct Context {
 #[derive(Default)]
 pub(super) struct Places {
     pub values: Values,
+    /// How the words show the texts of local paths on this line.
+    pub masks: Masks,
     pub aliases: HashMap<String, Place>,
     /// For a variable, the aliases whose words may name it.
     pub users: HashMap<String, Vec<String>>,

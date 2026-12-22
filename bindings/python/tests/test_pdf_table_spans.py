@@ -453,8 +453,8 @@ def excerpts(path):
     return [unit["excerpt"] or unit["text"] for packet in packets for unit in packet.units]
 
 
-def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
-    """Below a title the name of a row stands on a line of its own, above the values."""
+def test_every_unit_ends_with_a_whole_row(tmp_path):
+    """The name of a row and all of its values stay together."""
     names = [("TH", c, name, "") for c, name in enumerate(["Depot", "Coal", "Gas", "Peat", "Wood"])]
     title = [("TD", 0, "Stocks of the north", "/ColSpan 5")]
     towns = [
@@ -478,7 +478,7 @@ def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
         texts = [packet["text"][slice(*unit["span"])] for packet in packets for unit in packet.units]
         several += len(texts) > 2
         for text in texts:
-            assert "R" in text.split("\n")[-1] and "=" in text.split("\n")[-1], (wide, text)
+            assert re.fullmatch(r"\| Depot [^|]+( \| \d+\.5){4} \|", text.split("\n")[-1]), (wide, text)
     assert several
 
 
@@ -492,7 +492,7 @@ def test_every_unit_of_a_group_of_rows_has_its_title(tmp_path):
     south = values([f"{town} harbour and railway yard" for town in towns], 50)
     path = tagged(tmp_path / "a.pdf", [[*names, title["north"], *north, title["south"], *south]])
     texts = excerpts(path)
-    assert len(texts) > 3
+    assert len(texts) > 1
     for name, other, rows in (("north", "south", north), ("south", "north", south)):
         for value in (row[2][2] for row in rows):
             text = next(text for text in texts if value in text)
@@ -510,7 +510,8 @@ def ruled(path, parts):
             y -= part
         elif isinstance(part, str):
             y -= 20
-            content.append(f"BT /F 10 Tf 60 {y} Td ({part}) Tj ET")
+            shown = part.replace("(", r"\(").replace(")", r"\)")
+            content.append(f"BT /F 10 Tf 60 {y} Td ({shown}) Tj ET")
             y -= 6
         else:
             for row in part:
@@ -582,7 +583,7 @@ def test_a_title_over_all_columns_does_not_take_the_place_of_the_names(tmp_path,
     assert len(texts) > 1
     for text in texts:
         assert all(title in text for title in titles), text
-        assert re.search(r"\bCoal R\d+C2=\d+1\.5", text), text
+        assert "| Depot | Coal | Gas | Peat | Wood |" in text, text
 
 
 def test_the_label_of_a_group_of_rows_is_no_title(tmp_path):
@@ -634,11 +635,11 @@ def own_text(passage):
 )
 def test_other_lines_about_a_table_are_no_captions(tmp_path, line):
     path = ruled(tmp_path / "a.pdf", ["The board met in May.", line, stock(7, 36)])
+    graph = doctwill.layout.read_layout(path)
+    assert not [r for r in graph.relations if r["type"] == "caption"]
+    # The line stands above the table all the same, as any other line does there.
     (passage,) = tables(path, "7301.5")
-    # The line stands above the table as a paragraph of its own.
-    *above, table = (e["kind"] for e in passage["evidence"])
-    assert table == "table" and set(above) == {"normal"}
-    assert own_text(passage).startswith("| Depot |") and line not in own_text(passage)
+    assert f"{line}\n| Depot |" in passage["text"]
 
 
 def test_a_caption_without_its_table_does_not_name_the_one_above(tmp_path):

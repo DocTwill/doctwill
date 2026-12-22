@@ -13,12 +13,15 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ._native import _plain_scripts, _typed_title
+
 # Words of a title, in any script: a run of two or more letters or digits.
 _WORD = re.compile(r"[^\W_]{2,}")
 # A Markdown link, of which the label stays. The label holds no bracket and the target at most one level of
 # parentheses, so a bracket that opens no link is given up at the next bracket or parenthesis: a text of many
 # brackets takes time in proportion to its length, where a label read up to any `]` took its square.
 _LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
+_SIGNS = re.compile(r"^#{1,6} ", re.MULTILINE)
 # Scripts that write words without spaces between them, by the start of their letters' Unicode names.
 _UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
 # The opening of a document: as many blocks as several pages hold.
@@ -109,18 +112,22 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
+    # A passage has tags around raised figures, and its index text has them as people type them.
+    if (typed := _typed_title(name)) != name:
+        name, text = typed, _typed_title(text)
     name = _flat(name)
     # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
     return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
 
 
 def _flat(text):
-    return " ".join(text.replace("›", " ").split()).casefold()
+    """The words of a text without the signs of its headings and the marks of their paths."""
+    return " ".join(_SIGNS.sub("", text).replace("›", " ").split()).casefold()
 
 
 def _plain(text):
-    """Text without Markdown links, emphasis and heading marks, on one line."""
-    return " ".join(_LINK.sub(r"\1", text).replace("*", " ").replace("#", " ").split())
+    """Text without Markdown links, emphasis, heading marks and tags of raised figures, on one line."""
+    return " ".join(_plain_scripts(_LINK.sub(r"\1", text)).replace("*", " ").replace("#", " ").split())
 
 
 def _named(text):
@@ -145,5 +152,5 @@ def lead(packet, name, measure, size):
     view = passage(packet)
     if shows(view, name) or len(view.encode()) < _SHARE * len(name.encode()):
         return None
-    text = name + "\n" + view
+    text = _typed_title(name) + "\n" + view
     return text if measure(text) <= size else None

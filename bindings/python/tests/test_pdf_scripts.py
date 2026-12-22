@@ -6,8 +6,11 @@ Chromium), some with the body's own size (groff, Ghostscript). WeasyPrint sets b
 half an em of their own size off the line, hardly smaller than the text. Labels, marks
 and icons set lower beside a word, the numbers of a scale set below each
 other, a digit set lower after a number and a piece of a longer word are no
-scripts.
+scripts. The words are compared without the marks of their height: those are
+the matter of test_pdf_raised.py.
 """
+
+import re
 
 import doctwill
 import pytest
@@ -59,6 +62,11 @@ def w(text, size):
 
 
 def read(tmp_path, content, link=None):
+    """The text without the marks of raised and lowered runs, which test_pdf_raised.py looks at."""
+    return re.sub(r"</?su[bp]>", "", marked(tmp_path, content, link))
+
+
+def marked(tmp_path, content, link=None):
     objects = {
         1: b"<</Type/Catalog/Pages 2 0 R>>",
         2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -75,7 +83,8 @@ def read(tmp_path, content, link=None):
             b"<</Type/Annot/Subtype/Link/Rect[%.3f %.3f %.3f %.3f]/Border[0 0 0]" % link
             + b"/A<</S/URI/URI(https://example.org/person/1)>>>>"
         )
-    return " ".join(doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content.split())
+    text = doctwill.load(str(write(tmp_path / "scripts.pdf", objects))).content
+    return " ".join(text.split())
 
 
 def moved(script_size, shift, body=12):
@@ -247,3 +256,161 @@ def test_scripts_lowered_by_half_their_size_stay_in_their_line(tmp_path, size):
 def test_runs_raised_beside_a_word_are_no_scripts(tmp_path, content, glued):
     text = read(tmp_path, content)
     assert glued not in text, text
+
+
+def drawn(*runs):
+    """Runs of (x, y, size, text), each with a matrix of its own, in the order of the list."""
+    content = b"BT "
+    for x, y, size, text in runs:
+        text = text.replace(b"(", b"\\(").replace(b")", b"\\)")
+        content += b"/F1 %g Tf 1 0 0 1 %.3f %.3f Tm (%s) Tj " % (size, x, y, text)
+    return content + b"ET"
+
+
+def line_of(y, *pieces):
+    """A line from x = 72 on: letters of 12 pt, and scripts as (text, size, shift) after them."""
+    x, runs = 72, []
+    for piece in pieces:
+        text, size, shift = piece if isinstance(piece, tuple) else (piece, 12, 0)
+        runs.append((x, y + shift, size, text))
+        x += w(text, size)
+    return runs
+
+
+@pytest.mark.parametrize("last", [True, False], ids=["drawn-last", "drawn-first"])
+def test_a_script_in_a_gap_of_its_line_stays_with_its_word(tmp_path, last):
+    # The line is one string with blanks where the exponent stands, which is
+    # drawn on its own.
+    line = (72, 700, 12, b"An area of 10 m   of floor is let.")
+    two = (72 + w(b"An area of 10 m", 12), 705, 8, b"2")
+    text = read(tmp_path, drawn(*([line, two] if last else [two, line])))
+    assert "An area of 10 m2 of floor is let." in text, text
+
+
+def test_a_script_set_glyph_by_glyph_stays_whole(tmp_path):
+    index = [(b"q", 8, -1.8), (b"-", 8, -1.8), (b"1", 8, -1.8)]
+    power = [(b"n", 8, 5), (b"+", 8, 5), (b"1", 8, 5)]
+    text = read(tmp_path, drawn(*line_of(700, b"The sum of x", *index, b" and y", *power, b" is even.")))
+    assert "The sum of xq-1 and yn+1 is even." in text, text
+
+
+def test_a_sign_on_a_sign_goes_to_the_line_of_the_letter(tmp_path):
+    text = read(tmp_path, drawn(*line_of(700, b"The term e", (b"x", 8, 5), (b"2", 6, 8.5), b" grows.")))
+    assert "The term ex2 grows." in text, text
+
+
+def test_an_index_below_an_exponent_comes_first(tmp_path):
+    # Both are longer than an em and begin at the same place.
+    x = 72 + w(b"The sum S", 12)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"The sum S"),
+            (x, 705, 8, b"n"),
+            (x, 697.5, 8, b"k"),
+            (x + w(b"k", 8), 697.5, 8, b"="),
+            (x + w(b"k=", 8), 697.5, 8, b"1"),
+            (x + w(b"k=1", 8) + 3, 700, 12, b"is finite."),
+        ),
+    )
+    assert "The sum Sk=1n is finite." in text, text
+
+
+def test_a_fraction_with_a_slash_keeps_its_order(tmp_path):
+    x = 72 + w(b"Cut 2", 12)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"Cut 2"),
+            (x, 704.5, 7, b"5"),
+            (x + 3.5, 700, 12, b"/"),
+            (x + 5.8, 699, 7, b"16"),
+            (x + 17, 700, 12, b"inches off the board."),
+        ),
+    )
+    assert "Cut 25/16 inches off the board." in text, text
+
+
+def test_two_numbers_above_each_other_make_no_new_number(tmp_path):
+    # A fraction is set a little apart from the bracket before it.
+    x = 72 + w(b"A fit of (", 12) + 1.4
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 12, b"A fit of ("),
+            (x, 704.7, 8, b"50"),
+            (x, 695.9, 8, b"55"),
+            (x + w(b"50", 8) + 1.4, 700, 12, b") is good."),
+        ),
+    )
+    assert "5055" not in text and "5550" not in text, text
+
+
+def test_exponents_of_neighbouring_letters_stay_apart(tmp_path):
+    text = read(
+        tmp_path, drawn(*line_of(700, b"The root (w", (b"2", 8, 5), b")", (b"1/2", 8, 5), b" is real."))
+    )
+    assert "The root (w2)1/2 is real." in text, text
+
+
+def test_a_script_behind_a_spaced_letter_stays_with_it(tmp_path):
+    # The spacing (Tc) counts behind the last glyph too; the index is set
+    # where the glyph ends.
+    content = (
+        b"BT /F1 12 Tf 72 700 Td (The value of ) Tj 2.4 Tc (x) Tj 0 Tc ET "
+        + b"BT /F1 8 Tf %.3f 698.2 Td (i) Tj ET " % (72 + w(b"The value of x", 12))
+        + b"BT /F1 12 Tf %.3f 700 Td (is known.) Tj ET" % (72 + w(b"The value of x", 12) + w(b"i", 8) + 4)
+    )
+    text = read(tmp_path, content)
+    assert "The value of xi is known." in text, text
+
+
+def test_the_second_line_beside_a_large_mark_is_no_index_of_it(tmp_path):
+    # A quotation mark over two lines of small text: the second line touches
+    # it and stands lower, but it is the next line.
+    x = 72 + w(b"g", 30)
+    text = read(
+        tmp_path,
+        drawn(
+            (72, 700, 30, b"g"),
+            (x, 700, 12, b"Moi, je le dis"),
+            (x, 692.8, 12, b"Mais je me fixe des buts"),
+            (72, 678.5, 12, b"et je les tiens."),
+            (72, 640, 12, b"The next line of the page is as long as others."),
+        ),
+    )
+    assert "Moi, je le dis Mais je me fixe des buts et je les tiens." in text, text
+
+
+@pytest.mark.parametrize("rise", [0.36, 0.5, 0.6])
+def test_a_digit_behind_a_number_in_a_ruled_table_keeps_its_mark(tmp_path, rise):
+    """The note 2 of 126 and the exponent of a power make no other number, also with a 2 behind."""
+    rules = b" ".join(b"72 %d m 432 %d l S" % (y, y) for y in (700, 676, 652, 628))
+    rules += b" " + b" ".join(b"%d 628 m %d 700 l S" % (x, x) for x in (72, 192, 312, 432))
+    rows = [(b"Bacteria", b"Mean", b"Sample"), (b"Coliform", b"126", b"235"), (b"Cocci", b"10", b"20")]
+    runs = [
+        (10, 80 + 120 * column, 684 - 24 * row, text)
+        for row, texts in enumerate(rows)
+        for column, text in enumerate(texts)
+    ]
+    marks = [(b"126", 200, 660, b"2"), (b"235", 320, 660, b"3"), (b"10", 200, 636, b"7")]
+    runs += [(6.5, x + w(number, 10), y + 10 * rise, mark) for number, x, y, mark in marks]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs)
+    content = marked(tmp_path, b"0.5 w " + rules + b"\n" + text).replace(" ", "")
+    assert "|126<sup>2</sup>|235<sup>3</sup>|" in content and "|10<sup>7</sup>|20|" in content, content
+
+
+def test_a_numbered_heading_beside_a_ruled_table_does_not_mix_the_columns(tmp_path):
+    """The page has two columns of text below its table; a heading with a wide gap stands in the second one."""
+    rules = b" ".join(b"72 %d m 292 %d l S" % (y, y) for y in (700, 676, 652))
+    rules += b" " + b" ".join(b"%d 652 m %d 700 l S" % (x, x) for x in (72, 182, 292))
+    runs = [(10, 80, 684, b"Element"), (10, 190, 684, b"Weight")]
+    runs += [(10, 80, 660, b"Iron"), (10, 190, 660, b"12")]
+    runs += [(9, 72, 599 - 11 * i, b"left %02d has many words of the first column" % i) for i in range(33)]
+    right = [(9, 320, 698 - 11 * i, b"right %02d says what follows in the second" % i) for i in range(42)]
+    right[30:31] = [(9, 320, 368, b"2."), (9, 342, 368, b"RESULTS OF THE WORK")]
+    text = b"\n".join(b"BT /F1 %.1f Tf %.2f %.2f Td (%s) Tj ET" % run for run in runs + right)
+    content = read(tmp_path, b"0.5 w " + rules + b"\n" + text)
+    sides = [word for word in content.split() if word in ("left", "right")]
+    assert sides == ["left"] * 33 + ["right"] * 41, content
+    assert "2. RESULTS OF THE WORK" in content, content

@@ -8,6 +8,7 @@
 //! into text boxes may list them from the bottom up; it is read by place, each
 //! group as one shape.
 use super::package::{self, Edits, Package};
+use super::scene::{Cover, Family, Scene};
 use super::xml::Tags;
 use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
@@ -71,6 +72,7 @@ pub(super) fn arrange(
     let mut parts = HashMap::new();
     let mut numbers = None;
     let mut long = false;
+    let mut scene = Scene::new(*limits);
     for name in names {
         let diagram = name.starts_with("ppt/diagrams/");
         let xml = match package::text(package, &name) {
@@ -149,7 +151,9 @@ pub(super) fn arrange(
             let pictures = memmem::find(text.as_bytes(), b"buBlip").is_some();
             let needs_post = drawn || has_enrichment_candidate(&text) || has_ole || pictures;
             let backup = needs_post.then(|| text.clone());
-            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits)? {
+            scene.enter(&name);
+            let mut stage = Some((&mut scene, &mut *package));
+            if let Ok(updated) = prepare(text, &name, skipped, hidden, limits, &mut stage)? {
                 let mut changed = drawn || updated.is_some();
                 let mut body = updated.or(backup);
                 if let Some(ref current) = body
@@ -700,6 +704,7 @@ fn prepare(
     skipped: &mut Vec<String>,
     hidden: &mut Concealed,
     limits: &doctwill_core::Limits,
+    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
 ) -> Result<quick_xml::Result<Option<String>>> {
     let loose = package::ampersands(&xml);
     let mut renamed = loose.is_some();
@@ -719,7 +724,7 @@ fn prepare(
     if let Some((root, tag, _)) = &quiet {
         xml.replace_range(root.clone(), tag);
     }
-    let updated = match slide(&xml, hidden) {
+    let updated = match slide(&xml, hidden, stage) {
         Ok(updated) => updated,
         Err(err) => return Ok(Err(err)),
     };
@@ -1648,28 +1653,54 @@ fn quiet(xml: &str) -> Option<(Range<usize>, String, bool)> {
     }
 }
 
-/// A shape that can hold text.
-struct Shape {
+/// A shape of a slide.
+#[derive(Default)]
+pub(super) struct Shape {
+    /// Where it stands in the part.
+    pub span: Range<usize>,
+    /// The number that an animation names it by.
+    pub id: Option<u32>,
+    /// The placeholder that it is, and its number in the layout.
+    pub holder: Option<(Family, Option<u32>)>,
+    /// How far it is turned, in 60,000ths of a degree, and whether it is mirrored across and over.
+    pub turn: (i64, bool, bool),
+    /// The left, top, width and height that the members of a group count in.
+    pub inner: Option<[i64; 4]>,
+    /// What it lays over the shapes below, whether that lets something through, and whether its own
+    /// outline is a rectangle.
+    pub cover: Cover,
+    pub clear: bool,
+    pub square: Option<bool>,
     /// Where its parent begins: the shapes of one group share it.
     parent: usize,
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
-    filled: bool,
-    kind: Kind,
+    pub filled: bool,
+    /// Where its properties as part of a slide begin, unless it is a placeholder.
+    plain: Option<Range<usize>>,
+    /// Whether it shows the number of its slide, and whether other words.
+    number: bool,
+    words: bool,
+    pub kind: Kind,
     /// The shape that it stands in.
-    owner: Option<usize>,
+    pub owner: Option<usize>,
     /// The left, top, width and height that it sets itself.
-    place: Option<[i64; 4]>,
+    pub place: Option<[i64; 4]>,
     /// The element that holds its left and top.
     corner: Option<Range<usize>>,
     /// How far its own frame is read: `spPr`, then `xfrm` in it, and the corner and size.
     frame: Frame,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Kind {
     Text,
     Group,
+    Picture,
+    /// A connector, which says nothing.
+    Line,
+    /// A table, a chart, a diagram or an embedded object.
+    #[default]
     Other,
 }
 
@@ -1679,6 +1710,9 @@ struct Frame {
     transform: Option<usize>,
     corner: Option<Option<[i64; 2]>>,
     size: Option<Option<[i64; 2]>>,
+    inner: [Option<[i64; 2]>; 2],
+    /// Where the picture that fills it begins.
+    fill: Option<usize>,
 }
 
 /// What an open element of the shape tree is to this pass.
@@ -1697,6 +1731,8 @@ enum Role {
     Names,
     Transform,
     Title,
+    /// A field for the number of the slide.
+    Number,
     Text(bool),
 }
 
@@ -1707,12 +1743,12 @@ struct Open {
 
 /// The findings of one slide.
 #[derive(Default)]
-struct Slide {
+pub(super) struct Slide {
     /// The innermost shape.
     current: Option<usize>,
     edits: Edits,
     positions: Edits,
-    shapes: Vec<Shape>,
+    pub shapes: Vec<Shape>,
     count: usize,
     /// Hidden shapes, a group with all in it counting once.
     hidden: usize,
@@ -1824,17 +1860,37 @@ fn worded(piece: &str, placeholders: bool) -> bool {
 
 /// The slide with its shapes in order, or `None` when nothing changes. The
 /// shapes that it hides are added to `hidden` if the slide itself shows.
-fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>> {
+fn slide(
+    xml: &str,
+    hidden: &mut Concealed,
+    stage: &mut Option<(&mut Scene, &mut Package<'_>)>,
+) -> quick_xml::Result<Option<String>> {
     let (found, shows) = scan(xml)?;
     let Slide {
         mut edits,
         mut positions,
-        shapes,
+        mut shapes,
         count,
-        hidden: concealed,
-        pictures,
+        hidden: mut concealed,
+        mut pictures,
         ..
     } = found;
+    // What nobody sees was drawn with the rest and says how the slide was made.
+    let from_below = count > 1 && upward(&shapes);
+    if let Some((scene, package)) = stage {
+        for at in scene.unseen(package, xml, &shapes) {
+            let shape = &mut shapes[at];
+            match shape.kind {
+                Kind::Picture => pictures += 1,
+                _ => concealed += 1,
+            }
+            edits.push((shape.span.clone(), String::new()));
+            // Nothing of it counts from here on.
+            shape.filled = false;
+            shape.title = None;
+            shape.number = false;
+        }
+    }
     if shows {
         hidden.shapes += concealed;
         hidden.pictures += pictures;
@@ -1850,7 +1906,26 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
             titled |= shape.filled;
         }
     }
-    if count > 1 && upward(&shapes) {
+    // A text box that shows the number of its slide and nothing else is what a placeholder for that
+    // number is.
+    for shape in shapes.iter().filter(|shape| shape.number && !shape.words) {
+        if let Some(own) = &shape.plain {
+            let tag = &xml[own.clone()];
+            let name = tag[1..]
+                .split(|c: char| c.is_ascii_whitespace() || "/>".contains(c))
+                .next();
+            let name = name.unwrap_or_default();
+            let mark = format!(
+                "<{}ph type=\"sldNum\"/>",
+                name.strip_suffix("nvPr").unwrap_or_default()
+            );
+            edits.push(match tag.strip_suffix("/>") {
+                Some(open) => (own.clone(), format!("{open}>{mark}</{name}>")),
+                None => (own.end..own.end, mark),
+            });
+        }
+    }
+    if from_below {
         edits.extend(ranks(xml, &shapes));
     } else if count > 1 {
         edits.append(&mut positions);
@@ -1860,7 +1935,7 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
 
 /// What a tree of shapes holds, with the edits that take out its hidden shapes, and whether the
 /// slide itself shows.
-fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
+pub(super) fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
     // The slide is read as a stream: a tree of a large part would take many
     // times its size.
     let mut reader = Tags::new(xml, true);
@@ -1958,17 +2033,15 @@ fn begin(
             found.count += usize::from(matches!(name, "sp" | "pic" | "graphicFrame"));
             found.shapes.push(Shape {
                 parent: open[parent].start,
-                title: None,
-                filled: false,
                 kind: match name {
                     "sp" => Kind::Text,
                     "grpSp" => Kind::Group,
+                    "pic" => Kind::Picture,
+                    "cxnSp" => Kind::Line,
                     _ => Kind::Other,
                 },
                 owner: sp,
-                place: None,
-                corner: None,
-                frame: Frame::default(),
+                ..Shape::default()
             });
             found.current = Some(found.shapes.len() - 1);
             Role::Shape {
@@ -1991,6 +2064,9 @@ fn begin(
             {
                 let value = attribute("hidden");
                 *hidden = Some(value.as_deref().is_some_and(crate::visibility::flagged));
+                if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
+                    shape.id = attribute("id").and_then(|id| id.trim().parse().ok());
+                }
             }
             Role::Other
         }
@@ -1999,7 +2075,25 @@ fn begin(
             Role::Other
         }
         "xfrm" => Role::Transform,
-        "ph" if matches!(attribute("type").as_deref(), Some("title" | "ctrTitle")) => Role::Title,
+        "nvPr" if matches!(open[parent].role, Role::Names) => {
+            if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
+                shape.plain = Some(start..end);
+            }
+            Role::Other
+        }
+        "ph" => {
+            let family = Family::of(attribute("type").as_deref());
+            if let Some(shape) = sp.and_then(|at| found.shapes.get_mut(at)) {
+                shape.plain = None;
+                let number = attribute("idx").and_then(|number| number.trim().parse().ok());
+                shape.holder = Some((family, number));
+            }
+            match family {
+                Family::Title => Role::Title,
+                _ => Role::Other,
+            }
+        }
+        "fld" if attribute("type").as_deref() == Some("slidenum") => Role::Number,
         "t" => Role::Text(false),
         _ => Role::Other,
     };
@@ -2021,6 +2115,8 @@ fn begin(
             }
             "xfrm" if (direct || frame.properties == Some(at)) && frame.transform.is_none() => {
                 frame.transform = Some(start);
+                let flag = |key: &str| attribute(key).as_deref().and_then(truth) == Some(true);
+                shape.turn = (number("rot").unwrap_or(0), flag("flipH"), flag("flipV"));
             }
             "off" if frame.transform == Some(at) && frame.corner.is_none() => {
                 frame.corner = Some(number("x").zip(number("y")).map(|(x, y)| [x, y]));
@@ -2029,10 +2125,44 @@ fn begin(
             "ext" if frame.transform == Some(at) && frame.size.is_none() => {
                 frame.size = Some(number("cx").zip(number("cy")).map(|(x, y)| [x, y]));
             }
+            "chOff" if frame.transform == Some(at) => {
+                frame.inner[0] = number("x").zip(number("y")).map(|(x, y)| [x, y]);
+            }
+            "chExt" if frame.transform == Some(at) => {
+                frame.inner[1] = number("cx").zip(number("cy")).map(|(x, y)| [x, y]);
+            }
+            "solidFill" if frame.properties == Some(at) => shape.cover = Cover::Colour,
+            "blipFill" if direct || frame.properties == Some(at) => frame.fill = Some(start),
+            "blip" if frame.fill == Some(at) => {
+                let mut attributes = tag.attributes().flatten();
+                let link = attributes.find(|a| a.key.local_name().as_ref() == "embed");
+                shape.cover = link.map_or(Cover::Nothing, |a| Cover::Picture(a.value.into()));
+            }
+            "prstGeom" if frame.properties == Some(at) => {
+                shape.square = Some(attribute("prst").as_deref() == Some("rect"));
+            }
+            "custGeom" if frame.properties == Some(at) => shape.square = Some(false),
+            // A picture that is smaller than its frame.
+            "srcRect" | "fillRect" => {
+                let within = |key: &str| {
+                    let side = number(key).unwrap_or(0);
+                    if name == "srcRect" {
+                        side < 0
+                    } else {
+                        side > 0
+                    }
+                };
+                shape.clear |= ["l", "t", "r", "b"].into_iter().any(within);
+            }
+            "clrChange" | "softEdge" => shape.clear = true,
+            _ if name.starts_with("alpha") => shape.clear = true,
             _ => {}
         }
         if let (Some(Some([x, y])), Some(Some([width, height]))) = (frame.corner, frame.size) {
             shape.place = Some([x, y, width, height]);
+        }
+        if let [Some([x, y]), Some([width, height])] = frame.inner {
+            shape.inner = Some([x, y, width, height]);
         }
     }
     role
@@ -2046,6 +2176,9 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
     // Restore the surrounding shape on pop. Searching all open XML
     // elements twice per tag is quadratic for deep non-shape markup.
     if let Role::Shape { parent_shape, .. } = role {
+        if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at)) {
+            shape.span = start..end;
+        }
         found.current = parent_shape;
     }
     match role {
@@ -2065,12 +2198,23 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
         Role::Transform => found.positions.push((start..end, String::new())),
         // A group or picture suspends the outer shape just as a nested text shape does.
         Role::Title | Role::Text(true) => {
+            let number = matches!(
+                open.last(),
+                Some(Open {
+                    role: Role::Number,
+                    ..
+                })
+            );
             if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at))
                 && shape.kind == Kind::Text
             {
                 match role {
                     Role::Title => shape.title = Some(start..end),
-                    _ => shape.filled = true,
+                    _ => {
+                        shape.filled = true;
+                        shape.number |= number;
+                        shape.words |= !number;
+                    }
                 }
             }
         }
@@ -2178,7 +2322,8 @@ mod tests {
         let next = r#"<sp><ph type="title"/><grpSp/><t>章</t></sp>"#;
         let last = r#"<sp><ph type="title"/><t>Details</t></sp>"#;
         let xml = format!("<spTree>{first}{next}{last}</spTree>");
-        let changed = slide(&xml, &mut Concealed::default()).unwrap().unwrap();
+        let changed = slide(&xml, &mut Concealed::default(), &mut None);
+        let changed = changed.unwrap().unwrap();
         assert_eq!(
             changed,
             format!(
@@ -2193,7 +2338,8 @@ mod tests {
         let after = "</format>".repeat(20_000);
         let title = r#"<ph type="title"/>"#;
         let xml = format!("<spTree><sp>{title}{before}<t>Résumé</t>{after}</sp></spTree>");
-        assert!(slide(&xml, &mut Concealed::default()).unwrap().is_none());
+        let changed = slide(&xml, &mut Concealed::default(), &mut None);
+        assert!(changed.unwrap().is_none());
     }
 
     #[test]

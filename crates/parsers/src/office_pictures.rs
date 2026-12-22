@@ -58,6 +58,19 @@ pub(super) fn describe(elements: &mut [Element], once: bool) {
     }
 }
 
+/// Whether an element is a picture, or a table or a box that holds one.
+pub(super) fn holds(element: &Element) -> bool {
+    let picture = |element: &Element| matches!(element, Element::Image(_));
+    match element {
+        Element::Table(table) => {
+            let mut cells = table.rows.iter().flat_map(|row| &row.cells);
+            cells.any(|cell| cell.content.iter().any(picture))
+        }
+        Element::TextBox(frame) => frame.content.iter().any(picture),
+        _ => picture(element),
+    }
+}
+
 /// Whether Office supplied a file name in place of alternative text. A caption can
 /// mention an image by name, even as its last word. Keep that sentence intact.
 fn image_name(text: &str) -> bool {

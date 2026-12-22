@@ -6,7 +6,11 @@
 //! that is copied as it stands, such as a page of a PDF or the lines of a mail, can hold the same signs
 //! as its own words, and they stay.
 use crate::{Builder, Document, Format, Kind};
-use std::{borrow::Cow, collections::HashMap};
+use serde_json::Value;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 impl Builder {
     /// Says that the last block was written with the escapes of Markdown.
@@ -49,6 +53,18 @@ impl Document {
             Kind::TableHeader | Kind::TableRow => self.plain_rows(text),
             _ => text.into(),
         })
+    }
+
+    /// The blocks that passages leave out: the number that only says which slide this is, and the words of
+    /// a foot that an earlier slide has said. `metadata["page_furniture"]` names them.
+    #[doc(hidden)]
+    pub fn aside(&self) -> HashSet<usize> {
+        let lines = self.metadata.fields.get("page_furniture");
+        let lines = lines.and_then(Value::as_array).into_iter().flatten();
+        let place = |line: &Value, key: &str| usize::try_from(line.get(key)?.as_u64()?).ok();
+        let blocks =
+            lines.filter_map(|line| Some(place(line, "start_block")?..place(line, "end_block")?));
+        blocks.flatten().take(self.blocks.len()).collect()
     }
 
     /// Table rows of this document as the file has them. Those of a Markdown file are the lines of

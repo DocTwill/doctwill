@@ -14,30 +14,51 @@ unsafe extern "C" {
     fn mi_option_set_default(option: c_int, value: c_long);
 }
 
-/// Keep free memory for a tenth of a second. Usually it goes back to the
-/// system after a hundredth, so in a process that reads many documents each
-/// one had to ask for the same memory again. That was a thirtieth of the time
-/// of PDF files. `MIMALLOC_PURGE_DELAY` goes before this.
+/// Give free memory back to the system after a hundredth of a second, as this
+/// version of mimalloc does by itself. With a tenth of a second, a process
+/// that reads many documents of mixed formats holds three quarters more in
+/// `load()` and half more in `ingest()`, and takes a fortieth less processor
+/// time. `MIMALLOC_PURGE_DELAY` goes before this.
 pub fn keep() {
     // SAFETY: the function checks the option and writes one number.
-    unsafe { mi_option_set_default(DELAY, 100) }
+    unsafe { mi_option_set_default(DELAY, 10) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, process::Command};
 
     unsafe extern "C" {
         fn mi_option_get(option: c_int) -> c_long;
     }
 
-    /// Another version of mimalloc could count its options in another way.
+    /// Another version of mimalloc could count its options in another way. The variable belongs to
+    /// the name of the option, so a process of its own shows both: the number is the one of the
+    /// delay, and the variable goes before the program.
     #[test]
     fn the_option_that_is_set_is_the_delay() {
-        // SAFETY: the function checks the option and reads one number.
-        let delay = || unsafe { mi_option_get(DELAY) };
-        assert_eq!(delay(), 10);
+        const VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
         keep();
-        assert_eq!(delay(), 100);
+        // SAFETY: the function checks the option and reads one number.
+        let delay = unsafe { mi_option_get(DELAY) };
+        if env::var(VARIABLE).is_ok_and(|set| set == "33") {
+            assert_eq!(delay, 33);
+            return;
+        }
+        assert_eq!(delay, 10);
+        let again = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "memory::tests::the_option_that_is_set_is_the_delay",
+            ])
+            .env(VARIABLE, "33")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stdout);
+        assert!(
+            again.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
     }
 }

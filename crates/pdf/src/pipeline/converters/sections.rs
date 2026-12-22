@@ -6,6 +6,7 @@
 use super::{baseline_distance, lists};
 use crate::layout::TextSpan;
 use crate::pipeline::OrderedTextSpan;
+use doctwill_core::titles::{self, caption, caption_number};
 use std::collections::HashSet;
 
 /// The full stops of the scripts that have one of their own.
@@ -17,26 +18,6 @@ const COLONS: [char; 2] = [':', '：'];
 /// are three years, but "2 分析" is the title of an analysis.
 const UNITS: &str = "年月日時时分秒週周人名回件個个円元歳岁階層层度点枚冊本台組组題题";
 const SPANS: &str = "間间前後后以目末初頃中号年";
-
-/// The words for a table and a picture in languages that number them as they number a section:
-/// "1. Taulukko" is Finnish for "Table 1".
-const COUNTED: &[&str] = &[
-    "taulukko",
-    "kuvio",
-    "kuva",
-    "táblázat",
-    "ábra",
-    "kép",
-    "tabel",
-    "joonis",
-    "tabula",
-    "attēls",
-    "lentelė",
-    "pav",
-    "paveikslas",
-    "taula",
-    "irudia",
-];
 
 /// A larger number without a full stop is that of a house or counts what is named behind it:
 /// "100 Domain Drive". Hardly a document has as many chapters.
@@ -106,8 +87,8 @@ fn capitals(text: &str) -> bool {
 /// None without a number, and where the words behind it say that it numbers no section. A title
 /// goes on with a capital or in a script that has none, a quantity with its unit ("4.2 days"). A
 /// day goes on with its month and year ("12 March 2021"), a verse with the short name of its book
-/// ("1 Sam. 16"), and in some languages a caption with its word ("1. Taulukko"). A step or a clause ends as a sentence does ("1. Open the lid."), unless it is set
-/// in capitals.
+/// ("1 Sam. 16"), and in some languages a caption with its word ("1. Taulukko"). A step or a clause
+/// ends as a sentence does ("1. Open the lid."), unless it is set in capitals.
 pub fn numbered_title(text: &str) -> Option<&str> {
     let number = number(text.trim())?;
     let (title, bare) = (number.title, !number.closed);
@@ -129,9 +110,17 @@ pub fn numbered_title(text: &str) -> Option<&str> {
     // Behind the word for a table stands nothing, or a sign.
     let label = month.trim_end_matches(['.', ':']);
     let ends = year.is_empty() || label.len() < month.len();
-    let caption = ends && COUNTED.contains(&label.to_lowercase().as_str());
+    let caption = ends && titles::counted(label);
     let value = number.parts == 1 && (date || short || many) || bare && counted(title) || caption;
     (opens && !stops && !title.ends_with(PAUSES) && !sentence && !value).then_some(title)
+}
+
+/// Whether a text ends as a sentence does or as the words before a list do, or has the full stop of
+/// a script in which that is nothing but the end of a sentence.
+pub(super) fn stops(text: &str) -> bool {
+    let close = |c: char| c.is_whitespace() || "\"'”’»)]」』）".contains(c);
+    let end = text.trim_end_matches(close);
+    end.ends_with(COLONS) || end.ends_with('.') || text.contains(&STOPS[1..])
 }
 
 /// Whether a text begins with a Chinese or Japanese unit, so that the number before it counts.
@@ -356,6 +345,14 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> Option<(String, u8)
     if !opens || !lists::bold(spans, at) {
         return None;
     }
+    // Below "Table 1." stand the words of its caption.
+    let mut above = spans[..at].iter().rev().map(|s| s.span.text.trim());
+    if above
+        .find(|text| !text.is_empty())
+        .is_some_and(caption_number)
+    {
+        return None;
+    }
     let mut line = String::new();
     let mut last: Option<&TextSpan> = None;
     let runs = spans[at..].iter().map(|s| &s.span);
@@ -387,132 +384,6 @@ pub(super) fn bold(spans: &[&OrderedTextSpan], at: usize) -> Option<(String, u8)
 
 /// Lines of one kind that a title has at the most.
 const TITLE_LINES: usize = 3;
-
-/// The words that number pictures, tables and the like, in small letters.
-const CAPTIONS: &[&str] = &[
-    // English, German, French, Spanish, Portuguese, Italian
-    "fig",
-    "figs",
-    "figure",
-    "figures",
-    "tab",
-    "table",
-    "scheme",
-    "chart",
-    "exhibit",
-    "plate",
-    "box",
-    "algorithm",
-    "listing",
-    "video",
-    "map",
-    "photo",
-    "image",
-    "illustration",
-    "diagram",
-    "graph",
-    "abb",
-    "abbildung",
-    "tabelle",
-    "grafik",
-    "schaubild",
-    "foto",
-    "bild",
-    "tableau",
-    "graphique",
-    "schéma",
-    "encadré",
-    "figura",
-    "tabla",
-    "cuadro",
-    "gráfico",
-    "gráfica",
-    "ilustración",
-    "imagen",
-    "tabela",
-    "quadro",
-    "imagem",
-    "ilustração",
-    "tabella",
-    "grafico",
-    // Dutch, Swedish, Danish, Norwegian, Finnish, Polish, Czech, Slovak, Turkish, Indonesian, Vietnamese
-    "figuur",
-    "tabel",
-    "afbeelding",
-    "grafiek",
-    "figur",
-    "tabell",
-    "kuva",
-    "taulukko",
-    "kuvio",
-    "rys",
-    "rysunek",
-    "wykres",
-    "obr",
-    "obrázek",
-    "obrázok",
-    "tabulka",
-    "tabuľka",
-    "graf",
-    "şekil",
-    "tablo",
-    "gambar",
-    "hình",
-    "bảng",
-    // Russian, Ukrainian, Bulgarian, Greek, Arabic, Persian, Korean
-    "рис",
-    "рисунок",
-    "табл",
-    "таблица",
-    "таблиця",
-    "схема",
-    "диаграмма",
-    "график",
-    "фото",
-    "фиг",
-    "фигура",
-    "σχήμα",
-    "πίνακας",
-    "εικόνα",
-    "διάγραμμα",
-    "شكل",
-    "الشكل",
-    "جدول",
-    "الجدول",
-    "صورة",
-    "그림",
-    "표",
-    "도표",
-    "사진",
-];
-
-/// Whether a line begins with the number of a picture, a table or the like: "Figure 3", "Tab. 2-1",
-/// "Supplementary Table S4", "图 3".
-pub fn caption(text: &str) -> bool {
-    let mut rest = text.trim_start_matches(|c: char| !c.is_alphanumeric());
-    for _ in 0..3 {
-        if let Some(behind) = rest.strip_prefix(['表', '图', '圖', '図']) {
-            return behind.trim_start().starts_with(char::is_numeric);
-        }
-        let end = rest
-            .find(|c: char| !c.is_alphabetic())
-            .unwrap_or(rest.len());
-        let (word, behind) = rest.split_at(end);
-        if word.is_empty() {
-            return false;
-        }
-        let behind = behind.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        if CAPTIONS.contains(&word.to_lowercase().as_str()) {
-            // "3", "S4", "ES-1" and "IV", but no word
-            let number = behind.split_whitespace().next().unwrap_or_default();
-            let number = number.trim_end_matches(|c: char| !c.is_alphanumeric());
-            return number.chars().take(4).any(char::is_numeric)
-                || !number.is_empty() && number.bytes().all(|b| b"IVX".contains(&b));
-        }
-        rest = behind;
-    }
-    false
-}
 
 /// A printed line of one column, in the order in which the page is read.
 struct Line {
@@ -689,45 +560,6 @@ fn ended(line: &Line, below: &[Line], spans: &[&OrderedTextSpan]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn captions_begin_with_a_word_and_a_number() {
-        for text in [
-            "Figure 3. Boats",
-            "FIG 2−3−19",
-            "Tab. 2-1",
-            "Supplementary Table S4: Boats",
-            "Table IV",
-            "Extended Data Fig. 1",
-            "Abb. 4: Boote",
-            "Рис. 5. Лодки",
-            "图 3 船",
-            "表1",
-            "図 2-1 船",
-            "그림 2",
-            "표 1",
-            "شكل 1",
-            "Table ES-1",
-            "Box 2",
-        ] {
-            assert!(caption(text), "{text}");
-        }
-        for text in [
-            "Table of contents",
-            "Figures and tables",
-            "Chapter 4",
-            "Box office",
-            "Table manners 3",
-            "3 Table 4",
-            "Plate Tectonics",
-            "表現",
-            "Imaging of Class I Objects",
-            "Map in Hand",
-            "",
-        ] {
-            assert!(!caption(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_title_stands_behind_the_number_of_its_section() {

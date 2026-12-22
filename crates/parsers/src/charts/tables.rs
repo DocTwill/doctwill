@@ -1,10 +1,12 @@
 //! Arrange the series of a chart in tables, and write them with a heading or caption.
 use super::{Cells, Plan, Series, sentence};
+use crate::folders;
 use doctwill_core::{Builder, Kind, ParentCell, Result, Source};
 use doctwill_renderers::Grid;
 use office_oxide::core::markdown::escape_text;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
 };
@@ -57,20 +59,24 @@ struct Table {
 }
 
 impl Table {
-    /// The first `labels` columns name a row and the others hold its values.
-    fn new(mut columns: Vec<Column>, labels: usize) -> Option<Self> {
+    /// The first `labels` columns name a row and the others hold its values. A table without a
+    /// value says nothing, unless its rows are `named`: the names of categories stand on the axis.
+    fn new(mut columns: Vec<Column>, labels: usize, named: bool) -> Option<Self> {
         let keys = |columns: &[Column]| -> BTreeSet<usize> {
             let cells = columns.iter().flat_map(|c| c.cells.keys());
             cells.copied().collect()
         };
         let valued = keys(&columns[labels..]);
-        if valued.is_empty() {
+        let all = keys(&columns);
+        if valued.is_empty() && !named || all.is_empty() {
             return None;
         }
-        let all = keys(&columns);
         let total = all.len();
         // A category without a value is the first to go.
-        let rows = if total > MAX_ROWS { valued } else { all };
+        let rows = match total > MAX_ROWS && !valued.is_empty() {
+            true => valued,
+            false => all,
+        };
         let mut rows: Vec<_> = rows.into_iter().collect();
         let gap = rows.len() > MAX_ROWS;
         if gap {
@@ -112,7 +118,7 @@ fn number(point: usize) -> String {
 }
 
 /// One row per category or shared x value, one column per series.
-fn wide(labels: &[Cells], title: &str, series: &[&Series]) -> Option<Table> {
+fn wide(labels: &[Cells], title: &str, series: &[&Series], named: bool) -> Option<Table> {
     let mut columns = Vec::new();
     for (n, level) in labels.iter().enumerate() {
         let title = match labels.len() {
@@ -136,7 +142,7 @@ fn wide(labels: &[Cells], title: &str, series: &[&Series]) -> Option<Table> {
             columns.push(Column::new(&format!("{} (label)", s.name), s.shown.clone()));
         }
     }
-    Table::new(columns, lead)
+    Table::new(columns, lead, named)
 }
 
 /// One row per point, for series that each have their own x values.
@@ -170,7 +176,7 @@ fn long(series: &[&Series], x: &str, y: &str) -> Option<Table> {
             columns.remove(n);
         }
     }
-    Table::new(columns, 2)
+    Table::new(columns, 2, false)
 }
 
 fn too_long(title: &str) -> bool {
@@ -213,7 +219,7 @@ fn by_category(plan: &Plan<'_>) -> Vec<Table> {
     }
     let table = |(labelled, members): (&Series, Vec<&Series>)| {
         let title = column_title(plan.axis(labelled.along), "Category");
-        wide(&labelled.labels, title, &members)
+        wide(&labelled.labels, title, &members, true)
     };
     groups.into_iter().filter_map(table).collect()
 }
@@ -231,7 +237,7 @@ fn by_position(plan: &Plan<'_>) -> Vec<Table> {
         let x = column_title(plan.axis(first.along), "X");
         let all = |same: fn(&Series, &Series) -> bool| group.iter().all(|s| same(s, first));
         if all(|s, first| s.labels == first.labels && s.sizes.is_empty()) {
-            return wide(&first.labels, x, &group);
+            return wide(&first.labels, x, &group, false);
         }
         // Values of several axes share a column. The note names the axis of each series.
         let one = all(|s, first| s.measure == first.measure);
@@ -257,9 +263,23 @@ fn heading(kinds: &[String], title: &str) -> String {
     text
 }
 
-/// The ranges behind the chart as the file writes them, also for a linked workbook.
+/// The sources of a series. The workbook that they stand in, when it is another one, has lost its
+/// folders: they often hold the name of a person. PowerPoint writes `[C:\Plans\b.xlsx]Sheet1!$A$2` without
+/// quotes too.
+fn ranges<'a>(series: &Series<'a>) -> [Cow<'a, str>; 3] {
+    series.ranges.map(|range| match range.contains('\'') {
+        true => folders::formula(range),
+        false => folders::text(range),
+    })
+}
+
+/// The ranges behind the chart, in Markdown, also for a linked workbook.
 fn sources(series: &[Series]) -> String {
-    let labels = || series.iter().map(|s| s.ranges[0]).filter(|r| !r.is_empty());
+    let ranges: Vec<_> = series
+        .iter()
+        .map(|s| ranges(s).map(|range| range.replace('\\', "\\\\")))
+        .collect();
+    let labels = || ranges.iter().map(|r| &r[0]).filter(|r| !r.is_empty());
     let first = labels().next();
     let shared = labels().all(|r| Some(r) == first);
     let mut parts = Vec::new();
@@ -271,11 +291,9 @@ fn sources(series: &[Series]) -> String {
         };
         parts.push(format!("{word}: {range}."));
     }
-    let values: Vec<_> = series
-        .iter()
-        .filter(|s| !s.ranges[1].is_empty())
-        .map(|s| {
-            let [labels, values, sizes] = s.ranges;
+    let values: Vec<_> = std::iter::zip(series, &ranges)
+        .filter(|(_, ranges)| !ranges[1].is_empty())
+        .map(|(s, [labels, values, sizes])| {
             let mut text = format!("{} {values}", escape_text(&s.name));
             if !shared && !labels.is_empty() {
                 text += &format!(" by {labels}");
@@ -363,8 +381,9 @@ impl Chart {
                 details.push(format!("{axis}: {}", sentence(escape_text(title))));
             }
         }
-        if tables.is_empty() && !plan.series.is_empty() {
-            if !named.is_empty() {
+        let valued = |s: &Series| !(s.values.is_empty() && s.shown.is_empty());
+        if !plan.series.is_empty() && !plan.series.iter().any(valued) {
+            if tables.is_empty() && !named.is_empty() {
                 details.push(format!("Series: {}.", escape_text(&named)));
             }
             details.push("The file stores no values for this chart.".into());
@@ -377,7 +396,7 @@ impl Chart {
             details.push(format!("Series left out: {}.", plan.omitted_series));
         }
         let series = plan.series.iter().map(|s| {
-            let [categories, values, sizes] = s.ranges;
+            let [categories, values, sizes] = ranges(s);
             json!({"name": s.name, "categories": categories, "values": values, "sizes": sizes,
                 "points": s.values.len()})
         });

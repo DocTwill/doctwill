@@ -236,7 +236,7 @@ def test_small_name_above_its_title_belongs_to_the_caption(tmp_path):
         ("The ground-water was low. Groundwater is clear.", "ground-", "water", "ground-water"),
         ("A web-server counts. These webservers are new.", "web-", "servers", "web-servers"),
         # A part of a longer word, and two words that share their end.
-        ("The metaanalytic and analytic view.", "meta-analy-", "tic", "meta-analy-tic"),
+        ("The metaanalytic and analytic view.", "meta-analy-", "tic", "meta-analytic"),
         ("The leftand side and the left side.", "left-", "and right-hand", "left- and right-hand"),
         # The hyphen of a longer word stays, and no space comes behind it.
         ("We met them in the house.", "face-", "to-face", "face-to-face"),

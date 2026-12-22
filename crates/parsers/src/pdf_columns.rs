@@ -635,6 +635,21 @@ fn listing(rows: &[Row]) -> bool {
     marked(rows) || pairs(rows).is_some_and(|r| r.iter().filter(long).count() * 2 >= r.len())
 }
 
+/// The items of a list among rows that are no table for it. Each has its sign or number in a field of
+/// its own, or stands below a sentence in the field of the sentence.
+pub(super) fn items(rows: &[Row]) -> usize {
+    if !listing(rows) {
+        return 0;
+    }
+    let own = |r: &&Row| r.cells.len() >= 2 && enumerator(&cell_text(&r.cells[0]));
+    let below = |l: &&Piece| match &l.bits[..] {
+        [sign, text, ..] => text.x0 - sign.x1 > 0.4 * l.em && enumerator(sign.text.trim()),
+        _ => false,
+    };
+    let lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+    rows.iter().filter(own).count() + lines.filter(below).count()
+}
+
 // Dotted leaders tie a page number to its title.
 fn leader(r: &Row) -> bool {
     r.cells

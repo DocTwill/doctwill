@@ -27,7 +27,7 @@ For regular spreadsheets, the default `sheet_mode="tables"` infers headers. Use 
 | document, metadata | Filename, format, original SHA-256 digest, source counters and format-specific metadata |
 | prose | Ordered items with source locations, levels and document-local block IDs. Their text has no Markdown escapes. |
 | data | Tables, table rows, JSON or JSON Lines records and drawing annotations. Merged cells have a top-left anchor and spans. |
-| program | Formula inventory, static workflow inventory and code blocks. Null inventories were unavailable or unrequested. No program was run. |
+| program | Formula inventory, static workflow inventory and code blocks. Null inventories were unavailable or unrequested. No program was run. Formulas stand here and in `layout` as the file stores them, with the folders of local files. |
 | drawing | CAD definitions, objects, styles, layers, layouts, diagnostics and placed occurrences. The native model can include invisible entities and unused definitions. |
 | media | Image type, dimensions, hash and source without the embedded image bytes |
 | relations | Native block-to-heading, row-to-table and nested-table links |
@@ -42,7 +42,7 @@ Each `doctwill.chunk.v1` includes the source identity, category, kind, heading p
 
 - A record includes the sheet, fields, original addresses and displayed or stored values. In physical mode, cell addresses stay in the structured fields so they do not compete with the business terms during retrieval.
 - A JSON record carries its parsed value in `data`. A passage of several whole records carries them as a list, in order. A piece of a record too large for one passage carries no `data` and the limitation `partial record`.
-- A worksheet row can include `program.formulas`. Inspect `expression`, `cached`, `inputs`, `dynamic` and `unresolved`. A range can lack individual values. The stored result can be stale. Use [ingestion](ingestion.md#formulas-of-a-worksheet) for descriptions of grouped calculations in words.
+- A worksheet row can include `program.formulas`. Inspect `expression`, `cached`, `inputs`, `dynamic` and `unresolved`. A range can lack individual values. The stored result can be stale. In `program` and in the text about a formula, a macro or a control a local file is named [without its folders](industry.md#paths-of-local-files); `data` has the cells as the sheet shows them. Use [ingestion](ingestion.md#formulas-of-a-worksheet) for descriptions of grouped calculations in words.
 - With `include_workflows=True`, the graph can also give separate formula, procedure and control packets. A control's `program.nodes` follows resolved calls up to 16 nodes. Unresolved targets and unfinished traversal set `program.partial`. No macro runs.
 - A CAD packet distinguishes geometry local to the definition from data transformed into drawing space. Follow occurrence parents to identify repeated instances. A radius under nonuniform scale can produce an ellipse. The raw radius is not a world-space measurement.
 - A passage of a table cites the rows that it shows: `row` and `last_row` in its evidence, and `rows` within the table. See [passages of a table](tables.md#passages-of-a-table).

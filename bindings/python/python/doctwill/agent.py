@@ -11,8 +11,8 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import project
-from ._native import Loader, _fits_bytes, _json, _json_within, cad_lettering
+from ._index import FIGURES, headed, project, unsigned
+from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
 from .layout import DocumentGraph, LayoutChunk, _native_graph, _pages, read_layout
@@ -79,9 +79,8 @@ def _halves(text, pieces):
 def _heading(packet):
     """Where a packet's text starts after the heading line that names its place, which is no lettering."""
     text = packet["text"]
-    path = packet.get("context") or []
     first = text.split("\n", 1)[0]
-    return len(first) + 1 if path and (first == " › ".join(path) or first in path) else 0
+    return len(first) + 1 if headed(packet, first) else 0
 
 
 def _piece(text, body, at, cut):
@@ -206,13 +205,18 @@ def _table_numbers(chunk):
 
 
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
-    first block that is not the header or footer of a Word document, which has no place there, or its first block when
-    it holds nothing else."""
+    """The block that places a passage in the outline: its table or chart, where the text beside it shares the
+    passage, else its first block that is not the header or footer of a Word document, which has no place there,
+    or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
     if chunk.places:
-        return next(b for b in blocks if b.kind == "table")
+        return next(b for b in blocks if b.kind in FIGURES)
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
+
+
+def _about(value):
+    """What a cell shows, in words about a program: a local file has lost its folders."""
+    return _value_text(value) if isinstance(value, str) else value
 
 
 def _category(kind):
@@ -273,7 +277,13 @@ class AgentDocument:
             ):
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
-        self._tables = doc._table_layout()
+        self._tables, self._shown = graph._tables or doc._table_layout(), graph._shown
+        # The later parts of tables over pages, and the parts that name their columns.
+        self._naming = {}
+        if graph._tables or graph._shown:
+            from .structure import naming_tables
+
+            self._naming = naming_tables(graph, self._nodes)
         self._formulas = {
             (cell["sheet"].casefold(), cell["cell"]): cell for cell in self._meta.get("formulas", [])
         }
@@ -386,7 +396,7 @@ class AgentDocument:
             target = self._cells.get(key)
             if target is not None:
                 row, value = target
-                ref.update(id=self._ids[row.id], value=value)
+                ref.update(id=self._ids[row.id], value=_about(value))
                 if key in self._formulas:
                     ref["value_source"] = "cached"
             else:
@@ -439,7 +449,7 @@ class AgentDocument:
             inputs = self._dependencies(row, addr)
             dynamic = addr in row.attributes.get("dynamic_references", [])
             unresolved = [
-                ref
+                _formula_text(ref)
                 for ref in row.attributes.get("references", {}).get(addr, [])
                 if not any(r["reference"] == ref for r in inputs)
             ]
@@ -447,8 +457,8 @@ class AgentDocument:
                 {
                     "cell": addr,
                     "sheet": row.source["sheet"],
-                    "expression": expr,
-                    "cached": item.get("cached"),
+                    "expression": expr and _formula_text(expr),
+                    "cached": _about(item.get("cached")),
                     "inputs": inputs,
                     "dynamic": dynamic,
                     "unresolved": unresolved,
@@ -478,14 +488,21 @@ class AgentDocument:
             if n.text:
                 path.append(n.text)
             parent = n.parent
+        path.reverse()
+        text = chunk.text
+        if b.kind in {"formula", "procedure", "control"} and (told := [_value_text(t) for t in path]) != path:
+            # The title of a table can be the path of a file.
+            first, rest = " › ".join(path) + "\n", " › ".join(told) + "\n"
+            text = rest + text.removeprefix(first) if text.startswith(first) else text
+            path = told
         item = {
             "schema": "doctwill.chunk.v1",
             "id": f"c{number}",
             "document": {"name": self.graph.filename, "sha256": self.graph.digest},
             "category": _category(b.kind),
             "kind": b.kind,
-            "context": path[::-1],
-            "text": chunk.text,
+            "context": path,
+            "text": text,
             "evidence": [
                 {"id": self._ids[key], **loc} for key, loc in zip(chunk.block_ids, chunk.sources, strict=True)
             ],
@@ -541,10 +558,16 @@ class AgentDocument:
                 "parent_cell": b.attributes.get("parent_cell"),
             }
             table_index = b.source.get("table_index")
+            named = self._naming.get(b.id)
             if table_index is not None and table_index < len(self._tables):
                 table = self._tables[table_index]
                 data = item["data"]
                 data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
+                names = self._nodes[named].source.get("table_index") if named else table["header_table"]
+                if names is not None:
+                    data.update(header_rows=[], header_table=f"table:{names + 1}")
+                elif not named and not table["repeats"]:
+                    data["header_rows"] = table["header_rows"]
                 if chunk.rows:
                     first, last = data["rows"] = list(chunk.rows)
                     if table["merges"] or last - first + 1 == table["rows"]:
@@ -574,6 +597,8 @@ class AgentDocument:
             elif chunk.rows:
                 # A table without native cells still names the rows that the passage shows.
                 item["data"]["rows"] = list(chunk.rows)
+                if (table := self._shown.get(b.id)) and not named:
+                    item["data"]["header_rows"] = table["header_rows"]
         if b.kind == "record":
             parts = [self._nodes[key] for key in chunk.block_ids]
             if len(parts) > 1 and "\n".join(p.text for p in parts) == chunk.text:
@@ -612,7 +637,7 @@ class AgentDocument:
         # exactly. Keep each block with its location and repeat the shared heading.
         if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
-            texts = _halves(item["text"], [b.text for b in blocks])
+            texts = _halves(item["text"], [b.line for b in blocks])
             if texts and all(_category(b.kind) == item["category"] for b in blocks):
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
@@ -776,7 +801,7 @@ class AgentDocument:
                 else:
                     packets = (packet,)
                 for ready in packets:
-                    ready = ChunkPacket(ready, text_budget, titled=titled)
+                    ready = ChunkPacket(ready, text_budget, titled=titled, headings=self.graph._headings)
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
@@ -910,6 +935,7 @@ class AgentDocument:
                 linked = labels[0] + " · " + index
                 if measure(linked) <= text_budget:
                     index = linked
+        index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
         # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
         # budget, and the packet takes the original text before it gives up any context.

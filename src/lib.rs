@@ -5,10 +5,15 @@ pub use batch::{Batch, BatchItem, BatchOptions, InputFile, InputFiles, Timeout};
 #[doc(hidden)]
 pub use batch::{BatchInput, Inputs, before_ocr, start_ocr, stop_batch};
 pub use doctwill_chunking::{
-    Chunk, Passage, Piece, Room, Style, chunks, index_rows, index_text, passages, table_pieces,
+    Chunk, Passage, Piece, Room, Style, Titles, chunks, index_rows, index_text, passages,
+    table_pieces, titled_pieces,
 };
 #[doc(hidden)]
 pub use doctwill_chunking::{plain_index_rows, plain_index_text, table_values};
+#[doc(hidden)]
+pub use doctwill_core::scripts::{
+    plain_of as plain_scripts, typed_of as typed_scripts, typed_title,
+};
 pub use doctwill_core::{
     AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
     ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
@@ -16,10 +21,12 @@ pub use doctwill_core::{
 #[doc(hidden)]
 pub use doctwill_core::{quietly, reading, shorter_names};
 #[doc(hidden)]
+pub use doctwill_parsers::page_table;
+#[doc(hidden)]
 pub use doctwill_parsers::route::input as route_input;
 pub use doctwill_parsers::route::{archive, describe, guess_encoding, label, route};
 pub use doctwill_parsers::{
-    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff,
+    Answer, ModelRows, Recognizer, Records, Route, Rows, Services, Tesseract, biff, xls_book,
 };
 pub use doctwill_renderers::{Output, render};
 pub use input::PathError;

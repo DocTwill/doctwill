@@ -765,30 +765,82 @@ pub fn custom_codes_without_charset(font_data: &[u8]) -> Option<Vec<u8>> {
     Some(codes)
 }
 
+/// The CFF program itself, bare or in an OpenType wrapper.
+pub(crate) fn cff_table(font_data: &[u8]) -> Option<&[u8]> {
+    let cff = extract_cff_from_opentype(font_data).unwrap_or(font_data);
+    (cff.len() >= 4 && cff[0] == 1).then_some(cff)
+}
+
+/// The operators of a DICT, each with the numbers before it. An operator of
+/// two bytes, 12 and another one, is 0x0c00 and more.
+fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
+    let (mut pos, mut numbers, mut entries) = (0, Vec::new(), Vec::new());
+    while let Some(&byte) = dict.get(pos) {
+        if byte > 21 {
+            let (value, used) = parse_dict_operand(dict, pos)?;
+            numbers.push(value);
+            pos += used;
+            continue;
+        }
+        let mut operator = u16::from(byte);
+        pos += 1;
+        if byte == 12 {
+            operator = 0x0c00 | u16::from(*dict.get(pos)?);
+            pos += 1;
+        }
+        entries.push((operator, std::mem::take(&mut numbers)));
+    }
+    Some(entries)
+}
+
 /// What the Top DICT gives as /Weight (operator 4), such as "Bold".
 pub(crate) fn parse_cff_weight(font_data: &[u8]) -> Option<String> {
-    let cff = extract_cff_from_opentype(font_data).unwrap_or(font_data);
-    if cff.len() < 4 || cff[0] != 1 {
-        return None;
-    }
+    let cff = cff_table(font_data)?;
     let (_, after_name) = parse_index(cff, cff[2] as usize)?;
     let (top_dicts, after_top) = parse_index(cff, after_name)?;
-    let top = top_dicts.first()?;
-    let (mut pos, mut operand) = (0, None);
-    while let Some(&byte) = top.get(pos) {
-        match byte {
-            4 => break,
-            12 => (pos, operand) = (pos + 2, None),
-            0..=21 => (pos, operand) = (pos + 1, None),
-            _ => {
-                let (value, used) = parse_dict_operand(top, pos)?;
-                (pos, operand) = (pos + used, Some(value));
+    let entries = dict_entries(top_dicts.first()?)?;
+    let (_, numbers) = entries.iter().find(|(operator, _)| *operator == 4)?;
+    let (strings, _) = parse_index(cff, after_top)?;
+    resolve_glyph_name(u16::try_from(*numbers.last()?).ok()?, &strings)
+}
+
+/// The glyphs of a CFF program, each with the bytes that draw it (operator 17).
+/// None if they can call subroutines: global ones, or those of a Private DICT
+/// (operator 18 gives its size and place, and 19 in it the subroutines). The
+/// fonts of a CID-keyed program (operator 12 36) have a Private DICT each.
+pub(crate) fn glyphs_without_subroutines(cff: &[u8]) -> Option<Vec<&[u8]>> {
+    let index = |at: i32| parse_index(cff, usize::try_from(at).ok()?);
+    let (_, after_name) = parse_index(cff, cff[2] as usize)?;
+    let (top_dicts, after_top) = parse_index(cff, after_name)?;
+    let (_, after_strings) = parse_index(cff, after_top)?;
+    if read_index_count(cff, after_strings)? > 0 {
+        return None;
+    }
+    // Private DICTs do not overlap, so together they are no longer than the
+    // program. A few bytes can say that 65,000 fonts all have the same large one.
+    let mut left = cff.len();
+    let (mut dicts, mut glyphs, mut at) = (top_dicts, None, 0);
+    while let Some(&dict) = dicts.get(at) {
+        for (operator, numbers) in dict_entries(dict)? {
+            match (operator, numbers.as_slice()) {
+                (17, &[start]) if at == 0 && glyphs.is_none() => glyphs = Some(index(start)?.0),
+                (0x0c24, &[fonts]) if dicts.len() == 1 => dicts.extend(index(fonts)?.0),
+                (18, &[size, start]) => {
+                    let size = usize::try_from(size).ok()?;
+                    let start = usize::try_from(start).ok()?;
+                    left = left.checked_sub(size)?;
+                    let private = dict_entries(cff.get(start..start.checked_add(size)?)?)?;
+                    if private.iter().any(|(operator, _)| *operator == 19) {
+                        return None;
+                    }
+                }
+                (17 | 18 | 0x0c24, _) => return None,
+                _ => {}
             }
         }
+        at += 1;
     }
-    top.get(pos)?; // It ended without the operator.
-    let (strings, _) = parse_index(cff, after_top)?;
-    resolve_glyph_name(u16::try_from(operand?).ok()?, &strings)
+    glyphs
 }
 
 /// Whether a DICT holds the one-byte operator `op` (operands skipped).

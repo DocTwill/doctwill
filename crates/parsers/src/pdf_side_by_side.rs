@@ -9,7 +9,7 @@
 //! before a line that stands above them.
 
 use super::{links, paint, quietly};
-use doctwill_pdf::{PdfDocument, layout::TextSpan};
+use doctwill_pdf::{PdfDocument, layout::TextSpan, pipeline::converters::may_mark};
 use std::collections::HashMap;
 
 /// Lines of a page that are compared with each other. The largest page of a
@@ -31,7 +31,9 @@ pub(super) fn recover(
     crate::pdf_numbers::restore(spans, &mut text);
     let text = crate::pdf_signs::restore(spans, &text).unwrap_or(text);
     let text = crate::pdf_spaces::restore(pdf, page, spans, &text).unwrap_or(text);
-    if letters(&text) != letters(view) {
+    // A link over two lines is one link down a column and two links across the columns.
+    let ((now, links), (before, known)) = (links::apart(&text), links::apart(view));
+    if letters(&now) != letters(&before) || links != known {
         return None;
     }
     let lines: Vec<Line> = paint::pieces(spans)?
@@ -50,18 +52,19 @@ pub(super) fn recover(
     }
     let joins = joins(&lines);
     let (old, new) = (
-        Order::of(&lines, &joins, view),
-        Order::of(&lines, &joins, &text),
+        Order::of(&lines, &joins, &before),
+        Order::of(&lines, &joins, &now),
     );
     (new.followed > old.followed && new.raised <= old.raised).then_some(text)
 }
 
 /// How often a text holds each character. Blanks, hyphens and the marks of
 /// Markdown do not count: words cut at the end of a line are joined in one
-/// reading and not in the other.
+/// reading and not in the other. Neither do the signs of a list, which one
+/// reading can show as an item where the other one keeps the sign.
 fn letters(text: &str) -> HashMap<char, usize> {
     let mut count = HashMap::new();
-    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\');
+    let marks = |c: &char| matches!(c, '*' | '#' | '-' | '\u{ad}' | '|' | '\\') || may_mark(*c);
     for c in text.chars().filter(|c| !c.is_whitespace() && !marks(c)) {
         *count.entry(c).or_default() += 1;
     }
