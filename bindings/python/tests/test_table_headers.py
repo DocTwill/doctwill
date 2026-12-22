@@ -164,7 +164,10 @@ def test_names_after_a_long_list_of_properties(tmp_path):
         (["Group|Name|Maker", "0 to 1|Fox|Acme", "1|Owl|Acme", "2|Elk|Acme", "3|Bee|Dune"], [1]),
         # Names that come again as a whole, or for a part of the rows, and one that is a value here and there.
         (["Site|State", "Alder|open", "Site|State", "Birch|shut", "Site|State", "Cedar|open"], [1]),
-        (["|North|South", *(f"{n}|Alder {n}|Birch {n}" for n in range(8)), "|North|West", "|North|East"], [1]),
+        (
+            ["|North|South", *(f"{n}|Alder {n}|Birch {n}" for n in range(8)), "|North|West", "|North|East"],
+            [1],
+        ),
         # The rows below have more of the look of values than one name has.
         (["Part|Price|Size|Needed", "Nut|5|7|Needed", "Pin|6|8|Needed", "Cap|7|9|No"], [1]),
         # The same text with another number is a value of the same column too.

@@ -41,7 +41,10 @@ def test_a_title_that_is_the_name_of_a_file_says_neither_its_program_nor_its_end
     graph = _graph(("heading", "Policies"), ("text", "Fund balance policy: a reserve of 900 euros."))
     for stated, name in (
         ("Microsoft Word - Fund_Balance_Policy_900.doc", "Fund Balance Policy 900"),
-        ("Microsoft Office Excel - Fund balance policy reserve euros.XLSX", "Fund balance policy reserve euros"),
+        (
+            "Microsoft Office Excel - Fund balance policy reserve euros.XLSX",
+            "Fund balance policy reserve euros",
+        ),
         ("Fund balance policy.indd", "Fund balance policy"),
         # A dot in a word is no ending, and an underscore in a title that is no file name stays.
         ("Fund balance policy of euros.example", "Fund balance policy of euros.example"),
@@ -51,7 +54,10 @@ def test_a_title_that_is_the_name_of_a_file_says_neither_its_program_nor_its_end
     # A text about the program or the file has its name in the title.
     for stated, text in (
         ("Microsoft Word - Course for beginners", "Microsoft Word, a course for beginners"),
-        ("How to write a robots.txt", "How to write a file for robots: a robots.txt says what they may read."),
+        (
+            "How to write a robots.txt",
+            "How to write a file for robots: a robots.txt says what they may read.",
+        ),
     ):
         assert title(_doc(stated), _graph(("text", text))) == stated
 
