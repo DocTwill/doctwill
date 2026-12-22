@@ -2556,6 +2556,18 @@ impl TjBuffer {
         self.accumulated_width + self.pen_offset - self.moved
     }
 
+    /// A glyph follows a move of the pen. Between two Chinese or Japanese
+    /// characters no blank is written for it, so the room belongs to the first
+    /// of them, as after a number in an array: the widths add up to the run.
+    fn close_move(&mut self) {
+        let room = std::mem::take(&mut self.moved);
+        if room > 0.0 && self.unicode.ends_with(ideographs::ideographic) {
+            if let Some(width) = self.char_widths.last_mut() {
+                *width += room;
+            }
+        }
+    }
+
     /// The character spacing behind the last glyph of the run in user space.
     /// None where it is narrower than the slack that a script has beside its
     /// letter, which is so in nearly every run, and where the letters stand so
@@ -11295,7 +11307,7 @@ impl<'doc> TextExtractor<'doc> {
             .tj_span_buffer
             .as_mut()
             .expect("tj_span_buffer initialized in begin_text_object");
-        buffer.moved = 0.0;
+        buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
             buffer.unicode.len(),
@@ -11403,7 +11415,7 @@ impl<'doc> TextExtractor<'doc> {
         let cs_hs = char_space * hs_factor;
         let ws_hs = word_space * hs_factor;
 
-        buffer.moved = 0.0;
+        buffer.close_move();
         let (pending, at, index) = (
             buffer.pending_space.take(),
             buffer.unicode.len(),

@@ -107,7 +107,8 @@ fn ink(c: char) -> bool {
 // Left and right edges of the characters. The PDF library looks them up by
 // character. A blank which it put in itself can take the place of a later one
 // and shift the text up to the next match, and a short run can be found in
-// another column. The character before a merged run can be as wide as the gap.
+// another column. The character before a merged run can be as wide as the gap:
+// it counts as a common letter then, or as the square of a Chinese character.
 fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     let seen: Vec<bool> = span.text.chars().map(ink).collect();
     let n = seen.len();
@@ -123,7 +124,11 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         .char_x_offsets
         .iter()
         .zip(&span.char_widths)
-        .map(|(x, w)| (*x, x + if *w > 1.3 * em { 0.6 * em } else { *w }))
+        .zip(span.text.chars())
+        .map(|((x, w), c)| {
+            let glyph = if cjk(c) { em } else { 0.6 * em };
+            (*x, x + if *w > 1.3 * em { glyph } else { *w })
+        })
         .collect();
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its

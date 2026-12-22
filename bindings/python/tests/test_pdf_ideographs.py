@@ -70,6 +70,28 @@ def test_a_word_in_an_array_or_in_runs_of_its_own(canvas, room):
         assert "町の人たち" in text.replace("*", "")
 
 
+@pytest.mark.parametrize("room", [0.4, 0.8])
+def test_a_word_whose_last_character_is_a_run_of_its_own(canvas, room):
+    """A matrix places each character. The last one has a text object of its own, and its gap is that of the others."""
+
+    def place(line, at, c):
+        line._code.append(f"1 0 0 1 {LEFT + at * (1 + room) * SIZE:.2f} 640 Tm")
+        line.textOut(c)
+
+    line = canvas.beginText(LEFT, 640)
+    line.setFont(SERIF, SIZE)
+    for at, c in enumerate("上場会社"):
+        place(line, at, c)
+    canvas.drawText(line)
+    line = canvas.beginText(LEFT, 640)
+    line.setFont(SERIF, SIZE)
+    place(line, 4, "名")
+    canvas.drawText(line)
+    show(canvas, LEFT + 13 * SIZE, 640, "株式会社川岸製作所")
+    for text in read(canvas):
+        assert text.split()[-2:] == ["上場会社名", "株式会社川岸製作所"]
+
+
 def test_a_paragraph_has_no_blank_where_a_line_ends(canvas):
     for text in read(canvas):
         assert "".join(TEXT) in text
@@ -177,6 +199,17 @@ def test_a_word_that_fills_its_cell(canvas):
             x = show(canvas, x, 635 - 20 * row, c) + (0 if row else 2 * SIZE)
     for text in read(canvas):
         assert all(word in text for word in ("品名", "備考", "空気圧"))
+
+
+@pytest.mark.parametrize("room", [0.5, 0.8, 1.0])
+def test_a_word_that_is_set_wider_in_a_cell(canvas, room):
+    ruled(canvas, (72, 200, 330), (650, 630, 610))
+    for row, (name, words) in enumerate([("電線の太さ", "二ミリから十九ミリ"), ("外形寸法", "二八〇ミリ")]):
+        show(canvas, 78, 635 - 20 * row, name, room=room)
+        show(canvas, 206, 635 - 20 * row, words)
+    for text in read(canvas):
+        assert "電線の太さ" in text
+        assert "外形寸法" in text
 
 
 def tagged(path, rows):
