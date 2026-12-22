@@ -23,6 +23,7 @@
 //! Typical newspaper page: ~100 spans, < 5ms processing time
 //! Recursive depth: O(log n) for balanced columns
 
+use super::cut::{Cut, Lines};
 use super::{ReadingOrderContext, ReadingOrderStrategy};
 use crate::error::Result;
 use crate::geometry::Rect;
@@ -181,58 +182,39 @@ impl XYCutStrategy {
         Self::default()
     }
 
-    /// Detect contiguous bold/large-font runs that span ≥ 2 lines with
+    /// Detect contiguous large-font runs that span ≥ 2 lines with
     /// matching X-extent (i.e. wrapped subsection headings).
     ///
     /// Per the fix-543 plan §A.2: two adjacent spans (in reading
     /// order) are considered to belong to the same heading run when
     /// ALL of the following hold:
     ///
-    /// 1. Both are heading-like (bold, OR font_size > median × 1.15).
+    /// 1. Both are heading-like (font_size > median × 1.15).
     /// 2. Same font_size (within 0.5 pt epsilon).
-    /// 3. Same bold flag.
-    /// 4. Next span's left edge is within `[prev.left, prev.left + 6pt]`
+    /// 3. Next span's left edge is within `[prev.left, prev.left + 6pt]`
     ///    (wrapped heading lines often re-indent by up to ~6pt).
-    /// 5. Next span sits ≤ 1.5 × line-height below the previous span
+    /// 4. Next span sits ≤ 1.5 × line-height below the previous span
     ///    (a single-line gap; double-line gaps are paragraph breaks).
     ///
-    /// `median_font_size` is computed across non-bold spans so heavy
-    /// bold runs don't bias the body-size estimate upward.
+    /// The weight of the letters says nothing here: a page has the same
+    /// order in bold and in regular letters. Bold lines below each other
+    /// are often no title but labels, a menu or the cells of a table.
     fn find_heading_runs(&self, spans: &[TextSpan]) -> Vec<HeadingRun> {
         if spans.len() < 2 {
             return Vec::new();
         }
 
-        // Median body font size from NON-bold spans only. Bold spans
-        // typically sit at heading sizes (bigger than body), so including
-        // them biases the median high and we'd miss bold headings whose
-        // size sits between body and the heavier weight tier.
-        let mut non_bold_sizes: Vec<f32> = spans
+        let mut sizes: Vec<f32> = spans
             .iter()
-            .filter(|s| !s.font_weight.is_bold())
             .map(|s| s.font_size)
             .filter(|&sz| sz > 0.0)
             .collect();
-        let median_body = if non_bold_sizes.is_empty() {
-            // Fallback: all spans bold (or zero-size). Use overall median.
-            let mut sizes: Vec<f32> = spans
-                .iter()
-                .map(|s| s.font_size)
-                .filter(|&sz| sz > 0.0)
-                .collect();
-            if sizes.is_empty() {
-                return Vec::new();
-            }
-            sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-            sizes[sizes.len() / 2]
-        } else {
-            non_bold_sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-            non_bold_sizes[non_bold_sizes.len() / 2]
-        };
-        let heading_size_floor = median_body * 1.15;
-
-        let is_heading_like =
-            |s: &TextSpan| -> bool { s.font_weight.is_bold() || s.font_size > heading_size_floor };
+        if sizes.is_empty() {
+            return Vec::new();
+        }
+        sizes.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
+        let heading_size_floor = sizes[sizes.len() / 2] * 1.15;
+        let is_heading_like = |s: &TextSpan| -> bool { s.font_size > heading_size_floor };
 
         // Sort indices by reading order (top of page first; Rect::top()
         // is the SMALLER Y of the normalized rect — see comment at
@@ -248,7 +230,7 @@ impl XYCutStrategy {
         });
 
         // Cluster reading-order-adjacent heading-like spans into runs.
-        // The same line may carry multiple bold spans (one per Tj
+        // The same line may carry multiple spans (one per Tj
         // segment); we collapse runs across lines, not within a line.
         let indent_tolerance = 6.0_f32;
         let font_eps = 0.5_f32;
@@ -272,21 +254,20 @@ impl XYCutStrategy {
             let last_idx = *current.last().unwrap();
             let last = &spans[last_idx];
 
-            // (2) same font size, (3) same bold flag.
+            // (2) same font size.
             let size_ok = (span.font_size - last.font_size).abs() <= font_eps;
-            let bold_ok = span.font_weight.is_bold() == last.font_weight.is_bold();
 
             // Same-line: top within 1 pt of last's top — fold without
             // applying indent/leading checks (both spans belong to the
-            // SAME wrapped-heading line, e.g. two bold Tj segments).
+            // SAME wrapped-heading line, e.g. two Tj segments).
             let same_line = (span.bbox.top() - last.bbox.top()).abs() <= 1.0;
 
-            if size_ok && bold_ok && same_line {
+            if size_ok && same_line {
                 current.push(idx);
                 continue;
             }
 
-            // Different line: enforce indent (4) + leading (5).
+            // Different line: enforce indent (3) + leading (4).
             // line_height = max of the two spans' bbox heights, plus a
             // floor of font_size to handle ascender-only / descender-only
             // glyphs with collapsed bboxes.
@@ -310,7 +291,7 @@ impl XYCutStrategy {
                 && span.bbox.left() <= last.bbox.left() + indent_tolerance;
             let leading_ok = vertical_gap <= leading_tolerance;
 
-            if size_ok && bold_ok && indent_ok && leading_ok {
+            if size_ok && indent_ok && leading_ok {
                 current.push(idx);
             } else {
                 runs.push(std::mem::take(&mut current));
@@ -322,7 +303,7 @@ impl XYCutStrategy {
         }
 
         // A run becomes a HeadingRun only when it spans ≥ 2 distinct
-        // lines. Single-line bold spans (inline emphasis, lone short
+        // lines. Single-line spans (inline emphasis, lone short
         // headings) don't need locking — XY-cut handles them correctly
         // already, and locking them would be a no-op for the splitter
         // but adds overhead.
@@ -509,7 +490,18 @@ impl XYCutStrategy {
         // Classify once and pass to both prose detectors below; each gated on
         // `classify_region_kind == Prose` and re-ran the same line clustering.
         let region_kind = self.classify_region_kind(all_spans, indices);
-        if let Some(gutter_x) = self.detect_two_column_prose(all_spans, indices, region_kind) {
+        let lines = Lines::of(all_spans, indices);
+        let mut parts = None;
+        let mut between = |x: f32| match lines.judge(x) {
+            Cut::Between(x) => Some(x),
+            Cut::Through => None,
+            Cut::InParts(found) => {
+                parts.get_or_insert(found);
+                None
+            }
+        };
+        let two = self.detect_two_column_prose(all_spans, indices, region_kind);
+        if let Some(gutter_x) = two.and_then(&mut between) {
             if let Some((above, below)) = self.find_vertical_split_indexed(all_spans, indices) {
                 log::debug!(
                     "XY-cut: peeling Y-band before column cut, above={} below={}",
@@ -524,6 +516,9 @@ impl XYCutStrategy {
                 self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
             {
                 return result;
+            }
+            if let Some(parts) = lines.parted(gutter_x) {
+                return self.partition_each(all_spans, &parts, depth);
             }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
@@ -553,12 +548,19 @@ impl XYCutStrategy {
         // unbisected by mid-body paragraph gaps.
         let narrow = self
             .detect_narrow_gutter_prose(all_spans, indices, region_kind)
-            .or_else(|| Self::first_gutter_of_prose(all_spans, indices, region_kind));
+            .or_else(|| Self::first_gutter_of_prose(all_spans, indices, region_kind))
+            .and_then(&mut between);
+        if let Some(parts) = parts {
+            return self.partition_each(all_spans, &parts, depth);
+        }
         if let Some(gutter_x) = narrow {
             if let Some(result) =
                 self.split_two_column_with_bands(all_spans, indices, gutter_x, depth)
             {
                 return result;
+            }
+            if let Some(parts) = lines.parted(gutter_x) {
+                return self.partition_each(all_spans, &parts, depth);
             }
             let (left, right): (Vec<usize>, Vec<usize>) = indices
                 .iter()
@@ -588,7 +590,12 @@ impl XYCutStrategy {
         }
 
         let try_h = || -> Option<Vec<Vec<usize>>> {
-            let (split_x, a, b) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            let (split_x, _, _) = self.find_horizontal_split_with_x(all_spans, indices)?;
+            let split_x = match lines.judge(split_x) {
+                Cut::Between(x) => x,
+                Cut::Through => return None,
+                Cut::InParts(parts) => return Some(self.partition_each(all_spans, &parts, depth)),
+            };
             if depth == 0 && region_kind == RegionKind::Prose {
                 if let Some(banded) =
                     self.split_two_column_with_bands(all_spans, indices, split_x, depth)
@@ -596,6 +603,13 @@ impl XYCutStrategy {
                     return Some(banded);
                 }
             }
+            if let Some(parts) = lines.parted(split_x) {
+                return Some(self.partition_each(all_spans, &parts, depth));
+            }
+            let (a, b): (Vec<usize>, Vec<usize>) = indices
+                .iter()
+                .copied()
+                .partition(|&i| all_spans[i].bbox.left() < split_x);
             let mut result = self.partition_indexed_depth(all_spans, &a, depth + 1);
             result.extend(self.partition_indexed_depth(all_spans, &b, depth + 1));
             Some(result)
@@ -617,6 +631,17 @@ impl XYCutStrategy {
 
         // No split found, return as single group
         vec![self.sort_indices(all_spans, indices)]
+    }
+
+    /// The groups of parts that stand below or beside each other, one part after the other.
+    fn partition_each(
+        &self,
+        all_spans: &[TextSpan],
+        parts: &[Vec<usize>],
+        depth: u32,
+    ) -> Vec<Vec<usize>> {
+        let groups = |part: &Vec<usize>| self.partition_indexed_depth(all_spans, part, depth + 1);
+        parts.iter().flat_map(groups).collect()
     }
 
     /// Separate full-width / centered band rows (titles, authors, affiliations,
