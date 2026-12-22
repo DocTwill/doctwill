@@ -239,6 +239,8 @@ use std::sync::{Arc, Weak};
 
 #[path = "drop_initial.rs"]
 mod drop_initial;
+#[path = "large_signs.rs"]
+mod large_signs;
 #[path = "scripts.rs"]
 pub(super) mod scripts;
 #[path = "struck_signs.rs"]
@@ -4778,6 +4780,7 @@ impl<'doc> TextExtractor<'doc> {
         // output like `"1,2 ★ 3,4 5 / Chibueze, …"` instead of
         // `"Chibueze,1,2★ Caleb,3,4† …"`.
         scripts::open_lines(&mut self.spans, &self.spacing_after);
+        large_signs::set(&mut self.spans);
         // The heights are lost with the snap.
         self.raised = super::raised::find(&self.spans, &self.spacing_after);
         let heights = self.snap_superscript_baselines();

@@ -78,3 +78,26 @@ def test_a_slash_beside_a_sign_strikes_nothing(tmp_path):
     text = read(tmp_path, line + t(225, 200, "= i in the set"))
     assert "≠" not in text
     assert "= i in the set" in text
+
+
+@pytest.mark.parametrize("sign", ["∑", "∏", "⋃"])
+def test_a_large_sign_is_read_on_the_line_of_its_formula(tmp_path, sign):
+    """Its place is 0.95 em above the line, as an extension font has it."""
+    content = t(200, 200, "y(x) = ") + t(235, 190.5, sign) + t(251, 200, "w(i) f(x)")
+    content += t(238, 186, "n", 7) + t(235, 212, "i=1", 7)
+    text = read(tmp_path, content)
+    assert f"y(x) = {sign} w(i) f(x)" in text
+
+
+def test_a_large_bracket_is_read_on_the_line_of_its_formula(tmp_path):
+    content = t(200, 200, "T(s) = ") + t(235, 191.9, "[") + t(240, 200, "1 + m(x)")
+    text = read(tmp_path, content + t(280, 191.9, "]"))
+    assert "T(s) = [1 + m(x)]" in text
+
+
+def test_a_root_is_read_before_the_number_that_it_covers(tmp_path):
+    """The sign hangs from its place, which is nearer to the line above."""
+    content = t(72, 200, "which is better than the known solution of the") + t(72, 212, "time O(")
+    content += t(107, 203.6, "√") + t(115.3, 212, "N) that is needed")
+    text = read(tmp_path, content)
+    assert "the known solution of the time O(√N) that is needed" in text
