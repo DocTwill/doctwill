@@ -6,6 +6,7 @@ use std::str::Split;
 use std::sync::LazyLock;
 
 mod markdown;
+mod plain;
 pub use markdown::front_matter;
 
 type Lines<'a> = Peekable<Enumerate<Split<'a, char>>>;
@@ -67,12 +68,21 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
     let mut headings = 0;
     let mut fence: Option<(char, usize)> = None;
     let mut front = markdown && front_matter(input).is_some();
+    let mut titles = plain::Titles::new(input);
+    // Whether the next line only underlines this one
+    let mut rule = false;
+    let mut written = false;
     // Each line is judged beside the lines before and after it.
     let mut previous: Option<&str> = None;
     let mut rest = input.split('\n').enumerate().peekable();
     while let Some((i, line)) = rest.next() {
         let before = previous.replace(line);
-        if i > 0 {
+        // Plain text gets the mark of a heading instead of the lines around a title.
+        if !markdown && (std::mem::take(&mut rule) || plain::above(line, &rest)) {
+            lines += 1;
+            continue;
+        }
+        if std::mem::replace(&mut written, true) {
             out.append("\n")?;
         }
         lines += 1;
@@ -116,9 +126,15 @@ pub fn text(out: &mut Builder, input: &str, markdown: bool) -> Result<()> {
                     level = Some(depth as u8);
                 }
             }
+        } else if let Some((depth, underlined)) = titles.level(before, line, &mut rest) {
+            level = Some(depth as u8);
+            rule = underlined;
         } else if uppercase_heading(before, line, rest.peek().map(|&(_, next)| next)) {
-            out.append("## ")?;
             level = Some(2);
+        }
+        if let Some(level) = level.filter(|_| !markdown) {
+            out.append(&"#".repeat(usize::from(level)))?;
+            out.append(" ")?;
         }
         if level.is_some() {
             kind = Kind::Heading;
