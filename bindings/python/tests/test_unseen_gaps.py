@@ -3,6 +3,7 @@ no table into pieces, whether `load()` or `ingest()` reads it. A blank row or co
 does a table with names of its own."""
 
 import io
+import re
 import zipfile
 
 import doctwill
@@ -140,8 +141,9 @@ def test_what_a_hidden_line_holds_stays_out(kind, tmp_path, monkeypatch):
     assert all(str(value) in doc.content for value in whole.values())
 
 
-def ranges(folder, rows, pixels=3, hidden=False, thin=()):
-    """The tables of a sheet with these rows. Its empty rows, and the columns `thin`, are lines or do not show."""
+def ranges(folder, rows, pixels=3, hidden=False, thin=(), merged=()):
+    """The tables of a sheet with these rows. Its empty rows, and the columns `thin`, are lines or do not show.
+    `merged` has the ranges that begin in a cell and reach over the next ones."""
     writer = pytest.importorskip("xlsxwriter")
     with writer.Workbook(folder / "lines.xlsx") as book:
         sheet = book.add_worksheet()
@@ -149,6 +151,9 @@ def ranges(folder, rows, pixels=3, hidden=False, thin=()):
             sheet.write_row(row, 0, values)
             if not values:
                 sheet.set_row_pixels(row, pixels, None, {"hidden": hidden})
+        for area in merged:
+            first, _ = re.findall(r"([A-Z])(\d+)", area)
+            sheet.merge_range(area, rows[int(first[1]) - 1][ord(first[0]) - 65])
         for column in thin:
             sheet.set_column_pixels(column, column, pixels, None, {"hidden": hidden})
     return [table["range"] for table in doctwill.load(folder / "lines.xlsx").tables]
@@ -174,6 +179,65 @@ def test_a_table_with_names_of_its_own_stays_apart(hidden, tmp_path):
     # A title above a line, and a note below one
     assert read(["Rents of the city"], [], *TOWNS) == ["A1:A1", "A3:C5"]
     assert read(*TOWNS, [], ["Source: city"]) == ["A1:C3", "A5:A5"]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_title_over_all_columns_with_values_names_none_of_them(hidden, tmp_path):
+    names, *rows = [["No", "Town", "Rent", "Fuel"], [1, "Ulm", 1.5, 2.5], [2, "Bonn", 3.5, 4.5]]
+
+    def read(line, *merged):
+        found = ranges(tmp_path, [line, [], names, *rows], hidden=hidden, merged=merged)
+        passage = next(iter(doctwill.ingest(tmp_path / "lines.xlsx"))).chunks[0]["text"]
+        return found, passage.split("\n")[0].split(" › ")[-1]
+
+    title = "Costs of the houses"
+    # It begins in the second or the third column, behind the ones that name the rows.
+    assert read([None, title], "B1:D1") == (["B1:D1", "A3:D5"], title)
+    assert read([None, None, title], "C1:D1") == (["C1:D1", "A3:D5"], title)
+    # With another one beside it, or a column that it leaves out, it is the name of a group.
+    assert read([None, "House", "Costs"], "C1:D1")[0] == ["A1:D5"]
+    assert read([None, "House"], "B1:C1")[0] == ["A1:D5"]
+    assert ranges(
+        tmp_path,
+        [[*[None] * 3, "Costs"], [], ["No", *names], ["a", *rows[0]]],
+        hidden=hidden,
+        merged=["D1:E1"],
+    ) == ["A1:E4"]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_names_that_come_again_begin_a_table(hidden, tmp_path):
+    def read(*rows):
+        return ranges(tmp_path, rows, hidden=hidden)
+
+    # All numbers are texts here, and the names stand below the lines of a form.
+    names = ["Item", "Code", "This year", "Last year"]
+    form = [["Office", "Kiel", "Date", "9 May"], ["I. Results"], names, ["Rents", "2000", "5136,5", "3546,3"]]
+    assert read(*form, [], ["II. Income"], names, ["Fees", "2400", "-", "-"]) == ["A1:D4", "A6:D8"]
+    assert read(*form, [], ["II. Income"], ["Fees", "2400", "-", "-"]) == ["A1:D7"]
+    # Three of four names again, one column further on, above numbers and lines of several numbers
+    first = [["Code", "Income", None, "Plan 2025", "New plan"], [6, "Taxes", None, 10.5, 20.5]]
+    second = [
+        ["Code", "Costs", "Plan 2025", "New plan"],
+        [3, "Wages", 30.5, 40.5],
+        [None, "Fund", "1,50\n2,50", "3\n4"],
+    ]
+    assert read(*first, [], *second) == ["A1:E2", "A4:D6"]
+    # A list without names says the same words in many rows.
+    firms = [[name, "done", "yes", "no"] for name in ("Adler", "Busch", "Conti", "Dorn")]
+    assert read(*firms[:2], [], *firms[2:]) == ["A1:D5"]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_table_of_words_stays_apart_from_the_numbers_above(hidden, tmp_path):
+    def read(*rows):
+        return ranges(tmp_path, rows, hidden=hidden)
+
+    people = [["Name", "City", "Job"], ["Anna", "Kiel", "cook"], ["Ben", "Ulm", "smith"]]
+    assert read(*TOWNS, [], *people) == ["A1:C3", "A5:C7"]
+    # One row of words, or the same word twice, stands in place of numbers.
+    assert read(*TOWNS, [], ["Kiel", "closed", "sold"]) == ["A1:C5"]
+    assert read(*TOWNS, [], ["Kiel", "n/a", "n/a"], ["Lahr", "n/a", "n/a"]) == ["A1:C6"]
 
 
 @pytest.mark.parametrize("hidden", [True, False])

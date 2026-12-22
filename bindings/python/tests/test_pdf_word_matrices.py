@@ -22,16 +22,32 @@ HAN_MAP = stream(
 )
 
 WORDS = "Lorem ipsum dolor sit amet, consetetur sadipscing elitr"
+# The same face with a list of widths that begins behind the blank.
+UNLISTED = USUAL.replace(b"/FirstChar 32", b"/FirstChar 33").replace(b"[278 ", b"[", 1)
 OTHER = "Fête du vélo à Genève 2025 und Straße"
 
 
-def page(tmp_path, text, *, size=12, gap=0.3, scale=1.0, layer=None, rotate=0, kern=None, tilt=0.0):
+def page(
+    tmp_path,
+    text,
+    *,
+    size=12,
+    gap=0.3,
+    scale=1.0,
+    layer=None,
+    rotate=0,
+    kern=None,
+    tilt=0.0,
+    font=USUAL,
+    begin=b"",
+):
     """One line of `text`, every word with its own `Tm`, `gap` em apart.
 
     `scale` is the matrix's own scale (the font size shrinks by as much), `layer`
     a `cm` the line is drawn under as a scanner's text layer is, `kern` places
     every letter with its own `Tm` that many em after the one before, and `tilt`
     lowers each word by that share of an em, as a page turned on the glass does.
+    `begin` stands before each `Tm`.
     """
     tf = size / scale if scale else size
     ops = [b"BT /Face %g Tf" % tf]
@@ -43,8 +59,8 @@ def page(tmp_path, text, *, size=12, gap=0.3, scale=1.0, layer=None, rotate=0, k
             pieces = [(c, usual(ord(c.encode("cp1252"))) * size / 1000) for c in word]
         for piece, width in pieces:
             ops.append(
-                b"%g 0 0 %g %.4f %.4f Tm <%s> Tj"
-                % (scale, scale, x, y, piece.encode("cp1252").hex().encode())
+                b"%s%g 0 0 %g %.4f %.4f Tm <%s> Tj"
+                % (begin, scale, scale, x, y, piece.encode("cp1252").hex().encode())
             )
             x += width + (kern or 0) * size
         x += (gap - (kern or 0)) * size
@@ -59,7 +75,7 @@ def page(tmp_path, text, *, size=12, gap=0.3, scale=1.0, layer=None, rotate=0, k
         3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 3000 600]/Rotate %d/Contents 4 0 R"
         b"/Resources<</Font<</Face 5 0 R>>>>>>" % rotate,
         4: stream(body),
-        5: USUAL,
+        5: font,
         6: DESCRIPTOR,
     }
     result = doctwill.load(write(tmp_path / "words.pdf", objects))
@@ -71,6 +87,14 @@ def page(tmp_path, text, *, size=12, gap=0.3, scale=1.0, layer=None, rotate=0, k
 @pytest.mark.parametrize("gap", [0.3, 0.6, 1.5])
 def test_words_placed_one_by_one_keep_their_spaces(tmp_path, text, size, gap):
     assert page(tmp_path, text, size=size, gap=gap) == text
+
+
+@pytest.mark.parametrize("gap", [0.1, 0.15, 0.2])
+@pytest.mark.parametrize("font", [USUAL, UNLISTED], ids=["blank listed", "blank not listed"])
+def test_words_placed_one_by_one_are_parted_by_a_narrow_gap(tmp_path, font, gap):
+    # A line that must fit sets its words closer than half a blank. All of them
+    # stand by themselves, so each gap of the line is one between words.
+    assert page(tmp_path, WORDS, gap=gap, font=font, begin=b"ET BT ") == WORDS
 
 
 @pytest.mark.parametrize("scale", [12.0, 0.01, 1 / 400])
@@ -87,11 +111,33 @@ def test_a_scanned_page_turned_on_its_side_keeps_its_spaces(tmp_path):
     assert text == WORDS
 
 
-@pytest.mark.parametrize("kern", [0.0, 0.05, -0.05])
-def test_letters_placed_one_by_one_stay_one_word(tmp_path, kern):
+@pytest.mark.parametrize("kern", [0.0, 0.05, -0.05, 0.1])
+@pytest.mark.parametrize("font", [USUAL, UNLISTED], ids=["blank listed", "blank not listed"])
+def test_letters_placed_one_by_one_stay_one_word(tmp_path, font, kern):
     # Kerning moves a pair by far less than a space: such a word stays whole,
     # and its words are still parted where the page leaves a space.
-    assert page(tmp_path, WORDS, kern=kern) == WORDS
+    assert page(tmp_path, WORDS, kern=kern, font=font) == WORDS
+    assert page(tmp_path, WORDS, kern=kern, font=font, begin=b"ET BT ") == WORDS
+
+
+def test_two_names_far_apart_do_not_part_each_other(tmp_path):
+    # One narrow gap each: two of them on a line are no line of words.
+    ops = [b"BT /Face 12 Tf"]
+    for start in (40.0, 400.0):
+        x = start
+        for piece in (b"Tr", b"ust"):
+            ops.append(b"ET BT %.4f 300 Td (%s) Tj" % (x, piece))
+            x += sum(usual(c) for c in piece) * 12 / 1000 + 0.1 * 12
+    ops.append(b"ET")
+    objects = {
+        1: b"<</Type/Catalog/Pages 2 0 R>>",
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 600]/Contents 4 0 R/Resources<</Font<</Face 5 0 R>>>>>>",
+        4: stream(b" ".join(ops)),
+        5: USUAL,
+        6: DESCRIPTOR,
+    }
+    assert doctwill.load(write(tmp_path / "names.pdf", objects)).content.split() == ["Trust", "Trust"]
 
 
 @pytest.mark.parametrize("scale", [0.0, 1e-30, 1e30])
