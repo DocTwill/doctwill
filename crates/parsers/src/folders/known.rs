@@ -84,6 +84,8 @@ pub(crate) enum Who {
 #[derive(Default)]
 pub(crate) struct Routes {
     facts: HashMap<String, Facts>,
+    /// The marks of their names.
+    marks: u64,
     /// What the first pass leaves for `solve`, and the texts of its variables.
     chains: Vec<Chain>,
     texts: HashSet<Rc<str>>,
@@ -95,11 +97,17 @@ pub(crate) struct Routes {
     /// about the one that others get.
     pub result: String,
 }
+/// One of 64 bits, by the first letter of a name and its length. Of most names nothing is known, and
+/// this tells nearly all of them.
+fn mark(name: &str) -> u64 {
+    let first = name.bytes().next().unwrap_or_default();
+    1 << ((usize::from(first) * 8 + name.len()) % 64)
+}
 impl Routes {
     pub fn of(&self, name: &str) -> Facts {
-        match self.facts.is_empty() {
-            true => Facts::default(),
-            false => self.facts.get(name).copied().unwrap_or_default(),
+        match self.marks & mark(name) {
+            0 => Facts::default(),
+            _ => self.facts.get(name).copied().unwrap_or_default(),
         }
     }
     /// Whether that is new.
@@ -109,6 +117,7 @@ impl Routes {
         }
         let Some(known) = self.facts.get_mut(name) else {
             self.members |= name.contains('.');
+            self.marks |= mark(name);
             self.facts.insert(name.to_owned(), facts);
             return true;
         };

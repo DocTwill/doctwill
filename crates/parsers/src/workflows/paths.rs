@@ -652,17 +652,18 @@ fn commands<'t, 'a>(t: &'t Words<'a>, found: &mut dyn FnMut(Fact, &'t Words<'a>)
     };
     for (i, word) in t.iter().enumerate() {
         let key = &*word.key;
-        if t.key(i + 1) == ":=" {
-            if key == "filename" {
-                found(File, t[i + 2..].first_arg());
-            }
+        if key == "filename" && t.key(i + 1) == ":=" {
+            found(File, t[i + 2..].first_arg());
+        }
+        let takes = takes(key);
+        if takes.is_empty() && !matches!(key, "dir" | "add" | "insert") || t.key(i + 1) == ":=" {
             continue;
         }
         let args = match t.key(i + 1) {
             "(" => t[i + 1..].arguments().0,
             _ => t.get(i + 1..).unwrap_or_default(),
         };
-        for &(place, fact) in takes(key) {
+        for &(place, fact) in takes {
             if let Some(arg) = list(args).get(place).filter(|arg| !arg.is_empty()) {
                 found(fact, arg);
             }

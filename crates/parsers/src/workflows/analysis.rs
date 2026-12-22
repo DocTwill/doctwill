@@ -1795,21 +1795,26 @@ impl Line<'_> {
     }
     /// The texts that go to procedures of the project within a statement, by what these do with them.
     fn hands(&mut self, t: &Words) {
-        let collect = self.state.collect;
-        if !collect && self.symbols.handed.is_empty() || paths::deep(t) {
+        let (symbols, collect) = (self.symbols, self.state.collect);
+        // The first pass knows the calls that belong to nothing from elsewhere.
+        let none = match collect {
+            true => t.position(".").is_none(),
+            false => symbols.handed.is_empty(),
+        };
+        if none || paths::deep(t) {
             return;
         }
-        let mut names = true;
+        let mut alone = true;
         for i in 0..t.len() {
-            let (member, name) = (i > 0 && t.key(i - 1) == ".", t.raw(i));
-            names &= t.key(i) == "." || identifier(name);
+            alone = alone && (t.key(i) == "." || identifier(t.raw(i)));
+            let member = i > 0 && t.key(i - 1) == ".";
             let open = t.key(i + 1) == "(";
             // `store.Save "Slips", 7`
-            let alone = names && member && !matches!(t.key(i + 1), "" | "." | "=");
-            if !identifier(name) || collect && !member || !open && !alone {
+            let calls = open || alone && member && !matches!(t.key(i + 1), "" | "." | "=");
+            if !calls || collect && !member || !symbols.names.contains(t.key(i)) {
                 continue;
             }
-            let symbols = self.symbols;
+            let name = t.raw(i);
             let called = match member {
                 false => symbols.lookup(&self.proc.module, name),
                 true => (i > 1)
