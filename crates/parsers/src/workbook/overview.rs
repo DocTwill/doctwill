@@ -12,13 +12,14 @@ use super::{
     model::{Kind, Sheet},
     packet::{CELL, Maker, Packet, range},
     parts::{Parts, moves, unquoted},
-    rows::clip,
+    rows::{clip, quote},
     structured::Tables,
 };
-use crate::{spreadsheet::address, workflows::CALCULATES};
+use crate::{folders, spreadsheet::address, workflows::CALCULATES};
 use doctwill_core::Document;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
 };
@@ -163,7 +164,7 @@ fn title(tables: &[Table<'_>]) -> Option<String> {
     let alone = |line: &&Line<'_>| line.cells.len() == 1 && line.cells[0].kind == Kind::Text;
     let first = || table.lines.first().filter(alone).map(|line| &line.cells[0]);
     let cell = table.titles.first().copied().or_else(first)?;
-    let words = clip(table.sheet.shown(cell), WORDS);
+    let words = quote(table.sheet.shown(cell), WORDS);
     let own = words != table.sheet.name && words.contains(char::is_alphabetic);
     own.then_some(words)
 }
@@ -179,7 +180,11 @@ fn rows(tables: &[Table<'_>]) -> Option<String> {
     let table = named.max_by_key(|table| (values(table), Reverse(table.lines[0].row)))?;
     // A name that several columns share is told once.
     let mut told = HashSet::new();
-    let names = (0..table.columns.len()).map(|i| table.name(i, NAME));
+    let name = |i: usize| match folders::text(&table.names[i]) {
+        Cow::Owned(short) => clip(&short, NAME),
+        Cow::Borrowed(_) => table.name(i, NAME),
+    };
+    let names = (0..table.columns.len()).map(name);
     let names = names.filter(|name| !name.is_empty() && told.insert(name.clone()));
     let names: Vec<_> = names.collect();
     let rows = many(table.lines.len() - table.body, "row", "rows");
@@ -258,7 +263,7 @@ impl<'a> Speaker<'a> {
         let charts = self.charts.get(sheet)?;
         let titles = charts.iter().map(|chart| text(chart, "title"));
         let titles = titles.filter(|title| !title.is_empty());
-        let titles: Vec<_> = titles.map(|title| clip(title, WORDS)).collect();
+        let titles: Vec<_> = titles.map(|title| quote(title, WORDS)).collect();
         let count = many(charts.len(), "chart", "charts");
         Some(match charts.len() - titles.len() {
             0 => format!("{count}: {}", some(&titles, THINGS)),
