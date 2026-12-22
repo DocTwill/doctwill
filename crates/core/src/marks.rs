@@ -317,7 +317,11 @@ impl Page<'_> {
             b'=' => !first && rest.is_empty(),
             b'-' if alone(3) || rest.is_empty() => true,
             b'-' if !first && columns_of_a_table(text) => true,
-            b'-' => run == 1 && apart && (inside || amount(rest)),
+            b'-' if run == 1 && apart && !inside && !amount(rest) => {
+                self.item(at + 1..line.end);
+                false
+            }
+            b'-' => run == 1 && apart,
             b'|' | b':' => !first && columns_of_a_table(text),
             b'<' => block(text),
             b'`' | b'~' if run > 2 && !(sign == b'`' && rest.contains('`')) => {
@@ -329,15 +333,16 @@ impl Page<'_> {
                 self.fences.push(at);
                 false
             }
-            // A list has no item of a thousand, and a year begins a sentence.
+            // A list has no item of a thousand, and a year begins a sentence. So does a date: no item
+            // begins with another one, as `4. 5. 2024` does.
             b'0'..=b'9' => {
-                let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-                let rest = text[digits..].strip_prefix(['.', ')']);
-                if (inside || digits > 3)
-                    && digits < 10
-                    && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-                {
-                    self.put(at + digits);
+                if let Some(digits) = number(text) {
+                    let words = text[digits + 1..].trim_start_matches([' ', '\t']);
+                    if inside || digits > 3 || number(words).is_some() {
+                        self.put(at + digits);
+                    } else {
+                        self.item(at + digits + 1..line.end);
+                    }
                 }
                 false
             }
@@ -346,6 +351,20 @@ impl Page<'_> {
         if mark {
             self.put(at);
         }
+    }
+
+    /// The text of an item that somebody typed, behind its hyphen or number. It begins like a line, and
+    /// no other item begins with it.
+    fn item(&mut self, words: Range<usize>) {
+        let (indent, columns) = blanks(&self.text[words.clone()]);
+        if indent == words.len() {
+            return;
+        }
+        // More blanks would make it code.
+        if columns > 4 {
+            self.edits.push((words.start + 1, indent - 1));
+        }
+        self.begin(words.start + indent..words.end, true, true);
     }
 
     /// The signs inside one paragraph or cell.
@@ -676,6 +695,14 @@ enum Lead {
     Blank,
     Item,
     Heading,
+}
+
+/// The digits of `12. ` or `12) ` at the start of a text that a reader takes for the number of an item.
+fn number(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = text[digits..].strip_prefix(['.', ')'])?;
+    let apart = rest.is_empty() || rest.starts_with([' ', '\t']);
+    (apart && (1..10).contains(&digits)).then_some(digits)
 }
 
 /// Whether a mark stands in front of a line rather than inside it. A star with no blank behind it is
@@ -1370,6 +1397,13 @@ mod tests {
             ("_____ _____", r"\_____ _____"),
             ("***", r"\***"),
             ("1986. A year", r"1986\. A year"),
+            // No item begins with a number, so this is a date. The text of an item begins like a line.
+            ("4. 5. 2024 in Bonn", r"4\. 5. 2024 in Bonn"),
+            ("1) ________", r"1) \________"),
+            ("2. # of units", r"2. \# of units"),
+            ("- > 65 years", r"- \> 65 years"),
+            ("- - x", r"- \- x"),
+            ("3.      a figure", "3. a figure"),
             ("Total\n=====", "Total\n\\====="),
             ("Total\n---", "Total\n\\---"),
             ("a | b\n--- | ---", "a | b\n\\--- | ---"),
