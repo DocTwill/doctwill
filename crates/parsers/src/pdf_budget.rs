@@ -474,7 +474,7 @@ fn measure(update: &Update, page: &Object, data: &[u8], exact: bool) -> Checked<
 
 fn check(update: &Update, index: usize, room: usize) -> Checked<Action> {
     let pdf = update.pdf;
-    let page = pdf.get_page(index).map_err(|_| BROKEN)?;
+    let page = pdf.page(index).map_err(|_| BROKEN)?;
     let data = content(update, &page, index)?;
     let allowed = budget(pdf.source_bytes.len());
     let base = Cost::stream(&data);

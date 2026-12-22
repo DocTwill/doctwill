@@ -644,7 +644,7 @@ pub struct PdfDocument {
     /// Page object cache keyed by page index to avoid re-traversing the page tree.
     /// The page tree structure is static (§7.7.3.2), so pages can be safely cached.
     /// Mutex provides interior mutability for `&self` read-path methods (#398).
-    page_cache: Mutex<HashMap<usize, Object>>,
+    page_cache: Mutex<HashMap<usize, Arc<Object>>>,
     /// Unique leaves in /Kids order. An annotation may not be assigned
     /// to an orphan recovered by scanning objects outside the page tree.
     annotation_pages: std::sync::OnceLock<Vec<ObjectRef>>,
@@ -3906,7 +3906,7 @@ impl PdfDocument {
             // already-broken document. Only runs when the primary count is 0, so
             // normally-counted documents are byte-identical.
             let mut n = 0usize;
-            while n < 1_000_000 && self.get_page(n).is_ok() {
+            while n < 1_000_000 && self.page(n).is_ok() {
                 n += 1;
             }
             if n > 0 {
@@ -3929,7 +3929,7 @@ impl PdfDocument {
     /// None means that neither the page nor its ancestors declare a MediaBox
     /// (ISO 32000-1 §7.7.3.4). Preserve errors resolving the page itself.
     pub fn page_media_box(&self, page_index: usize) -> Result<Option<(f32, f32, f32, f32)>> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page
             .as_dict()
             .ok_or_else(|| Error::InvalidPdf("Page is not a dictionary".to_string()))?;
@@ -4008,7 +4008,7 @@ impl PdfDocument {
     /// yields in step with the page it shows.
     pub fn get_page_visible_box(&self, page_index: usize) -> Result<(f32, f32, f32, f32)> {
         let (mx0, my0, mx1, my1) = self.get_page_media_box(page_index)?;
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let Some(crop) = page
             .as_dict()
             .and_then(|d| d.get("CropBox"))
@@ -4051,7 +4051,7 @@ impl PdfDocument {
     /// up the page tree — a `/Rotate` set on an ancestor `/Pages` node
     /// is honoured, not just one on the leaf page object.
     pub fn get_page_rotation(&self, page_index: usize) -> Result<i32> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let dict = page
             .as_dict()
             .ok_or_else(|| Error::InvalidPdf("Page is not a dictionary".to_string()))?;
@@ -4234,6 +4234,11 @@ impl PdfDocument {
     /// Returns an error if the page index is out of bounds or if the page
     /// tree structure is invalid.
     pub fn get_page(&self, page_index: usize) -> Result<Object> {
+        Ok(Object::clone(&*self.page(page_index)?))
+    }
+
+    /// `get_page` without a copy. A page can name a hundred fonts and pictures.
+    pub fn page(&self, page_index: usize) -> Result<Arc<Object>> {
         // Check page cache first — page tree is static per §7.7.3.2
         if let Some(cached) = self.page_cache.lock_or_recover().get(&page_index).cloned() {
             return Ok(cached);
@@ -4304,9 +4309,10 @@ impl PdfDocument {
             }
         }?;
 
+        let page = Arc::new(page);
         self.page_cache
             .lock_or_recover()
-            .insert(page_index, page.clone());
+            .insert(page_index, Arc::clone(&page));
         Ok(page)
     }
 
@@ -4395,7 +4401,7 @@ impl PdfDocument {
                 }
                 self.page_cache
                     .lock_or_recover()
-                    .insert(*page_index, Object::Dictionary(page_dict));
+                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict)));
                 *page_index += 1;
             }
             "Pages" => {
@@ -5171,7 +5177,7 @@ impl PdfDocument {
         Self::append_dedup_widget_spans(&mut all_spans, widget_spans);
 
         if all_spans.is_empty() {
-            let page = self.get_page(page_index)?;
+            let page = self.page(page_index)?;
             let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
                 offset: 0,
                 reason: "Page is not a dictionary".to_string(),
@@ -8420,7 +8426,7 @@ impl PdfDocument {
         use crate::extractors::forms::field_flags;
         use crate::geometry::Rect;
 
-        let page_obj = match self.get_page(page_index) {
+        let page_obj = match self.page(page_index) {
             Ok(o) => o,
             Err(_) => return Vec::new(),
         };
@@ -8759,7 +8765,7 @@ impl PdfDocument {
     fn annotation_content_spans(&self, page_index: usize) -> Vec<TextSpan> {
         use crate::geometry::Rect;
 
-        let page_obj = match self.get_page(page_index) {
+        let page_obj = match self.page(page_index) {
             Ok(o) => o,
             Err(_) => return Vec::new(),
         };
@@ -9025,7 +9031,7 @@ impl PdfDocument {
         // Lightweight annotation text extraction — avoids full get_annotations() overhead.
         // Only reads /Subtype, /V, /Contents, /F, and /Parent (for field value inheritance).
         // Uses get_page() which is cached after first access.
-        let page_obj = match self.get_page(page_index) {
+        let page_obj = match self.page(page_index) {
             Ok(o) => o,
             Err(_) => return,
         };
@@ -16162,7 +16168,7 @@ impl PdfDocument {
         }
         use crate::extractors::TextExtractor;
 
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -16293,7 +16299,7 @@ impl PdfDocument {
     /// [`Self::get_page_inks`]. Internal helper that does not depend on
     /// the `rendering`-feature-gated [`Self::get_page_resources`].
     fn page_resources_for_inks(&self, page_index: usize) -> Result<Object> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -16469,7 +16475,7 @@ impl PdfDocument {
     fn extract_chars_impl(&self, page_index: usize) -> Result<Vec<TextChar>> {
         use crate::extractors::TextExtractor;
 
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -16771,7 +16777,7 @@ impl PdfDocument {
         self.ensure_encryption_initialized()?;
 
         // Get page object
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -16883,7 +16889,7 @@ impl PdfDocument {
     /// Test whether this page paints any vector path. Resolve page
     /// resources like extract_paths so failures still mean unknown.
     pub fn has_painted_path(&self, page_index: usize) -> Result<bool> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".into(),
@@ -16919,7 +16925,7 @@ impl PdfDocument {
         use crate::layout::Color;
 
         // Get page object and content stream
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -17705,7 +17711,7 @@ impl PdfDocument {
     ///
     /// This is useful for rendering and layout calculations.
     pub fn get_page_info(&self, page_index: usize) -> Result<PageInfo> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -17787,7 +17793,7 @@ impl PdfDocument {
     /// Resources contain fonts, images, patterns, and other objects
     /// used when rendering the page.
     pub fn get_page_resources(&self, page_index: usize) -> Result<Object> {
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),
@@ -19764,7 +19770,7 @@ impl PdfDocument {
 
         self.require_authenticated()?;
 
-        let page = self.get_page(page_index)?;
+        let page = self.page(page_index)?;
         let page_dict = page.as_dict().ok_or_else(|| Error::ParseError {
             offset: 0,
             reason: "Page is not a dictionary".to_string(),

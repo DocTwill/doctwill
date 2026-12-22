@@ -85,7 +85,7 @@ impl Tags {
         if self.parents.is_empty() {
             return None;
         }
-        let sheet = pdf.get_page(page - 1).ok()?;
+        let sheet = pdf.page(page - 1).ok()?;
         let key = sheet.as_dict()?.get("StructParents")?.as_integer()?;
         let found = self.parents.get(&key).cloned();
         let list = self.list(pdf, found.as_ref());
