@@ -419,20 +419,15 @@ def _without_names(graph, lookup):
 
 
 def naming_tables(graph, lookup):
-    """The same as `inherited_names` for the tables of a native document: for each later part without names of its
-    own, the index of the table that names its columns."""
+    """The same as `inherited_names` for the tables that the native code cuts: for each later part without names of its
+    own, the ID of the part that names its columns."""
     later = _without_names(graph, lookup)
     if not later:
         return {}
     back = {e["source"]: e["target"] for e in graph.relations if e["type"] == "continues"}
-    tables, heads, found = graph._tables, {}, {}
-
-    def table_of(key):
-        index = lookup[key].source.get("table_index") if key in lookup else None
-        return None if index is None else tables[index]
-
+    heads, found = {}, {}
     for key in later:
-        table = table_of(key)
+        table = graph._table(lookup[key]) if key in lookup else None
         if table is None:
             continue
         chain, at = [], back.get(key)
@@ -444,12 +439,12 @@ def naming_tables(graph, lookup):
             at = back.get(at)
         head = heads.get(at)
         heads.update(dict.fromkeys(chain, head))
-        first = table_of(head) if head else None
+        first = graph._table(lookup[head]) if head else None
         if not first or first["columns"] != table["columns"]:
             continue
         # The same names printed again are the header of this part.
         if not table["header_rows"] or table["headers"] != first["headers"]:
-            found[key] = lookup[head].source["table_index"]
+            found[key] = head
     return found
 
 

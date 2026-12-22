@@ -112,8 +112,8 @@ pub struct Style<'a> {
     pub lines: bool,
     /// The block of the caption, where the caller found it. It can also stand below the table.
     pub caption: Option<usize>,
-    /// The table that names the columns, where this one goes on with it and has no names itself.
-    pub names: Option<usize>,
+    /// The names of the columns, where the table goes on with another one and has none itself.
+    pub names: Option<&'a [String]>,
 }
 
 /// Fills passages with the rows of `doc.tables[at]`.
@@ -130,9 +130,7 @@ pub fn pieces(doc: &Document, at: usize, room: &Room, style: Style) -> Result<Ve
     let mut lines: Vec<_> = texts.iter().copied().chain([style.lead]).collect();
     lines.extend(above.titles.iter().map(String::as_str));
     lines.extend(above.caption.as_deref());
-    if let Some(names) = style.names.and_then(|n| doc.tables.get(n)) {
-        lines.extend(names.headers.iter().map(String::as_str));
-    }
+    lines.extend(style.names.into_iter().flatten().map(String::as_str));
     let bytes: usize = lines.iter().map(|line| line.len() + 1).sum();
     let small = Room {
         measure: &str::len,
@@ -489,11 +487,10 @@ impl<'a> Filler<'a> {
         let all = 0..table.columns;
         let mut groups = vec![all];
         // The names can stand in a table further up, or on the page before.
-        let other = style.names.and_then(|names| doc.tables.get(names));
-        let other = other.filter(|_| head.is_empty());
+        let other = style.names.filter(|_| head.is_empty());
         let named = other.is_some() || table.header_table.is_some();
         if !head.is_empty() || named && room.size >= LEAST {
-            let names = &other.unwrap_or(table).headers;
+            let names = other.unwrap_or(&table.headers);
             let names = names.iter().map(|name| shorten(name, LABEL));
             filler.names = names.collect();
             filler.names.resize(table.columns, String::new());

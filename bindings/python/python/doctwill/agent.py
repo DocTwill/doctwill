@@ -273,10 +273,10 @@ class AgentDocument:
             ):
                 if value:
                     self._cells[b.source["sheet"].casefold(), f"{letter}{b.attributes['row']}"] = (b, value)
-        self._tables = graph._tables or doc._table_layout()
-        # The later parts of tables over pages, and the tables that name their columns.
+        self._tables, self._shown = graph._tables or doc._table_layout(), graph._shown
+        # The later parts of tables over pages, and the parts that name their columns.
         self._naming = {}
-        if graph._tables:
+        if graph._tables or graph._shown:
             from .structure import naming_tables
 
             self._naming = naming_tables(graph, self._nodes)
@@ -547,14 +547,15 @@ class AgentDocument:
                 "parent_cell": b.attributes.get("parent_cell"),
             }
             table_index = b.source.get("table_index")
+            named = self._naming.get(b.id)
             if table_index is not None and table_index < len(self._tables):
                 table = self._tables[table_index]
                 data = item["data"]
                 data.update(table=f"table:{table_index + 1}", shape=[table["rows"], table["columns"]])
-                names = self._naming.get(b.id, table["header_table"])
+                names = self._nodes[named].source.get("table_index") if named else table["header_table"]
                 if names is not None:
                     data.update(header_rows=[], header_table=f"table:{names + 1}")
-                elif not table["repeats"]:
+                elif not named and not table["repeats"]:
                     data["header_rows"] = table["header_rows"]
                 if chunk.rows:
                     first, last = data["rows"] = list(chunk.rows)
@@ -585,6 +586,8 @@ class AgentDocument:
             elif chunk.rows:
                 # A table without native cells still names the rows that the passage shows.
                 item["data"]["rows"] = list(chunk.rows)
+                if (table := self._shown.get(b.id)) and not named:
+                    item["data"]["header_rows"] = table["header_rows"]
         if b.kind == "record":
             parts = [self._nodes[key] for key in chunk.block_ids]
             if len(parts) > 1 and "\n".join(p.text for p in parts) == chunk.text:

@@ -465,9 +465,9 @@ fn hostile_tables_take_bounded_time_and_room() {
 }
 
 /// The caller of a table that goes on over pages knows its caption, which can stand below it, and the
-/// table that names its columns.
+/// names of its columns.
 #[test]
-fn a_caller_can_give_the_caption_and_the_table_with_the_names() {
+fn a_caller_can_give_the_caption_and_the_names() {
     let first = "<tr><th>Depot</th><th>Coal<br>(t)</th></tr><tr><td>Aldby</td><td>17</td></tr>";
     let later: String = (1..=90)
         .map(|n| format!("<tr><td>Depot {n}</td><td>{n}5</td></tr>"))
@@ -489,7 +489,7 @@ fn a_caller_can_give_the_caption_and_the_table_with_the_names() {
         rule: true,
         lines: true,
         caption: Some(below),
-        names: Some(0),
+        names: Some(&doc.tables[0].headers),
     };
     let pieces = table_pieces(&doc, 1, &room, style).unwrap();
     assert!(pieces.len() > 1);

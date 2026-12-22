@@ -496,8 +496,8 @@ impl PyDocument {
     /// Passages of whole rows of one table, with at most `size` tokens, or units of `measure`.
     /// Each comes with the blocks beside the table that it shows, and with its first and last row:
     /// those of the table, and those of the sheet or file. `caption` is the block of the caption
-    /// and `names` the table that names the columns, where the caller knows them. With `lines`,
-    /// each title above the rows has a line of its own.
+    /// and `names` the names of the columns, where the caller knows them. With `lines`, each title
+    /// above the rows has a line of its own.
     #[pyo3(signature=(table, size, lead, measure=None, counter=None, *, caption=None, names=None, lines=false))]
     #[allow(clippy::too_many_arguments)]
     fn _table_passages(
@@ -509,7 +509,7 @@ impl PyDocument {
         measure: Option<Py<PyAny>>,
         mut counter: Option<PyRefMut<'_, token_count::Counter>>,
         caption: Option<usize>,
-        names: Option<usize>,
+        names: Option<Vec<String>>,
         lines: bool,
     ) -> PyResult<Vec<TablePassage>> {
         let doc = &self.0;
@@ -538,7 +538,7 @@ impl PyDocument {
                 rule: true,
                 lines,
                 caption,
-                names,
+                names: names.as_deref(),
             };
             let pieces = doctwill::table_pieces(doc, table, &room, style);
             failed.take().map_or_else(|| pieces.map_err(exception), Err)
@@ -1186,6 +1186,14 @@ fn _shorter_names(py: Python<'_>, names: Vec<String>, room: usize) -> Option<Vec
     py.detach(|| doctwill::shorter_names(&names, fits))
 }
 
+/// A document with nothing but a table that a page shows only in its Markdown, below its caption.
+#[pyfunction]
+#[pyo3(signature=(text, caption=None))]
+fn _page_table(text: &str, caption: Option<&str>) -> PyResult<PyDocument> {
+    let table = doctwill::page_table(text, caption);
+    table.map(PyDocument).map_err(exception)
+}
+
 #[pyfunction]
 fn _table_values(text: &str) -> Option<(String, Vec<String>)> {
     doctwill::table_values(text)
@@ -1254,6 +1262,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_plain_index_text, m)?)?;
     m.add_function(wrap_pyfunction!(_plain_index_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_shorter_names, m)?)?;
+    m.add_function(wrap_pyfunction!(_page_table, m)?)?;
     m.add_function(wrap_pyfunction!(_table_values, m)?)?;
     m.add_function(wrap_pyfunction!(cad_lettering, m)?)?;
     m.add_class::<parsed::ParsedFiles>()?;

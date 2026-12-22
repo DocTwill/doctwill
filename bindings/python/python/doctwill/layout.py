@@ -92,12 +92,21 @@ class DocumentGraph:
     _native = None
     _ids = None
     _numbers = None
-    # The size and the rows of names of each table of the native document.
+    # The size and the rows of names of each table of the native document, and by ID those of the tables that a PDF
+    # page shows only in its text.
     _tables = ()
+    _shown = {}  # noqa: RUF012
 
     def __getstate__(self):
         """The native document stays in its process. Without it, tables are cut like their text."""
-        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables")}
+        return {k: v for k, v in vars(self).items() if k not in ("_native", "_tables", "_shown")}
+
+    def _table(self, block):
+        """The size and the rows of names of a table that the native code cuts, else None."""
+        index = block.source.get("table_index")
+        if index is None:
+            return self._shown.get(block.id)
+        return self._tables[index] if self._native is not None and index < len(self._tables) else None
 
     def add(self, kind, text, source, parent=None, **attrs):
         node = Block(f"{self.digest}:b{len(self.blocks) + 1}", kind, text, source, parent, attrs)
@@ -420,7 +429,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._native is not None and "table_index" in b.source:
+            if b.kind == "table" and self._table(b):
                 caption = captions.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, caption, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
@@ -600,29 +609,33 @@ class DocumentGraph:
 
     def _blank(self, block):
         """Whether a table that the native document cuts has no text in any cell. It then has no passage either."""
-        return (
-            self._native is not None
-            and "table_index" in block.source
-            and _BLANK.fullmatch(block.text) is not None
-        )
+        return self._table(block) is not None and _BLANK.fullmatch(block.text) is not None
 
     def _cut_table(self, b, lead, lookup, max_size, measure, caption=None, names=None):
         """Whole rows below the title, the column names and the labels that they need. The first chunk also
         cites what it shows from above the table, such as a caption or a title in a table of its own. `names`
-        is the table that names the columns of a later part."""
+        is the ID of the part that names the columns of a later part."""
         count = None if getattr(measure, "_byte_bound", False) else measure
-        beside = {}
+        native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
         if self._numbers is not None:
+            names = names and self._table(lookup[names])["headers"]
             beside = {"lines": True, "caption": caption and self._numbers[caption.id], "names": names}
-        parts = self._native._table_passages(
-            b.source["table_index"], max_size, lead, count, getattr(measure, "_counter", None), **beside
+        if index is None:
+            from ._native import _page_table
+
+            # The caption is the first block of a document that holds nothing else but the table.
+            native, index = _page_table(b.text, caption and caption.text), 0
+            if caption:
+                ids, beside["caption"] = {0: caption.id}, 0
+        parts = native._table_passages(
+            index, max_size, lead, count, getattr(measure, "_counter", None), **beside
         )
         chunks = []
         for text, above, rows, places in parts:
-            refs = [lookup[self._ids[i]] for i in above if i in self._ids]
+            refs = [lookup[ids[i]] for i in above if i in ids]
             source = {**b.source, **(dict(zip(("row", "last_row"), places, strict=True)) if places else {})}
-            ids, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
-            chunks.append(LayoutChunk(text, ids, sources, b.parent, 0, rows=rows))
+            keys, sources = [b.id, *(r.id for r in refs)], [source, *(r.source for r in refs)]
+            chunks.append(LayoutChunk(text, keys, sources, b.parent, 0, rows=rows))
         return chunks
 
 
@@ -958,10 +971,12 @@ def _pages(graph, path, ocr, native=None):
     from doctwill import Loader
     from doctwill.compat import UnifiedDocumentLoader, as_document
 
+    from ._native import _page_table
+
     pdf = path.suffix.lower() == ".pdf"
     if native is not None:
         # As with a deck, a graph that was read by itself cuts the text of its tables.
-        graph._native, graph._ids, graph._numbers = native, {}, {}
+        graph._native, graph._ids, graph._numbers, graph._shown = native, {}, {}, {}
     if native is None and pdf and ocr is None:
         native = Loader(image_references=True).load(path)
     elif native is None:
@@ -1005,8 +1020,17 @@ def _pages(graph, path, ocr, native=None):
         # A Word header or footer stands in the flow of its section, under the heading in force
         # there; it is never a heading itself.
         above = stack[-2:-1] if stack and stack[-1].ended else stack[-1:]
-        attrs = {"unnamed": True} if "table_index" in loc and _unnamed(tables[loc["table_index"]]) else {}
+        table = tables[loc["table_index"]] if "table_index" in loc else None
+        # A table that was read from a picture keeps the header that its reader wrote.
+        shown = (
+            pdf and kind == "table" and table is None and graph._numbers is not None and "reading" not in loc
+        )
+        if shown and all(line.startswith("|") for line in text.split("\n")):
+            (table,) = _page_table(text)._table_layout()
+        attrs = {"unnamed": True} if table and _unnamed(table) else {}
         block = graph.add(kind, text, loc, above[0].id if above else None, **attrs)
+        if table and "table_index" not in loc:
+            graph._shown[block] = table
         if graph._numbers is not None:
             graph._ids[item["block"]], graph._numbers[block] = block, item["block"]
         if kind == "heading":

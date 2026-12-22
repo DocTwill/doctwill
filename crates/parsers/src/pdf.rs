@@ -43,6 +43,7 @@ mod fragments;
 mod links;
 #[path = "pdf_merged.rs"]
 mod merged;
+pub use merged::page_table;
 #[path = "pdf_paint.rs"]
 pub(super) mod paint;
 #[path = "pdf_pictures.rs"]
