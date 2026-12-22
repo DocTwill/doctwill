@@ -21,7 +21,7 @@ const THREADS: usize = 4;
 /// keeps what it found on the last eight pages, and the caller asks for more.
 const AHEAD: usize = 6;
 /// A document with fewer pages is done before a thread would help.
-const MIN_PAGES: usize = 4;
+pub const MIN_PAGES: usize = 4;
 /// As much as the threads of a batch have.
 const STACK: usize = 8 << 20;
 
