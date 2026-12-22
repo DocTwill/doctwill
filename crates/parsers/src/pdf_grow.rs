@@ -204,8 +204,9 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     let mut sizes: Vec<f32> = values().map(|(r, _)| em(r)).collect();
     sizes.sort_by(f32::total_cmp);
     let size = sizes.get(sizes.len() / 2).copied().unwrap_or(f32::MAX);
-    // A title with all of its fields in much larger letters is no head, also with a number in it.
-    let title = |r: &Row| em(r) > LARGE * size;
+    // A title with all of its fields in much larger letters is no head, also with a number in it. The
+    // letters of a scan can be of any size, but a head has more fields.
+    let title = |r: &Row| r.cells.len() < 3 && em(r) > LARGE * size;
     let (Some(first), Some(last), true) = (
         (rows.iter().zip(&filled)).position(|(r, filled)| *filled && !title(r)),
         filled.iter().rposition(|f| *f),
@@ -240,7 +241,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     }
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if title(row) || prose(row) && (!head || over(row)) {
+        if !head && title(row) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);

@@ -424,3 +424,21 @@ def test_a_title_in_large_letters_is_no_row_of_the_table_below(tmp_path, step):
     content = doctwill.load(path).content
     assert [tuple(row) for row in rows(content)] == days
     assert "# HARBOURS 02 - 4 - 4" in content
+
+
+def test_names_in_large_letters_are_the_head_of_the_table_below(tmp_path):
+    names = ("Fund", "Dues", "Ice", "Boats", "Nets")
+    funds = [
+        ("Up to 10 boats", "91%", "5%", "2%", "2%"),
+        ("Up to 15 boats", "76%", "10%", "5%", "9%"),
+        ("Up to 22 boats", "71%", "15%", "5%", "9%"),
+        ("Up to 29 boats", "66%", "20%", "5%", "9%"),
+    ]
+    path = tmp_path / "funds.pdf"
+    page = canvas(path)
+    for i, (size, row) in enumerate([(18, names), *((9, row) for row in funds)]):
+        page.setFont("Helvetica", size)
+        for x, field in zip([72, 220, 310, 400, 490], row):
+            page.drawString(x, 700 - 24 * i, field)
+    page.save()
+    assert [tuple(row) for row in rows(doctwill.load(path).content)] == [names, *funds]
