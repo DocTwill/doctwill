@@ -5,7 +5,8 @@
 //! inherits its place from the layout last. The shape tree is the order that
 //! PowerPoint lists as reading order and hands to screen readers. Without
 //! positions the reader's stable sort keeps it. A drawing that was taken apart
-//! into text boxes may list them from the bottom up; its positions stay.
+//! into text boxes may list them from the bottom up; it is read by place, each
+//! group as one shape.
 use super::package::{self, Edits, Package};
 use super::xml::Tags;
 use crate::symbol_fonts::{self, Font};
@@ -1653,10 +1654,22 @@ struct Shape {
     /// Where it says that it is a title.
     title: Option<Range<usize>>,
     filled: bool,
+    kind: Kind,
+    /// The shape that it stands in.
+    owner: Option<usize>,
     /// The left, top, width and height that it sets itself.
     place: Option<[i64; 4]>,
+    /// The element that holds its left and top.
+    corner: Option<Range<usize>>,
     /// How far its own frame is read: `spPr`, then `xfrm` in it, and the corner and size.
     frame: Frame,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Group,
+    Other,
 }
 
 #[derive(Default)]
@@ -1694,8 +1707,7 @@ struct Open {
 /// The findings of one slide.
 #[derive(Default)]
 struct Slide {
-    /// The innermost shape if it is a text shape. A group or picture
-    /// suspends the outer shape just as a nested text shape does.
+    /// The innermost shape.
     current: Option<usize>,
     edits: Edits,
     positions: Edits,
@@ -1837,7 +1849,9 @@ fn slide(xml: &str, hidden: &mut Concealed) -> quick_xml::Result<Option<String>>
             titled |= shape.filled;
         }
     }
-    if count > 1 && !upward(&shapes) {
+    if count > 1 && upward(&shapes) {
+        edits.extend(ranks(xml, &shapes));
+    } else if count > 1 {
         edits.append(&mut positions);
     }
     Ok((!edits.is_empty()).then(|| package::splice(xml, edits)))
@@ -1882,7 +1896,7 @@ fn scan(xml: &str) -> quick_xml::Result<(Slide, bool)> {
             }
             _ if tree != Some(true) || open.is_empty() => {}
             Event::Start(ref tag) | Event::Empty(ref tag) => {
-                let role = begin(&mut found, &mut open, tag, start);
+                let role = begin(&mut found, &mut open, tag, start..end);
                 open.push(Open { start, role });
                 if matches!(event, Event::Empty(_)) {
                     close(&mut found, &mut open, end);
@@ -1916,7 +1930,12 @@ fn odd() -> quick_xml::Error {
 }
 
 /// Note what a new element of the shape tree is.
-fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usize) -> Role {
+fn begin(
+    found: &mut Slide,
+    open: &mut [Open],
+    tag: &BytesStart<'_>,
+    Range { start, end }: Range<usize>,
+) -> Role {
     let name = tag.local_name();
     let name = name.as_ref();
     let parent = open.len() - 1;
@@ -1936,16 +1955,21 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
         "sp" | "pic" | "graphicFrame" | "grpSp" | "cxnSp" => {
             let undo = found.lengths();
             found.count += usize::from(matches!(name, "sp" | "pic" | "graphicFrame"));
-            found.current = (name == "sp").then(|| {
-                found.shapes.push(Shape {
-                    parent: open[parent].start,
-                    title: None,
-                    filled: false,
-                    place: None,
-                    frame: Frame::default(),
-                });
-                found.shapes.len() - 1
+            found.shapes.push(Shape {
+                parent: open[parent].start,
+                title: None,
+                filled: false,
+                kind: match name {
+                    "sp" => Kind::Text,
+                    "grpSp" => Kind::Group,
+                    _ => Kind::Other,
+                },
+                owner: sp,
+                place: None,
+                corner: None,
+                frame: Frame::default(),
             });
+            found.current = Some(found.shapes.len() - 1);
             Role::Shape {
                 hidden: None,
                 parent_shape: sp,
@@ -1978,7 +2002,8 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
         "t" => Role::Text(false),
         _ => Role::Other,
     };
-    // The frame that a shape sets itself: the first `xfrm` of its first `spPr`.
+    // The frame that a shape sets itself: the first `xfrm` of its first `spPr`. That of a table or
+    // chart stands in the shape itself.
     if let Some(index) = sp {
         let shape = &mut found.shapes[index];
         let frame = &mut shape.frame;
@@ -1990,12 +2015,15 @@ fn begin(found: &mut Slide, open: &mut [Open], tag: &BytesStart<'_>, start: usiz
             value.parse().ok().map(|n: i32| i64::from(n))
         };
         match name {
-            "spPr" if direct && frame.properties.is_none() => frame.properties = Some(start),
-            "xfrm" if frame.properties == Some(at) && frame.transform.is_none() => {
+            "spPr" | "grpSpPr" if direct && frame.properties.is_none() => {
+                frame.properties = Some(start);
+            }
+            "xfrm" if (direct || frame.properties == Some(at)) && frame.transform.is_none() => {
                 frame.transform = Some(start);
             }
             "off" if frame.transform == Some(at) && frame.corner.is_none() => {
                 frame.corner = Some(number("x").zip(number("y")).map(|(x, y)| [x, y]));
+                shape.corner = Some(start..end);
             }
             "ext" if frame.transform == Some(at) && frame.size.is_none() => {
                 frame.size = Some(number("cx").zip(number("cy")).map(|(x, y)| [x, y]));
@@ -2034,14 +2062,15 @@ fn close(found: &mut Slide, open: &mut Vec<Open>, end: usize) {
             found.edits.push((start..end, String::new()));
         }
         Role::Transform => found.positions.push((start..end, String::new())),
-        Role::Title => {
-            if let Some(index) = found.current {
-                found.shapes[index].title = Some(start..end);
-            }
-        }
-        Role::Text(true) => {
-            if let Some(index) = found.current {
-                found.shapes[index].filled = true;
+        // A group or picture suspends the outer shape just as a nested text shape does.
+        Role::Title | Role::Text(true) => {
+            if let Some(shape) = found.current.and_then(|at| found.shapes.get_mut(at))
+                && shape.kind == Kind::Text
+            {
+                match role {
+                    Role::Title => shape.title = Some(start..end),
+                    _ => shape.filled = true,
+                }
             }
         }
         _ => {}
@@ -2057,6 +2086,41 @@ fn shown(open: &mut [Open], visible: bool) {
     {
         *filled |= visible;
     }
+}
+
+/// Edits that number the shapes from the top of the slide, for the shared reader to sort them by. A
+/// group counts as one shape: the places in it are its own, and say nothing about the slide.
+fn ranks(xml: &str, shapes: &[Shape]) -> Edits {
+    let mut members: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for (at, shape) in shapes.iter().enumerate() {
+        members.entry(shape.owner).or_default().push(at);
+    }
+    for members in members.values_mut() {
+        // Those without a place come last. They are read from the top of the stack.
+        members.sort_by_key(|&at| {
+            let corner = shapes[at].place.map(|[x, y, ..]| (y, x));
+            (corner.is_none(), corner)
+        });
+        members.reverse();
+    }
+    let mut edits = Edits::new();
+    let mut todo = members.remove(&None).unwrap_or_default();
+    while let Some(at) = todo.pop() {
+        let shape = &shapes[at];
+        if shape.kind == Kind::Group {
+            todo.extend(members.remove(&Some(at)).unwrap_or_default());
+        } else if let Some(corner) = &shape.corner {
+            let tag = &xml[corner.clone()];
+            let name = tag.split(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+            let name = name.into_iter().next().unwrap_or(tag);
+            let end = if tag.ends_with("/>") { "/>" } else { ">" };
+            edits.push((
+                corner.clone(),
+                format!("{name} x=\"0\" y=\"{}\"{end}", edits.len()),
+            ));
+        }
+    }
+    edits
 }
 
 /// Whether the tree mostly climbs from one text to the next within a column.
