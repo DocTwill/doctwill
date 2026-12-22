@@ -17,18 +17,21 @@ def styled(number):
     return struct.pack("<BH", 80, number)
 
 
-def style(name, properties=b"", base=0xFFF, character=False):
-    """An entry of the style sheet: paragraph styles hold a record for paragraphs first."""
+def style(name, properties=b"", base=0xFFF, character=False, built_in=0xFFE):
+    """An entry of the style sheet: paragraph styles hold a record for paragraphs first. Styles that are Word's own
+    have a number for it, from 1 to 9 for the levels of headings and 62 for the title of a document."""
     records = [properties] if character else [struct.pack("<H", 0), properties]
-    entry = struct.pack("<4H", 0xFFE, base << 4 | 1 + character, len(records), 0)
+    entry = struct.pack("<4H", built_in, base << 4 | 1 + character, len(records), 0)
     entry += bytes([len(name)]) + name.encode() + b"\0"
     for record in records:
         entry += bytes(len(entry) % 2) + struct.pack("<H", len(record)) + record
     return entry
 
 
-def index(ends, records, step):
-    """A page with the runs that end here, and a list that names it. A record has its size in units of `step`."""
+def index(ends, records, step, place=None):
+    """A page with the runs that end here, and a list that names it. A record has its size in units of `step`, and a
+    `place` of so many bytes on the page."""
+    place = place or (1 if step == 1 else 7)
     page, free = bytearray(512), 510
     page[511] = len(records)
     struct.pack_into(f"<{len(ends)}I", page, 0, *ends)
@@ -36,7 +39,7 @@ def index(ends, records, step):
         if record:
             free = (free - len(record) - 1) & ~1
             page[free : free + len(record) + 1] = bytes([len(record) // step]) + record
-            page[4 * len(ends) + i * (1 if step == 1 else 7)] = free // 2
+            page[4 * len(ends) + i * place] = free // 2
     return bytes(page)
 
 
@@ -85,8 +88,9 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
     return compound_file({"WordDocument": text + bytes(-len(text) % 512) + bytes(4096)})
 
 
-def word_2(runs):
-    """A flat file. The record of a run begins with flags, among them bold (1), deleted (4) and hidden (128)."""
+def word_2(runs, marks=(), names=()):
+    """A flat file. The record of a run begins with flags, among them bold (1), deleted (4) and hidden (128). `marks`
+    gives each paragraph the number of its style. `names` are those of the styles from 0 on."""
     text = "".join(text for text, _ in runs).encode()
     ends = [START]
     for part, _ in runs:
@@ -98,7 +102,20 @@ def word_2(runs):
     struct.pack_into("<I", head, 0x34, len(text))
     struct.pack_into("<IH", head, 0xA0, START + len(body) + 512, 10)
     last = struct.pack("<IIH", ends[0], ends[-1], (START + len(body)) // 512)
-    return bytes(head) + body + index(ends, [bytes(flags) for _, flags in runs], 1) + last
+    pages = index(ends, [bytes(flags) for _, flags in runs], 1)
+    if marks:
+        stops = [START, *(START + at for at, sign in enumerate(text, 1) if sign == ord("\n"))]
+        last = struct.pack("<IIH", ends[0], ends[-1], (START + len(body)) // 512)
+        last += struct.pack("<IIH", stops[0], stops[-1], (START + len(body)) // 512 + 1)
+        # Two of Word's own styles stand before the first one: one that is used, and one that is not.
+        listed = b"\0\xff" + b"".join(bytes([len(name)]) + name.encode() for name in names)
+        sheet = struct.pack("<HH", 2, len(listed) + 2) + listed
+        pages += index(stops, [bytes([number, *bytes(6), 0]) for number in marks], 2, place=1)
+        struct.pack_into("<IH", head, 0xA0, START + len(body) + 1024, 10)
+        struct.pack_into("<IH", head, 0xA6, START + len(body) + 1034, 10)
+        struct.pack_into("<IH", head, 0x5E, START + len(body) + 1044, len(sheet))
+        last += sheet
+    return bytes(head) + body + pages + last
 
 
 def checked(path, seen):
@@ -241,3 +258,50 @@ def test_formatting_of_a_word_6_file_that_cannot_be_read(tmp_path):
     file = word_6([(0, [("Before, ", b""), ("behind.", BOLD)])])
     path.write_bytes(file[: at + 0xB8] + struct.pack("<I", 1 << 30) + file[at + 0xBC :])
     assert not doctwill.load(path).warnings
+
+
+MEASURED = "The quay was measured in spring, and two piles were found broken."
+
+
+@pytest.mark.parametrize(("magic", "wide"), KINDS)
+def test_the_styles_of_a_word_6_file_state_its_headings(tmp_path, magic, wide):
+    """A line in capitals is no heading for its letters alone, and the lines of one paragraph share its style."""
+    path = tmp_path / "old.doc"
+    styles = [
+        style("Normal"),
+        style("Kop 1", built_in=1),
+        style("Kop 2", built_in=2),
+        style("Titel", built_in=62),
+        style("Part", base=2),
+    ]
+    lines = [
+        (0, "BOARD OF THE HARBOUR", "BOARD OF THE HARBOUR"),
+        (0, "14 March 2025", "14 March 2025"),
+        (3, "Repair of the quay", "# Repair of the quay"),
+        (0, "For the members:\x0bplease read it.", "For the members:|please read it."),
+        (1, "SURVEY", "# SURVEY"),
+        (0, "", ""),
+        (0, MEASURED, MEASURED),
+        (2, "Piles", "## Piles"),
+        (0, MEASURED, MEASURED),
+        (4, "Boards", "## Boards"),
+        (0, "OAK, NO PINE", "OAK, NO PINE"),
+    ]
+    path.write_bytes(word_6([(number, [(text, b"")]) for number, text, _ in lines], styles, magic, wide))
+    shown = [line for *_, lines in lines for line in lines.split("|") if line]
+    assert [line for line in doctwill.load(path).content.split("\n") if line] == shown
+
+
+def test_the_styles_of_a_word_2_file_state_its_headings(tmp_path):
+    path = tmp_path / "old.doc"
+    lines = [
+        ("Repair of the quay", 1, "# Repair of the quay"),
+        ("For the members of the board.", 0, "For the members of the board."),
+        ("Survey", 254, "# Survey"),
+        (MEASURED, 0, MEASURED),
+        ("Piles", 253, "## Piles"),
+        ("OAK, NO PINE", 0, "OAK, NO PINE"),
+    ]
+    file = word_2([(text + "\r\n", [0]) for text, *_ in lines], [n for _, n, _ in lines], ["Normal", "Title"])
+    path.write_bytes(file)
+    assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]

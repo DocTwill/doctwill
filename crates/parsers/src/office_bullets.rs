@@ -11,7 +11,7 @@ use super::{
     numbering::{CLOSE, OPEN, number},
     origins,
     package::{self, Edits},
-    text::is_marker,
+    text::{is_marker, scripted},
 };
 use doctwill_core::scripts::{self, Script};
 use memchr::memmem;
@@ -119,8 +119,8 @@ fn leveled(element: &Element) -> Option<(bool, Option<usize>, &str)> {
     }
 }
 
-/// Make a list of the lines of each diagram that has points below others. `ids` holds the shape of each
-/// element of the section, or nothing.
+/// Make a list of the lines of each diagram that has points below others, and raise and lower the text
+/// with marks in any diagram. `ids` holds the shape of each element of the section, or nothing.
 pub(super) fn diagrams(section: &mut Section, ids: &mut Vec<Option<u32>>) {
     let places = outline(&mut section.elements);
     if let Some(places) = places {
@@ -132,7 +132,19 @@ pub(super) fn diagrams(section: &mut Section, ids: &mut Vec<Option<u32>>) {
     for element in &mut section.elements {
         if let Element::TextBox(frame) = element {
             outline(&mut frame.content);
+            frame.content.iter_mut().for_each(raise);
         }
+        raise(element);
+    }
+}
+
+/// Raise and lower the text with marks in a line that is no point of a list.
+fn raise(element: &mut Element) {
+    if let Element::Paragraph(line) = element
+        && let [InlineContent::Text(span)] = &mut line.content[..]
+        && scripts::marked(&span.text)
+    {
+        line.content = scripted(std::mem::replace(span, TextSpan::plain("")));
     }
 }
 
@@ -154,7 +166,7 @@ fn outline(elements: &mut Vec<Element>) -> Option<Vec<usize>> {
             made.push(None);
             lists.push(Vec::new());
         }
-        let words = InlineContent::Text(TextSpan::plain(words.trim_start()));
+        let words = scripted(TextSpan::plain(words.trim_start()));
         let Some(items) = lists.last_mut() else {
             continue;
         };
@@ -162,11 +174,12 @@ fn outline(elements: &mut Vec<Element>) -> Option<Vec<usize>> {
             && let Some((_, item)) = items.last_mut()
             && let Some(Element::Paragraph(point)) = item.content.first_mut()
         {
-            point.content.extend([InlineContent::LineBreak, words]);
+            point.content.push(InlineContent::LineBreak);
+            point.content.extend(words);
             continue;
         }
         let point = Paragraph {
-            content: vec![words],
+            content: words,
             ..Paragraph::default()
         };
         let item = ListItem {

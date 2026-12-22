@@ -107,6 +107,7 @@ impl Props {
         };
         match code {
             0x02 => self.style = word(value, 0),
+            0x05 => self.place = Some(first),
             0x41 => self.deleted = Some(first != 0),
             0x47 => self.binary = Some(first != 0),
             0x50 => self.character_style = word(value, 0),
@@ -130,7 +131,7 @@ impl Props {
         result
     }
 
-    fn inherit(&mut self, base: Self) {
+    pub fn inherit(&mut self, base: Self) {
         self.ilfo = self.ilfo.or(base.ilfo);
         self.depth = self.depth.or(base.depth);
         self.outline = self.outline.or(base.outline);
@@ -501,11 +502,16 @@ pub(super) fn pages<'a>(doc: &'a [u8], index: &[u8]) -> impl Iterator<Item = Opt
     })
 }
 
+/// Where a page with so many runs tells the place of the record of run `i`. PAPX descriptors are 13
+/// bytes, CHPX descriptors are single bytes.
+fn place(runs: usize, i: usize, para: bool) -> usize {
+    (runs + 1) * 4 + i * if para { 13 } else { 1 }
+}
+
 /// What a page says about its run `i`, the properties of a paragraph behind the number of its style.
-/// Empty where it says nothing. PAPX descriptors are 13 bytes, CHPX descriptors are single bytes.
+/// Empty where it says nothing.
 pub(super) fn record(page: &[u8], i: usize, para: bool) -> Option<&[u8]> {
-    let runs = page[511] as usize;
-    let offset = *page.get((runs + 1) * 4 + i * if para { 13 } else { 1 })? as usize * 2;
+    let offset = *page.get(place(page[511].into(), i, para))? as usize * 2;
     if offset == 0 {
         return Some(&[]);
     }
@@ -538,12 +544,20 @@ impl Runs {
         for page in pages(doc, index) {
             let page = page?;
             let count = page[511] as usize;
+            // Runs of a page share their records. The first run with each, by the place of the record.
+            let (first, mut known) = (runs.len(), [None::<u8>; 256]);
             for i in 0..count {
                 let start = long(page, 4 * i)?;
                 let end = long(page, 4 * i + 4)?;
                 if start >= end || runs.last().is_some_and(|&(_, prev, _)| prev > start) {
                     return None;
                 }
+                let known = &mut known[usize::from(*page.get(place(count, i, para))?)];
+                if let Some(same) = *known {
+                    runs.push((start, end, runs[first + usize::from(same)].2));
+                    continue;
+                }
+                *known = Some(i as u8);
                 let mut props = Props::default();
                 let block = record(page, i, para)?;
                 if !block.is_empty() {
@@ -714,8 +728,14 @@ fn words(text: &[u8], size: usize) -> bool {
         } else {
             u16::from_le_bytes([u[0], u[1]])
         };
-        !char::from_u32(c.into()).is_some_and(char::is_whitespace)
+        !blank(c, size)
     })
+}
+
+/// Whether a character of this size is white space. In one byte, 0x85 is an ellipsis and not the
+/// control character with the same number.
+pub(super) fn blank(unit: u16, size: usize) -> bool {
+    (size > 1 || unit != 0x85) && char::from_u32(unit.into()).is_some_and(char::is_whitespace)
 }
 
 /// Whether a `PlcfHdd` sub-story ([MS-DOC] §2.4.6.2) is inactive for the
@@ -1022,7 +1042,7 @@ pub(super) fn paragraphs(
             }
             if visible && !matches!(unit, 19..=21)
                 || matches!(unit, 1 | 2 | 5 | 8 | 31)
-                || char::from_u32(unit.into()).is_some_and(char::is_whitespace)
+                || blank(unit, width)
             {
                 continue;
             }
@@ -1152,6 +1172,12 @@ impl Text {
             })
             .collect()
     }
+}
+
+/// The parts of the text, each with the position where it ends.
+pub(super) fn ends(doc: &[u8], table: &[u8]) -> Option<Vec<(Part, usize)>> {
+    let parts = Stories::read(doc, table)?.parts.into_iter();
+    Some(parts.map(|(kind, end, _)| (kind, end)).collect())
 }
 
 /// Where the story of a part begins in the text, and how long it is.
