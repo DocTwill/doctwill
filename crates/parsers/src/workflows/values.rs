@@ -2,7 +2,7 @@
 //! checking it. In particular a missing operand never exposes a quoted fragment.
 use super::{
     lex::{Syntax, Words},
-    paths::{self, Link, Routes},
+    paths::{self, Facts, Routes, Who},
 };
 use crate::folders::{self, Last};
 use regex::Regex;
@@ -399,13 +399,17 @@ impl Values {
     pub fn secret(&self, name: &str) -> bool {
         self.secrets.contains(name) || self.kept.names.contains(name)
     }
-    /// Whether a variable, or what a function gives, can be a local path or the beginning of one.
-    pub fn home(&self, name: &str) -> bool {
-        self.routes.homes.contains(name) || self.kept.routes.homes.contains(name)
+    /// What a variable, or the text that a function gives, has to do with local paths.
+    pub fn facts(&self, name: &str) -> Facts {
+        self.routes.of(name).and(self.kept.routes.of(name))
     }
-    /// Whether it can stand among the folders of one.
-    pub fn among(&self, name: &str) -> bool {
-        self.routes.folders.contains(name) || self.kept.routes.folders.contains(name)
+    /// The first pass collects what a statement says about local paths.
+    pub fn learn(&mut self, learn: impl FnOnce(&Self, &mut Routes)) {
+        if self.routes.learns {
+            let mut routes = std::mem::take(&mut self.routes);
+            learn(self, &mut routes);
+            self.routes = routes;
+        }
     }
     pub fn get(&self, k: &str) -> Option<&str> {
         if self.secret(k) {
@@ -520,8 +524,9 @@ impl Values {
         if private(name) {
             return;
         }
-        let when = paths::leads(self, t).when();
-        self.routes.follow(when, Link::Home(name.to_owned()));
+        self.learn(|values, routes| {
+            paths::learn(values, t, Who::Name(name.to_owned()), routes);
+        });
         if let Some(value) = self.expression(t, true).filter(|s| safe(s)) {
             if constant {
                 self.constants.insert(name.to_string(), value);

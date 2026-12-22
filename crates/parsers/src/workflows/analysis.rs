@@ -6,7 +6,7 @@ mod things;
 
 use super::{
     lex::{self, Syntax, Words, identifier},
-    paths::{self, Link, Routes},
+    paths::{self, Facts, Routes, Who},
     places::{Book, CELL, Context, Held, Outer, Place, Places},
     project::Module,
     values::{self, Kept, public},
@@ -197,15 +197,17 @@ pub(super) struct Symbols {
     fixed: HashSet<String>,
     /// Procedures and those of their parameters that they use as a password.
     asked: HashSet<(usize, usize)>,
-    /// Those parameters that stand among the folders of a path.
-    within: HashSet<(usize, usize)>,
+    /// What the constants of the modules have to do with local paths.
+    routes: Routes,
+    /// What is known about the text of a parameter as a path.
+    handed: HashMap<(usize, usize), Facts>,
     /// What all procedures use as passwords and in their paths.
     kept: Rc<Kept>,
 }
 impl Symbols {
-    /// Whether a procedure puts what it gets there among the folders of a path.
-    pub fn within(&self, called: usize, at: usize) -> bool {
-        self.within.contains(&(called, at))
+    /// What a procedure does with the text that it gets there, as far as that is a path.
+    pub fn handed(&self, called: usize, at: usize) -> Facts {
+        self.handed.get(&(called, at)).copied().unwrap_or_default()
     }
     /// Whether a procedure gets a password there, by its name or by what it is used for.
     pub fn asks(&self, called: usize, at: usize) -> bool {
@@ -442,76 +444,57 @@ fn passwords(entries: &mut [Procedure], symbols: &mut Symbols) {
     symbols.kept = Rc::new(Kept::new(names, texts, routes));
 }
 
-/// A path goes on to the procedures that get it, and what stands among its folders is known to
-/// those that give it. What all procedures see is the same for all of them.
+/// Which names the procedures of a project share, for what they say about local paths.
+struct Shared<'a> {
+    entries: &'a [Procedure],
+    symbols: &'a Symbols,
+    /// Procedures that get something.
+    gets: HashSet<String>,
+}
+impl paths::Scopes for Shared<'_> {
+    fn shared(&self, at: usize, name: &str) -> bool {
+        // What a function gives has its name.
+        let known = [
+            &self.symbols.variables,
+            &self.symbols.fixed,
+            &self.symbols.names,
+        ];
+        let has = |p: &Procedure| {
+            let gets = |(own, _): &(String, bool)| own.to_lowercase() == name;
+            p.own.iter().any(|(own, _)| own == name) || p.gets.iter().any(gets)
+        };
+        known.iter().any(|all| all.contains(name)) && !self.entries.get(at).is_some_and(has)
+    }
+    fn whole(&self, name: &str) -> bool {
+        !self.gets.contains(name)
+    }
+    fn parameter(&self, called: usize, at: usize) -> Option<String> {
+        Some(self.symbols.params.get(called)?.get(at)?.to_lowercase())
+    }
+}
+
+/// Draw all conclusions about local paths.
 fn routes(entries: &mut [Procedure], symbols: &mut Symbols) -> Routes {
-    let mut all = Routes::default();
-    // What a function gives has its name.
-    let shared = |p: &Procedure, name: &String, symbols: &Symbols| {
-        let known = [&symbols.variables, &symbols.fixed];
-        known.iter().any(|all| all.contains(name)) || p.name.to_lowercase() == *name
+    let mut routes: Vec<_> = entries
+        .iter_mut()
+        .map(|p| std::mem::take(&mut p.routes))
+        .chain([std::mem::take(&mut symbols.routes)])
+        .collect();
+    let gets = entries.iter().filter(|p| !p.gets.is_empty());
+    let shared = Shared {
+        entries,
+        symbols,
+        gets: gets.map(|p| p.name.to_lowercase()).collect(),
     };
-    for _ in 0..8 {
-        let mut hands = vec![];
-        let mut more = false;
-        for p in entries.iter_mut() {
-            let links = std::mem::take(&mut p.routes.links);
-            let known = |name: &String| {
-                name.is_empty() || p.routes.homes.contains(name) || all.homes.contains(name)
-            };
-            let (sure, open): (Vec<_>, Vec<_>) = links.into_iter().partition(|(on, _)| known(on));
-            p.routes.links = open;
-            more |= !sure.is_empty();
-            for (_, link) in sure {
-                match link {
-                    Link::Hand(called, at) => hands.push((called, at)),
-                    link => p.routes.follow(Some(String::new()), link),
-                }
-            }
-            let homes = p
-                .routes
-                .homes
-                .iter()
-                .filter(|name| shared(p, name, symbols));
-            all.homes.extend(homes.cloned());
-        }
-        for (called, at) in hands {
-            let name = symbols.params.get(called).and_then(|all| all.get(at));
-            if let (Some(name), Some(other)) = (name, entries.get_mut(called)) {
-                other.routes.homes.insert(name.to_lowercase());
+    let all = paths::solve(&mut routes, &shared);
+    for (i, (p, routes)) in entries.iter_mut().zip(routes).enumerate() {
+        for (at, name) in symbols.params.get(i).into_iter().flatten().enumerate() {
+            let facts = routes.of(&name.to_lowercase());
+            if !facts.is_empty() {
+                symbols.handed.insert((i, at), facts);
             }
         }
-        if !more {
-            break;
-        }
-    }
-    for _ in 0..8 {
-        let before = symbols.within.len();
-        for (i, p) in entries.iter_mut().enumerate() {
-            let given = |counted: &Counted| {
-                let mut all = counted.passed.iter();
-                all.any(|&(called, at)| at.is_some_and(|at| symbols.within(called, at)))
-            };
-            let own = p.own.iter().map(|(name, counted)| (name, counted));
-            let outside = p.outside.iter().map(|(name, counted, _)| (name, counted));
-            let names = own.chain(outside).filter(|(_, counted)| given(counted));
-            let names: Vec<_> = names.map(|(name, _)| name.clone()).collect();
-            p.routes.folders.extend(names);
-            for (at, (name, _)) in p.gets.iter().enumerate() {
-                if p.routes.folders.contains(&name.to_lowercase()) {
-                    symbols.within.insert((i, at));
-                }
-            }
-        }
-        if symbols.within.len() == before {
-            break;
-        }
-    }
-    for p in entries.iter_mut() {
-        p.routes.links.clear();
-        let called = |name: &&String| symbols.names.contains(*name) || shared(p, name, symbols);
-        all.folders
-            .extend(p.routes.folders.iter().filter(called).cloned());
+        p.routes = routes;
     }
     all
 }
@@ -771,6 +754,9 @@ fn trace(
                     state.places.values.secrets = std::mem::take(&mut proc.secrets);
                     state.places.values.routes = std::mem::take(&mut proc.routes);
                     state.places.values.routes.learns = collect;
+                    if !state.params.is_empty() {
+                        state.places.values.routes.result = words.key(i).to_owned();
+                    }
                     state.places.login = proc.login;
                     state.places.typed = std::mem::take(&mut proc.typed);
                     current = Some(proc);
@@ -783,7 +769,9 @@ fn trace(
                         same_case = words.key(2) == "text";
                     }
                     if words.key(0) == "const" && conditional == 0 {
+                        state.places.values.routes.learns = collect;
                         state.constant(words, true);
+                        symbols.routes.take(&mut state.places.values.routes);
                         if collect && symbols.fixed.len() < PROCEDURES {
                             symbols.fixed.insert(words.key(1).into());
                         }
@@ -1496,9 +1484,10 @@ impl State {
             if self.collect
                 && let Some(at) = at
             {
-                let when = paths::leads(&self.places.values, value).when();
-                let routes = &mut self.places.values.routes;
-                routes.follow(when, Link::Hand(index, at));
+                let values = &mut self.places.values;
+                values.learn(|values, routes| {
+                    paths::learn(values, value, Who::Param(index, at), routes);
+                });
             }
             let changes = |at: usize| symbols.changes.get(index)?.get(at).copied();
             let kept = at.and_then(changes) == Some(false);
@@ -1949,14 +1938,13 @@ impl Line<'_> {
         if self.state.collect {
             self.hides(t);
         }
-        let mut among = vec![];
         let places = &mut self.state.places;
-        let masks = paths::masks(&places.values, t, &mut |lead, name| {
-            among.push((lead.when(), name.to_owned()));
-        });
-        places.masks.extend(masks);
-        for (when, name) in among {
-            places.values.routes.follow(when, Link::Among(name));
+        if self.state.collect {
+            places
+                .values
+                .learn(|values, routes| paths::collect(values, t, routes));
+        } else {
+            places.masks.extend(paths::masks(&places.values, t));
         }
         match (t.key(0), t.key(1)) {
             ("attribute", _) => {

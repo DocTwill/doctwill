@@ -457,3 +457,51 @@ def test_the_source_of_a_macro_stays_as_written(tmp_path):
     (doc,) = doctwill.ingest(path, include_macro_source=True)
     text = "\n".join(p["text"] for p in doc.chunks)
     assert f'Workbooks.Open "{FILE}"' in text and "opens file [folder]\\prices 2026.xlsx" in text
+
+
+def test_what_the_code_does_with_a_path_says_what_its_last_name_is(tmp_path):
+    code = (
+        'Const NAME = "Quarter"\n'
+        "Sub Run()\n"
+        '  home = Environ("USERPROFILE")\n'
+        '  ActiveWorkbook.SaveAs home & "\\Desktop\\Bill " & Range("B1") & " " & Format(Now, "yyyy") & ending\n'
+        '  Open home & "\\Zebra\\LEVELS.QQ1" For Binary As #1\n'
+        '  first = "Zebra"\n'
+        "  second = first\n"
+        '  Workbooks.Open home & "\\" & second & "\\b.xlsx"\n'
+        '  base = "Plan"\n'
+        '  ActiveWorkbook.SaveCopyAs home & "\\Zebra\\" & base & "_" & NAME & "_" & Format(Now, "yyyy")\n'
+        '  Save home, "Costs 2026"\n'
+        '  Make home, "Zebra"\n'
+        '  MsgBox "file=" & home & " / rows=" & Range("B2")\n'
+        '  Set fso = CreateObject("Scripting.FileSystemObject")\n'
+        '  Workbooks.Open fso.BuildPath(home, "Maria Zebra\\d.xlsx")\n'
+        '  Keep fso.BuildPath(home, "Zebra"), Environ("USERNAME"), "Zebra", ".qq2"\n'
+        "End Sub\n"
+        "Sub Save(folder, report)\n"
+        '  ActiveWorkbook.SaveAs folder & "\\" & report\n'
+        "End Sub\n"
+        "Sub Make(folder, part)\n"
+        '  MkDir folder & "\\" & part\n'
+        "End Sub\n"
+        "Sub Keep(folder, user, person, ending)\n"
+        '  person = Right("Zebra", 5)\n'
+        '  Open folder & "\\" & user & "\\" & person & "\\" & String(3, "0") & ending For Input As #1\n'
+        "End Sub"
+    )
+    text = told(with_macros(tmp_path, code))
+    for shown in (
+        "saves this workbook to home & “\\[folder]\\Bill ” & ",
+        "home & “\\[folder]\\LEVELS.QQ1”",
+        "sets first to “[folder]”",
+        "sets base to “Plan”",
+        "home & “\\[folder]\\” & base & “_” & NAME (“Quarter”) & “_” & ",
+        "calls Save with home and “Costs 2026”",
+        "calls Make with home and “[folder]”",
+        "shows a message “file=” & home & “ / rows=” & ",
+        "opens the file fso.BuildPath(home, “[folder]\\d.xlsx”)",
+        "calls Keep with fso.BuildPath(home, “[folder]”), Environ(“USERNAME”), “[folder]” and “.qq2”",
+        "sets person to last 5 characters of “[folder]”",
+        "& person & “\\” & String(3, “0”) & ending",
+    ):
+        assert shown in text, shown

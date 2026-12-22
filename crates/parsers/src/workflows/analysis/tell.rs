@@ -159,15 +159,14 @@ impl Line<'_> {
                 ":=" => (format!("{} = ", first.raw(0)), &first[2..]),
                 _ => (String::new(), first),
             };
-            let hidden = match first.key(1) {
-                ":=" => {
-                    let mut names = self.symbols.params.get(called).into_iter().flatten();
-                    let at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
-                    values::private(first.raw(0))
-                        || at.is_some_and(|at| self.symbols.asks(called, at))
-                }
-                _ => self.symbols.asks(called, all.len()),
-            };
+            let mut at = Some(all.len());
+            if first.key(1) == ":=" {
+                let mut names = self.symbols.params.get(called).into_iter().flatten();
+                at = names.position(|name| name.eq_ignore_ascii_case(first.raw(0)));
+            }
+            let hidden = at.is_some_and(|at| self.symbols.asks(called, at))
+                || first.key(1) == ":=" && values::private(first.raw(0));
+            let facts = at.map(|at| self.symbols.handed(called, at));
             let sheet = || {
                 let (place, n) = self.state.places.path(value, self.context)?;
                 let whole = n == value.len() && place.is_sheet() && !place.vague;
@@ -178,10 +177,10 @@ impl Line<'_> {
                 false if hidden || secret => ("a value that is not shown".to_owned(), vec![]),
                 false => match sheet() {
                     Some(sheet) => sheet,
-                    None if self.symbols.within(called, all.len()) => {
-                        self.built(Built::Within, value)?
-                    }
-                    None => self.words(|teller| teller.part(value))?,
+                    None => self.words(|teller| {
+                        teller.goes_to(facts.unwrap_or_default(), value);
+                        teller.part(value)
+                    })?,
                 },
             };
             all.push(name + &text);
@@ -367,8 +366,8 @@ impl Line<'_> {
         }
         let (text, uses) = match own.last().map(|word| &*word.key) {
             Some("pattern") => self.built(Built::Pattern, rhs)?,
-            Some(key) if own.len() == 1 && places.values.among(key) => self.words(|teller| {
-                teller.built = Built::Within;
+            Some(key) if own.len() == 1 => self.words(|teller| {
+                teller.goes_to(places.values.facts(key), rhs);
                 teller.say(rhs)
             })?,
             _ => self.say(rhs)?,

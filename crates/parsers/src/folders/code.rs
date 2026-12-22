@@ -119,12 +119,12 @@ impl<'a, 'b> Walk<'a, 'b> {
             .iter()
             .map(|piece| match piece {
                 Shape::Text(at) => Piece::Text(&code[at.clone()]),
-                Shape::Gap => Piece::Gap,
-                Shape::Home => Piece::Home,
+                Shape::Gap => Piece::Value(Value::GAP),
+                Shape::Home => Piece::Value(Value::HOME),
             })
             .collect();
-        for (i, text) in joined(&texts, last) {
-            if let Shape::Text(at) = &pieces[i] {
+        for (i, change) in joined(&texts, last) {
+            if let (Shape::Text(at), Change::Text(text)) = (&pieces[i], change) {
                 self.changed.push((at.clone(), text));
             }
         }

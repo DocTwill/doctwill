@@ -7,7 +7,7 @@
 use super::{
     analysis::Symbols,
     lex::{Syntax, Token, Words, identifier, numeral},
-    paths::{self, Masks},
+    paths::{self, Facts, Masks},
     places::{Context, Held, Place, Places},
     values::{GAP, HOME, OWN, asked, clean, plain, private, public, safe, safe_formula},
 };
@@ -418,6 +418,12 @@ impl<'a> Teller<'a> {
             }
         }
     }
+    /// The text goes to a variable or to a parameter of which this is known.
+    pub fn goes_to(&mut self, facts: Facts, t: &Words) {
+        if !facts.is_empty() {
+            self.masks = paths::given(&self.places.values, t, facts);
+        }
+    }
     /// What the words show in place of a text or of the value of a constant.
     fn masked(&self, raw: &str) -> Option<&str> {
         let at = paths::at(raw);
@@ -470,7 +476,6 @@ impl<'a> Teller<'a> {
             self.quotes.push_str(&text);
             self.texts += 1;
             let text = match self.masked(t.raw(0)) {
-                _ if self.built == Built::Within => paths::hidden(&text),
                 // Without the marks of a page a text is not the one that the mask is for.
                 Some(_) if text.len() + 2 != t.raw(0).len() && self.built == Built::Words => {
                     folders::text(&text).into_owned()
@@ -990,7 +995,6 @@ impl<'a> Teller<'a> {
     /// none.
     fn visible<'v>(&self, raw: &str, value: &'v str) -> Option<Cow<'v, str>> {
         match self.masked(raw) {
-            _ if self.built == Built::Within => None,
             Some(mask) => paths::names(mask).then(|| mask.to_owned().into()),
             None => Some(folders::text(value)),
         }
@@ -1423,8 +1427,6 @@ pub(super) enum Built {
     Folder,
     /// One of both.
     Either,
-    /// Some of the folders of a path, or a part of their names.
-    Within,
     /// A formula of the worksheet.
     Formula,
     /// What a search looks for, with the signs of a regular expression.
@@ -1446,7 +1448,7 @@ impl Built {
         let clean = |quotes: &str| single || clean(quotes);
         match self {
             _ if quotes.chars().all(|c| matches!(c, GAP | OWN)) => true,
-            Self::Words | Self::Within => plain(quotes) && clean(quotes),
+            Self::Words => plain(quotes) && clean(quotes),
             Self::File | Self::Folder | Self::Either => {
                 let setting = [';', '=', '\n', '\r'];
                 // An address, or a server that the words would name.

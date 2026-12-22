@@ -31,13 +31,52 @@ pub(crate) enum Last {
 }
 
 /// One of the pieces that code joins to a text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Piece<'a> {
     Text(&'a str),
-    /// Something that only running the code would tell, or the folder of the workbook.
-    Gap,
+    Value(Value),
+}
+/// A text that only running the code would tell, or the folder of the workbook, and what is known
+/// about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Value {
     /// A folder of the person who runs the code, or any other local folder.
-    Home,
+    pub home: bool,
+    /// It has folders of its own.
+    pub parted: bool,
+    /// It ends with a separator.
+    pub closed: bool,
+    /// It ends like the name of a file.
+    pub named: bool,
+}
+impl Value {
+    pub const GAP: Self = Self {
+        home: false,
+        parted: false,
+        closed: false,
+        named: false,
+    };
+    pub const HOME: Self = Self {
+        home: true,
+        ..Self::GAP
+    };
+    /// Whether the last of several names is its own.
+    fn own(self) -> bool {
+        self.parted && !self.closed && !self.home
+    }
+    /// Put a text of the same kind in its place.
+    fn put(self, whole: &mut String) {
+        whole.push(if self.home { HOME } else { GAP });
+        if self.closed || self.own() {
+            whole.push('\\');
+        }
+        if self.own() {
+            whole.push(GAP);
+        }
+        if self.named && !self.closed && !self.home {
+            whole.push_str(".txt");
+        }
+    }
 }
 
 /// Folders whose own folders have the names of people.
@@ -91,24 +130,296 @@ const VARIABLES: [&str; 14] = [
 /// How files end, in the order of the alphabet, besides all sorts of workbooks. Another word behind
 /// a dot can belong to a folder: `C:\Data\maria.zebra`.
 const ENDINGS: &[&str] = &[
-    "7z", "accda", "accdb", "accde", "accdr", "accdt", "arrow", "asc", "asp", "aspx", "avi",
-    "avro", "bak", "bas", "bat", "bin", "bkp", "bmp", "cab", "cdr", "cer", "cfg", "chm", "cls",
-    "cmd", "conf", "cpp", "crt", "cs", "css", "csv", "cur", "dat", "data", "db", "db3", "dbf",
-    "dif", "dll", "doc", "docm", "docx", "dot", "dotm", "dotx", "dqy", "drv", "dsn", "dss", "dta",
-    "duckdb", "dwf", "dwg", "dxf", "emf", "eml", "env", "eps", "epub", "err", "exe", "feather",
-    "frm", "frx", "gdb", "geojson", "gif", "gml", "gpg", "gpx", "gz", "hdf5", "heic", "hlp", "hta",
-    "htm", "html", "ico", "ics", "indd", "inf", "ini", "inp", "ipynb", "iqy", "iso", "jar", "java",
-    "jl", "jpeg", "jpg", "js", "json", "jsonl", "kml", "kmz", "laccdb", "ldb", "lnk", "lock",
-    "log", "lst", "m4a", "mat", "md", "mda", "mdb", "mde", "mdf", "mdw", "mht", "mhtml", "mid",
-    "mkv", "mov", "mp3", "mp4", "mpg", "mpp", "msg", "msi", "ocx", "odb", "odbc", "odc", "odg",
-    "odp", "ods", "odt", "ogg", "olb", "oqy", "orc", "ost", "otf", "parquet", "pbids", "pbit",
-    "pbix", "pdf", "pem", "php", "pkl", "png", "pot", "potx", "pps", "ppsx", "ppt", "pptm", "pptx",
-    "prn", "ps1", "psd", "psm1", "pst", "pub", "py", "pyw", "qry", "qvd", "rar", "rdl", "rdp",
-    "rds", "reg", "rpt", "rtf", "sas7bdat", "sav", "sh", "shp", "slk", "sql", "sqlite", "sqlite3",
-    "stl", "stp", "svg", "swf", "sys", "tar", "tif", "tiff", "tlb", "tmp", "toml", "ts", "tsv",
-    "ttf", "txt", "udl", "url", "vba", "vbe", "vbs", "vcf", "vsd", "vsdx", "wav", "webp", "wk1",
-    "wk3", "wk4", "wks", "wma", "wmf", "wmv", "wpd", "wps", "wsf", "xml", "xps", "xsd", "xsl",
-    "xslt", "yaml", "yml", "zip",
+    "7z",
+    "accda",
+    "accdb",
+    "accde",
+    "accdr",
+    "accdt",
+    "apk",
+    "arrow",
+    "asc",
+    "asp",
+    "aspx",
+    "avi",
+    "avro",
+    "bak",
+    "bas",
+    "bat",
+    "bin",
+    "bkp",
+    "bmp",
+    "cab",
+    "cdr",
+    "cer",
+    "cfg",
+    "chm",
+    "cls",
+    "cmd",
+    "conf",
+    "config",
+    "cpp",
+    "crdownload",
+    "crt",
+    "cs",
+    "csproj",
+    "css",
+    "csv",
+    "ctl",
+    "cur",
+    "dat",
+    "data",
+    "db",
+    "db3",
+    "dbf",
+    "dif",
+    "dll",
+    "dmg",
+    "dmp",
+    "doc",
+    "docm",
+    "docx",
+    "dot",
+    "dotm",
+    "dotx",
+    "dqy",
+    "drv",
+    "dsn",
+    "dss",
+    "dta",
+    "duckdb",
+    "dwf",
+    "dwg",
+    "dxf",
+    "emf",
+    "eml",
+    "env",
+    "eps",
+    "epub",
+    "err",
+    "exe",
+    "feather",
+    "flac",
+    "flag",
+    "flv",
+    "frm",
+    "frx",
+    "gdb",
+    "geojson",
+    "gif",
+    "gml",
+    "gpg",
+    "gpx",
+    "gz",
+    "hdf5",
+    "heic",
+    "hlp",
+    "hta",
+    "htm",
+    "html",
+    "ico",
+    "ics",
+    "ifc",
+    "iges",
+    "igs",
+    "img",
+    "inc",
+    "indd",
+    "inf",
+    "ini",
+    "inp",
+    "ipynb",
+    "iqy",
+    "iso",
+    "jar",
+    "java",
+    "jl",
+    "jpeg",
+    "jpg",
+    "js",
+    "json",
+    "jsonl",
+    "key",
+    "kml",
+    "kmz",
+    "laccdb",
+    "ldb",
+    "lib",
+    "lic",
+    "lnk",
+    "lock",
+    "log",
+    "lst",
+    "lua",
+    "m4a",
+    "manifest",
+    "map",
+    "mat",
+    "md",
+    "mda",
+    "mdb",
+    "mde",
+    "mdf",
+    "mdw",
+    "mht",
+    "mhtml",
+    "mid",
+    "mkv",
+    "mod",
+    "mov",
+    "mp3",
+    "mp4",
+    "mpg",
+    "mpp",
+    "msg",
+    "msi",
+    "ndjson",
+    "nfo",
+    "obj",
+    "ocx",
+    "odb",
+    "odbc",
+    "odc",
+    "odg",
+    "odp",
+    "ods",
+    "odt",
+    "ogg",
+    "olb",
+    "old",
+    "oqy",
+    "orc",
+    "orig",
+    "ost",
+    "otf",
+    "out",
+    "p12",
+    "pak",
+    "parquet",
+    "pas",
+    "pbids",
+    "pbit",
+    "pbix",
+    "pbm",
+    "pcx",
+    "pdb",
+    "pdf",
+    "pem",
+    "pfx",
+    "pgm",
+    "php",
+    "pkl",
+    "ply",
+    "png",
+    "pot",
+    "potx",
+    "ppm",
+    "pps",
+    "ppsx",
+    "ppt",
+    "pptm",
+    "pptx",
+    "prj",
+    "prn",
+    "properties",
+    "ps1",
+    "psd",
+    "psm1",
+    "pst",
+    "psv",
+    "pub",
+    "py",
+    "pyw",
+    "qry",
+    "qvd",
+    "rar",
+    "raw",
+    "rdl",
+    "rdp",
+    "rds",
+    "reg",
+    "res",
+    "resx",
+    "rpt",
+    "rtf",
+    "sas7bdat",
+    "sav",
+    "sdf",
+    "sh",
+    "shp",
+    "slk",
+    "sql",
+    "sqlite",
+    "sqlite3",
+    "srt",
+    "step",
+    "stl",
+    "stp",
+    "svg",
+    "swf",
+    "sys",
+    "tab",
+    "tar",
+    "tex",
+    "tga",
+    "tgz",
+    "thmx",
+    "tif",
+    "tiff",
+    "tlb",
+    "tmp",
+    "tmpl",
+    "toml",
+    "tpl",
+    "trc",
+    "ts",
+    "tsv",
+    "ttf",
+    "txt",
+    "udl",
+    "url",
+    "vba",
+    "vbe",
+    "vbproj",
+    "vbs",
+    "vcf",
+    "ver",
+    "vhd",
+    "vsd",
+    "vsdx",
+    "wad",
+    "wav",
+    "webm",
+    "webp",
+    "whl",
+    "wk1",
+    "wk3",
+    "wk4",
+    "wks",
+    "wma",
+    "wmf",
+    "wmv",
+    "woff",
+    "woff2",
+    "wpd",
+    "wps",
+    "wsf",
+    "xaml",
+    "xml",
+    "xps",
+    "xsd",
+    "xsl",
+    "xslt",
+    "yaml",
+    "yml",
+    "zip",
+    "zst",
+];
+
+/// Those of files that can stand right below the folders of all people. `maria.old` is a folder.
+const DOCUMENTS: [&str; 16] = [
+    "accdb", "csv", "doc", "docx", "htm", "html", "jpg", "json", "mdb", "pdf", "png", "pptx",
+    "tsv", "txt", "xml", "zip",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +435,8 @@ impl Kind {
         match self {
             Self::Plain => matches!(c, '\\' | '/'),
             Self::Mac => c == ':',
-            Self::Web => c == '/',
+            // `ThisWorkbook.Path & "\a.xlsx"` can give both.
+            Self::Web => matches!(c, '/' | '\\'),
         }
     }
 }
@@ -149,8 +461,26 @@ impl Start {
     }
 }
 
-/// What is cut out of a text, and what takes its place.
-type Cut = (Range<usize>, &'static str);
+/// What is cut out of a text.
+struct Cut {
+    place: Range<usize>,
+    /// What takes its place. It is empty for what follows the path.
+    by: &'static str,
+    /// Where the path ends, and whether its last name is a folder of people.
+    end: usize,
+    person: bool,
+}
+
+/// What becomes of a piece of a text that code joins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Text(String),
+    /// Something that only running the code would tell stands among folders, is all that follows
+    /// them, or a part of that.
+    Among,
+    Rest,
+    Ends,
+}
 
 /// The rest of a text behind a word at its beginning.
 fn behind<'a>(s: &'a str, word: &str) -> Option<&'a str> {
@@ -169,6 +499,20 @@ fn mark(c: char) -> bool {
 /// What ends every path.
 fn ends(c: char) -> bool {
     matches!(c, '"' | '“' | '”' | '„' | '«' | '»' | '`' | '|') || c.is_control()
+}
+/// Whether the path goes on behind a variable that holds its beginning. Such a variable can also
+/// hold all of it: `path & " / " & n & " rows"`, `"(" & path & ")"`.
+fn named(more: &str) -> bool {
+    let Some(first) = more.chars().next().filter(|&c| !ends(c)) else {
+        return false;
+    };
+    let words = || more.chars().take(PATH).take_while(|&c| !ends(c));
+    match first {
+        '\'' | ')' | ']' | '}' | ',' | ';' | ':' | '!' | '?' | '=' | '<' | '>' => false,
+        '.' => more[1..].starts_with(letter),
+        _ if first.is_whitespace() => words().any(|c| c == '\\'),
+        _ => true,
+    }
 }
 /// Whether a separator stands here, and a name behind it.
 fn goes_on(s: &str) -> bool {
@@ -199,6 +543,10 @@ fn begins(s: &str, at: usize, floor: usize, key: bool, last: Last) -> Option<Sta
         b'/' => rooted(rest, before, whole),
         b'%' | b'$' => variable(rest),
         b'~' => tilde(rest, before),
+        // Something gives the letter of the drive.
+        b':' if before.is_some_and(mark) && slashes(&rest[1..]) > 0 && !rest.starts_with("://") => {
+            Some(Start::behind(rest, 1))
+        }
         b':' if rest.starts_with(":Users:") => {
             // The disk can have the name of a person, too.
             let part = |c| ends(c) || "\\/:;,='‘(".contains(c);
@@ -212,8 +560,7 @@ fn begins(s: &str, at: usize, floor: usize, key: bool, last: Last) -> Option<Sta
         }
         _ => {
             let more = rest.strip_prefix(HOME)?;
-            let named = more.starts_with(|c| !ends(c) && c != '\'');
-            named.then(|| Start::behind(rest, HOME.len_utf8()))
+            named(more).then(|| Start::behind(rest, HOME.len_utf8()))
         }
     }?;
     Some(Start {
@@ -391,6 +738,7 @@ fn personal(s: &str) -> Option<usize> {
         .map(|(_, person)| person.split('/').next().unwrap_or_default());
     let own = person.is_some_and(|person| {
         let site = ["sharepoint", "mysite"].iter().any(|s| host.contains(s));
+        let site = site || host.chars().all(mark);
         !person.is_empty() && (site || host.starts_with("my.") || person.contains(['_', GAP]))
     });
     let store = host.contains("-my.sharepoint.") || host == "d.docs.live.net" && !path.is_empty();
@@ -518,14 +866,31 @@ fn ending(s: &str) -> bool {
     });
     book || ENDINGS.binary_search(&s.as_str()).is_ok()
 }
+/// Whether a text ends like the name of a file.
+pub(crate) fn ended(s: &str) -> bool {
+    s.rsplit_once('.').is_some_and(|(_, end)| ending(end))
+}
+/// Whether it is nothing but such an ending: `pdf`, `.xlsx`, and any other one with its point.
+pub(crate) fn is_ending(s: &str) -> bool {
+    let short = |s: &str| s.len() < 9 && s.chars().all(|c| c.is_ascii_alphanumeric());
+    ending(s) || s.strip_prefix('.').is_some_and(short)
+}
+fn document(name: &str) -> bool {
+    let end = name.rsplit('.').next().unwrap_or_default();
+    let known = DOCUMENTS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(end));
+    known || ending(end) && behind(end, "xl").is_some()
+}
 /// Whether a name stands for several files: `*.csv`, `report?.xlsx`.
 fn several(name: &str) -> bool {
     let goes_on = |at: usize| name[at + 1..].starts_with(|c| letter(c) || matches!(c, '.' | '?'));
     name.contains('*') || name.match_indices('?').any(|(at, _)| goes_on(at))
 }
 
-/// The folders of the path from `start` on, where the name behind them ends, and where the path.
-fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize) {
+/// The folders of the path from `start` on, where the name behind them ends, where all that belongs
+/// to the path does, and whether that name belongs to a person.
+fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize, bool) {
     let parts = |c: char| start.kind.parts(c);
     let web = start.kind == Kind::Web;
     let whole = start.from == 0 && last != Last::Unknown && !web;
@@ -549,18 +914,25 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize) {
     let known =
         known.or_else(|| (!web && several(name) || sheet().is_some()).then_some(name.len()));
     let known = known.filter(|_| depth > 0 || !start.host);
-    let found = if name.is_empty() || person && (known.is_none() || name.contains(' ')) {
-        name.starts_with(mark).then_some((at, end))
-    } else if name.chars().all(mark) {
-        Some((at, end))
+    // Only running the code tells all of the name, which can also begin with a variable:
+    // `path & "_old"`.
+    let open = name.contains(mark) || at == start.body && s[..at].ends_with(HOME);
+    let found = if name.is_empty() {
+        None
+    } else if person {
+        let known = known.filter(|_| !name.contains(' ') && document(name));
+        let rest = open && whole && last == Last::File;
+        (rest || known.is_some()).then_some((at, end))
     } else if whole {
         let keeps = match last {
-            Last::File => known.is_some() || depth > 1 || !start.host,
+            Last::File => open || known.is_some() || depth > 1 || !start.host,
             _ => several(name),
         };
         keeps.then_some((at, end))
     } else if let Some(len) = known {
         Some((at, at + len))
+    } else if open {
+        Some((at, end))
     } else {
         // Words can follow the name, with a slash of their own: `C:\a\b.txt and/or c`.
         let slash = s[start.body..end].rfind('\\').filter(|_| !web);
@@ -583,10 +955,15 @@ fn folders(s: &str, start: &Start, last: Last) -> (Range<usize>, usize, usize) {
             path.trim_end_matches(loose)
         };
         let end = start.body + path.len();
-        return (start.from..end, end, tail(end));
+        return (start.from..end, end, tail(end), person);
     };
     let parted = s[start.from..name].ends_with(parts);
-    (start.from..name - usize::from(parted), end, tail(end))
+    (
+        start.from..name - usize::from(parted),
+        end,
+        tail(end),
+        person,
+    )
 }
 
 /// What to cut out of a text, in its order.
@@ -610,10 +987,16 @@ fn cuts(s: &str, last: Last) -> Vec<Cut> {
             at += c.len_utf8();
             continue;
         };
-        let (folders, name, end) = folders(s, &start, last);
-        found.push((folders, FOLDER));
+        let (place, name, end, person) = folders(s, &start, last);
+        let cut = |place, by| Cut {
+            place,
+            by,
+            end: name,
+            person,
+        };
+        found.push(cut(place, FOLDER));
         if end > name {
-            found.push((name..end, ""));
+            found.push(cut(name..end, ""));
         }
         at = end.max(at + c.len_utf8());
         floor = at;
@@ -624,6 +1007,13 @@ fn cuts(s: &str, last: Last) -> Vec<Cut> {
 /// Whether a text begins with a local path.
 pub(crate) fn local(s: &str) -> bool {
     may(s) && begins(s, 0, 0, false, Last::Unknown).is_some_and(|start| start.from == 0)
+}
+
+/// Whether what follows a text belongs to a local path that begins it: `C:\`, `C:`, `~/`.
+pub(crate) fn opens(s: &str) -> bool {
+    let drive = |s: &str| matches!(s.as_bytes(), [disk, b':'] if disk.is_ascii_alphabetic());
+    let slash = s.ends_with(['\\', '/']) && s.len() < 32;
+    local(s) || drive(s) || slash && local(&format!("{s}xy"))
 }
 
 /// A text without the folders of the local paths in it.
@@ -648,10 +1038,10 @@ pub(crate) fn path(s: &str, last: Last) -> Cow<'_, str> {
         return s.into();
     }
     let (mut out, mut done) = (String::with_capacity(s.len()), 0);
-    for (range, by) in found {
-        out.push_str(&s[done..range.start]);
-        out.push_str(by);
-        done = range.end;
+    for cut in found {
+        out.push_str(&s[done..cut.place.start]);
+        out.push_str(cut.by);
+        done = cut.place.end;
     }
     out.push_str(&s[done..]);
     out.into()
@@ -663,67 +1053,86 @@ pub(crate) fn of_person(name: &str) -> bool {
     VARIABLES.iter().any(known)
 }
 
-/// The same for the pieces of a text that code joins: what becomes of each one that changes. A gap
-/// that stands among the folders is `[folder]`. Without a local path there is nothing.
-pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, String)> {
+/// The same for the pieces of a text that code joins: what becomes of each one that changes, and
+/// where the gaps stand. Without a local path there is nothing.
+pub(crate) fn joined(pieces: &[Piece<'_>], last: Last) -> Vec<(usize, Change)> {
     let mut whole = String::new();
     let mut places = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let from = whole.len();
         match piece {
             Piece::Text(text) => whole.push_str(text),
-            Piece::Gap => whole.push(GAP),
-            Piece::Home => whole.push(HOME),
+            Piece::Value(value) => value.put(&mut whole),
         }
         places.push(from..whole.len());
     }
-    if !may(&whole) {
+    if !may(&whole) && !whole.contains(HOME) {
         return vec![];
     }
     let found = cuts(&whole, last);
     let parts = |c: char| matches!(c, '\\' | '/');
     let (mut changed, mut first) = (vec![], 0);
-    for (i, (piece, place)) in pieces.iter().zip(&places).enumerate() {
+    for (i, (piece, place)) in pieces.iter().zip(places).enumerate() {
         while found
             .get(first)
-            .is_some_and(|(cut, _)| cut.end <= place.start)
+            .is_some_and(|cut| cut.place.end <= place.start)
         {
             first += 1;
         }
-        let Piece::Text(text) = piece else {
-            let among = |(cut, by): &Cut| cut.start <= place.start && !by.is_empty();
-            if matches!(piece, Piece::Gap) && found.get(first).is_some_and(among) {
-                changed.push((i, FOLDER.to_owned()));
+        match piece {
+            Piece::Text(text) => {
+                let out = without(text, place, &found[first..]);
+                changed.extend(out.map(|text| (i, Change::Text(text))));
             }
-            continue;
-        };
-        let (mut out, mut done) = (String::new(), 0);
-        let here = found[first..].iter();
-        for (cut, by) in here.take_while(|(cut, _)| cut.start < place.end) {
-            let from = cut.start.max(place.start) - place.start;
-            let to = cut.end.min(place.end) - place.start;
-            let inside = &text[from..to];
-            out.push_str(&text[done..from]);
-            done = to;
-            // The separators between two pieces stay.
-            if by.is_empty() || inside.trim_matches(parts).is_empty() {
-                out.push_str(if by.is_empty() { "" } else { inside });
-                continue;
+            Piece::Value(value) if !value.home => {
+                let begun = |cut: &&Cut| !cut.by.is_empty() && cut.place.start <= place.start;
+                let path = found[..found.len().min(first + 1)].iter().rfind(begun);
+                if let Some(cut) = path.filter(|cut| place.start < cut.end) {
+                    let name = whole[cut.place.end..cut.end].trim_start_matches(parts);
+                    let folder = cut.person || place.start < cut.place.end;
+                    let alone = place.start + name.len() <= cut.end && place.end >= cut.end;
+                    let change = if place.end <= cut.place.end || folder && !value.own() {
+                        Change::Among
+                    } else if alone || name.chars().all(mark) {
+                        Change::Rest
+                    } else {
+                        Change::Ends
+                    };
+                    changed.push((i, change));
+                }
             }
-            if cut.start < place.start && inside.starts_with(parts) {
-                out.push_str(&inside[..1]);
-            }
-            out.push_str(by);
-            if cut.end > place.end && inside.ends_with(parts) {
-                out.push_str(&inside[inside.len() - 1..]);
-            }
-        }
-        out.push_str(&text[done..]);
-        if out != *text {
-            changed.push((i, out));
+            Piece::Value(_) => (),
         }
     }
     changed
+}
+
+/// One of the pieces, which stands at `place`, without what is cut out of all of them.
+fn without(text: &str, place: Range<usize>, found: &[Cut]) -> Option<String> {
+    let parts = |c: char| matches!(c, '\\' | '/');
+    let (mut out, mut done) = (String::new(), 0);
+    let here = found.iter().take_while(|cut| cut.place.start < place.end);
+    for Cut { place: cut, by, .. } in here {
+        let from = cut.start.max(place.start) - place.start;
+        let to = cut.end.min(place.end) - place.start;
+        let inside = &text[from..to];
+        out.push_str(&text[done..from]);
+        done = to;
+        // The separators between two pieces stay, and so does all that names nothing.
+        if by.is_empty() || !inside.contains(char::is_alphanumeric) {
+            out.push_str(if by.is_empty() { "" } else { inside });
+            continue;
+        }
+        if cut.start < place.start && inside.starts_with(parts) {
+            out.push_str(&inside[..1]);
+        }
+        out.push_str(by);
+        if cut.end > place.end && inside.ends_with(parts) {
+            out.push_str(&inside[inside.len() - 1..]);
+        }
+    }
+    out.push_str(&text[done..]);
+    (out != text).then_some(out)
 }
 
 #[cfg(test)]
@@ -990,15 +1399,28 @@ mod tests {
 
     #[test]
     fn folders_go_from_all_pieces_of_a_path() {
-        use Piece::*;
+        use Piece::{Text, Value as Known};
+        const GAP: Piece = Known(Value::GAP);
+        const HOME: Piece = Known(Value::HOME);
+        const PARTED: Piece = Known(Value {
+            parted: true,
+            ..Value::GAP
+        });
+        const NAMED: Piece = Known(Value {
+            named: true,
+            ..Value::GAP
+        });
         let show = |pieces: &[Piece], last| {
             let show = |piece: &Piece| match piece {
                 Text(text) => text.to_string(),
-                other => format!("{other:?}"),
+                Known(value) => (if value.home { "Home" } else { "Gap" }).into(),
             };
             let mut all: Vec<_> = pieces.iter().map(show).collect();
-            for (i, text) in joined(pieces, last) {
-                all[i] = text;
+            for (i, change) in joined(pieces, last) {
+                all[i] = match change {
+                    Change::Text(text) => text,
+                    other => format!("{other:?}"),
+                };
             }
             all.join(" & ")
         };
@@ -1009,66 +1431,138 @@ mod tests {
                 r"[folder]\ & [folder] & \sales.csv",
             ),
             (
-                &[Text(r"C:\Users\"), Gap, Text(r"\Zebra\sales.csv")],
+                &[Text(r"C:\Users\"), GAP, Text(r"\Zebra\sales.csv")],
                 Last::Unknown,
-                r"[folder]\ & [folder] & \[folder]\sales.csv",
+                r"[folder]\ & Among & \[folder]\sales.csv",
             ),
             (
-                &[Text(r"C:\zebra\"), Gap],
+                &[Text(r"C:\zebra\"), GAP],
                 Last::Unknown,
-                r"[folder]\ & Gap",
+                r"[folder]\ & Rest",
             ),
-            (&[Text(r"C:\Users\"), Gap], Last::File, r"[folder]\ & Gap"),
             (
-                &[Text(r"C:\zebra\Report "), Gap, Text(".xlsx")],
+                &[Text(r"C:\zebra\"), GAP],
+                Last::Folder,
+                r"[folder]\ & Among",
+            ),
+            // The folder of a person, and all that follows it.
+            (
+                &[Text(r"C:\Users\"), GAP],
                 Last::Unknown,
-                r"[folder]\Report  & Gap & .xlsx",
+                r"[folder]\ & Among",
+            ),
+            (&[Text(r"C:\Users\"), GAP], Last::File, r"[folder]\ & Among"),
+            (
+                &[Text(r"C:\zebra\Report "), GAP, Text(".xlsx")],
+                Last::Unknown,
+                r"[folder]\Report  & Ends & .xlsx",
+            ),
+            // The name of a file or of a folder.
+            (
+                &[Text(r"C:\zebra\Report "), GAP],
+                Last::Unknown,
+                r"[folder]\Report  & Ends",
             ),
             (
-                &[Text(r"C:\zebra\Report "), Gap],
-                Last::File,
-                r"[folder]\Report  & Gap",
+                &[Text(r"C:\zebra\Report "), GAP],
+                Last::Folder,
+                r"[folder] & Among",
             ),
             (
-                &[Home, Text(r"\Zebra\sales.csv")],
+                &[HOME, Text(r"\Zebra\sales.csv")],
                 Last::Unknown,
                 r"Home & \[folder]\sales.csv",
             ),
+            (&[HOME, Text(r"\Zebra")], Last::Unknown, r"Home & \[folder]"),
+            (&[HOME, Text(r"\*.wad")], Last::Unknown, r"Home & \*.wad"),
+            (&[HOME, Text("_old")], Last::Unknown, "Home & _old"),
+            (&[HOME, Text("_old")], Last::Folder, "Home & [folder]"),
             (
-                &[Home, Text(r"\"), Text("Zebra"), Text(r"\"), Gap],
+                &[HOME, Text(r"\"), Text("Zebra"), Text(r"\"), GAP],
                 Last::Unknown,
-                r"Home & \ & [folder] & \ & Gap",
+                r"Home & \ & [folder] & \ & Rest",
             ),
             (
-                &[Gap, Text(r"\Slips\2026\"), Gap],
+                &[Text("File "), HOME, Text(" / rows: "), GAP],
+                Last::Unknown,
+                "File  & Home &  / rows:  & Gap",
+            ),
+            (
+                &[Text("("), HOME, Text(")/"), GAP],
+                Last::Unknown,
+                "( & Home & )/ & Gap",
+            ),
+            (
+                &[HOME, Text(r" (old)\sales.csv")],
+                Last::Unknown,
+                r"Home & [folder]\sales.csv",
+            ),
+            (
+                &[GAP, Text(r"\Slips\2026\"), GAP],
                 Last::File,
                 r"Gap & \Slips\2026\ & Gap",
             ),
             (
-                &[Gap, Text(r"\Users\zebra\sales.csv")],
+                &[GAP, Text(r"\Users\zebra\sales.csv")],
                 Last::File,
                 r"Gap & \[folder]\sales.csv",
             ),
             (
-                &[Text(r"\\"), Gap, Text(r"\zebra\sales.csv")],
+                &[Text(r"\\"), GAP, Text(r"\zebra\sales.csv")],
                 Last::File,
-                r"\\ & [folder] & \[folder]\sales.csv",
+                r"\\ & Among & \[folder]\sales.csv",
             ),
             (
                 &[Text(r"Saved in C:\zebra"), Text("\r\n"), Text("Press OK")],
                 Last::Unknown,
                 "Saved in [folder] & \r\n & Press OK",
             ),
-            (&[Text("file:///"), Gap], Last::Unknown, "file:/// & Gap"),
+            (&[Text("file:///"), GAP], Last::Unknown, "file:/// & Gap"),
             (
-                &[Text(r"'C:\zebra\["), Gap, Text("]Plan'!A1")],
+                &[Text(r"'C:\zebra\["), GAP, Text("]Plan'!A1")],
                 Last::Unknown,
-                r"'[folder]\[ & Gap & ]Plan'!A1",
+                r"'[folder]\[ & Ends & ]Plan'!A1",
             ),
             (
-                &[Home, Text("sales.csv")],
+                &[HOME, Text("sales.csv")],
                 Last::Unknown,
                 "Home & sales.csv",
+            ),
+            (
+                &[Text("TEXT;"), HOME, GAP, Text(r"zebra\a.txt")],
+                Last::Unknown,
+                r"TEXT; & Home & Among & [folder]\a.txt",
+            ),
+            (
+                &[Text(r"D:\Zebra"), PARTED, Text(".txt")],
+                Last::Unknown,
+                r"[folder] & Ends & .txt",
+            ),
+            (
+                &[Text(r"D:\Zebra"), PARTED],
+                Last::Unknown,
+                r"[folder] & Rest",
+            ),
+            // An ending says what stands before it, and nothing about itself.
+            (
+                &[Text(r"D:\Zebra\"), GAP, NAMED],
+                Last::Unknown,
+                r"[folder]\ & Ends & Ends",
+            ),
+            (
+                &[Text(r"D:\Zebra\"), NAMED],
+                Last::Unknown,
+                r"[folder]\ & Rest",
+            ),
+            (
+                &[Text(r"D:\"), GAP, PARTED, Text(r"\a.txt")],
+                Last::Unknown,
+                r"[folder]\ & Among & Among & \a.txt",
+            ),
+            (
+                &[GAP, Text(r":\Zebra\a.txt")],
+                Last::Unknown,
+                r"Gap & [folder]\a.txt",
             ),
             (
                 &[Text("%TEMP%"), Text(r"\zebra\a.txt")],
