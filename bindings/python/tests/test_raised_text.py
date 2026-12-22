@@ -5,6 +5,7 @@ The files are made up here. `^3^` stands for a raised and `~2~` for a lowered te
 import io
 import json
 import re
+import zipfile
 
 import doctwill
 import pytest
@@ -559,6 +560,15 @@ def test_raised_text_in_the_cells_of_a_workbook(inline, tmp_path):
         "Rate^a | 56^a",
         "SO42- | 10^-6",
     ]
+
+
+def test_raised_text_in_a_workbook_with_a_long_list_of_texts():
+    files = zipfile.ZipFile(io.BytesIO(xlsx([["Area", "10^3^ m^2^"]])))
+    files = {name: files.read(name).decode() for name in files.namelist()}
+    more = "".join(f"<si><t>Text {n:099}</t></si>" for n in range(40_000))
+    files["xl/sharedStrings.xml"] = files["xl/sharedStrings.xml"].replace("</sst>", f"{more}</sst>")
+    assert len(files["xl/sharedStrings.xml"]) > 4 << 20
+    assert "10<sup>3</sup> m<sup>2</sup>" in doctwill.load_bytes("a.xlsx", pack(files)).content
 
 
 def test_a_workbook_repeats_the_names_of_its_columns_with_their_tags(tmp_path):

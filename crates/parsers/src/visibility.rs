@@ -669,7 +669,7 @@ fn shared_has_rich_text<R: Read + Seek>(archive: &mut ZipArchive<R>, part: &str)
         return false;
     };
     let size = file.size();
-    if size > crate::tree::allowed(0) {
+    if size > crate::tree::allowed(file.compressed_size()) {
         return false;
     }
     let mut raw = Vec::new();
