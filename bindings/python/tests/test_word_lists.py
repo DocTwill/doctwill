@@ -212,6 +212,26 @@ def test_the_end_of_a_section_alone_has_no_number():
     assert [line for line in lines(*chapters, styles=styles) if line] == ["# 1. Delivery", "# 2. Payment"]
 
 
+def test_a_level_below_the_last_one_is_body_text():
+    one, two = item("One", NUMBERS), item("Two", NUMBERS)
+    for depth in (9, 12):
+        assert lines(one, item("Body text", NUMBERS, depth), two) == ["1. One", "", "Body text", "", "2. Two"]
+    place = f'<w:numPr><w:ilvl w:val="9"/><w:numId w:val="{NUMBERS}"/></w:numPr>'
+    styles = (
+        f'<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:pPr>{place}</w:pPr></w:style>'
+    )
+    use = '<w:pStyle w:val="Body"/>'
+    assert lines(one, paragraph("Body text", use), two, styles=styles) == [
+        "1. One",
+        "",
+        "Body text",
+        "",
+        "2. Two",
+    ]
+    # The level of the paragraph counts more than that of its style.
+    assert lines(one, item("Two", NUMBERS, 0, use), styles=styles) == ["1. One", "2. Two"]
+
+
 def test_legal_numbers_are_digits_and_keep_a_leading_zero():
     levels = [
         level(0, "Article %1", "upperRoman"),

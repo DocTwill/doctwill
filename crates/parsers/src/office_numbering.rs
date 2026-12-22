@@ -543,7 +543,7 @@ pub(super) fn markers(
         {
             return Ok(None);
         }
-        if lists.heads(&paragraph) {
+        if item.level == LEVELS || lists.heads(&paragraph) {
             // The shared reader takes all that follows an item in its list for
             // items too. The number is written, so a heading needs no list.
             run.end();
@@ -665,7 +665,11 @@ impl Properties {
                 Event::Start(tag) | Event::Empty(tag) => match tag.local_name().as_ref() {
                     "pStyle" | "basedOn" => out.style = setting(&tag),
                     "numId" => out.list = setting(&tag),
-                    "ilvl" => out.level = setting(&tag).as_deref().and_then(level),
+                    // Each level below the last one says the same, that there is no number.
+                    "ilvl" => {
+                        out.level = setting(&tag).and_then(|i| i.parse().ok());
+                        out.level = out.level.map(|i| i.min(LEVELS));
+                    }
                     "sectPr" => out.breaks = true,
                     "ind" => out.indent = Indent::read(&tag),
                     "outlineLvl" => {
@@ -770,18 +774,20 @@ impl Listed {
 
 fn listed(styles: &HashMap<String, Properties>, paragraph: &Properties) -> bool {
     let mut list = paragraph.list.as_deref();
+    let mut level = paragraph.level;
     let mut name = paragraph.style.as_deref();
     for _ in 0..STYLES {
-        if list.is_some() {
+        if list.is_some() && level.is_some() {
             break;
         }
         let Some(style) = name.and_then(|name| styles.get(name)) else {
             break;
         };
-        list = style.list.as_deref();
+        list = list.or(style.list.as_deref());
+        level = level.or(style.level);
         name = style.style.as_deref();
     }
-    list.is_some_and(|id| id.trim() != "0")
+    list.is_some_and(|id| id.trim() != "0") && level != Some(LEVELS)
 }
 
 /// Every list of a document with its running counts.
@@ -859,7 +865,8 @@ impl Lists {
 
     /// Count `paragraph` and return it as an item. Its label ends with the space
     /// that follows it, and is empty if the list shows neither a number nor a
-    /// bullet.
+    /// bullet. One below the last level is body text to Word: it has no label and
+    /// does not count.
     fn next(&mut self, paragraph: &Properties) -> Option<Item> {
         // A direct setting wins over the style, and each half of it is
         // inherited on its own.
@@ -880,13 +887,22 @@ impl Lists {
         let (key, (shared, _)) = self.templates.get_key_value(self.template(list))?;
         let get = |i: usize| list.levels[i].as_ref().or(shared[i].as_ref());
         // A level names the style that it numbers.
-        let depth = paragraph.level.or_else(|| {
+        let own = paragraph.level.or(inherited.filter(|&i| i == LEVELS));
+        let depth = own.or_else(|| {
             let linked = |name: &&str| {
                 (0..LEVELS).find(|&i| get(i).is_some_and(|l| l.style.as_deref() == Some(*name)))
             };
             names.iter().find_map(linked).or(inherited)
         });
         let depth = depth.unwrap_or(0);
+        if depth == LEVELS {
+            return Some(Item {
+                list: id.clone(),
+                level: LEVELS,
+                place: 0,
+                label: None,
+            });
+        }
         let this = get(depth)?;
         let start = |i: usize| list.starts[i].or(get(i).map(|l| l.start)).unwrap_or(1);
         let counts = self.counts.entry(key.clone()).or_default();
