@@ -1,4 +1,4 @@
-"""A table that is smaller than one search unit shares its passage with the text beside it.
+"""A table or chart that is smaller than one search unit shares its passage with the text beside it.
 
 Alone, such a table tells its reader little: what it shows, for which time and in which unit stands in the lines beside
 it, and those lines lack the table that they speak of. The table takes whole paragraphs while the passage fits in one
@@ -11,6 +11,8 @@ follows, they go to the one above.
 A title that the document does not mark as a heading, such as a bold line, goes with the text or the table below it: no
 table takes it without them, and a table that takes a text also takes the titles right above that text.
 
+A chart is read as its names and values are, in rows, so all this holds for it too.
+
 The passage stays that of its table, with the table's kind, rows and cells. `places` tells where each block stands.
 """
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from ._index import FIGURES
 from ._native import count_tokens
 from ._units import FEW, UNIT, _announces, find
 
@@ -32,6 +35,15 @@ class _Text:
         self.head, self.slide, self.text = head, slide, text
         self.ids, self.sources, self.places = ids, sources, places
 
+    @property
+    def first(self):
+        """Its heading line, its slide and its first block."""
+        return self.head, self.slide, self.ids[0]
+
+    @property
+    def last(self):
+        return self.head, self.slide, self.ids[-1]
+
     def announces(self):
         """Whether it is a title of what stands below it."""
         return "\n" not in self.text and _announces(self.text, count_tokens)
@@ -42,7 +54,7 @@ def beside(parts, lookup, max_size, measure):
     found = [
         (i, area)
         for i, (_, area, _) in enumerate(parts)
-        if area and area[0] == "part" and lookup[area[1]].kind == "table"
+        if area and area[0] == "part" and lookup[area[1]].kind in FIGURES
     ]
     if not found:
         return parts
@@ -95,12 +107,15 @@ def beside(parts, lookup, max_size, measure):
     def take(i, step, chosen, limit):
         """Whether table i took these texts, which it does where its passage then has at most `limit` tokens."""
         side = tables[i][step > 0]
-        shown = (side[0] if step < 0 else side[-1]).head if side else parts[i][2]
+        shown = parts[i][2], parts[i][0].sources[0].get("slide"), parts[i][0].block_ids[0]
+        if side:
+            shown = side[0].first if step < 0 else side[-1].last
         size = sizes[i]
         for text in chosen[::step]:
-            if text.head is not None and text.head != shown:
+            above, below = (text.last, shown) if step < 0 else (shown, text.first)
+            if text.head is not None and not stands(lookup, above, below):
                 size += count(text.head) + 1
-            shown = text.head
+            shown = text.first if step < 0 else text.last
             size += count(text.text) + 1
         if size > limit or (adds_up and size > max_size):
             return False
@@ -177,6 +192,14 @@ def titles(texts):
     return next((n for n, text in enumerate(reversed(texts)) if not text.announces()), len(texts))
 
 
+def stands(lookup, above, below):
+    """Whether the heading line of a block stands for the one below it too, both given as (heading line, slide, block).
+    Each slide begins with its title. Behind another heading the same words can name another section, such as two
+    evenings of a programme with the same title, each below its date."""
+    last, first = lookup[above[2]], lookup[below[2]]
+    return above[:2] == below[:2] and (last.kind != "heading" or last.parent == first.parent)
+
+
 def cut(chunk, head, texts):
     """A chunk with only these of its texts below its heading line."""
     lines = [text.text for text in texts]
@@ -189,7 +212,7 @@ def cut(chunk, head, texts):
 def paragraphs(lookup, chunk, _, head):
     """The paragraphs of a chunk: its blocks, where they stand in it one below the other, else all of it as one."""
     body, slide = headless(chunk.text, head), chunk.sources[0].get("slide")
-    pieces = [lookup[key].text for key in chunk.block_ids]
+    pieces = [lookup[key].line for key in chunk.block_ids]
     if "\n".join(pieces) != body or len(set(chunk.block_ids)) < len(pieces):
         return [
             _Text(head, slide, body, chunk.block_ids, chunk.sources, _places(lookup, chunk.block_ids, body))
@@ -210,7 +233,7 @@ def _places(lookup, keys, body):
     others, such as a caption behind the heading, or in all of it where the text words it otherwise."""
     out, at = [], 0
     for key in keys:
-        text = lookup[key].text
+        text = lookup[key].line
         start = find(body, text, at) if text else -1
         end = start + len(text)
         if start < 0:
@@ -238,15 +261,19 @@ def _shared(lookup, chunk, _, head, above, below):
     own = headless(chunk.text, head)
     # The table stands with all that its chunk shows of it, such as a caption, which has its own lines there.
     others = chunk.block_ids[1:]
+    slide = chunk.sources[0].get("slide")
     table = _Text(
-        head, None, own, chunk.block_ids, chunk.sources, [(0, len(own)), *_places(lookup, others, own)]
+        head, slide, own, chunk.block_ids, chunk.sources, [(0, len(own)), *_places(lookup, others, own)]
     )
-    lines, places, sources, at, shown = [], {}, [], 0, None
+    lines, places, sources, at, shown = [], {}, [], 0, (None, None, chunk.block_ids[0])
     for text in (*above, table, *below):
-        if text.head is not None and text.head != shown:
+        if lines and text.slide != shown[1]:
+            lines.append("")
+            at += 1
+        if text.head is not None and not stands(lookup, shown, text.first):
             lines.append(text.head)
             at += len(text.head) + 1
-        shown = text.head
+        shown = text.last
         for key, source, (a, b) in zip(text.ids, text.sources, text.places, strict=True):
             if key not in places:
                 places[key] = (at + a, at + b)
@@ -260,6 +287,7 @@ def _shared(lookup, chunk, _, head, above, below):
         chunk.parent,
         chunk.index,
         rows=chunk.rows,
+        columns=chunk.columns,
         places=places,
     )
 
@@ -293,4 +321,5 @@ def apart(chunk, table):
             chunk.parent,
             chunk.index,
             rows=chunk.rows if side == 1 else None,
+            columns=chunk.columns if side == 1 else None,
         )

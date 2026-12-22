@@ -1,4 +1,5 @@
 //! Bounded edits of an Office package before the shared reader opens it.
+use super::joined::Zip;
 use doctwill_core::{Result, invalid};
 use quick_xml::events::Event;
 use roxmltree::Node;
@@ -12,13 +13,13 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 /// The first pass sees the bytes of the XML it needs while it is reading
 /// them anyway. Delay the full Unicode pass until one actually needs it.
 pub(super) struct Package<'a> {
-    pub zip: ZipArchive<Cursor<&'a [u8]>>,
+    pub zip: Zip<'a>,
     pub transcode: bool,
     /// A part that is there cannot be read.
     pub broken: bool,
 }
 impl<'a> Package<'a> {
-    pub fn new(zip: ZipArchive<Cursor<&'a [u8]>>) -> Self {
+    pub fn new(zip: Zip<'a>) -> Self {
         Self {
             zip,
             transcode: false,
@@ -27,7 +28,7 @@ impl<'a> Package<'a> {
     }
 }
 impl<'a> Deref for Package<'a> {
-    type Target = ZipArchive<Cursor<&'a [u8]>>;
+    type Target = Zip<'a>;
     fn deref(&self) -> &Self::Target {
         &self.zip
     }
@@ -191,7 +192,7 @@ pub(super) fn shortened(xml: &str) -> Option<String> {
 /// over it. Such an ampersand is written `&amp;`; those in comments, CDATA
 /// sections and processing instructions are text already and stay. `None`
 /// when there is none to write.
-pub(super) fn ampersands(xml: &str) -> Option<String> {
+pub(crate) fn ampersands(xml: &str) -> Option<String> {
     let bytes = xml.as_bytes();
     // The usual part has none: look for one before walking the markup.
     memchr::memchr_iter(b'&', bytes).find(|&at| !reference(&bytes[at + 1..]))?;

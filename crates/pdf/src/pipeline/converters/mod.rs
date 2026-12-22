@@ -9,30 +9,31 @@
 //! - [`MarkdownOutputConverter`]: Convert to Markdown format
 //! - [`HtmlOutputConverter`]: Convert to HTML format
 //! - [`PlainTextConverter`]: Convert to plain text
+mod contents;
 mod lists;
 mod markdown;
+mod marks;
 mod paragraphs;
 mod sections;
 mod tagged;
 
+pub use contents::{brief, entry, leaders, listed, values};
+pub use doctwill_core::titles::{caption, caption_number};
+pub use lists::unmarked;
 pub use markdown::MarkdownOutputConverter;
-pub use sections::{caption, depth, numbered_title, Items, Look};
+pub use marks::{list_sign, may_mark, tick_box};
+pub use sections::{depth, numbered_title, Items, Look};
 
 use crate::error::Result;
 use crate::layout::TextSpan;
 use crate::pipeline::{OrderedTextSpan, TextPipelineConfig};
 use crate::structure::table_extractor::Table;
 
-/// Bullet glyphs commonly used as list markers in PDFs.
-const BULLET_CHARS: &[char] = &[
-    '►', '•', '▪', '▸', '‣', '◦', '●', '■', '◆', '○', '□', '❍', '❖', '✓', '✔', '➢', '➤', '\x7f',
-];
-
 /// Whether `text` is a lone bullet glyph (the whole span is the marker).
 pub(crate) fn is_bullet_span(text: &str) -> bool {
     let t = text.trim();
     let mut chars = t.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if BULLET_CHARS.contains(&c))
+    matches!((chars.next(), chars.next()), (Some(c), None) if c == '\x7f' || list_sign(c))
 }
 
 /// Whether `text` begins with a bullet glyph (inline bullet + body).
@@ -40,7 +41,7 @@ pub(crate) fn starts_with_bullet(text: &str) -> bool {
     text.trim_start()
         .chars()
         .next()
-        .is_some_and(|c| BULLET_CHARS.contains(&c))
+        .is_some_and(|c| c == '\x7f' || list_sign(c))
 }
 
 /// Parse an ordered-list marker (`1.`, `a)`, `iv.`) at the start of `text`,
@@ -358,6 +359,21 @@ pub(crate) fn is_reference_marker_boundary(prev: &TextSpan, current: &TextSpan) 
         && head.chars().any(|c| c.is_ascii_digit())
 }
 
+/// Whether a run is the raised number of a note and the next one its text: the
+/// number is no part of the first word. The letters behind the number of an
+/// isotope, as in ¹³C, are fewer.
+pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
+    let (em, number) = (current.font_size, prev.text.trim());
+    let height = prev.bbox.y - current.bbox.y;
+    let letter = |c: &char| c.is_alphabetic() && !is_cjk_char(*c);
+    prev.font_size < em * 0.88
+        && height > em * 0.1
+        && height < em
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit())
+        && current.text.chars().take(3).filter(letter).count() == 3
+}
+
 /// True when a run reads as a piece of a sentence rather than a title.
 ///
 /// The heading predicates are built from typography — font size, weight, word
@@ -485,6 +501,19 @@ pub(crate) fn baseline_distance(prev: &TextSpan, current: &TextSpan) -> f32 {
 }
 
 pub(crate) fn has_horizontal_gap(prev: &TextSpan, current: &TextSpan) -> bool {
+    if let (Some(from), Some(to)) = (prev.rtl_place, current.rtl_place) {
+        // The run that is read next can stand on either side of this one. The
+        // runs of such a stretch hold their blanks; a word that was cut out of
+        // one knows how many letters are read before it.
+        let word = prev.rtl_glyphs.is_none() || current.rtl_glyphs.is_none();
+        let end = || from.1 as usize + prev.text.chars().count();
+        return from.0 != to.0 || word && end() != to.1 as usize;
+    }
+    if prev.rtl_place.is_some() != current.rtl_place.is_some() {
+        // Only one of them stands in a right-to-left stretch of the line, so a
+        // wide gap parts the two, on whichever side.
+        return true;
+    }
     // Runs on different writing axes are not comparable along page-x at all.
     // ISO 32000-1:2008 9.4.4: a glyph's displacement is interpreted in text
     // space, so a 90-degree run's `bbox.width` is its advance along a

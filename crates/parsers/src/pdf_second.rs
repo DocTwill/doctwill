@@ -11,8 +11,8 @@
 use super::pdf_held::{MAX_STREAM, unpacks_within, within};
 use doctwill_core::quietly;
 use pdf_extract::{
-    Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput,
-    Stream, Transform, content::Content, output_doc_page,
+    Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, Stream, Transform,
+    content::Content, output_doc_page,
 };
 use std::{
     borrow::Cow,
@@ -540,16 +540,35 @@ struct State {
 }
 
 /// Text in the order of its operators, with the line ends and spaces that
-/// the library finds.
+/// the library finds. It adds only the space where the pen goes back on a line:
+/// the cells of a row that are drawn in any order do not grow together.
 struct Output {
     text: String,
     flip: Transform,
     first: bool,
+    /// Where the last glyph starts and ends.
+    start: f64,
     end: f64,
     y: f64,
 }
 
 impl Output {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            flip: Transform::identity(),
+            first: false,
+            start: 0.,
+            end: 100_000.,
+            y: 0.,
+        }
+    }
+
+    /// Turn the page over, whose height is given.
+    fn page(&mut self, area: [f64; 4]) {
+        self.flip = Transform::row_major(1., 0., 0., -1., 0., area[3] - area[1]);
+    }
+
     fn glyph(&mut self, trm: &Transform, width: f64, size: f64, text: &str) {
         let place = trm.post_transform(&self.flip);
         // The side of a square as large as the glyph.
@@ -562,14 +581,52 @@ impl Output {
             if x < self.end && (y - self.y).abs() > side * 0.5 {
                 self.text.push('\n');
             }
-            if x > self.end + side * 0.1 {
+            let level = (y - self.y).abs() <= side * 0.5;
+            if x > self.end + side * 0.1 || level && x + (width + 0.1) * side < self.start {
                 self.text.push(' ');
             }
         }
         self.text.push_str(text);
         self.first = false;
         self.y = y;
+        self.start = x;
         self.end = x + width * side;
+    }
+}
+
+impl OutputDev for Output {
+    fn begin_page(
+        &mut self,
+        _: u32,
+        area: &MediaBox,
+        _: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), OutputError> {
+        self.page([area.llx, area.lly, area.urx, area.ury]);
+        Ok(())
+    }
+    fn end_page(&mut self) -> Result<(), OutputError> {
+        Ok(())
+    }
+    fn output_character(
+        &mut self,
+        trm: &Transform,
+        width: f64,
+        _: f64,
+        size: f64,
+        text: &str,
+    ) -> Result<(), OutputError> {
+        self.glyph(trm, width, size, text);
+        Ok(())
+    }
+    fn begin_word(&mut self) -> Result<(), OutputError> {
+        self.first = true;
+        Ok(())
+    }
+    fn end_word(&mut self) -> Result<(), OutputError> {
+        Ok(())
+    }
+    fn end_line(&mut self) -> Result<(), OutputError> {
+        Ok(())
     }
 }
 
@@ -1306,6 +1363,69 @@ fn empty_fonts(doc: &mut Document) {
     }
 }
 
+/// Widths that are written out for the glyphs of ranges, in all fonts.
+const MAX_WIDTHS: usize = 1 << 18;
+
+/// The library skips the widths that a composite font gives for a range of
+/// glyphs, as `first last width` (§9.7.4.3), and takes each of them for as
+/// wide as the default, mostly a whole em. Its pen runs ahead of the page
+/// then: what stands apart is glued, and what follows seems to go back. In its
+/// copy, such a range has a width for each glyph.
+fn list_widths(doc: &mut Document) {
+    let mut left = MAX_WIDTHS;
+    let mut shared = BTreeSet::new();
+    for object in doc.objects.values_mut() {
+        if let Object::Dictionary(font) = object
+            && matches!(font.get(b"Subtype"), Ok(Object::Name(kind)) if kind.starts_with(b"CIDFontType"))
+        {
+            match font.get_mut(b"W") {
+                Ok(Object::Array(widths)) => list(widths, &mut left),
+                Ok(Object::Reference(id)) => {
+                    shared.insert(*id);
+                }
+                _ => {}
+            }
+        }
+    }
+    for id in shared {
+        if let Some(Object::Array(widths)) = doc.objects.get_mut(&id) {
+            list(widths, &mut left);
+        }
+    }
+}
+
+/// The widths of a font without ranges, as far as they are well formed.
+fn list(widths: &mut Vec<Object>, left: &mut usize) {
+    use Object::{Array, Integer, Real};
+    let mut out = Vec::with_capacity(widths.len());
+    let mut rest = &widths[..];
+    loop {
+        rest = match rest {
+            [first, own @ Array(_), more @ ..] => {
+                out.extend([first.clone(), own.clone()]);
+                more
+            }
+            [
+                Integer(first),
+                Integer(last),
+                width @ (Integer(_) | Real(_)),
+                more @ ..,
+            ] => {
+                let count = last.saturating_sub(*first).saturating_add(1);
+                let Some(count) = usize::try_from(count).ok().filter(|n| n <= left) else {
+                    break;
+                };
+                *left -= count;
+                out.extend([Integer(*first), vec![width.clone(); count].into()]);
+                more
+            }
+            _ => break,
+        };
+    }
+    out.extend_from_slice(rest);
+    *widths = out;
+}
+
 /// The codes in the ranges of a map, as the library reads them: each range
 /// from its first code to its last, of the last four bytes of each.
 fn codes(map: &[u8]) -> u64 {
@@ -1420,6 +1540,7 @@ impl Reader {
         }
         empty_spaces(&mut doc);
         empty_fonts(&mut doc);
+        list_widths(&mut doc);
         scope_form_fonts(&mut doc)?;
         let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
         end_parents(&mut doc, &pages);
@@ -1580,19 +1701,15 @@ impl Reader {
                 numbers(deref(doc, art)?)?;
             }
             let data = doc.get_page_content(page).map_err(|_| Fails)?;
+            let mut out = Output::new();
+            out.page(area);
             let mut run = Run {
                 doc,
                 known: &mut self.known,
                 names: HashMap::new(),
                 questions: BTreeMap::new(),
                 dry: false,
-                out: Output {
-                    text: String::new(),
-                    flip: Transform::row_major(1., 0., 0., -1., 0., area[3] - area[1]),
-                    first: false,
-                    end: 100_000.,
-                    y: 0.,
-                },
+                out,
                 forms: Forms::default(),
             };
             let done = run.stream(&data, resources.unwrap_or(&empty), 0);
@@ -1647,9 +1764,9 @@ impl Reader {
     /// The text of a page from the library itself.
     pub fn whole(&mut self, index: usize) -> Option<String> {
         let page = *self.pages.get(index)?;
-        let mut text = String::new();
-        let fine = self.library(page, &mut PlainTextOutput::new(&mut text));
-        (fine && text.len() <= MAX_TEXT).then_some(text)
+        let mut out = Output::new();
+        let fine = self.library(page, &mut out);
+        (fine && out.text.len() <= MAX_TEXT).then_some(out.text)
     }
 }
 
@@ -1694,7 +1811,10 @@ mod tests {
             ("BaseFont", name("Wide")),
             ("FontDescriptor", described.into()),
             ("DW", 900.into()),
-            ("W", vec![1.into(), widths(40)].into()),
+            (
+                "W",
+                vec![1.into(), widths(40), 41.into(), 60.into(), 250.into()].into(),
+            ),
         ]));
         let type0 = |encoding: Object| {
             dictionary([
@@ -2084,6 +2204,59 @@ mod tests {
         let text = fast.unwrap();
         assert_eq!(Some(&text), full.as_ref());
         assert_eq!(text.split_whitespace().collect::<String>(), "ABformΑffAB");
+    }
+
+    #[test]
+    fn cells_of_a_row_that_are_drawn_in_any_order_stay_apart() {
+        let row = |y: u32| {
+            format!(
+                "BT /F0 9 Tf 1 0 0 1 300 {y} Tm (AB) Tj 1 0 0 1 72 {y} Tm (BA) Tj \
+                 1 0 0 1 150 {y} Tm (A) Tj 1 0 0 1 100 {y} Tm (B) Tj ET "
+            )
+        };
+        // The comment leaves a page to the library.
+        let rows = row(700) + &row(684);
+        let contents = [rows.clone().into_bytes(), (rows + "% open").into_bytes()];
+        let mut reader = document(&contents, resources);
+        for (index, asked) in [(0, false), (1, true)] {
+            let (text, whole) = reader.read(index).unwrap();
+            assert_eq!((text.trim(), whole), ("AB BA A B\n AB BA A B", asked));
+        }
+        // Letters that follow each other from right to left are one word, and so are those that
+        // are painted over each other.
+        let content = b"BT /F0 10 Tf 1 0 0 1 300 700 Tm (A) Tj 1 0 0 1 293.3 700 Tm (B) Tj \
+                        1 0 0 1 293 700 Tm (A) Tj ET";
+        let text = document(&[content.to_vec()], resources).read(0).unwrap().0;
+        assert_eq!(text.trim(), "ABA");
+    }
+
+    #[test]
+    fn glyphs_of_a_range_have_their_width() {
+        // Six glyphs of a quarter of an em in two strings, a gap and one more glyph.
+        let line = "BT /F3 10 Tf 1 0 0 1 100 700 Tm <0029002A002B002C> Tj \
+                    1 0 0 1 110 700 Tm <002D002E> Tj 1 0 0 1 118 700 Tm <002F> Tj ET ";
+        let contents = [line.into(), format!("{line}% open").into_bytes()];
+        let mut reader = document(&contents, resources);
+        for (index, asked) in [(0, false), (1, true)] {
+            let (text, whole) = reader.read(index).unwrap();
+            assert_eq!((text.trim(), whole), ("丩个丫丬中丮 丯", asked));
+        }
+        // Not well formed, turned round or too many.
+        let mut left = 100;
+        for rest in [
+            vec![7.into(), 9.into()],
+            vec![9.into(), 7.into(), 500.into()],
+            vec![0.into(), 99.into(), 500.into()],
+            vec![7.into(), 9.into(), name("no")],
+        ] {
+            let mut widths = vec![1.into(), 2.into(), Object::Real(0.5)];
+            widths.extend(rest.clone());
+            super::list(&mut widths, &mut left);
+            let mut listed = vec![1.into(), vec![Object::Real(0.5); 2].into()];
+            listed.extend(rest);
+            assert_eq!(widths, listed);
+        }
+        assert_eq!(left, 92);
     }
 
     #[test]

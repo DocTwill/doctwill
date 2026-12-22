@@ -2,6 +2,7 @@
 
 import io
 import struct
+import time
 import zipfile
 import zlib
 
@@ -31,10 +32,10 @@ def png(*alphas):
     )
 
 
-def jpeg():
+def jpeg(size=(64, 64)):
     image = pytest.importorskip("PIL.Image")
     out = io.BytesIO()
-    image.new("RGB", (64, 64), "navy").save(out, "JPEG")
+    image.new("RGB", size, "navy").save(out, "JPEG")
     return out.getvalue()
 
 
@@ -68,8 +69,8 @@ def moved(*numbers):
     return f"<p:timing><p:tnLst><p:par>{targets}</p:par></p:tnLst></p:timing>"
 
 
-def slides(*shapes, image=None, timing=""):
-    data = deck(*shapes)
+def slides(*shapes, image=None, timing="", master=""):
+    data = deck(*shapes, master=master)
     size = f'<p:sldSz cx="{WIDTH}000" cy="{HEIGHT}000"/></p:presentation>'
     data = replaced(data, "ppt/presentation.xml", lambda xml: xml.replace("</p:presentation>", size))
     for at in range(1, len(shapes) + 1):
@@ -91,6 +92,11 @@ def moved_group(place, *members):
     inner = f'<a:chOff x="0" y="0"/><a:chExt cx="{WIDTH}000" cy="{HEIGHT}000"/></a:xfrm>'
     own = frame(place).replace("</a:xfrm>", inner)
     return group(*members).replace("<p:grpSpPr/>", f"<p:grpSpPr>{own}</p:grpSpPr>")
+
+
+def words(doc):
+    """The text of a deck without the signs of its pictures."""
+    return doc.content.replace("<!-- picture -->", "").strip()
 
 
 HIDDEN = {
@@ -184,6 +190,31 @@ def test_a_picture_hides_words_where_no_pixel_lets_them_through():
         assert ("WORDS" in doc.content) is shows, image[:20]
 
 
+@pytest.mark.parametrize("length", [0, 90_000], ids=["one thread", "several threads"])
+def test_with_too_many_pixels_the_first_slides_count(length):
+    """Threads that share the slides of a long deck do not decide which pictures are looked at."""
+    count, parts = 24, {}
+    data = slides(*(shape(f"WORDS{at:02}", BOX) + picture(OVER) for at in range(count)))
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        for name in source.namelist():
+            part = source.read(name)
+            if name.startswith("ppt/slides/_rels/"):
+                own = f"image{name.removeprefix('ppt/slides/_rels/slide').split('.')[0]}.png"
+                part = part.replace(b"image1.png", own.encode())
+                parts[f"ppt/media/{own}"] = png()
+            elif name.startswith("ppt/slides/"):
+                part = part.replace(b"</p:cSld>", b"</p:cSld><!--" + b"x" * length + b"-->")
+            parts[name] = part
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for name, part in parts.items():
+            target.writestr(name, part)
+    for _ in range(5):
+        # Four pictures of four pixels are looked at in one deck.
+        text = read(out.getvalue(), "a.pptx", max_pixels=4).content
+        assert [at for at in range(count) if f"WORDS{at:02}" not in text] == [0, 1, 2, 3]
+
+
 def test_a_title_that_does_not_show_names_its_slide_unless_other_words_do():
     title = shape("Pump hall", BOX, kind="title")
     beside = shape("Pump hall", (0, -1100, 3000, 1000), kind="title")
@@ -216,16 +247,75 @@ def test_places_come_from_the_layout_and_its_master():
     assert "LEAK" in read(data, "a.pptx").content
 
 
-def test_what_stands_beside_the_slide_says_nothing():
-    table = (
+def lines(count, text="SEEN hangs out of the frame", size=""):
+    run = f"<a:r><a:rPr{size}/><a:t>{text}</a:t></a:r>"
+    return "".join(f"<a:p>{run}</a:p>" for _ in range(count))
+
+
+def open_row(place, align):
+    """One long row that begins, ends or has its middle at a small frame."""
+    long = shape("", place, paragraphs=lines(1, "SEEN words of one row that is far longer than its frame"))
+    long = long.replace("<a:bodyPr/>", '<a:bodyPr wrap="none"/>')
+    return long.replace("<a:p>", f'<a:p><a:pPr algn="{align}"/>')
+
+
+def table(place, rows):
+    x, y, width, height = (side * 1000 for side in place)
+    cell = "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>{}</a:t></a:r></a:p></a:txBody></a:tc>".format
+    body = "".join(f'<a:tr h="9">{cell(row)}</a:tr>' for row in rows)
+    return (
         "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='5' name='t'/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>"
-        '<p:xfrm><a:off x="-9000000" y="0"/><a:ext cx="3000000" cy="1000000"/></p:xfrm><a:graphic>'
-        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/></a:tblGrid>'
-        '<a:tr h="9"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>LEAK</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData>'
-        "</a:graphic></p:graphicFrame>"
+        f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{width}" cy="{height}"/></p:xfrm><a:graphic>'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="9"/>'
+        f"</a:tblGrid>{body}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
     )
+
+
+LOW = (1000, 1500, 5000, 400)
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        shape("", LOW, paragraphs=lines(7)) + picture(LOW),
+        shape("", LOW, paragraphs=lines(7)) + box(LOW),
+        shape("", LOW, paragraphs=lines(1, "SEEN " + "and more words " * 12)) + picture(LOW),
+        shape("", LOW, paragraphs=lines(1, "SEEN", size=' sz="6000"')) + picture(LOW),
+        shape("", (1000, -500, 5000, 450), paragraphs=lines(7)),
+        shape("", (1000, HEIGHT + 5, 5000, 400), paragraphs=lines(8)),
+        open_row((WIDTH + 5, 2000, 300, 400), "r"),
+        open_row((WIDTH + 5, 2000, 300, 400), "ctr"),
+        open_row((1000, 2000, 400, 400), "l") + picture((950, 1950, 500, 500)),
+        table((500, -400, 6000, 300), ["SEEN"] * 21),
+    ],
+)
+def test_words_that_hang_out_of_their_frame_show(shapes):
+    doc = read(slides(shapes), "a.pptx")
+    assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        # The words fit, also those of a frame that is a little low.
+        shape("", LOW, paragraphs=lines(1, "LEAK")) + picture(LOW),
+        shape("", LOW, paragraphs=lines(2, "LEAK", size=' sz="1200"')) + picture(LOW),
+        shape("", (1000, 1500, 5000, 150), kind="dt", paragraphs=lines(1, "LEAK")) + picture(LOW),
+        # The picture is as large as they are, or they hang where the slide is not.
+        shape("", (1000, 1500, 5000, 100), paragraphs=lines(3, "LEAK")) + picture((900, 100, 5200, 3000)),
+        shape("", (-6000, 1500, 5000, 100), paragraphs=lines(9, "LEAK")),
+        table((-7000, 1000, 6000, 300), ["LEAK"] * 21),
+    ],
+)
+def test_words_that_do_not_come_out_of_the_cover_stay_out(shapes):
+    doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
+    assert words(doc) == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1}
+
+
+def test_what_stands_beside_the_slide_says_nothing():
     parked = picture((WIDTH + 100, 0, 900, 900)).replace("name='x'", "name='x' descr='LEAK of a pump'")
-    doc = read(slides(shape("SEEN", BOX) + table + parked), "a.pptx")
+    aside = table((-9000, 0, 3000, 1000), ["LEAK"])
+    doc = read(slides(shape("SEEN", BOX) + aside + parked), "a.pptx")
     assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 1, "pictures": 1}
 
 
@@ -233,3 +323,39 @@ def test_many_shapes_take_bounded_time():
     shapes = "".join(shape(f"Words {i}", BOX) + picture(OVER) for i in range(3000))
     doc = read(slides(shapes + shape("SEEN", BOX)), "a.pptx")
     assert doc.content == "SEEN" and doc.metadata["hidden_content"] == {"shapes": 3000}
+
+
+@pytest.mark.parametrize("where", ["layout", "master"])
+def test_the_last_of_many_placeholders_is_found_as_fast_as_the_first(where):
+    many = 30_000
+    # The numbers and words differ, so that the parts do not deflate too well to be read.
+    prompts = [shape("", (0, 0, 10, 10), kind=f'body" idx="{number}') for number in range(1, many)]
+    leaks = "".join(shape(f"LEAK {n}", kind=f'body" idx="{many}') for n in range(many))
+    dates = "".join(shape("", kind=f'dt" idx="{number}') for number in range(1, many))
+
+    def spent(first):
+        if where == "layout":
+            asked = shape("", BOX, kind=f'body" idx="{many}')
+            data, part = slides(leaks + picture(OVER) + shape("SEEN", BOX)), "slideLayouts/slideLayout1.xml"
+        else:
+            # Every date of the layout looks for the date of the master.
+            asked, part = shape("", BOX, kind="dt"), "slideMasters/slideMaster1.xml"
+            data = slides(shape("LEAK", kind='dt" idx="7') + picture(OVER) + shape("SEEN", BOX))
+            tree = dates + "</p:spTree>"
+            data = replaced(
+                data, "ppt/slideLayouts/slideLayout1.xml", lambda xml: xml.replace("</p:spTree>", tree)
+            )
+        rows = [asked, *prompts] if first else [*prompts, asked]
+        data = replaced(
+            data, f"ppt/{part}", lambda xml: xml.replace("</p:spTree>", "".join(rows) + "</p:spTree>")
+        )
+        seconds = []
+        for _ in range(3):
+            start = time.process_time()
+            doc = read(data, "a.pptx")
+            seconds.append(time.process_time() - start)
+        # The words stand where the placeholder asked for does, and that is under the picture.
+        assert words(doc) == "SEEN" and not doc.warnings
+        return min(seconds)
+
+    assert spent(first=False) < 3 * spent(first=True)

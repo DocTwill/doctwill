@@ -4,7 +4,10 @@ use super::{
     html::{hashes, marks, plain},
     lists, row_groups,
 };
-use doctwill_core::Result;
+use doctwill_core::{
+    Result,
+    scripts::{self, Script},
+};
 use htmd::{
     Element, HtmlToMarkdownBuilder,
     element_handler::{Context, HandlerResult, Handlers},
@@ -73,11 +76,13 @@ pub(super) fn attribute(node: &htmd::node::Node, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Signs around words that change what they say.
+/// Signs around words that change what they say. Those of raised and lowered text are the marks of
+/// [`scripts`](doctwill_core::scripts), as only the end of the text tells what it says and the cell
+/// of a table has its tags from its writer.
 pub(super) fn signs(tag: &str) -> (&'static str, &'static str) {
     match tag {
-        "sup" => ("^{", "}"),
-        "sub" => ("_{", "}"),
+        "sup" => Script::Raised.marks().into(),
+        "sub" => Script::Lowered.marks().into(),
         "del" | "s" | "strike" => ("~~", "~~"),
         "q" => ("“", "”"),
         "rt" => ("(", ")"),
@@ -285,7 +290,7 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
 }
 
 /// Where a link leads, unless only a script or this page knows.
-fn target(href: &str) -> Option<String> {
+pub(super) fn target(href: &str) -> Option<String> {
     let href: String = href
         .trim()
         .chars()
@@ -580,10 +585,11 @@ fn labels<'a>(
 /// Headings, lists and tables inside of it stand on their own.
 fn preformatted(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if el.context.is_inline() || el.context.literal {
-        let text = Node::Html(el.node.clone()).value(&mut vec![]).ok()?;
+        let text = Node::Html(el.node.clone()).cell(&mut vec![]).ok()?;
         return Some(
             if el.context.literal {
-                text
+                // A tag is no markup in code.
+                scripts::plain(&text).into_owned()
             } else {
                 literal(&text)
             }

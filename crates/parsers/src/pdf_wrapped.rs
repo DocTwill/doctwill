@@ -15,8 +15,10 @@
 //! 4. A capital letter follows, as in "Saxe-Coburg", or a part has one letter:
 //!    it stays.
 //! 5. The first or the last part is one that English compounds are made with,
-//!    as in "self-made" and "home-based": it stays.
-//! 6. The habits of the file, see [`Habits`].
+//!    as in "self-made" and "home-based", both parts are equal, or capitals
+//!    stand before small letters, as in "ICU-based": it stays.
+//! 6. The habits of the file, see [`Habits`], and what it does elsewhere with
+//!    the two parts.
 //!
 //! A letter or two beside a digit are part of a number, as in "38b-c000819",
 //! which keeps its hyphen in any case. A soft hyphen always divides a word, if
@@ -84,6 +86,18 @@ fn fits(part: &str) -> bool {
 /// More than one letter.
 fn long(part: &str) -> bool {
     part.chars().nth(1).is_some()
+}
+
+/// Most words are in lower case already.
+fn lower(word: &str) -> Cow<'_, str> {
+    match word.bytes().all(|b| b.is_ascii_lowercase()) {
+        true => Cow::Borrowed(word),
+        false => Cow::Owned(word.to_lowercase()),
+    }
+}
+
+fn capitals(part: &str) -> bool {
+    part.chars().all(|c| c.is_uppercase() || unicode_mark(c))
 }
 
 /// The words of a text that have a hyphen between two letters, from the first
@@ -247,9 +261,8 @@ struct Place<'a> {
 impl Place<'_> {
     /// The word goes on in small letters, or all of it stands in capitals.
     fn small(&self) -> bool {
-        let caps = |part: &str| part.chars().all(|c| c.is_uppercase() || unicode_mark(c));
         self.right.starts_with(char::is_lowercase)
-            || long(self.left) && caps(self.left) && caps(self.right)
+            || long(self.left) && capitals(self.left) && capitals(self.right)
     }
 
     fn chain(&self) -> bool {
@@ -300,6 +313,48 @@ struct Alone {
     /// The lengths of these words by their first letter, for those in ASCII:
     /// most words of a text are none of them.
     sizes: [u64; 32],
+    /// First parts of divided words, and last ones.
+    beginnings: Unmet,
+    endings: Unmet,
+}
+
+/// Parts of divided words, in lower case, until another word of the text is found
+/// that begins or ends with them.
+#[derive(Default)]
+struct Unmet {
+    parts: HashSet<String>,
+    /// Their lengths by the letter at the outer edge: few words have one of them.
+    sizes: [u64; 32],
+}
+
+impl Unmet {
+    /// The same one for a capital and its small letter.
+    fn slot(edge: Option<char>) -> usize {
+        let small = |c: char| match c.is_ascii() {
+            true => c,
+            false => c.to_lowercase().next().unwrap_or(c),
+        };
+        edge.map_or(0, |c| small(c) as usize & 31)
+    }
+
+    fn want(&mut self, part: String, edge: Option<char>) {
+        self.sizes[Self::slot(edge)] |= 1 << part.len().min(63);
+        self.parts.insert(part);
+    }
+
+    /// Forget the parts of these lengths at the edge of a word, where two letters
+    /// and more stand beside them.
+    fn forget<'a>(&mut self, mut sizes: u64, at: impl Fn(usize) -> Option<(&'a str, &'a str)>) {
+        while sizes != 0 {
+            let size = sizes.trailing_zeros() as usize;
+            sizes &= sizes - 1;
+            if let Some((part, rest)) = at(size)
+                && long(rest)
+            {
+                self.parts.remove(part);
+            }
+        }
+    }
 }
 
 impl Alone {
@@ -321,6 +376,29 @@ impl Alone {
         self.words.entry(word).or_default();
     }
 
+    /// Look for words that begin or end with the parts of this one.
+    fn want_edges(&mut self, left: String, right: String) {
+        let (first, last) = (left.chars().next(), right.chars().next_back());
+        self.beginnings.want(left, first);
+        self.endings.want(right, last);
+    }
+
+    /// Forget the parts that this word begins or ends with.
+    fn meet(&mut self, word: &str) {
+        let shorter = (1 << word.len().min(63)) - 1;
+        let first = self.beginnings.sizes[Unmet::slot(word.chars().next())] & shorter;
+        let last = self.endings.sizes[Unmet::slot(word.chars().next_back())] & shorter;
+        if first | last != 0 {
+            let word = lower(word);
+            self.beginnings
+                .forget(first, |size| word.split_at_checked(size));
+            self.endings.forget(last, |size| {
+                let (rest, part) = word.split_at_checked(word.len().checked_sub(size)?)?;
+                Some((part, rest))
+            });
+        }
+    }
+
     fn size(word: &str) -> (usize, u64) {
         let first = word.as_bytes().first().copied().unwrap_or(0);
         (usize::from(first & 31), 1 << word.len().min(63))
@@ -340,6 +418,7 @@ impl Alone {
         for word in text.split(|c| !letter(c)).filter(|word| !word.is_empty()) {
             let ascii = word.is_ascii();
             let (slot, size) = Self::size(word);
+            self.meet(word);
             if ascii && self.sizes[slot] & size == 0 {
                 continue;
             }
@@ -355,12 +434,7 @@ impl Alone {
             if let Some(n) = self.exact.get_mut(word) {
                 *n += 1;
             }
-            let lower = if ascii && !word.contains(|c: char| c.is_ascii_uppercase()) {
-                Cow::Borrowed(word)
-            } else {
-                Cow::Owned(word.to_lowercase())
-            };
-            if let Some(n) = self.words.get_mut(lower.as_ref()) {
+            if let Some(n) = self.words.get_mut(lower(word).as_ref()) {
                 *n += 1;
             }
         }
@@ -371,22 +445,29 @@ impl Alone {
 ///
 /// A compound is as likely at the end of a line as anywhere else. So the
 /// compounds inside the lines tell how many of the hyphens at the ends of
-/// lines belong to compounds, and the others divide a word. Whether the two
-/// parts are words of their own tells more: both are in many compounds, and
-/// hardly ever in a divided word.
+/// lines belong to compounds, and the others divide a word. The line ends that
+/// the file itself decides count twice as much.
 struct Habits<'a> {
     /// How much more likely a hyphen at the end of a line is a compound's.
     odds: f32,
-    /// The same, when none, one or both of the parts stand alone in the text.
-    parts: [f32; 3],
+    /// Last parts of the words with a hyphen inside a line.
+    behind: HashSet<&'a str>,
     /// See [`Wrapped::endings`].
     endings: HashMap<&'a str, u32>,
 }
 
-/// None, one or both parts of a compound stand alone in the text, and of a
-/// divided word: shares in 1,700 files. They count as much as two words.
-const COMPOUND: [f32; 3] = [0.46, 0.37, 0.17];
-const DIVIDED: [f32; 3] = [0.79, 0.18, 0.03];
+/// How much more likely a word is a compound for what the file does with its two
+/// parts, weighed on 25,000 places of 1,700 files. At half and at double each of
+/// them, at most an eighth more places come out wrong.
+///
+/// One of the parts is a word of its own.
+const KNOWN: f32 = 8.;
+/// The last part is none, but ends other words, as "ing" and "ment".
+const ENDING: f32 = 0.15;
+/// The first part begins other words, as "inter" and "develop".
+const BEGINNING: f32 = 0.4;
+/// A part stands beside a hyphen inside a line, as in "high-" and "-like".
+const BESIDE: f32 = 5.;
 
 #[derive(Default)]
 pub(super) struct Wrapped {
@@ -551,35 +632,38 @@ impl Wrapped {
     }
 
     fn habits(&self, alone: &Alone) -> Habits<'_> {
-        let (mut inside, mut compounds, mut divided) = (0, [0.; 3], [0.; 3]);
-        for (left, right, n) in self.pairs() {
-            inside += n;
-            compounds[alone.parts(left, right)] += 1.;
-        }
-        // Only words that stand in one piece elsewhere: these are divided.
-        for ((left, right), n) in &self.divided {
+        let inside: u32 = self.pairs().map(|(.., n)| n).sum();
+        // Line ends that a word with its hyphen or in one piece decides.
+        let (mut compounds, mut divided) = (0, 0);
+        for ((left, right), n) in self.divided.iter().filter(|(_, n)| **n > 0) {
+            let forms = self.forms(left, right);
             let whole = alone.of(&format!("{left}{right}"));
-            if *n > 0 && whole > self.forms(left, right) {
-                divided[alone.parts(left, right)] += 1.;
+            if forms >= whole.max(1) {
+                compounds += n;
+            } else if whole > 0 {
+                divided += n;
             }
         }
-        // Many lines end a paragraph or a row of a table and divide nothing:
-        // half as many compounds as the number of lines would let expect.
-        let share = (self.lines as f32 / self.words.max(1) as f32).min(0.5) / 2.;
-        let expected = share * inside as f32 + 0.5;
-        let odds = expected / (self.ends as f32 - expected).max(0.5);
-        let sum = |counts: &[f32; 3]| counts.iter().sum::<f32>() + 2.;
-        let (all, whole) = (sum(&compounds), sum(&divided));
-        let parts = [0, 1, 2].map(|i| {
-            let compound = (compounds[i] + 2. * COMPOUND[i]) / all;
-            let divided = (divided[i] + 2. * DIVIDED[i]) / whole;
-            odds * compound / divided
-        });
+        // Many lines end a paragraph or a row of a table and divide nothing: a
+        // quarter of the compounds that the number of lines would let expect.
+        let share = (self.lines as f32 / self.words.max(1) as f32).min(0.5) / 4.;
+        let expected = share * inside as f32 + 0.35;
+        let others = (self.ends as f32 - expected).max(0.5);
         Habits {
-            odds,
-            parts,
+            odds: (expected + 2. * compounds as f32) / (others + 2. * divided as f32),
+            behind: (self.compounds.keys())
+                .filter_map(|word| Some(word.rsplit_once('-')?.1))
+                .collect(),
             endings: self.endings(),
         }
+    }
+
+    /// The part stands before a hyphen inside a line.
+    fn before(&self, left: &str) -> bool {
+        let part = format!("{left}-");
+        let from = (Bound::Included(part.as_str()), Bound::Unbounded);
+        let next = self.compounds.range::<str, _>(from).next();
+        next.is_some_and(|(word, _)| word.starts_with(&part))
     }
 
     /// How often each of the words that join two others ends a divided word:
@@ -642,9 +726,23 @@ impl Wrapped {
         if !long(&left) || !long(&right) || makes_compound(&left, &right) {
             return true;
         }
+        // Two equal parts of three letters can be syllables, as in "nennen".
+        let twice = left == right && left.chars().nth(3).is_some();
+        let mixed = capitals(place.left) && !capitals(place.right);
         // Without the line below, a word of its own can be the next in a
         // wrong order.
-        !place.below && alone.of(&right) > 0 || habits.parts[parts] >= 1.
+        if twice || mixed || !place.below && known > 0 {
+            return true;
+        }
+        let signs = [
+            (parts > 0, KNOWN),
+            (known == 0 && !alone.endings.parts.contains(&right), ENDING),
+            (!alone.beginnings.parts.contains(&left), BEGINNING),
+            (self.before(&left), BESIDE),
+            (habits.behind.contains(right.as_str()), BESIDE),
+        ];
+        let odds = signs.iter().filter(|(sign, _)| *sign).map(|(_, odds)| odds);
+        habits.odds * odds.product::<f32>() >= 1.
     }
 
     /// Take the hyphen out of each divided word that the document does not
@@ -679,6 +777,9 @@ impl Wrapped {
         }
         for (_, p) in &places {
             want(&p.left.to_lowercase(), &p.right.to_lowercase());
+        }
+        for (_, p) in places.iter().filter(|(_, p)| p.small()) {
+            alone.want_edges(p.left.to_lowercase(), p.right.to_lowercase());
         }
         for (_, p) in places.iter().filter(|(_, p)| !p.small()) {
             alone.exact.entry([p.left, p.right].concat()).or_default();
@@ -780,10 +881,15 @@ mod tests {
             assert!((pieces.iter()).all(|p| p.x0 == 0. && p.x1 == 16. * (n - 1) as f32 + 10.));
             took
         };
-        // The best of three, as other work can share the machine.
-        let best = |n| (0..3).map(|_| took(n)).fold(f64::MAX, f64::min);
-        let (small, large) = (best(4_000), best(40_000));
-        assert!(large < 40. * small.max(0.001), "{small} {large}");
+        // Other work can share the machine and make a try slower, but none quicker.
+        let (mut small, mut large) = (f64::MAX, f64::MAX);
+        for _ in 0..20 {
+            (small, large) = (small.min(took(4_000)), large.min(took(40_000)));
+            if large < 40. * small.max(0.001) {
+                return;
+            }
+        }
+        panic!("{small} {large}");
     }
 
     #[test]
@@ -1037,7 +1143,7 @@ mod tests {
             "well-known",
             "hard-wired",
         ];
-        for word in compounds.iter().cycle().take(8) {
+        for word in compounds.iter().cycle().take(12) {
             lines.push((*word).into());
         }
         let text = format!(
@@ -1047,6 +1153,35 @@ mod tests {
         let out = read(&lines, &text);
         assert!(out.contains("then in-form again"), "{out}");
         assert!(out.contains("then equilibrium again"), "{out}");
+    }
+
+    #[test]
+    fn the_file_shows_elsewhere_what_the_parts_are() {
+        let read = |words: &[&str], more: &str| {
+            let (mut lines, text) = divided(words);
+            lines.push(more.into());
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            self::read(&lines, 1, &format!("{text} {more}"))
+        };
+        let kept = |words: &[&str], more: &str| read(words, more).contains(words[0]);
+        // The last part is no word of the text, and ends others.
+        assert!(kept(&["sing-ing"], "They sing"));
+        assert!(!kept(&["sing-ing"], "They sing, being there"));
+        // The first part begins others. One letter more is another form of it.
+        let words = ["out-come", "tem-perature", "hydro-gen"];
+        assert!(kept(&words, "Get out, he outs him"));
+        assert!(!kept(&words, "Get out, he stood outside"));
+        // A part stands beside a hyphen inside a line too.
+        let many = ["tem-perature", "hydro-gen", "nitro-gen", "pres-sure"];
+        let with = |word| [&[word], &many[..]].concat();
+        assert!(!kept(&with("high-resolution"), "How high is it"));
+        assert!(kept(&with("high-resolution"), "How high is a high-rise"));
+        assert!(!kept(&with("fuss-free"), "You are free"));
+        assert!(kept(&with("fuss-free"), "You are free of duty-free"));
+        // Capitals before small letters, and a word said twice.
+        assert!(kept(&with("PIN-codes"), "Nothing"));
+        assert!(kept(&with("masak-masak"), "Nothing"));
+        assert!(!kept(&with("nen-nen"), "Nothing"));
     }
 
     #[test]

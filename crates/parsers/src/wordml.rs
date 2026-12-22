@@ -9,9 +9,12 @@
 //! deletions, and field instruction text.
 use crate::symbol_fonts::{self, Font};
 use crate::visibility::truth;
-use doctwill_core::{Builder, Error, Kind, Merge, ParentCell, Result, Source};
+use doctwill_core::{
+    Builder, Error, Kind, Merge, ParentCell, Result, Source,
+    scripts::{self, Script},
+};
 use roxmltree::Node;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const WORDML_NS: &str = "http://schemas.microsoft.com/office/word/2003/wordml";
 const MAX_XML_DEPTH: usize = 128;
@@ -57,6 +60,9 @@ pub(crate) fn parse(out: &mut Builder, root: Node<'_, '_>) -> Result<()> {
     }
 
     crate::visibility::left_out(out, "text", reader.hidden_stretches);
+    if let Some(said) = symbol_fonts::left_out(&reader.unknown) {
+        out.warn(said);
+    }
     Ok(())
 }
 
@@ -79,8 +85,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     strike: bool,
-    sup: bool,
-    sub: bool,
+    script: Option<Script>,
 }
 
 struct Piece {
@@ -102,6 +107,9 @@ struct WordMl {
     aside: Vec<String>,
     endnotes: Vec<String>,
     fields: Vec<FieldState>,
+    /// The fonts that hold letters, as the font table says, and those whose signs are left out.
+    letters: HashSet<String>,
+    unknown: BTreeSet<String>,
 }
 
 impl WordMl {
@@ -146,7 +154,17 @@ impl WordMl {
         let even_headers = child(root, "docPr")
             .and_then(|dp| child(dp, "evenAndOddHeaders"))
             .is_some_and(flag_on);
+        // The character set of symbols has the number 2.
+        let set = |font: Node<'_, '_>| {
+            let set = child(font, "charset").and_then(|set| attr(set, "val"))?;
+            u8::from_str_radix(set.trim(), 16).ok()
+        };
+        let fonts = child(root, "fonts").into_iter().flat_map(|n| n.children());
+        let letters = fonts.filter(|n| n.is_element() && set(*n).is_some_and(|set| set != 2));
+        let letters = letters.filter_map(|n| attr(n, "name").map(str::to_owned));
         Self {
+            letters: letters.collect(),
+            unknown: BTreeSet::new(),
             styles,
             default,
             even_headers,
@@ -638,11 +656,16 @@ impl WordMl {
                     let link = outer_link
                         .map(str::to_owned)
                         .or_else(|| self.fields.iter().rev().find_map(|f| f.hyperlink.clone()));
-                    pieces.push(Piece {
-                        text: text.to_owned(),
-                        style,
-                        link,
-                    });
+                    // A symbol font draws signs for letters.
+                    let font = rpr.and_then(|rpr| child(rpr, "rFonts"));
+                    let font = font
+                        .and_then(|font| attr(font, "ascii"))
+                        .and_then(Font::named);
+                    let text = match font {
+                        Some(_) => symbol_fonts::drawn(text, font, font),
+                        None => text.to_owned(),
+                    };
+                    pieces.push(Piece { text, style, link });
                 }
                 "tab" | "ptab" if !vanished && !self.fields.iter().any(|f| f.in_instr) => {
                     pieces.push(Piece {
@@ -666,11 +689,11 @@ impl WordMl {
                     });
                 }
                 "sym" if !vanished && !self.fields.iter().any(|f| f.in_instr) => {
-                    let font = attr(ch, "font").and_then(Font::named);
+                    let name = attr(ch, "font").unwrap_or_default();
                     let code = attr(ch, "char").and_then(|c| u32::from_str_radix(c, 16).ok());
-                    if let Some(sign) = code.and_then(char::from_u32) {
+                    if let Some(sign) = code.and_then(|code| self.sign(name, code)) {
                         pieces.push(Piece {
-                            text: symbol_fonts::drawn(&sign.to_string(), font, font),
+                            text: sign,
                             style,
                             link: outer_link.map(str::to_owned),
                         });
@@ -709,6 +732,22 @@ impl WordMl {
         }
     }
 
+    /// What a symbol shows. The code of a font of letters is that of a letter, and nothing is known
+    /// of the signs of a symbol font that is not listed.
+    fn sign(&mut self, name: &str, code: u32) -> Option<String> {
+        let sign = char::from_u32(code)?;
+        let font = Font::named(name);
+        let byte = code.checked_sub(0xF000).and_then(|c| u8::try_from(c).ok());
+        let Some(byte) = byte.filter(|_| font.is_none()) else {
+            return Some(symbol_fonts::drawn(&sign.to_string(), font, font));
+        };
+        let sign = symbol_fonts::unlisted(byte, self.letters.contains(name));
+        if sign.is_none() {
+            self.unknown.insert(name.to_owned());
+        }
+        sign.map(String::from)
+    }
+
     fn record_comment(&mut self, ann: Node<'_, '_>) {
         let marker = crate::office::comment_marker(attr(ann, "author").unwrap_or_default());
         let content_node = ann
@@ -735,7 +774,7 @@ impl WordMl {
                     self.collect_plain_para(ch, pv, None, &mut pieces, depth + 1);
                     let line = format_pieces(&pieces);
                     if !line.trim().is_empty() {
-                        lines.push(line.trim().to_owned());
+                        lines.push(scripts::tagged(line.trim()).into_owned());
                     }
                 }
                 name if matches!(name, "tbl" | "tr" | "tc") || wraps(ch) => {
@@ -785,6 +824,7 @@ impl WordMl {
         }
         let body = format_pieces(pieces);
         pieces.clear();
+        let body = scripts::tagged(&body);
         let trimmed = body.trim();
         if trimmed.is_empty() {
             return Ok(false);
@@ -1118,8 +1158,11 @@ fn parse_run_style(rpr: Node<'_, '_>) -> RunStyle {
         bold,
         italic,
         strike,
-        sup: valign == Some("superscript"),
-        sub: valign == Some("subscript"),
+        script: match valign {
+            Some("superscript") => Some(Script::Raised),
+            Some("subscript") => Some(Script::Lowered),
+            _ => None,
+        },
     }
 }
 
@@ -1239,6 +1282,7 @@ fn collect_sect_margins<'a>(
     }
 }
 
+/// Markdown for the runs of a paragraph, with the marks of [`scripts`] around raised and lowered text.
 fn format_pieces(pieces: &[Piece]) -> String {
     // Merge adjacent pieces with identical style and hyperlink before wrapping.
     let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
@@ -1246,15 +1290,23 @@ fn format_pieces(pieces: &[Piece]) -> String {
         if p.text.is_empty() {
             continue;
         }
+        let text = match p.style.script.filter(|_| !p.text.trim().is_empty()) {
+            Some(script) => script.mark(&p.text),
+            None => p.text.clone(),
+        };
+        let style = RunStyle {
+            script: None,
+            ..p.style
+        };
         if let Some(last) = merged.last_mut()
-            && last.style == p.style
+            && last.style == style
             && last.link == p.link
         {
-            last.text.push_str(&p.text);
+            last.text.push_str(&text);
         } else {
             merged.push(Piece {
-                text: p.text.clone(),
-                style: p.style,
+                text,
+                style,
                 link: p.link.clone(),
             });
         }
@@ -1272,11 +1324,6 @@ fn format_pieces(pieces: &[Piece]) -> String {
         let post = &s[trailing..];
         let core = s[leading..trailing].to_owned();
         let mut wrapped = core;
-        if p.style.sup {
-            wrapped = format!("<sup>{wrapped}</sup>");
-        } else if p.style.sub {
-            wrapped = format!("<sub>{wrapped}</sub>");
-        }
         if p.style.strike {
             wrapped = format!("~~{wrapped}~~");
         }

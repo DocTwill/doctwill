@@ -115,12 +115,7 @@ fn isolate(groups: Vec<Group>) -> Vec<Group> {
             if row.cells.iter().all(|c| c.x1 < b.x0 || b.x1 < c.x0) {
                 let last = prev.rows.split_off(prev.rows.len() - 1);
                 let axis = prev.axis;
-                out.push(Group {
-                    axis,
-                    x0: b.x0,
-                    x1: b.x1,
-                    rows: last,
-                });
+                out.push(Group::of(axis, last));
             }
         }
         out.push(g);
@@ -200,13 +195,7 @@ pub(super) fn rows(groups: Vec<Group>) -> Vec<Group> {
             end = end.max(at + 1);
             out.extend(groups[at..end].iter().cloned());
         } else {
-            let b = Band::of(&rows);
-            out.push(Group {
-                axis,
-                x0: b.x0,
-                x1: b.x1,
-                rows,
-            });
+            out.push(Group::of(axis, rows));
         }
         (at, stop) = (end, groups.len());
     }

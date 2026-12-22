@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from itertools import groupby
 
-from ._native import _plain_index_rows, _plain_index_text, count_tokens, index_rows, index_text
+from ._native import (
+    _plain_index_rows,
+    _plain_index_text,
+    _typed_scripts,
+    count_tokens,
+    index_rows,
+    index_text,
+)
 
 # Two spaces keep a cell boundary for encoders that read spacing, and cost the others nothing.
 GAP = "  "
@@ -13,6 +20,8 @@ GAP = "  "
 # there a pipe did no measurable harm.
 LITERAL = {"code", "procedure", "control", "formula", "record", "row", "rule", "note", "workbook"}
 _TABLE = {"table", "table_header", "table_row", "grid"}
+# A small one of these shares its passage with the text beside it (`_beside`).
+FIGURES = frozenset({"table", "chart"})
 _ADDRESS = re.compile(r"(?:^|(?<= ))R[1-9]\d*C[1-9]\d*(?::R[1-9]\d*C[1-9]\d*)?=", re.MULTILINE)
 # A link target is where a click leads, not a word of the passage: `[label](https://...)` keeps its label, and
 # its title where that says more. The target is told by how it begins, since text can hold brackets of its own.
@@ -25,6 +34,38 @@ _TARGET = (
 _LINK = re.compile(r"!?\[([^\[\]\n]*)\]" + _TARGET)
 _AFTER = re.compile(r"(?<=\])" + _TARGET)
 _FENCE = re.compile(r"^\s*(```|~~~)")
+_SIGNS = re.compile(r"#{1,6} ")
+
+
+def heading_text(line: str) -> str:
+    """A heading line without the signs of its level."""
+    signs = _SIGNS.match(line)
+    return line[signs.end() :] if signs else line
+
+
+def unsigned(text: str, headings) -> str:
+    """A text without the signs of the headings in it. They tell a reader how deep a heading stands, and no question asks
+    for them. `headings` are the heading lines of the document: another line that starts with such a sign, such as
+    `# 3 of 4`, keeps it."""
+    if not headings or "# " not in text:
+        return text
+    return "\n".join(heading_text(line) if line in headings else line for line in text.split("\n"))
+
+
+def signs(packet: dict) -> set[str]:
+    """The heading lines of a stored packet that start with the signs of their level: its index text gives them without."""
+    text = packet.get("text") or ""
+    if "# " not in text:
+        return set()
+    index = set((packet.get("index_text") or "").split("\n"))
+    lines = {line for line in text.split("\n") if _SIGNS.match(line)} - index
+    return {line for line in lines if heading_text(line) in index or headed(packet, line)}
+
+
+def headed(packet: dict, line: str) -> bool:
+    """Whether the first line of a passage is the heading line that names its place."""
+    path = packet.get("context") or ()
+    return bool(path) and heading_text(line) in (" › ".join(path), *path)
 
 
 def lettered(packet, text: str) -> str:
@@ -35,13 +76,15 @@ def lettered(packet, text: str) -> str:
 
 
 def shared(packet: dict):
-    """The place [start, end) of the table in a passage that also shows the text beside it (`_beside`), else None."""
-    if packet.get("kind") != "table":
+    """The place [start, end) of the table or chart in a passage that also shows the text beside it (`_beside`), else
+    None."""
+    kind = packet.get("kind")
+    if kind not in FIGURES:
         return None
     evidence = packet.get("evidence") or ()
     if "kind" not in next(iter(evidence), {}):
         return None
-    return next((e["span"] for e in evidence if e["kind"] == "table" and "span" in e), None)
+    return next((e["span"] for e in evidence if e["kind"] == kind and "span" in e), None)
 
 
 def projections(packet: dict):
@@ -54,7 +97,8 @@ def projections(packet: dict):
 
 def project(packet: dict, text: str) -> str:
     """Drop the marks that only lay out a packet's text. Unknown structure is returned as it is."""
-    text = lettered(packet, text)
+    headings = getattr(packet, "_headings", ())
+    text = unsigned(lettered(packet, text), headings)
     prose, rows = projections(packet)
     kind = packet.get("kind")
     # Without a kind, a line of code can look exactly like a table row.
@@ -67,7 +111,7 @@ def project(packet: dict, text: str) -> str:
     if place is None:
         return _tabular(packet, text, rows)
     # Text beside a table is no row of it, also where it holds a bar, such as `Report 2024 | page 7`.
-    told = unlinked(packet["text"][: place[0]] + packet["text"][place[1] :])
+    told = unlinked(unsigned(packet["text"][: place[0]] + packet["text"][place[1] :], headings))
     parts = []
     for beside, lines in groupby(text.split("\n"), set(told.split("\n")).__contains__):
         part = "\n".join(lines)
@@ -96,7 +140,9 @@ def passage(packet: dict) -> str:
     text = packet["text"]
     plain = project(packet, text)
     # Spacing can cost a tokenizer slightly more than the pipe it replaces.
-    return plain if plain == text or count_tokens(plain) <= count_tokens(text) else text
+    if plain == text or count_tokens(plain) <= count_tokens(text):
+        return plain
+    return text if packet.get("kind") in LITERAL else _typed_scripts(text)
 
 
 def table(packet: dict, header: str, lines: list[str]) -> tuple[str, list[str]]:

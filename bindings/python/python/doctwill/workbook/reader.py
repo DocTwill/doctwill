@@ -53,6 +53,10 @@ _FORMATS = {".xlsx": "xlsx", ".xlsm": "xlsm", ".xls": "xls", ".csv": "csv", ".ts
 # Templates and add-ins are workbooks with another ending.
 _FORMATS |= {".xltx": "xlsx", ".xltm": "xlsm", ".xlam": "xlsm", ".xlt": "xls", ".xla": "xls"}
 _ZIP, _OLE2 = b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+# What else a file with the name of a workbook can be: text in fields, and markup with tables in it.
+_FIELDS, _MARKUP = ("csv", "tsv", "txt", "md"), ("html", "eml", "xml")
+_SHEETS_2003 = b"urn:schemas-microsoft-com:office:spreadsheet"
+_HEAD = 64 << 10  # bytes that tell the format
 _ENCRYPTED = "EncryptedPackage".encode("utf-16-le")
 _MAX_SAMPLES = 1_000  # formulas without a stored value listed per sheet
 _MAX_FORMULA = 8_192  # characters, Excel's own limit
@@ -71,15 +75,15 @@ def read_workbook(
 
     Args:
         source: a path, a binary file object (seekable or not) or the file's bytes. Formats: ``.xlsx``,
-            ``.xlsm``, ``.xls`` (BIFF8 or LibreOffice), their templates and add-ins (``.xltx``, ``.xltm``,
-            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The format comes from the extension of
-            the path, of ``filename`` or of the stream's ``name``, else from the content.
+            ``.xlsm``, ``.xls`` (Excel 2 to 2003), their templates and add-ins (``.xltx``, ``.xltm``,
+            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The content decides, not the extension:
+            a web page, a web archive, Excel 2003 XML or plain text named ``.xls`` is read as what it is,
+            and :attr:`Workbook.format` tells it. Only text named ``.csv`` or ``.tsv`` is always read as such.
         limits: bounds on the work the file may cause (:class:`WorkbookLimits`; its defaults when None).
         include_formulas: expose worksheet formulas by cell address, including cached ones.
         filename: the file's name, when ``source`` is a stream or bytes.
-        xls_engine: "auto" reads supported BIFF8 tables in Rust and uses LibreOffice
-            for older or richer workbooks. "native" rejects workbooks that need conversion.
-            "libreoffice" reproduces the converted legacy values and format strings.
+        xls_engine: "auto" and "native" read ``.xls`` files in this process, with the values that they store.
+            "libreoffice" converts them with LibreOffice first, which has to be installed.
 
     Returns:
         An open :class:`Workbook`; close it (or use ``with``) when done. The file is scanned once here; rows
@@ -89,7 +93,7 @@ def read_workbook(
         UnsupportedFormatError: the extension is not one of the above.
         WorkbookLimitError: the file exceeds a limit; ``.limit`` names which.
         InvalidWorkbookError: the file is damaged, uses unsupported encryption or is not a spreadsheet.
-        ConversionError: LibreOffice could not convert a ``.xls`` file.
+        ConversionError: LibreOffice was asked for and could not convert a ``.xls`` file.
     """
     if xls_engine not in ("auto", "native", "libreoffice"):
         raise ValueError("xls_engine must be auto, native or libreoffice")
@@ -100,7 +104,7 @@ def read_workbook(
     state = _State()
     closers: list[Callable[[], None]] = []
     try:
-        stream, fmt, stem = _open(source, filename, limits, closers)
+        stream, fmt, stem = _open(source, filename, limits, closers, xls_engine == "libreoffice")
         if fmt == "encrypted":
             from doctwill._native import DocumentError, LimitError, _excel_package
 
@@ -122,26 +126,34 @@ def read_workbook(
             clock.check()
         unseen = dict
         notices = ()
-        if fmt in ("csv", "tsv"):
+        if fmt in _FIELDS:
             sheets = _DelimitedBook(stream, fmt, stem, limits, clock, state).read()
         else:
-            sheets = (
-                _read_biff(stream, limits, clock, state, closers)
-                if fmt == "xls" and xls_engine != "libreoffice"
-                else None
-            )
+            sheets = damage = None
+            if fmt == "xls" and xls_engine != "libreoffice":
+                try:
+                    sheets = _read_biff(stream, limits, clock, state, closers)
+                except InvalidWorkbookError as exc:
+                    damage = exc
             if sheets is not None:
                 sheets, cells = sheets
                 unseen = cells.copy
             else:
-                if fmt == "xls":
-                    if xls_engine == "native":
-                        raise UnsupportedFormatError("This XLS requires the LibreOffice compatibility reader")
+                centered = ()
+                if fmt == "xls" and xls_engine == "libreoffice":
                     stream = _from_xls(stream, clock, closers)
+                elif fmt == "xls" or fmt in _MARKUP:
+                    try:
+                        stream, centered, notices = _packaged(
+                            stream, fmt, stem, limits, clock, include_formulas
+                        )
+                    except InvalidWorkbookError as exc:
+                        raise damage or exc from None
 
                 def scan(source):
                     book = _XlsxBook(source, limits, clock, state)
                     book.include_formulas = include_formulas
+                    book.centered = centered
                     closers.append(book.close)
                     return book, book.read()
 
@@ -150,7 +162,7 @@ def read_workbook(
                 except InvalidWorkbookError:
                     from doctwill._native import DocumentError, LimitError, _recover_package
 
-                    if fmt == "xls" or stream.seek(0, 2) > 64 << 20:
+                    if fmt not in ("xlsx", "xlsm") or stream.seek(0, 2) > 64 << 20:
                         raise
                     clock.check()
                     stream.seek(0)
@@ -192,8 +204,9 @@ class _State:
 # --------------------------------------------------------------------------- opening the source
 
 
-def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers: list):
-    """``(seekable binary stream, format, name without extension)``."""
+def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers: list, converted: bool):
+    """``(seekable binary stream, format, name without extension)``. ``converted``: LibreOffice gets what
+    is named ``.xls``, whatever it holds."""
     if isinstance(source, (str, os.PathLike)):
         path = Path(source)
         name = Path(filename or path.name)
@@ -205,7 +218,7 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
             )
         stream = open(path, "rb")  # noqa: SIM115 - owned by the workbook until close()
         closers.append(stream.close)
-        return stream, _checked(stream, fmt), name.stem
+        return stream, _checked(stream, fmt, name, converted), name.stem
     if isinstance(source, (bytes, bytearray, memoryview)):
         stream = io.BytesIO(bytes(source))
     elif isinstance(source, io.TextIOBase) or not hasattr(source, "read"):
@@ -218,8 +231,8 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
     name = filename or getattr(source, "name", None)
     name = Path(name) if isinstance(name, str) else None
     fmt = _FORMATS.get(name.suffix.lower()) if name is not None else None
-    fmt = fmt or _sniff(stream)
-    return stream, _checked(stream, fmt), (name.stem if name is not None else "Sheet1")
+    fmt = _sniff(stream) if fmt is None else _checked(stream, fmt, name, converted)
+    return stream, fmt, (name.stem if name is not None else "Sheet1")
 
 
 def _spooled(stream, limits: WorkbookLimits):
@@ -243,38 +256,106 @@ def _spooled(stream, limits: WorkbookLimits):
     return copy
 
 
-def _sniff(stream) -> str:
+def _head(stream) -> bytes:
     stream.seek(0)
-    head = stream.read(8)
+    head = stream.read(_HEAD)
+    stream.seek(0)
+    return head
+
+
+def _signed(stream, head: bytes, fmt: str | None) -> str | None:
+    """The format of a workbook that its first bytes tell, else None: an .xls named .xlsx is read as .xls, an
+    .xlsx named .xls as .xlsx. A password-protected one is ``encrypted``."""
     if head.startswith(_ZIP):
-        return "xlsx"
-    if head == _OLE2:
-        return "xls"
+        return fmt if fmt in ("xlsx", "xlsm") else "xlsx"
+    if not head.startswith(_OLE2):
+        return None
+    start = stream.read(1 << 20)
+    stream.seek(max(0, stream.seek(0, 2) - (1 << 16)))
+    encrypted = _ENCRYPTED in start or _ENCRYPTED in stream.read()
     stream.seek(0)
-    line = stream.read(1 << 16).split(b"\n", 1)[0]
+    return "encrypted" if encrypted else "xls"
+
+
+def _markup(found: str, head: bytes) -> bool:
+    """Whether this is markup that can hold tables. Of XML only the one of Excel 2003 does."""
+    return found in _MARKUP and (found != "xml" or _SHEETS_2003 in head.replace(b"\0", b""))
+
+
+def _sniff(stream) -> str:
+    """The format of a file without a name that tells one. What looks like nothing else is text in fields."""
+    from doctwill._native import DocumentError, route
+
+    head = _head(stream)
+    if signed := _signed(stream, head, None):
+        return signed
+    with suppress(DocumentError, UnsupportedFormatError):
+        found, _ = route("", head)
+        if found == "xls" or _markup(found, head):
+            return found
+    line = head.split(b"\n", 1)[0]
     return "tsv" if line.count(b"\t") > max(line.count(b","), line.count(b";")) else "csv"
 
 
-def _checked(stream, fmt: str) -> str:
-    """The format the content has: an .xls named .xlsx is read as .xls, an .xlsx named .xls as .xlsx; a
-    password-protected workbook is refused."""
-    if fmt in ("csv", "tsv"):
+def _checked(stream, fmt: str, name: Path, converted: bool) -> str:
+    """The format that the content has, by the rules of ``load()``. Programs on the web give the name ``.xls`` to
+    whatever Excel opens."""
+    from doctwill._native import DocumentError, route
+
+    head = _head(stream)
+    if signed := _signed(stream, head, fmt):
+        return signed
+    if fmt in ("csv", "tsv") or converted and fmt == "xls":
         return fmt
+    try:
+        found, notice = route(name.name, head)
+    except (DocumentError, UnsupportedFormatError) as exc:
+        raise InvalidWorkbookError(str(exc)) from exc
+    if found in _FIELDS or found == "xls" or _markup(found, head):
+        return found
+    what = (notice or "").rpartition(": read as")[0]
+    raise InvalidWorkbookError(what or f"not an .{fmt} file")
+
+
+def _whole(stream, limits: WorkbookLimits, clock: Clock) -> bytes:
+    """All bytes of a legacy workbook, up to the limit."""
+    if stream.seek(0, 2) > limits.max_total_bytes:
+        raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
     stream.seek(0)
-    head = stream.read(8)
-    if head == _OLE2:
-        stream.seek(0)
-        start = stream.read(1 << 20)
-        stream.seek(max(0, stream.seek(0, 2) - (1 << 16)))
-        if _ENCRYPTED in start or _ENCRYPTED in stream.read():
-            return "encrypted"
-        fmt = "xls"
-    elif head.startswith(_ZIP):
-        fmt = "xlsx" if fmt == "xls" else fmt
-    elif fmt != "xls":
-        raise InvalidWorkbookError(f"not an .{fmt} file")
-    stream.seek(0)
-    return fmt
+    data = io.BytesIO()
+    while part := stream.read(1 << 20):
+        clock.check()
+        if data.tell() + len(part) > limits.max_total_bytes:
+            raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
+        data.write(part)
+    return data.getvalue()
+
+
+def _packaged(stream, fmt: str, name: str, limits: WorkbookLimits, clock: Clock, include_formulas: bool):
+    """``(package, centred cells of each sheet, warnings)``: a workbook of Excel 2 to 2003, or one that is markup,
+    written as .xlsx in memory."""
+    from doctwill._native import DocumentError, LimitError, text_package, xls_package
+
+    caps = (
+        limits.max_sheets,
+        limits.max_cells,
+        limits.max_merges,
+        limits.max_annotations,
+        limits.max_total_bytes,
+    )
+    caps = [min(int(cap), 1 << 62) for cap in caps]
+    data = _whole(stream, limits, clock)
+    try:
+        if fmt == "xls":
+            package, centered, warnings = xls_package(data, caps, include_formulas)
+        else:
+            package, centered, warnings = text_package(data, caps, include_formulas, fmt, name)
+    except LimitError as exc:
+        raise WorkbookLimitError(*exc.args) from exc
+    except (DocumentError, OSError) as exc:  # what is read lies in memory, so an OSError is damage too
+        raise InvalidWorkbookError(str(exc)) from exc
+    clock.check()
+    return io.BytesIO(package), centered, tuple(warnings)
 
 
 def _from_xls(stream, clock: Clock, closers: list):
@@ -708,7 +789,7 @@ class _BiffSheet(_SheetSource):
             raise WorkbookLimitError("max_columns", self.limits.max_columns)
         merges = self.sheet.merges
         budget.add("merges", len(merges), "max_merges")
-        grid.set_merges(filter(None, map(range_position, merges)), clock.check)
+        grid.set_merges(filter(None, map(range_position, merges)), clock.check, self.centered)
         tables, _ = _make_tables(
             self.sheet.name,
             grid,
@@ -745,22 +826,13 @@ class _BiffSheet(_SheetSource):
 def _read_biff(stream, limits, clock, state, closers):
     from doctwill._native import DocumentError, LimitError, read_biff
 
-    if stream.seek(0, 2) > limits.max_total_bytes:
-        raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
     stream.seek(0)
     if stream.read(8) != _OLE2:
-        stream.seek(0)
         return None
-    stream.seek(0)
-    data = io.BytesIO()
-    while part := stream.read(1 << 20):
-        clock.check()
-        if data.tell() + len(part) > limits.max_total_bytes:
-            raise WorkbookLimitError("max_total_bytes", limits.max_total_bytes)
-        data.write(part)
+    data = _whole(stream, limits, clock)
     try:
         result = read_biff(
-            data.getvalue(),
+            data,
             int(limits.max_sheets),
             int(limits.max_cells),
             int(limits.max_value_bytes),
@@ -768,7 +840,7 @@ def _read_biff(stream, limits, clock, state, closers):
         )
     except LimitError as exc:
         raise WorkbookLimitError(*exc.args) from exc
-    except DocumentError as exc:
+    except (DocumentError, OSError) as exc:
         raise InvalidWorkbookError(str(exc)) from exc
     clock.check()
     if result is None:
@@ -864,6 +936,7 @@ class _XlsxBook:
         self.cells: CellReader | None = None
         self._sources: list[_SheetSource] = []
         self.include_formulas = False
+        self.centered: Sequence[Sequence[tuple[int, int]]] = ()
 
     def close(self) -> None:
         for source in self._sources:
@@ -979,7 +1052,8 @@ class _XlsxBook:
         if len(used) > limits.max_columns:
             raise WorkbookLimitError("max_columns", limits.max_columns, f"sheet {name!r}")
         budget.add("merges", len(xml.merges), "max_merges")
-        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check)
+        centered = self.centered[index] if index < len(self.centered) else ()
+        grid.set_merges(filter(None, map(range_position, xml.merges)), clock.check, centered)
         rels = self.package.relationships(part)
         links, sheet_links = self._links(xml.links, rels)
         comments, sheet_comments = self._comments(rels)
@@ -997,6 +1071,7 @@ class _XlsxBook:
                 )
             images.append(replace(looked[picture], from_cell=reference, to_cell=reference))
         source = _XlsxSheet(self, part)
+        source.centered = set(centered)
         self._sources.append(source)
         tables, headers = _make_tables(
             name,

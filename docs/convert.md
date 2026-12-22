@@ -128,7 +128,7 @@ By default four workers read ahead, or one when you pass your own recognizer or 
 | `needs_ocr` | Picture content without a usable transcription. Check `warnings`. |
 | `empty` | Nothing to read. |
 | `unsupported` | Unsupported format. `output` is `None`. |
-| `limit` | Beyond a reading limit. `output` is `None`. |
+| `limit` | Beyond a reading limit. `output` is `None`. Worksheets, CSV files and texts are read [up to the limit](loaders.md#loader-options) and are `partial`. |
 | `failed` | Could not be read; `warnings` says why. `output` is `None`. |
 
 ## Command line
@@ -211,7 +211,7 @@ This abridged example uses a separate [test workbook](../bindings/python/tests/t
 | `row` | `number` (sheet or file row), `header` | `cell` elements |
 | `cell` | `column`, `address`, `rowspan`, `colspan`, `formula` | Cell text. A position that a span covers has no cell. |
 | `pre` | `language`, `line` | Code or a data record, verbatim |
-| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text |
+| `figure` | `width`, `height`, `src` | A picture's placeholder or alternative text, or nothing for a picture that is not read and that nobody described |
 | `strong`, `em`, `code`, `link` (`href`), `sup`, `sub`, `br` | | Inline marks |
 
 `heading`, `p`, `object`, `list`, `table`, `pre` and `figure` can have a `reading` attribute. It gives the zero-based index of the OCR or recording reading behind the text.

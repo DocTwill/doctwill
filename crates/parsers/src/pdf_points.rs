@@ -95,6 +95,15 @@ fn mend_with(
     spans: &mut Vec<TextSpan>,
     glyphs: impl FnOnce() -> Option<std::sync::Arc<Vec<TextChar>>>,
 ) -> Points {
+    mend_counted(spans, glyphs, &mut 0)
+}
+
+/// The same, with the glyphs looked at and the runs and letters moved in `work`.
+fn mend_counted(
+    spans: &mut Vec<TextSpan>,
+    glyphs: impl FnOnce() -> Option<std::sync::Arc<Vec<TextChar>>>,
+    work: &mut usize,
+) -> Points {
     let mut points = Points::default();
     if spans.len() > MAX_SPANS {
         return points;
@@ -107,12 +116,11 @@ fn mend_with(
         return points;
     };
     let glyphs = Glyphs::of(&chars);
-    let mut work = 0;
     // The points that the page does not draw, by run: the char of each and
     // what the page draws there.
     let mut decided = Vec::new();
     for &(s, k, digits) in &found {
-        if let Some(drawn) = drawn(&spans[s], k, digits, &glyphs, &mut work) {
+        if let Some(drawn) = drawn(&spans[s], k, digits, &glyphs, work) {
             decided.push((s, k, drawn));
         }
     }
@@ -128,9 +136,11 @@ fn mend_with(
         while let Some((_, k, drawn)) = next.next_if(|&(run, ..)| run == s) {
             here.push((k, drawn));
         }
+        *work += 1;
         if here.is_empty() {
             out.push(span);
         } else {
+            *work += span.char_widths.len();
             pieces(span, &here, &mut out, &mut points);
         }
     }
@@ -489,8 +499,8 @@ mod tests {
     #[test]
     fn many_points_cost_what_the_runs_hold() {
         // Runs full of points that the page does not draw, as a hostile page
-        // writes them: four times as many must cost about four times as much.
-        let time = |n: usize| {
+        // writes them: four times as many cost four times as much.
+        let steps = |n: usize| {
             let mut spans: Vec<_> = (0..n)
                 .map(|i| {
                     let x = i as f32 * 20.;
@@ -501,17 +511,16 @@ mod tests {
                 .flat_map(|i| [('1', i as f32 * 20.), ('2', i as f32 * 20. + 10.)])
                 .collect();
             let page = glyphs(&places);
-            let start = std::time::Instant::now();
-            let points = mend_with(&mut spans, || Some(page.into()));
-            let spent = start.elapsed();
+            let mut work = 0;
+            let points = mend_counted(&mut spans, || Some(page.into()), &mut work);
             assert_eq!((points.0.len(), spans.len()), (n, 2 * n));
-            spent
+            work
         };
-        // The best of three, because other tests can hold the processor.
-        let best = |n| (0..3).map(|_| time(n)).min().unwrap();
-        let (small, large) = (best(4_000), best(16_000));
-        let bound = small * 8 + std::time::Duration::from_millis(50);
-        assert!(large < bound, "{small:?} for 4,000, {large:?} for 16,000");
+        let (small, large) = (steps(4_000), steps(16_000));
+        assert!(
+            small >= 4_000 && large <= 4 * small + 100,
+            "{small}, {large}"
+        );
     }
 
     #[test]

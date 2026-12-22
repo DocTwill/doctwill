@@ -219,12 +219,12 @@ CAPTION = [
 
 def test_a_line_painted_from_right_to_left_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "backwards.pdf", drawn(LINE[::-1] + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 def test_a_line_painted_from_left_to_right_stays_whole_with_its_mark(tmp_path):
     text, _ = read(tmp_path / "forwards.pdf", drawn(LINE + BELOW + CAPTION))
-    assert WORDS_OF_LINE.replace("survey", "survey4") in text.replace("\u2074", "4"), text
+    assert WORDS_OF_LINE.replace("survey", "survey<sup>4</sup>") in text, text
 
 
 # A header row painted column by column together with a row far below it, beside a small table
@@ -434,13 +434,13 @@ def cited(dash):
 
 def test_a_raised_range_keeps_its_dash(tmp_path):
     text, _ = read(tmp_path / "range.pdf", cited("\u2013"))
-    assert "2019\u00b9\u2013\u00b3" in text, text
+    assert "2019<sup>1\u20133</sup>" in text, text
 
 
 def test_a_raised_minus_stays_a_minus(tmp_path):
     # Near miss: a hyphen in a raised number is a minus, as in 10 to the minus third.
     text, _ = read(tmp_path / "minus.pdf", cited("-"))
-    assert "10\u207b\u00b3" in text, text
+    assert "10<sup>-3</sup>" in text, text
 
 
 JUSTIFIED = [
@@ -627,3 +627,28 @@ def test_two_columns_of_runs_whose_letters_go_from_right_to_left(tmp_path):
     painted = b"-9 Tc\n" + b"".join(t(x, top, word) for x, top, word in runs)
     doc = doctwill.load(page(tmp_path / "backwards.pdf", painted))
     assert sorted(re.findall(r"[a-z]+", doc.content)) == sorted(" ".join(words * 2).split())
+
+
+INVITATION = [
+    ("Date:", ["Tuesday, the seventh of April"]),
+    ("Time:", ["half past five: social hour", "half past six: dinner", "half past seven: talk"]),
+    ("Place:", ["Colarusso in Moosic", "4500 Birney Avenue, at the second light"]),
+    ("Speaker:", ["George Roberts, engineer of the district", "Department of Transportation, Dunmore"]),
+    ("Program:", ["State of the district and its bridges"]),
+    ("Price:", ["25 dollars for each person", "Guests who do not come may be charged"]),
+]
+
+
+@pytest.mark.parametrize("font", [b"F1", b"F2"])
+def test_labels_stay_with_their_texts_in_letters_of_every_weight(tmp_path, font):
+    """Labels in a column of their own are no column of text, and bold letters change no order."""
+    labels, texts, top = b"", b"", 200
+    for label, lines in INVITATION:
+        labels += t(43, top, label, 10, font)
+        for line in lines:
+            texts += t(151, top, line, 10)
+            top += 12
+        top += 10
+    text = doctwill.load(page(tmp_path / "invitation.pdf", labels + texts)).content
+    told = " ".join(" ".join([label, *lines]) for label, lines in INVITATION)
+    assert re.findall(r"\w+", text) == re.findall(r"\w+", told)

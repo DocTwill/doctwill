@@ -9,16 +9,20 @@ mod names;
 #[doc(hidden)]
 pub mod plain;
 mod quiet;
+#[doc(hidden)]
+pub mod scripts;
 mod shown;
+#[doc(hidden)]
+pub mod titles;
 pub use agent::AgentView;
 #[doc(hidden)]
-pub use names::shorter_names;
+pub use names::{brief_names, shorter_names};
 #[doc(hidden)]
 pub use quiet::{callback, quietly, reading};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-pub use shown::{Shown, is_amount, is_currency, is_number};
+pub use shown::{SAME, Shown, is_amount, is_currency, is_number};
 use std::{collections::BTreeMap, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -424,6 +428,29 @@ pub struct Document {
     #[doc(hidden)]
     #[serde(skip)]
     pub unescaped: BTreeMap<usize, String>,
+    /// The elements that are pictures or hold some, by their number in [`Source::Element`]. Most
+    /// of these say nothing, so no block shows where they stand. None if the reader does not tell.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pictures: Option<Vec<usize>>,
+}
+
+impl Document {
+    fn new(metadata: Metadata) -> Self {
+        Self {
+            schema_version: 1,
+            metadata,
+            content: String::new(),
+            blocks: Vec::new(),
+            warnings: Vec::new(),
+            images: vec![],
+            tables: vec![],
+            cad: None,
+            readings: vec![],
+            unescaped: BTreeMap::new(),
+            pictures: None,
+        }
+    }
 }
 
 /// One picture or page given to OCR: where it is, what became of it, and who read it.
@@ -630,6 +657,17 @@ pub struct Builder {
     pub reading: Option<usize>,
 }
 
+/// How far a document is written. What was written after it can be taken back.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    content: usize,
+    blocks: usize,
+    tables: usize,
+    warnings: usize,
+    pictures: Option<usize>,
+    marker: Option<(&'static str, usize)>,
+}
+
 /// The SHA-256 of some bytes in hexadecimal digits.
 pub fn sha256(bytes: &[u8]) -> String {
     sha256_of(&[bytes])
@@ -637,9 +675,15 @@ pub fn sha256(bytes: &[u8]) -> String {
 
 /// The same for bytes that come in several parts.
 pub fn sha256_of(parts: &[&[u8]]) -> String {
+    sha256_from(parts.iter().copied())
+}
+
+/// The same for parts that are looked at one after the other.
+#[doc(hidden)]
+pub fn sha256_from<'a>(parts: impl Iterator<Item = &'a [u8]>) -> String {
     let digit = |value: u8| char::from(b"0123456789abcdef"[usize::from(value)]);
     let mut hash = Sha256::new();
-    parts.iter().for_each(|part| hash.update(part));
+    parts.for_each(|part| hash.update(part));
     let hash = hash.finalize();
     let pairs = hash.iter().flat_map(|byte| [byte >> 4, byte & 15]);
     pairs.map(digit).collect()
@@ -647,7 +691,14 @@ pub fn sha256_of(parts: &[&[u8]]) -> String {
 
 impl Builder {
     pub fn new(path: &Path, format: Format, bytes: &[u8], limits: Limits) -> Result<Self> {
-        if bytes.len() > limits.max_input_bytes {
+        let mut out = Self::undigested(path, format, bytes.len(), limits)?;
+        out.doc.metadata.sha256 = sha256(bytes);
+        Ok(out)
+    }
+    /// For a caller that puts the digest of the file in later.
+    #[doc(hidden)]
+    pub fn undigested(path: &Path, format: Format, size: usize, limits: Limits) -> Result<Self> {
+        if size > limits.max_input_bytes {
             return Err(Error::Limit("max_input_bytes", limits.max_input_bytes));
         }
         let metadata = Metadata {
@@ -657,26 +708,15 @@ impl Builder {
                 .to_string_lossy()
                 .into_owned(),
             format,
-            size_bytes: bytes.len(),
-            sha256: sha256(bytes),
+            size_bytes: size,
+            sha256: String::new(),
             fields: BTreeMap::new(),
         };
         Ok(Self {
             pending_marker: None,
             include_table_cells: false,
             table_style: TableStyle::default(),
-            doc: Document {
-                schema_version: 1,
-                metadata,
-                content: String::new(),
-                blocks: Vec::new(),
-                warnings: Vec::new(),
-                images: vec![],
-                tables: vec![],
-                cad: None,
-                readings: vec![],
-                unescaped: BTreeMap::new(),
-            },
+            doc: Document::new(metadata),
             limits,
             reading: None,
         })
@@ -693,6 +733,78 @@ impl Builder {
             100 => self.doc.warnings.push("Further warnings omitted".into()),
             _ => (),
         }
+    }
+    /// The end of the document so far.
+    pub fn place(&self) -> Place {
+        Place {
+            content: self.doc.content.len(),
+            blocks: self.doc.blocks.len(),
+            tables: self.doc.tables.len(),
+            warnings: self.doc.warnings.len(),
+            pictures: self.doc.pictures.as_ref().map(Vec::len),
+            marker: self.pending_marker,
+        }
+    }
+    /// Takes back the text, the blocks, the tables, the warnings and what is known of pictures behind
+    /// this place.
+    pub fn back(&mut self, place: Place) {
+        self.doc.content.truncate(place.content);
+        self.doc.blocks.truncate(place.blocks);
+        self.doc.tables.truncate(place.tables);
+        self.doc.warnings.truncate(place.warnings);
+        self.doc.unescaped.split_off(&place.blocks);
+        match (&mut self.doc.pictures, place.pictures) {
+            (Some(pictures), Some(count)) => pictures.truncate(count),
+            (pictures, _) => *pictures = None,
+        }
+        self.pending_marker = place.marker;
+    }
+    /// An empty document with the same options, for a part that is written beside this one.
+    pub fn beside(&self) -> Self {
+        let metadata = Metadata {
+            filename: String::new(),
+            format: self.doc.metadata.format,
+            size_bytes: 0,
+            sha256: String::new(),
+            fields: BTreeMap::new(),
+        };
+        Self {
+            pending_marker: None,
+            include_table_cells: self.include_table_cells,
+            table_style: self.table_style,
+            doc: Document::new(metadata),
+            limits: self.limits,
+            reading: self.reading,
+        }
+    }
+    /// Adds a part that was written beside this document.
+    pub fn join(&mut self, part: Self) -> Result<()> {
+        if !self.doc.content.is_empty() && !part.doc.content.is_empty() {
+            self.append("\n\n")?;
+        }
+        let (text, first) = (self.doc.content.len(), self.doc.blocks.len());
+        self.append(&part.doc.content)?;
+        if part.doc.blocks.len() > self.limits.max_blocks.saturating_sub(first) {
+            return Err(Error::Limit("max_blocks", self.limits.max_blocks));
+        }
+        self.doc
+            .blocks
+            .extend(part.doc.blocks.into_iter().map(|mut block| {
+                block.start += text;
+                block.end += text;
+                block
+            }));
+        let texts = part.doc.unescaped.into_iter();
+        (self.doc.unescaped).extend(texts.map(|(block, text)| (block + first, text)));
+        self.doc
+            .tables
+            .extend(part.doc.tables.into_iter().map(|mut table| {
+                table.start_block += first;
+                table.end_block += first;
+                table
+            }));
+        part.doc.warnings.into_iter().for_each(|w| self.warn(w));
+        Ok(())
     }
     #[inline]
     pub fn append(&mut self, text: &str) -> Result<()> {

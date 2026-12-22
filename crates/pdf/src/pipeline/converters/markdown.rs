@@ -8,13 +8,14 @@ use crate::layout::FontWeight;
 use crate::pipeline::{OrderedTextSpan, StructRole, TextPipelineConfig, TextSpan};
 use crate::structure::table_extractor::Table;
 use crate::text::HyphenationHandler;
+use doctwill_core::titles::caption;
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::paragraphs::{self, Place, Turn};
-use super::{lists, sections, OutputConverter};
+use super::{lists, marks, sections, OutputConverter};
 
 static RE_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^\s<>\[\]]*[^\s<>\[\].,!?;:])").unwrap());
@@ -48,7 +49,10 @@ fn complete_rows(table: &Table, mut lines: Vec<&TextSpan>) -> bool {
         {
             return false;
         }
-        let words = row.cells.iter().flat_map(|c| &c.spans);
+        let mut words: Vec<_> = row.cells.iter().flat_map(|c| &c.spans).collect();
+        if line.rtl_place.is_some() {
+            words.sort_by_key(|word| word.rtl_place);
+        }
         let b = line.bbox;
         // Every word must be on this line and within its printed measure.
         let mut glyphs = line.text.chars().filter(|c| !c.is_whitespace());
@@ -90,7 +94,10 @@ impl<'a> CellWords<'a> {
         let mut words: Vec<_> = line
             .filter(|word| b.contains_point(&word.bbox.center()))
             .collect();
-        words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        match run.rtl_place {
+            Some(_) => words.sort_by_key(|word| word.rtl_place),
+            None => words.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x)),
+        }
         let letters = |text: &'a str| text.chars().filter(|c| !c.is_whitespace());
         let run = run.text.chars().filter(|c| !c.is_whitespace());
         run.eq(words.iter().flat_map(|word| letters(&word.text)))
@@ -778,6 +785,13 @@ impl MarkdownOutputConverter {
         ) {
             return false;
         }
+        // Modified by DocTwill: a title says something in a longer word or begins with a capital.
+        // Words of up to three small letters alone are syllables of a song, notes in a font of
+        // music or a part of a formula.
+        let small = |word: &str| word.chars().count() < 4 && word.chars().all(char::is_lowercase);
+        if trimmed.split_whitespace().all(small) {
+            return false;
+        }
         // Sentence-length guards: a heading rarely exceeds 20 words and
         // almost never contains a full stop followed by more text (that's
         // a paragraph, even if it happens to be set in a larger font).
@@ -787,11 +801,13 @@ impl MarkdownOutputConverter {
         }
         // Exclude runs with mid-sentence punctuation ("foo. Bar baz") —
         // real headings don't contain sentence boundaries.
+        // Modified by DocTwill: the day of a date ("Meeting of 4. January") is none.
         let bytes = trimmed.as_bytes();
         for i in 0..bytes.len().saturating_sub(2) {
             if bytes[i] == b'.' && bytes[i + 1] == b' ' {
                 let next = bytes[i + 2];
-                if next.is_ascii_alphabetic() {
+                let digits = bytes[..i].iter().rev().take_while(|b| b.is_ascii_digit());
+                if next.is_ascii_alphabetic() && !(1..=2).contains(&digits.take(3).count()) {
                     return false;
                 }
             }
@@ -914,7 +930,8 @@ impl MarkdownOutputConverter {
             let hashes = line.bytes().take_while(|&b| b == b'#').count();
             if (1..=6).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
                 let text = line[hashes + 1..].trim();
-                if !Self::is_valid_heading_text(text) && !titles.contains(&letters(text)) {
+                let title = Self::is_valid_heading_text(text) || titles.contains(&letters(text));
+                if !title || marks::signed(text) {
                     // Demote to a plain paragraph line (keep the text verbatim).
                     out.push_str(line[hashes + 1..].trim_start());
                     continue;
@@ -936,19 +953,6 @@ impl MarkdownOutputConverter {
             line.push_str(&levels.item(spans, idx));
         }
         line.push_str("- ");
-    }
-
-    /// Strip the leading bullet character from text, returning the rest.
-    fn strip_bullet(text: &str) -> &str {
-        let t = text.trim_start();
-        // Bullet characters are single Unicode code points; skip first char
-        if Self::starts_with_bullet(t) {
-            let mut chars = t.chars();
-            chars.next(); // skip bullet
-            chars.as_str().trim_start()
-        } else {
-            text
-        }
     }
 
     /// Detect heading level from the span's font size relative to the
@@ -973,10 +977,7 @@ impl MarkdownOutputConverter {
             return None;
         }
         let size_ratio = span.font_size / base_font_size;
-        let is_bold = matches!(
-            span.font_weight,
-            FontWeight::Bold | FontWeight::Black | FontWeight::ExtraBold | FontWeight::SemiBold
-        );
+        let is_bold = heavy(span);
         if size_ratio >= 1.8 {
             Some(1)
         } else if size_ratio >= 1.4 {
@@ -1037,19 +1038,27 @@ impl MarkdownOutputConverter {
     /// letters are larger than the text, and it does not end as a sentence does. In much larger
     /// letters it can be as long as the title of a paper. A script without capitals tells less about
     /// its words, so there the letters are much larger too.
+    ///
+    /// Lines in larger letters that are no title together have no level, and none of them is one.
+    /// `near` tells how many letters of the page are about as large and as bold as others, how many
+    /// are larger, and how many it has.
     fn title_of_lines(
         &self,
         spans: &[&OrderedTextSpan],
         places: &[Option<Place>],
         runs: impl Iterator<Item = usize>,
         body: f32,
-    ) -> Option<(String, u8)> {
+        near: impl Fn(f32, bool) -> (usize, usize, usize),
+    ) -> Option<(String, Option<u8>)> {
         let (mut text, mut level, mut lines) = (String::new(), 0, 0);
         let mut last: Option<&TextSpan> = None;
+        let (mut least, mut size, mut bold) = (f32::MAX, 0_f32, true);
         for i in runs {
             let run = &spans[i].span;
-            if run.text.chars().filter(|c| c.is_alphabetic()).count() > 1 {
+            if alphabetic(&run.text) > 1 {
                 level = level.max(Self::level_of_type(run, body)?);
+                (least, size) = (least.min(run.font_size), size.max(run.font_size));
+                bold &= heavy(run);
             }
             lines += usize::from(places[i].is_some());
             let apart = last
@@ -1060,19 +1069,40 @@ impl MarkdownOutputConverter {
             text.push_str(&run.text);
             last = Some(run);
         }
+        if lines < 2 || level == 0 {
+            return None;
+        }
         let bare = text.chars().filter(|&c| paragraphs::caseless(c)).count();
-        let bare = 2 * bare > text.chars().filter(|c| c.is_alphabetic()).count();
+        let bare = 2 * bare > alphabetic(&text);
         let most = match level {
             1 | 2 if !bare => 40,
-            1 | 2 => 20,
-            3 | 4 if !bare => 20,
-            _ => return None,
+            3 | 4 if bare => 0,
+            _ => 20,
         };
-        let title = lines > 1
-            && !Self::starts_with_bullet(&text)
-            && !sections::stops(&text)
-            && Self::can_be_heading(&text, most);
-        title.then_some((text, level))
+        // The text of a slide is larger than that of the other pages of a file.
+        let own = || {
+            let (alike, larger, all) = near(size, bold);
+            let rest = alike - alike.min(alphabetic(&text));
+            let slide = larger > 0 || rest > paragraphs::TITLE;
+            2 * alike > all && 2 * rest >= alike && slide
+        };
+        // In very large letters the lines are a title too if its rest stands elsewhere.
+        let words = match text.trim().rsplit_once(' ') {
+            Some((words, _)) if level == 1 && super::reads_as_a_sentence_fragment(&text) => words,
+            _ => &text,
+        };
+        // A stop behind words in capitals, or behind a short form such as "e.V.", ends no sentence.
+        let capitals = !bare && !text.contains(char::is_lowercase);
+        let last = text.split_whitespace().next_back().unwrap_or_default();
+        let parts = last.strip_suffix('.').filter(|parts| parts.contains('.'));
+        let short = parts.is_some_and(|p| p.split('.').all(|part| part.chars().count() < 4));
+        // Bold letters tell a title without their size.
+        let title = most > 0
+            && (capitals || short || !sections::stops(&text))
+            && Self::can_be_heading(words, most)
+            && (bold || !own());
+        // A title above a text in large letters has its own size.
+        (title || size <= LIKE * least).then(|| (text, title.then_some(level)))
     }
 
     /// Modified by DocTwill: the level of the heading that a run begins, by its type. A run can
@@ -1310,6 +1340,7 @@ impl MarkdownOutputConverter {
         if tables.is_empty() {
             super::tagged::keep_line_ends(&mut sorted);
         }
+        marks::lead(&mut sorted);
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -1429,6 +1460,8 @@ impl MarkdownOutputConverter {
 
         // Modified by DocTwill: an item is indented under the item that it stands in.
         let mut levels = lists::Levels::default();
+        let marks = marks::Marks::of(&sorted);
+        let mut item_line = None;
         let items = match config.output.detect_headings {
             true => sections::Items::of(&sorted, base_font_size),
             false => sections::Items::default(),
@@ -1455,31 +1488,66 @@ impl MarkdownOutputConverter {
         let mut turn = Turn::Open;
         let mut second = false;
         let mut running = false;
-        // The end of the lines that go on from each other, and the level of the title that they are.
+        // The end of the lines that go on from each other, the level of the title that they are,
+        // whether they are none, whether they are an item, and whether a tag calls it a heading.
         let mut lines_end = 0;
+        let mut title_end = 0;
         let mut title = None;
+        let mut untitled = false;
+        let mut item = false;
+        let mut misnamed = false;
         let mut titles = HashSet::new();
+        let sizes = std::cell::OnceCell::new();
+        let near = |size, bold| {
+            let sizes = sizes.get_or_init(|| Sizes::of(&sorted));
+            sizes.near(size, bold)
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // The first run of a line can be left out below.
+            let within = title.is_some() && idx < title_end;
             if let Some(place) = places[idx] {
                 let first = idx >= lines_end;
+                let parted = first && (own_lines.contains(&idx) || sections::opens(&sorted, idx));
+                let named = matches!(span.struct_role, Some(StructRole::Heading(_)));
+                // Tags that call an item a heading can do so with each of its lines.
+                let rest = first && misnamed && named && place.on && !parted;
                 if first && config.output.detect_headings {
                     let body = base_font_size;
                     lines_end =
                         self.end_of_lines(&sorted, &places, &own_lines, left_out, idx, body);
                     let runs = (idx..lines_end).filter(|&i| !left_out(i));
-                    title = (!items.contains(idx))
-                        .then(|| self.title_of_lines(&sorted, &places, runs, body))
-                        .flatten()
-                        .map(|(text, level)| {
-                            titles.insert(letters(&text));
-                            level
-                        });
+                    // An item of a list is no title, however large its letters are.
+                    item = rest
+                        || has_item_role(span)
+                        || marks::signed(&span.span.text)
+                        || marks.at(&sorted, idx).is_some()
+                        || lists::behind_sign(&sorted, idx)
+                        || levels.sign(&sorted, idx).is_some();
+                    misnamed = item && named;
+                    let found = (!item && !items.contains(idx))
+                        .then(|| self.title_of_lines(&sorted, &places, runs, body, near))
+                        .flatten();
+                    untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
+                    // Tags can give each line of a title a level of its own. The first one counts.
+                    let tagged = (idx..lines_end).find_map(|i| match sorted[i].struct_role {
+                        Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
+                        _ => None,
+                    });
+                    title = found.and_then(|(text, level)| {
+                        titles.extend(level.map(|_| letters(&text)));
+                        level.map(|level| tagged.unwrap_or(level))
+                    });
+                    // Blanks behind its last word belong to the next line.
+                    let shown =
+                        |i: &usize| !left_out(*i) && !sorted[*i].span.text.trim().is_empty();
+                    title_end = (idx..lines_end).rev().find(shown).map_or(0, |i| i + 1);
                 }
                 // A line that goes on from one that is no title is none either.
-                running = place.running || place.on && !first && current_heading_level.is_none();
-                turn = place.turn;
+                running = place.running
+                    || untitled
+                    || place.on && !parted && current_heading_level.is_none();
+                turn = if rest { Turn::Sure } else { place.turn };
                 second = place.second;
             }
 
@@ -1502,8 +1570,15 @@ impl MarkdownOutputConverter {
             // (a raised superscript token with a matching bottom def).
             let footnote_marker_label = footnote_plan.inline_markers.get(&idx);
 
-            // Modified by DocTwill: a dash or star before an item inside another one is its marker.
-            let sign = levels.sign(&sorted, idx);
+            // Modified by DocTwill: the sign that begins an item, also a dash or star before an item
+            // inside another one.
+            let mark = marks.at(&sorted, idx).or_else(|| {
+                let skip = levels.sign(&sorted, idx)?;
+                Some(marks::Mark { skip, shown: false })
+            });
+            if mark.is_some() {
+                item_line = Some(marks.line(idx));
+            }
 
             // Skip "noise" spans: isolated single-character fragments that
             // are purely punctuation/symbol (e.g. a bare "|" or "—" on its
@@ -1527,9 +1602,9 @@ impl MarkdownOutputConverter {
                 if char_count > 0
                     && char_count <= 2
                     && !t.chars().any(|c| c.is_alphanumeric())
-                    && !Self::is_bullet_span(t)
-                    && !Self::starts_with_bullet(t)
-                    && sign.is_none()
+                    && !(Self::starts_with_bullet(t) && !marks.idle(&sorted, idx))
+                    && !marks.leads(&sorted, idx)
+                    && mark.is_none()
                     && footnote_marker_label.is_none()
                 {
                     let carries_space = span.span.text.chars().any(|c| c.is_whitespace());
@@ -1542,6 +1617,17 @@ impl MarkdownOutputConverter {
                                 && crate::text::bidi::looks_rtl(&other.span.text)
                         })
                     };
+                    // Modified by DocTwill: a sign of a line that was put in
+                    // reading order from the right belongs to its words.
+                    let of_line = span.span.rtl_place.is_some_and(|(line, _)| {
+                        let near = [idx.checked_sub(1), Some(idx + 1)];
+                        let near = near.into_iter().flatten();
+                        let mut near = near.filter_map(|j| sorted.get(j));
+                        near.any(|o| {
+                            o.span.rtl_place.is_some_and(|place| place.0 == line)
+                                && o.span.text.chars().any(char::is_alphanumeric)
+                        })
+                    });
                     // A separately painted numeric separator (decimal point in a
                     // math font such as CMMI10, thousands comma, date hyphen/slash,
                     // time colon) is ink between contiguous digit groups.
@@ -1716,6 +1802,7 @@ impl MarkdownOutputConverter {
                             };
                     let sign_beside_word = sign_beside_word(&sorted, idx);
                     if !rtl_separator
+                        && !of_line
                         && !numeric_separator
                         && !inline_code_symbol
                         && !standalone_code_brace
@@ -1763,9 +1850,12 @@ impl MarkdownOutputConverter {
             // that set body and heading text in the same point size
             // would otherwise lose all heading hierarchy.
             let span_heading_level = match span.struct_role {
-                Some(StructRole::Heading(level)) => Some(level.clamp(1, 6)),
-                _ if title.is_some() && !span.span.text.trim().is_empty() => title,
-                // Modified by DocTwill: a line of a longer text is no title, whatever its letters.
+                // Modified by DocTwill: an item with a sign is no title, and neither is a line of a
+                // longer text, whatever its letters. Programs that write the tags by themselves call
+                // the items of a list in large letters headings.
+                _ if item || item_line == Some(marks.line(idx)) => None,
+                Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
+                _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
                     self.printed_level(&sorted, idx, base_font_size)
                 }
@@ -1776,19 +1866,16 @@ impl MarkdownOutputConverter {
             // a markdown `- ` bullet at the start of the line for this
             // span (mirroring `is_bullet_span`/`starts_with_bullet`
             // detection used for untagged docs).
-            let is_list_item_role = matches!(
-                span.struct_role,
-                Some(StructRole::ListItemBody)
-                    | Some(StructRole::ListItem)
-                    | Some(StructRole::ListItemLabel)
-            );
+            let is_list_item_role = has_item_role(span);
 
             // Whether this span's own text already carries an ordered marker
             // (`1.`, `a)`, `(a)`). Ordered items must not also get a `- ` prefix.
             // Tagged <Lbl> spans often contain only the marker (`"1."`) without
             // trailing space, so accept standalone markers inside list roles.
-            let span_is_ordered = Self::is_ordered_list_marker(span.span.text.trim_start())
-                .is_some()
+            // Modified by DocTwill: a number behind other words of its line, as in a date, begins
+            // no item.
+            let span_is_ordered = (is_list_item_role || marks.begins(idx))
+                && Self::is_ordered_list_marker(span.span.text.trim_start()).is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
                         .is_some())
@@ -1796,9 +1883,7 @@ impl MarkdownOutputConverter {
 
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
-            let is_bullet = sign.is_some()
-                || Self::is_bullet_span(&span.span.text)
-                || Self::starts_with_bullet(&span.span.text);
+            let is_bullet = mark.is_some();
             let span_starts_list = is_list_item_role || is_bullet || span_is_ordered;
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
@@ -1836,8 +1921,9 @@ impl MarkdownOutputConverter {
             // of where the line ended — evidence that is gone once the markdown
             // is a string, which is why the downstream pass cannot decide this.
             //
-            // Two signals must coincide: the baseline drops about one line, and
-            // the continuation returns left of where the previous run ended.
+            // Two signals must coincide: the baseline drops by a line, at most
+            // a double-spaced one, and the continuation returns left of where
+            // the previous run ended.
             // Over the corpus that accepts genuine wraps and rejects the false
             // joins a re-ordered scan offers, whose baseline "drop" is band
             // jitter rather than a line advance.
@@ -1846,12 +1932,20 @@ impl MarkdownOutputConverter {
                 let em = prev.span.font_size.max(span.span.font_size).max(6.0);
                 let drop = prev.span.bbox.y - span.span.bbox.y;
                 let seam_gap = span.span.bbox.x - (prev.span.bbox.x + prev.span.bbox.width);
-                if current_line
+                // Modified by DocTwill: the rest of a word begins with a capital only
+                // in a word of capitals, and no other line stands before it.
+                let seam = current_line
                     .strip_suffix('\u{00AD}')
-                    .is_some_and(|t| t.ends_with(char::is_alphabetic))
-                    && span.span.text.starts_with(char::is_alphabetic)
+                    .and_then(|t| t.chars().next_back())
+                    .zip(span.span.text.chars().next());
+                let one_word = |(last, first): (char, char)| {
+                    last.is_alphabetic()
+                        && first.is_alphabetic()
+                        && (last.is_uppercase() || !first.is_uppercase())
+                };
+                if seam.is_some_and(one_word)
                     && drop >= em * 0.6
-                    && drop <= em * 1.6
+                    && (drop <= em * 1.6 || drop <= em * 2.6 && !line_between(&sorted, idx, prev))
                     && seam_gap < -em
                 {
                     current_line.pop();
@@ -1912,7 +2006,10 @@ impl MarkdownOutputConverter {
                 // Modified by DocTwill: a line that its column places below the one before is no
                 // other column, also where the lines are two sizes of the letters apart.
                 let step = std::mem::replace(&mut turn, Turn::Open);
+                // So is the rest of a word that a soft hyphen divides.
                 let column_gap = !label_to_body
+                    && !wrap_closed
+                    && !(same_line && dash_in_row(&sorted, idx))
                     && matches!(step, Turn::Open | Turn::Far)
                     && is_column_gap(prev, span);
                 let line_truly_continuous = same_line && !column_gap;
@@ -2029,13 +2126,14 @@ impl MarkdownOutputConverter {
                     && !span_starts_list
                     && current_heading_level.is_none()
                     && !(below_item && levels.goes_on(&sorted, idx))
-                    && !(second && sections::caption(&current_line))
+                    && !(second && caption(&current_line))
                     && !vertical_neighbors(prev, span);
                 // The order of reading and the tags of a file can part each line from the next.
                 let block_changed = block_changed && turn != Turn::Sure;
                 let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
                     || begins
-                    || self.is_paragraph_break(span, prev, turn);
+                    || self.is_paragraph_break(span, prev, turn)
+                    || is_bullet && !same_line && !is_md_list_item_line(&current_line);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
                     || heading_changed_break
@@ -2045,12 +2143,11 @@ impl MarkdownOutputConverter {
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
                 let entry = turn == Turn::Entry && !same_line;
-                if (soft_break && !merge_wrapped_line)
-                    || list_item_changed
-                    || column_gap
-                    || section
-                    || entry
-                {
+                // Modified by DocTwill: a soft hyphen says that its word goes on.
+                let soft_break = soft_break && !merge_wrapped_line && !wrap_closed;
+                let parts = soft_break || list_item_changed || section || entry;
+                // The lines of a title are one, also where a blank stands between them.
+                if column_gap || parts && !(within && current_heading_level == title) {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {
                         if let Some(level) = current_heading_level {
@@ -2168,6 +2265,11 @@ impl MarkdownOutputConverter {
                 }
             }
 
+            // Blanks before a title do not tell what its line is.
+            if within && current_line.trim().is_empty() {
+                current_heading_level = span_heading_level;
+            }
+
             // The indentation of an ordered item goes before its number.
             let ordered_line = span_is_ordered
                 && !is_bullet
@@ -2178,14 +2280,30 @@ impl MarkdownOutputConverter {
             }
 
             // Standalone bullet-glyph span → markdown list marker.
-            let sign_alone = sign.is_some_and(|n| n >= span.span.text.chars().count());
-            if sign_alone || Self::is_bullet_span(&span.span.text) {
+            if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
                 if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
                         current_line.push(' ');
                     }
                     Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
                 }
+                if mark.shown {
+                    current_line.push_str(span.span.text.trim());
+                    current_line.push(' ');
+                }
+                prev_span = Some(span);
+                continue;
+            }
+            // The star of a note needs a blank before bold words, or it becomes one of their marks.
+            let marked = |s: &&OrderedTextSpan| self.is_bold(s, config) || self.is_italic(s);
+            if span.span.text.trim() == "*"
+                && marks.leads(&sorted, idx)
+                && sorted.get(idx + 1).is_some_and(marked)
+            {
+                if !current_line.is_empty() && !current_line.ends_with(' ') {
+                    current_line.push(' ');
+                }
+                current_line.push_str("* ");
                 prev_span = Some(span);
                 continue;
             }
@@ -2207,20 +2325,20 @@ impl MarkdownOutputConverter {
             }
 
             // Normalize known mis-extracted bullet glyphs (DEL from Zapf
-            // Dingbats mappings, ❍ from ligature remaps) to U+2022 so the
-            // bullet-span logic above can recognize them uniformly.
+            // Dingbats mappings) to U+2022.
             //
             // POSITION-AWARE (issue #13 / user-content-preservation
             // principle): only replace the FIRST occurrence when it
             // sits at the very start of the span (a bullet position).
-            // Mid-prose `❍` / DEL must survive verbatim — if the
+            // Mid-prose DEL must survive verbatim — if the
             // source PDF actually contains those codepoints in body
             // text, rewriting them is content corruption. Bullet
             // detection at line start is intact; arbitrary text-stream
-            // codepoints are no longer mutated.
+            // codepoints are no longer mutated. Modified by DocTwill: the
+            // shadowed circle between words is one.
             let trim_start = text_str.trim_start();
             if let Some(first) = trim_start.chars().next() {
-                if first == '\x7f' || first == '❍' {
+                if first == '\x7f' {
                     let leading_ws_len = text_str.len() - trim_start.len();
                     // Replace just this leading char, leave any later
                     // occurrences inside the same span verbatim.
@@ -2241,13 +2359,11 @@ impl MarkdownOutputConverter {
             let mut text = text_str.as_str();
 
             // Handle inline bullets (text starts with bullet char)
-            if is_bullet {
-                let stripped = if sign.is_some() {
-                    let mut rest = text.trim_start().chars();
-                    rest.next();
-                    rest.as_str().trim_start()
-                } else {
-                    Self::strip_bullet(text)
+            if let Some(mark) = mark {
+                let words = text.trim_start();
+                let stripped = match words.chars().next().filter(|_| !mark.shown) {
+                    Some(sign) => words.trim_start_matches(sign).trim_start(),
+                    None => words,
                 };
                 if !current_line.ends_with("- ") {
                     if !current_line.is_empty() && !current_line.ends_with(' ') {
@@ -2391,7 +2507,8 @@ impl MarkdownOutputConverter {
                     // prose word rather than a subscript host is what separates
                     // it from `H2O`.
                     let marker_boundary =
-                        super::is_reference_marker_boundary(&prev.span, &span.span);
+                        super::is_reference_marker_boundary(&prev.span, &span.span)
+                            || super::leads_a_note(&prev.span, &span.span);
                     if !wrap_closed
                         && no_existing_ws
                         && (visual_gap || punct_boundary || marker_boundary)
@@ -2625,6 +2742,8 @@ impl MarkdownOutputConverter {
         // The span flush always appends a blank line, which turns every list
         // into a Markdown "loose" list (each item wrapped in <p>); the golden
         // corpus and most renderers expect a "tight" list. CommonMark §5.3.
+        // Modified by DocTwill: a number in bold type begins its item all the same.
+        final_result = lists::unmarked(&final_result);
         final_result = lists::indented(&tighten_list_items(&final_result));
 
         // Structure-recovery heuristics — UNTAGGED documents only.
@@ -2719,33 +2838,9 @@ impl MarkdownOutputConverter {
             }
         }
 
-        // Bidi-isolation markers (UAX #9 §2.4 — #537 follow-up).
-        //
-        // The v0.3.54 #537 detector landed the geometric visual-vs-
-        // logical RTL classifier in `text::bidi::detect_visual_order_run`
-        // and the extractor now reverses content-stream visual-order
-        // runs into logical order. That fixed the *codepoint sequence*
-        // (Hebrew letters appear in correct reading order).
-        //
-        // What it did not fix: bidi-rendering contamination at run
-        // boundaries. When a markdown viewer (Pandoc, GitHub, VS Code
-        // preview, Obsidian) reads a paragraph with mixed LTR + RTL
-        // content and applies the Unicode Bidirectional Algorithm, the
-        // *neutral* characters at run boundaries (parens, commas,
-        // periods, spaces) migrate visually across the boundary
-        // because they inherit direction from surrounding strong
-        // characters. UAX #9 §2.4 fixes this with explicit isolation
-        // markers: U+2067 RLI / U+2069 PDI around an RTL run inside an
-        // LTR paragraph, U+2066 LRI / U+2069 PDI around an LTR run
-        // inside an RTL paragraph.
-        //
-        // Markdown ONLY — `extract_text` and `PlainTextConverter` skip
-        // this step. Plain-text consumers do not honour UAX #9 and
-        // would render the markers as literal garbage. Per the v0.3.55
-        // plan `docs/releases/plans/v0.3.55/fix-537-followup-bidi-isolation-markers.md`.
-        if crate::text::bidi::looks_rtl(&final_result) {
-            final_result = wrap_bidi_isolates_per_line(&final_result);
-        }
+        // Modified by DocTwill: no isolates (U+2066 to U+2069) are written around runs of
+        // the other direction. The text is what the file says, and these signs would part a
+        // name from the word beside it in every search.
 
         // Append confirmed footnote definitions as a trailing block of
         // `[^N]: text` lines, separated from the body by a blank line.
@@ -2872,63 +2967,200 @@ fn split_leading_footnote_def(line: &str) -> Option<(FootnoteToken, String)> {
     Some((token, def.to_string()))
 }
 
-/// Signs in a row that are looked through for the word they belong to.
-const MAX_SIGNS_BESIDE_WORD: usize = 8;
+/// Runs on each side of a divided word that are looked through for a line between
+/// its two parts.
+const MAX_RUNS_BETWEEN: usize = 64;
 
-/// Whether the signs of a span stand beside a word on its line, or beside other
-/// signs that do, each as far from the next as a space at most: a bracket or an
-/// operator that a writer sets in a font of its own is part of the text, not an
-/// ornament. Dashes, bars, stars and dots also adorn a page number or a title,
-/// so they need a word on both sides. A soft hyphen, a control character or one
-/// for private use, as many fonts give their bullets, tells a reader nothing.
+/// Whether another line of the column stands between a run and the one read before
+/// it. Between the lines of a double-spaced text there is none; where a page is
+/// read out of order, the run is not the rest of the word before it.
+fn line_between(sorted: &[&OrderedTextSpan], idx: usize, before: &OrderedTextSpan) -> bool {
+    let (above, below) = (&before.span.bbox, &sorted[idx].span.bbox);
+    let room = (above.y - below.y) * 0.3;
+    let near = idx.saturating_sub(MAX_RUNS_BETWEEN)..(idx + MAX_RUNS_BETWEEN).min(sorted.len());
+    sorted[near].iter().any(|run| {
+        let line = &run.span.bbox;
+        line.y < above.y - room
+            && line.y > below.y + room
+            && line.x < below.right()
+            && line.right() > below.x
+            && !run.span.text.trim().is_empty()
+    })
+}
+
+/// Runs of a line that are looked through for the word that a sign belongs to,
+/// and for the other end of the line.
+const MAX_SIGNS_BESIDE_WORD: usize = 8;
+/// A sign and the next run of its line stand at most this many ems apart, as
+/// the dash and the text of an item do.
+const SIGN_REACH: f32 = 3.0;
+
+/// The size of the smaller letters. A speck that a reader of scans takes for a
+/// sign can be nine times as large as the words, and it reaches no word of theirs.
+fn small_em(a: &crate::layout::TextSpan, b: &crate::layout::TextSpan) -> f32 {
+    a.font_size.min(b.font_size).max(1.0)
+}
+
+/// The next run on the line of a sign that is not blank, seen from run `at`.
+fn on_line(
+    sorted: &[&OrderedTextSpan],
+    sign: &crate::layout::TextSpan,
+    at: usize,
+    step: isize,
+) -> Option<usize> {
+    let mut n = at;
+    for _ in 0..MAX_SIGNS_BESIDE_WORD {
+        n = n.checked_add_signed(step).filter(|&n| n < sorted.len())?;
+        let run = &sorted[n].span;
+        let em = small_em(sign, run);
+        if run.rotation_degrees != 0.0 || (run.bbox.y - sign.bbox.y).abs() > em * 0.1 {
+            return None;
+        }
+        if !run.text.trim().is_empty() {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// The same run, if it stands near.
+fn beside(
+    sorted: &[&OrderedTextSpan],
+    sign: &crate::layout::TextSpan,
+    at: usize,
+    step: isize,
+) -> Option<usize> {
+    let n = on_line(sorted, sign, at, step)?;
+    let (from, run) = (&sorted[at].span.bbox, &sorted[n].span.bbox);
+    let em = small_em(sign, &sorted[n].span);
+    let gap = (from.x - run.right()).max(run.x - from.right());
+    // A dash over a word strikes it out, and an accent there is part of a letter.
+    // The box of a point can lie in that of a digit, whose run ends with a move
+    // to the left.
+    let over = matches!(
+        sign.text.trim(),
+        "." | "," | ":" | ";" | "=" | "+" | "\u{2212}"
+    );
+    (gap <= em * SIGN_REACH && (over || gap >= -em * 0.25)).then_some(n)
+}
+
+/// Whether a run is the dash before a number, or a number behind a dash. In the
+/// row of a menu or a list of prices the dash stands for another number, so the
+/// row goes on with it across a gap. At the start of a line it would open an item.
+fn dash_in_row(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let text = |at: usize| sorted[at].span.text.trim();
+    let dash = |at: usize| matches!(text(at), "-" | "\u{2010}" | "–" | "—" | "\u{2212}");
+    let number = |at: usize| {
+        let bare = text(at).trim_start_matches(['(', '$', '€', '£', '¥']);
+        bare.starts_with(char::is_numeric)
+    };
+    let next = |step: isize| on_line(sorted, &sorted[idx].span, idx, step);
+    dash(idx) && next(1).is_some_and(number) || number(idx) && next(-1).is_some_and(dash)
+}
+
+/// Three dots of a formula, and the point that ends its sentence.
+const MAX_DOTS: usize = 4;
+
+/// Whether a dot stands in a short row of them, as in "x1, . . . , xn": a few close
+/// dots tell that something is left out, and those that lead to a number are more.
+fn ellipsis(
+    sorted: &[&OrderedTextSpan],
+    idx: usize,
+    text: &str,
+    same: impl Fn(usize, isize) -> Option<usize>,
+) -> bool {
+    let (mut dots, mut close) = (1, true);
+    for step in [-1, 1] {
+        let mut at = idx;
+        while let Some(next) = same(at, step).filter(|_| dots <= MAX_DOTS) {
+            let (from, to) = (&sorted[at].span.bbox, &sorted[next].span.bbox);
+            let gap = (from.x - to.right()).max(to.x - from.right());
+            close &= gap <= small_em(&sorted[at].span, &sorted[next].span);
+            (at, dots) = (next, dots + 1);
+        }
+    }
+    matches!(text, "." | "·") && dots <= MAX_DOTS && close
+}
+
+/// Whether the signs of a span belong to the text: a sign that stands on a line
+/// with a word is read with it. An ornament stands alone on its line, or is
+/// part of a drawn row of the same sign, or stands on both sides of a page
+/// number or a title, as in "— 3 —". A control character or one for private use,
+/// as many fonts give their bullets, tells a reader nothing.
 fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     let sign = &sorted[idx].span;
+    let text = sign.text.trim();
     if sign.wmode != 0
         || sign.mirrored
         || sign.rotation_degrees != 0.0
         || sign.bbox.width <= 0.0
-        || sign.artifact_type.is_some()
-        || sign
-            .text
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{e000}'..='\u{f8ff}' | '\u{fffd}'))
+        || text.chars().any(|c| {
+            c.is_control()
+                || crate::text::is_unseen_mark(c)
+                || matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fffd}')
+        })
     {
         return false;
     }
+    // A soft hyphen shows at the end of a line, behind the first half of a word.
+    if text == "\u{ad}" {
+        return beside(sorted, sign, idx, -1).is_some_and(|n| {
+            let word = &sorted[n].span;
+            word.text.ends_with(char::is_alphabetic)
+                && (sign.bbox.x - word.bbox.right()).abs() <= sign.font_size * 0.25
+        });
+    }
     // Signs of money and of percent stand in the columns of tables. Their loss
     // is what calls for the reading of the page that keeps the rows of a table.
-    if sign.text.trim().chars().all(|c| "$€£¥%".contains(c)) {
+    if text.chars().all(|c| "$€£¥%".contains(c)) {
         return false;
     }
-    let em = sign.font_size.max(1.0);
     let word = |step: isize| {
         let mut at = idx;
         for _ in 0..MAX_SIGNS_BESIDE_WORD {
-            let Some(next) = at.checked_add_signed(step).filter(|&n| n < sorted.len()) else {
-                return false;
-            };
-            let (a, b) = (&sorted[at].span, &sorted[next].span);
-            let gap = (a.bbox.x - b.bbox.right()).max(b.bbox.x - a.bbox.right());
-            if b.rotation_degrees != 0.0
-                || (b.bbox.y - sign.bbox.y).abs() > em * 0.1
-                || !(-em * 0.25..=em).contains(&gap)
-                || (b.text.trim().is_empty() && b.bbox.width > em)
-            {
-                return false;
+            at = beside(sorted, sign, at, step)?;
+            if sorted[at].span.text.chars().any(char::is_alphanumeric) {
+                return Some(at);
             }
-            if b.text.chars().any(char::is_alphanumeric) {
-                return true;
-            }
-            at = next;
         }
-        false
+        None
     };
-    let adorns = |c: char| "|-\u{2010}\u{2011}\u{2012}–—―_~*•·.=".contains(c);
-    if sign.text.trim().chars().all(adorns) {
-        word(-1) && word(1)
-    } else {
-        word(-1) || word(1)
+    let (left, right) = (word(-1), word(1));
+    if !text
+        .chars()
+        .all(|c| "|-\u{2010}\u{2011}\u{2012}–—―_~*•·.=".contains(c))
+    {
+        return left.is_some() || right.is_some();
     }
+    // A row of the same sign is a line that is drawn, or leads to a number.
+    let same = |at: usize, step: isize| {
+        beside(sorted, sign, at, step).filter(|&n| sorted[n].span.text.trim() == text)
+    };
+    if (same(idx, -1).is_some() || same(idx, 1).is_some()) && !ellipsis(sorted, idx, text, same) {
+        return false;
+    }
+    let (mut at, step) = match (left, right) {
+        (Some(_), Some(_)) => return true,
+        (Some(at), None) => (at, -1),
+        (None, Some(at)) => (at, 1),
+        (None, None) => return false,
+    };
+    if matches!(text, "|" | "_" | "~" | "..") || text.starts_with("--") || text.starts_with("__") {
+        return false;
+    }
+    // The same sign at the other end of the line.
+    for _ in 0..2 * MAX_SIGNS_BESIDE_WORD {
+        match beside(sorted, sign, at, step) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    let end = sorted[at].span.text.trim();
+    !(if step < 0 {
+        end.starts_with(text)
+    } else {
+        end.ends_with(text)
+    })
 }
 
 /// Find the adjacent body span for a candidate superscript marker at
@@ -3136,47 +3368,6 @@ fn detect_footnotes(spans: &[&OrderedTextSpan], base_font_size: f32) -> Footnote
     plan
 }
 
-/// Walk `text` line by line and wrap each line's RTL runs (or LTR
-/// runs inside RTL-dominant lines) with Unicode bidi-isolation
-/// markers per UAX #9 §2.4. Pure-LTR lines (no RTL chars) are
-/// returned unchanged byte-for-byte.
-///
-/// Block direction is decided per *line* because markdown line
-/// breaks (`\n`) implicitly start a new bidi paragraph in every
-/// viewer that honours UAX #9. We use
-/// [`crate::text::bidi::paragraph_is_rtl`] which follows §3.3.1
-/// (first-strong-character rule).
-///
-/// Trailing newlines are preserved (`str::lines()` would otherwise
-/// drop them) so the document-level newline shape stays intact.
-fn wrap_bidi_isolates_per_line(text: &str) -> String {
-    let trailing_newlines: String = text
-        .chars()
-        .rev()
-        .take_while(|&c| c == '\n')
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = String::with_capacity(text.len() + 16);
-    for (i, line) in lines.iter().enumerate() {
-        if crate::text::bidi::looks_rtl(line) {
-            let block_is_rtl = crate::text::bidi::paragraph_is_rtl(line);
-            out.push_str(&crate::text::bidi::wrap_rtl_isolates(line, block_is_rtl));
-        } else {
-            out.push_str(line);
-        }
-        if i + 1 < lines.len() {
-            out.push('\n');
-        }
-    }
-    if !trailing_newlines.is_empty() {
-        out.push_str(&trailing_newlines);
-    }
-    out
-}
-
 /// Remove markdown `**` and `*` emphasis pairs that surround RTL
 /// (Arabic / Hebrew) tokens. Inserted by the bold/italic detector
 /// when the source PDF reports a font-weight change between
@@ -3369,6 +3560,64 @@ fn fence_monospace_blocks(s: &str) -> String {
     out.join("\n\n")
 }
 
+/// Modified by DocTwill: whether the tags of a document say that a run is in an item of a list.
+fn has_item_role(run: &OrderedTextSpan) -> bool {
+    use StructRole::{ListItem, ListItemBody, ListItemLabel};
+    matches!(
+        run.struct_role,
+        Some(ListItem | ListItemBody | ListItemLabel)
+    )
+}
+
+fn alphabetic(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// Modified by DocTwill: letters that differ in size by less than this look alike.
+const LIKE: f32 = 1.08;
+
+fn heavy(span: &TextSpan) -> bool {
+    use FontWeight::{Black, Bold, ExtraBold, SemiBold};
+    matches!(span.font_weight, Bold | Black | ExtraBold | SemiBold)
+}
+
+/// Modified by DocTwill: the sizes of the letters of a page in order, each with the number of the
+/// letters up to it, first of those that are not bold and then of those that are.
+struct Sizes([Vec<(f32, usize)>; 2]);
+
+impl Sizes {
+    fn of(spans: &[&OrderedTextSpan]) -> Self {
+        let mut found = [Vec::new(), Vec::new()];
+        for run in spans {
+            let size = run.span.font_size;
+            found[usize::from(heavy(&run.span))].push((size, alphabetic(&run.span.text)));
+        }
+        for sizes in &mut found {
+            sizes.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut all = 0;
+            for (_, count) in sizes {
+                all += *count;
+                *count = all;
+            }
+        }
+        Self(found)
+    }
+
+    /// How many letters are about as large as `size` and as bold, how many are larger, and how many
+    /// there are.
+    fn near(&self, size: f32, bold: bool) -> (usize, usize, usize) {
+        let count = |sizes: &[(f32, usize)]| sizes.last().map_or(0, |s| s.1);
+        let below = |sizes: &[(f32, usize)], size: f32| {
+            count(&sizes[..sizes.partition_point(|s| s.0 < size)])
+        };
+        let all: usize = self.0.iter().map(|sizes| count(sizes)).sum();
+        let least: usize = self.0.iter().map(|sizes| below(sizes, LIKE * size)).sum();
+        let same = &self.0[usize::from(bold)];
+        let alike = below(same, LIKE * size) - below(same, size / LIKE);
+        (alike, all - least, all)
+    }
+}
+
 /// The letters and digits of a line of Markdown, without the addresses of its links.
 fn letters(text: &str) -> String {
     let mut parts = text.split("](");
@@ -3415,7 +3664,7 @@ fn vertical_neighbors(a: &OrderedTextSpan, b: &OrderedTextSpan) -> bool {
         && cell(b)
 }
 
-fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
+pub(super) fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
     if (prev.span.rotation_degrees - current.span.rotation_degrees).abs() > 0.5 {
         return true;
     }
@@ -3434,6 +3683,14 @@ fn is_column_gap(prev: &OrderedTextSpan, current: &OrderedTextSpan) -> bool {
     }
     let prev_right = prev.span.bbox.x + prev.span.bbox.width;
     let cur_left = current.span.bbox.x;
+    if let (Some(from), Some(to)) = (prev.span.rtl_place, current.span.rtl_place) {
+        // The run that is read next can stand on either side of this one, and
+        // the next line begins at the other end of the column.
+        let gap = (cur_left - prev_right).max(prev.span.bbox.x - current.span.bbox.right());
+        let down = prev.span.bbox.y - current.span.bbox.y;
+        let wraps = down > font_size * 0.5 && down < font_size * 2.0;
+        return from.0 != to.0 && !wraps && gap > (font_size * 3.0).max(30.0);
+    }
 
     // Right-to-left text reads with *decreasing* X, so the backward-X "column
     // wrap" heuristic below (which assumes left-to-right flow) is inverted for

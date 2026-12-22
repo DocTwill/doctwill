@@ -18,7 +18,7 @@ SPACES += ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
 XLINK = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 
 
-def load(fmt, body, styles="", common=None, **options):
+def package(fmt, body, styles="", common=None):
     root = "office:document-content"
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
@@ -31,7 +31,11 @@ def load(fmt, body, styles="", common=None, **options):
             archive.writestr(
                 "styles.xml", f"<office:document-styles {SPACES}>{common}</office:document-styles>"
             )
-    return doctwill.load_bytes(f"file.{fmt}", data.getvalue(), **options)
+    return data.getvalue()
+
+
+def load(fmt, body, styles="", common=None, **options):
+    return doctwill.load_bytes(f"file.{fmt}", package(fmt, body, styles, common), **options)
 
 
 def tag(name, content="", /, **attributes):
@@ -863,9 +867,12 @@ def test_long_values_of_repeated_cells_stay_within_the_output_limit():
     keys = (
         f'office:value-type="time" office:time-value="PT{hours}H00M00S" table:number-columns-repeated="9000"'
     )
-    sheet = table(row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
-    with pytest.raises(doctwill.DocumentError, match="max_output_bytes"):
-        load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    sheet = table(row("a"), row(f"<table:table-cell {keys}>{p('1')}</table:table-cell>"))
+    doc = load("ods", sheet, include_table_cells=True, max_output_bytes=1 << 20)
+    assert doc.warnings == [
+        "Left out the rows of sheet Data from row 2 on: max_output_bytes (1048576) is reached."
+    ]
+    assert doc.content.endswith("| a |\n| --- |") and hours not in str(doc.to_dict())
 
 
 def test_divided_cell_stays_in_its_cell():
@@ -907,8 +914,12 @@ def test_overlapping_merges_keep_the_document(fmt):
     ],
 )
 def test_huge_claims_fail_cleanly(fmt, grid):
-    with pytest.raises(doctwill.LimitError):
-        load(fmt, grid)
+    try:
+        doc = load(fmt, grid)
+    except doctwill.LimitError:
+        return
+    # The rows of a worksheet are told up to the limit.
+    assert fmt == "ods" and doc.metadata["incomplete"] and any("is reached" in w for w in doc.warnings)
 
 
 def test_excess_sheet_repeats_leave_the_stored_values_and_next_rows():
@@ -975,10 +986,10 @@ def test_empty_repeats_keep_their_position_and_populated_repeats_are_bounded():
     doc = load("ods", table(empty, row("Anchor")), max_blocks=3, max_cells=2)
     assert "Anchor" in doc.content
     assert doc.tables[0]["range"].startswith("A700001")
-    with pytest.raises(doctwill.LimitError, match="max_blocks"):
-        load(
-            "ods", table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50)), max_blocks=10
-        )
+    grid = table(row(cell("real", number_columns_repeated=3), number_rows_repeated=50))
+    doc = load("ods", grid, max_blocks=10)
+    assert doc.warnings == ["Left out the rows of sheet Data from row 10 on: max_blocks (10) is reached."]
+    assert doc.tables[0]["range"] == "A1:C9" and len(doc.blocks) == 10
 
 
 def test_empty_claims_cost_nothing():
@@ -1268,11 +1279,16 @@ def test_odp_slide_footer_declarations_and_static_master_frames():
     assert "MasterHeader" in by_slide[1] and "FOSDEM 2026" in by_slide[1]
     assert "StaticBrandBanner" in by_slide[1]
     assert "Confidential Deck" not in by_slide[2] and "Q4 Review" not in by_slide[2]
-    # What the first slide says at its edge comes behind its text. A later slide does not say it again.
-    assert by_slide[1][0] == "SlideOne" and by_slide[2] == ["SlideTwo"]
+    # What stands at the edge of a slide comes behind its text. Passages leave out what the first slide has said.
+    assert by_slide[1][0] == "SlideOne"
+    assert by_slide[2] == ["SlideTwo", "MasterHeader", "StaticBrandBanner"]
+    first = len(by_slide[1]) + 1
     assert doc.metadata["page_furniture"] == [
-        {"slide": 2, "place": "header", "text": "MasterHeader"},
-        {"slide": 2, "place": "footer", "text": "StaticBrandBanner"},
+        {"slide": 2, "place": place, "text": text, "start_block": block, "end_block": block + 1}
+        for block, place, text in [
+            (first, "header", "MasterHeader"),
+            (first + 1, "footer", "StaticBrandBanner"),
+        ]
     ]
     assert by_slide[3] == ["SlideThree"]
     assert "Click to edit Master title style" not in doc.content

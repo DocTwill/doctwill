@@ -15,7 +15,7 @@ use quick_xml::{Reader, events::Event};
 use roxmltree::{Node, NodeId};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::{Cursor, Read, Seek},
+    io::{Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -614,7 +614,7 @@ pub(super) fn read(
         };
         let zip = match &mut zip {
             Some(zip) => zip,
-            none => none.insert(ZipArchive::new(Cursor::new(bytes.as_ref())).map_err(invalid)?),
+            none => none.insert(ZipArchive::new(bytes[..].into()).map_err(invalid)?),
         };
         let (mut found, mut lost) = (Found::default(), Vec::new());
         match relations(zip, &sheet.part) {
@@ -658,7 +658,7 @@ pub(super) fn read(
         found.shapes.sort_by_key(|shape| shape.at);
         *shapes = found.shapes;
     }
-    media.report(out, session, bytes);
+    media.report(out, session, &bytes.clone().into());
     Ok((all, whole))
 }
 
@@ -674,6 +674,7 @@ pub(super) fn emit(
         book.shapes(shapes);
         return Ok(());
     }
+    let mut lost = None;
     for shape in shapes.into_iter().filter(|shape| !shape.is_picture()) {
         let source = match shape.at {
             Some((row, column)) => Source::Cell {
@@ -686,11 +687,20 @@ pub(super) fn emit(
                 row: None,
             },
         };
-        for line in &shape.lines {
-            let text = escape_text(line).replace('\n', "  \n");
-            out.block(&text, Kind::Text, source.clone(), None)?;
-            out.escaped();
+        let limit = crate::room::whole(out, |out| {
+            for line in &shape.lines {
+                let text = escape_text(line).replace('\n', "  \n");
+                out.block(&text, Kind::Text, source.clone(), None)?;
+                out.escaped();
+            }
+            Ok(())
+        })?;
+        if let Some(limit) = limit {
+            lost.get_or_insert((0, limit)).0 += 1;
         }
+    }
+    if let Some((count, limit)) = lost {
+        crate::room::missing(out, "text box", &format!("sheet {sheet}"), count, limit);
     }
     Ok(())
 }

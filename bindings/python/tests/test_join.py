@@ -1,6 +1,7 @@
 """Small neighbouring passages join within one area. Every block stays cited once, in order."""
 
 import doctwill
+import pytest
 from doctwill._join import join
 from doctwill._native import count_tokens
 from doctwill.agent import AgentDocument
@@ -38,6 +39,45 @@ def test_sections_and_pages_join_and_a_repeated_heading_is_not_repeated():
     assert [c.index for c in parts] == [0, 1]
 
 
+def evenings(kind="normal", text="Pensions for the self-employed."):
+    """A programme in which two evenings have the same title, each below its date."""
+    graph = DocumentGraph("programme.pdf", "d")
+    main = graph.add("heading", "Programme", {"page": 1}, level=1)
+    talk = graph.add("heading", "Evening with a talk", {"page": 1}, main, level=2)
+    graph.add("normal", "Staying well in a loud world.", {"page": 1}, talk)
+    graph.add("heading", "14 October", {"page": 1}, talk, level=3)
+    talk = graph.add("heading", "Evening with a talk", {"page": 1}, main, level=2)
+    graph.add(kind, text, {"page": 1}, talk)
+    return graph
+
+
+def test_a_heading_with_the_same_words_stands_again_behind_another_heading():
+    talk = "## Programme › Evening with a talk"
+    text = f"{talk}\nStaying well in a loud world.\n### 14 October\n{talk}\nPensions for the self-employed."
+    (whole,) = evenings().chunks(400, pack_neighbors=True)
+    assert whole.text == text
+    # The date goes with the evening below it where the text of both does not fit.
+    first, second = evenings().chunks(len(text) - 1, pack_neighbors=True)
+    assert first.text == f"{talk}\nStaying well in a loud world."
+    assert second.text == f"{talk}\n### 14 October\n{talk}\nPensions for the self-employed."
+
+
+def test_a_table_below_a_heading_with_the_same_words_keeps_it():
+    talk, table = "## Programme › Evening with a talk", "| Seat | Price |\n| --- | --- |\n| Hall | 12 |"
+    (shared,) = evenings("table", table).chunks(400, measure=count_tokens, pack_neighbors=True)
+    assert shared.text == f"{talk}\nStaying well in a loud world.\n### 14 October\n{talk}\n{table}"
+    assert shared.text[slice(*shared.places["d:b6"])] == table
+
+
+def test_headings_of_one_section_without_text_stand_below_its_line_once():
+    graph = DocumentGraph("results.pdf", "d")
+    main = graph.add("heading", "Results", {"page": 1}, level=1)
+    for page, name in enumerate(("Juniors", "Seniors", "Veterans"), 1):
+        graph.add("heading", name, {"page": page}, main, level=2)
+    (whole,) = graph.chunks(400, pack_neighbors=True)
+    assert whole.text == "# Results\n## Juniors\n## Seniors\n## Veterans"
+
+
 def test_slides_join_and_records_keep_their_own_passages():
     graph = DocumentGraph("deck.pptx", "d")
     graph.add("text", "Agenda", {"slide": 1})
@@ -47,8 +87,8 @@ def test_slides_join_and_records_keep_their_own_passages():
     graph.add("text", "Costs", {"slide": 3})
     graph.add("text", "Risks", {"slide": 4})
     chunks = list(graph.chunks(500, pack_neighbors=True))
-    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide.
-    assert [c.text for c in chunks] == ["Agenda\nBudget", '{"a": 1}', '{"a": 2}', "Costs\nRisks"]
+    # A slide that says one word joins its neighbour, as a page does; each line keeps its own slide, below an empty line.
+    assert [c.text for c in chunks] == ["Agenda\n\nBudget", '{"a": 1}', '{"a": 2}', "Costs\n\nRisks"]
     assert [s["slide"] for s in chunks[0].sources] == [1, 2]
     assert [s["slide"] for s in chunks[-1].sources] == [3, 4]
 
@@ -63,8 +103,8 @@ def test_passages_of_two_sheets_or_two_drawing_layers_never_join():
     assert [c.text for c in chunks] == ["Notes", "Notes", "Walls", "Doors"]
 
 
-def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces():
-    title = "**Le valvole**"
+@pytest.mark.parametrize("title", ["**Le valvole**", " ".join(["Così si legge nel manuale"] * 12) + ":"])
+def test_a_title_at_the_end_of_a_passage_starts_the_next_one_with_the_text_that_it_announces(title):
     first, second = " ".join(["La pompa lavora."] * 10), " ".join(["La valvola chiude."] * 10)
 
     def texts(size, heads=(None, None), key="page"):
@@ -281,7 +321,7 @@ def test_joining_many_short_slides_does_not_recount_each_prefix():
 
     measure._line_tokens = len
     joined = join(graph, parts, 2000, measure)
-    assert [len(c.block_ids) for c in joined] == [1000, 1000, 1000, 1]
+    assert [len(c.block_ids) for c in joined] == [667, 667, 667, 667, 333]
     assert [s for c in joined for s in c.sources] == [c.sources[0] for c in parts]
     assert all(c.text == "1" and len(c.block_ids) == 1 for c in parts)
     # A custom measure can merge tokens across newlines.
@@ -296,7 +336,7 @@ def test_ingest_joins_short_neighbours_and_keeps_every_source(tmp_path):
     (doc,) = doctwill.ingest(path, chunk_size=200)
     packets = [p for _, p in doc.records()]
     texts = [p["text"] for p in packets]
-    assert texts[0].startswith("Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
+    assert texts[0].startswith("# Pumps\nPump 0 moves water.\nPump 1") and "Pump 5 moves water." in texts[0]
     assert all(t.strip("`\n *") for t in texts)
     assert sum(len(p["evidence"]) for p in packets) == 6 + 40 + 1
     assert all(count_tokens(t) <= 200 for t in texts)

@@ -51,6 +51,12 @@ def _table(table, source, text):
     return result
 
 
+def aside(meta):
+    """The blocks that passages leave out: the number of a slide, and the words of a foot that an earlier slide has said."""
+    lines = meta.get("page_furniture", ())
+    return {n for line in lines for n in range(line.get("start_block", 0), line.get("end_block", 0))}
+
+
 def by_slide(doc):
     """Group the caption, series tables and notes of a chart by its source block range."""
     meta = doc.metadata
@@ -58,25 +64,28 @@ def by_slide(doc):
     ids = meta.get("block_shapes", ())
     tables = {table["start_block"]: (n, table) for n, table in enumerate(doc.tables)}
     slides = defaultdict(list)
-    blocks = doc._compat_blocks(plain=True)
+    blocks, away = doc._compat_blocks(plain=True), aside(meta)
     i = 0
     while i < len(blocks):
-        index, kind, _, source, text = blocks[i]
+        index, kind, level, source, text = blocks[i]
         i += 1
+        if index in away:
+            continue
         if chart := charts.get(index):
             lines = [text]
             while i < len(blocks) and blocks[i][0] < chart["end_block"]:
                 lines.append(blocks[i][-1])
                 i += 1
             reading = Reading("chart", "\n".join(lines), source)
-        elif kind == "table":
+        elif kind == "table" and index in tables:
             number, table = tables[index]
             reading = _table(table, source, text)
             reading.table = number
         else:
+            attributes = {}
             if kind == "heading":
-                text = text.lstrip("#").strip()
-            reading = Reading(kind, text, source)
+                text, attributes["level"] = text.lstrip("#").strip(), level
+            reading = Reading(kind, text, source, attributes)
         reading.index = index
         if index < len(ids):
             reading.shape = ids[index]

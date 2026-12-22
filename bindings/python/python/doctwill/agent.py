@@ -11,7 +11,7 @@ from pathlib import Path
 from ._beside import apart
 from ._convert import MIN_SIZE, _least
 from ._index import _TABLE as _TABLES
-from ._index import project
+from ._index import FIGURES, headed, project, unsigned
 from ._native import Loader, _fits_bytes, _formula_text, _json, _json_within, _value_text, cad_lettering
 from ._units import _whole
 from .layers import ChunkPacket
@@ -79,9 +79,8 @@ def _halves(text, pieces):
 def _heading(packet):
     """Where a packet's text starts after the heading line that names its place, which is no lettering."""
     text = packet["text"]
-    path = packet.get("context") or []
     first = text.split("\n", 1)[0]
-    return len(first) + 1 if path and (first == " › ".join(path) or first in path) else 0
+    return len(first) + 1 if headed(packet, first) else 0
 
 
 def _piece(text, body, at, cut):
@@ -192,6 +191,35 @@ def _short(fields, omitted, path=""):
     return out
 
 
+def _cells_in(cells, rows, columns, most):
+    """The cells that begin in these rows, from the first to the last one, and stand in these ranges of columns or
+    reach into them. None where they are more than `most`."""
+
+    def place(cell):
+        return cell["row"], cell["column"]
+
+    first, last = rows
+    if columns is None:
+        start = bisect_left(cells, (first, 0), key=place)
+        end = bisect_left(cells, (last + 1, 0), start, key=place)
+        return cells[start:end] if end - start <= most else None
+    if last - first >= most:
+        # A passage of some columns leaves out the rows without a value there.
+        return None
+    found, end = [], 0
+    for row in range(first, last + 1):
+        for left, right in columns:
+            start = bisect_left(cells, (row, left), end, key=place)
+            if start > end:
+                before = cells[start - 1]
+                start -= before["row"] == row and before["column"] + before["colspan"] > left
+            end = bisect_right(cells, (row, right), start, key=place)
+            if len(found) + end - start > most:
+                return None
+            found += cells[start:end]
+    return found
+
+
 def _without_cells(packet):
     """The same without the cells of a table whose rows the text shows. They only use the room that is left."""
     data = packet.get("data", {})
@@ -206,12 +234,12 @@ def _table_numbers(chunk):
 
 
 def _lead(nodes, chunk):
-    """The block that places a passage in the outline: its table, where the text beside it shares the passage, else its
-    first block that is not the header or footer of a Word document, which has no place there, or its first block when
-    it holds nothing else."""
+    """The block that places a passage in the outline: its table or chart, where the text beside it shares the
+    passage, else its first block that is not the header or footer of a Word document, which has no place there,
+    or its first block when it holds nothing else."""
     blocks = [nodes[key] for key in chunk.block_ids]
     if chunk.places:
-        return next(b for b in blocks if b.kind == "table")
+        return next(b for b in blocks if b.kind in FIGURES)
     return next((b for b in blocks if b.kind not in {"header", "footer"}), blocks[0])
 
 
@@ -480,7 +508,8 @@ class AgentDocument:
             ),
         }
 
-    def _packet(self, chunk, number):
+    def _packet(self, chunk, number, most=None):
+        """The packet of a passage. With `most`, it never has room for more cells of a table than that."""
         b = _lead(self._nodes, chunk)
         path = []
         parent = b.parent
@@ -572,9 +601,15 @@ class AgentDocument:
                 if chunk.rows:
                     first, last = data["rows"] = list(chunk.rows)
                     if table["merges"] or last - first + 1 == table["rows"]:
-                        cells = self._table_cells(table_index) or ()
-                        start = bisect_left(cells, first, key=lambda cell: cell["row"])
-                        data["cells"] = cells[start : bisect_right(cells, last, key=lambda cell: cell["row"])]
+                        # Each cell takes at least a letter and the space before it. Of a row in several
+                        # passages, one can show less than that.
+                        shown = len(text) // 2
+                        cells = self._table_cells(table_index) or []
+                        cells = _cells_in(
+                            cells, chunk.rows, chunk.columns, shown if most is None else min(shown, most)
+                        )
+                        if cells is not None:
+                            data["cells"] = cells
                 elif coords := {
                     (int(m[1]), int(m[2])) for m in re.finditer(r"R(\d+)C(\d+)(?::R\d+C\d+)?=", chunk.text)
                 }:
@@ -638,7 +673,7 @@ class AgentDocument:
         # exactly. Keep each block with its location and repeat the shared heading.
         if len(block_ids) > 1 and item["category"] in {"prose", "drawing"}:
             blocks = [self._nodes[key] for key in block_ids]
-            texts = _halves(item["text"], [b.text for b in blocks])
+            texts = _halves(item["text"], [b.line for b in blocks])
             if texts and all(_category(b.kind) == item["category"] for b in blocks):
                 mid = len(blocks) // 2
                 parts = [slice(None, mid), slice(mid, None)]
@@ -761,6 +796,9 @@ class AgentDocument:
             )
         max_size = _least(max_size, "max_size", 4096, 3 * MIN_SIZE, what="the most that a packet measures")
         text_budget = min(max_size // 3, max_text_size if max_text_size is not None else max_size // 3)
+        # The names of its fields alone take more than ten letters or tokens of each cell.
+        known = measure is len or getattr(measure, "_counter", None) is not None
+        most = max_size // 10 if known else None
         # Where the next piece of each lettering block cut over several packets starts, and the last one.
         cuts = {}
         for i, chunk in enumerate(
@@ -777,7 +815,7 @@ class AgentDocument:
         ):
             if category and _category(_lead(self._nodes, chunk).kind) != category:
                 continue
-            item = self._packet(chunk, i)
+            item = self._packet(chunk, i, most)
             # A cell address is a citation, not a term describing the subject.
             # Keep it on the same packet without making every column a search term.
             if item["kind"] == "row" and "part" not in chunk.sources[0]:
@@ -802,7 +840,7 @@ class AgentDocument:
                 else:
                     packets = (packet,)
                 for ready in packets:
-                    ready = ChunkPacket(ready, text_budget, titled=titled)
+                    ready = ChunkPacket(ready, text_budget, titled=titled, headings=self.graph._headings)
                     yield self._lettered(ready, chunk, max_size, measure, cuts)
 
     def _lettered(self, packet, chunk, budget, measure, cuts):
@@ -936,6 +974,7 @@ class AgentDocument:
                 linked = labels[0] + " · " + index
                 if measure(linked) <= text_budget:
                     index = linked
+        index = unsigned(index, self.graph._headings)
         plain = project(packet, index)
         # Spacing can cost a tokenizer more than the marks it replaces. The view must fit the same
         # budget, and the packet takes the original text before it gives up any context.

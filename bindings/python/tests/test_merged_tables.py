@@ -84,14 +84,17 @@ def test_line_breaks_keep_words_apart(tmp_path):
     assert any("| North region | 12 | a<br>b |" in passage["text"] for passage in doc.passages(400))
 
 
-def test_covered_expansion_respects_limits(tmp_path):
+def test_an_area_past_the_limit_is_left_out_of_the_table(tmp_path):
     xlsxwriter = pytest.importorskip("xlsxwriter")
     path = tmp_path / "large.xlsx"
     with xlsxwriter.Workbook(path) as book:
         sheet = book.add_worksheet()
         sheet.merge_range("A1:F30", "Activity")
-    with pytest.raises(doctwill.LimitError, match="max_cells"):
-        doctwill.load(path, max_cells=100, include_table_cells=True)
+    doc = doctwill.load(path, include_table_cells=True)
+    assert [(m["rowspan"], m["colspan"]) for m in doc.tables[0]["merges"]] == [(30, 6)] and not doc.warnings
+    doc = doctwill.load(path, max_cells=100, include_table_cells=True)
+    assert "Activity" in doc.content and not doc.tables[0]["merges"]
+    assert doc.warnings == ["The tables show a merged area as single cells: max_cells (100) is reached."]
 
 
 def test_replay_long_merged_value_repeats_range():
@@ -146,6 +149,7 @@ def test_empty_worksheet_ranges_are_metadata_only(tmp_path):
         sheet.merge_range("B5:F7", "", book.add_format({"border": 1}))
         sheet.merge_range("A10:B11", "Do not include")
         sheet.set_row(9, None, None, {"hidden": True})
+        sheet.set_row(10, None, None, {"hidden": True})
     doc = doctwill.load(path, include_table_cells=True)
     assert doc.metadata["worksheet_merges"] == {"Plan": ["B5:F7"]}
     assert len(doc.tables) == 1 and doc.tables[0]["range"] == "A1:A1"

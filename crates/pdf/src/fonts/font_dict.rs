@@ -22,6 +22,8 @@ pub(crate) struct NamedGlyphs {
     /// It has none: text recognition puts such a font under a scan.
     pub(crate) none: bool,
     pub(crate) monospace: bool,
+    /// They are the signs of this font of Office.
+    pub(crate) signs: Option<super::symbol_fonts::Font>,
 }
 
 const MONOSPACE_NAMES: [&str; 17] = [
@@ -619,6 +621,8 @@ pub struct FontInfo {
     /// is called per glyph and otherwise re-strips the subset prefix and
     /// re-scans a 15-name table every time.
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
+    /// See [`FontInfo::usual_blank`].
+    blank_memo: std::sync::OnceLock<Option<f32>>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2203,6 +2207,7 @@ impl FontInfo {
             italic_memo: std::sync::OnceLock::new(),
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
+            blank_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -4559,7 +4564,13 @@ impl FontInfo {
                 None => return 250.0,
             }
         };
-        let w = self.get_glyph_width(code);
+        // Modified by DocTwill: a list of widths that begins behind the blank says
+        // nothing about it, and the width for codes without one is that of a letter.
+        let listed = self
+            .listed_width(code)
+            .or_else(|| self.get_standard_font_width(code))
+            .or_else(|| *self.blank_memo.get_or_init(|| self.usual_blank()));
+        let w = listed.unwrap_or(self.default_width);
         // Many simple subset fonts (notably shaped Arabic from Chrome /
         // browser print) omit a glyph for code 0x20 entirely, so this returns
         // ~0. A zero width collapses the threshold to 0, so *every* inter-glyph
@@ -4572,6 +4583,34 @@ impl FontInfo {
         } else {
             w
         }
+    }
+
+    /// The width that a simple font lists for a code.
+    fn listed_width(&self, code: u16) -> Option<f32> {
+        let at = usize::from(code).checked_sub(self.first_char? as usize)?;
+        self.widths.as_ref()?.get(at).copied()
+    }
+
+    /// The blank of a font that does not state its width. A typeface makes it half
+    /// as wide as its small letters or its digits, and 0.4 as wide as its capitals:
+    /// 0.53, 0.50 and 0.41 in the middle of 11,600 fonts that state both. Where all
+    /// letters are equally wide, the blank is too.
+    fn usual_blank(&self) -> Option<f32> {
+        let table = self.get_byte_to_char_table();
+        let of = |kind: fn(&char) -> bool, share: f32| {
+            let listed = |(code, c)| {
+                self.listed_width(code as u16)
+                    .filter(|w| kind(c) && *w > 0.0)
+            };
+            let widths: Vec<f32> = table.iter().enumerate().filter_map(listed).collect();
+            let mean = widths.iter().sum::<f32>() / widths.len() as f32;
+            let equal = widths.len() > 2 && widths.iter().all(|w| (w - mean).abs() < 1.0);
+            let share = if equal { 1.0 } else { share };
+            (!widths.is_empty()).then(|| (mean * share).clamp(200.0, 600.0))
+        };
+        of(char::is_ascii_lowercase, 0.5)
+            .or_else(|| of(char::is_ascii_uppercase, 0.4))
+            .or_else(|| of(char::is_ascii_digit, 0.5))
     }
 
     /// Map a Glyph ID (GID) to a standard PostScript glyph name.
@@ -4943,7 +4982,8 @@ impl FontInfo {
         let result = self
             .char_to_unicode_uncached(char_code, width)
             .or_else(|| self.blank_for_width(char_code, width))
-            .map(|s| normalize_cjk_radical_forms(&s));
+            .map(|s| normalize_cjk_radical_forms(&s))
+            .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
             memo.insert(key, result.clone());
         }
@@ -4959,6 +4999,41 @@ impl FontInfo {
     ) -> Option<super::known_texts::GlyphText> {
         let ask = || self.text_for_width(char_code, width);
         self.known_texts.text(char_code, width, ask)
+    }
+
+    /// Added by DocTwill: the sign that a symbol font draws where the file names only its
+    /// code in the font, U+F0B7 for the bullet of Symbol. A font without letters draws none
+    /// where the file has a letter either: an "o" of Wingdings is the key of an empty box.
+    fn sign_drawn(&self, code: u32, text: String) -> String {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return text;
+        };
+        let private = super::symbol_fonts::is_code(c);
+        if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
+            return text;
+        }
+        let Some(font) = self.named_glyphs().signs else {
+            return text;
+        };
+        let key = if private {
+            Some(u32::from(c) - 0xF000)
+        } else if font.signs_only() {
+            // The letter is the one that an encoding for letters has for the byte.
+            let byte = u8::try_from(code).ok().filter(|_| self.subtype != "Type0");
+            let letters = ["WinAnsiEncoding", "MacRomanEncoding", "StandardEncoding"];
+            let own = |byte: &u8| {
+                let of = |name| standard_encoding_lookup(name, *byte);
+                letters.into_iter().filter_map(of).any(|own| own == text)
+            };
+            // A point and a cross are also what such a font can draw.
+            let key = (!matches!(c, '·' | '×' | '+')).then_some(u32::from(c));
+            byte.filter(own).map(u32::from).or(key)
+        } else {
+            None
+        };
+        let sign = key.and_then(|key| font.sign(key));
+        sign.map_or(text, String::from)
     }
 
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
@@ -5319,6 +5394,7 @@ impl FontInfo {
             NamedGlyphs {
                 none: has(&"GLYPHLESS"),
                 monospace: MONOSPACE_NAMES.iter().any(has),
+                signs: super::symbol_fonts::Font::in_pdf(&self.base_font),
             }
         })
     }
@@ -5915,7 +5991,7 @@ fn symbol_encoding_lookup(code: u8) -> Option<char> {
 /// # References
 ///
 /// - PDF 32000-1:2008, Appendix D.5 - ZapfDingbats Encoding
-fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
+pub(super) fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
     match code {
         0x20 => Some(' '), // space
         0x21 => Some('✁'), // scissors
@@ -6001,22 +6077,25 @@ fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
         0x6A => Some('❊'), // eight teardrop-spoked propeller asterisk
         0x6B => Some('❋'), // heavy eight teardrop-spoked propeller asterisk
 
-        // Arrows
-        0x6C => Some('●'), // black circle
-        0x6D => Some('○'), // white circle
-        0x6E => Some('❍'), // shadowed white circle
-        0x6F => Some('■'), // black square
-        0x70 => Some('□'), // white square
-        0x71 => Some('▢'), // white square with rounded corners
-        0x72 => Some('▣'), // white square containing black small square
-        0x73 => Some('▤'), // square with horizontal fill
-        0x74 => Some('▥'), // square with vertical fill
-        0x75 => Some('▦'), // square with orthogonal crosshatch fill
-        0x76 => Some('▧'), // square with upper left to lower right fill
-        0x77 => Some('▨'), // square with upper right to lower left fill
-        0x78 => Some('▩'), // square with diagonal crosshatch fill
-        0x79 => Some('▪'), // black small square
-        0x7A => Some('▫'), // white small square
+        // Shapes, with the names that Adobe gives to their glyphs.
+        0x6C => Some('●'),                                            // a71
+        0x6D => Some('❍'),                                            // a72
+        0x6E => Some('■'),                                            // a73
+        0x6F..=0x72 => char::from_u32(0x274F + (code as u32 - 0x6F)), // ❏ ❒  a74 a203 a75 a204
+        0x73 => Some('▲'),                                            // a76
+        0x74 => Some('▼'),                                            // a77
+        0x75 => Some('◆'),                                            // a78
+        0x76 => Some('❖'),                                            // a79
+        0x77 => Some('◗'),                                            // a81
+        0x78..=0x7E => char::from_u32(0x2758 + (code as u32 - 0x78)), // ❘ ❞  a82 … a100
+
+        // Brackets, then ornaments and the suits of cards.
+        0x80..=0x8D => char::from_u32(0x2768 + (code as u32 - 0x80)), // ❨ ❵  a89 … a96
+        0xA1..=0xA7 => char::from_u32(0x2761 + (code as u32 - 0xA1)), // ❡ ❧  a101 … a108
+        0xA8 => Some('♣'),                                            // a112
+        0xA9 => Some('♦'),                                            // a111
+        0xAA => Some('♥'),                                            // a110
+        0xAB => Some('♠'),                                            // a109
 
         // Circled digits (Annex D.6, octal 254–323), previously dropped. Codes
         // are the spec's octal CODE in hex; each range is contiguous in Unicode.
