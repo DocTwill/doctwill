@@ -101,18 +101,23 @@ class _Titles:
         return self.lines
 
     def name(self):
-        """Take the titles so far for those of the whole table, because the names of its columns follow."""
-        self.whole, self.group = [*self.whole, *self.group], []
+        """Take the titles so far for those of the whole table, because the names of its columns follow. What fits in
+        half of the room stands above every group, so that a passage has them all at its start or not at all."""
+        self.whole, self.group = self._fit([*self.whole, *self.group], self.room // 2), []
 
     def _kept(self):
+        left = self.room - sum(map(self.measure, self.whole))
+        return "".join([*self.whole, *self._fit(self.group, left)])
+
+    def _fit(self, lines, room):
         """The nearest titles that fit in the room."""
-        kept, left = [], self.room
-        for line in reversed([*self.whole, *self.group]):
-            left -= self.measure(line)
-            if left < 0:
+        kept = []
+        for line in reversed(lines):
+            room -= self.measure(line)
+            if room < 0:
                 break
             kept.append(line)
-        return "".join(reversed(kept))
+        return kept[::-1]
 
 
 def _with_column_groups(records, prefix, limit, measure):
@@ -187,7 +192,7 @@ def _pack_cells(cells, heading, limit, measure, width=0):
     from .layout import _split
 
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 4 else ""
-    titles = _Titles(width, limit // 3, measure)
+    titles = _Titles(width, limit // 2, measure)
     pending = ""
     last_row = None
     for row, column, height, span, value in cells:
@@ -236,7 +241,7 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
     labels = {} if labels is None else labels
     head = []
     groups = {}
-    titles = _Titles(width, limit // 3, measure)
+    titles = _Titles(width, limit // 2, measure)
     compact = False
     line_room = min(limit, UNIT) if tiered else limit
     prefix = heading + "\n" if heading and measure(heading + "\n") <= limit // 3 else ""
@@ -290,14 +295,26 @@ def _labeled_rows(cells, depth, heading, limit, measure, labels=None, *, tiered=
             field = (label + " " if label else "") + ref
             joined = path[-1] + " " + ref if compact and parent and parent == path[:-1] else field
             parent = path[:-1]
-            if pending and measure(pending + " | " + joined + value) <= line_room:
-                pending += " | " + joined + value
+            longer = f"{pending} | {joined}{value}"
+            # The titles above a line are said once in a passage, so they take nothing from the length of a line.
+            own = longer.replace(above, "", 1) if above else longer
+            if pending and measure(own) <= line_room and (not above or measure(longer) <= limit):
+                pending = longer
                 continue
             if pending:
                 yield pending
                 pending = ""
             scope = identity if idx else group
-            candidates = [prefix + scope + field, scope + field, prefix + field, field, scope + ref, ref]
+            label_only = scope.removeprefix(above) + field
+            candidates = [
+                prefix + scope + field,
+                scope + field,
+                label_only,
+                prefix + field,
+                field,
+                scope + ref,
+                ref,
+            ]
             fit = next((t for t in candidates if measure(t + value) <= limit), None)
             if fit is not None:
                 pending = fit + value

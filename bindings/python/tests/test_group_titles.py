@@ -145,12 +145,66 @@ def test_a_title_above_the_names_is_that_of_the_whole_table(tmp_path):
     groups = [group(n, 14) for n in range(2)]
     above = ["All yards of the northern coast", "in crowns of the year 1931"]
     path = pdf(tmp_path / "a.pdf", groups, above)
-    for size in (4096, 400):
+    for size in (4096, 500):
         passages, index, excerpts = texts(path, size)
         check(groups, passages, index, excerpts)
         for text in [*passages, *index, *excerpts]:
             assert -1 < text.find(above[0]) < text.find(above[1]) < text.index("part "), text
             assert all(text.count(title) == 1 for title in above), text
+
+
+def test_titles_without_room_do_not_come_back_inside_a_passage(tmp_path):
+    """Long titles do not all fit above the rows of a small passage. The same ones stand above every group."""
+    above = ["All yards of the northern coast and the islands before it", "in crowns of the year 1931"]
+    groups = [group(n, 5) for n in range(5)]
+    groups[1][0][0] += " that lie between the river and the old road to the harbour"
+    path = pdf(tmp_path / "a.pdf", groups, above)
+    for size in range(240, 700, 20):
+        for kind in texts(path, size):
+            for text in kind:
+                assert all(
+                    text.count(title) <= 1 for title in [*above, *(t for own, _ in groups for t in own)]
+                ), text
+                first = text.find("part ")
+                assert all(text.find(title) < first for title in above), (size, text)
+
+
+def test_a_row_is_not_cut_for_the_titles_above_it(tmp_path):
+    """Titles above the names give the table a header of several rows, whose lines are kept short. The titles, which a
+    passage says once, take nothing from that length."""
+    above = [
+        "All yards of the northern coast and of the islands before it",
+        "in crowns of the year 1931, without the toll",
+    ]
+    groups = [group(n, 8, 2) for n in range(3)]
+    for titles, body in groups:
+        titles[:] = [title + " and compared with the books of the year before" for title in titles]
+        for row in body:
+            row[1] += " tons of coal, of which one half came by the river"
+    passages, _, excerpts = texts(pdf(tmp_path / "a.pdf", groups, above))
+    for item, weight, price in (row for _, body in groups for row in body):
+        line = rf"^Item R\d+C1={item} \| Weight R\d+C2={weight} \| Price R\d+C3={price}$"
+        for kind in (passages, excerpts):
+            assert any(re.search(line, text, re.MULTILINE) for text in kind), (item, kind)
+
+
+def test_a_long_value_keeps_the_label_of_its_row_where_the_title_has_no_room():
+    title, note = (
+        "Stocks of the northern depots, " + "counted twice " * 4,
+        "fair weather and a dry store " * 6,
+    )
+    table = [
+        "<table>",
+        "<tr><th>Item</th><th>Part</th><th>Note</th></tr>",
+        f'<tr><td colspan="3">{title.strip()}</td></tr>',
+        '<tr><td rowspan="2">Pump</td><td>axle</td><td>none</td></tr>',
+        f"<tr><td>valve</td><td>{note.strip()}</td></tr>",
+        "</table>",
+    ]
+    passages = doctwill.split_table_text(
+        "\n".join(table), max_size=260, measure=len, split_text=lambda text: [text]
+    )
+    assert any(f"Pump\nNote R4C3={note.strip()}" in text for text in passages), passages
 
 
 def test_a_title_right_below_the_names_names_its_own_group_only():
