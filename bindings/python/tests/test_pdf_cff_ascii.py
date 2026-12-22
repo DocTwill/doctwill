@@ -52,10 +52,11 @@ def index(items):
     offsets = [1]
     for item in items:
         offsets.append(offsets[-1] + len(item))
+    size = 2 if offsets[-1] < 1 << 16 else 4
     return (
         len(items).to_bytes(2, "big")
-        + b"\x02"
-        + b"".join(o.to_bytes(2, "big") for o in offsets)
+        + bytes([size])
+        + b"".join(o.to_bytes(size, "big") for o in offsets)
         + b"".join(items)
     )
 
