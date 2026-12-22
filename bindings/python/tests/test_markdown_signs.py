@@ -7,6 +7,8 @@ import re
 
 import doctwill
 import pytest
+import test_opendocument as ods
+import test_raised_text as raised
 from test_ocr_objects import opendocument
 from test_office_text import paragraph, run, table, word
 from test_plain_passages import mail, named, passages
@@ -112,3 +114,53 @@ def test_an_item_of_a_list_does_not_end_bold_text():
         doctwill.load_bytes("memo.docx", word(paragraph(text))).content
         == "**First line  \n1\\. one  \n\\- two**"
     )
+
+
+# In a workbook the tags of raised text are ours, and a tag that somebody typed is a text like any other.
+RAISED = [
+    ["Area", "Sign"],
+    ["10^3^", "&lt;sup>2&lt;/sup>"],
+    ["^1^ *a* &lt;sup>4&lt;/sup>", r"C:\*.* and \&lt;sub>5&lt;/sub>"],
+]
+BOX = "Not 10^3^ but &lt;sup>2&lt;/sup> or *b*"
+
+
+def sheet():
+    box = f"<draw:frame><draw:text-box>{ods.p(raised.spans(BOX))}</draw:text-box></draw:frame>"
+    rows = (ods.row(*map(raised.spans, row)) for row in RAISED)
+    return ods.package("ods", ods.table(ods.tag("shapes", box), *rows, name="Plan"), raised.OPEN_STYLES)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"), [("a.xlsx", lambda: raised.xlsx(RAISED)), ("a.ods", sheet)], ids=["xlsx", "ods"]
+)
+def test_a_workbook_tells_raised_text_from_a_tag_that_somebody_typed(name, make):
+    data, box = make(), name == "a.ods"
+    doc = doctwill.load_bytes(name, data, include_table_cells=True)
+    lines = [
+        r"| 10<sup>3</sup> | \<sup>2\</sup> |",
+        r"| <sup>1</sup> \*a\* \<sup>4\</sup> | C:\\\*.\* and \\\<sub>5\</sub> |",
+        *(["", r"Not 10<sup>3</sup> but \<sup>2\</sup> or \*b\*"] if box else []),
+    ]
+    assert doc.content.splitlines()[-len(lines) :] == lines
+    cells = ["10³", "<sup>2</sup>", "¹ *a* <sup>4</sup>", r"C:\*.* and \<sub>5</sub>"]
+    assert [cell["text"] for cell in doc.tables[0]["cells"]][2:] == cells
+
+    text = doctwill.convert(named(name, data), to="text")
+    assert "{}\t{}\n{}\t{}".format(*cells) in text
+    page = doctwill.convert(named(name, data), to="html")
+    assert "<td>10<sup>3</sup></td><td>&lt;sup&gt;2&lt;/sup&gt;</td>" in page
+    assert "<td><sup>1</sup> *a* &lt;sup&gt;4&lt;/sup&gt;</td>" in page
+    assert r"<td>C:\*.* and \&lt;sub&gt;5&lt;/sub&gt;</td>" in page
+    if box:
+        assert "\nNot 10³ but <sup>2</sup> or *b*\n" in text
+        assert "<p>Not 10<sup>3</sup> but &lt;sup&gt;2&lt;/sup&gt; or *b*</p>" in page
+
+    [passage] = passages(name, data, 4096)
+    told = passage["text"].replace(" | ", ": ")
+    for line in (
+        "10<sup>3</sup>: <sup>2</sup>",
+        r"<sup>1</sup> *a* <sup>4</sup>: C:\*.* and \<sub>5</sub>",
+        *(["Not 10<sup>3</sup> but <sup>2</sup> or *b*"] if box else []),
+    ):
+        assert line in told

@@ -1246,6 +1246,25 @@ mod tests {
             pipe_unescape(field, Marks::None),
             "a | b &lt;c\ne * \\ C:\\d <br>"
         );
+        // In a workbook a tag stands for raised text, and one behind a backslash for itself.
+        for marks in [Marks::Scripts, Marks::EscapedScripts] {
+            assert_eq!(
+                pipe_text(r"10<sup>3</sup> \<sup>2\</sup> \\<sup>4</sup> \*", marks),
+                "10\u{fdd2}3\u{fdd3} <sup>2</sup> \\\u{fdd2}4\u{fdd3} *"
+            );
+            assert_eq!(
+                html_text("10<sup>3</sup> &lt;sup>2&lt;/sup> \\*", marks),
+                "10\u{fdd2}3\u{fdd3} <sup>2</sup> \\*"
+            );
+        }
+        // The backslashes of a cell are taken off once, whatever the text before the table has.
+        for marks in [Marks::None, Marks::Escapes] {
+            let text = pipe_text(r"C:\\\* <sup>2</sup>", marks);
+            assert_eq!(
+                cell_spans(text, marks),
+                vec![Span::Text(r"C:\* <sup>2</sup>".into())]
+            );
+        }
         assert!(is_separator("| --- | :---: |"));
         assert_eq!(picture_size("[Image 640 × 480]"), Some((640, 480)));
         let mut items = Vec::new();

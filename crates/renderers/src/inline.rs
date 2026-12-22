@@ -741,6 +741,23 @@ mod tests {
                 Span::Text("<br> <sup>".into())
             ]
         );
+        // Behind a backslash stands a sign or a tag of the file.
+        assert_eq!(
+            spans(
+                r"\*x\* m<sup>2</sup> \<sup>3\</sup> \\<sup>4</sup>",
+                Marks::EscapedScripts
+            ),
+            vec![
+                Span::Text("*x* m".into()),
+                raised("2"),
+                Span::Text(r" <sup>3</sup> \".into()),
+                raised("4"),
+            ]
+        );
+        assert_eq!(
+            spans(r"\*x\* <sup>2</sup>", Marks::Escapes),
+            vec![Span::Text("*x* <sup>2</sup>".into())]
+        );
         assert_eq!(
             spans("a&lt;", Marks::Markdown),
             vec![Span::Text("a<".into())]
