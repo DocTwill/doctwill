@@ -788,6 +788,84 @@ def test_raised_text_in_the_title_of_a_slide(tmp_path):
     assert doctwill.load(path).content == "## Results of the year"
 
 
+def diagram(*points):
+    """The data of a SmartArt drawing. Each point has the number of the one above it, or `top`."""
+    space = 'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"'
+    words = '<dgm:pt modelId="{}"><dgm:t><a:bodyPr/><a:p>{}</a:p></dgm:t></dgm:pt>'.format
+    link = '<dgm:cxn modelId="{}" srcId="{}" destId="{}" srcOrd="{}" destOrd="0"/>'.format
+    rows = "".join(words(n, drawn(text)) for n, (_, text) in enumerate(points))
+    links = "".join(link(100 + n, above, n, n) for n, (above, _) in enumerate(points))
+    return (
+        f'<dgm:dataModel {space} xmlns:a="{office.DRAWING}"><dgm:ptLst><dgm:pt modelId="top" type="doc"/>{rows}'
+        f"</dgm:ptLst><dgm:cxnLst>{links}</dgm:cxnLst></dgm:dataModel>"
+    )
+
+
+DIAGRAM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+GRAPHIC = (
+    f'<a:graphic xmlns:a="{office.DRAWING}"><a:graphicData uri="{DIAGRAM}">'
+    f'<dgm:relIds xmlns:dgm="{DIAGRAM}" r:dm="data"/></a:graphicData></a:graphic>'
+)
+
+
+def slide_diagram(points):
+    frame = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Flow"/><p:cNvGraphicFramePr/><p:nvPr/>'
+        f"</p:nvGraphicFramePr><p:xfrm/>{GRAPHIC}</p:graphicFrame>"
+    )
+    space = f'xmlns:p="{office.SLIDES}" xmlns:a="{office.DRAWING}" xmlns:r="{office.OFFICE}"'
+    main, slide = "ppt/presentation.xml", "ppt/slides/slide1.xml"
+    files = {
+        main: f'<p:presentation {space}><p:sldIdLst><p:sldId id="256" r:id="s"/></p:sldIdLst></p:presentation>',
+        slide: f"<p:sld {space}><p:cSld><p:spTree>{frame}</p:spTree></p:cSld></p:sld>",
+        "ppt/diagrams/data1.xml": diagram(*points),
+    }
+    links = {
+        main: [("s", "slide", "slides/slide1.xml")],
+        slide: [("data", "diagramData", "../diagrams/data1.xml")],
+    }
+    return "a.pptx", office.package(main, "presentationml.presentation", files, links)
+
+
+def word_diagram(points):
+    space = f'xmlns:w="{office.WORD}" xmlns:r="{office.OFFICE}"'
+    inline = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    body = (
+        f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{inline}"><wp:extent cx="9" cy="9"/>'
+        f'<wp:docPr id="1" name="Flow"/>{GRAPHIC}</wp:inline></w:drawing></w:r></w:p>'
+    )
+    main = "word/document.xml"
+    files = {
+        main: f"<w:document {space}><w:body>{body}</w:body></w:document>",
+        "word/diagrams/data1.xml": diagram(*points),
+    }
+    links = {main: [("data", "diagramData", "diagrams/data1.xml")]}
+    return "a.docx", office.package(main, "wordprocessingml.document", files, links)
+
+
+@pytest.mark.parametrize("make", [slide_diagram, word_diagram])
+@pytest.mark.parametrize("above", ["top", 0])
+def test_raised_text_in_a_diagram(make, above, tmp_path):
+    name, data = make(
+        [
+            ("top", "D = 5.81 × 10^-6^"),
+            (above, "Fe(OH)~3~ on the 2^nd^ day"),
+            ("top", "^small print^"),
+        ]
+    )
+    path = tmp_path / name
+    path.write_bytes(data)
+    content = doctwill.load(path).content
+    # Slides show the points below others as a list.
+    assert ("\n  - Fe(OH)" in content) == (name == "a.pptx" and above == 0)
+    lines = [line.lstrip("- ") for line in content.split("\n") if line]
+    assert lines == ["D = 5.81 × 10<sup>-6</sup>", "Fe(OH)<sub>3</sub> on the 2nd day", "small print"]
+    [result] = doctwill.ingest(path)
+    texts = "\n".join(packet["index_text"] or packet["text"] for packet in result.chunks)
+    assert "10^-6" in texts and "Fe(OH)3 on the 2nd day" in texts and "<su" not in texts
+    assert "10⁻⁶" in doctwill.convert(path, to="text")
+
+
 NOTES = ["Dose of 10^3^ mg/m^2^", "At 56^(a)^ of CO~2~", "On the 7^th^ day"]
 SPOKEN = "Dose of 10<sup>3</sup> mg/m<sup>2</sup>\nAt 56<sup>(a)</sup> of CO<sub>2</sub>\nOn the 7th day"
 
