@@ -1,0 +1,127 @@
+"""A font that only numbers its glyphs. The order of the glyphs tells the letters, and their forms must prove it."""
+
+import random
+from struct import pack
+
+import doctwill
+import pytest
+from test_pdf_characters import stream
+from test_pdf_mapping import page
+
+TEXT = "The quick brown fox jumps over the lazy dog"
+
+
+def measures(table):
+    parts = table.split()
+    return {c: tuple(map(int, parts[at + 1 : at + 4])) for at, c in enumerate(parts) if at % 4 == 0}
+
+
+# The width, the lower and the upper edge of letters in Liberation Sans, in
+# thousandths of the em.
+LETTERS = measures("""
+T 611 0 688 a 556 -10 538 b 556 -10 725 c 500 -10 538 d 556 -10 725 e 556 -10 538 f 278 0 724 g 556 -208 537
+h 556 0 725 i 222 0 725 j 222 -208 725 k 500 0 725 l 222 0 725 m 833 0 538 n 556 0 538 o 556 -10 538 p 556 -208 538
+q 556 -208 538 r 333 0 538 s 500 -10 537 t 278 -8 646 u 556 -10 528 v 500 0 528 w 722 0 528 x 500 0 528
+y 500 -208 528 z 500 0 528
+""")
+
+
+def drawn(c):
+    """A letter as a box with its edges."""
+    width, low, high = LETTERS[c]
+    return width, [[(40, low), (40, high), (width - 40, high), (width - 40, low)]]
+
+
+def shown(words, codes, size=2):
+    """Show words with a gap between them."""
+    return b"[<%s>] TJ" % b"> -300 <".join(
+        b"".join(b"%0*x" % (size, codes[c]) for c in w) for w in words.split()
+    )
+
+
+def read(path, font, operators, more):
+    doc = doctwill.load(page(path, font, operators, more))
+    # A line alone on its page can be taken for a heading.
+    return " ".join(doc.content.removeprefix("# ").split()), doc.warnings
+
+
+def names_of(words, form):
+    """The bytes of the letters, and the name of each one by its number."""
+    letters = sorted(set(words) - {" "})
+    return {c: 65 + at for at, c in enumerate(letters)}, [form % ord(c) for c in letters]
+
+
+def by_name(words, names):
+    """The bytes from 65 on, their names and their widths."""
+    widths = b" ".join(b"%d" % drawn(c)[0] for c in sorted(set(words) - {" "}))
+    entries = b"/Encoding<</Type/Encoding/Differences[65/%s]>>/FirstChar 65/LastChar %d/Widths[%s]"
+    return entries % (b"/".join(names), 64 + len(names), widths)
+
+
+def type3(words, names):
+    """A Type 3 font. Each drawing begins with the width and the box of the glyph."""
+    letters = sorted(set(words) - {" "})
+    boxes = [(drawn(c)[0], *LETTERS[c][1:]) for c in letters]
+    drawings = {
+        at: stream(b"%d 0 0 %d %d %d d1 0 %d %d %d re f" % (w, low, w, high, low, w, high - low))
+        for at, (w, low, high) in enumerate(boxes, 20)
+    }
+    procedures = b"".join(b"/%s %d 0 R" % (name, at) for at, name in enumerate(names, 20))
+    font = b"/Subtype/Type3/FontBBox[0 -250 1000 1000]/FontMatrix[.001 0 0 .001 0 0]/Resources<<>>"
+    return font + b"/CharProcs<<%s>>" % procedures + by_name(words, names), drawings
+
+
+def cff(words, names):
+    """A font with a Type 1C program that has the letters in the order of their names."""
+
+    def index(*items):
+        ends = [1 + sum(map(len, items[:at])) for at in range(len(items) + 1)]
+        return pack(">HB", len(items), 2) + b"".join(pack(">H", end) for end in ends) + b"".join(items)
+
+    def drawing(lines):
+        # One move, and a line to each of the other points.
+        out, pen = b"", (0, 0)
+        for x, y in lines[0]:
+            out += pack(">BhBhB", 28, x - pen[0], 28, y - pen[1], 5 if out else 21)
+            pen = (x, y)
+        return out + b"\x0e"
+
+    letters = sorted(set(words) - {" "})
+    strings, glyphs = index(*names), index(b"\x0e", *(drawing(drawn(c)[1]) for c in letters))
+    charset = b"\0" + b"".join(pack(">H", 391 + at) for at in range(len(names)))
+    head = bytes([1, 0, 4, 2]) + index(b"Orchid")
+    start = len(head + index(bytes(12)) + strings) + 2
+    top = index(pack(">BiBBiB", 29, start, 15, 29, start + len(charset), 17))
+    program = head + top + strings + b"\0\0" + charset + glyphs
+    font = b"/Subtype/Type1/BaseFont/Orchid/FontDescriptor 7 0 R" + by_name(words, names)
+    descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile3 8 0 R>>"
+    return font, {7: descriptor, 8: stream(program, b"/Subtype/Type1C")}
+
+
+@pytest.mark.parametrize("form", [b"C%d", b"G%02X"])
+@pytest.mark.parametrize("build", [type3, cff])
+def test_a_name_that_is_the_number_of_the_character(tmp_path, build, form):
+    codes, names = names_of(TEXT, form)
+    font, more = build(TEXT, names)
+    text, warnings = read(tmp_path / "names.pdf", font, shown(TEXT, codes), more)
+    assert text == TEXT
+    assert not warnings
+
+
+@pytest.mark.parametrize("build", [type3, cff])
+def test_names_that_the_forms_do_not_prove(tmp_path, build):
+    # The same numbers, but each one at the drawing of another letter.
+    codes, names = names_of(TEXT, b"C%d")
+    random.Random(1).shuffle(names)
+    font, more = build(TEXT, names)
+    text, warnings = read(tmp_path / "shuffled.pdf", font, shown(TEXT, codes), more)
+    assert not text
+    assert any("no Unicode mapping" in w for w in warnings)
+
+
+def test_a_few_letters_prove_nothing(tmp_path):
+    codes, names = names_of("The dog", b"C%d")
+    font, more = type3("The dog", names)
+    text, warnings = read(tmp_path / "few.pdf", font, shown("The dog", codes), more)
+    assert not text
+    assert any("no Unicode mapping" in w for w in warnings)

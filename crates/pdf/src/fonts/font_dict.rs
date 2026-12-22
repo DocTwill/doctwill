@@ -501,11 +501,16 @@ pub struct FontInfo {
     /// The selected byte encoding is a substitute for a missing one.
     pub(crate) substituted: bool,
     /// Text slots identified in a TeX Type 3 bitmap font.
-    tex_slots: Option<HashMap<u8, String>>,
+    pub(super) tex_slots: Option<HashMap<u8, String>>,
     /// Width-proven OpenType `post` Format 1.0 GID mapping for unembedded
     /// Type0 Identity-H CIDFontType2 fonts without `/ToUnicode`.
     standard_tt_gids: StandardTrueTypeGids,
     pub(super) blank_procedures: Vec<u8>,
+    /// The forms of the glyphs of a Type 3 font that only numbers them.
+    pub(super) drawn_glyphs: HashMap<u8, super::glyph_likeness::Form>,
+    /// The order of the glyphs, if they prove one. It is looked for when a code
+    /// has no text by any other way.
+    pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
     pub(super) type1_low_slots: u32,
     pub(crate) code_to_cid: Option<Arc<super::cid_encoding::EncodingMap>>,
     /// Font weight from FontDescriptor (400 = normal, 700 = bold)
@@ -862,9 +867,9 @@ fn dvips_slot(name: &str) -> Option<u8> {
 pub(crate) fn may_have_tex_slots(differences: &[Object]) -> bool {
     differences.iter().any(|item| {
         item.as_reference().is_some()
-            || item
-                .as_name()
-                .is_some_and(|name| tex_slot(name).is_some() || dvips_slot(name) == Some(b'a'))
+            || item.as_name().is_some_and(|name| {
+                super::shown_glyphs::is_numbered(name) || dvips_slot(name) == Some(b'a')
+            })
     })
 }
 
@@ -2145,6 +2150,11 @@ impl FontInfo {
         } else {
             Vec::new()
         };
+        let drawn_glyphs = if subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none() {
+            super::shown_glyphs::drawn_forms(doc, font_dict, &diff_glyph_names, &widths, first_char)
+        } else {
+            HashMap::new()
+        };
         substituted |= simple
             && !has_font_program
             && !symbolic
@@ -2163,6 +2173,8 @@ impl FontInfo {
         let mut info = FontInfo {
             type1_low_slots,
             blank_procedures,
+            drawn_glyphs,
+            glyph_order: std::sync::OnceLock::new(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
             substituted,
@@ -4964,6 +4976,7 @@ impl FontInfo {
         let result = self
             .char_to_unicode_uncached(char_code, width)
             .or_else(|| self.blank_for_width(char_code, width))
+            .or_else(|| self.text_by_order(char_code))
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(|s| self.sign_drawn(char_code, s));
         if let Ok(mut memo) = self.type0_unicode_memo.lock() {
@@ -5019,7 +5032,7 @@ impl FontInfo {
     }
 
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
-    fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
+    pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
         // map does not invalidate the encoding of the remaining codes.
         if self.unicode_identity {
