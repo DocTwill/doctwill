@@ -9,6 +9,7 @@ use crate::{
     visibility::Hidden,
 };
 use calamine::{DataRef, Dimensions, ExcelDateTimeType, HorizontalAlignment, Style};
+use doctwill_core::scripts;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
@@ -114,6 +115,8 @@ pub(crate) struct Sheet {
     code: String,
     /// Texts that a number format changes on the sheet, by position of the cell.
     stored: HashMap<usize, String>,
+    /// What cells with raised or lowered text show, without the tags that `text` has around it.
+    plain: HashMap<usize, String>,
     /// Text boxes, other shapes with text, and controls.
     pub shapes: Vec<Shape>,
     /// The blocks of the document that hold the charts of this sheet.
@@ -157,8 +160,18 @@ impl Sheet {
         self.formulas.get(cell.array as usize)
     }
 
+    /// What the sheet shows for a cell, with tags around raised and lowered text.
     pub fn shown(&self, cell: &Cell) -> &str {
         &self.text[cell.at as usize..(cell.at + cell.len) as usize]
+    }
+
+    /// The same where no tag can stand, such as `10³`.
+    pub fn plain(&self, cell: &Cell) -> &str {
+        if self.plain.is_empty() {
+            return self.shown(cell);
+        }
+        let text = self.plain.get(&self.position(cell));
+        text.map_or_else(|| self.shown(cell), String::as_str)
     }
 
     /// The cells of one row between two columns, from left to right.
@@ -229,9 +242,9 @@ impl Sheet {
                 let position = self.position(cell);
                 self.stored
                     .get(&position)
-                    .map_or_else(|| self.shown(cell).into(), |text| text.as_str().into())
+                    .map_or_else(|| self.plain(cell).into(), |text| text.as_str().into())
             }
-            _ => self.shown(cell).into(),
+            _ => self.plain(cell).into(),
         }
     }
 
@@ -307,6 +320,8 @@ pub(crate) struct Book {
     pub(super) description_limit: usize,
     /// Formulas that did not fit.
     pub dropped: usize,
+    /// Whether a cell has raised or lowered text, so that there are tags in the texts.
+    pub tagged: bool,
 }
 
 impl Book {
@@ -321,7 +336,9 @@ impl Book {
                 + sheet.formulas.capacity() * size_of::<Formula>()
                 + sheet.begins.capacity() * size_of::<u32>()
                 + sheet.concealed.capacity() * size_of::<(u32, u32)>()
-                + sheet.stored.values().map(String::capacity).sum::<usize>()
+                + (sheet.stored.values().chain(sheet.plain.values()))
+                    .map(String::capacity)
+                    .sum::<usize>()
                 + sheet.merged.capacity() * size_of::<Dimensions>();
             for shape in &sheet.shapes {
                 bytes += shape.lines.iter().map(String::capacity).sum::<usize>()
@@ -428,7 +445,7 @@ impl Book {
         let sheet = self.open();
         let used = std::mem::take(&mut sheet.text).len();
         (sheet.cells, sheet.blocks) = Default::default();
-        (sheet.merged, sheet.stored) = Default::default();
+        (sheet.merged, sheet.stored, sheet.plain) = Default::default();
         self.used -= used;
     }
 
@@ -445,8 +462,9 @@ impl Book {
         sheet.formulas.iter().map(|f| (f.row, f.column))
     }
 
-    /// A cell in reading order, with the text that the sheet shows for it. The caller sees to it
-    /// that all texts together stay below 4 GiB.
+    /// A cell in reading order, with the text that the sheet shows for it. Both can have
+    /// [marks](scripts) around raised and lowered text. The caller sees to it that all texts together
+    /// stay below 4 GiB.
     pub fn cell(
         &mut self,
         (row, column): (u32, u32),
@@ -454,7 +472,17 @@ impl Book {
         style: usize,
         shown: &str,
     ) {
-        self.used += shown.len();
+        let raw = match value {
+            DataRef::String(text) => Some(text.as_str()),
+            DataRef::SharedString(text) => Some(*text),
+            _ => None,
+        };
+        let text = match raw {
+            Some(_) => scripts::tagged(shown),
+            None => shown.into(),
+        };
+        let plain = matches!(text, Cow::Owned(_)).then(|| scripts::plain(shown).into_owned());
+        self.used += text.len();
         let (kind, number) = match value {
             DataRef::Int(n) => (Kind::Number, *n as f64),
             DataRef::Float(n) => (Kind::Number, *n),
@@ -467,14 +495,14 @@ impl Book {
             DataRef::Empty => (Kind::Missing, 0.0),
             _ => (Kind::Text, 0.0),
         };
+        self.tagged |= plain.is_some();
         let sheet = self.open();
-        let raw = match value {
-            DataRef::String(text) => Some(text.as_str()),
-            DataRef::SharedString(text) => Some(*text),
-            _ => None,
-        };
         if let Some(raw) = raw.filter(|raw| *raw != shown) {
-            sheet.stored.insert(sheet.cells.len(), raw.into());
+            let raw = scripts::plain(raw).into_owned();
+            sheet.stored.insert(sheet.cells.len(), raw);
+        }
+        if let Some(plain) = plain {
+            sheet.plain.insert(sheet.cells.len(), plain);
         }
         sheet.cells.push(Cell {
             row,
@@ -483,10 +511,10 @@ impl Book {
             kind,
             array: u32::MAX,
             at: sheet.text.len() as u32,
-            len: shown.len() as u32,
+            len: text.len() as u32,
             number,
         });
-        sheet.text.push_str(shown);
+        sheet.text.push_str(&text);
     }
 
     /// Leaves out the formulas of the sheet that was read last whose cells do not tell them.
@@ -519,6 +547,14 @@ impl Book {
         }
         self.hidden = hidden;
         self.dates = Dates { from_1904 };
+    }
+
+    /// A text of the passages where no tag can stand, as in the name of a column.
+    pub fn untagged(&self, text: String) -> String {
+        match self.tagged {
+            true => scripts::plain_of(&text).into_owned(),
+            false => text,
+        }
     }
 
     pub fn look(&self, cell: &Cell) -> Look {

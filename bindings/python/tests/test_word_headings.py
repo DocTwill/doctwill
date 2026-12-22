@@ -116,7 +116,8 @@ def test_what_a_heading_that_is_text_looks_like(tmp_path):
 
 def test_lines_in_capitals_name_the_text_below_them(tmp_path):
     """The shared reader takes each line in capitals and each first line for a heading. Rows of a typed table, names,
-    contents and forms are none, and nothing tells them from headings but the text that follows."""
+    contents and forms are none, and nothing tells them from headings but the text that follows. The first line in
+    capitals names the document."""
     rows = [
         ("HARBOUR BOARD", 0),
         ("Minutes of 3 March", 0),
@@ -133,8 +134,8 @@ def test_lines_in_capitals_name_the_text_below_them(tmp_path):
         ("A. N. OTHER", 0),
         ("Harbour master", 0),
     ]
-    found = old(tmp_path, *rows)
-    assert found == ["## " * (text == "SURVEY OF THE QUAY") + text for text, _ in rows]
+    marks = {"HARBOUR BOARD": "# ", "SURVEY OF THE QUAY": "## "}
+    assert old(tmp_path, *rows) == [marks.get(text, "") + text for text, _ in rows]
 
 
 @pytest.mark.parametrize("below", [SHORT, "Ja.", "7", "NORTH"])
