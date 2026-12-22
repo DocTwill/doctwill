@@ -62,6 +62,11 @@ impl<'a> Update<'a> {
 
     /// The decoded content of a stream in the document.
     pub fn stream(&self, id: ObjectRef) -> Option<Vec<u8>> {
+        if !self.pdf.is_encrypted()
+            && let Some(form) = self.pdf.known_form(id)
+        {
+            return Some(form.to_vec());
+        }
         let object = self.pdf.load_object(id).ok()?;
         match &self.cipher {
             Some(cipher) => object.decode_stream_data_with_decryption(
