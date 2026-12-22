@@ -20,7 +20,7 @@ const SAMPLE: usize = 48;
 const TITLE_GAP: u32 = 4;
 /// A header has at most this many lines.
 const NAMES: usize = 6;
-const TITLE_ROWS: usize = 8;
+pub(super) const TITLE_ROWS: usize = 8;
 const TITLE_BYTES: usize = 300;
 
 /// Places that name the header of a table, from the parts of the sheet.

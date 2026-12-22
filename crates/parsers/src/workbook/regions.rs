@@ -5,7 +5,7 @@
 //! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
 //! words that `bands` takes for the names of another table. A plain table has none and stays whole.
 use super::{
-    layout::{Line, cell_at, is_label},
+    layout::{Line, TITLE_ROWS, cell_at, is_label},
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
@@ -102,6 +102,19 @@ fn proud(book: &Book, cell: &Cell) -> bool {
     is_label(cell) && {
         let look = book.look(cell);
         look.bold || look.fill.is_some()
+    }
+}
+
+/// Whether a line in plain type says something about the table below it, as a title does: a single
+/// text, or a number and a title right above the names.
+fn is_note(lines: &[Line<'_>], at: usize) -> bool {
+    let names = |line: &Line<'_>| line.cells.len() > 3 && line.cells.iter().all(is_label);
+    match lines[at].cells {
+        [only] => is_label(only),
+        [number, title] => {
+            is_label(number) && is_label(title) && lines.get(at + 1).is_some_and(names)
+        }
+        _ => false,
     }
 }
 
@@ -339,7 +352,8 @@ impl<'a> Cutter<'a, '_> {
             while at > 0 && i - at < TITLES && self.is_title(&lines[at - 1]) {
                 at -= 1;
             }
-            let data = lines[..at].iter().any(|line| !self.is_title(line));
+            let about = |up| self.is_title(&lines[up]) || is_note(&lines, up);
+            let data = at > TITLE_ROWS || !(0..at).all(about);
             if data && (run.whole || at < i || gap(at)) && cuts.last().is_none_or(|&c| c < at) {
                 cuts.push(at);
             }

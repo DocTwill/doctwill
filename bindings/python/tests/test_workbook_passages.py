@@ -162,6 +162,52 @@ def test_tables_of_a_sheet_stay_apart(tmp_path):
     assert [e["range"] for e in packet["evidence"]] == ["A3:C8", "F3:H8"]
 
 
+NOTE = "Source: meter readings, as of 2024-06-30"
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        [["Costs by site"], [NOTE], ["Unit: MWh"]],
+        [["Costs by site"], ["Unit: MWh"], []],
+        [["Table 7", "Costs by site"]],
+        [["Costs by site"], ["Table 7", "Rent and energy"]],
+    ],
+)
+@pytest.mark.parametrize("loud", [True, False])
+def test_notes_in_plain_type_do_not_part_a_title_from_its_table(tmp_path, above, loud):
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Data"), book.add_format({"bold": True})
+        for r, cells in enumerate(above):
+            sheet.write_row(r, 0, cells, bold if loud and r == 0 else None)
+        sheet.write_row(len(above), 0, ["Site", "Water", "Fuel", "Travel"], bold)
+        for i in range(600):
+            sheet.write_row(len(above) + 1 + i, 0, [f"Site {i}", i + 0.5, 2 * i, 3 * i])
+    (doc,) = doctwill.ingest(f)
+    assert len(rows(doc)) > 1
+    # Whoever finds a unit reads what the table is about, and so does the index
+    for unit in (unit for packet in rows(doc) for unit in packet.units):
+        for text in (unit["text"], unit["excerpt"]):
+            top = text[: text.index("Site | Water | Fuel | Travel")]
+            assert all(cell in top for cells in above for cell in cells), text[:300]
+
+
+def test_long_notes_above_a_table_come_once_and_whole(tmp_path):
+    f, words = tmp_path / "t.xlsx", [f"word{n}" for n in range(150)]
+    with writer.Workbook(f) as book:
+        sheet, bold = book.add_worksheet("Data"), book.add_format({"bold": True})
+        sheet.write(0, 0, "Costs by site", bold)
+        sheet.write(1, 0, " ".join(words))
+        sheet.write_row(2, 0, ["Site", "Water", "Fuel", "Travel"], bold)
+        for i in range(200):
+            sheet.write_row(3 + i, 0, [f"Site {i}", i + 0.5, 2 * i, 3 * i])
+    (doc,) = doctwill.ingest(f)
+    found = " ".join(packet["text"] for packet in doc.chunks).split()
+    # The heading of the table has only the first few of them
+    assert [found.count(word) for word in words[50:]] == [1] * 100 and set(words) <= set(found)
+
+
 def test_stacked_header_and_merged_labels(tmp_path):
     f = tmp_path / "merged.xlsx"
     with writer.Workbook(f) as book:
