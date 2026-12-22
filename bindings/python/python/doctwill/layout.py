@@ -456,7 +456,7 @@ class DocumentGraph:
             heading = paths.get(b.parent)
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
-            if b.kind == "table" and self._table(b):
+            if self._table(b) and (b.kind == "table" or b.id in captions):
                 title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, naming.get(b.id))
                 shown = parts[0].block_ids[1:] if parts else []
@@ -529,6 +529,8 @@ class DocumentGraph:
                             )
                         )
                     continue
+            # The table of a page header stands among the lines of its passage.
+            among = b.kind in {"header", "footer"} and self._table(b) is not None
             # Split Markdown tables by complete rows and repeat their header. A part of a table over pages that
             # has no header of its own repeats the names of the part that it continues: Markdown puts a row above
             # every rule line, and in such a part that row is its first row. So it is where nothing names the
@@ -551,6 +553,11 @@ class DocumentGraph:
                     # The header itself is oversized. Retain every character.
                     heading = captions[b.id].text if b.id in captions else ""
                     units = [text]
+            elif among:
+                units = [part.text for part in self._cut_table(b, "", lookup, max_size, measure)]
+                if units and lines and self._table(members[-1]):
+                    # An empty line ends the table above.
+                    units[0] = "\n" + units[0]
             else:
                 units = [text]
             # A note can have several lines, so an empty one parts it from the note before it.
@@ -560,7 +567,7 @@ class DocumentGraph:
                     unit = "\n" + unit
                 if lines and not budget.fits(lines, unit):
                     flush()
-                    unit = unit[1:] if noted else unit
+                    unit = unit.removeprefix("\n") if noted or among else unit
                 prefix = (
                     heading + "\n" if heading and measure(heading + "\n" + unit[:1]) <= max_size // 2 else ""
                 )
