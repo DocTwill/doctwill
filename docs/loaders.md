@@ -88,7 +88,7 @@ The switch applies to BIFF input, including an XLS workbook named with an XLSX s
 
 The native XLS reader can open supported workbooks protected with Excel’s built-in default password. For XLSX and XLSM, see the encrypted workbook limits below. If a workbook requires a password from you, supply an unlocked copy.
 
-A centered label spanning blank cells heads their columns as a merged cell does. It creates no merged range and fills no blank data cells. Check the differences from a LibreOffice conversion before replacing stored typed results. Use the same loader version and options for replay.
+A label that is centered across the blank cells after it heads their columns as a merged cell does, in XLS, XLSX and Excel 2003 XML files. It creates no merged range and fills no blank data cells. Check the differences from a LibreOffice conversion before replacing stored typed results. Use the same loader version and options for replay.
 
 ### Files named .xls that are something else
 
