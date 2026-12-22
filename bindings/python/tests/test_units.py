@@ -125,6 +125,17 @@ def test_a_title_in_the_text_never_ends_a_unit_apart_from_what_it_announces(titl
     assert "\n".join([first, second, *rest]) == packet["text"]
 
 
+@pytest.mark.parametrize("size", [300, 700])
+def test_a_paragraph_longer_than_a_passage_is_cut_where_sentences_end(tmp_path, size):
+    said = " ".join(f"Cart {n} left the yard before noon." for n in range(150))
+    path = tmp_path / "carts.md"
+    path.write_text(f"# Carts\n\n{said}\n")
+    (item,) = doctwill.ingest(path, chunk_size=size)
+    parts = [chunk["text"].removeprefix("# Carts\n").strip() for chunk in item.chunks]
+    assert len(parts) > 1 and " ".join(parts) == said
+    assert all(part.endswith("noon.") for part in parts)
+
+
 @pytest.mark.parametrize(("words", "goes"), [(15, True), (30, True), (48, False)])
 def test_a_paragraph_that_introduces_the_next_one_goes_with_it(words, goes):
     # A colon at the end says that the next paragraph is what this one speaks of. One that takes more than half of a
