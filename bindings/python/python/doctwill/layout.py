@@ -1049,7 +1049,7 @@ def _pages(graph, path, ocr, native=None):
             pdf and kind == "table" and table is None and graph._numbers is not None and "reading" not in loc
         )
         if shown and all(line.startswith("|") for line in text.split("\n")):
-            (table,) = _page_table(text)._table_layout()
+            table = next(iter(_page_table(text)._table_layout()), None)
         attrs = {"unnamed": True} if table and _unnamed(table) else {}
         if kind == "heading":
             attrs["level"] = level
