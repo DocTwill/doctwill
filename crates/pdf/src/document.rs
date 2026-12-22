@@ -632,6 +632,14 @@ fn from_the_lowest(letters: &mut [u32], y: impl Fn(u32) -> f32) {
     }
 }
 
+/// Modified by DocTwill: whether content can draw a picture, by its name or
+/// inline. An operator cannot be there without its letters, and most pages of
+/// text have neither. Those are not parsed to look for pictures.
+fn may_draw_pictures(content: &[u8]) -> bool {
+    let holds = |operator: &[u8]| memchr::memmem::find(content, operator).is_some();
+    holds(b"Do") || holds(b"BI")
+}
+
 /// Modified by DocTwill: pages whose runs and letters stay. Threads read pages
 /// up to twelve ahead of the one that is needed, and ask for each again.
 const KEPT_PAGES: usize = 16;
@@ -20322,9 +20330,13 @@ impl PdfDocument {
             None => None,
         };
 
-        let operators = match parse_content_stream_images_only(&content_data) {
-            Ok(ops) => ops,
-            Err(_) => return Ok(Vec::new()),
+        let operators = if may_draw_pictures(&content_data) {
+            match parse_content_stream_images_only(&content_data) {
+                Ok(ops) => ops,
+                Err(_) => return Ok(Vec::new()),
+            }
+        } else {
+            Vec::new()
         };
 
         // Resource-name colour-space map for this page scope (§8.6.6 / §8.9.7).
@@ -20573,18 +20585,19 @@ impl PdfDocument {
             .get(&xobject_ref)
             .cloned();
         let stream_data = if let Some(cached) = cached_stream {
-            cached.as_ref().clone()
+            cached
         } else {
             match self.decode_stream_with_encryption(xobject, xobject_ref) {
                 Ok(data) => {
                     const MAX_STREAM_CACHE_BYTES: usize = 50 * 1024 * 1024;
+                    let data = Arc::new(data);
                     let current_bytes = self.xobject_stream_cache_bytes.load(Ordering::Relaxed);
                     if current_bytes + data.len() <= MAX_STREAM_CACHE_BYTES {
                         self.xobject_stream_cache_bytes
                             .store(current_bytes + data.len(), Ordering::Relaxed);
                         self.xobject_stream_cache
                             .lock_or_recover()
-                            .insert(xobject_ref, std::sync::Arc::new(data.clone()));
+                            .insert(xobject_ref, Arc::clone(&data));
                     }
                     data
                 }
@@ -20597,12 +20610,16 @@ impl PdfDocument {
         };
 
         // Parse with the fast images-only parser (same as the materialised path).
-        let operators = match parse_content_stream_images_only(&stream_data) {
-            Ok(ops) => ops,
-            Err(_) => {
-                xobject_stack.pop();
-                return Ok(Vec::new());
+        let operators = if may_draw_pictures(&stream_data) {
+            match parse_content_stream_images_only(&stream_data) {
+                Ok(ops) => ops,
+                Err(_) => {
+                    xobject_stack.pop();
+                    return Ok(Vec::new());
+                }
             }
+        } else {
+            Vec::new()
         };
 
         // ISO 32000-1 §8.10.2: the form matrix acts first on points in
@@ -22543,6 +22560,55 @@ mod header_pass_tests {
         let plain = PendingGlyphs::new(chars.clone());
         assert!(matches!(plain, PendingGlyphs::Plain(_)));
         assert_eq!(plain.into_chars(), chars);
+    }
+
+    #[test]
+    fn only_content_that_can_draw_a_picture_is_parsed_for_one() {
+        use super::tree_tests::from_objects;
+        let stream = |dict: &str, body: &str| {
+            format!(
+                "<<{dict}/Length {}>>\nstream\n{body}\nendstream",
+                body.len()
+            )
+        };
+        let text = "q 1 0 0 1 5 5 cm 0 0 9 9 re f Q BT /F 9 Tf (words) Tj ET ";
+        let form = |body: &str| {
+            let dict =
+                "/Type/XObject/Subtype/Form/BBox[0 0 99 99]/Resources<</XObject<</P 7 0 R>>>>";
+            stream(dict, body)
+        };
+        let inline = "BI /W 1 /H 1 /BPC 8 /CS /G ID a EI ";
+        for (content, drawn, may, found) in [
+            (text.to_owned(), text, false, 0),
+            (format!("{text}/X Do"), text, true, 0),
+            (format!("{text}/X Do"), "/P Do", true, 1),
+            (
+                format!("{text}/X Do {inline}/X Do"),
+                "q 2 0 0 2 0 0 cm /P Do Q",
+                true,
+                3,
+            ),
+            (format!("{text}{inline}"), text, true, 1),
+        ] {
+            assert_eq!(may_draw_pictures(content.as_bytes()), may, "{content}");
+            let doc = from_objects(&[
+                "<</Type/Catalog/Pages 2 0 R>>".into(),
+                "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R>>>>>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>".into(),
+                stream("", &content),
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+                form(drawn),
+                stream(
+                    "/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
+                    "a",
+                ),
+            ]);
+            // The second look takes the form from the store.
+            for _ in 0..2 {
+                let pictures = doc.page_image_handles(0).unwrap();
+                assert_eq!(pictures.len(), found, "{content} {drawn}");
+            }
+        }
     }
 
     #[test]
