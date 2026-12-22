@@ -95,13 +95,30 @@ pub(super) fn package_limit(limits: &doctwill_core::Limits) -> usize {
     })
 }
 
-pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result<()> {
+/// The formats that are read here.
+pub fn reads(format: Format) -> bool {
+    matches!(
+        format,
+        Format::Docx
+            | Format::Pptx
+            | Format::Xlsx
+            | Format::Xlsm
+            | Format::Doc
+            | Format::Ppt
+            | Format::Pps
+            | Format::Xls
+            | Format::Odt
+            | Format::Odp
+            | Format::Ods
+    )
+}
+
+pub fn parse(out: &mut Builder, bytes: bytes::Bytes, session: &mut Session) -> Result<()> {
     if !bytes.starts_with(b"PK\x03\x04") {
         session.settled = true;
-        return read(out, bytes.into(), session, true);
+        return read(out, bytes, session, true);
     }
     session.settled = false;
-    let bytes = bytes::Bytes::from(bytes);
     session.file = Some(bytes.clone());
     let before = out.doc.warnings.len();
     let result = read(out, bytes, session, true);
@@ -121,7 +138,7 @@ fn together(file: bytes::Bytes, parts: &held::Parts, session: &mut Session) -> b
         .file
         .take_if(|first| first.as_ptr() == file.as_ptr());
     let length = first.map(|first| first.len());
-    let bytes = bytes::Bytes::from(parts.hold_together(file.into()));
+    let bytes = bytes::Bytes::from(parts.hold_together(file));
     if let Some(length) = length {
         session.file = Some(bytes.slice(..length));
     }

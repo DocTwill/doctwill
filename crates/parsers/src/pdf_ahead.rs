@@ -30,10 +30,10 @@ const STACK: usize = 8 << 20;
 /// at once share them, as their own threads already use the machine.
 static HELPING: AtomicUsize = AtomicUsize::new(0);
 
-struct Helpers(usize);
+pub struct Helpers(pub usize);
 
 impl Helpers {
-    fn claim(wanted: usize) -> Self {
+    pub fn claim(wanted: usize) -> Self {
         if wanted == 0 {
             return Self(0);
         }

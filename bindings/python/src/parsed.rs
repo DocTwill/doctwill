@@ -229,7 +229,7 @@ impl Parsed {
         Ok((
             self.name,
             self.notice,
-            PyDocument(document),
+            PyDocument(document.into()),
             package.transpose()?,
             packets,
             self.notes,

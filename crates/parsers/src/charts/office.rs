@@ -229,11 +229,14 @@ impl StandIns {
         if self.charts.is_empty() {
             return Ok(None);
         }
-        // The digest of the file cannot occur in its own text. The Office reader puts
-        // the word before the title of a chart. In Word the mark is ordinary text, and
-        // a letter at its start would join it to a word in bold print before it.
+        // The digest of the directory, which holds a checksum of every part, does not occur
+        // in one of them. The Office reader puts the word before the title of a chart. In Word
+        // the mark is ordinary text, and a letter at its start would join it to a word in bold
+        // print before it.
         let word = out.doc.metadata.format == Format::Docx;
-        let digest = format!("{}:", out.doc.metadata.sha256);
+        let directory = usize::try_from(zip.central_directory_start()).unwrap_or_default();
+        let directory = zip.clone().into_inner().rest(directory).unwrap_or_default();
+        let digest = format!("{}:", doctwill_core::sha256(directory));
         self.mark = format!("{}{digest}", if word { ";" } else { "Title: " });
         let charts = charts
             .into_iter()

@@ -332,13 +332,21 @@ impl Parts {
     }
 
     /// The same package in one buffer, for readers that ask for that.
-    pub fn hold_together(&self, file: Vec<u8>) -> Vec<u8> {
-        self.behind(&[], file, 0)
+    pub fn hold_together(&self, file: Bytes) -> Vec<u8> {
+        let directory = file.len() - self.directory;
+        let mut whole = Vec::with_capacity(file.len() + self.room() + directory);
+        whole.extend_from_slice(&file);
+        drop(file);
+        self.behind(&[], whole, 0)
+    }
+
+    fn room(&self) -> usize {
+        let sizes = self.entries.iter().map(|e| e.header.len() + e.size);
+        sizes.sum()
     }
 
     fn behind(&self, file: &[u8], more: Vec<u8>, spare: usize) -> Vec<u8> {
-        let room = self.entries.iter().map(|e| e.header.len() + e.size);
-        let mut to = Growing::new(file, more, self.directory, room.sum(), spare);
+        let mut to = Growing::new(file, more, self.directory, self.room(), spare);
         let mut inflate = Decompressor::new();
         for entry in &self.entries {
             let at = to.header(&entry.header);
@@ -660,7 +668,7 @@ mod tests {
         let file = Bytes::copy_from_slice(file);
         let held = parts.hold(file.clone());
         assert_eq!(held.file.as_ptr(), file.as_ptr());
-        let together = parts.hold_together(file.into());
+        let together = parts.hold_together(file);
         assert_eq!(whole(&held), together);
         together
     }

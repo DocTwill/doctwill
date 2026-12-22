@@ -59,7 +59,8 @@ pub(super) fn again(
         Ok(None) | Err(Error::Limit("package_part_bytes", _)) => return Err(error),
         Err(error) => return Err(error),
     };
-    let mut next = Builder::new(Path::new(&meta.filename), meta.format, bytes, out.limits)?;
+    let name = Path::new(&meta.filename);
+    let mut next = Builder::undigested(name, meta.format, bytes.len(), out.limits)?;
     // A verified Excel package can be smaller than its outer compound file.
     next.doc.metadata.sha256.clone_from(&meta.sha256);
     next.doc.metadata.size_bytes = meta.size_bytes;
