@@ -98,7 +98,8 @@ The run attaches to the published release, after both uploads:
 - `doctwill-X.Y.Z-linux-x86_64.tar.gz` and `-linux-arm64.tar.gz`, built with Zig for glibc 2.28;
 - `-macos-arm64.tar.gz` (macOS 11 or newer) and `-macos-x86_64.tar.gz` (macOS 10.12 or newer), signed ad hoc;
 - `-windows-x86_64.zip`, with the C runtime inside the program;
-- `doctwill-X.Y.Z-benchmarks.zip`: `benchmarks/` and `docs/` without questions, answers or documents;
+- `doctwill-X.Y.Z-benchmarks.zip`: `benchmarks/` and `docs/` with the published questions (`benchmarks/questions/`),
+  without documents and without any other question or answer;
 - `SHA256SUMS` of all six.
 
 Each archive holds the program, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt`, `DOC2MARK-LICENSE.txt` and
