@@ -3238,6 +3238,40 @@ enum LineGap {
     Ordinary,
     SeparateAbove(f32),
     TrackBelow(f32),
+    /// Every wider gap parts two words, see [`word_by_word`].
+    Words(f32),
+}
+
+/// The least gap between two words that are set one by one, in ems. A narrow
+/// justified line has gaps of 0.1.
+const LEAST_WORD_GAP: f32 = 0.08;
+
+/// Whether each word of a line is a run of its own and no blank is drawn, so
+/// that also a narrow gap parts two words. Most of these gaps, and more than
+/// one, stand between two runs of two letters and more then. Letters that are
+/// kerned or set apart stand alone in their runs, and where a word is cut in two
+/// the line has blanks elsewhere.
+fn word_by_word(line: &[TextSpan], em: f32) -> bool {
+    let letter = |c: char| {
+        c.is_alphabetic() && spaced_script(c) && !crate::text::rtl_detector::is_rtl_text(c as u32)
+    };
+    if line.iter().any(|s| s.text.contains(char::is_whitespace)) {
+        return false;
+    }
+    let (mut narrow, mut words) = (0, 0);
+    for pair in line.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = b.bbox.x - (a.bbox.x + a.bbox.width);
+        if gap < LEAST_WORD_GAP * em || gap >= 0.25 * em {
+            continue;
+        }
+        narrow += 1;
+        let (left, right) = (a.text.chars().rev(), b.text.chars());
+        let whole = left.take_while(|c| letter(*c)).nth(1).is_some()
+            && right.take_while(|c| letter(*c)).nth(1).is_some();
+        words += usize::from(whole);
+    }
+    words > 1 && 2 * words > narrow
 }
 
 /// Where char mode put the characters of an `/ActualText`: their range in
@@ -6259,8 +6293,22 @@ impl<'doc> TextExtractor<'doc> {
                     .collect();
                 if let Some(tracking) = positioned_tracking(&spans[i..=j]) {
                     out[i + 1..=j].fill(LineGap::TrackBelow(tracking));
-                } else if let Some(split) = Self::bimodal_gap_split(&gaps, fs) {
-                    out[i..=j].fill(LineGap::SeparateAbove(split));
+                } else {
+                    if let Some(split) = Self::bimodal_gap_split(&gaps, fs) {
+                        out[i..=j].fill(LineGap::SeparateAbove(split));
+                    }
+                    // What stands far apart, as the names below two charts, says
+                    // nothing about the gaps of the other.
+                    let mut from = i;
+                    for k in i..=j {
+                        let end = spans[k].bbox.x + spans[k].bbox.width;
+                        if k == j || spans[k + 1].bbox.x - end > fs {
+                            if word_by_word(&spans[from..=k], fs) {
+                                out[from + 1..=k].fill(LineGap::Words(LEAST_WORD_GAP * fs));
+                            }
+                            from = k + 1;
+                        }
+                    }
                 }
             }
             i = j + 1;
@@ -6492,6 +6540,9 @@ impl<'doc> TextExtractor<'doc> {
             .filter(|s| !s.text.trim().is_empty())
             .map(|s| s.bbox)
             .collect();
+        // Each narrow gap looks at all of them. A page with more than 14,000 such
+        // gaps leaves the rest as they are, or its time would grow by the square.
+        let mut ink_looks = 200_000_000usize;
         // #847 M2: per-line bimodal word-gap thresholds, indexed to `spans`,
         // used below to rescue a narrow word gap the fixed kerning guard
         // suppressed. Computed before the fold consumes the list.
@@ -6950,28 +7001,33 @@ impl<'doc> TextExtractor<'doc> {
                     //     empty. (`λᵢ` must not become `λ i`.)
                     let same_baseline = (current.bbox.y - span.bbox.y).abs()
                         < current.font_size.max(span.font_size).max(1.0) * 0.04;
-                    if space_decision.source == SpaceSource::IntraWordKerning
-                        && !self.saw_reversed_chars
-                        && same_baseline
-                        && !gap_has_intervening_glyph(&ink_boxes, &current.bbox, &span.bbox)
-                    {
-                        // Split only when the PER-LINE bimodal threshold fires.
-                        // A uniform per-pair advance floor (the way pdfminer/
-                        // poppler decide word boundaries) would catch a few more
-                        // footer instances this adaptive test misses, but a fixed
-                        // magnitude cannot tell a 0.10 em condensed word gap from
-                        // 0.10 em loose intra-word tracking, so it also splits
-                        // real words on loosely-set/scanned lines
-                        // (`walking` → `wa lking`) — exactly the over-splitting
-                        // pdfminer exhibits. The per-line bimodal only fires when
-                        // the intra-word cluster is genuinely tight, so it never
-                        // over-splits, at the cost of the handful of footer
-                        // instances whose gap distribution is not cleanly bimodal.
-                        if let LineGap::SeparateAbove(thr) = line_thresholds[span_idx] {
-                            if gap > thr {
-                                space_decision =
-                                    SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
-                            }
+                    // Split only when the PER-LINE bimodal threshold fires.
+                    // A uniform per-pair advance floor (the way pdfminer/
+                    // poppler decide word boundaries) would catch a few more
+                    // footer instances this adaptive test misses, but a fixed
+                    // magnitude cannot tell a 0.10 em condensed word gap from
+                    // 0.10 em loose intra-word tracking, so it also splits
+                    // real words on loosely-set/scanned lines
+                    // (`walking` → `wa lking`) — exactly the over-splitting
+                    // pdfminer exhibits. The per-line bimodal only fires when
+                    // the intra-word cluster is genuinely tight, so it never
+                    // over-splits, at the cost of the handful of footer
+                    // instances whose gap distribution is not cleanly bimodal.
+                    let least = match line_thresholds[span_idx] {
+                        LineGap::SeparateAbove(least)
+                            if space_decision.source == SpaceSource::IntraWordKerning
+                                && !self.saw_reversed_chars =>
+                        {
+                            least
+                        }
+                        // A line whose words are set one by one tells by itself.
+                        LineGap::Words(least) if !space_decision.insert_space => least,
+                        _ => f32::INFINITY,
+                    };
+                    if gap > least && same_baseline && ink_looks > 0 {
+                        ink_looks = ink_looks.saturating_sub(ink_boxes.len());
+                        if !gap_has_intervening_glyph(&ink_boxes, &current.bbox, &span.bbox) {
+                            space_decision = SpaceDecision::insert(SpaceSource::GeometricGap, 0.9);
                         }
                     }
 

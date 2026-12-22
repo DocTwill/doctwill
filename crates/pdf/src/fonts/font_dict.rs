@@ -619,6 +619,8 @@ pub struct FontInfo {
     /// is called per glyph and otherwise re-strips the subset prefix and
     /// re-scans a 15-name table every time.
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
+    /// See [`FontInfo::usual_blank`].
+    blank_memo: std::sync::OnceLock<Option<f32>>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2203,6 +2205,7 @@ impl FontInfo {
             italic_memo: std::sync::OnceLock::new(),
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
+            blank_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -4559,7 +4562,13 @@ impl FontInfo {
                 None => return 250.0,
             }
         };
-        let w = self.get_glyph_width(code);
+        // Modified by DocTwill: a list of widths that begins behind the blank says
+        // nothing about it, and the width for codes without one is that of a letter.
+        let listed = self
+            .listed_width(code)
+            .or_else(|| self.get_standard_font_width(code))
+            .or_else(|| *self.blank_memo.get_or_init(|| self.usual_blank()));
+        let w = listed.unwrap_or(self.default_width);
         // Many simple subset fonts (notably shaped Arabic from Chrome /
         // browser print) omit a glyph for code 0x20 entirely, so this returns
         // ~0. A zero width collapses the threshold to 0, so *every* inter-glyph
@@ -4572,6 +4581,34 @@ impl FontInfo {
         } else {
             w
         }
+    }
+
+    /// The width that a simple font lists for a code.
+    fn listed_width(&self, code: u16) -> Option<f32> {
+        let at = usize::from(code).checked_sub(self.first_char? as usize)?;
+        self.widths.as_ref()?.get(at).copied()
+    }
+
+    /// The blank of a font that does not state its width. A typeface makes it half
+    /// as wide as its small letters or its digits, and 0.4 as wide as its capitals:
+    /// 0.53, 0.50 and 0.41 in the middle of 11,600 fonts that state both. Where all
+    /// letters are equally wide, the blank is too.
+    fn usual_blank(&self) -> Option<f32> {
+        let table = self.get_byte_to_char_table();
+        let of = |kind: fn(&char) -> bool, share: f32| {
+            let listed = |(code, c)| {
+                self.listed_width(code as u16)
+                    .filter(|w| kind(c) && *w > 0.0)
+            };
+            let widths: Vec<f32> = table.iter().enumerate().filter_map(listed).collect();
+            let mean = widths.iter().sum::<f32>() / widths.len() as f32;
+            let equal = widths.len() > 2 && widths.iter().all(|w| (w - mean).abs() < 1.0);
+            let share = if equal { 1.0 } else { share };
+            (!widths.is_empty()).then(|| (mean * share).clamp(200.0, 600.0))
+        };
+        of(char::is_ascii_lowercase, 0.5)
+            .or_else(|| of(char::is_ascii_uppercase, 0.4))
+            .or_else(|| of(char::is_ascii_digit, 0.5))
     }
 
     /// Map a Glyph ID (GID) to a standard PostScript glyph name.
