@@ -623,6 +623,38 @@ def split_table_text(
             yield prefix + "\n".join(pieces)
 
     lines = text.splitlines(keepends=True)
+
+    def table_at(i):
+        """The names of the pipe table that begins in line `i`, and the line behind its rows. None if none does."""
+
+        def ruled(i):
+            rule = cells(lines[i]) if i < len(lines) else []
+            return rule and all(re.fullmatch(r":?-{3,}:?", c) for c in rule)
+
+        names = cells(lines[i])
+        if not names or not ruled(i + 1) or len(cells(lines[i + 1])) != len(names):
+            return None
+        end = i + 2
+        while end < len(lines) and len(cells(lines[end])) == len(names) and not ruled(end + 1):
+            end += 1
+        return names, end
+
+    def titled(i, names, end):
+        """The lines above the names of a worksheet's table come as a small table right above it. What each part of that
+        table says of them, its first line, its names and the line behind it. None if this is no such table, or if
+        they take much of a part."""
+        if (len(names) > 1 and end > i + 2) or end + 1 >= len(lines) or lines[end].strip():
+            return None
+        below = table_at(end + 1)
+        if not below or len(below[0]) < 2 or below[1] == end + 3:
+            return None
+        titles = "".join(lines[i:end]).strip() + "\n"
+        said = f"{sheet}\n{titles}" if sheet else titles
+        first = "".join(lines[end + 1 : end + 4])
+        if measure(titles) > max_size // 4 or measure(f"{said}\n{first}") > max_size:
+            return None
+        return said, end + 1, *below
+
     result = []
     i = start = 0
     sheet = ""
@@ -656,33 +688,27 @@ def split_table_text(
                     result.extend(packed(chunks, sheet, max_size, measure))
                     start = i = end + 1
                     continue
-        cols = cells(line)
-        rule = cells(lines[i + 1])
-        if not cols or len(cols) != len(rule) or not all(re.fullmatch(r":?-{3,}:?", c) for c in rule):
+        found = table_at(i)
+        if not found:
             i += 1
             continue
-        j = i + 2
-        while j < len(lines) and len(cells(lines[j])) == len(cols):
-            if (
-                j + 1 < len(lines)
-                and cells(lines[j + 1])
-                and all(re.fullmatch(r":?-{3,}:?", c) for c in cells(lines[j + 1]))
-            ):
-                break
-            j += 1
+        cols, j = found
+        top, name = i, sheet
+        if above := titled(i, cols, j):
+            name, i, cols, j = above
         if j == i + 2:
             i += 1
             continue
-        preceding = "".join(lines[start:i])
+        preceding = "".join(lines[start:top])
         if preceding.strip():
             result.extend(split_text(preceding))
-        header = line + "\n" + lines[i + 1].strip()
+        header = lines[i].strip() + "\n" + lines[i + 1].strip()
         # A single oversized column label must not force every other
         # table in the document through a prose-only fallback.
         try:
-            parts = list(table_parts(sheet, header, [s.strip() for s in lines[i + 2 : j]], cols))
+            parts = list(table_parts(name, header, [s.strip() for s in lines[i + 2 : j]], cols))
         except ValueError:
-            parts = split_text("".join(lines[i:j]))
+            parts = split_text("".join(lines[top:j]))
             if any(measure(part) > max_size for part in parts):
                 raise
         result.extend(parts)

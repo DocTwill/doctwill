@@ -3,6 +3,7 @@ above them. With merged cells it has tags, see test_heading_cells.py."""
 
 import doctwill
 import pytest
+from doctwill.contextual import split_table_text
 
 writer = pytest.importorskip("xlsxwriter")
 
@@ -126,6 +127,40 @@ def test_a_limit_of_the_output_holds(tmp_path):
         doc = doctwill.load(path, max_output_bytes=limit)
         assert len(doc.content.encode()) <= limit
         assert doc.content.count("Region |") <= 1
+
+
+def split(text, size):
+    return split_table_text(text, max_size=size, measure=len, split_text=lambda text: [text])
+
+
+@pytest.mark.parametrize("above", [["Sales by region"], ["Sales by region", "In thousands"], ["Unit:|tons"]])
+def test_passages_of_the_text_have_the_names_and_the_lines_above_them(tmp_path, above):
+    rows = [*above, "Region|Net|Gross", *(f"R{n}|{n}.5|{n}" for n in range(1, 50))]
+    parts = split(book(tmp_path / "a.xlsx", rows).content, 300)
+    parts = [part for part in parts if "Data" not in part]
+    assert len(parts) > 3
+    for part in parts:
+        assert len(part) <= 300
+        assert "| Region | Net | Gross |\n| --- | --- | --- |\n| R" in part
+        for text in "|".join(above).split("|"):
+            assert part.count(text) == 1
+    for n in range(1, 50):
+        assert sum(f"| R{n} |" in part for part in parts) == 1
+
+
+def test_long_lines_above_the_names_stand_in_one_passage(tmp_path):
+    note = "All amounts are rounded, and those of the last quarter are estimates."
+    rows = [note, "Region|Net|Gross", *(f"R{n}|{n}.5|{n}" for n in range(1, 50))]
+    parts = split(book(tmp_path / "a.xlsx", rows).content, 200)
+    assert sum(note in part for part in parts) == 1
+    assert all("Region | Net" in part for part in parts if "| R3" in part)
+
+
+def test_a_table_above_another_one_is_no_title(tmp_path):
+    rows = ["Rate|Value", "Low|2.5", "High|3.5", "", "", "Region|Net|Gross", *BODY]
+    parts = split(book(tmp_path / "a.xlsx", rows).content, 300)
+    assert [part.count("Rate") for part in parts if "Region" in part] == [0]
+    assert sum("| Low | 2.5 |" in part for part in parts) == 1
 
 
 def test_a_chart_on_a_sheet_keeps_its_first_row_as_header(tmp_path):
