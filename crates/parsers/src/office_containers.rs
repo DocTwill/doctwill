@@ -519,7 +519,7 @@ impl Content {
     }
 
     /// Expand resultless complex fields (`<w:fldChar begin>..<w:instrText>..<w:fldChar end>`)
-    /// inside one paragraph when they are visible `EQ` or `MACROBUTTON` fields.
+    /// inside one paragraph when they are visible `EQ` fields or buttons.
     fn complex_fields(&mut self, para: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
         let mut runs = Vec::new();
         collect_para_runs(para, &mut runs, 0);
@@ -529,25 +529,29 @@ impl Content {
         }) {
             return Ok(());
         }
-        struct ComplexField {
+        #[derive(Default)]
+        struct ComplexField<'a, 'i> {
             in_result: bool,
             has_result: bool,
             any_visible_instr: bool,
             instr: String,
+            /// The parts of the code, each with its place in it, and the place of the first field there.
+            parts: Vec<(usize, Node<'a, 'i>)>,
+            nested: Option<usize>,
         }
         let prefix = package::prefix(para);
-        let mut stack: Vec<ComplexField> = Vec::new();
+        let mut stack: Vec<ComplexField<'_, '_>> = Vec::new();
         for run in runs {
             let hidden = self.hidden(run);
             for child in run.children().filter(|n| word(*n)) {
                 match child.tag_name().name() {
                     "fldChar" => match package::attribute(child, "fldCharType") {
-                        Some("begin") => stack.push(ComplexField {
-                            in_result: false,
-                            has_result: false,
-                            any_visible_instr: false,
-                            instr: String::new(),
-                        }),
+                        Some("begin") => {
+                            if let Some(top) = stack.last_mut() {
+                                top.nested.get_or_insert(top.instr.len());
+                            }
+                            stack.push(ComplexField::default());
+                        }
                         Some("separate") => {
                             if let Some(top) = stack.last_mut() {
                                 top.in_result = true;
@@ -561,6 +565,29 @@ impl Content {
                                 || !field.any_visible_instr
                                 || !stack.iter().all(|f| f.in_result)
                             {
+                                continue;
+                            }
+                            let nested = field.nested.filter(|_| !field.in_result);
+                            let text = nested.and_then(|nested| {
+                                super::fields::button_text(field.instr.as_bytes(), nested)
+                            });
+                            // The text of a button shows where it stands, with the fields in it.
+                            if let Some(text) = text {
+                                for (start, part) in field.parts {
+                                    let words = part.text().unwrap_or_default();
+                                    let code = text.saturating_sub(start).min(words.len());
+                                    if code < words.len() {
+                                        let shown = format!(
+                                            "<{prefix}instrText>{}</{prefix}instrText><{prefix}t xml:space=\"preserve\">{}</{prefix}t>",
+                                            escape(&words[..code]),
+                                            escape(&words[code..])
+                                        );
+                                        self.charge(
+                                            shown.len().saturating_sub(part.range().len()),
+                                        )?;
+                                        edits.push((part.range(), shown));
+                                    }
+                                }
                                 continue;
                             }
                             let Some(rendered) =
@@ -594,6 +621,7 @@ impl Content {
                             && !top.in_result
                         {
                             top.any_visible_instr = true;
+                            top.parts.push((top.instr.len(), child));
                             top.instr.push_str(child.text().unwrap_or_default());
                         }
                     }

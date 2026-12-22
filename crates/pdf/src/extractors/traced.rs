@@ -92,7 +92,8 @@ fn copies(line: &[TextSpan], heights: &[(usize, f32)], known: &[usize]) -> Vec<u
         .filter_map(|(i, span)| Some((i, letters(span)?)))
         .collect();
     runs.sort_by_key(|(_, letters)| std::cmp::Reverse(letters.len()));
-    // The letters of a longer run that a run shows again.
+    // The letters of a longer run that a run shows again: the longer run, the
+    // first one, the one behind the last one, and the run.
     let mut again: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (at, (i, run)) in runs.iter().enumerate() {
         let span = &line[*i];
@@ -115,12 +116,13 @@ fn copies(line: &[TextSpan], heights: &[(usize, f32)], known: &[usize]) -> Vec<u
             {
                 continue;
             }
-            let mut places = run.iter().map(|letter| place(whole, letter));
-            let Some(Some(from)) = places.next() else {
-                continue;
-            };
-            if let Some(to) = places.try_fold(from, |_, place| place) {
-                again.push((over, from, to + 1, *i));
+            // Letters may be painted from right to left as well.
+            let ends = run.iter().try_fold((usize::MAX, 0), |(from, to), letter| {
+                let at = place(whole, letter)?;
+                Some((from.min(at), to.max(at + 1)))
+            });
+            if let Some((from, to)) = ends {
+                again.push((over, from, to, *i));
                 break;
             }
         }
@@ -149,6 +151,7 @@ fn copies(line: &[TextSpan], heights: &[(usize, f32)], known: &[usize]) -> Vec<u
         let mut at = 0;
         while at < copies.len() {
             let (begin, mut end, from) = (copies[at].1, copies[at].2, at);
+            at += 1;
             while at < copies.len() && copies[at].1 <= end {
                 end = end.max(copies[at].2);
                 at += 1;

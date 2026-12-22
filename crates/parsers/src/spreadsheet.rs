@@ -1,28 +1,28 @@
 //! Two sequential reads of actual cells. Never allocate the advertised worksheet rectangle.
 use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
-    display::{self, Style},
+    display::{self, Style, decoded},
     merged_start::{Moved, Order, put_back, uncover},
     office::sheet_title,
     room::{self, End, Gauge, Lost, Merged},
     services::Session,
     unseen::{Unseen, secret},
+    usual_cells::{Sheets, Source},
     visibility::{Hidden, WorksheetIndex, worksheets},
 };
 use calamine::{
-    Cell, Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxCellReader,
-    XlsxFormulaMetadata,
+    Cell, Data, DataRef, Dimensions, Reader, SheetType, SheetVisible, Xlsx, XlsxFormulaMetadata,
 };
 use doctwill_core::{Builder, Error, Limits, Result, invalid, scripts};
 use ooxml_numfmt::{DateSystem, FormatOptions};
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Cursor,
 };
 
-type Book<'a> = Xlsx<Cursor<&'a [u8]>>;
+pub(super) type Book<'a> = Xlsx<Cursor<&'a [u8]>>;
 
 /// The compatibility reader copies an array formula to every result cell.
 /// With metadata only explicit formulas arrive. Expand shared templates,
@@ -176,10 +176,10 @@ type Styled<'a> = ((u32, u32), (Cell<DataRef<'a>>, usize));
 
 /// The next cell that counts.
 fn styled<'a>(
-    cells: &mut XlsxCellReader<'a, Cursor<&[u8]>>,
+    cells: &mut Source<'a, '_>,
     counts: impl Fn(&(u32, u32), &DataRef<'_>) -> bool,
 ) -> Result<Option<Styled<'a>>> {
-    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(invalid)? {
+    while let Some((cell, style)) = cells.next_cell_with_style_id()? {
         let at = cell.get_position();
         if counts(&at, cell.get_value()) {
             return Ok(Some((at, (cell, style))));
@@ -192,6 +192,7 @@ fn styled<'a>(
 /// sheet again, and only when a decision needs it.
 fn bold_rows(
     book: &mut Book<'_>,
+    usual: &Sheets<'_>,
     sheet: &str,
     hidden: &Hidden,
     moved: &Moved,
@@ -200,7 +201,7 @@ fn bold_rows(
     let Some(last) = bold.rows().into_iter().max() else {
         return Ok(bold);
     };
-    let mut cells = book.worksheet_cells_reader(sheet).map_err(invalid)?;
+    let mut cells = usual.cells(book, sheet, hidden)?;
     let heavy: Vec<_> = cells
         .styles()
         .iter()
@@ -253,7 +254,7 @@ pub(super) fn styles(styles: &[calamine::Style]) -> Vec<Style> {
     styles
         .iter()
         .map(|s| match &s.number_format {
-            Some(f) => Style::new(&f.format_code, f.format_id),
+            Some(f) => Style::new(&decoded(&f.format_code), f.format_id),
             None => Style::General,
         })
         .collect()
@@ -272,17 +273,44 @@ pub(super) fn merges(
     }
 }
 
+/// What a document says before its workbook is read.
+struct Before {
+    fields: BTreeMap<String, Value>,
+    warnings: usize,
+}
+
+impl Before {
+    fn of(out: &Builder) -> Self {
+        Self {
+            fields: out.doc.metadata.fields.clone(),
+            warnings: out.doc.warnings.len(),
+        }
+    }
+
+    /// Forgets what was read since.
+    fn restore(self, out: &mut Builder, session: &mut Session) {
+        session.video = Default::default();
+        let doc = &mut out.doc;
+        doc.metadata.fields = self.fields;
+        doc.warnings.truncate(self.warnings);
+        (doc.content, doc.blocks) = Default::default();
+        (doc.tables, doc.images) = Default::default();
+        if session.book.is_some() {
+            session.book = Some(crate::workbook::Book::new(out.limits.max_output_bytes));
+        }
+    }
+}
+
 pub fn xlsx(
     out: &mut Builder,
     bytes: &bytes::Bytes,
     index: WorksheetIndex,
     session: &mut Session,
 ) -> Result<()> {
-    let fields = out.doc.metadata.fields.clone();
-    let warnings = out.doc.warnings.len();
+    let before = Before::of(out);
     let reason = match index.sheets.values().any(|sheet| sheet.odd) {
         true => None,
-        false => match read(out, bytes, index, session) {
+        false => match attempt(out, bytes, index, session) {
             Err(Error::Invalid(reason)) => Some(reason),
             done => return done,
         },
@@ -293,18 +321,10 @@ pub fn xlsx(
         (Ok(Some(mended)), _) => mended,
         (_, Some(reason)) => return Err(Error::Invalid(reason)),
         // The sheet only looked odd.
-        (Ok(None), None) => return read(out, bytes, index, session),
+        (Ok(None), None) => return attempt(out, bytes, index, session),
         (Err(error), None) => return Err(error),
     };
-    session.video = Default::default();
-    let doc = &mut out.doc;
-    doc.metadata.fields = fields;
-    doc.warnings.truncate(warnings);
-    (doc.content, doc.blocks) = Default::default();
-    (doc.tables, doc.images) = Default::default();
-    if session.book.is_some() {
-        session.book = Some(crate::workbook::Book::new(out.limits.max_output_bytes));
-    }
+    before.restore(out, session);
     for (sheet, count) in &lost {
         out.warn(match count {
             1 => format!("Left out a cell or formula of sheet {sheet} that cannot be read."),
@@ -315,7 +335,28 @@ pub fn xlsx(
         out.field("incomplete", true);
     }
     let index = worksheets(&copy)?;
-    read(out, &copy.into(), index, session)
+    attempt(out, &copy.into(), index, session)
+}
+
+/// Reads a workbook. Where the quick reader of usual cells gives up, all is read again without it.
+fn attempt(
+    out: &mut Builder,
+    bytes: &bytes::Bytes,
+    index: WorksheetIndex,
+    session: &mut Session,
+) -> Result<()> {
+    let (before, gave_up) = (Before::of(out), Default::default());
+    let done = read(out, bytes, index, session, &gave_up);
+    if !gave_up.get() {
+        return done;
+    }
+    before.restore(out, session);
+    let mut index = worksheets(bytes)?;
+    index
+        .sheets
+        .values_mut()
+        .for_each(|sheet| sheet.cells = None);
+    read(out, bytes, index, session, &gave_up)
 }
 
 fn read(
@@ -323,6 +364,7 @@ fn read(
     bytes: &bytes::Bytes,
     index: WorksheetIndex,
     session: &mut Session,
+    gave_up: &std::cell::Cell<bool>,
 ) -> Result<()> {
     crate::visibility::left_out(out, "sheets", index.hidden);
     if index.guessed {
@@ -339,7 +381,9 @@ fn read(
         out.field("worksheet_metadata_repaired", true);
     }
     let mut filtered = Vec::new();
-    let (mut book, missing) = open(index.repaired.as_deref().unwrap_or(bytes), &mut filtered)?;
+    let package = index.repaired.as_deref().unwrap_or(bytes);
+    let (mut book, missing) = open(package, &mut filtered)?;
+    let usual = Sheets::new(package, index.shared_part, &visibility, &book, gave_up);
     if let Some(names) = missing {
         if names.is_empty() {
             out.warn("Excluded hidden sheet declarations with no package relationship.".into());
@@ -466,7 +510,7 @@ fn read(
         let (mut told, mut lacking) = (Vec::new(), Vec::new());
         // The first row with a formula that the list has no room for.
         let mut untold = None;
-        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
+        let mut cells = usual.cells(&mut book, name, hidden)?;
         let mut last = None;
         let mut inputs = super::spreadsheet_links::RowInputs::default();
         let mut shared = Shared::default();
@@ -474,7 +518,7 @@ fn read(
         let mut gauge = Gauge::cells(&out.limits, total);
         let mut end = None;
         let mut read = || {
-            while let Some(cell) = cells.next_cell_with_formula_metadata().map_err(invalid)? {
+            while let Some(cell) = cells.next_cell_with_formula_metadata()? {
                 doctwill_core::cancel::check()?;
                 let (r, c) = cell.pos;
                 if c >= bands::MAX_COLUMNS || r >= bands::MAX_ROWS {
@@ -590,7 +634,7 @@ fn read(
         }
         let bands = bands::merge(bands, spans.clone(), hidden, &mut merged)?;
         let bold = bands::undecided(&bands, hidden);
-        let bold = bold_rows(&mut book, name, hidden, &moved, bold)?;
+        let bold = bold_rows(&mut book, &usual, name, hidden, &moved, bold)?;
         let mut bands = bands::join(bands, hidden, &bold, &mut spare);
         let mut links = Vec::new();
         let mut required = bands
@@ -646,7 +690,7 @@ fn read(
                 found.cut(full.row);
                 *end = Some(full);
             }
-            let written = found.write(out, session, &mut book, &opts, &behind)?;
+            let written = found.write(out, session, &mut book, &usual, &opts, &behind)?;
             if let (Err(_), Some(book)) = (&written, &mut session.book) {
                 book.again();
             }
@@ -844,11 +888,12 @@ impl Found<'_> {
         out: &mut Builder,
         session: &mut Session,
         book: &mut Book<'_>,
+        usual: &Sheets<'_>,
         opts: &FormatOptions,
         behind: &dyn Fn() -> usize,
     ) -> Result<std::result::Result<(Unseen, usize), End>> {
         let (name, hidden) = (self.name, self.hidden);
-        let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
+        let mut cells = usual.cells(book, name, hidden)?;
         if let Some(book) = &mut session.book {
             book.looks(cells.styles());
         }

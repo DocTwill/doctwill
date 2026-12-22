@@ -11,6 +11,7 @@ use super::{
     bands::{self, Band, Bands, Bold, Hiding, Names, Writer},
     display::{self, Style},
     merged_start::{Moved, put_back, uncover},
+    office::scripted,
     room::{self, Budget, End, Gauge},
     unseen::Unseen,
     visibility::left_out,
@@ -20,7 +21,7 @@ use super::{
 use calamine::{DataRef, Dimensions};
 use doctwill_core::{Builder, Result, scripts};
 use office_oxide::{
-    ir::{Element, Image, InlineContent, Paragraph, Section},
+    ir::{Element, Image, InlineContent, Paragraph, Section, TextSpan},
     xls::{CellValue, Sheet, XlsDocument},
 };
 use ooxml_numfmt::{DateSystem, FormatOptions};
@@ -408,6 +409,22 @@ fn pictures(records: &Records, sections: &mut [Section]) {
     }
 }
 
+/// Raises and lowers the letters of a text of a chart that stand so in the file, by the text with
+/// marks. office_oxide gives it without any look.
+fn raise(paragraph: &mut Paragraph, text: &str) {
+    let words = |text: &str| -> String { text.split_whitespace().collect() };
+    if let [InlineContent::Text(span)] = &mut paragraph.content[..]
+        && words(&span.text) == words(&scripts::bare(text))
+    {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let span = TextSpan {
+            text,
+            ..span.clone()
+        };
+        paragraph.content = scripted(span);
+    }
+}
+
 /// The sections that office_oxide makes of a workbook: one for each sheet, in their order, and
 /// behind them one with the texts of all charts.
 pub(super) struct Sheets<'a> {
@@ -523,12 +540,16 @@ impl<'a> Sheets<'a> {
     fn charts(&self, section: &mut Section) {
         let seen = self.records.charts();
         let mut heading = None;
-        for element in std::mem::take(&mut section.elements) {
-            match &element {
+        for mut element in std::mem::take(&mut section.elements) {
+            match &mut element {
                 Element::Heading(_) => heading = Some(element),
                 Element::Paragraph(paragraph) => {
                     let own = heading.take();
-                    if own.is_none() || plain(paragraph).is_some_and(|text| seen.contains(text)) {
+                    let seen = plain(paragraph).and_then(|text| seen.get(text));
+                    if let Some(Some(text)) = seen {
+                        raise(paragraph, text);
+                    }
+                    if own.is_none() || seen.is_some() {
                         section.elements.extend(own);
                         section.elements.push(element);
                     }

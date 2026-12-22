@@ -1215,7 +1215,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
         plain,
         content,
     } = super::pdf_budget::bounded(pdf, pages, out.limits.max_output_bytes)?;
-    for (index, reason) in partial {
+    for &(index, reason) in &partial {
         session.incomplete = true;
         out.warn(format!("Page {}: {reason}.", index + 1));
     }
@@ -1274,7 +1274,7 @@ pub fn parse(out: &mut Builder, bytes: Vec<u8>, session: &mut Session) -> Result
             &document,
             pages,
             (&corners, &notes),
-            (&skipped, &plain, rebuilt),
+            (&skipped, &plain, rebuilt, &partial),
             (view, &secondary),
         )
     })
@@ -1391,6 +1391,11 @@ fn write<'p>(
         } = view(i)?;
         raised.read(page, runs);
         super::visibility::left_out(out, "text", pdf.hidden_fields(i));
+        let omitted = super::pdf_budget::OMITTED;
+        if pdf.left_out_forms(i) && !bounded.3.contains(&(i, omitted)) {
+            session.incomplete = true;
+            out.warn(format!("Page {page}: {omitted}."));
+        }
         let (missing, missing_fonts) = pdf.unmapped_glyphs(i);
         let unmapped = missing != 0;
         let substitutes = pdf.substitute_fonts(i);

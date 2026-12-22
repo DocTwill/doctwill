@@ -16,6 +16,8 @@ mod doc_lists;
 pub(crate) mod encoding;
 #[path = "office_fields.rs"]
 mod fields;
+#[path = "office_frames.rs"]
+mod frames;
 #[path = "office_heads.rs"]
 mod heads;
 #[path = "office_held.rs"]
@@ -73,7 +75,7 @@ mod text;
 mod titles;
 #[path = "office_unstyled.rs"]
 mod unstyled;
-pub(crate) use text::{comment_marker, note};
+pub(crate) use text::{comment_marker, note, scripted};
 #[path = "office_word.rs"]
 mod word;
 #[path = "office_xml.rs"]
@@ -725,7 +727,7 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
-        crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
+        pages = crate::ppt_tables::apply(&streams, document.one().as_ppt(), &mut ir, &mut spoken);
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -824,6 +826,10 @@ fn read(
     let mut writer = text::Writer::new(matches!(kind, Office::Doc | Office::Docx), marks);
     writer.chunks = chunks;
     if matches!(kind, Office::Doc | Office::Docx) {
+        let drawn = matches!(kind, Office::Docx);
+        for section in &mut ir.sections {
+            frames::open(&mut section.elements, drawn);
+        }
         if let Some(last) = ir.sections.last_mut() {
             writer.set_aside(&mut last.elements);
         }
@@ -845,7 +851,10 @@ fn read(
     let mut signs = Signs::new((ir.sections.iter().zip(pages).map(shown)).filter(|_| known));
     let mut margins = margins::Margins::new(matches!(kind, Office::Doc | Office::Docx), even);
     for (index, mut section) in ir.sections.into_iter().enumerate() {
-        deck_pictures.put(index, &mut section.elements);
+        if kind == Office::Ppt {
+            // Each picture is named by its place among those of its slide.
+            origins.push(deck_pictures.put(index, &mut section.elements, session.media()));
+        }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
             text::entitle(&mut section.elements);
@@ -980,7 +989,7 @@ fn read(
                 }
             }
             feet.element(index + 1, at, start..out.doc.blocks.len());
-            if let Some(id) = id
+            if let Some(id) = id.filter(|_| kind == Office::Pptx)
                 && out.doc.blocks.len() > start
             {
                 // Element ranges include every paragraph in a text box and every row of a chart.
