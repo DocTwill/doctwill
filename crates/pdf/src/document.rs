@@ -19256,7 +19256,7 @@ impl PdfDocument {
             // word x-alignment. Reject those before they reach the
             // converter. See `looks_like_prose_table` for the heuristic.
             .filter(|t| !looks_like_prose_table(t))
-            .filter(|t| !cuts_text_at_a_bar(t, input_spans, &bars))
+            .filter(|t| !bars_deny(t, input_spans, &bars))
             .collect();
 
         if raw_count != tables.len() {
@@ -19415,7 +19415,7 @@ impl PdfDocument {
                 // most discriminating prose signal we have.
                 .filter(|t| !looks_like_prose_table(t))
                 .filter(|t| !listed(t))
-                .filter(|t| !cuts_text_at_a_bar(t, input_spans, &bars))
+                .filter(|t| !bars_deny(t, input_spans, &bars))
                 .collect();
             if !text_tables.is_empty() {
                 log::debug!(
@@ -20752,50 +20752,70 @@ fn first_in_use_uncompressed(xref: &crate::xref::CrossRefTable) -> Option<Object
         .map(|(n, e)| ObjectRef::new(n, e.generation))
 }
 
-/// Whether a guessed table cuts a line of text that has a bar between two words, as in
-/// "Clutch upgrade! | Grizzly Cave": from the bar on, words a blank apart lead out of its
-/// cell. A bar that stands alone is a value (in a timetable the bus does not stop there),
-/// and "yes | no" within one cell is the text of the cell.
+/// Whether the bars in the cells of a guessed table say that it is none.
+///
+/// A bar between two words belongs to a line of text, as in "Clutch upgrade! | Grizzly
+/// Cave". If words a blank apart lead from there out of the cell, the table cuts the line.
+/// A bar with a value on both sides in one cell, but far from one of them, is a line drawn
+/// between two columns that the table took for one. A bar that stands alone is a value (in
+/// a timetable the bus does not stop there), and "yes | no" is the text of its cell.
 ///
 /// Modified by DocTwill: this function is new.
-fn cuts_text_at_a_bar(
+fn bars_deny(
     table: &crate::structure::Table,
     words: &[TextSpan],
     bars: &std::cell::Cell<usize>,
 ) -> bool {
     let ends = |word: &TextSpan| (word.bbox.x, word.bbox.right());
-    let cut = |cell: &crate::structure::TableCell, bar: &TextSpan| {
+    let denies = |cell: &crate::structure::TableCell, bar: &TextSpan| {
         let level = |word: &&TextSpan| {
             (word.bbox.y - bar.bbox.y).abs() <= 0.3 * bar.font_size && !word.text.trim().is_empty()
         };
-        // A blank and a little more.
-        let reach = 0.7 * bar.font_size;
         let mut line: Vec<_> = words.iter().filter(level).map(ends).collect();
-        let (mut from, mut to) = ends(bar);
+        let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.1) / bar.font_size;
+        let bar_at = ends(bar);
+        // The words nearest to the bar.
+        let near = |line: &[(f32, f32)]| {
+            let left = line.iter().filter(|word| word.1 <= bar_at.0 + 0.1);
+            let right = line.iter().filter(|word| word.0 >= bar_at.1 - 0.1);
+            let left = left.map(|word| gap(*word, bar_at));
+            let right = right.map(|word| gap(bar_at, *word));
+            (
+                left.fold(f32::MAX, f32::min),
+                right.fold(f32::MAX, f32::min),
+            )
+        };
+        // A blank and a little more. Some parts of a line stand further from their bar, but
+        // then the bar is in the middle.
+        let (left, right) = near(&line);
+        let middle = left <= 2.0 && (left - right).abs() <= 0.1;
+        let reach = 0.7_f32.max(if middle { left + 0.1 } else { 0.0 });
+        let (mut from, mut to) = bar_at;
         line.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(x, end) in line.iter().filter(|word| word.0 >= bar.bbox.x) {
-            if x <= to + reach {
-                to = to.max(end);
+        for &word in line.iter().filter(|word| word.0 >= bar_at.0) {
+            if gap((from, to), word) <= reach {
+                to = to.max(word.1);
             }
         }
         line.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for &(x, end) in line.iter().filter(|word| word.1 <= bar.bbox.right()) {
-            if end >= from - reach {
-                from = from.min(x);
+        for &word in line.iter().filter(|word| word.1 <= bar_at.1) {
+            if gap(word, (from, to)) <= reach {
+                from = from.min(word.0);
             }
         }
-        let own = cell.spans.iter().filter(level).map(ends);
-        let own = own.fold(ends(bar), |own, word| {
-            (own.0.min(word.0), own.1.max(word.1))
-        });
-        from < own.0 || to > own.1
+        let own: Vec<_> = cell.spans.iter().filter(level).map(ends).collect();
+        let (first, last) = own
+            .iter()
+            .fold(bar_at, |at, word| (at.0.min(word.0), at.1.max(word.1)));
+        let (left, right) = near(&own);
+        from < first || to > last || left.max(right) < f32::MAX && left.max(right) > reach
     };
     table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
         let mut found = cell.spans.iter().filter(|word| word.text.trim() == "|");
         found.any(|bar| {
             let left = bars.get();
             bars.set(left.saturating_sub(1));
-            left > 0 && cut(cell, bar)
+            left > 0 && denies(cell, bar)
         })
     })
 }
