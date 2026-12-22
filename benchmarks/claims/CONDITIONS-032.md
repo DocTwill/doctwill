@@ -39,13 +39,13 @@ is dated where it stands.
      [FROZEN-032.md](FROZEN-032.md) (commit 06e653ef). If a rule of this page about set E is not kept, set E is not
      called blind, and every text that names it says so.
 
-     *Added on 22 December, 19:47, before the first score:* benchmarks/harvest/draw.py, which this page,
-     [CONDITIONS-030.md](CONDITIONS-030.md) and [FROZEN-032.md](FROZEN-032.md) name, is not in the published
-     repository, and neither are the other programs that collected and read the 104,049 public files. Its rule: a file
-     belongs to the closed half when the last hex digit of its SHA-256 is 8 to f, unless DocTwill had read it before
-     the halves were fixed on 18 December. Within each format, the files of the closed half stand in the order of the
-     SHA-256 of the text `doctwill-new-qa|` followed by the file's own SHA-256 in hex, and each set takes the next
-     ranks. The program looks at no reader's answer, no size and no content.
+     *Added on 22 December, 19:47, before any answer was graded and before any total existed:* benchmarks/harvest/draw.py,
+     which this page, [CONDITIONS-030.md](CONDITIONS-030.md) and [FROZEN-032.md](FROZEN-032.md) name, is not in the
+     published repository, and neither are the other programs that collected and read the 104,049 public files. Its
+     rule: a file belongs to the closed half when the last hex digit of its SHA-256 is 8 to f, unless DocTwill had
+     read it before the halves were fixed on 18 December. Within each format, the files of the closed half stand in
+     the order of the SHA-256 of the text `doctwill-new-qa|` followed by the file's own SHA-256 in hex, and each set
+     takes the next ranks. The program looks at no reader's answer, no size and no content.
 
    *Added on 22 December:* We searched the logs of every session that changed the reader after the writing of set E had
    begun for its questions and answers, in pieces of 24 characters: none of them holds a question or an answer. The
@@ -193,9 +193,9 @@ is dated where it stands.
       together, beside the five formats. Only the answers use the plain mean of the five.
     - **Other formats** of the benchmark files stand in the order of the alphabet, HTML among them, and with their
       answers only. Their text measures and failures stand on the pages of claims.
-    - **Retrieval** at one, three and five hits, by the one rule and by the old one, is shown in no text. *Added at
-      19:56, before the first score:* the report gives, for set E, the share of questions whose answer stands in the
-      three hits that are handed to the model, as it has since 0.3.0.
+    - **Retrieval** at one, three and five hits, by the one rule and by the old one, is shown in no text. *Added at 19:56,
+      before any answer was graded and before any total existed:* the report gives, for set E, the share of questions
+      whose answer stands in the three hits that are handed to the model, as it has since 0.3.0.
     - **Settings.** The other readers run with the settings that the table of [the speed test](../speed/README.md)
       names: their defaults, but with OCR and Xberg's cache off, and with one thread of Docling for each physical
       core. We did not look for better ones. Tika prints slide masters by default, its extraction of macros is
@@ -216,9 +216,13 @@ is dated where it stands.
       files); the text measures of set B; the second proof of the grader, of 18 December; and a trial of 16 December
       in which Docling read 20 PDFs with and without a graphics card. The last two are older than 0.3.2 and do not
       measure DocTwill.
-12. **The questions become public.** *Added on 22 December, 19:56, at the owner's word, before the first score:* after
-    the grading, whatever its result, the questions of the five sets, their answers and the list of their files
-    (address, day of the fetch and SHA-256) are published. The files themselves are not: they belong to their makers,
-    and anybody can fetch them from the address and check the hash. A question, an answer or an address that names a
-    private person or holds a secret is left out, and the list says how many. From then on none of these five sets can
-    be blind or held out for a later version.
+12. **The questions become public.** *Added on 22 December, 19:56, at the owner's word, before any answer was graded and
+    before any total existed:* after the grading, whatever its result, the questions of the five sets, their answers
+    and the list of their files (address, day of the fetch and SHA-256) are published. The files themselves are not:
+    they belong to their makers, and anybody can fetch them from the address and check the hash. A question, an answer
+    or an address that names a private person or holds a secret is left out, and the list says how many. From then on
+    none of these five sets can be blind or held out for a later version.
+
+*Made exact on 22 December, 19:58:* the programs had begun to write rows for single public files at 19:47, some
+seconds before the entry of that minute and before those of 19:56, so these say "before any answer was graded and
+before any total existed". Rule 11 itself (19:42) came before every score.
