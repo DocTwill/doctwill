@@ -475,7 +475,7 @@ def test_no_unit_ends_between_the_name_of_a_row_and_its_values(tmp_path):
         rows = values([f"{town} yard number {n}{yard}" for n in range(3) for town in towns], 20)
         path = tagged(tmp_path / "a.pdf", [[names, title, *rows]])
         packets = next(iter(doctwill.ingest(path))).chunks
-        texts = [unit["text"] for packet in packets for unit in packet.units]
+        texts = [packet["text"][slice(*unit["span"])] for packet in packets for unit in packet.units]
         several += len(texts) > 2
         for text in texts:
             assert "R" in text.split("\n")[-1] and "=" in text.split("\n")[-1], (wide, text)

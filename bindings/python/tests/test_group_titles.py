@@ -119,13 +119,14 @@ def test_every_kind_of_passage_says_the_group_of_its_rows_once(tmp_path):
 
 def test_the_names_of_the_columns_stay_with_each_row(tmp_path):
     groups = [group(n, 15) for n in range(3)]
-    for kind in texts(word(tmp_path / "a.docx", groups), 700):
-        for _, body in groups:
-            for row in body:
-                line = re.compile(
-                    rf"^Item R\d+C1={row[0]}\W+Weight R\d+C2={row[1]}\W+Price R\d+C3={row[2]}$", re.MULTILINE
-                )
-                assert any(map(line.search, kind)), row
+    passages, index, excerpts = texts(word(tmp_path / "a.docx", groups), 700)
+    for _, body in groups:
+        for item, weight, price in body:
+            line = rf"^Item R\d+C1={item} \| Weight R\d+C2={weight} \| Price R\d+C3={price}$"
+            assert all(
+                any(re.search(line, text, re.MULTILINE) for text in kind) for kind in (passages, excerpts)
+            )
+            assert any(f"\nItem {item}  Weight {weight}  Price {price}" in text for text in index)
 
 
 def test_no_search_unit_ends_with_the_title_of_the_rows_behind_it(tmp_path):

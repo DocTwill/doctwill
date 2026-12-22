@@ -163,6 +163,35 @@ def test_packet_without_room_for_index_text_gets_the_same_view():
     assert packet.layers[0]["text"] == index
 
 
+def test_the_index_of_merged_cells_has_their_names_and_values_only(tmp_path):
+    """An address tells where a cell stands. No question asks for it, and a reader of the hit still gets it."""
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    rows = [
+        ["Item", "Place", "Load"],
+        ["Northern depots"] * 3,
+        ["Pump", "hall | yard", "44"],
+        ["Valve", "", "9"],
+    ]
+    grid = document.add_table(rows=len(rows), cols=3)
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            grid.cell(r, c).text = value
+    grid.cell(1, 0).merge(grid.cell(1, 2)).text = "Northern depots"
+    document.save(tmp_path / "site.docx")
+    (packet,) = ingest(tmp_path / "site.docx").chunks
+    assert packet["text"].split("\n") == [
+        "R1C1=Item | R1C2=Place | R1C3=Load",
+        "R2C1:R2C3=Northern depots",
+        "Item R3C1=Pump | Place R3C2=hall | yard | Load R3C3=44",
+        "Item R4C1=Valve | Load R4C3=9",
+    ]
+    said = "Item  Place  Load\nNorthern depots\nItem Pump  Place hall | yard  Load 44\nItem Valve  Load 9"
+    ((index, _),) = IngestedDocument("a", "ok", chunks=[packet]).records()
+    assert index == said and [unit["text"] for unit in packet.units] == [said]
+    assert packet.units[0]["excerpt"] == packet["text"]
+
+
 def test_merged_cells_keep_their_address(tmp_path):
     f = tmp_path / "site.html"
     f.write_text(

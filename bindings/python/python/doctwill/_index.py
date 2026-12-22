@@ -117,17 +117,22 @@ def _apart(link):
 
 
 def _placed(text):
-    """Merged tables write `Load R3C2=44 | Cost R3C3=9`. The address is a name that a question can
-    use, so only the pipe in front of a field goes. One inside a value stays."""
+    """The rows of a table with merged cells, which its passages write as `Load R3C2=44 | Cost R3C3=9`: the names and
+    values only, `Load 44  Cost 9`. An address tells where a cell stands. No question asks for it, and all addresses
+    together are a third of such a text. An empty cell tells nothing. A pipe inside a value stays."""
     lines = []
     for line in text.split("\n"):
         fields = []
         for part in line.split(" | "):
-            if fields and not _ADDRESS.search(part):
-                fields[-1] += " | " + part
+            place = _ADDRESS.search(part)
+            if place or not fields:
+                a, b = place.span() if place else (0, 0)
+                fields.append([part[:a], part[b:]])
             else:
-                fields.append(part)
-        lines.append(GAP.join(fields))
+                fields[-1][1] += " | " + part
+        shown = [name + value for name, value in fields if value.strip()]
+        if shown or not line:
+            lines.append(GAP.join(shown))
     return "\n".join(lines)
 
 

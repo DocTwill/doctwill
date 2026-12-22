@@ -126,7 +126,10 @@ def units(packet, primary=None, size=UNIT, measure=None):
         if "span" in e and e.get("slide") is not None
     }
     long = packet.get("kind") == "procedure" and len(text.encode()) > MACRO
-    fits = not long and (len(primary.encode()) <= size or count_tokens(primary) <= size)
+    # The index text of a table with merged cells leaves out their addresses. A hit gives them, so that they count here.
+    merged = packet.get("kind") == "table" and _ADDRESS.search(text) is not None
+    counted = text if merged else primary
+    fits = not long and (len(counted.encode()) <= size or count_tokens(counted) <= size)
     if len(set(slide.values())) < 2 and fits:
         return [(primary, 0, len(text), ids, "")]
     # Long lines are cut where their tokens end (`token_ends`); each piece is counted once, while it is cut.
@@ -173,7 +176,7 @@ def units(packet, primary=None, size=UNIT, measure=None):
     # enclosing condition or loop header.
     proc_headers = _procedure_headers(packet, text, lines, size // 4, tokens)
     proc_scopes, proc_openers = _procedure_scopes(packet, text, lines, proc_headers, size // 3, tokens)
-    if packet.get("kind") == "table" and _ADDRESS.search(text):
+    if merged:
         # A title, and the line with the labels of a row in a merged table, stay with the values below them.
         placed = [_ADDRESS.search(text, a, b) for a, b in lines]
         groups, titles = _titles(packet, text, lines, placed, size // _SHARE, tokens)
