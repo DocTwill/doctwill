@@ -1,24 +1,31 @@
-//! The bullets and automatic numbers of binary decks.
+//! The bullets, automatic numbers and signs of binary decks.
 //!
 //! The shared reader passes over what stands in front of a paragraph, so no text of a `.ppt` was a
 //! list. [MS-PPT] keeps a bullet as a flag of a paragraph run (`TextPFException.bulletFlags`) and an
 //! automatic number apart from it, in the tag `___PPT9` of the shape or, for a text of the outline,
 //! of the document (`StyleTextProp9Atom`). What a text leaves open its master says.
+//!
+//! It names the font of the letters of a run too, but not the one of its signs
+//! (`TextCFException.symbolFontRef`), without which the code of a sign says nothing.
 use crate::{
     office::bullets::{self, Counter, Mark},
     ppt_pictures::records,
     ppt_tables::{Listed, Live, SLIDE, read_u32},
+    symbol_fonts::{Font, is_code},
 };
 use office_oxide::{
-    ir::{DocumentIR, Element, ListItem},
+    ir::{DocumentIR, Element, Heading, InlineContent, ListItem, Paragraph, TextSpan},
     ppt::{PptDocument, TextRun, TextType},
 };
 use std::collections::HashMap;
 
+/// How many signs of a deck get a piece of text of their own, a hundred times those of real decks.
+const SIGNS: usize = 1 << 16;
 const SLIDE_ATOM: u16 = 0x03EF;
 const ENVIRONMENT: u16 = 0x03F2;
 const DRAWING: u16 = 0x040C;
 const DOCUMENT_INFO: u16 = 0x07D0;
+const FONTS: u16 = 0x07D5;
 const OUTLINE_REFERENCE: u16 = 0x0F9E;
 const TEXT_HEADER: u16 = 0x0F9F;
 const TEXT_CHARS: u16 = 0x0FA0;
@@ -29,6 +36,7 @@ const TEXT_STYLE_9: u16 = 0x0FAC;
 const MASTER_STYLE_9: u16 = 0x0FAD;
 const OUTLINE_STYLES_9: u16 = 0x0FAE;
 const OUTLINE_HEADER_9: u16 = 0x0FAF;
+const FONT: u16 = 0x0FB7;
 const NAME: u16 = 0x0FBA;
 const TAGS: u16 = 0x1388;
 const TAG: u16 = 0x138A;
@@ -123,21 +131,31 @@ impl Fields<'_> {
         Some((masks & 1 != 0).then_some(flags & 1 != 0))
     }
 
-    /// `TextCFException`: the number of the entry of `StyleTextProp9Atom` for the characters.
-    fn characters(&mut self) -> Option<u16> {
+    /// `TextCFException`: the number of the entry of `StyleTextProp9Atom` for the characters, and
+    /// the font of their signs.
+    fn characters(&mut self) -> Option<(u16, Option<u16>)> {
         let masks = self.long()?;
         let style = if masks & 0x3FFF != 0 {
             self.short()?
         } else {
             0
         };
-        self.skip(2 * (masks & 0xEB_0000).count_ones() as usize)?;
-        self.skip(if masks & 0x4_0000 != 0 { 4 } else { 0 })?;
-        Some(if masks & 0x3C00 != 0 {
+        let entry = if masks & 0x3C00 != 0 {
             style >> 10 & 0xF
         } else {
             0
-        })
+        };
+        // The fonts of the letters, of old East Asian text and of ANSI text come first.
+        self.skip(2 * (masks & 0x61_0000).count_ones() as usize)?;
+        let signs = if masks & 0x80_0000 != 0 {
+            Some(self.short()?)
+        } else {
+            None
+        };
+        // The size, the colour and the position.
+        self.skip(2 * (masks & 0xA_0000).count_ones() as usize)?;
+        self.skip(if masks & 0x4_0000 != 0 { 4 } else { 0 })?;
+        Some((entry, signs))
     }
 
     /// `TextPFException9` and `TextCFException9`: the automatic number of the paragraphs.
@@ -277,8 +295,9 @@ impl<'a> Text<'a> {
             .eq(text.chars())
     }
 
-    /// The level and the mark of each paragraph with words.
-    fn marks(self, styles: &Styles) -> Vec<(usize, Mark<'static>)> {
+    /// The level and the mark of each paragraph with words, and the font of each code of a sign.
+    /// A text with more such codes than `room` still allows keeps them as they are.
+    fn marks(self, styles: &Styles, fonts: &HashMap<u16, Font>, room: &mut usize) -> Marks {
         let length = self.units().count();
         let mut fields = Fields(self.style);
         // Where each run of paragraphs ends, its level, and whether it bears a bullet.
@@ -296,13 +315,19 @@ impl<'a> Text<'a> {
         let mut numbers: Vec<(usize, u16, Number)> = Vec::new();
         let mut entries = Fields(self.numbers);
         let mut entries = std::iter::from_fn(|| entries.entry()).fuse().enumerate();
-        let mut end = 0usize;
-        while !self.numbers.is_empty()
+        let sign = |unit: &u16| self.wide && matches!(unit, 0xF020..=0xF0FF);
+        let count = self.units().filter(sign).count();
+        let codes = count > 0 && count <= *room;
+        *room -= if codes { count } else { 0 };
+        // Where each run of characters ends, and the font of its signs.
+        let (mut looks, mut end) = (Vec::new(), 0usize);
+        while (codes || !self.numbers.is_empty())
             && end <= length
             && let Some(count) = fields.long().filter(|&count| count > 0)
-            && let Some(name) = fields.characters()
+            && let Some((name, signs)) = fields.characters()
         {
             end = end.saturating_add(count as usize);
+            looks.push((end, signs.and_then(|font| fonts.get(&font).copied())));
             if let Some(last) = numbers.last_mut().filter(|last| last.1 == name) {
                 last.0 = end;
                 continue;
@@ -311,12 +336,17 @@ impl<'a> Text<'a> {
                 .map_or_else(Number::default, |(_, number)| number);
             numbers.push((end, name, number));
         }
-        let mut found = Vec::new();
+        let mut found = Marks::default();
         let (mut runs, mut numbers) = (runs.iter().peekable(), numbers.iter().peekable());
+        let mut looks = looks.iter().peekable();
         let (mut start, mut blank) = (0, true);
         for (at, unit) in self.units().chain([13]).enumerate() {
             if !matches!(unit, 10 | 13) {
                 blank &= char::from_u32(unit.into()).is_some_and(char::is_whitespace);
+                if codes && sign(&unit) {
+                    while looks.next_if(|run| run.0 <= at).is_some() {}
+                    found.signs.push(looks.peek().and_then(|run| run.1));
+                }
                 continue;
             }
             if !blank {
@@ -326,7 +356,9 @@ impl<'a> Text<'a> {
                 let own = numbers
                     .peek()
                     .map_or_else(Number::default, |number| number.2);
-                found.push((level, self.mark(level, bullet, own, styles)));
+                found
+                    .lines
+                    .push((level, self.mark(level, bullet, own, styles)));
             }
             (start, blank) = (at + 1, true);
         }
@@ -356,6 +388,22 @@ impl<'a> Text<'a> {
         let (scheme, start) = scheme.unwrap_or((3, 1));
         let name = SCHEMES.get(usize::from(scheme)).unwrap_or(&SCHEMES[3]);
         Mark::Number(name, start.into())
+    }
+}
+
+/// What a text shows beside its words.
+#[derive(Default)]
+struct Marks {
+    /// The level and the mark of each paragraph with words.
+    lines: Vec<(usize, Mark<'static>)>,
+    /// The font of each code of a sign, if it is a symbol font.
+    signs: Vec<Option<Font>>,
+}
+
+impl Marks {
+    fn plain(&self) -> bool {
+        self.lines.iter().all(|(_, mark)| *mark == Mark::Plain)
+            && self.signs.iter().all(Option::is_none)
     }
 }
 
@@ -411,7 +459,7 @@ fn gather<'a>(holder: &'a [u8], outline: &[Text<'a>], depth: usize, found: &mut 
 /// The texts of a slide with their marks.
 struct Marked<'a> {
     texts: Vec<Text<'a>>,
-    marks: Vec<Vec<(usize, Mark<'static>)>>,
+    marks: Vec<Marks>,
     /// The place after the last text that was asked for.
     next: usize,
     /// How many texts may still be looked at: a few times all of them, so that a file whose texts
@@ -433,23 +481,60 @@ impl Marked<'_> {
         Some(place)
     }
 
-    /// Make lists of the paragraphs that bear marks. `elements` begins with one for each paragraph
-    /// with words of `runs`.
+    /// Make lists of the paragraphs that bear marks and name the fonts of their signs. `elements`
+    /// begins with one for each paragraph with words of `runs`.
     fn list<'r>(&mut self, elements: &mut Vec<Element>, runs: impl Iterator<Item = &'r TextRun>) {
         let mut rest = std::mem::take(elements).into_iter();
         for run in runs {
             let lines = run.text.split(['\r', '\n']);
             let count = lines.filter(|line| !line.trim().is_empty()).count();
             let lines = rest.by_ref().take(count);
-            let marks = (self.find(&run.text)).map_or(&[][..], |place| &self.marks[place]);
-            if marks.len() == count && marks.iter().any(|(_, mark)| *mark != Mark::Plain) {
-                group(lines, marks, elements);
-            } else {
-                elements.extend(lines);
+            let place = self.find(&run.text);
+            let marks = place.map(|place| &self.marks[place]);
+            match marks.filter(|marks| marks.lines.len() == count && !marks.plain()) {
+                Some(marks) => {
+                    let mut signs = marks.signs.iter().copied();
+                    let lines = lines.map(|line| name_signs(line, &mut signs));
+                    group(lines, &marks.lines, elements);
+                }
+                None => elements.extend(lines),
             }
         }
         elements.extend(rest);
     }
+}
+
+/// Give each code of a sign a piece of text of its own, which names its font.
+fn name_signs(mut line: Element, fonts: &mut impl Iterator<Item = Option<Font>>) -> Element {
+    let (Element::Paragraph(Paragraph { content, .. }) | Element::Heading(Heading { content, .. })) =
+        &mut line
+    else {
+        return line;
+    };
+    for item in std::mem::take(content) {
+        let InlineContent::Text(span) = item else {
+            content.push(item);
+            continue;
+        };
+        // Each piece ends with a code, but for the last one.
+        for piece in span.text.split_inclusive(is_code) {
+            let (words, code) = piece.split_at(piece.find(is_code).unwrap_or(piece.len()));
+            for text in [words, code].into_iter().filter(|text| !text.is_empty()) {
+                let font = if text.starts_with(is_code) {
+                    fonts.next().flatten()
+                } else {
+                    None
+                };
+                content.push(InlineContent::Text(TextSpan {
+                    text: text.to_string(),
+                    font_name: font
+                        .map_or_else(|| span.font_name.clone(), |font| Some(font.name().into())),
+                    ..span.clone()
+                }));
+            }
+        }
+    }
+    line
 }
 
 fn group(
@@ -462,8 +547,8 @@ fn group(
     for (mut line, &(level, mark)) in lines.zip(marks) {
         let label = counter.next(level, mark);
         if let Some(label) = label
-            && let Element::Paragraph(office_oxide::ir::Paragraph { content, .. })
-            | Element::Heading(office_oxide::ir::Heading { content, .. }) = &mut line
+            && let Element::Paragraph(Paragraph { content, .. })
+            | Element::Heading(Heading { content, .. }) = &mut line
         {
             bullets::put(content, &label);
         }
@@ -484,10 +569,28 @@ fn group(
     out.extend(bullets::list(items));
 }
 
-/// Give the texts of a deck the lists that its slides show.
+/// The symbol fonts of a deck by the numbers that its texts give them.
+fn symbol_fonts(environment: &[u8]) -> HashMap<u16, Font> {
+    let fonts = records(child(environment, FONTS).unwrap_or_default());
+    let named = fonts
+        .filter(|record| record.2 == FONT)
+        .filter_map(|record| {
+            // lfFaceName: 32 characters, of which the first zero ends the name.
+            let name = record.3.get(..64)?.as_chunks::<2>().0.iter();
+            let name = name.map(|&unit| u16::from_le_bytes(unit));
+            let name: Vec<u16> = name.take_while(|&unit| unit != 0).collect();
+            Some((record.1, Font::named(&String::from_utf16_lossy(&name))?))
+        });
+    named.collect()
+}
+
+/// Give the texts of a deck the lists that its slides show, and its signs their fonts.
 pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
+    let environment = child(live.document, ENVIRONMENT).unwrap_or_default();
+    let fonts = symbol_fonts(environment);
+    let mut room = SIGNS;
     let mut common = Styles::default();
-    common.read(child(live.document, ENVIRONMENT).unwrap_or_default());
+    common.read(environment);
     let info = child(live.document, DOCUMENT_INFO).unwrap_or_default();
     common.read(info);
     // The numbers of outline texts, by the slide and the place of the text in its outline.
@@ -539,8 +642,10 @@ pub(crate) fn apply(live: &Live<'_>, deck: &PptDocument, ir: &mut DocumentIR) {
             }
             styles
         });
-        let marks: Vec<_> = found.iter().map(|text| text.marks(styles)).collect();
-        if marks.iter().flatten().all(|(_, mark)| *mark == Mark::Plain) {
+        let marks: Vec<_> = (found.iter())
+            .map(|text| text.marks(styles, &fonts, &mut room))
+            .collect();
+        if marks.iter().all(Marks::plain) {
             continue;
         }
         let mut marked = Marked {
@@ -601,7 +706,8 @@ mod tests {
             numbers: &numbers,
             ..Text::default()
         };
-        let starts: Vec<_> = (text.marks(&Styles::default()).into_iter())
+        let marks = text.marks(&Styles::default(), &HashMap::new(), &mut 0);
+        let starts: Vec<_> = (marks.lines.into_iter())
             .map(|(_, mark)| match mark {
                 Mark::Number("arabicParenR", start) => start,
                 other => panic!("{other:?}"),
@@ -634,6 +740,7 @@ mod tests {
             numbers: &[0xFF; 7],
             ..Text::default()
         };
-        assert_eq!(text.marks(&Styles::default()), [(0, Mark::Plain); 2]);
+        let marks = text.marks(&Styles::default(), &HashMap::new(), &mut 0);
+        assert_eq!(marks.lines, [(0, Mark::Plain); 2]);
     }
 }

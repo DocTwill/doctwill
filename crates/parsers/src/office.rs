@@ -551,6 +551,10 @@ fn read(
     }
     if let Some(streams) = streams {
         crate::ppt_tables::apply(&streams, document.as_ppt(), &mut ir);
+        // The cells of tables are told by their text, so its signs are drawn after them.
+        for section in &mut ir.sections {
+            crate::symbol_fonts::draw(&mut section.elements);
+        }
     }
     reports::remove(&document, &mut ir);
     let origins: Vec<_> = document

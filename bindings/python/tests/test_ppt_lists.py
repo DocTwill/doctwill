@@ -58,14 +58,16 @@ def master_style(kind, *bullets):
     return ppt_record(0x0FA3, body, instance=kind)
 
 
-def deck(*shapes, outline=(), styles=(), info=b""):
-    """One slide with a title, its outline texts, a main master with its styles, and the document's tag."""
+def deck(*shapes, outline=(), styles=(), info=b"", fonts=()):
+    """One slide with a title, its outline texts, a main master with its styles, the document's tag and fonts."""
 
     def persist(place, name):
         return ppt_record(0x03F3, struct.pack("<IIiII", place, 0, 1, name, 0))
 
     lists = ppt_record(0x0FF0, persist(3, 0x80000000), instance=1, version=0xF)
-    lists += ppt_holder(0x07D0, info)
+    names = [name.encode("utf-16-le").ljust(64, b"\0") + b"\0\0\4\0" for name in fonts]
+    entities = [ppt_record(0x0FB7, name, instance=place) for place, name in enumerate(names)]
+    lists = ppt_holder(0x03F2, ppt_holder(0x07D5, *entities)) + lists + ppt_holder(0x07D0, info)
     lists += ppt_record(0x0FF0, persist(2, 256) + b"".join(outline), version=0xF)
     document = ppt_holder(0x03E8, lists)
     group = ppt_holder(0xF004, ppt_record(0xF00A, struct.pack("<II", 1024, 5), version=2))

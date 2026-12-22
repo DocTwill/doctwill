@@ -350,7 +350,10 @@ pub(super) fn open(
         }
         let shown = visible.flatten();
         let dotted = (shown.as_deref().or(xml).filter(|_| dots)).and_then(super::bullets::dots);
-        if let Some(changed) = dotted.or(shown).or(normal) {
+        let changed = dotted.or(shown);
+        let signs =
+            (changed.as_deref().or(xml).filter(|_| drawn)).and_then(super::slides::draw_signs);
+        if let Some(changed) = signs.or(changed).or(normal) {
             parts.insert(name, changed);
         }
     }
