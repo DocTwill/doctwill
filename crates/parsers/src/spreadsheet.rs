@@ -584,30 +584,23 @@ fn read(
             spans,
             bands,
         };
-        let begin = out.place();
-        let mut tries = 0;
-        let (unseen, held) = loop {
+        let ((unseen, held), end) = room::sheet(out, end, |out, end| {
             if let Some(end) = end {
                 found.cut(end.row);
             }
             // Passages are no blocks.
-            if session.book.is_none() {
-                end = found.fit(out, &behind).or(end);
+            if session.book.is_none()
+                && let Some(full) = bands::fit(&mut found.bands, out, &behind)
+            {
+                found.cut(full.row);
+                *end = Some(full);
             }
             let written = found.write(out, session, &mut book, &opts, &behind)?;
-            let over = match written {
-                Ok(written) => break written,
-                Err(over) => over,
-            };
-            // The rows above this one leave room for what follows. Should they not, nothing is told.
-            tries += 1;
-            let row = if tries < 4 { over.row } else { 0 };
-            end = Some(End { row, ..over });
-            out.back(begin);
-            if let Some(book) = &mut session.book {
+            if let (Err(_), Some(book)) = (&written, &mut session.book) {
                 book.again();
             }
-        };
+            Ok(written)
+        })?;
         let Found { open, spans, .. } = found;
         // Where the sheet ends early, what its other rows hold does not count.
         let above = |row: u32| end.is_none_or(|end| row < end.row);
@@ -787,22 +780,6 @@ impl Found<'_> {
         bands::cut(&mut self.bands, end);
     }
 
-    /// Leaves as many rows as there is room for blocks. Returns the end of the sheet if that is
-    /// not all of them.
-    fn fit(&mut self, out: &Builder, behind: &dyn Fn() -> usize) -> Option<End> {
-        let mut end: Option<End> = None;
-        // Without a cell that is gone, two tables can stand where one was, and need more blocks.
-        for _ in 0..16 {
-            let Some(next) = bands::blocks(&self.bands, out, behind) else {
-                return end;
-            };
-            self.cut(next.row);
-            end = Some(next);
-        }
-        self.cut(0);
-        end.map(|end| End { row: 0, ..end })
-    }
-
     /// Writes the tables. Returns what they keep to themselves and how many cells they hold or,
     /// where a limit is reached, the row that the sheet has to end with. What is written is of no
     /// use then.
@@ -901,25 +878,16 @@ impl Found<'_> {
                     }
                     next = cells.next_cell_with_style_id().map_err(invalid)?;
                 }
-                if let Some(writer) = &mut writer {
-                    match writer.row(out, &mut values) {
-                        Err(Error::Limit("max_output_bytes", _)) => return Ok(Err(gauge.full(r))),
-                        done => done?,
-                    }
-                    let used = out.doc.content.len().saturating_add(writer.beside());
-                    if let Some(end) = gauge.end(used, r, behind) {
-                        return Ok(Err(end));
-                    }
+                if let Some(writer) = &mut writer
+                    && let Some(end) = writer.fits(out, &mut values, &mut gauge, r, behind)?
+                {
+                    return Ok(Err(end));
                 }
             }
-            if let Some(writer) = writer {
-                match writer.finish(out, &mut names) {
-                    Err(Error::Limit("max_output_bytes", _)) => {
-                        let last = band.rows.last().copied().unwrap_or_default();
-                        return Ok(Err(gauge.full(last)));
-                    }
-                    done => done?,
-                }
+            if let Some(writer) = writer
+                && let Some(end) = writer.ends(out, &mut names, &gauge)?
+            {
+                return Ok(Err(end));
             }
         }
         // There need not be any visible band after a formula returning "".

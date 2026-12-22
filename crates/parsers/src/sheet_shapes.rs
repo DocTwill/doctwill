@@ -700,7 +700,7 @@ pub(super) fn emit(
         }
     }
     if let Some((count, limit)) = lost {
-        crate::room::missing(out, "text box", sheet, count, limit);
+        crate::room::missing(out, "text box", &format!("sheet {sheet}"), count, limit);
     }
     Ok(())
 }

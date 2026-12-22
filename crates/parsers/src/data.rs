@@ -1,10 +1,12 @@
 use crate::data_tables::Tables;
+use crate::room::{self, Limit};
 use crate::salvage;
 use csv::{ReaderBuilder, StringRecord};
 use doctwill_core::{Builder, Error, Format, Kind, Options, Result, Source, invalid};
 use std::{
     borrow::Cow,
     io::{BufRead, BufReader, Read},
+    mem,
 };
 
 fn reader<R: Read>(source: R, delimiter: u8, tsv: bool) -> csv::Reader<R> {
@@ -150,15 +152,28 @@ impl<R: Read> Iterator for Rows<R> {
     }
 }
 
+/// The rows of a file that there is room for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Fit {
+    rows: usize,
+    /// The most cells of a row, and whether others have fewer.
+    width: usize,
+    ragged: bool,
+    /// Whether the file ends within a quoted cell.
+    unclosed: bool,
+    /// What the next row needs more of.
+    full: Option<Limit>,
+}
+
 /// Find the Markdown width before emitting the first line. Use the
 /// streaming reader's own tokenizer with fixed buffers, so even a single
-/// over-wide record fails at the field limit without allocating its tail.
+/// over-wide record ends at the field limit without allocating its tail.
 fn dimensions(
     bytes: &mut &[u8],
     delimiter: u8,
     tab: bool,
     limits: doctwill_core::Limits,
-) -> Result<(usize, usize, bool, bool)> {
+) -> Result<Fit> {
     use csv_core::ReadRecordResult;
     let mut reader = csv_core::ReaderBuilder::new()
         .delimiter(delimiter)
@@ -166,51 +181,61 @@ fn dimensions(
         .build();
     let mut buffer = [0; 8192];
     let mut ends = [0; 256];
-    let (mut count, mut width, mut row, mut ragged) = (0, 0, 0, false);
+    let (mut fit, mut row) = (Fit::default(), 0);
     let mut left = limits.max_cells;
+    let full = |fit, limit| Fit {
+        full: Some(limit),
+        ..fit
+    };
+    let (cells, blocks) = (
+        ("max_cells", limits.max_cells),
+        ("max_blocks", limits.max_blocks),
+    );
     loop {
         doctwill_core::cancel::check()?;
         let n = ends.len().min(left.saturating_add(1));
         let (state, used, _, fields) = reader.read_record(bytes, &mut buffer, &mut ends[..n]);
         *bytes = &bytes[used..];
-        left = left
-            .checked_sub(fields)
-            .ok_or(Error::Limit("max_cells", limits.max_cells))?;
+        let Some(rest) = left.checked_sub(fields) else {
+            return Ok(full(fit, cells));
+        };
+        left = rest;
         row += fields;
-        if count == limits.max_blocks && (fields > 0 || state == ReadRecordResult::OutputFull) {
-            return Err(Error::Limit("max_blocks", limits.max_blocks));
+        if fit.rows == limits.max_blocks && (fields > 0 || state == ReadRecordResult::OutputFull) {
+            return Ok(full(fit, blocks));
         }
         match state {
-            ReadRecordResult::End => return Ok((count, width, ragged, false)),
+            ReadRecordResult::End => return Ok(fit),
             ReadRecordResult::InputEmpty if !tab => {
                 // csv-core accepts EOF even inside a quoted field. Only in
                 // that state would a further newline be part of the value.
                 let (_, _, copied, fields) = reader.read_record(b"\n", &mut buffer, &mut ends);
                 if fields > left || (copied != 0 && left == 0) {
-                    return Err(Error::Limit("max_cells", limits.max_cells));
+                    return Ok(full(fit, cells));
                 }
                 if copied != 0 {
-                    return Ok((count, width, ragged, true));
+                    fit.unclosed = true;
+                    return Ok(fit);
                 }
                 if fields != 0 {
-                    if count == limits.max_blocks {
-                        return Err(Error::Limit("max_blocks", limits.max_blocks));
+                    if fit.rows == limits.max_blocks {
+                        return Ok(full(fit, blocks));
                     }
-                    row += fields;
-                    ragged |= count > 0 && width != row;
-                    width = width.max(row);
-                    count += 1;
+                    fit.row(row + fields);
                 }
-                return Ok((count, width, ragged, false));
+                return Ok(fit);
             }
-            ReadRecordResult::Record => {
-                ragged |= count > 0 && width != row;
-                width = width.max(row);
-                count += 1;
-                row = 0;
-            }
+            ReadRecordResult::Record => fit.row(mem::take(&mut row)),
             _ => {}
         }
+    }
+}
+
+impl Fit {
+    fn row(&mut self, cells: usize) {
+        self.ragged |= self.rows > 0 && self.width != cells;
+        self.width = self.width.max(cells);
+        self.rows += 1;
     }
 }
 
@@ -232,12 +257,13 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
     let delimiter = rows.delimiter;
     out.field("delimiter", (delimiter as char).to_string());
     let mut rest = bytes;
-    let (count, width, ragged, unclosed) =
-        dimensions(&mut rest, delimiter, format == Format::Tsv, options.limits)?;
+    let fit = dimensions(&mut rest, delimiter, format == Format::Tsv, options.limits)?;
+    let width = fit.width;
+    let mut full = fit.full;
     let mut record = StringRecord::new();
     let mut tables = Tables::new(out, bytes, width);
     let mut tail = None;
-    for row in 0..count {
+    for row in 0..fit.rows {
         match rows.read_row(&mut record) {
             Ok(true) => {}
             Ok(false) => break,
@@ -251,15 +277,29 @@ pub fn delimited(out: &mut Builder, bytes: &[u8], options: Options, infer: bool)
         if row == 0 && record.len() < width {
             out.field("first_row_fields", record.len());
         }
-        tables.row(out, &record)?;
+        if let Err(error) = tables.row(out, &record) {
+            full = Some(room::reached(&error).ok_or(error)?);
+            break;
+        }
     }
-    let row = tables.close(out)?;
-    if ragged {
+    let (row, settled) = tables.close(out);
+    if let Err(error) = settled {
+        full = Some(room::reached(&error).ok_or(error)?);
+    }
+    if fit.ragged {
         out.field("ragged_rows", true);
     }
     out.field("row_count", row);
     out.field("column_count", if row == 0 { 0 } else { width });
-    if let Some(start) = tail.or_else(|| unclosed.then(|| rows.input.position().byte() as usize)) {
+    if let Some((name, most)) = full {
+        if row == 0 {
+            return Err(Error::Limit(name, most));
+        }
+        room::rows_after(out, row, (name, most));
+        return Ok(());
+    }
+    let unclosed = || rows.input.position().byte() as usize;
+    if let Some(start) = tail.or_else(|| fit.unclosed.then(unclosed)) {
         salvage::csv(out, bytes, start, delimiter, infer)?;
     }
     Ok(())
@@ -587,9 +627,10 @@ mod tests {
 
     #[test]
     fn field_and_record_limits_stop_before_the_tail() {
-        for (data, blocks, cells, kind) in [
-            ("a,b\n".repeat(100_000), 3, usize::MAX, "max_blocks"),
-            ("a,".repeat(100_000), usize::MAX, 5, "max_cells"),
+        for (data, blocks, cells, kind, rows) in [
+            ("a,b\n".repeat(100_000), 3, usize::MAX, "max_blocks", 3),
+            ("a,b\n".repeat(100_000), 9, 7, "max_cells", 3),
+            ("a,".repeat(100_000), usize::MAX, 5, "max_cells", 0),
         ] {
             let mut input = data.as_bytes();
             let limits = Limits {
@@ -597,9 +638,8 @@ mod tests {
                 max_cells: cells,
                 ..Default::default()
             };
-            assert!(
-                matches!(dimensions(&mut input,b',',false,limits),Err(Error::Limit(k,_)) if k==kind)
-            );
+            let fit = dimensions(&mut input, b',', false, limits).unwrap();
+            assert_eq!((fit.rows, fit.full.unwrap().0), (rows, kind));
             assert!(data.len() - input.len() <= 16);
         }
     }

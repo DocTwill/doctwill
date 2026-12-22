@@ -10,7 +10,7 @@
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
 use calamine::Dimensions;
-use doctwill_core::{Builder, Limits, Merge, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
@@ -1501,9 +1501,25 @@ pub(super) fn cut(bands: &mut Vec<Band>, end: u32) {
     bands.retain_mut(|band| band.cut(end));
 }
 
+/// Leaves as many rows of the tables as there is room for blocks. Returns where the sheet ends if
+/// that is not all of them.
+pub(super) fn fit(bands: &mut Vec<Band>, out: &Builder, behind: &dyn Fn() -> usize) -> Option<End> {
+    let mut end: Option<End> = None;
+    // Without a cell that is gone, two tables can stand where one was, and need more blocks.
+    for _ in 0..16 {
+        let Some(next) = blocks(bands, out, behind) else {
+            return end;
+        };
+        cut(bands, next.row);
+        end = Some(next);
+    }
+    bands.clear();
+    end.map(|end| End { row: 0, ..end })
+}
+
 /// Where a sheet has to end whose tables write more blocks than there is room for. Each row of a
 /// table is one, so a row of the sheet writes several where tables stand side by side.
-pub(super) fn blocks(bands: &[Band], out: &Builder, behind: &dyn Fn() -> usize) -> Option<End> {
+fn blocks(bands: &[Band], out: &Builder, behind: &dyn Fn() -> usize) -> Option<End> {
     let mut used = out.doc.blocks.len();
     let mut gauge = Gauge::blocks(&out.limits, used);
     let most = |band: &Band| band.area();
@@ -1817,12 +1833,6 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// The bytes of the tables that stand beside the document so far, with the lines between them.
-    pub fn beside(&self) -> usize {
-        let bytes = self.side.iter().map(|side| side.doc.content.len() + 2);
-        bytes.sum()
-    }
-
     fn grid(
         out: &Builder,
         sheet: &str,
@@ -1890,6 +1900,34 @@ impl<'a> Writer<'a> {
         }
         self.at += 1;
         Ok(())
+    }
+
+    /// Writes the next row. Returns where the sheet has to end if it does not fit.
+    pub fn fits(
+        &mut self,
+        out: &mut Builder,
+        cells: &mut [Shown],
+        gauge: &mut Gauge,
+        row: u32,
+        behind: &dyn Fn() -> usize,
+    ) -> Result<Option<End>> {
+        match self.row(out, cells) {
+            Err(Error::Limit("max_output_bytes", _)) => return Ok(Some(gauge.full(row))),
+            done => done?,
+        }
+        let beside: usize = (self.side.iter())
+            .map(|side| side.doc.content.len() + 2)
+            .sum();
+        Ok(gauge.end(out.doc.content.len().saturating_add(beside), row, behind))
+    }
+
+    /// Writes the rest, as `finish` does, and tells the same.
+    pub fn ends(self, out: &mut Builder, names: &mut Names, gauge: &Gauge) -> Result<Option<End>> {
+        let last = self.band.rows.last().copied().unwrap_or_default();
+        match self.finish(out, names) {
+            Err(Error::Limit("max_output_bytes", _)) => Ok(Some(gauge.full(last))),
+            done => done.map(|()| None),
+        }
     }
 
     /// Writes the rest. `names` are those of the tables above on the sheet.

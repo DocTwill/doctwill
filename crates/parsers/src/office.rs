@@ -815,10 +815,20 @@ fn read(
                 .title
                 .clone()
                 .unwrap_or_else(|| format!("Sheet {}", index + 1));
-            if session.options.location_markers {
+            let markers = session.options.location_markers;
+            let begin = out.place();
+            if markers {
                 out.mark("sheet", index + 1);
             }
-            sheet_title(out, &sheet, session.options.location_markers)?;
+            let title = |out: &mut _| sheet_title(out, &sheet, markers);
+            let there = match &mut sheets {
+                Some(sheets) => sheets.title(out, index, title)?,
+                None => title(out).map(|()| true)?,
+            };
+            if !there {
+                out.back(begin);
+                break;
+            }
             Some(Source::Sheet { sheet, row: None })
         } else {
             None
@@ -857,7 +867,11 @@ fn read(
             }
             let source = location.clone().unwrap_or(Source::Element { element });
             let start = out.doc.blocks.len();
-            render(out, session, &mut writer, item, source)?;
+            let write = |out: &mut _| render(out, session, &mut writer, item, source);
+            match &mut sheets {
+                Some(sheets) => sheets.beside(out, index, write)?,
+                None => write(out)?,
+            }
             if let Some(&Some(id)) = ids.next()
                 && out.doc.blocks.len() > start
             {
@@ -891,8 +905,11 @@ fn read(
         shape_ids.resize(out.doc.blocks.len(), None);
         out.field("block_shapes", shape_ids);
     }
-    if let (Some(sheets), Some(xls_bytes)) = (&sheets, &xls_bytes) {
-        sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+    if let Some(sheets) = &mut sheets {
+        sheets.report(out);
+        if let Some(xls_bytes) = &xls_bytes {
+            sheets.workflows(out, xls_bytes, session.options.include_macro_source);
+        }
     }
     crate::media::drawn_report(out, session);
     if let Some(deck) = &deck {

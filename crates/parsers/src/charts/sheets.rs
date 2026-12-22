@@ -199,7 +199,7 @@ impl<'a> Sheets<'a> {
             }
         }
         if let Some((count, limit)) = lost {
-            room::missing(out, "chart", sheet, count, limit);
+            room::missing(out, "chart", &format!("sheet {sheet}"), count, limit);
         }
         Ok(())
     }

@@ -1,20 +1,23 @@
-"""A workbook beyond a limit is read up to it. Every word says where it stands: SEEN shows, LEAK is hidden."""
+"""A table beyond a limit is read up to it. Every word says where it stands: SEEN shows, LEAK is hidden."""
 
 import re
+from functools import partial
+from unittest import mock
 
 import doctwill
 import pytest
-from doctwill import Loader, _convert
+from doctwill import ingestion
 
 xlsxwriter = pytest.importorskip("xlsxwriter")
 
 
 def passages(path, **limits):
     """The passages that ingest() makes under other limits, and its warnings."""
-    ((_, told, error),) = _convert._parsed(path, Loader(**limits), 1, None, 4096, False)
-    if error:
-        raise error
-    return [packet for packet, _ in told[4][0]], told[2].warnings
+    with mock.patch.object(ingestion, "Loader", partial(doctwill.Loader, **limits)):
+        (item,) = doctwill.ingest(path)
+    if any("is reached" in warning for warning in item.warnings):
+        assert item.status == "partial"
+    return item.chunks, item.warnings
 
 
 def rows_of(text, sheet="a"):
@@ -80,11 +83,17 @@ def test_a_sheet_ends_where_a_limit_is_reached_and_the_others_follow(tmp_path):
         sheet.insert_chart("E9", chart)
         filled(notes, "b", 2)
     whole = doctwill.load(path)
-    for limit, value in (("max_cells", 300), ("max_blocks", 150), ("max_output_bytes", len(whole.content) * 2 // 3)):
+    for limit, value in (
+        ("max_cells", 300),
+        ("max_blocks", 150),
+        ("max_output_bytes", len(whole.content) * 2 // 3),
+    ):
         doc = doctwill.load(path, **{limit: value})
         rows = rows_of(doc.content)
         assert rows == list(range(1, len(rows) + 1)) and 100 < len(rows) < 150, limit
-        assert doc.warnings == [f"Left out the rows of sheet Deliveries from row {len(rows) + 1} on: {limit} ({value}) is reached."]
+        assert doc.warnings == [
+            f"Left out the rows of sheet Deliveries from row {len(rows) + 1} on: {limit} ({value}) is reached."
+        ]
         assert doc.metadata["incomplete"] and doc.metadata["sheet_names"] == ["Deliveries", "Notes"]
         assert len(doc.content) <= value or limit != "max_output_bytes"
         for text in ("SEEN in a box", "SEEN above a chart", "SEEN-b-1-0", "SEEN-b-2-1"):
@@ -98,7 +107,9 @@ def test_a_sheet_ends_where_a_limit_is_reached_and_the_others_follow(tmp_path):
             continue
         last = rows_of(told)[-1]
         assert rows_of(told) == [r for r in range(1, last + 1) if r != 151] and last < 200
-        assert warnings == [f"Left out the rows of sheet Deliveries from row {last + 1} on: {limit} ({value}) is reached."]
+        assert warnings == [
+            f"Left out the rows of sheet Deliveries from row {last + 1} on: {limit} ({value}) is reached."
+        ]
         assert all("partial document" in packet["limitations"] for packet in packets)
         (overview,) = (packet["text"] for packet in packets if packet["kind"] == "workbook")
         assert f"read only up to row {last}" in overview
@@ -134,11 +145,19 @@ def test_sheets_without_room_are_named_once(tmp_path):
             filled(book.add_worksheet(f"Sheet {i}"), f"s{i}", 5)
     doc = doctwill.load(path, max_blocks=60)
     assert len(doc.blocks) == 60 and len(doc.warnings) < 8
-    (left,) = (warning for warning in doc.warnings if "sheets, the first of them" in warning and "all rows" not in warning)
-    count, first = re.fullmatch(r"Left out (\d+) sheets, the first of them Sheet (\d+): max_blocks \(60\) is reached\.", left).groups()
+    (left,) = (
+        warning
+        for warning in doc.warnings
+        if "sheets, the first of them" in warning and "all rows" not in warning
+    )
+    count, first = re.fullmatch(
+        r"Left out (\d+) sheets, the first of them Sheet (\d+): max_blocks \(60\) is reached\.", left
+    ).groups()
     assert int(count) + int(first) == 40 == int(count) + len(doc.metadata["sheet_names"])
     packets, warnings = passages(path, max_cells=100)
-    assert rows_of(str(packets), "s3") == [1, 2, 3, 4, 5] and any("all rows of" in warning for warning in warnings)
+    assert rows_of(str(packets), "s3") == [1, 2, 3, 4, 5] and any(
+        "all rows of" in warning for warning in warnings
+    )
     with pytest.raises(doctwill.LimitError):
         doctwill.load(path, max_blocks=0)
 
@@ -156,3 +175,86 @@ def test_values_behind_an_area_without_room_stay_hidden(tmp_path):
     packets, _ = passages(path, max_cells=80)
     for told in (str(doc.to_dict()), str(packets)):
         assert "LEAK" not in told and "SEEN-a-1" in told and "SEEN-b-1" in told
+
+
+@pytest.mark.parametrize("name", ["data.csv", "data.tsv"])
+def test_a_text_table_ends_where_a_limit_is_reached(tmp_path, name):
+    path, part = tmp_path / name, tmp_path / f"part-{name}"
+    sign = "\t" if name.endswith("tsv") else ","
+    rows = [("Part", "Load"), *((f"SEEN-a-{row}", row * 7) for row in range(2, 151))]
+    # Below an empty line stands a table of its own. Its first rows wait until they show that.
+    rows += [("Pump", "Flow", "Head"), *((f"SEEN-a-{row}", row, row * 3) for row in range(152, 201))]
+
+    def text(count):
+        lines = [sign.join(map(str, row)) + "\n" for row in rows[:count]]
+        return "".join(lines[:150]) + ("\n" + "".join(lines[150:]) if count > 150 else "")
+
+    path.write_text(text(200), encoding="utf-8")
+    whole = doctwill.load(path)
+    assert len(whole.tables) == 2 and not whole.warnings
+    exact = {"max_blocks": 200, "max_cells": 450, "max_output_bytes": len(whole.content)}
+    assert whole.metadata["row_count"] == 200 and doctwill.load(path, **exact).to_dict() == whole.to_dict()
+    for limit, value in [
+        *(("max_blocks", n) for n in (1, 90, *range(148, 160), 199)),
+        *(("max_cells", n) for n in (2, 181, *range(296, 330, 3), 449)),
+        *(("max_output_bytes", n) for n in range(60, len(whole.content), 97)),
+    ]:
+        doc = doctwill.load(path, include_table_cells=True, **{limit: value})
+        count = doc.metadata["row_count"]
+        assert doc.warnings == [f"Left out the rows from row {count + 1} on: {limit} ({value}) is reached."]
+        assert (
+            doc.metadata["incomplete"]
+            and {"max_blocks": count, "max_output_bytes": len(doc.content)}.get(limit, 0) <= value
+        )
+        # It is what the file would give if it ended there, but for the width of the first line.
+        part.write_text(text(count), encoding="utf-8")
+        short = doctwill.load(part, include_table_cells=True)
+        if limit != "max_output_bytes":
+            assert (doc.content, doc.tables, doc.blocks) == (short.content, short.tables, short.blocks), (
+                limit,
+                value,
+            )
+        assert [t["rows"] for t in doc.tables] == [t["rows"] for t in short.tables] or 150 < count < 156
+        assert rows_of(doc.content) == [row for row in range(2, count + 1) if row != 151]
+    with pytest.raises(doctwill.LimitError, match="max_cells"):
+        doctwill.load(path, max_cells=1)
+    packets, warnings = passages(path, max_blocks=40)
+    assert rows_of(str(packets)) == list(range(2, 41)) and all(
+        "partial document" in p["limitations"] for p in packets
+    )
+    assert warnings == ["Left out the rows from row 41 on: max_blocks (40) is reached."]
+
+
+def test_an_old_workbook_ends_where_a_limit_is_reached(tmp_path):
+    xlwt = pytest.importorskip("xlwt")
+    path, book = tmp_path / "old.xls", xlwt.Workbook()
+    for name, rows in (("a", 200), ("b", 12)):
+        sheet = book.add_sheet(name)
+        for row in range(rows):
+            sheet.write(row, 0, f"LEAK-{row}" if row in (4, 170) else f"SEEN-{name}-{row + 1}")
+            sheet.write(row, 1, row * 7)
+        for row in (4, 170):
+            sheet.row(row).hidden = True
+    book.save(str(path))
+    whole = doctwill.load(path)
+    shown = [row for row in range(1, 201) if row not in (5, 171)]
+    assert rows_of(whole.content) == shown and not [
+        w for w in whole.warnings if "limit" in w or "reached" in w
+    ]
+    for limit, value in (
+        ("max_cells", 300),
+        ("max_blocks", 120),
+        ("max_output_bytes", len(whole.content) // 2),
+    ):
+        doc = doctwill.load(path, **{limit: value})
+        rows = rows_of(doc.content)
+        assert 90 < len(rows) < 150 and rows == shown[: len(rows)] and doc.metadata["incomplete"], limit
+        assert rows_of(doc.content, "b") == [1, 2, 3, 4, *range(6, 13)] and "LEAK" not in str(doc.to_dict())
+        (cut,) = (warning for warning in doc.warnings if "is reached" in warning)
+        assert (
+            cut == f"Left out the rows of sheet a from row {rows[-1] + 1} on: {limit} ({value}) is reached."
+        )
+        packets, warnings = passages(path, **{limit: value})
+        assert rows_of(str(packets)) == rows and cut in warnings and "LEAK" not in str(packets)
+    with pytest.raises(doctwill.LimitError):
+        doctwill.load(path, max_blocks=0)

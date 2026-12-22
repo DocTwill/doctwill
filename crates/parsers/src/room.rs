@@ -123,7 +123,7 @@ impl Merged {
 
 /// The limits that a document reaches while it is written. Others tell that a part is not to be
 /// opened at all.
-fn reached(error: &Error) -> Option<Limit> {
+pub(super) fn reached(error: &Error) -> Option<Limit> {
     match *error {
         Error::Limit(name @ ("max_blocks" | "max_cells" | "max_output_bytes"), most) => {
             Some((name, most))
@@ -148,6 +148,29 @@ pub(super) fn whole(
             }
             None => Err(error),
         },
+    }
+}
+
+/// Writes a sheet, and again with fewer rows where a limit is reached. `write` ends the sheet above
+/// the row that it is given, and may move that up. It returns the row at which it had to stop, and
+/// then nothing of what it wrote stays.
+pub(super) fn sheet<T>(
+    out: &mut Builder,
+    mut end: Option<End>,
+    mut write: impl FnMut(&mut Builder, &mut Option<End>) -> Result<std::result::Result<T, End>>,
+) -> Result<(T, Option<End>)> {
+    let begin = out.place();
+    let mut tries = 0;
+    loop {
+        let over = match write(out, &mut end)? {
+            Ok(done) => return Ok((done, end)),
+            Err(over) => over,
+        };
+        // The rows above this one leave room for what follows. Should they not, no row is told.
+        tries += 1;
+        let row = if tries < 4 { over.row } else { 0 };
+        end = Some(End { row, ..over });
+        out.back(begin);
     }
 }
 
@@ -204,6 +227,16 @@ fn said((name, most): Limit) -> String {
     format!("{name} ({most}) is reached")
 }
 
+/// Says that a file without sheets ends after so many rows.
+pub(super) fn rows_after(out: &mut Builder, rows: usize, limit: Limit) {
+    out.warn(format!(
+        "Left out the rows from row {} on: {}.",
+        rows + 1,
+        said(limit)
+    ));
+    out.field("incomplete", true);
+}
+
 /// Says that sheets are left out with their names.
 pub(super) fn left_out(out: &mut Builder, first: &str, count: usize, limit: Limit) {
     let what = match count {
@@ -214,17 +247,14 @@ pub(super) fn left_out(out: &mut Builder, first: &str, count: usize, limit: Limi
     out.field("incomplete", true);
 }
 
-/// Says that some things of a sheet are left out, such as charts.
-pub(super) fn missing(out: &mut Builder, what: &str, sheet: &str, count: usize, limit: Limit) {
+/// Says that some things are left out, such as the charts of a sheet.
+pub(super) fn missing(out: &mut Builder, what: &str, place: &str, count: usize, limit: Limit) {
     let things = match (count, what) {
         (1, _) => format!("a {what}"),
         (n, "text box") => format!("{n} text boxes"),
         (n, _) => format!("{n} {what}s"),
     };
-    out.warn(format!(
-        "Left out {things} of sheet {sheet}: {}.",
-        said(limit)
-    ));
+    out.warn(format!("Left out {things} of {place}: {}.", said(limit)));
     out.field("incomplete", true);
 }
 

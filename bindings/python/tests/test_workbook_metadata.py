@@ -62,7 +62,9 @@ def test_passages_are_the_same_without_the_list_of_formulas(tmp_path, name, buil
 def test_only_a_list_of_formulas_counts_against_the_limit(tmp_path):
     path = tmp_path / "a.xlsx"
     protected(path)
-    texts = [[packet["text"] for packet, _ in parsed(path, Loader(max_blocks=most))[4][0]] for most in (1000, 3)]
+    texts = [
+        [packet["text"] for packet, _ in parsed(path, Loader(max_blocks=most))[4][0]] for most in (1000, 3)
+    ]
     assert texts[0] == texts[1] and "Sum of 5" in str(texts)
 
 
