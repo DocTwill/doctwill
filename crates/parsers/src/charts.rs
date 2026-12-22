@@ -14,7 +14,7 @@ pub(crate) use office::{Exchange, StandIns};
 pub(crate) use sheets::Sheets;
 
 use crate::{
-    display::{self, Style},
+    display::{self, Style, decoded},
     sheet_media::links,
     visibility::flagged,
 };
@@ -249,7 +249,7 @@ fn typed<'s>(rich: Node<'_, '_>, room: usize, resolve: impl Fn(&str) -> Option<&
 
 /// Whether the look of a run raises or lowers its text. The height is a part of the size of the
 /// letters.
-fn raised(look: Node<'_, '_>) -> Option<Script> {
+pub(super) fn raised(look: Node<'_, '_>) -> Option<Script> {
     match look
         .attribute("baseline")?
         .trim_end_matches('%')
@@ -301,7 +301,7 @@ impl<'a> Formats<'a> {
             return None;
         }
         let style = self.parsed.entry(code);
-        let style = style.or_insert_with(|| Style::new(code, None));
+        let style = style.or_insert_with(|| Style::new(&decoded(code), None));
         Some(&*style).filter(|style| !matches!(style, Style::General))
     }
 
@@ -544,7 +544,7 @@ fn printed<'a>(
             });
         // The same words say nothing more when some of them are raised.
         let repeats = |text: &str| {
-            let words: String = scripts::parts(text).map(|(_, words)| words).collect();
+            let words = scripts::bare(text);
             words == category || words == item.name
         };
         let mut text = match &typed {

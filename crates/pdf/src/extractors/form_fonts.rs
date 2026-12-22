@@ -187,3 +187,45 @@ fn inherited_type3_charproc_is_resolved_where_the_font_was_selected() {
     assert_eq!(channel(15), 0);
     assert_eq!(channel(45), 255);
 }
+
+#[test]
+fn a_page_ends_at_the_same_form_however_often_it_is_read() {
+    // Each place costs 4 KiB for its bytes and 1 KiB more. The page may draw
+    // 500 forms, and then as many as fit into the work that it is given.
+    let draw: String = (0..600)
+        .map(|n| {
+            format!(
+                "q 1 0 0 1 {} {} cm /X Do Q ",
+                n % 20 * 25,
+                780 - n / 20 * 20
+            )
+        })
+        .collect();
+    let text = format!("{:4096}", "BT /F 6 Tf (ABC) Tj ET");
+    let read = |work: Option<usize>| {
+        let doc = pages(&draw, form(LOCAL, &text), "null".into());
+        if let Some(work) = work {
+            doc.allow_forms(0, work);
+        }
+        let count = || doc.extract_spans(0).unwrap().len();
+        let counts = [count(), count()];
+        assert_eq!(counts[0], counts[1]);
+        let left_out = doc.left_out_forms(0);
+        (counts[0], left_out)
+    };
+    assert_eq!(read(None), (500, true));
+    assert_eq!(read(Some(550 * 5 * 1024)), (550, true));
+    assert_eq!(read(Some(600 * 5 * 1024)), (600, false));
+}
+
+#[test]
+fn forms_without_text_cost_nothing() {
+    let draw = "/X Do ".repeat(5000);
+    let doc = pages(
+        &format!("{draw} BT /F 12 Tf 40 700 Td (ABC) Tj ET"),
+        form("", &format!("{:4096}", "0 0 m 9 9 l S")),
+        "null".into(),
+    );
+    check(&doc, 0, "cat");
+    assert!(!doc.left_out_forms(0));
+}

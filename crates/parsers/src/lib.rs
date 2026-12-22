@@ -129,6 +129,8 @@ mod to_png;
 mod tree;
 mod uncached;
 mod unseen;
+mod usual;
+mod usual_cells;
 mod without_text;
 mod word_pictures;
 mod wordml;

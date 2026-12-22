@@ -56,7 +56,7 @@ impl<'a> Frame<'a> {
         };
         let speaks = !amount || i == 0 || i < table.labels;
         let name = if named {
-            table.name(i, NAME)
+            self.book.typed(table.name(i, NAME))
         } else {
             String::new()
         };
@@ -272,7 +272,7 @@ impl<'a> Frame<'a> {
             }
             let mut name = String::new();
             if !row.loose && !table.names[column].is_empty() {
-                name = table.name(column, NAME) + ": ";
+                name = self.book.typed(table.name(column, NAME)) + ": ";
             }
             let most = room[0].min(room[1]).saturating_sub(maker.line(&name) + 1);
             let value = &row.text[place.value.clone()];

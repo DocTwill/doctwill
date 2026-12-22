@@ -1,7 +1,7 @@
 //! Recover reading order when a single CJK text column has been segmented
 //! into side-by-side columns. Use only visible positioned text from the page.
 use super::pdf::paint::wrap;
-use doctwill_pdf::layout::TextSpan;
+use doctwill_pdf::layout::{TextSpan, runs_on};
 use doctwill_pdf::pipeline::converters::{Run, Turn, turns};
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +50,9 @@ fn join(prev: &TextSpan, next: &TextSpan) -> bool {
     if a.ends_with(char::is_whitespace) || b.starts_with(char::is_whitespace) {
         return false;
     }
+    if let Some(on) = runs_on(prev, next) {
+        return on;
+    }
     let em = prev.font_size.min(next.font_size);
     let gap = next.bbox.x - prev.bbox.x - prev.bbox.width;
     let digits = a.ends_with(|c: char| c.is_ascii_digit() || ".,-".contains(c))
@@ -61,9 +64,8 @@ fn join(prev: &TextSpan, next: &TextSpan) -> bool {
         return contiguous || (next.bbox.width.abs() < 0.01 && gap >= 0. && gap < 0.55 * em);
     }
     contiguous
-        && ((a.ends_with(cjk) && b.starts_with(cjk))
-            || (a.ends_with(|c: char| c.is_ascii_alphanumeric())
-                && b.starts_with(|c: char| c.is_ascii_alphanumeric())))
+        && a.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && b.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
 pub fn visual_order(spans: &[TextSpan]) -> Option<Vec<&TextSpan>> {
