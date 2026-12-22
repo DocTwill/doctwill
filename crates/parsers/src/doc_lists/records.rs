@@ -1174,11 +1174,7 @@ pub(super) fn story(doc: &[u8], part: Part) -> Option<(usize, usize)> {
 }
 
 /// Expand resultless visible Word fields (`EQ` phonetic guides/equations and
-/// the text of buttons) in place in the `WordDocument` stream by
-/// rewriting the trailing instruction slots to `\x14` + display text.
-/// The text of a button can hold fields. Then `\x14` alone goes before it.
-/// Preserves stream length and every CP/FC offset so CHPX/PAPX formatting,
-/// vanished-text blanking, and tracked deletions stay exact.
+/// the text of buttons) in place in the `WordDocument` stream.
 pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
     if !crate::office::fields::has_doc_keyword(doc) {
         return false;
@@ -1222,20 +1218,10 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
         return false;
     };
 
-    struct OpenField {
-        in_result: bool,
-        all_wide: bool,
-        slots: Vec<(usize, u8)>,
-        units: Vec<u16>,
-        /// Where the first field in its code begins.
-        nested: Option<usize>,
-    }
-
     let boundaries: Vec<usize> = stories.parts.iter().map(|p| p.1).collect();
     let mut part_idx = 0usize;
-    let mut stack: Vec<OpenField> = Vec::new();
-    let mut uses: Option<Vec<u8>> = None;
-    let mut modified = false;
+    let len = doc.len();
+    let mut fields = Fields::new(|| shared_bytes(plc, pieces, text_len, len));
     let mut cp = 0usize;
 
     for i in 0..pieces {
@@ -1263,134 +1249,158 @@ pub(super) fn expand_visible_fields(doc: &mut [u8], table: &[u8]) -> bool {
         };
         for j in 0..count {
             while part_idx < boundaries.len() && cp >= boundaries[part_idx] {
-                stack.clear();
+                fields.end_story();
                 part_idx += 1;
             }
             cp += 1;
-            let Some(at) = (base as usize).checked_add(j * width) else {
-                return modified;
-            };
-            let Some(ch) = doc.get(at..).and_then(|s| s.get(..width)) else {
-                return modified;
-            };
-            let unit = if width == 1 {
-                ch[0] as u16
-            } else {
-                u16::from_le_bytes([ch[0], ch[1]])
-            };
-            match unit {
-                0x13 => {
-                    if let Some(top) = stack.last_mut() {
-                        top.nested.get_or_insert(top.units.len());
-                    }
-                    stack.push(OpenField {
-                        in_result: false,
-                        all_wide: true,
-                        slots: Vec::new(),
-                        units: Vec::new(),
-                        nested: None,
-                    });
+            let at = (base as usize).checked_add(j * width);
+            if at.and_then(|at| fields.take(doc, at, width)).is_none() {
+                return fields.modified;
+            }
+        }
+    }
+    fields.modified
+}
+
+struct OpenField {
+    in_result: bool,
+    all_wide: bool,
+    slots: Vec<(usize, u8)>,
+    units: Vec<u16>,
+    /// Where the first field in its code begins.
+    nested: Option<usize>,
+}
+
+/// The fields of a text that have not ended yet. When one ends whose code shows, the trailing slots
+/// of its code are rewritten to `\x14` + display text. The text of a button can hold fields. Then
+/// `\x14` alone goes before it.
+/// Preserves stream length and every CP/FC offset so CHPX/PAPX formatting,
+/// vanished-text blanking, and tracked deletions stay exact.
+pub(super) struct Fields<F> {
+    stack: Vec<OpenField>,
+    /// How often the text uses each byte of the stream, up to 2 times, or nothing if none is used twice.
+    count: F,
+    uses: Option<Vec<u8>>,
+    pub modified: bool,
+}
+
+impl<F: FnMut() -> Option<Vec<u8>>> Fields<F> {
+    pub fn new(count: F) -> Self {
+        Self {
+            stack: Vec::new(),
+            count,
+            uses: None,
+            modified: false,
+        }
+    }
+
+    /// No field goes on into the next text.
+    pub fn end_story(&mut self) {
+        self.stack.clear();
+    }
+
+    /// Whether the next character stands in no field.
+    pub fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    /// Reads the next character, which stands at `at`. `None` for a damaged file.
+    pub fn take(&mut self, doc: &mut [u8], at: usize, width: usize) -> Option<()> {
+        let unit = match *doc.get(at..)?.get(..width)? {
+            [low, high] => u16::from_le_bytes([low, high]),
+            ref one => one[0].into(),
+        };
+        let stack = &mut self.stack;
+        match unit {
+            0x13 => {
+                if let Some(top) = stack.last_mut() {
+                    top.nested.get_or_insert(top.units.len());
                 }
-                0x14 => {
-                    if let Some(top) = stack.last_mut() {
+                stack.push(OpenField {
+                    in_result: false,
+                    all_wide: true,
+                    slots: Vec::new(),
+                    units: Vec::new(),
+                    nested: None,
+                });
+            }
+            0x14 => {
+                if let Some(top) = stack.last_mut() {
+                    top.in_result = true;
+                }
+            }
+            0x15 => {
+                if let Some(field) = stack.pop()
+                    && !field.in_result
+                    && stack.iter().all(|f| f.in_result)
+                    && field.slots.len() >= 2
+                {
+                    self.show(doc, &field)?;
+                }
+            }
+            _ => {
+                let enclosing_visible =
+                    stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
+                if enclosing_visible
+                    && let Some(top) = stack.last_mut()
+                    && !top.in_result
+                {
+                    if top.slots.len() >= 65_536 {
                         top.in_result = true;
-                    }
-                }
-                0x15 => {
-                    let Some(field) = stack.pop() else {
-                        continue;
-                    };
-                    if field.in_result
-                        || !stack.iter().all(|f| f.in_result)
-                        || field.slots.len() < 2
-                    {
-                        continue;
-                    }
-                    let text = field.nested.and_then(|nested| {
-                        crate::office::fields::button_text(&field.units, nested)
-                    });
-                    let instr = String::from_utf16_lossy(&field.units);
-                    let (slots, rendered) = match text {
-                        // The blank before the text.
-                        Some(text) => (&field.slots[text - 1..text], Some(String::new())),
-                        None => (
-                            &field.slots[..],
-                            crate::office::fields::format_visible_field(&instr, field.all_wide),
-                        ),
-                    };
-                    let Some(rendered) = rendered else {
-                        continue;
-                    };
-                    let out_units: Vec<u16> = rendered.encode_utf16().collect();
-                    let needed = match out_units.len().checked_add(1) {
-                        Some(n) if n <= slots.len() => n,
-                        _ => continue,
-                    };
-                    if uses.is_none() {
-                        let Some(u) = shared_bytes(plc, pieces, text_len, doc.len()) else {
-                            return modified;
-                        };
-                        uses = Some(u);
-                    }
-                    let shared = uses.as_deref().unwrap_or_default();
-                    if !shared.is_empty()
-                        && slots
-                            .iter()
-                            .any(|&(s, w)| shared[s..s + w as usize].contains(&2))
-                    {
-                        continue;
-                    }
-                    let sep_idx = slots.len() - needed;
-                    let text_slots = &slots[sep_idx + 1..];
-                    if !text_slots
-                        .iter()
-                        .zip(&out_units)
-                        .all(|(&(_, w), &u)| w == 2 || u <= 0xff)
-                    {
-                        continue;
-                    }
-                    for &(s, w) in &slots[..sep_idx] {
-                        if w == 1 {
-                            doc[s] = b' ';
-                        } else {
-                            doc[s..s + 2].copy_from_slice(&0x0020u16.to_le_bytes());
-                        }
-                    }
-                    let (sep_at, sep_w) = slots[sep_idx];
-                    if sep_w == 1 {
-                        doc[sep_at] = 0x14;
                     } else {
-                        doc[sep_at..sep_at + 2].copy_from_slice(&0x0014u16.to_le_bytes());
-                    }
-                    for (&(s, w), &u) in text_slots.iter().zip(&out_units) {
-                        if w == 1 {
-                            doc[s] = u as u8;
-                        } else {
-                            doc[s..s + 2].copy_from_slice(&u.to_le_bytes());
-                        }
-                    }
-                    modified = true;
-                }
-                _ => {
-                    let enclosing_visible =
-                        stack.len() <= 1 || stack[..stack.len() - 1].iter().all(|f| f.in_result);
-                    if enclosing_visible
-                        && let Some(top) = stack.last_mut()
-                        && !top.in_result
-                    {
-                        if top.slots.len() >= 65_536 {
-                            top.in_result = true;
-                        } else {
-                            top.all_wide &= width == 2;
-                            top.slots.push((at, width as u8));
-                            top.units.push(unit);
-                        }
+                        top.all_wide &= width == 2;
+                        top.slots.push((at, width as u8));
+                        top.units.push(unit);
                     }
                 }
             }
         }
+        Some(())
     }
-    modified
+
+    /// Shows the text in the code of a field. `None` if nobody knows how often a byte is used.
+    fn show(&mut self, doc: &mut [u8], field: &OpenField) -> Option<()> {
+        use crate::office::fields::{button_text, format_visible_field};
+        let text = field.nested;
+        let text = text.and_then(|nested| button_text(&field.units, nested));
+        let instr = String::from_utf16_lossy(&field.units);
+        let (slots, rendered) = match text {
+            // The blank before the text.
+            Some(text) => (&field.slots[text - 1..text], Some(String::new())),
+            None => (
+                &field.slots[..],
+                format_visible_field(&instr, field.all_wide),
+            ),
+        };
+        let Some(rendered) = rendered else {
+            return Some(());
+        };
+        let out_units: Vec<u16> = rendered.encode_utf16().collect();
+        let Some(sep_idx) = slots.len().checked_sub(out_units.len() + 1) else {
+            return Some(());
+        };
+        if self.uses.is_none() {
+            self.uses = Some((self.count)()?);
+        }
+        let shared = self.uses.as_deref().unwrap_or_default();
+        let twice = |&(s, w): &(usize, u8)| shared[s..s + w as usize].contains(&2);
+        if !shared.is_empty() && slots.iter().any(twice) {
+            return Some(());
+        }
+        let text_slots = &slots[sep_idx + 1..];
+        let mut pairs = text_slots.iter().zip(&out_units);
+        if !pairs.all(|(&(_, w), &u)| w == 2 || u <= 0xff) {
+            return Some(());
+        }
+        let blanks = slots[..sep_idx].iter().map(|slot| (slot, &0x20));
+        let mark = std::iter::once((&slots[sep_idx], &0x14));
+        for (&(s, w), &u) in blanks.chain(mark).chain(text_slots.iter().zip(&out_units)) {
+            let w = usize::from(w);
+            doc[s..s + w].copy_from_slice(&u16::to_le_bytes(u)[..w]);
+        }
+        self.modified = true;
+        Some(())
+    }
 }
 
 fn shared_bytes(plc: &[u8], count: usize, text_len: usize, len: usize) -> Option<Vec<u8>> {
@@ -1399,10 +1409,18 @@ fn shared_bytes(plc: &[u8], count: usize, text_len: usize, len: usize) -> Option
     }
     let place = |piece: &Piece| {
         let end = piece.at.checked_add(piece.len.checked_mul(piece.width)?)?;
-        (end <= len).then_some(piece.at..end)
+        Some(piece.at..end)
     };
     let places: Option<Vec<_>> = pieces(plc, count, text_len)?.iter().map(place).collect();
-    let mut places = places?;
+    uses(places?, len)
+}
+
+/// How often some places of a stream use each of its bytes, up to 2 times, or nothing if they use none
+/// twice. `None` if one lies outside.
+pub(super) fn uses(mut places: Vec<Range<usize>>, len: usize) -> Option<Vec<u8>> {
+    if places.iter().any(|place| place.end > len) {
+        return None;
+    }
     places.sort_unstable_by_key(|place| place.start);
     // Counting takes a byte for each byte of the stream. Most files use none twice.
     if places.windows(2).all(|two| two[0].end <= two[1].start) {

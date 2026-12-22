@@ -200,3 +200,11 @@ def test_the_code_of_a_field_does_not_show(line, shown):
     assert doc.content.strip() == shown
     header = doctwill.load_bytes("header.docx", make_docx("<w:p/>", header=fields(line)))
     assert header.content.strip() == shown
+
+
+def test_hidden_words_in_a_button_stay_out():
+    body = fields("Go {= GOTOBUTTON a SEEN one, ;=LEAK a, ;{= REF a |LEAK b}{= REF b |SEEN two}} now")
+    body = re.sub(r'<w:r>(<\S+ xml:space="preserve">LEAK)', r"<w:r><w:rPr><w:vanish/></w:rPr>\1", body)
+    assert body.count("<w:vanish/>") == 2
+    doc = doctwill.load_bytes("a.docx", make_docx(body, header=body))
+    assert doc.content.split("\n\n") == ["Go SEEN one, SEEN two now"] * 2

@@ -1,6 +1,8 @@
 //! Text that Word 2, 6 and 95 do not show. The shared reader hands on the words of such files
 //! without a look at the character formatting that hides or deletes them.
-use super::records::{Props, Runs, State, Withheld, long, piece_props, styles, take, word};
+use super::records::{
+    Fields, Props, Runs, State, Withheld, long, piece_props, styles, take, uses, word,
+};
 
 /// Files of Word 6 and 95 for Windows, and of the same versions for the Macintosh.
 pub(super) fn wrote(magic: u16) -> bool {
@@ -161,12 +163,59 @@ fn pieces(doc: &[u8], read: impl Fn(&[u8]) -> Props) -> Option<Vec<(usize, usize
     (0..count).map(piece).collect()
 }
 
+/// Shows the text of buttons and equations, which stands in the code of their fields. Gives whether
+/// something has changed.
+pub(super) fn expand(doc: &mut [u8]) -> bool {
+    if !crate::office::fields::has_doc_keyword(doc) {
+        return false;
+    }
+    let width = width(doc);
+    let places = pieces(doc, |_| Props::default()).and_then(|pieces| {
+        let place = |(start, len, _): (usize, usize, Props)| {
+            Some(start..start.checked_add(len.checked_mul(width?)?)?)
+        };
+        pieces.into_iter().map(place).collect::<Option<Vec<_>>>()
+    });
+    let (Some(places), Some(width)) = (places, width) else {
+        return false;
+    };
+    let len = doc.len();
+    // No character of a sound file is read twice.
+    let sum = places
+        .iter()
+        .try_fold(0, |sum: usize, place| sum.checked_add(place.len()));
+    if sum.is_none_or(|sum| sum > len) {
+        return false;
+    }
+    let mut fields = Fields::new(|| uses(places.clone(), len));
+    for at in places.iter().flat_map(|place| place.clone().step_by(width)) {
+        let letter = width == 2 && doc.get(at + 1) != Some(&0);
+        match doc.get(at) {
+            // As below, no field without a result goes on into the next paragraph.
+            Some(7 | 12 | 13) if !letter => fields.end_story(),
+            Some(19) => {}
+            _ if fields.is_empty() => continue,
+            _ => {}
+        }
+        if fields.take(doc, at, width).is_none() {
+            break;
+        }
+    }
+    fields.modified
+}
+
+/// How many bytes a character takes.
+fn width(doc: &[u8]) -> Option<usize> {
+    let wide = !flat(doc) && word(doc, 10)? & 0x1000 != 0;
+    Some(1 + usize::from(wide))
+}
+
 /// Puts optional hyphens, which the shared reader leaves out, in the place of all text that is
 /// hidden or deleted. `None` means that the formatting could not be read.
 pub(super) fn conceal(doc: &mut [u8]) -> Option<Withheld> {
     let flat = flat(doc);
     let macintosh = matches!(word(doc, 0)?, 0xa697..=0xa699);
-    let width = 1 + usize::from(!flat && word(doc, 10)? & 0x1000 != 0);
+    let width = width(doc)?;
     let read = |list: &[u8]| {
         let mut props = Props::default();
         if flat {

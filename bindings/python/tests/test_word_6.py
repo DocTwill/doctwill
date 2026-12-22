@@ -143,6 +143,30 @@ def test_words_that_a_word_6_file_hides_or_deletes_stay_out(tmp_path, magic, wid
 
 
 @pytest.mark.parametrize(("magic", "wide"), KINDS)
+def test_the_page_numbers_in_a_table_of_contents_of_word_6(tmp_path, magic, wide):
+    """They stand in the code of another field: `{ GOTOBUTTON _Toc1 { PAGEREF _Toc1 | 7 } }`."""
+    button = "\x13 GOTOBUTTON _Toc1  \x13 PAGEREF _Toc1 \x14"
+    paragraphs = [
+        (0, [("Before", b"")]),
+        (0, [("\x13 TOC \x14SEEN one\t" + button + "7\x15\x15", b"")]),
+        (0, [("SEEN two\t" + button, b""), ("LEAK", HIDDEN), ("8\x15\x15\x15", b"")]),
+        (0, [("Press \x13 GOTOBUTTON a ", b""), ("LEAK ", HIDDEN), ("SEEN three\x15 now", b"")]),
+        (0, [("Pay \x13 IF " + button + "LEAK\x15\x15 = 1 \x14SEEN four\x15 tax", b"")]),
+    ]
+    lines = ["SEEN one\t7", "SEEN two\t8", "Press SEEN three now", "Pay SEEN four tax"]
+    if wide:
+        # The first byte of `č` is that of the end of a paragraph.
+        paragraphs.append((0, [("Go \x13 GOTOBUTTON a tečka\x15 now", b"")]))
+        lines.append("Go tečka now")
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6(paragraphs, magic=magic, wide=wide))
+    assert checked(path, []).content.split("\n\n")[1:] == lines
+    path = tmp_path / "older.doc"
+    path.write_bytes(word_2([("Before\rSEEN one\t" + button + "7\x15\x15\r", b"\0")]))
+    assert checked(path, []).content.split("\n\n")[1:] == lines[:1]
+
+
+@pytest.mark.parametrize(("magic", "wide"), KINDS)
 def test_styles_hide_words_of_a_word_6_file(tmp_path, magic, wide):
     path = tmp_path / "old.doc"
     styles = [

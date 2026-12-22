@@ -281,6 +281,15 @@ def test_the_text_of_a_button_in_word_97_shows_with_the_fields_in_it(tmp_path, w
 
 
 @pytest.mark.parametrize("wide", [False, True])
+def test_hidden_words_in_a_button_of_word_97_stay_out(tmp_path, wide):
+    runs = [("Go \x13 GOTOBUTTON a SEEN one, ", b""), ("LEAK a, ", HIDDEN), ("\x13 REF a \x14", b"")]
+    runs += [("LEAK b", HIDDEN), ("\x15\x13 REF b \x14SEEN two\x15\x15 now\r", b"")]
+    path = tmp_path / "button.doc"
+    path.write_bytes(word_97({BODY: runs}, ["Times New Roman"], wide))
+    assert doctwill.load(path).content.strip() == "Go SEEN one, SEEN two now"
+
+
+@pytest.mark.parametrize("wide", [False, True])
 def test_letters_in_a_symbol_font_of_word_97_are_the_signs_that_word_draws(tmp_path, wide):
     """`F` in the font for mathematics of WordPerfect is the µ of `5 µg`, and `m` in Symbol is a μ too."""
     fonts = [
