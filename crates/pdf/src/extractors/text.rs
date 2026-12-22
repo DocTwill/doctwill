@@ -8599,7 +8599,10 @@ impl<'doc> TextExtractor<'doc> {
                     // Per ISO 32000-1:2008 Section 8.11.2:
                     //  - Direct OCG: << /Type /OCG /Name /LayerName >>
                     //  - OCMD:       << /Type /OCMD /OCGs [refs...] /P /policy >>
-                    if tag == "OC" && !self.excluded_layers.is_empty() {
+                    // Evaluate even when `excluded_layers` is empty because an
+                    // OCMD with `/P /AllOff`, `/P /AnyOff`, or `/VE [/Not ...]`
+                    // hides content when its referenced OCGs are ON.
+                    if tag == "OC" {
                         is_excluded_layer = self.check_ocg_excluded(&props_dict);
                     }
                 }
@@ -8896,11 +8899,9 @@ impl<'doc> TextExtractor<'doc> {
         };
 
         // The placement tag can also be inside the form itself.
-        if !self.excluded_layers.is_empty()
-            && xobject_dict.get("OC").is_some_and(|oc| {
-                crate::optional_content::annotation_is_excluded(oc, doc, &self.excluded_layers)
-            })
-        {
+        if xobject_dict.get("OC").is_some_and(|oc| {
+            crate::optional_content::annotation_is_excluded(oc, doc, &self.excluded_layers)
+        }) {
             return Ok(());
         }
         let subtype = xobject_dict.get("Subtype").and_then(|s| s.as_name());

@@ -8396,6 +8396,26 @@ impl PdfDocument {
         }
     }
 
+    /// Returns true when an annotation or widget dictionary is hidden via its
+    /// `/F` flags (ISO 32000-1 §12.5.3: Invisible 0x1, Hidden 0x2, NoView 0x20,
+    /// direct or indirect) or its `/OC` optional-content entry (§12.5.2).
+    /// Fails closed if an indirect `/F` reference cannot be resolved.
+    fn annotation_is_hidden(&self, dict: &std::collections::HashMap<String, Object>) -> bool {
+        if let Some(f_obj) = dict.get("F") {
+            match self.deref_object(f_obj) {
+                Some(Object::Integer(f)) if f & (0x1 | 0x2 | 0x20) != 0 => return true,
+                None => return true,
+                _ => {}
+            }
+        }
+        if let Some(oc) = dict.get("OC") {
+            if crate::optional_content::annotation_is_excluded(oc, self, self.default_off()) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn extract_widget_spans(&self, page_index: usize) -> Vec<TextSpan> {
         use crate::extractors::forms::field_flags;
         use crate::geometry::Rect;
@@ -8444,12 +8464,9 @@ impl PdfDocument {
                 continue;
             }
 
-            // Check /F flags — skip invisible/hidden/noview annotations
-            // Bit 1 (0x1) = Invisible, Bit 2 (0x2) = Hidden, Bit 6 (0x20) = NoView
-            if let Some(Object::Integer(f)) = dict.get("F") {
-                if *f & (0x1 | 0x2 | 0x20) != 0 {
-                    continue;
-                }
+            // Check /F flags (direct or indirect) and /OC optional-content visibility.
+            if self.annotation_is_hidden(&dict) {
+                continue;
             }
 
             // Parse /Rect [x1, y1, x2, y2] → Rect { x, y, width, height }
@@ -8782,11 +8799,9 @@ impl PdfDocument {
                 continue;
             }
 
-            // Skip invisible / hidden / NoView annotations.
-            if let Some(Object::Integer(f)) = dict.get("F") {
-                if *f & (0x1 | 0x2 | 0x20) != 0 {
-                    continue;
-                }
+            // Skip invisible / hidden / NoView annotations and hidden /OC layers.
+            if self.annotation_is_hidden(&dict) {
+                continue;
             }
 
             // Only FreeText and Stamp have /Contents representing visible page text.
@@ -9045,12 +9060,9 @@ impl PdfDocument {
                 Err(_) => continue,
             };
 
-            // Check /F flags — skip invisible/hidden annotations
-            // Bit 1 (0x1) = Invisible, Bit 2 (0x2) = Hidden, Bit 6 (0x20) = NoView
-            if let Some(Object::Integer(f)) = dict.get("F") {
-                if *f & (0x1 | 0x2 | 0x20) != 0 {
-                    continue;
-                }
+            // Check /F flags (direct or indirect) and /OC optional-content visibility.
+            if self.annotation_is_hidden(&dict) {
+                continue;
             }
 
             let subtype = match dict.get("Subtype").and_then(|s| s.as_name()) {
