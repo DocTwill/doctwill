@@ -1924,7 +1924,12 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                if (soft_break && !merge_wrapped_line) || list_item_changed || column_gap || section
+                let entry = turn == Turn::Entry && !same_line;
+                if (soft_break && !merge_wrapped_line)
+                    || list_item_changed
+                    || column_gap
+                    || section
+                    || entry
                 {
                     close_formatting(&mut current_line, &mut active_bold, &mut active_italic);
                     if !current_line.is_empty() {

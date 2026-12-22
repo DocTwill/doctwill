@@ -16,6 +16,10 @@ const EDGE: usize = 5;
 const SHORT: f32 = 8.;
 /// The letters that a title can have.
 const TITLE: usize = 200;
+/// The points of a row of leaders. A full stop and an ellipsis are four.
+const ROW: usize = 5;
+/// The lines that an entry of a table of contents can have above the one with its number.
+const ENTRY: usize = 4;
 
 /// What the lines of a column say about a line and the one above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +29,9 @@ pub(super) enum Turn {
     /// It stands as near as those and begins a paragraph all the same, unless a tag or a list
     /// makes one of the two lines.
     Edge,
+    /// The line above ends an entry of a table of contents with the number of its page, or this one
+    /// begins such an entry.
+    Entry,
     /// Nothing shows that a paragraph begins.
     On,
     /// It goes on by its words as well: the line above is full and ends in mid-sentence.
@@ -70,6 +77,8 @@ struct Line {
     bold: (bool, bool),
     /// Whether it begins and ends in a script that is written without blanks.
     cjk: (bool, bool),
+    /// Whether leaders stand behind its last word, and a number behind them.
+    leaders: (bool, bool),
 }
 
 /// A blank where a line can be broken.
@@ -117,6 +126,30 @@ fn ends(text: &str) -> bool {
         || (text.trim_end_matches(|c: char| close(c) || c.is_numeric())).ends_with(full)
 }
 
+/// Whether a row of points or a line stands behind the last word of a text, and a number behind it,
+/// as in an entry of a table of contents. `before` tells whether the text stands behind such a row.
+fn leaders(text: &str, before: bool) -> (bool, bool) {
+    let rest = text.trim_end_matches(char::is_alphanumeric);
+    let number = &text[rest.len()..];
+    let roman = |c: char| "ivxlcIVXLC".contains(c);
+    let page = number.ends_with(char::is_numeric) || number.chars().all(roman);
+    let (row, mut count) = match rest.rfind(char::is_alphabetic) {
+        Some(at) => (&rest[at..], 0),
+        None => (rest, if before { ROW } else { 0 }),
+    };
+    for c in row.chars() {
+        count = match c {
+            _ if count >= ROW => break,
+            '.' | '_' | '\u{b7}' | '\u{2024}' => count + 1,
+            '\u{2025}' | '\u{2026}' => count + 3,
+            c if c.is_whitespace() => count,
+            _ => 0,
+        };
+    }
+    let row = page && count >= ROW;
+    (row, row && !number.is_empty())
+}
+
 impl Line {
     fn of(first: usize, s: &TextSpan) -> Self {
         let (start, end, word, cut) = widths(s);
@@ -144,6 +177,7 @@ impl Line {
                 .is_some_and(|text| text.ends_with(char::is_alphabetic)),
             bold: (bold, bold),
             cjk: (text.starts_with(is_cjk_char), text.ends_with(is_cjk_char)),
+            leaders: leaders(text, false),
         }
     }
 
@@ -178,6 +212,7 @@ impl Line {
         self.hyphen = next.hyphen;
         self.bold.1 &= next.bold.1;
         self.cjk.1 = next.cjk.1;
+        self.leaders = leaders(s.text.trim(), self.leaders.0);
         true
     }
 
@@ -256,6 +291,28 @@ impl<'a> Column<'a> {
         2 * alike().filter(|l| edge - l.x1 < 1.5 * em).count() >= alike().count()
     }
 
+    /// Whether a line stands closer to the one above it than an entry with leaders and a number to
+    /// the one before it.
+    fn tight(&self, i: usize) -> bool {
+        let step = |i: usize| self.lines[i - 1].y - self.lines[i].y;
+        let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
+        let entries = near.filter(|&i| self.lines[i - 1].leaders.1).map(step);
+        step(i) < 0.9 * entries.fold(0., |a: f32, b| if a > 0. { a.min(b) } else { b })
+    }
+
+    /// Whether a line is part of the same entry as the one above it: the number of its page stands at
+    /// the end of the last line.
+    fn entry(&self, i: usize) -> bool {
+        let goes_on = |i: usize| {
+            let (a, b) = (&self.lines[i - 1], &self.lines[i]);
+            let level = (a.x0 - b.x0).abs() < 0.5 * a.em;
+            !a.leaders.1 && level && a.alike(b.em) && a.bold.1 == b.bold.0 && self.tight(i)
+        };
+        let lines = i..self.lines.len().min(i + ENTRY);
+        let last = lines.clone().find(|&i| self.lines[i].leaders.1);
+        last.is_some_and(|last| (i..=last).all(goes_on))
+    }
+
     /// The line above is full or ends inside a word, has not ended its sentence, and this one goes
     /// on in small letters or in a script that has none. The items of a list and the signs before
     /// them can begin in small letters too, but they do not fill the column.
@@ -285,6 +342,13 @@ impl<'a> Column<'a> {
     fn turn(&self, i: usize) -> Turn {
         let (a, b) = (&self.lines[i - 1], &self.lines[i]);
         let em = a.em.max(b.em);
+        if self.entry(i) {
+            return Turn::On;
+        }
+        let back = b.leaders.1 && a.x0 - b.x0 > 0.5 * a.em;
+        if a.leaders.1 && !b.small || back {
+            return Turn::Entry;
+        }
         let (sure, pitch) = (self.steps[i].is_some(), self.pitch(i, em));
         // A raised number or a formula can push a line down that goes on by its words.
         let most = if sure { 1.5 } else { 1.2 };

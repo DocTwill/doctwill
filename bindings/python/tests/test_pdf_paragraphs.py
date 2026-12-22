@@ -232,3 +232,67 @@ def test_a_list_of_names_without_small_letters_is_no_text(tmp_path):
         "白浜住宅流通センター",
     ]
     assert signs(tmp_path, names) == names
+
+
+def entry(title, number):
+    """An entry of a table of contents, whose leaders fill its line."""
+    width = Canvas("").stringWidth
+    room = RIGHT - LEFT - width(f"{title}  {number}", FONT, SIZE)
+    return f"{title} {'.' * int(room / width('.', FONT, SIZE))} {number}"
+
+
+@pytest.mark.parametrize("numbers", [(3, 7, 12, 15), ("iii", "vii", "xii", "xv")])
+def test_an_entry_of_a_table_of_contents_ends_with_its_number(tmp_path, numbers):
+    titles = ["The mill by the river", "The flood", "The second wheel", "The oven in the cellar"]
+    lines = [entry(title, number) for title, number in zip(titles, numbers)]
+    assert typed(tmp_path, lines) == lines
+
+
+@pytest.mark.parametrize("step", [12.0, 14.0])
+def test_a_long_title_in_a_table_of_contents_stays_one(tmp_path, step):
+    long = ["The Nine Villages and", "Their Mill by the River", entry("Before the Flood", 15)]
+    entries = [[entry("The Second Wheel", 7)], long, [entry("The Oven in the Cellar", 21)]]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    y = 760.0
+    for lines in entries:
+        for line in lines:
+            canvas.drawString(LEFT, y, line)
+            y -= step
+        y -= 6
+    canvas.save()
+    assert blocks(tmp_path) == [" ".join(lines) for lines in entries]
+
+
+def test_a_line_between_two_entries_with_numbers(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    lines = [
+        *(entry("FRANK MILLER", "555 0142"), "Box 12, Oldenbruck 10023"),
+        *(entry("GEORGE FISHER", "555 0171"), "Mill Street 4, Oldenbruck 10027"),
+        entry("BERTHA SMITH", "555 0119"),
+    ]
+    for i, line in enumerate(lines):
+        canvas.drawString(LEFT + 90 * (i % 2), 760 - 14 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == lines
+
+
+def test_an_ellipsis_is_no_row_of_points(tmp_path):
+    lines = [
+        "The miller sold the wheel to his brothers and went south with the river. ... 1902",
+        "Oldenbruck had a new mill, and the wheel turned for forty years without a rest.",
+    ]
+    assert typed(tmp_path, lines) == [" ".join(lines)]
+
+
+def test_an_entry_whose_number_stands_apart(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    titles = ["The Mill by the River", "The Flood", "The Second Wheel", "The Oven in the Cellar"]
+    entries = [f"{title} {'.' * 60} {page}" for title, page in zip(titles, (3, 7, 12, 15))]
+    for i, text in enumerate(entries):
+        canvas.drawString(LEFT, 760 - 16 * i, str(i + 1))
+        canvas.drawString(LEFT + 30, 760 - 16 * i, text)
+    canvas.save()
+    assert blocks(tmp_path) == [f"{i} {text}" for i, text in enumerate(entries, 1)]
