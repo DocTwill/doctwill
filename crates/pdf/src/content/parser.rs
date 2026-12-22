@@ -1241,22 +1241,33 @@ fn prescan_text_regions(data: &[u8]) -> Option<PrescanResult> {
         }
 
         // Merge overlapping regions and track which state goes with each.
-        let mut indexed: Vec<((usize, usize), PrescanState)> =
-            ctm_regions.into_iter().zip(states).collect();
-        indexed.sort_by_key(|&(r, _)| r.0);
+        let mut indexed: Vec<_> = ctm_regions.into_iter().zip(states).zip(ends).collect();
+        indexed.sort_by_key(|&((r, _), _)| r.0);
 
         let mut merged: Vec<(usize, usize)> = Vec::new();
         let mut merged_states: Vec<PrescanState> = Vec::new();
+        // Of the last region: where its last text object ends, how far its
+        // saves and restores were followed, and the saves that are open there.
+        let (mut closed, mut followed, mut saves) = (0, 0, 0);
 
-        for (r, state) in indexed {
+        for ((r, state), end) in indexed {
             if let Some(last) = merged.last_mut() {
                 if r.0 <= last.1 {
-                    last.1 = last.1.max(r.1);
-                    continue; // Merged — keep the state from the first region
+                    // Modified by DocTwill: a `Q` between two texts can end
+                    // the matrix of the first one, which was set before the
+                    // region. The region drops it, and the second text would
+                    // stand in both matrices, often outside the page.
+                    if r.0 < closed || follow_saves(&data[followed..r.0], &mut saves) {
+                        last.1 = last.1.max(r.1);
+                        (closed, followed) = (closed.max(end), r.0);
+                        continue; // Merged — keep the state from the first region
+                    }
+                    last.1 = r.0;
                 }
             }
             merged.push(r);
             merged_states.push(state);
+            (closed, followed, saves) = (end, r.0, 0);
         }
 
         return Some(PrescanResult::RegionsWithCtm {
@@ -1476,6 +1487,21 @@ fn has_unbalanced_restore(data: &[u8], start: usize, end: usize) -> bool {
         }
     }
     false
+}
+
+/// Follow the saved states through a part of a stream, from the number of
+/// those open before it to those open after it. False at a `Q` without a `q`.
+fn follow_saves(data: &[u8], saves: &mut usize) -> bool {
+    let mut scan = Scan::new(data);
+    while let Some((operator, _)) = scan.next() {
+        match operator {
+            b"q" => *saves += 1,
+            b"Q" if *saves == 0 => return false,
+            b"Q" => *saves -= 1,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// Scan forward from `pos` to find any immediately following EMC operator.

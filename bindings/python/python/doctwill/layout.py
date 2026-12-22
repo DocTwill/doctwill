@@ -3,18 +3,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from doctwill.core.base import UnsupportedFormatError
-
 from ._index import LITERAL
 from ._line_budget import LineBudget
 from ._merged import chunk_html, pack
+from ._native import UnsupportedFormatError
 from .layers import EmbeddingLayer, embedding_layers
 
 # A Markdown or HTML table without any text: the second line of the first is a rule, not a row.
@@ -312,8 +310,6 @@ class DocumentGraph:
 
         from itertools import groupby
 
-        from doctwill.contextual import _row_chunks
-
         def ordered():
             for grid_id, group in groupby(self.blocks, key=lambda b: b.parent if b.kind == "row" else None):
                 if grid_id is None:
@@ -325,6 +321,8 @@ class DocumentGraph:
                 if "merged_html" in lookup[grid_id].attributes:
                     # The grid already emitted the original visible cells.
                     continue
+                from doctwill.contextual import _row_chunks
+
                 for chunk in _row_chunks(lookup[grid_id], group, max_size, measure, pack_rows):
                     chunk.index = len(chunks)
                     chunks.append(chunk)
@@ -775,6 +773,8 @@ def _by_tokens(text, prefix, budget, measure, stops, done, room):
 
 
 def _digest(path):
+    import hashlib
+
     h = hashlib.sha256()
     with path.open("rb") as stream:
         for data in iter(lambda: stream.read(1024 * 1024), b""):
@@ -1213,6 +1213,7 @@ def _slides(graph, path, ocr, include_notes, native=None, notes=()):
 
         graph.warnings.extend(native.warnings)
         if not isinstance(path, _DeckArchive):
+            import hashlib
             import io
 
             data = held()

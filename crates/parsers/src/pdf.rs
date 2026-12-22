@@ -47,7 +47,7 @@ mod grow;
 #[path = "pdf_heads.rs"]
 mod heads;
 #[path = "pdf_links.rs"]
-mod links;
+pub(super) mod links;
 #[path = "pdf_listed.rs"]
 mod listed;
 #[path = "pdf_merged.rs"]
@@ -71,6 +71,42 @@ pub(crate) use merged::fields as rows;
 
 static PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?\d{1,5}(?:\s*(?:of|/)\s*\d{1,5})?$").unwrap());
+
+/// A line that only counts pages: "12", "Page 3", "3 of 9", "3/9". Every line
+/// is asked, so the pattern is left to the digits of other scripts.
+fn counts_pages(line: &str) -> bool {
+    if !line.starts_with(|c: char| c.is_numeric() || c.eq_ignore_ascii_case(&'p')) {
+        return false;
+    }
+    if line.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+        return PAGE.is_match(line);
+    }
+    let number = |text: &str| {
+        let end = text.find(|c: char| !c.is_ascii_digit());
+        let end = end.unwrap_or(text.len());
+        (1..=5).contains(&end).then_some(end)
+    };
+    let behind = |text: &str, word: &str| {
+        let start = text.get(..word.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(word))
+    };
+    let text = if behind(line, "page") {
+        line[4..].trim_start()
+    } else {
+        line
+    };
+    let Some(end) = number(text) else {
+        return false;
+    };
+    let rest = &text[end..];
+    let count = match rest.trim_start() {
+        of if of.starts_with('/') => &of[1..],
+        of if behind(of, "of") => &of[2..],
+        _ => return rest.is_empty(),
+    };
+    let count = count.trim_start();
+    number(count) == Some(count.len())
+}
 
 fn render(pdf: &PdfDocument, page: usize, pixels: u64) -> Result<Vec<u8>> {
     let (image, _, _) = render_at(pdf, page, 170, pixels.min(12_000_000))?;
@@ -382,7 +418,7 @@ fn margin(y: f32, height: f32) -> bool {
 
 // The number of this page, or a number that says itself that it counts pages.
 fn numbered(line: &str, page: usize) -> bool {
-    PAGE.is_match(line) && (line == page.to_string() || line.contains([' ', '/']))
+    counts_pages(line) && (line == page.to_string() || line.contains([' ', '/']))
 }
 
 // Page numbers and repeated notices in the margins are not page content.
@@ -2496,6 +2532,45 @@ fn preserve_text(pdf: &PdfDocument, page: usize, spans: &[TextSpan], md: String)
 mod tests {
     use super::super::pdf_update::sample::pages;
     use super::*;
+
+    /// A line is read as the pattern reads it.
+    #[test]
+    fn a_line_that_counts_pages_is_known_without_a_pattern() {
+        let starts = [
+            "",
+            "Page",
+            "page ",
+            "PAGE\u{a0}\t",
+            "pages ",
+            "p",
+            " ",
+            "P. ",
+            "é",
+        ];
+        let numbers = ["", "7", "12345", "123456", "٣", "１２", "½", "x", "1 2"];
+        let counts = [
+            "",
+            " of ",
+            "of",
+            "OF\u{2003}",
+            "/",
+            " / ",
+            " o ",
+            "//",
+            "-",
+            " ",
+        ];
+        for start in starts {
+            for number in numbers {
+                for count in counts {
+                    for last in numbers {
+                        let line = format!("{start}{number}{count}{last}");
+                        assert_eq!(counts_pages(&line), PAGE.is_match(&line), "{line:?}");
+                    }
+                }
+            }
+        }
+    }
 
     fn painted(finish: Finish) -> Option<Vec<(Rect, String)>> {
         let body = |body: compose::Body| match body {
