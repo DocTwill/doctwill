@@ -5,7 +5,8 @@ use crate::{
     index, place, same_area,
 };
 use doctwill_core::{
-    Document, Error, Kind, Merge, Result, Shown, Source, Table, brief_names, is_amount, is_number,
+    Document, Error, Kind, Merge, Result, SAME, Shown, Source, Table, brief_names, is_amount,
+    is_number,
 };
 use std::{collections::HashSet, mem, ops::Range};
 
@@ -1034,8 +1035,14 @@ impl<'a> Filler<'a> {
                 false => from,
             };
             out.push_str(&"|  ".repeat(from.saturating_sub(next)));
-            for _ in from..=last {
+            let amount = cell.right > cell.column && Shown::of(&cell.text) == Shown::Number;
+            // A group can begin inside a cell.
+            let begins = cell.column < self.labels || cell.column >= first;
+            for at in from..=last {
                 out.push_str("| ");
+                if amount && !(begins && at == from) {
+                    out.push(SAME);
+                }
                 out.push_str(&cell.text);
                 out.push(' ');
             }

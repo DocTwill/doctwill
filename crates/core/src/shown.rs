@@ -39,12 +39,17 @@ impl Shown {
     }
 }
 
+/// Stands before an amount that is merged over several columns, in each of them but its first: one
+/// amount must not look like several.
+pub const SAME: char = '←';
+
 /// Whether a cell holds nothing but an amount, or a dash in its place. Amounts tell the rows of a
 /// table apart, not its subject, and there are many of them, so a text for an encoder is better
 /// without. Years, dates and codes such as `007` are no amounts, and neither is a whole number in
 /// the `first` cell of a row: it is often the key. Other numbers of orders or parts look like
 /// amounts. A search for words in the whole text finds them.
 pub fn is_amount(cell: &str, first: bool) -> bool {
+    let cell = cell.strip_prefix(SAME).unwrap_or(cell);
     match Shown::of(cell) {
         Shown::Number => !first || !digits(&latin(cell.trim())),
         kind => kind == Shown::Nothing,
@@ -422,6 +427,16 @@ mod tests {
         assert!(!is_amount("2024", false) && !is_amount("007", false) && !is_amount("Net", true));
         assert!(is_amount("-", false) && is_amount("…", true));
         assert!(is_amount("१२३४", false) && !is_amount("१२३४", true) && is_amount("－", true));
+    }
+
+    #[test]
+    fn an_amount_over_several_columns_is_one_in_each_of_them() {
+        assert!(is_amount("←0.5", false) && is_amount("←0.5", true) && is_amount("←$1,200", false));
+        assert!(is_amount("←7", false) && !is_amount("←7", true));
+        assert!(
+            !is_amount("←2024", false) && !is_amount("←North", false) && !is_amount("←", false)
+        );
+        assert!(!is_amount("←←0.5", false));
     }
 
     #[test]
