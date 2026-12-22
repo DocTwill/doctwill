@@ -112,6 +112,124 @@ fn columns(rows: &[Row]) -> Option<Vec<Column>> {
     (out.len() >= 2 && out.len() <= 96).then_some(out)
 }
 
+/// The columns with those that only a few rows fill.
+fn sparse(rows: &[Row], mut cols: Vec<Column>) -> Vec<Column> {
+    // A sparse column hides in a corridor. Two fields which overlap each
+    // other, but no column, establish one.
+    let mut loose: Vec<Column> = rows
+        .iter()
+        .filter(|r| r.cells.len() >= 2)
+        .flat_map(|r| &r.cells)
+        .filter(|c| cols.iter().all(|k| overlap(c, k) <= 0.))
+        .map(|c| Column { x0: c.x0, x1: c.x1 })
+        .collect();
+    loose.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    for pair in loose.chunk_by(|a, b| b.x0 < a.x1) {
+        let x1 = pair.iter().map(|c| c.x1).fold(f32::MIN, f32::max);
+        let k = Column { x0: pair[0].x0, x1 };
+        if pair.len() >= 2 && cols.iter().all(|c| k.x1 < c.x0 || k.x0 > c.x1) {
+            cols.push(k);
+        }
+    }
+    cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    cols
+}
+
+/// One column in the place of two that hold the name of a column and its values apart.
+///
+/// A year stands in the middle of its column and short numbers at the right edge, so that the two
+/// have no place in common. The names of other columns stand to their values in the same way. A
+/// wide amount in another row can also stand over both places.
+fn joined(rows: &[Row], cols: Vec<Column>) -> Vec<Column> {
+    let most = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    // Without such a pair some row fills all columns.
+    if cols.len() <= most || cols.len() < 3 {
+        return cols;
+    }
+    let value = |c: &Cell| matches!(Shown::of(&cell_text(c)), Shown::Number | Shown::Nothing);
+    let values = |r: &Row| {
+        let count = r.cells.iter().filter(|c| value(c)).count();
+        count > 0 && count * 2 + 1 >= r.cells.len()
+    };
+    let Some(body) = rows.iter().position(values) else {
+        return cols;
+    };
+    // The rows that fill each column, the ends of its names and values, and whether a value stands
+    // over it and the next one.
+    let mut filled: Vec<Vec<usize>> = vec![Vec::new(); cols.len()];
+    let mut ends: Vec<[Option<(f32, f32)>; 2]> = vec![[None; 2]; cols.len()];
+    let mut over = vec![false; cols.len()];
+    for (n, r) in rows.iter().enumerate() {
+        for c in &r.cells {
+            let (first, last) = place(c, &cols);
+            if first == last {
+                filled[first].push(n);
+                let side = &mut ends[first][usize::from(n >= body)];
+                let (x0, x1) = side.unwrap_or((c.x0, c.x1));
+                *side = Some((x0.min(c.x0), x1.max(c.x1)));
+            } else if n >= body && last == first + 1 && value(c) {
+                over[first] = true;
+            }
+        }
+    }
+    let apart = |k: usize| {
+        let mut others = filled[k + 1].iter().peekable();
+        !filled[k].iter().any(|n| {
+            while others.next_if(|other| *other < n).is_some() {}
+            others.peek() == Some(&n)
+        })
+    };
+    // How far the right end of the values stands from the middle of the name.
+    let shift = |name: Option<(f32, f32)>, values: Option<(f32, f32)>| {
+        name.zip(values).map(|(n, v)| v.1 - (n.0 + n.1) * 0.5)
+    };
+    let alone = |k: usize| ends[k][0].is_some() != ends[k][1].is_some();
+    let mut shifts: Vec<(Option<usize>, f32)> = Vec::new();
+    let mut k = 1;
+    while k < cols.len() {
+        if !alone(k) {
+            shifts.extend(shift(ends[k][0], ends[k][1]).map(|s| (None, s)));
+            k += 1;
+            continue;
+        }
+        let end = (k..cols.len()).find(|&k| !alone(k)).unwrap_or(cols.len());
+        let turns = |k: usize| ends[k][0].is_some() != ends[k + 1][0].is_some();
+        if (end - k) % 2 == 0 && (k..end - 1).all(turns) {
+            for k in (k..end).step_by(2).filter(|&k| apart(k)) {
+                let name = ends[k][0].or(ends[k + 1][0]);
+                let values = ends[k][1].or(ends[k + 1][1]);
+                shifts.extend(shift(name, values).map(|s| (Some(k), s)));
+            }
+        }
+        k = end;
+    }
+    let em = rows[body].em();
+    let mut join: Vec<bool> = (0..cols.len())
+        .map(|k| k > 0 && over[k] && apart(k))
+        .collect();
+    for (i, &(pair, s)) in shifts.iter().enumerate() {
+        let like = |(j, other): (usize, &(_, f32))| j != i && (other.1 - s).abs() < em;
+        if let Some(k) = pair
+            && shifts.iter().enumerate().any(like)
+        {
+            join[k] = true;
+        }
+    }
+    let mut out: Vec<Column> = Vec::with_capacity(cols.len());
+    for (k, c) in cols.into_iter().enumerate() {
+        match out.last_mut() {
+            Some(last) if k > 0 && join[k - 1] => last.x1 = c.x1,
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The columns of some rows.
+fn layout(rows: &[Row]) -> Option<Vec<Column>> {
+    columns(rows).map(|cols| joined(rows, sparse(rows, cols)))
+}
+
 fn overlap(c: &Cell, k: &Column) -> f32 {
     c.x1.min(k.x1) - c.x0.max(k.x0)
 }
@@ -266,7 +384,7 @@ pub(super) fn grid(rows: &[Row], edges: &Edges, text: impl Fn(&Cell) -> String) 
     if listing(rows) {
         return None;
     }
-    if let Some((fields, merges)) = columns(rows).and_then(|cols| assign(rows, cols, edges, &text))
+    if let Some((fields, merges)) = layout(rows).and_then(|cols| assign(rows, &cols, edges, &text))
     {
         return Some(Grid::Table(Body::Table(fields, merges)));
     }
@@ -276,28 +394,10 @@ pub(super) fn grid(rows: &[Row], edges: &Edges, text: impl Fn(&Cell) -> String) 
 
 fn assign(
     rows: &[Row],
-    mut cols: Vec<Column>,
+    cols: &[Column],
     edges: &Edges,
     text: impl Fn(&Cell) -> String,
 ) -> Option<(Vec<Vec<String>>, Vec<Merge>)> {
-    // A sparse column hides in a corridor. Two fields which overlap each
-    // other, but no column, establish one.
-    let mut loose: Vec<Column> = rows
-        .iter()
-        .filter(|r| r.cells.len() >= 2)
-        .flat_map(|r| &r.cells)
-        .filter(|c| cols.iter().all(|k| overlap(c, k) <= 0.))
-        .map(|c| Column { x0: c.x0, x1: c.x1 })
-        .collect();
-    loose.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-    for pair in loose.chunk_by(|a, b| b.x0 < a.x1) {
-        let x1 = pair.iter().map(|c| c.x1).fold(f32::MIN, f32::max);
-        let k = Column { x0: pair[0].x0, x1 };
-        if pair.len() >= 2 && cols.iter().all(|c| k.x1 < c.x0 || k.x0 > c.x1) {
-            cols.push(k);
-        }
-    }
-    cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     let mut fields: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     let mut tall = Vec::new();
     let mut texts: Vec<Vec<covers::Text>> = Vec::with_capacity(rows.len());
@@ -308,7 +408,7 @@ fn assign(
         let mut clash = false;
         let mut places = Vec::with_capacity(r.cells.len());
         for c in &r.cells {
-            let (at, to) = place(c, &cols);
+            let (at, to) = place(c, cols);
             places.push(covers::Text {
                 first: at,
                 last: to,
@@ -365,7 +465,7 @@ fn assign(
     let held: HashSet<(usize, usize)> = merges.iter().flat_map(below).collect();
     let held = |row: usize, column: usize| held.contains(&(row, column));
     let name = |row: usize, column: usize| fields[row][column].clone();
-    let wide = covers::across(&texts, &cols, &held, &name, first_values(&fields), edges);
+    let wide = covers::across(&texts, cols, &held, &name, first_values(&fields), edges);
     for cover in wide {
         // The text stands in the first column that it covers.
         let at = texts[cover.row][cover.text].first;
@@ -390,9 +490,14 @@ fn first_values(fields: &[Vec<String>]) -> usize {
         let count = count.count();
         count > 0 && count * 2 >= filled(row)
     };
+    // Years above amounts are the names of the columns.
+    let period = |row: &Vec<String>| {
+        let year = |v: &String| v.is_empty() || matches!(Shown::of(v), Shown::Year | Shown::Date);
+        row[0].is_empty() && row.iter().skip(1).all(year)
+    };
     let most = fields.iter().map(|row| filled(row)).max().unwrap_or(0);
     let full = || fields.iter().position(|row| filled(row) == most);
-    let first = fields.iter().position(values);
+    let first = fields.iter().position(|row| values(row) && !period(row));
     first.or_else(|| full().map(|row| row + 1)).unwrap_or(0)
 }
 
@@ -1025,6 +1130,59 @@ mod tests {
         };
         assert_eq!(page("$13.00")[1], "$13.00|$ 91|$ 85|$ 72");
         assert_eq!(page("$1.96 - $2.84")[1], "$1.96 - $2.84|$ 91|$ 85|$ 72");
+    }
+
+    #[test]
+    fn a_year_in_the_middle_of_a_column_and_the_short_numbers_at_its_edge_are_one_column() {
+        // The values end 35 points right of the middle of the year above them.
+        let page = |last: f32| {
+            table(&[
+                &[
+                    ("Millions", 72.),
+                    ("2011", 300.),
+                    ("2010", 400.),
+                    ("2009", 500.),
+                ],
+                &[
+                    ("Common shares", 72.),
+                    ("—", 340.),
+                    ("—", 440.),
+                    ("4", last),
+                ],
+                &[
+                    ("Stock options", 72.),
+                    ("6", 340.),
+                    ("14", 435.),
+                    ("12", last - 5.),
+                ],
+            ])
+        };
+        let want = [
+            "Millions|2011|2010|2009",
+            "Common shares|—|—|4",
+            "Stock options|6|14|12",
+        ];
+        assert_eq!(page(540.), want);
+    }
+
+    #[test]
+    fn years_above_amounts_are_names_of_columns() {
+        let rows = |rows: &[&[&str]]| -> Vec<Vec<String>> {
+            rows.iter()
+                .map(|r| r.iter().map(|v| v.to_string()).collect())
+                .collect()
+        };
+        let sales: &[&str] = &["Net sales", "15,191", "13,981"];
+        assert_eq!(first_values(&rows(&[&["", "2017", "2016"], sales])), 1);
+        assert_eq!(
+            first_values(&rows(&[&["", "Group", ""], &["", "2017", "2016"], sales])),
+            2
+        );
+        // With a label they are values.
+        assert_eq!(
+            first_values(&rows(&[&["Founded in", "1917", "1926"], sales])),
+            0
+        );
     }
 
     #[test]
