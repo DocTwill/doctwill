@@ -112,18 +112,21 @@ pub(crate) struct Line<'a> {
     linked: usize,
     large: usize,
     small: usize,
+    /// Letters of a script without capitals
+    uncased: usize,
     raised: bool,
     colon: bool,
     /// The words of the longest line and of all, where several lines are read as one.
     joined: Option<(usize, usize)>,
 }
 
-/// How many capital letters, small letters, and other letters and digits a text has, as
-/// `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it, and whether it has a colon.
+/// How many capital letters, small letters, digits of ASCII, and other letters and digits a text
+/// has, as `is_uppercase`, `is_lowercase` and `is_alphanumeric` say it, and whether it has a colon.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Signs {
     large: usize,
     small: usize,
+    digits: usize,
     others: usize,
     colon: bool,
 }
@@ -176,7 +179,7 @@ impl Signs {
     fn count(&mut self, [large, small, digits, colons]: [u8; 4]) {
         self.large += usize::from(large);
         self.small += usize::from(small);
-        self.others += usize::from(digits);
+        self.digits += usize::from(digits);
         self.colon |= colons > 0;
     }
 
@@ -253,11 +256,6 @@ impl<'a> Line<'a> {
 
     /// Add the next run of its text.
     pub fn push(&mut self, text: &'a str, run: Run) {
-        let signs = Signs::of(text);
-        let (large, small) = (signs.large, signs.small);
-        let letters = large + small + signs.others;
-        self.colon |= signs.colon;
-        self.raised |= run.raised && !text.trim().is_empty();
         if self.text.is_empty() {
             self.text = Cow::Borrowed(text);
         } else if self.letters <= LONG {
@@ -269,6 +267,31 @@ impl<'a> Line<'a> {
             }
             self.text.to_mut().push_str(text);
         }
+        self.count(text, run);
+    }
+
+    /// The same with a text that the reader does not keep.
+    pub fn add(&mut self, text: &str, run: Run) {
+        if self.letters <= LONG {
+            let end = text.char_indices().nth(4 * LONG).map(|(end, _)| end);
+            self.text
+                .to_mut()
+                .push_str(&text[..end.unwrap_or(text.len())]);
+        }
+        self.count(text, run);
+    }
+
+    /// Whether it is too long for a heading.
+    pub fn is_long(&self) -> bool {
+        self.letters > LONG
+    }
+
+    fn count(&mut self, text: &str, run: Run) {
+        let signs = Signs::of(text);
+        let (large, small) = (signs.large, signs.small);
+        let letters = large + small + signs.digits + signs.others;
+        self.colon |= signs.colon;
+        self.raised |= run.raised && !text.trim().is_empty();
         if letters == 0 {
             return;
         }
@@ -280,6 +303,7 @@ impl<'a> Line<'a> {
         self.linked += of(run.link);
         self.large += if run.capitals { large + small } else { large };
         self.small += if run.capitals { 0 } else { small };
+        self.uncased += signs.others;
         self.size.count(run.size, letters);
         self.color.count(run.color, letters);
     }
@@ -304,9 +328,15 @@ impl<'a> Line<'a> {
         self.bold * 20 >= self.letters * 19
     }
 
+    /// Whether it is written in capitals. `ICAO` alone does not make that of a line in Arabic.
     fn is_large(&self) -> bool {
         let cased = self.large + self.small;
-        cased > 1 && self.large * 10 >= cased * 9
+        cased > 1 && self.large * 10 >= cased * 9 && cased >= self.uncased
+    }
+
+    /// Whether it is a short text by its end. In capitals it can be a name: `ROE AND SONS, INC.`
+    fn sentence(&self) -> bool {
+        self.letters >= SENTENCE && !self.is_large() && stops(self.text())
     }
 
     /// Whether it is a text that a line above it can name.
@@ -315,7 +345,7 @@ impl<'a> Line<'a> {
             return all > WHOLE;
         }
         matches!(self.kind, Kind::Paragraph | Kind::Entry(..))
-            && (self.letters >= TEXT || self.letters >= SENTENCE && stops(self.text()))
+            && (self.letters >= TEXT || self.sentence())
             && (self.letters >= HEAVY || !self.is_bold())
     }
 
@@ -365,6 +395,7 @@ impl<'a> Line<'a> {
         self.linked += next.linked;
         self.large += next.large;
         self.small += next.small;
+        self.uncased += next.uncased;
         self.raised |= next.raised;
         self.colon |= next.colon;
     }
@@ -628,6 +659,80 @@ struct Page<'a> {
     last: usize,
 }
 
+/// Paragraphs of a longer row in the style that Word keeps for the title of a document are text in
+/// large type, such as a form.
+pub(crate) const TITLES: usize = 4;
+
+/// A stated heading with more words than this is text. Titles of laws, of data and of questions in
+/// a survey reach 40 words, and beyond that nothing but text was found.
+const STATED: usize = 40;
+/// A stated heading with more words than this is text if it ends as a sentence does. Below it, one
+/// in three with a stop at its end still is a title.
+const CLAUSE: usize = 16;
+
+/// Which headings that a file states are text by their length, their end or their place. Files give
+/// a style for headings to whole clauses, to the entries of lists, and some to all of their text.
+pub(crate) fn texts(lines: &[Line]) -> Vec<usize> {
+    struct Head {
+        at: usize,
+        level: u8,
+        /// It has more words than half a clause and ends as a sentence does, and nothing speaks for a
+        /// title: capitals, or a number and text right below.
+        clause: bool,
+        stops: bool,
+        bullet: bool,
+        long: bool,
+    }
+    let mut heads = Vec::new();
+    // How many headings each level has, and how many of them are text by themselves.
+    let mut levels = HashMap::<u8, (usize, usize)>::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Kind::Heading(level) = line.kind else {
+            continue;
+        };
+        let text = line.text();
+        let words = count(text);
+        if words == 0 {
+            continue;
+        }
+        let stops = stops(text);
+        let bullet = (line.number.as_deref()).is_some_and(|n| !n.contains(char::is_alphanumeric));
+        let named = matches!(
+            lines.get(at + 1).map(|below| below.kind),
+            Some(Kind::Paragraph | Kind::Entry(..) | Kind::Table)
+        );
+        let numbered = !bullet && number_of(line).is_some();
+        let title = line.large > line.small || numbered && words <= CLAUSE * 3 / 2 && named;
+        let sentence = words > CLAUSE && (stops || sentence_inside(text));
+        let long = line.is_long() || words > STATED || sentence && !title;
+        let level_of = levels.entry(level).or_default();
+        level_of.0 += 1;
+        level_of.1 += usize::from(long);
+        heads.push(Head {
+            at,
+            level,
+            clause: words > CLAUSE / 2 && stops && !title,
+            stops,
+            bullet,
+            long,
+        });
+    }
+    // A bullet makes an entry of a list, unless it adorns a title that stands alone.
+    let twins = |at: usize| match heads.get(at..at + 2) {
+        Some([a, b]) => a.bullet && b.bullet && a.at + 1 == b.at,
+        _ => false,
+    };
+    let text = |at: &usize| {
+        let head = &heads[*at];
+        // A style that serves for text in one of three cases says little about the others.
+        let (all, long) = levels[&head.level];
+        let entry = head.bullet && (head.stops || twins(*at) || *at > 0 && twins(at - 1));
+        head.long || long * 3 >= all && head.clause || entry
+    };
+    let texts = (0..heads.len()).filter(text);
+    texts.map(|at| heads[at].at).collect()
+}
+
 /// The lines that are headings, with their levels. All lines have to show something.
 pub(crate) fn headings(mut lines: Vec<Line>) -> Vec<Found> {
     let body = Body::of(&lines);
@@ -723,6 +828,15 @@ impl<'a> Page<'a> {
             && (at + 1..=at + NAMES).all(|at| self.plain(at) || entry(at))
     }
 
+    /// Whether a line stands right below another entry of its list that looks the same. Such lines
+    /// are the points of the list, whatever follows the last one.
+    fn point(&self, at: usize) -> bool {
+        at > 0 && {
+            let (above, own) = (&self.lines[at - 1], &self.lines[at]);
+            next_entry(above, own) && !above.runs() && above.look() == own.look()
+        }
+    }
+
     /// Which lines can be headings by their words and their look, whatever stands around them.
     fn candidates(&self) -> Vec<bool> {
         // Who speaks: `ANNA:`, again and again.
@@ -763,6 +877,7 @@ impl<'a> Page<'a> {
                 && (seen.stands_out() || seen.depth > 0)
                 && !(person(seen.words) && !self.proven(at))
                 && !(boxed(seen) && !(named && self.proven(at)))
+                && !self.point(at)
                 && !(speaks(seen) && calls[seen.words] >= ROW)
                 && seen.name.is_none_or(|name| {
                     let (_, others, beside) = names[name];
@@ -1089,6 +1204,7 @@ impl<'a> Page<'a> {
                 && !chosen[top - 1]
                 && let (Some(above), Some(below)) = (self.seen(top - 1), self.seen(top))
                 && above.stands_out()
+                && !next_entry(&self.lines[top - 1], &self.lines[top])
                 && (above.look == below.look || above.strong && above.look.size >= below.look.size)
             {
                 top -= 1;
@@ -1622,7 +1738,8 @@ mod tests {
             let signs = Signs {
                 large: large.into(),
                 small: small.into(),
-                others: (!large && !small && c.is_alphanumeric()).into(),
+                digits: c.is_ascii_digit().into(),
+                others: (!large && !small && c.is_alphanumeric() && !c.is_ascii_digit()).into(),
                 colon: matches!(c, ':' | '：'),
             };
             assert_eq!(Signs::of(c.encode_utf8(&mut [0; 4])), signs, "{c:?}");
@@ -1631,7 +1748,8 @@ mod tests {
             let signs = Signs {
                 large: 2 * count,
                 small: 2 * count,
-                others: 2 * count,
+                digits: count,
+                others: count,
                 colon: count > 0,
             };
             assert_eq!(Signs::of(&"Ab1: Äß二 —".repeat(count)), signs);

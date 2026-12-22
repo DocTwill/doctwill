@@ -311,6 +311,30 @@ def test_an_entry_of_a_list_that_names_the_text_below_it():
     ]
 
 
+def test_the_points_of_a_list_are_no_headings_whatever_follows_the_last_one():
+    rows = body([MORE]) + "".join(listed(run(name, BOLD)) for name in ("Wood", "Iron", "Stone"))
+    doc = read(word(rows + body([TEXT, ("Roads", BOLD), MORE]), numbering=numbering(level(0, "%1."))))
+    assert [line for line in doc.content.split("\n") if line.startswith("#")] == ["# Roads"]
+
+
+def test_a_name_in_capitals_that_ends_with_a_stop_is_no_text():
+    rows = [
+        "HARBOUR BOARD",
+        "COURT REPORTERS",
+        "Quay Street 7",
+        "REPORTED BY ROE AND DOE, SONS AND BROTHERS, INC.",
+    ]
+    rows += ["Ann Roe", "Bob Doe", "PROCEEDINGS", "(9:00 A.M.)"]
+    assert headings(*rows, *[TEXT, MORE] * 3) == ["# PROCEEDINGS"]
+
+
+def test_a_script_without_capitals():
+    chinese = "春天時測量了碼頭，發現其中兩根木樁已經斷裂，港務長在新的木樁運到之前封閉了通往碼頭的道路。" * 2
+    # A short name in capitals does not make capitals of the line round it.
+    assert not headings(chinese, "關於碼頭的 ICAO 說明", chinese)
+    assert headings(chinese, ("關於碼頭的 ICAO 說明", BOLD), chinese) == ["# 關於碼頭的 ICAO 說明"]
+
+
 def test_hidden_lines_are_not_there():
     hidden = "<w:vanish/>"
     rows = [MORE, ("LEAK", BOLD + hidden), ("Survey", BOLD), ("LEAK", hidden), TEXT]

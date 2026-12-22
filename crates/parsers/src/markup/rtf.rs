@@ -2,6 +2,7 @@
 mod destinations;
 mod table;
 mod text;
+mod unstyled;
 use super::Plan;
 use crate::services::Session;
 use doctwill_core::{
@@ -9,12 +10,15 @@ use doctwill_core::{
 };
 use std::{collections::HashSet, rc::Rc};
 use table::{Edge, MAX_COLUMNS, Shape, Table};
-use text::{Font, Look, Run, charset, decode, prose, sign, target, words, words_of};
+use text::{Font, Look, Run, charset, decode, prose, sign, target, titled, words, words_of};
+use unstyled::{Lines, Pieces, Shown};
 
 /// Groups inside of each other. Word writes about twenty.
 const MAX_DEPTH: usize = 10_000;
 /// Tables inside of each other, the same limit as for other markup.
 const MAX_TABLES: usize = 24;
+/// Entries of the table of colors. Word writes a few dozen.
+const MAX_COLORS: usize = 4_096;
 
 /// Beyond the state stack, count braces and keep the last real group's formatting. A hidden
 /// run or a nonprinting destination can still begin here. Only its own closing brace (or the
@@ -110,6 +114,7 @@ enum Place {
     Shape,
     Fonts,
     Styles,
+    Colors,
     Info,
     Title,
     /// The printed bullet or number of a list entry.
@@ -133,6 +138,9 @@ struct Paragraph {
     /// The level of a list entry, and the indent of its left edge.
     level: usize,
     indent: i32,
+    /// Which list it is in.
+    list: i32,
+    centred: bool,
     table: bool,
     nest: usize,
 }
@@ -172,6 +180,7 @@ struct State {
     /// The place of the two versions of a text, of which only one is read.
     both: Place,
     look: Look,
+    shown: Shown,
     /// Explicit direct or character-style `\v` / `\v0` override on this group.
     char_hidden: Option<bool>,
     font: i32,
@@ -268,12 +277,23 @@ enum Block {
 }
 
 /// A sequence of paragraphs: the body, a note, a header or a text box.
+/// What Word keeps a style of paragraphs for, by its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    /// The title of the document
+    Title,
+    /// The title of a table or a picture, or an entry of the contents
+    Other,
+}
+
 #[derive(Default)]
 struct Flow {
     runs: Vec<Run>,
+    pieces: Pieces,
     label: String,
     tables: Vec<Table>,
     blocks: Vec<Block>,
+    lines: Lines,
     /// Text boxes anchored in the paragraph being read.
     frames: Vec<Block>,
     /// The indents and levels of the list entries that hold the next one.
@@ -327,6 +347,8 @@ struct Reader<'a> {
     entry: TableEntry,
     styles: std::collections::HashMap<i32, i32>,
     style_defs: std::collections::HashMap<(bool, i32), StyleDef>,
+    /// The styles of paragraphs that Word keeps for a purpose
+    purposes: std::collections::HashMap<i32, Purpose>,
     hidden_styles: HashSet<(bool, i32)>,
     visible_styles: HashSet<(bool, i32)>,
     fields: Vec<Field>,
@@ -351,6 +373,9 @@ struct Reader<'a> {
     math: Vec<Math>,
     margins: Vec<Block>,
     title: String,
+    /// The table of colors, and the entry of it that is being read.
+    colors: Vec<Option<[u8; 3]>>,
+    color: Option<[u8; 3]>,
     problem: Option<String>,
     /// The picture being read (with OCR, or EMF/WMF metafiles without OCR).
     picture: Option<PictureBuf>,
@@ -383,6 +408,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
             place: Place::Body,
             both: Place::Body,
             look: Look::default(),
+            shown: Shown::default(),
             char_hidden: None,
             font: -1,
             skip: 1,
@@ -406,6 +432,7 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         entry: TableEntry::default(),
         styles: Default::default(),
         style_defs: Default::default(),
+        purposes: Default::default(),
         hidden_styles: Default::default(),
         visible_styles: Default::default(),
         fields: vec![],
@@ -427,6 +454,8 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         math: Vec::new(),
         margins: vec![],
         title: String::new(),
+        colors: vec![],
+        color: None,
         problem: None,
         picture: None,
         property: (String::new(), String::new()),
@@ -470,7 +499,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
     if !title.is_empty() {
         out.field("title", title);
     }
-    let body = reader.flows.pop().map(|flow| flow.blocks);
+    let body = reader.flows.pop().map(|flow| {
+        let mut blocks = flow.blocks;
+        flow.lines.settle(&mut blocks, &reader.links);
+        blocks
+    });
     // Headers and footers of several sections often repeat, also with another layout for the
     // pages on the left and on the right.
     let mut seen = HashSet::new();
@@ -534,6 +567,18 @@ fn same(text: &str) -> String {
         return text.trim().to_owned();
     }
     words.join(" ")
+}
+
+/// The text of a heading with its marks.
+fn heading_of(level: u8, text: &str) -> String {
+    marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
+}
+
+/// A label that counts, as it stands before its text. The bullet of the second level in Word is the
+/// letter o of a font like Courier New.
+fn counted(label: &str) -> Option<String> {
+    let counts = label != "o" && label.chars().any(char::is_alphanumeric);
+    counts.then(|| marks::own(&format!("{label} ")))
 }
 
 fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
@@ -970,7 +1015,7 @@ impl Reader<'_> {
         if self.flat.skip.is_some() {
             return;
         }
-        let look = self.state.look;
+        let State { look, shown, .. } = self.state;
         match self.state.place {
             Place::Omitted | Place::Concealed => self.omitted_text |= !text.trim().is_empty(),
             _ if self.flat.concealed()
@@ -998,6 +1043,7 @@ impl Reader<'_> {
                     field.shown = true;
                 }
                 let flow = self.flow();
+                flow.pieces.add(text.len(), Some(shown));
                 match flow.runs.last_mut() {
                     Some(run) if run.look == look => run.text.push_str(text),
                     _ => flow.runs.push(Run {
@@ -1052,6 +1098,12 @@ impl Reader<'_> {
                     kept.push_str(text);
                 }
             }
+            Place::Colors => {
+                let room = MAX_COLORS.saturating_sub(self.colors.len());
+                for _ in text.matches(';').take(room) {
+                    self.colors.push(self.color.take());
+                }
+            }
             Place::Skip
             | Place::Alternate
             | Place::Shape
@@ -1081,6 +1133,14 @@ impl Reader<'_> {
         if entry.is_char {
             return;
         }
+        let purpose = match name.as_str() {
+            "title" => Some(Purpose::Title),
+            "caption" | "table of figures" => Some(Purpose::Other),
+            _ if name.starts_with("toc ") => Some(Purpose::Other),
+            _ => None,
+        };
+        self.purposes
+            .extend(purpose.map(|purpose| (entry.id, purpose)));
         let level = name
             .strip_prefix("heading ")
             .and_then(|n| n.split([' ', ',']).next()?.parse::<i32>().ok());
@@ -1383,6 +1443,26 @@ impl Reader<'_> {
             (_, "b") => self.state.look.bold = on,
             (_, "i") => self.state.look.italic = on,
             (_, "strike" | "striked") => self.state.look.strike = on,
+            (_, "fs") => self.state.shown.size = u32::try_from(value).unwrap_or(0),
+            (_, "caps") => self.state.shown.capitals = on,
+            (_, "ulnone") => self.state.shown.underlined = false,
+            // `\ulc` is the color of the line.
+            (_, _) if word.starts_with("ul") && word != "ulc" => self.state.shown.underlined = on,
+            (_, "cf") => {
+                let color = usize::try_from(value)
+                    .ok()
+                    .and_then(|at| self.colors.get(at));
+                self.state.shown.color = color.copied().flatten();
+            }
+            (Place::Colors, "red" | "green" | "blue") => {
+                let [red, green, blue] = self.color.get_or_insert_default();
+                let part = match word {
+                    "red" => red,
+                    "green" => green,
+                    _ => blue,
+                };
+                *part = value.clamp(0, 255) as u8;
+            }
             (_, "v") => {
                 self.state.char_hidden = Some(on);
                 self.state.look.hidden = on;
@@ -1410,6 +1490,7 @@ impl Reader<'_> {
                         .contains(&(false, self.state.paragraph.style)),
                     ..Look::default()
                 };
+                self.state.shown = Shown::default();
                 self.state.font = self.font;
                 self.state.single_byte = false;
             }
@@ -1438,6 +1519,9 @@ impl Reader<'_> {
             "outlinelevel" => self.state.paragraph.outline = number,
             "ilvl" => self.state.paragraph.level = value.clamp(0, 8) as usize,
             "li" => self.state.paragraph.indent = value,
+            "ls" => self.state.paragraph.list = value,
+            "qc" => self.state.paragraph.centred = true,
+            "ql" | "qr" | "qj" => self.state.paragraph.centred = false,
             "intbl" => self.state.paragraph.table = true,
             "itap" => {
                 let next = value.clamp(0, MAX_TABLES as i32) as usize;
@@ -1617,11 +1701,13 @@ impl Reader<'_> {
             }
             "info" => Place::Info,
             "title" if place == Place::Info => Place::Title,
-            "colortbl" | "filetbl" | "revtbl" | "pict" | "nonshppict" | "nonesttables"
-            | "shprslt" | "sp" | "objdata" | "pn" | "xe" | "tc" | "ftnsep" | "ftnsepc"
-            | "aftnsep" | "aftnsepc" | "ftncn" | "aftncn" | "listtable" | "listoverridetable"
-            | "list" | "listlevel" | "leveltext" | "levelnumbers" | "listname" | "listoverride"
-            | "lfolevel" => Place::Skip,
+            "colortbl" => Place::Colors,
+            "filetbl" | "revtbl" | "pict" | "nonshppict" | "nonesttables" | "shprslt" | "sp"
+            | "objdata" | "pn" | "xe" | "tc" | "ftnsep" | "ftnsepc" | "aftnsep" | "aftnsepc"
+            | "ftncn" | "aftncn" | "listtable" | "listoverridetable" | "list" | "listlevel"
+            | "leveltext" | "levelnumbers" | "listname" | "listoverride" | "lfolevel" => {
+                Place::Skip
+            }
             "listtext" | "pntext" if body => {
                 self.flow().label.clear();
                 Place::Label
@@ -1678,6 +1764,7 @@ impl Reader<'_> {
                     let mark = if std::mem::take(&mut self.marked) {
                         self.marks += 1;
                         let text = marks::own(&format!("[^{}]", self.marks));
+                        self.flow().pieces.add(text.len(), None);
                         self.flow().runs.push(Run {
                             text,
                             look: Look::default(),
@@ -1829,6 +1916,7 @@ impl Reader<'_> {
             hidden: self.hidden_styles.contains(&(false, 0)),
             ..Look::default()
         };
+        self.state.shown = Shown::default();
         self.state.char_hidden = None;
         self.state.paragraph = Paragraph::default();
         self.state.nested = false;
@@ -2015,22 +2103,27 @@ impl Reader<'_> {
     fn paragraph(&mut self, depth: usize) -> Result<()> {
         self.close_tables(depth)?;
         let paragraph = self.state.paragraph;
-        let heading = paragraph
+        let body = self.flows.len() == 1;
+        let purpose = self.purposes.get(&paragraph.style).copied();
+        let stated = paragraph
             .outline
             .or_else(|| self.styles.get(&paragraph.style).copied())
-            .filter(|level| (0..9).contains(level) && depth == 0);
+            .filter(|level| (0..9).contains(level));
+        let title = body && stated.is_none() && purpose == Some(Purpose::Title);
+        let heading = stated.or(title.then_some(0)).filter(|_| depth == 0);
         let flow = self.flows.last_mut().expect("the body is always open");
         // The line above or below a page is no heading.
         let heading = heading.filter(|_| !flow.margin);
         let runs = std::mem::take(&mut flow.runs);
+        let mut pieces = std::mem::take(&mut flow.pieces);
         let label = std::mem::take(&mut flow.label);
         let numbered = std::mem::take(&mut flow.numbered);
         let label = label.trim();
         let full = Error::Limit("max_output_bytes", self.limits.max_output_bytes);
-        let text = if depth > 0 || heading.is_some() {
-            Some(words_of(&runs))
-        } else {
-            prose(&runs, &self.links, self.room)
+        let text = match heading {
+            _ if depth > 0 => Some(words_of(&runs)),
+            Some(_) => titled(&runs, &self.links, self.room),
+            None => prose(&runs, &self.links, self.room),
         };
         let room = text.as_ref().and_then(|t| self.room.checked_sub(t.len()));
         let (Some(mut text), Some(room)) = (text, room) else {
@@ -2043,9 +2136,8 @@ impl Reader<'_> {
         let frames = std::mem::take(&mut flow.frames);
         let listed = !text.is_empty() && !label.is_empty() && heading.is_none();
         if !text.is_empty() {
-            // The bullet of the second level in Word is the letter o of a font like Courier New.
-            if label != "o" && label.chars().any(char::is_alphanumeric) {
-                text = marks::own(&format!("{label} ")) + &text;
+            if let Some(label) = counted(label) {
+                text = label + &text;
             } else if listed {
                 text = marks::own("- ") + &text;
             }
@@ -2080,9 +2172,7 @@ impl Reader<'_> {
             }
             let level = heading.map(|level| level.min(5) as u8 + 1);
             let text = match level {
-                Some(level) => {
-                    marks::own(&("#".repeat(level.into()) + " ")) + &text.replace('\n', " ")
-                }
+                Some(level) => heading_of(level, &text),
                 None => text,
             };
             // Entries of several lists nest by their indent: levels count
@@ -2100,9 +2190,23 @@ impl Reader<'_> {
             if !listed {
                 flow.nest.clear();
             }
+            if body {
+                let place = unstyled::Place {
+                    block: flow.blocks.len(),
+                    title,
+                    other: purpose == Some(Purpose::Other),
+                    centred: paragraph.centred,
+                    list: usize::try_from(paragraph.list).unwrap_or(0),
+                };
+                let stated = heading.is_some();
+                flow.lines.keep(place, stated, label, runs, &pieces);
+            }
             flow.blocks.push(Block::Text { text, level, entry });
         }
         flow.blocks.extend(frames);
+        // The next paragraph uses the same memory.
+        pieces.clear();
+        flow.pieces = pieces;
         Ok(())
     }
 }
