@@ -438,7 +438,10 @@ impl<'a> Lines<'a> {
     /// names.
     fn holds_values(&self, row: usize, below_names: bool) -> bool {
         let own = self.own(row);
-        let name = |cell: &Cell| own.binary_search_by_key(&cell.column, |name| name.column).ok();
+        let name = |cell: &Cell| {
+            own.binary_search_by_key(&cell.column, |name| name.column)
+                .ok()
+        };
         let same = |cell: &Cell| name(cell).is_some_and(|at| self.text(own[at]) == self.text(cell));
         let mut found = vec![(0, 0); own.len()];
         for line in (row + 1..self.cells.len()).map(|row| self.own(row)) {
