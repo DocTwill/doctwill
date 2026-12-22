@@ -30,7 +30,7 @@ impl Shape {
     fn read(mut value: &[u8]) -> Option<Self> {
         let count = usize::from(records::take(&mut value, 1)?[0]);
         let edges = records::take(&mut value, 2 * (count + 1))?.as_chunks().0;
-        let cells = value.chunks_exact(20).take(count);
+        let cells = value.as_chunks::<20>().0.iter().take(count);
         Some(Self {
             edges: edges
                 .iter()
