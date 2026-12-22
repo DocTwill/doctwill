@@ -352,6 +352,11 @@ pub type BandRuns = std::sync::Arc<Vec<Vec<(crate::geometry::Rect, String)>>>;
 /// lines (`MAX_ROWS` in doctwill-parsers) looks at no more than these.
 pub const BAND_RUNS: usize = 5_000;
 
+/// Modified by DocTwill: the depth of these bands, in parts of the height of
+/// the page. Deeper than the band of the signatures: a letterhead or the head
+/// of a form has several lines.
+const BAND_DEPTH: f32 = 0.2;
+
 /// One registered running-header/footer signature: the earliest page it was
 /// observed on (kept intact — often a cover-page title echoed by later
 /// pages), and every `(page, bbox)` it was recorded at. The latter backs
@@ -16252,10 +16257,11 @@ impl PdfDocument {
             let Some((RawPage { spans, glyphs, .. }, reusable)) = read(pi).0 else {
                 continue;
             };
-            let (page_width, page_height) = match self.get_page_media_box(pi) {
-                Ok((_, _, w, h)) if h > 0.0 => (w, h),
+            let (page_bottom, page_width, page_height) = match self.get_page_media_box(pi) {
+                Ok((_, y, w, h)) if h > 0.0 => (y, w, h),
                 _ => continue,
             };
+            let deep = BAND_DEPTH * (page_height - page_bottom).max(0.0);
             // The header pass uses raw runs, before postprocess_spans.
             let body = &spans[..body_len(&spans)];
             let vertical = Self::page_is_vertical(body);
@@ -16285,15 +16291,17 @@ impl PdfDocument {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let margin = Self::in_chrome_band(&s.bbox, page_width, page_height, vertical);
-                // Modified by DocTwill: a line that the file tags as
-                // pagination can stand anywhere on the page.
+                // Modified by DocTwill: the head of a form or a letter has
+                // several lines and reaches deeper than the signatures do,
+                // and a line that the file tags as pagination can stand
+                // anywhere on the page.
                 let said = matches!(
                     s.artifact_type,
                     Some(crate::extractors::text::ArtifactType::Pagination(_))
                 );
                 let b = &s.bbox;
                 let finite = [b.x, b.y, b.width, b.height].iter().all(|v| v.is_finite());
+                let margin = b.y - page_bottom < deep || page_height - b.y - b.height < deep;
                 if (margin || said)
                     && !vertical
                     && s.rotation_degrees == 0.0
@@ -16302,7 +16310,7 @@ impl PdfDocument {
                 {
                     band[pi].push((s.bbox, trimmed.to_string()));
                 }
-                if !margin {
+                if !Self::in_chrome_band(&s.bbox, page_width, page_height, vertical) {
                     continue;
                 }
                 let sig = Self::normalize_artifact_signature(trimmed);

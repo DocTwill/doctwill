@@ -16,6 +16,8 @@ const MAX_LINES: usize = 2_000;
 const MAX_SCAN: usize = 4_096;
 /// Borders to look at while the words of one page are joined to cells.
 const MAX_BORDERS: usize = 4_000_000;
+/// A box of this width or less is a line, in points.
+const THIN: f32 = 2.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -187,7 +189,7 @@ fn drawn(paths: &[PathContent]) -> Vec<Area> {
 fn borders(boxes: &[Area]) -> Vec<Area> {
     let mut out = Vec::new();
     for b in boxes.iter().filter(|b| b.height() >= 6.) {
-        if b.width() <= 2.5 {
+        if b.width() <= THIN {
             out.push(Area { x1: b.x0, ..*b });
         } else if b.width() >= 12. && b.height() >= 14. {
             out.push(Area { x1: b.x0, ..*b });
@@ -440,6 +442,28 @@ impl Sheet {
     pub fn boxes(&self) -> &[Area] {
         let level = self.frames.iter().find(|f| f.turn == 0);
         level.map_or(&[], |f| &f.boxes)
+    }
+
+    /// Drawn edges from the top to the bottom of the upright page, from the
+    /// left: those of `lines` alone, or of boxes too. The sides of cells below
+    /// each other make one edge, as do the pieces of a line, with up to `gap`
+    /// points between them.
+    pub fn sides(&self, gap: f32, lines: bool) -> Vec<Area> {
+        let mut out = Vec::new();
+        let drawn = self.boxes().iter().filter(|b| !lines || b.width() <= THIN);
+        let drawn: Vec<Area> = drawn.copied().collect();
+        for level in borders(&drawn).chunk_by_mut(|a, b| b.x0 - a.x0 < 1.5) {
+            level.sort_by(|a, b| b.y1.total_cmp(&a.y1));
+            let mut side: Option<Area> = None;
+            for b in level {
+                match &mut side {
+                    Some(s) if s.y0 - b.y1 <= gap => s.y0 = s.y0.min(b.y0),
+                    _ => out.extend(side.replace(*b)),
+                }
+            }
+            out.extend(side);
+        }
+        out
     }
 
     /// A box in points from the top left corner of the page, like a block box.
