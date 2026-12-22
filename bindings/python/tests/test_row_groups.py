@@ -6,7 +6,6 @@ import re
 import doctwill
 import pytest
 
-
 NAMES = ("Yard", "Goods", "Stock", "Crates")
 
 
@@ -144,7 +143,7 @@ def test_a_question_that_would_fill_the_passage_is_told_by_its_number(tmp_path):
     for text in [packet["text"] for packet in passages(table(tmp_path / "a.html", rows), 512)]:
         for q, (asked, said) in enumerate(where([text], 4, letters), 1):
             if said and not asked:
-                assert re.search(rf"^\| {q}\. \|(  \|)?\n\|  \|", text, re.M), text[:300]
+                assert re.search(rf"^\| {q}\. \|(  \|)?\n\|  \|", text, re.MULTILINE), text[:300]
                 found += 1
     assert found > 3
 

@@ -206,7 +206,22 @@ def test_rows_that_are_no_header(tmp_path, rows, header):
     assert "|".join(filter(None, names)) == "|".join(filter(None, rows[(header or [1])[0] - 1].split("|")))
 
 
-WORDS = "harbour orchard lantern ladder kettle meadow canyon ribbon saddle falcon garnet island juniper marble".split()
+WORDS = [
+    "harbour",
+    "orchard",
+    "lantern",
+    "ladder",
+    "kettle",
+    "meadow",
+    "canyon",
+    "ribbon",
+    "saddle",
+    "falcon",
+    "garnet",
+    "island",
+    "juniper",
+    "marble",
+]
 ASKED = [f"Is the {a} of the {b} dry" for a in WORDS[:6] for b in WORDS[6:11]]
 
 
