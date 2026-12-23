@@ -17,7 +17,7 @@ use doctwill_core::{Document, Kind, Source, parts, titles};
 use doctwill_pdf::extractors::forms::is_labels;
 use doctwill_pdf::geometry::Rect;
 use doctwill_pdf::pipeline::converters::{
-    caption, caption_number, depth, inner_stars, led, numbered_title,
+    caption, caption_number, depth, inner_stars, led, numbered_title, written,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -162,11 +162,18 @@ pub struct Titles {
     heads: HashMap<usize, Look>,
     /// Those that are the first copy of a running line.
     running: HashSet<usize>,
+    /// Lines of the page that is read next that are no titles.
+    left: HashSet<usize>,
     /// The lines with the name and the number of a part that have another line right below them.
     parts: Vec<usize>,
 }
 
 impl Titles {
+    /// Take some lines of the next page for no titles, such as those between entries of contents.
+    pub fn leave(&mut self, lines: HashSet<usize>) {
+        self.left = lines;
+    }
+
     /// Look at the headings of a page, and for titles among its other blocks. `boxes` are measured like
     /// those of its sheet.
     pub fn read(
@@ -228,7 +235,7 @@ impl Titles {
             if self.found.len() >= MAX_TITLES || count >= BOLD {
                 break;
             }
-            if known.contains(&block) {
+            if self.left.contains(&block) || known.contains(&block) {
                 continue;
             }
             // The first view of a page gives numbered titles in bold type a level by their number.
@@ -384,6 +391,10 @@ impl Titles {
         for (block, name) in blocks.zip(&named) {
             if self.found.len() >= MAX_TITLES || self.parts.len() >= MAX_TITLES {
                 break;
+            }
+            if self.left.contains(&block) {
+                above = None;
+                continue;
             }
             let given = heading(page.doc, block).is_some();
             let place = Place::of(page.boxes, block);
@@ -1153,6 +1164,10 @@ fn plain(doc: &Document, block: usize) -> Option<(String, bool)> {
     // "**Molecular weight:** 313.4" is a value with its label.
     let behind = text.rsplit("**").next().unwrap_or_default();
     if marked && behind.contains(char::is_numeric) {
+        return None;
+    }
+    // An entry of contents.
+    if written(text) {
         return None;
     }
     // A star behind the words that no star before them opens refers to a note. Those that do not come in

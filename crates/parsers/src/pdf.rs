@@ -28,6 +28,8 @@ mod continuation;
 #[path = "pdf_row_order.rs"]
 mod row_order;
 
+#[path = "pdf_apart.rs"]
+mod apart;
 #[path = "pdf_arrange.rs"]
 mod arrange;
 #[path = "pdf_columns.rs"]
@@ -38,10 +40,14 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_entries.rs"]
+mod entries;
 #[path = "pdf_figure.rs"]
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_gaps.rs"]
+mod gaps;
 #[path = "pdf_grow.rs"]
 mod grow;
 #[path = "pdf_heads.rs"]
@@ -191,10 +197,14 @@ fn clean_key(text: &str) -> String {
             .map(|c| char::from(c.to_ascii_lowercase()))
             .collect();
     }
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut key = String::with_capacity(text.len());
+    for c in text.chars().filter(|c| c.is_alphanumeric()) {
+        match c.is_ascii() {
+            true => key.push(c.to_ascii_lowercase()),
+            false => key.extend(c.to_lowercase()),
+        }
+    }
+    key
 }
 
 // Locate the rendered paragraphs in the original spans. Match each occurrence
@@ -511,14 +521,16 @@ fn page_text(
     out: &mut Builder,
     spans: &[TextSpan],
     (md, key): (&str, fn(&str) -> String),
-    (paint_rows, mut merged): (bool, merged::Tables),
+    (paint_rows, mut merged, known): (bool, merged::Tables, gaps::Page),
     place: (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
 ) -> Result<()> {
+    let settled = apart::settle(md, &known);
+    let md = settled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
-    let tables = (paint_rows, &mut merged);
+    let tables = (paint_rows, &mut merged, &known);
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
@@ -527,7 +539,7 @@ fn paragraphs(
     out: &mut Builder,
     positions: &mut Positions,
     md: &str,
-    (paint_rows, merged): (bool, &mut merged::Tables),
+    (paint_rows, merged, known): (bool, &mut merged::Tables, &gaps::Page),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -592,7 +604,15 @@ fn paragraphs(
             Kind::Text
         };
         let first = out.doc.blocks.len();
-        if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
+        let contents = (kind == Kind::Table)
+            .then(|| gaps::table(&merged::fields(paragraph), known))
+            .flatten();
+        if let Some(lines) = contents {
+            merged.pass(paragraph);
+            for line in lines {
+                out.block(&line, Kind::Text, Source::Page { page }, None)?;
+            }
+        } else if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
             let titled = (kind == Kind::Table)
                 .then(|| titled::split(paragraph))
                 .flatten();
@@ -619,7 +639,7 @@ fn outside_page(
     out: &mut Builder,
     (spans, pieces): (Vec<TextSpan>, Vec<outside::Piece>),
     (regions, mut merged): (Vec<ruled::Region>, merged::Tables),
-    tracker: &mut continuation::Tracker,
+    (tracker, pages, drawn): (&mut continuation::Tracker, usize, &[crate::pdf_sheet::Area]),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -629,15 +649,20 @@ fn outside_page(
         Piece::Text(text) => Some(text.as_str()),
         Piece::Table(_) | Piece::Line(..) => None,
     });
-    desk.headings(&texts.collect::<Vec<_>>().join("\n\n"));
+    let view = texts.collect::<Vec<_>>().join("\n\n");
+    desk.headings(&view);
+    let pages = || pages;
+    let known = gaps::Page::new(&view, &pages, drawn).placed(&spans);
     let mut positions = Positions::new(&spans, clean_key);
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     for piece in pieces {
         let first = out.doc.blocks.len();
         match piece {
             Piece::Text(text) => {
-                let (tables, place) = ((false, &mut merged), (page, height));
-                paragraphs(out, &mut positions, &text, tables, place, desk, boxes)?;
+                let settled = apart::settle(&text, &known);
+                let text = settled.as_deref().unwrap_or(&text);
+                let (tables, place) = ((false, &mut merged, &known), (page, height));
+                paragraphs(out, &mut positions, text, tables, place, desk, boxes)?;
                 for block in &out.doc.blocks[first..] {
                     tracker.text(&out.doc.content[block.start..block.end]);
                 }
@@ -1068,17 +1093,24 @@ impl Finish {
         notes: &links::Annotations,
     ) -> Self {
         // Tags which completed the view decide the order themselves. The order of a
-        // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1).
+        // trustworthy structure tree is the reading order (ISO 32000-1, 14.8.2.3.1), but
+        // it can run the entries of contents together.
+        let tagged = tagged || pdf.follows_tags(i);
         let better = |view: &str| {
-            if tagged || pdf.follows_tags(i) {
+            if tagged && !contents::shown(view) {
                 return None;
             }
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
-            compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
+            let pages = || pdf.page_count().unwrap_or(0);
+            let view = (view, listed, tagged);
+            compose::recover(&spans, view, &marks, &links, values, geometry, &pages)
         };
-        let whole = || better(md)?.lines();
+        let whole = || match tagged {
+            true => None,
+            false => better(md)?.lines(),
+        };
         let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
@@ -1900,11 +1932,14 @@ fn write<'p>(
                     let again = bare || tagged || ordered || columns.is_some();
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
+                    let pages = || pages;
+                    let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
+                    let known = gaps::Page::new(view, &pages, drawn).placed(&spans);
                     page_text(
                         out,
                         &spans,
                         text,
-                        (ordered, merged),
+                        (ordered, merged, known),
                         (page, height),
                         &mut desk,
                         &mut boxes,
@@ -1921,6 +1956,8 @@ fn write<'p>(
                     height,
                     blanks: blanks(sheet.as_ref()),
                     boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
+                    pages: &|| pages,
+                    contents: false,
                 };
                 let first: Vec<String> =
                     around(&spans, &regions).into_iter().map(|t| t.1).collect();
@@ -1945,11 +1982,12 @@ fn write<'p>(
                     converted.push(page);
                     let merged = merged::Tables::of(pdf, i);
                     let place = (page, height);
+                    let drawn = sheet.as_ref().map_or(&[][..], Sheet::boxes);
                     outside_page(
                         out,
                         texts,
                         (regions, merged),
-                        &mut tracker,
+                        (&mut tracker, pages, drawn),
                         place,
                         &mut desk,
                         &mut boxes,
@@ -2036,8 +2074,9 @@ fn write<'p>(
                 )?;
             }
         }
+        let blocks = first_block..out.doc.blocks.len();
+        titles.leave(entries::settle(&mut out.doc, blocks.clone(), &|| pages));
         if let Some(current) = sheet.as_ref().filter(|_| !read) {
-            let blocks = first_block..out.doc.blocks.len();
             titles.read(&out.doc, &boxes, (current, height, &desk), blocks);
         }
         if let Some(turn) = upright.get(&i) {

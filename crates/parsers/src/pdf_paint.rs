@@ -825,6 +825,8 @@ impl<'a> Group<'a> {
             && drop > 0.45 * em
             && drop < 3.3 * em
             && shared(cell.x0, cell.x1) >= 0.5 * narrow
+            // An entry of contents ends with the number of its page: "4.1" below it begins the next one.
+            && !super::contents::entry(&[last])
         {
             row.cells.last_mut().unwrap().push(p.clone());
         } else if low - p.y > 0.45 * em
