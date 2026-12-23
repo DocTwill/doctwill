@@ -1207,13 +1207,11 @@ impl MarkdownOutputConverter {
                         let formatting_changed =
                             is_bold != active_bold || is_italic != active_italic;
 
+                        // Modified by DocTwill: a blank has no look of its own.
+                        let blank = span.text.trim().is_empty();
+                        let formatting_changed = formatting_changed && !blank;
                         if formatting_changed {
-                            if active_italic {
-                                cell_md.push('*');
-                            }
-                            if active_bold {
-                                cell_md.push_str("**");
-                            }
+                            close_formatting(&mut cell_md, &mut active_bold, &mut active_italic);
                         }
 
                         if i > 0 {
@@ -1244,7 +1242,16 @@ impl MarkdownOutputConverter {
                             }
                         }
 
+                        let opens = formatting_changed && (is_bold || is_italic);
                         if formatting_changed {
+                            // Modified by DocTwill: the blank before a word stands before its marks.
+                            if opens
+                                && span.text.starts_with(char::is_whitespace)
+                                && !cell_md.is_empty()
+                                && !cell_md.ends_with(' ')
+                            {
+                                cell_md.push(' ');
+                            }
                             if is_bold {
                                 cell_md.push_str("**");
                             }
@@ -1261,15 +1268,9 @@ impl MarkdownOutputConverter {
                         // into two tokens "1 10".
                         let mut processed_text = String::new();
                         crate::document::PdfDocument::push_span_text(&mut processed_text, span);
-                        let mut text = processed_text.replace('|', "\\|").replace('\n', " ");
-                        let just_opened = is_bold || is_italic;
-                        if just_opened && (cell_md.ends_with("**") || cell_md.ends_with('*')) {
-                            while text.starts_with(' ') {
-                                text.remove(0);
-                            }
-                        }
-                        cell_md.push_str(&text);
-                        if !span.text.trim().is_empty() {
+                        let text = processed_text.replace('|', "\\|").replace('\n', " ");
+                        cell_md.push_str(if opens { text.trim_start() } else { &text });
+                        if !blank {
                             last = Some(span);
                         }
                     }
@@ -1277,18 +1278,7 @@ impl MarkdownOutputConverter {
                     // Final close: CommonMark forbids whitespace adjacent
                     // to closing markers; strip it before the markers and
                     // re-append after.
-                    if active_italic || active_bold {
-                        let content_end = cell_md.trim_end().len();
-                        let trailing = cell_md[content_end..].to_string();
-                        cell_md.truncate(content_end);
-                        if active_italic {
-                            cell_md.push('*');
-                        }
-                        if active_bold {
-                            cell_md.push_str("**");
-                        }
-                        cell_md.push_str(&trailing);
-                    }
+                    close_formatting(&mut cell_md, &mut active_bold, &mut active_italic);
 
                     cell_md
                 } else {
@@ -1431,30 +1421,6 @@ impl MarkdownOutputConverter {
         // or a page number, by a tag of the file or by the guess of the
         // header pass.
         let mut current_line_aside = true;
-
-        /// Close any open bold/italic markers on `line`.
-        ///
-        /// CommonMark forbids whitespace adjacent to closing emphasis markers
-        /// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
-        /// whitespace before closing, then restore it after the markers.
-        fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
-            if !*bold && !*italic {
-                return;
-            }
-            let content_end = line.trim_end().len();
-            let trailing_ws = line[content_end..].to_string();
-            line.truncate(content_end);
-            // Close in reverse order of opening: italic first, then bold.
-            if *italic {
-                line.push('*');
-                *italic = false;
-            }
-            if *bold {
-                line.push_str("**");
-                *bold = false;
-            }
-            line.push_str(&trailing_ws);
-        }
 
         // Strip markdown emphasis markers (**bold**, *italic*) from a line.
         // Used when emitting heading lines, where the `#` prefix already
@@ -3716,6 +3682,30 @@ fn push_plain_paragraph(result: &mut String, line: &str, mono: bool, aside: bool
     result.push_str("\n\n");
 }
 
+/// Close any open bold/italic markers on `line`.
+///
+/// CommonMark forbids whitespace adjacent to closing emphasis markers
+/// (e.g. `**bold **` is rendered as literal asterisks). Strip trailing
+/// whitespace before closing, then restore it after the markers.
+fn close_formatting(line: &mut String, bold: &mut bool, italic: &mut bool) {
+    if !*bold && !*italic {
+        return;
+    }
+    let content_end = line.trim_end().len();
+    let trailing_ws = line[content_end..].to_string();
+    line.truncate(content_end);
+    // Close in reverse order of opening: italic first, then bold.
+    if *italic {
+        line.push('*');
+        *italic = false;
+    }
+    if *bold {
+        line.push_str("**");
+        *bold = false;
+    }
+    line.push_str(&trailing_ws);
+}
+
 /// Modified by DocTwill: mark a running line of the page for
 /// [`super::merge_key_value_pairs`]. A page number is no value of the text
 /// that ends above it.
@@ -4083,6 +4073,48 @@ impl OutputConverter for MarkdownOutputConverter {
     fn mime_type(&self) -> &'static str {
         "text/markdown"
     }
+}
+
+#[test]
+fn a_blank_between_the_marks_of_a_cell_is_not_lost() {
+    use crate::structure::table_extractor::{TableCell, TableRow};
+    let mut x = 50.0;
+    let mut span = |text: &str, weight, is_italic| {
+        let width = 5.0 * text.chars().count() as f32;
+        x += width;
+        crate::layout::TextSpan {
+            text: text.to_owned(),
+            bbox: crate::geometry::Rect::new(x - width, 600.0, width, 10.0),
+            font_size: 10.0,
+            font_weight: weight,
+            is_italic,
+            ..Default::default()
+        }
+    };
+    use crate::layout::FontWeight::{Bold, Normal};
+    let mut cell = TableCell::new("Title of the paper in full".to_owned(), false);
+    cell.spans = vec![
+        span("Title", Bold, true),
+        span(" ", Bold, false),
+        span("of the paper ", Bold, true),
+        span("in", Normal, true),
+        span(" full", Bold, false),
+    ];
+    let mut table = Table::new();
+    for (words, header) in [("Text", true), ("", false)] {
+        let mut row = TableRow::new(header);
+        row.add_cell(match header {
+            true => TableCell::new(words.to_owned(), true),
+            false => cell.clone(),
+        });
+        table.add_row(row);
+    }
+    let text = MarkdownOutputConverter::new()
+        .render_table_markdown(&table, &TextPipelineConfig::default());
+    assert!(
+        text.ends_with("| ***Title of the paper*** *in* **full** |\n"),
+        "{text}"
+    );
 }
 
 #[test]

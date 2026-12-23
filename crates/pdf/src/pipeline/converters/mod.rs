@@ -403,7 +403,9 @@ pub(crate) fn leads_a_note(prev: &TextSpan, current: &TextSpan) -> bool {
 /// another language is untouched: its words match no entry in the list, and
 /// scripts without case report `is_lowercase() == false`.
 pub(crate) fn reads_as_a_sentence_fragment(text: &str) -> bool {
-    let trimmed = text.trim();
+    // Modified by DocTwill: a star at the end is the sign of a note.
+    let trimmed = text.trim_end_matches(|c: char| c == '*' || c.is_whitespace());
+    let trimmed = trimmed.trim();
 
     // Opens lowercase, closes on a full stop.
     if trimmed.ends_with('.') {
