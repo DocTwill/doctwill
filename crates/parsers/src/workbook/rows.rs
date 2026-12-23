@@ -305,8 +305,13 @@ fn is_heading(table: &Table<'_>, merge: &Dimensions) -> bool {
 struct Under {
     /// The last line inside the table that is only a heading.
     section: Option<usize>,
-    /// The last line with a label in the first column.
+    /// The last line with a value in the first column.
     label: Option<usize>,
+    /// The line that the ones without such a value go on with: the same, or a further question below a
+    /// label that is merged down over several.
+    asked: Option<usize>,
+    /// Whether that line holds amounts beside its label.
+    record: bool,
 }
 
 /// What the passages of one table have in common.
@@ -357,13 +362,25 @@ struct Row<'a> {
     at: usize,
     row: u32,
     text: String,
-    /// What the text takes of the limit.
+    /// What the text takes of the limit, and what the evidence takes.
     cost: usize,
+    proof: usize,
     /// Where the columns stand in the text.
     places: Vec<Place>,
     cells: Vec<(usize, &'a Cell)>,
     /// The header may not be about this row.
     loose: bool,
+}
+
+/// Rows that go on to the next passage.
+struct Moved {
+    /// The first of them, among the rows of the passage at hand.
+    from: usize,
+    /// What stands above them there.
+    above: String,
+    /// What they take in its text and in its evidence.
+    cost: usize,
+    proof: usize,
 }
 
 pub(super) fn passages(
@@ -576,6 +593,9 @@ impl<'a> Frame<'a> {
     fn under(&self) -> Vec<Under> {
         let table = self.table;
         let mut under = Under::default();
+        let amount = |cell: &Cell| {
+            !super::layout::is_label(cell) || Shown::of(table.sheet.plain(cell)) == Shown::Number
+        };
         let lines = table.lines.iter().enumerate().skip(table.body);
         lines
             .map(|(at, line)| {
@@ -583,15 +603,111 @@ impl<'a> Frame<'a> {
                 if self.opens(at) {
                     under = Under {
                         section: Some(at),
-                        label: None,
+                        ..Under::default()
                     };
-                } else if cell_at(line, table.columns[0]).is_some_and(|key| key.kind == Kind::Text)
-                {
-                    under.label = Some(at);
+                } else {
+                    let labelled = cell_at(line, table.columns[0]).is_some();
+                    if labelled {
+                        under.label = Some(at);
+                    }
+                    if labelled || self.asks(under, line) {
+                        under.asked = Some(at);
+                        under.record = line.cells[usize::from(labelled)..].iter().any(amount);
+                    }
                 }
                 before
             })
             .collect()
+    }
+
+    /// Whether the label above a line is merged down to it, and stands in it.
+    fn labelled(&self, under: Under, line: &Line<'_>) -> bool {
+        let label = under.label.map(|at| &self.table.lines[at].cells[0]);
+        let area = label.and_then(|cell| self.table.sheet.merge(cell));
+        area.is_some_and(|area| area.end.0 >= line.row)
+    }
+
+    /// Whether a line below a label that is merged down is one more with others below it, as the second
+    /// question of a topic is: it has a text over several columns, and is no answer itself.
+    fn asks(&self, under: Under, line: &Line<'_>) -> bool {
+        let wide = |cell| (self.table.sheet.merge(cell)).is_some_and(|m| m.end.1 > m.start.1);
+        self.labelled(under, line)
+            && line.cells.iter().any(wide)
+            && self.apart(under, line).is_none()
+    }
+
+    /// The line above that says more than its label does, as a question says above its answers: at least
+    /// half of the values here stand where none begins there. A line with amounts is a record like the
+    /// ones below it, unless these share no column with it, as the parts of a whole. A label that is
+    /// merged down to this line stands in it, so there a value has to stand below a text over several
+    /// columns.
+    fn apart(&self, under: Under, line: &Line<'_>) -> Option<usize> {
+        let sheet = &self.table.sheet;
+        let asked = under.asked?;
+        let above = self.table.lines[asked].cells;
+        let mut below = !self.labelled(under, line);
+        let mut new = 0;
+        for cell in line.cells {
+            let upto = above.partition_point(|c| c.column <= cell.column);
+            let before = above[..upto].last();
+            if before.is_none_or(|before| before.column < cell.column) {
+                new += 1;
+                let area = before.and_then(|before| sheet.merge(before));
+                below |= area.is_some_and(|area| cell.column <= area.end.1);
+            }
+        }
+        let own = line.cells.len();
+        let enough = if under.record { own } else { own.div_ceil(2) };
+        (below && new > 0 && new >= enough).then_some(asked)
+    }
+
+    /// The line that one without a value at the left goes on with. Below a label that is merged down only
+    /// the answers to a question do, for the label stands in each line. Amounts without a label are a
+    /// sum.
+    fn goes_on(&self, at: usize, under: &[Under]) -> Option<usize> {
+        let table = self.table;
+        let line = &table.lines[at];
+        if cell_at(line, table.columns[0]).is_some()
+            || !line.cells.iter().any(|cell| cell.kind == Kind::Text)
+            || self.opens(at)
+        {
+            return None;
+        }
+        let under = under[at - table.body];
+        match self.labelled(under, line) {
+            true => self.apart(under, line),
+            false => under.asked,
+        }
+    }
+
+    /// The rows at the end of a passage that go with a line for which it has no room: a question or a
+    /// label with what follows it, and the headings right above. They are a small part of a passage,
+    /// so that both are well filled.
+    fn moved(
+        &self,
+        maker: &Maker<'_>,
+        rows: &[Row<'a>],
+        at: usize,
+        under: &[Under],
+    ) -> Option<Moved> {
+        let mut from = match self.goes_on(at, under) {
+            Some(label) => rows.partition_point(|row| row.at < label),
+            None => rows.len(),
+        };
+        while from > 0 && self.opens(rows[from - 1].at) {
+            from -= 1;
+        }
+        let (first, more) = rows[from..].split_first().filter(|_| from > 0)?;
+        let cost = more.iter().fold(first.cost, |cost, row| cost + row.cost);
+        // In a new passage the first of them says its formulas itself.
+        let own = self.fields(&first.cells) + first.cost;
+        let own = own + self.formulas(maker, &first.cells, false);
+        (4 * cost <= maker.size).then(|| Moved {
+            from,
+            above: self.above(first.at, under),
+            cost,
+            proof: more.iter().fold(own, |proof, row| proof + row.proof),
+        })
     }
 
     /// The lines that each group of columns has something to say about. A line of labels alone
@@ -817,6 +933,15 @@ impl<'a> Frame<'a> {
                     }
             })
             .sum();
+        // What stands above the rows takes in the text and in the evidence.
+        let begin = |maker: &Maker<'_>, above: &str, names: &str, top: Top| {
+            let names = if names.is_empty() { 0 } else { named };
+            let headers = if top.header { headers } else { 0 };
+            (
+                fixed + names + maker.count(&above[self.head.len()..]),
+                headers,
+            )
+        };
         for &at in lines {
             let line = &table.lines[at];
             merged.reach(table, &self.spread, line.row);
@@ -833,24 +958,34 @@ impl<'a> Frame<'a> {
             let full =
                 used.0 + cost > maker.size || 2 * (used.0 + cost) + used.1 + proof > maker.budget;
             if full && !rows.is_empty() {
-                self.emit(maker, group, &names, &above, under, &rows, top, used);
-                rows.clear();
-                if below {
-                    proof = fields + cost + self.formulas(maker, &cells, false);
+                let below_names = if self.paired { "" } else { &names };
+                let moved = self.moved(maker, &rows, at, under).filter(|moved| {
+                    let used = begin(maker, &moved.above, below_names, Top::default());
+                    let text = used.0 + moved.cost + cost;
+                    text <= maker.size && 2 * text + used.1 + moved.proof + proof <= maker.budget
+                });
+                let rest = moved.as_ref().map_or(rows.len(), |moved| moved.from);
+                let rest = rows.split_off(rest);
+                for row in &rest {
+                    used = (used.0 - row.cost, used.1 - row.proof);
                 }
+                self.emit(maker, group, &names, &above, under, &rows, top, used);
+                rows = rest;
                 top = Top::default();
                 if self.paired {
                     names.clear();
                 }
+                if let Some(moved) = moved {
+                    used = begin(maker, &moved.above, &names, top);
+                    used = (used.0 + moved.cost, used.1 + moved.proof);
+                    above = moved.above;
+                } else if below {
+                    proof = fields + cost + self.formulas(maker, &cells, false);
+                }
             }
             if rows.is_empty() {
                 above = self.above(at, under);
-                let names = if names.is_empty() { 0 } else { named };
-                let headers = if top.header { headers } else { 0 };
-                used = (
-                    fixed + names + maker.count(&above[self.head.len()..]),
-                    headers,
-                );
+                used = begin(maker, &above, &names, top);
             }
             used = (used.0 + cost, used.1 + proof);
             rows.push(Row {
@@ -858,6 +993,7 @@ impl<'a> Frame<'a> {
                 row: line.row,
                 text,
                 cost,
+                proof,
                 places,
                 cells,
                 loose,
@@ -947,29 +1083,49 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// The heading and the label above a line, unless the line has a label of its own or shows the
-    /// one that is merged down to it.
+    /// The heading and the label above a line, unless the line has a label of its own or shows the one
+    /// that is merged down to it. A question is said with its number above each part of its answers.
     fn standing(&self, at: usize, under: Under) -> String {
         let table = self.table;
-        let (line, key) = (&table.lines[at], table.columns[0]);
-        let label = under.label.filter(|_| cell_at(line, key).is_none());
-        let label = label.and_then(|at| cell_at(&table.lines[at], key));
-        let shows = |cell: &&Cell| {
-            let area = table.sheet.merge(cell);
-            area.is_some_and(|area| area.end.0 >= line.row)
-                && flat(table.sheet.plain(cell)).len() <= REPEAT
-                && !self.is_loose(at)
-        };
-        let cells = [
-            under.section.map(|at| &table.lines[at].cells[0]),
-            label.filter(|cell| !shows(cell)),
-        ];
-        let texts: Vec<_> = cells
+        let line = &table.lines[at];
+        let first = |at: usize| &table.lines[at].cells[..1];
+        let label = under
+            .label
+            .filter(|_| cell_at(line, table.columns[0]).is_none());
+        let label = label.map(|label| {
+            let cells = first(label);
+            let shows = self.labelled(under, line)
+                && flat(table.sheet.plain(&cells[0])).len() <= REPEAT
+                && !self.is_loose(at);
+            match self.apart(under, line) {
+                Some(asked) if asked == label => [&[][..], table.lines[asked].cells],
+                Some(asked) => [cells, table.lines[asked].cells],
+                None if cells[0].kind == Kind::Text && !shows => [&[], cells],
+                None => [&[][..]; 2],
+            }
+        });
+        let texts = [under.section.map(|at| [&[][..], first(at)]), label];
+        let texts = texts
             .into_iter()
             .flatten()
-            .map(|cell| clip(table.sheet.shown(cell), TITLE))
-            .collect();
-        texts.join(" › ")
+            .map(|cells| self.brief(cells.into_iter().flatten()));
+        let texts = texts.filter(|text| !text.is_empty());
+        texts.collect::<Vec<_>>().join(" › ")
+    }
+
+    /// The start of what these cells show, as long as a title can be.
+    fn brief<'c>(&self, cells: impl Iterator<Item = &'c Cell>) -> String {
+        let mut text = String::new();
+        for cell in cells {
+            if text.len() > TITLE {
+                break;
+            }
+            if !text.is_empty() {
+                text.push_str(" | ");
+            }
+            text.push_str(&clip(self.table.sheet.shown(cell), TITLE));
+        }
+        clip(&text, TITLE)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1461,6 +1617,7 @@ impl<'a> Frame<'a> {
                 row: row.row,
                 text: String::new(),
                 cost: 0,
+                proof: 0,
                 places: Vec::new(),
                 cells,
                 loose: row.loose,
