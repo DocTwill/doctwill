@@ -466,8 +466,7 @@ fn read(
             {
                 recover!();
             }
-            let mut xml = xml?;
-            crate::odf::usual_prefixes_first(&mut xml);
+            let xml = xml?;
             let mut styles = String::new();
             let mut styles_untrusted = session.settled;
             if package.index_for_name("styles.xml").is_some() {
@@ -485,10 +484,7 @@ fn read(
                     {
                         return Err(invalid(mend::UNSTYLED));
                     }
-                    Ok(mut text) => {
-                        crate::odf::usual_prefixes_first(&mut text);
-                        styles = text;
-                    }
+                    Ok(text) => styles = text,
                     Err(error @ Error::Limit(..)) => {
                         out.warn(format!("styles.xml skipped: {error}"));
                         styles_untrusted = true;

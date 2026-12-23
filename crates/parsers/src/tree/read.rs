@@ -452,10 +452,12 @@ fn shown((prefix, local): (&str, &str)) -> String {
     }
 }
 
-/// A prefix of up to eight letters that was looked for lately, and what it stood for.
+/// A prefix that was looked for lately, and what it stood for.
 #[derive(Clone, Copy, Default)]
 struct Known {
+    /// Its first eight letters, and how many it has.
     prefix: u64,
+    length: usize,
     scope: Span,
     at: Option<u16>,
 }
@@ -1016,25 +1018,34 @@ impl<'input> Reader<'input> {
     /// prefix stands.
     #[inline(always)]
     fn bound(&mut self, scope: Span, prefix: &str, start: usize) -> Option<u16> {
+        let length = prefix.len();
         let word = match self
             .bytes()
             .get(start..)
             .and_then(|rest| rest.first_chunk())
         {
-            Some(_) if prefix.is_empty() => 0,
-            Some(word) if prefix.len() <= 8 => {
-                u64::from_le_bytes(*word) & u64::MAX >> (64 - 8 * prefix.len())
-            }
-            _ => return self.find(scope, prefix),
+            Some(_) if length == 0 => 0,
+            Some(word) => u64::from_le_bytes(*word) & u64::MAX >> (64 - 8 * length.min(8)),
+            None => return self.find(scope, prefix),
         };
         let place = (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60) as usize;
         let known = self.known[place];
-        if known.prefix == word && known.scope == scope && scope.start != scope.end {
+        let whole = |at: Option<u16>| {
+            let value = at.map(|at| &self.doc.namespaces.values[usize::from(at)]);
+            value.is_some_and(|value| value.name == Some(prefix))
+        };
+        if known.prefix == word
+            && known.length == length
+            && known.scope == scope
+            && scope.start != scope.end
+            && (length <= 8 || whole(known.at))
+        {
             return known.at;
         }
         let at = self.find(scope, prefix);
         self.known[place] = Known {
             prefix: word,
+            length,
             scope,
             at,
         };
@@ -1612,6 +1623,35 @@ mod tests {
         assert_eq!(
             Document::parse(&text).unwrap_err(),
             Error::AttributesLimitReached
+        );
+    }
+
+    #[test]
+    fn long_prefixes_with_the_same_beginning_stay_apart() {
+        let names = [
+            "presenta",
+            "presentation",
+            "presentative",
+            "presentatio\u{e9}n",
+        ];
+        let bound = |of: &str| -> String {
+            let one = |name: &&str| format!(" xmlns:{name}=\"{of} {name}\"");
+            names.iter().map(one).collect()
+        };
+        let used: String = (names.iter().chain(names.iter().rev()).chain(&names))
+            .map(|name| format!("<{name}:a {name}:b=\"1\"/>"))
+            .collect();
+        let inner = format!("<r{}>{used}</r>", bound("inner"));
+        check(
+            &format!("<r{}>{used}{inner}{used}</r>", bound("outer")),
+            u32::MAX,
+        );
+        // One that nothing binds is still an error behind one that is bound.
+        let odd = "<presentation:a/><presentations:a/>";
+        check(&format!("<r{}>{odd}</r>", bound("outer")), u32::MAX);
+        check(
+            "<r xmlns:presenta=\"a\"><presenta:a/><presentation:a/></r>",
+            u32::MAX,
         );
     }
 
