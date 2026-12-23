@@ -381,6 +381,12 @@ def _over_scan(content, notes=""):
     return SCAN + content, names, notes, WIDE_FONT | pictures, "", "0 0 612 792", "/F2 6 0 R"
 
 
+def _profile(space):
+    """The header of a colour profile for a space, whatever the file says of it."""
+    header = bytes(12) + b"spac" + space + b"XYZ " + bytes(12) + b"acsp" + bytes(88)
+    return _stream(header, b"/N 3/Alternate[/Lab<</WhitePoint[.9642 1 .8249]>>]")
+
+
 def _hex(text):
     return "<" + "".join(f"{ord(c):04X}" for c in text) + ">"
 
@@ -570,6 +576,33 @@ UNSEEN = {
     "no ink of a spot colour": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
         "/ColorSpace<</C[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]>>",
+    ),
+    "a spot colour by a profile for Lab": (
+        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
+        "/ColorSpace<</C[/Separation/Spot[/ICCBased 6 0 R]"
+        "<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]>>",
+        "",
+        {6: _profile(b"Lab ")},
+    ),
+    "a palette of spot colours by a profile for Lab": (
+        BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
+        "/ColorSpace<</C[/Indexed[/Separation/Spot[/ICCBased 6 0 R]"
+        "<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]1<00FF>]>>",
+        "",
+        {6: _profile(b"Lab ")},
+    ),
+    "a profile for Lab": (
+        BODY + "/C cs 100 0 0 scn\n" + _t(72, 600, "LEAK_white") + "55 78 52 scn\n" + _t(72, 580, "SEEN_red"),
+        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
+        "",
+        {6: _profile(b"Lab ")},
+    ),
+    # Viewers go by the profile and not by what the file says of it.
+    "a profile for red, green and blue that is said to be for Lab": (
+        BODY + "/C cs 1 1 1 scn\n" + _t(72, 600, "LEAK_white") + "1 0 0 scn\n" + _t(72, 580, "SEEN_red"),
+        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
+        "",
+        {6: _profile(b"RGB ")},
     ),
     "a spot colour that is given in Lab": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),

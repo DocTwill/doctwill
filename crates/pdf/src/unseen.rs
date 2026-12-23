@@ -496,7 +496,7 @@ impl Scope {
         drawn.get(name).copied()
     }
 
-    fn space(&self, doc: &PdfDocument, name: &str) -> Space {
+    fn space(&self, doc: &PdfDocument, name: &str, may: impl Fn(usize) -> bool) -> Space {
         if let Some(known) = self.spaces.borrow().get(name) {
             return known.clone();
         }
@@ -509,7 +509,7 @@ impl Scope {
                 let spaces = self.part(doc, "ColorSpace");
                 let given = spaces.as_dict().and_then(|spaces| spaces.get(name));
                 given
-                    .and_then(|given| space(doc, given))
+                    .and_then(|given| space(doc, given, may))
                     .unwrap_or(Space::Gray)
             }
         };
@@ -621,7 +621,7 @@ fn matrix(doc: &PdfDocument, form: &Object) -> Option<Matrix> {
     Some(Matrix { a, b, c, d, e, f })
 }
 
-fn space(doc: &PdfDocument, object: &Object) -> Option<Space> {
+fn space(doc: &PdfDocument, object: &Object, may: impl Fn(usize) -> bool) -> Option<Space> {
     let object = doc.resolve_object(object).ok()?;
     let part = |i: usize| object.as_array().and_then(|parts| parts.get(i));
     let family = part(0).unwrap_or(&object).as_name()?;
@@ -636,11 +636,48 @@ fn space(doc: &PdfDocument, object: &Object) -> Option<Space> {
             match profile.as_dict()?.get("N").and_then(Object::as_integer) {
                 Some(1) => Space::Gray,
                 Some(4) => Space::Cmyk,
-                _ => Space::Rgb,
+                _ => match with_lab(doc, &object, &may, 0) {
+                    Some(lab) => Space::Other(Rc::new(lab)),
+                    None => Space::Rgb,
+                },
             }
         }
-        _ => Space::Other(Rc::new(object)),
+        _ => Space::Other(Rc::new(with_lab(doc, &object, &may, 2).unwrap_or(object))),
     })
+}
+
+/// A space with the one for Lab in the place of a colour profile that says in its
+/// header that it is one (ICC.1, 7.2.8). Those of spot colours are, and their
+/// three numbers are no red, green and blue. The profile can be the space of a
+/// tint, and that one of a palette.
+fn with_lab(
+    doc: &PdfDocument,
+    space: &Object,
+    may: &impl Fn(usize) -> bool,
+    depth: usize,
+) -> Option<Object> {
+    let space = doc.resolve_object(space).ok()?;
+    let parts = space.as_array()?;
+    let inner = match parts.first()?.as_name()? {
+        "ICCBased" => {
+            let id = parts.get(1)?.as_reference()?;
+            let profile = form_content(doc, &doc.load_object(id).ok()?, id)?;
+            if !may(profile.len()) || profile.get(16..20)? != b"Lab " {
+                return None;
+            }
+            let range = [-128, 127, -128, 127].map(Object::Integer).to_vec();
+            let entries = [("Range".to_owned(), Object::Array(range))];
+            let entries = Object::Dictionary(entries.into());
+            return Some(Object::Array(vec![Object::Name("Lab".to_owned()), entries]));
+        }
+        "Indexed" => 1,
+        "Separation" | "DeviceN" => 2,
+        _ => return None,
+    };
+    let lab = with_lab(doc, parts.get(inner)?, may, depth.checked_sub(1)?)?;
+    let mut parts = parts.clone();
+    parts[inner] = lab;
+    Some(Object::Array(parts))
 }
 
 /// The decoded content of a form.
@@ -1461,11 +1498,13 @@ impl<'d> Walk<'d> {
                 b"k" => state.fill = cmyk(args).unwrap_or(state.fill),
                 b"K" => state.stroke = cmyk(args).unwrap_or(state.stroke),
                 b"cs" => {
-                    state.fill_space = scope.space(doc, &name(args).unwrap_or_default());
+                    let may = |count| self.may(count);
+                    state.fill_space = scope.space(doc, &name(args).unwrap_or_default(), may);
                     state.fill = self.first_ink(&state.fill_space);
                 }
                 b"CS" => {
-                    state.stroke_space = scope.space(doc, &name(args).unwrap_or_default());
+                    let may = |count| self.may(count);
+                    state.stroke_space = scope.space(doc, &name(args).unwrap_or_default(), may);
                     state.stroke = self.first_ink(&state.stroke_space);
                 }
                 b"sc" | b"scn" => state.fill = self.ink(&state.fill_space, args),
