@@ -14,6 +14,7 @@ use crate::pipeline::{
     TextPipelineConfig,
 };
 
+use crate::text::rtl_columns;
 use crate::xref::{find_xref_offset, parse_xref, CrossRefTable};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -5825,7 +5826,7 @@ impl PdfDocument {
                 // `is_multi_column_page`) is reordered instead of interleaved;
                 // both gutter detectors return None on single-column pages, which
                 // then fall through to the row-aware branch unchanged.
-                Self::reorder_column_major_with_bands(&mut spans, gutter_x, None);
+                Self::reorder_column_major_with_bands(&mut spans, gutter_x, None, false);
                 // NB: do NOT run reorder_same_line_runs here. The column emit
                 // already orders each column by (y desc, x asc); a same-line
                 // X-sort would re-merge vertically-adjacent lines whenever the
@@ -9743,7 +9744,10 @@ impl PdfDocument {
     /// Word-level reading order for pure RTL lines after layout.
     /// Individual Arabic and mixed runs have already been resolved from
     /// the painting positions, including separately positioned marks.
-    fn apply_rtl_logical_order_to_ordered_spans(spans: &mut [crate::pipeline::OrderedTextSpan]) {
+    fn apply_rtl_logical_order_to_ordered_spans(
+        spans: &mut [crate::pipeline::OrderedTextSpan],
+        columns: bool,
+    ) {
         use crate::text::rtl_detector::is_rtl_text;
         use crate::utils::safe_float_cmp;
 
@@ -9761,17 +9765,9 @@ impl PdfDocument {
         // dominantly right-to-left, re-sort by Y first so each visual line is
         // contiguous; Y-descending IS the reading order there. Mixed / LTR-
         // dominant pages keep the pipeline order so LTR runs are not disturbed.
-        let rtl_letters = spans
-            .iter()
-            .flat_map(|s| s.span.text.chars())
-            .filter(|c| is_rtl_text(*c as u32))
-            .count();
-        let latin_letters = spans
-            .iter()
-            .flat_map(|s| s.span.text.chars())
-            .filter(|c| c.is_ascii_alphabetic())
-            .count();
-        if rtl_letters > latin_letters.max(1) * 2 {
+        // Modified by DocTwill: not if its columns have been put one after the other.
+        let texts = spans.iter().map(|s| &*s.span.text);
+        if !columns && rtl_columns::reads_from_right(texts) {
             spans.sort_by(|a, b| safe_float_cmp(b.span.bbox.y, a.span.bbox.y));
         }
 
@@ -13720,14 +13716,20 @@ impl PdfDocument {
         // consecutive same-baseline spans into one line. That is what splices a
         // right column into the middle of a left column's sentence —
         // `is a less toxic properties against several RNA viruses`.
-        match Self::prose_two_column_gutter(spans).or_else(|| Self::classifier_column_gutter(spans))
-        {
+        match Self::gutter_of_two_columns(spans) {
             Some(gutter_x) => {
-                Self::reorder_column_major_with_bands(spans, gutter_x, None);
+                Self::reorder_column_major_with_bands(spans, gutter_x, None, false);
                 true
             }
             None => false,
         }
+    }
+
+    /// The gutter of a two-column body.
+    ///
+    /// Added by DocTwill.
+    fn gutter_of_two_columns(spans: &[TextSpan]) -> Option<f32> {
+        Self::prose_two_column_gutter(spans).or_else(|| Self::classifier_column_gutter(spans))
     }
 
     /// Reorder a confirmed two-column-prose page **column-major with band
@@ -13739,11 +13741,13 @@ impl PdfDocument {
     /// block position, so a mid-body heading is NOT split across the gutter.
     ///
     /// With the `gutter` that stands at `gutter_x` each half is put in order by
-    /// the gutters that it holds, and a column that runs on stays whole.
+    /// the gutters that it holds, and a column that runs on stays whole. The right
+    /// column comes first if the page is read `from_right`.
     fn reorder_column_major_with_bands(
         spans: &mut Vec<crate::layout::TextSpan>,
         gutter_x: f32,
         gutter: Option<&Gutter>,
+        from_right: bool,
     ) {
         use crate::layout::TextSpan;
         let ink_left = |s: &TextSpan| -> f32 {
@@ -13804,6 +13808,11 @@ impl PdfDocument {
         // `next` is the place of the full-width line that follows.
         let flush = |buf: &mut Vec<TextSpan>, out: &mut Vec<TextSpan>, next: Option<f32>| {
             if buf.is_empty() {
+                return;
+            }
+            // Added by DocTwill: a table or verses between the columns.
+            if from_right && !rtl_columns::in_columns(buf, gutter_x) {
+                out.append(buf);
                 return;
             }
             // A full line-height, used to decide when a block sits clearly
@@ -13883,8 +13892,11 @@ impl PdfDocument {
             let within_right = gutter.and_then(|gutter| gutter.right.as_deref());
             for (half, within) in [(&mut left, within_left), (&mut right, within_right)] {
                 if let Some(within) = within {
-                    Self::reorder_column_major_with_bands(half, within.x, Some(within));
+                    Self::reorder_column_major_with_bands(half, within.x, Some(within), from_right);
                 }
+            }
+            if from_right {
+                std::mem::swap(&mut left, &mut right);
             }
             out.append(&mut left);
             out.append(&mut right);
@@ -19316,7 +19328,9 @@ impl PdfDocument {
         // tables, so when it fires suppress the text-only spatial table
         // fallback: a short-cell two-column body must read column-major as
         // prose, not be re-gridded row-wise into a table.
-        let two_col_prose = Self::prose_two_column_gutter(&base_spans).is_some();
+        // Modified by DocTwill: or a two-column body whose first column is the right one.
+        let two_col_prose = Self::prose_two_column_gutter(&base_spans).is_some()
+            || rtl_columns::gutter(&base_spans, Self::prose_two_column_gutter).is_some();
         let tables = if options.extract_tables && !two_col_prose {
             // text_fallback=true: to_markdown explicitly targets structured output,
             // so we enable the text-only spatial fallback for line-less tables
@@ -19347,8 +19361,17 @@ impl PdfDocument {
         // pipeline preserves this order instead of re-deriving a row-major one;
         // a trustworthy struct tree's mcid order still wins.
         let gutter = many_columns.then(|| Self::many_column_gutters(&spans));
+        // Whether the columns stand one after the other, with the right one first.
+        let mut from_right = false;
         let prose_reordered = if let Some(gutter) = gutter.flatten() {
-            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter));
+            from_right = rtl_columns::starts_right_of(&spans, gutter.x);
+            Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
+            true
+        } else if let Some(gutter_x) = rtl_columns::gutter(&spans, Self::gutter_of_two_columns)
+            .or_else(|| rtl_columns::hidden_gutter(&spans))
+        {
+            from_right = true;
+            Self::reorder_column_major_with_bands(&mut spans, gutter_x, None, true);
             true
         } else {
             Self::reorder_two_column_prose(&mut spans)
@@ -19591,7 +19614,7 @@ impl PdfDocument {
         // Correct right-to-left reading order (Arabic/Hebrew) before the
         // converter emits spans verbatim — the converter pipeline does not
         // reach the plain-text path's RTL passes.
-        Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans);
+        Self::apply_rtl_logical_order_to_ordered_spans(&mut ordered_spans, from_right);
 
         // Step 8: Use pipeline converter with tables
         let converter = MarkdownOutputConverter::new();
