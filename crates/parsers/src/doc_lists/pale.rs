@@ -7,7 +7,7 @@
 //! All text is also read where letters could stand out of their place on the fill of another text.
 use super::{
     pictures::escher_complete,
-    records::{Props, long, part, sections, word},
+    records::{Props, long, pages, part, sections, word},
 };
 use crate::ppt_pictures::{FSP, PROPERTIES, SHAPE, properties, records};
 use memchr::memmem;
@@ -121,15 +121,18 @@ pub(super) fn blank(letters: &mut [u8], size: usize) {
     }
 }
 
-/// A negative prefilter only, like `may_hide`.
+/// Whether some letters can be white. A negative prefilter only, like `may_hide`.
 pub(super) fn may_hold(doc: &[u8], table: &[u8]) -> bool {
+    let number = memmem::Finder::new(&[0x42, 0x2a]);
+    let colour = memmem::Finder::new(&[0x70, 0x68]);
     let holds = |bytes: &[u8]| {
-        let number = |at: usize| bytes.get(at + 2) == Some(&WHITE);
-        let colour = |at: usize| bytes.get(at + 2..at + 6).is_some_and(white);
-        memmem::find_iter(bytes, &[0x42, 0x2a]).any(number)
-            || memmem::find_iter(bytes, &[0x70, 0x68]).any(colour)
+        let white = |at: usize| bytes.get(at + 2..at + 6).is_some_and(white);
+        (number.find_iter(bytes)).any(|at| bytes.get(at + 2) == Some(&WHITE))
+            || colour.find_iter(bytes).any(white)
     };
-    holds(doc)
+    let looks = pages(doc, part(doc, table, 0xfa).unwrap_or_default());
+    // The walk reads no file with more pages than fit in it.
+    (looks.take(doc.len() / 512).flatten()).any(holds)
         || part(doc, table, 0xa2).is_some_and(holds)
         || part(doc, table, 0x1a2)
             .is_some_and(|clx| holds(clx) || memmem::find(clx, &PIECE.to_le_bytes()).is_some())
