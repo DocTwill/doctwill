@@ -269,8 +269,14 @@ impl FontInfo {
             )
         } else {
             let byte = u8::try_from(key).ok()?;
-            let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok();
-            let place = self.place_of_byte(byte, face.as_ref())?;
+            // The program is opened again only where no table tells the place.
+            let place = self.place_of_byte(byte, None).or_else(|| {
+                if self.cff_gid_map.is_some() {
+                    return None;
+                }
+                let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+                self.place_of_byte(byte, Some(&face))
+            })?;
             (place, self.width_for_code(key, 1))
         };
         Some((outlines.path(place)?, width / 1000.))

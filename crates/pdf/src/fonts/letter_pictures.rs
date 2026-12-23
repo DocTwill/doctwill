@@ -236,9 +236,6 @@ impl Pictures {
 
     /// The letters that a glyph shows.
     fn read<'a>(&'a self, path: &'a Path, width: f32, steps: &Allowance) -> Option<String> {
-        if is_box(path) {
-            return None;
-        }
         let mut glyph = [0; ROWS];
         draw(path, 0., &mut glyph, steps)?;
         let fits = |sum: f32, letters: usize| (sum - width).abs() <= WIDE[letters - 1] * width;
@@ -341,12 +338,23 @@ impl FontInfo {
             return None;
         }
         let key = u16::try_from(code).ok()?;
-        let pictures = self.pictures.get_or_init(|| Pictures::new(self));
-        let pictures = pictures.as_ref().filter(|known| !known.0.is_empty())?;
+        let known = self.pictures.get();
+        if known.is_some_and(|known| known.as_ref().is_none_or(|known| known.0.is_empty())) {
+            return None;
+        }
         // The program is opened again for each glyph.
-        let mut outlines = Outlines::new(self.embedded_font_data.as_deref()?, &self.glyph_steps)?;
+        let program = self.embedded_font_data.as_deref()?;
+        let Some(mut outlines) = Outlines::new(program, &self.glyph_steps) else {
+            let _ = self.pictures.set(None);
+            return None;
+        };
         self.glyph_steps.take(usize::from(outlines.count()) / 8)?;
         let (path, width) = self.path_of(key, &mut outlines)?;
-        pictures.read(&path, width, &self.glyph_steps)
+        // Most glyphs without a letter are boxes. The letters are drawn for the others only.
+        if is_box(&path) {
+            return None;
+        }
+        let pictures = self.pictures.get_or_init(|| Pictures::new(self));
+        pictures.as_ref()?.read(&path, width, &self.glyph_steps)
     }
 }
