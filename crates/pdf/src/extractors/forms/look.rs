@@ -74,6 +74,32 @@ impl PdfDocument {
         lines.into_iter().filter_map(line).collect()
     }
 
+    /// Whether the look of a field can be read and paints no word: it is empty, or it has a ground and a
+    /// frame alone.
+    pub(super) fn is_blank(
+        &self,
+        page: usize,
+        widget: &Dict,
+        place: &Rect,
+        most: &mut usize,
+    ) -> bool {
+        let Some((id, look)) = self.look_of(widget).filter(|_| *most > 0) else {
+            return false;
+        };
+        let Ok(content) = self.decode_stream_with_encryption(&look, id) else {
+            return false;
+        };
+        *most = most.saturating_sub(content.len());
+        // Letters that nobody can read are letters.
+        let blank =
+            |run: &TextSpan| !run.text.is_empty() && run.text.chars().all(char::is_whitespace);
+        let blank = !Self::may_contain_text(&content)
+            || (self.appearance_runs(page, widget, most))
+                .is_some_and(|(runs, _)| !runs.is_empty() && runs.iter().all(blank));
+        let area = [place.x, place.y, place.right(), place.y + place.height];
+        blank && !self.draws_words(widget, area, most)
+    }
+
     /// The runs of these lines.
     pub(super) fn painted_runs(
         &self,

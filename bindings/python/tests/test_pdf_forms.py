@@ -298,6 +298,33 @@ def test_hidden_fields_stay_out(tmp_path):
     )
 
 
+@pytest.mark.parametrize("need", [False, True])
+def test_a_value_that_the_look_does_not_paint_stays_out(tmp_path, need):
+    """A viewer paints the look that the file has, unless the form asks for new ones."""
+    looks = {
+        "empty": "",
+        "tagged": "/Tx BMC EMC",
+        "framed": "1 g 0 0 120 16 re f 0 G 0.5 0.5 119 15 re S",
+        "blank": "BT /F 10 Tf 2 4 Td (  ) Tj ET",
+    }
+    words, fields, more = [HEAD, (72, 600, 10, "SEEN_town"), (72, 580, 10, "SEEN_street")], [], {}
+    for n, (name, draw) in enumerate(looks.items()):
+        words.append((72, 700 - 20 * n, 10, f"SEEN_{name}"))
+        fields.append(text(150, 696 - 20 * n, 120, f"LEAK_{name}", look=60 + n))
+        more[60 + n] = look(draw, 120)
+    # One value has a look, and one has none that anybody could paint.
+    fields += [text(150, 596, 120, "SEEN_Oslo", look=70), text(150, 576, 120, "SEEN_Way")]
+    more[70] = look("BT /F 10 Tf 2 4 Td (SEEN_Oslo) Tj ET", 120)
+    path = form(tmp_path / "blank.pdf", words, fields, "/NeedAppearances true" if need else "", more=more)
+    found = doctwill.load(path)
+    passages = " ".join(c["text"] for d in doctwill.ingest(path) for c in d.chunks)
+    for everything in (" ".join(read.replace("|", " ").split()) for read in (found.content, passages)):
+        assert "SEEN_town SEEN_Oslo" in everything and "SEEN_street SEEN_Way" in everything
+        assert all(f"SEEN_{name}" in everything for name in looks)
+        assert all((f"LEAK_{name}" in everything) == need for name in looks), everything
+    assert found.metadata.get("hidden_content") == (None if need else {"text": len(looks)})
+
+
 def test_a_value_is_no_heading(tmp_path):
     words = [
         HEAD,

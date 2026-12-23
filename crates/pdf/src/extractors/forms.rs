@@ -646,7 +646,7 @@ impl PdfDocument {
             }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
             Some(vec![Field {
-                shows: self.shows(page, widget, &place, stale, &mut looks)?,
+                shows: self.shows(page, widget, &place, stale, &mut looks, &mut hidden)?,
                 content: id.and_then(field_content),
                 place,
                 note: None,
@@ -725,6 +725,7 @@ impl PdfDocument {
         place: &Rect,
         stale: bool,
         looks: &mut usize,
+        hidden: &mut usize,
     ) -> Option<Shows> {
         let entry = |key| self.resolve_inherited_field_object(widget, key);
         let kind = entry("FT");
@@ -746,6 +747,12 @@ impl PdfDocument {
         };
         let value = value.filter(|value| !value.trim().is_empty());
         let mut lines = self.painted_lines(page, widget, place, looks);
+        // A viewer paints the look that the file has, and this one says nothing of the value.
+        let given = value.is_some() && matches!(kind, Some("Tx" | "Ch"));
+        if given && lines.is_empty() && !stale && self.is_blank(page, widget, place, looks) {
+            *hidden += usize::from(*hidden < MAX_FIELDS);
+            return None;
+        }
         // The list of a choice shows entries that are not chosen, and a password no letters. The
         // letters of a word with a cell for each stand too far apart to be read as one.
         let own = field_flags::PASSWORD | field_flags::COMB;
