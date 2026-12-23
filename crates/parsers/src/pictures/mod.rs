@@ -130,6 +130,16 @@ pub(crate) enum Said {
     Lines(Words),
 }
 
+impl Said {
+    /// Whether it has no words of its own and leaves none out either.
+    pub fn nothing(&self) -> bool {
+        matches!(self, Self::Lines(words) if words.lines.is_empty()
+            && words.unread == 0
+            && words.hidden == 0
+            && !words.cut)
+    }
+}
+
 /// Whether [`said`] can find anything in a picture, by its first bytes.
 pub(crate) fn may_say(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b, 8]) || is_metafile(bytes)

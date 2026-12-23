@@ -42,6 +42,8 @@ const PICTURES: u64 = 4;
 /// A picture with more pixels than a full screen, or in more bytes, is large.
 const SCREEN: u64 = 1920 * 1200;
 const BYTES: u64 = 2 << 20;
+/// So many bytes tell a drawing from a photo.
+const HEAD: u64 = 64;
 /// How a text box says that its lines run down, the first one on the right, as in Chinese and Japanese.
 pub(super) const UPRIGHT: &str = "eaVert";
 
@@ -448,9 +450,15 @@ impl Shared {
         if file.size() > most {
             return None;
         }
-        let mut alone = (file.size() > BYTES).then(|| lock(&self.large));
+        let (large, mut file) = (file.size() > BYTES, file.take(most));
         let mut bytes = Vec::new();
-        file.take(most).read_to_end(&mut bytes).ok()?;
+        // The first bytes tell a drawing, which can be much longer than any text.
+        (&mut file).take(HEAD).read_to_end(&mut bytes).ok()?;
+        if pictures::is_metafile(&bytes) {
+            return None;
+        }
+        let mut alone = large.then(|| lock(&self.large));
+        file.read_to_end(&mut bytes).ok()?;
         use Format::*;
         if !matches!(
             pictures::identify(&bytes)?,

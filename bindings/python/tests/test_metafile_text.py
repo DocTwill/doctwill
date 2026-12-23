@@ -5,6 +5,7 @@ them. Either is the file's own text, so it needs no recognizer. Runs that do not
 and runs nobody could see, stay out.
 """
 
+import gzip
 import io
 import re
 import struct
@@ -1316,3 +1317,93 @@ def test_what_upsets_the_passages_does_not_cost_the_words(tmp_path, monkeypatch)
     text = "\n".join(chunk["text"] for chunk in item.chunks)
     assert "Before the drawing" in text and "After the drawing" in text
     assert item.status == "partial" and "IndexError" in item.warnings[0]
+
+
+def moved(package):
+    """The same file with its pictures in a folder of another name, where nobody reads their words ahead."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(package)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename.endswith(".rels"):
+                data = data.replace(b"media/", b"other/")
+            new.writestr(item.filename.replace("/media/", "/other/"), data)
+    return out.getvalue()
+
+
+def spoiled(package, ending):
+    """The package with one wrong bit behind the first bytes of the first picture with this ending."""
+    with zipfile.ZipFile(io.BytesIO(package)) as old:
+        item = next(i for i in old.infolist() if i.filename.endswith(ending))
+    head = item.header_offset
+    names = struct.unpack("<HH", package[head + 26 : head + 30])
+    at = head + 30 + sum(names) + item.compress_size * 2 // 3
+    return package[:at] + bytes([package[at] ^ 0x10]) + package[at + 1 :]
+
+
+def told(name, data, path):
+    """All that somebody gets who reads the file, but what names its own bytes."""
+    path.write_bytes(data)
+    doc = doctwill.load(path)
+    whole = doc.to_dict()
+    metadata = {k: v for k, v in whole["metadata"].items() if k not in ("sha256", "size_bytes")}
+    (item,) = doctwill.ingest(path)
+    passages = [chunk["text"] for chunk in item.chunks]
+    return [doc.content, {**whole, "metadata": metadata}, doc.warnings, passages, item.status, item.warnings]
+
+
+def test_words_that_are_read_ahead_are_those_of_the_drawing_itself(tmp_path):
+    many = [run(10, 10 + 14 * i, f"Quay {i * 7919 % 1009} takes {i}") for i in range(10)]
+    drawings = [
+        ("emf", GROUPS),
+        ("emf", emf(font(1, 20), run(10, 40, "SEENleft"), run(200, 40, "LEAKcropped"))),
+        ("emf", emf(multiformats(one_page_pdf("Mobile work")), box(10, 10, 300, 60))),
+        ("emf", emf(box(10, 10, 300, 60))),
+        ("emf", emf(font(1, 10), *many)),
+        ("emf", GROUPS),
+        ("emf", emf(font(1, 20), run(10, 40, "A sign"), run(10, 80, "\x07\x08", options=0x10))),
+    ]
+    odd = [
+        ("wmf", wmf((0x0521, pack("H", 4) + b"Mole" + pack("hh", 40, 10)))),
+        ("wmf", emf(font(1, 20), run(10, 40, "Called by another name"))),
+        ("emf", gzip.compress(emf(font(1, 20), run(10, 40, "Packed twice")))),
+        ("emf", picture(30)),
+        ("png", emf(font(1, 20), run(10, 40, "Not a photo"))),
+        ("emf", GROUPS[: len(GROUPS) - 30]),
+        ("png", picture(40)),
+    ]
+    files = {}
+    for name, group in (("usual", drawings), ("odd", odd)):
+        deck = pptx.Presentation()
+        for i, _ in enumerate(group):
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            shape = slide.shapes.add_picture(io.BytesIO(picture(5 + i)), 0, 0)
+            if i == 1:
+                shape.crop_right = 0.6
+            else:
+                slide.shapes.add_picture(io.BytesIO(picture(5 + i)), 0, 0)
+        out = io.BytesIO()
+        deck.save(out)
+        files[f"{name}.pptx"] = swapped(out.getvalue(), group, "ppt")
+        files[f"{name}.docx"] = word(*group)
+    second = r'(<a:blip r:embed="rId10"/>)'
+    files["usual.docx"] = edited(
+        files["usual.docx"], "word/document.xml", second, r'\1<a:srcRect r="60000"/>'
+    )
+    words = {
+        "usual": ("Ida H", "SEENleft", "Mobile work", "Quay 856 takes 1", "A sign"),
+        "odd": ("Mole", "Called", "Packed twice", "Not a photo"),
+    }
+    for name, data in files.items():
+        new, old = (told(name, file, tmp_path / name) for file in (data, moved(data)))
+        assert new == old
+        for said in words[name.split(".")[0]]:
+            assert said in new[0], said
+        assert "LEAK" not in new[0]
+        # What is wrong with a damaged drawing, or with a photo beside the drawings, is told as before.
+        for ending in ("1.emf", "3.emf", "1.wmf", "7.png"):
+            if f"image{ending}" not in str(zipfile.ZipFile(io.BytesIO(data)).namelist()):
+                continue
+            new, old = (spoiled(file, ending) for file in (data, moved(data)))
+            new, old = (told(name, file, tmp_path / name) for file in (new, old))
+            assert str(new).replace("media/", "other/") == str(old)
