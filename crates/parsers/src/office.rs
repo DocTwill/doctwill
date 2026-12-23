@@ -85,7 +85,7 @@ pub(crate) mod xml;
 use crate::{
     charts::Exchange,
     picture_signs::{Sign, Signs},
-    services::{Beside, Session},
+    services::{Beside, Scope, Session},
 };
 use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
@@ -94,7 +94,7 @@ use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
-    ir::{Element, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
+    ir::{Element, Image, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
     pptx::{BulletStyle, TextBody},
 };
 use std::{
@@ -750,8 +750,12 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
+        let mut charts = crate::ppt_charts::Charts::new(&mut session.charts, &out.limits);
         let deck = document.one().as_ppt();
-        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken);
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken, &mut charts);
+        if let Some((count, limit)) = charts.lost() {
+            crate::room::missing(out, "embedded object", "the deck", count, limit);
+        }
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -869,6 +873,8 @@ fn read(
     // A pass that failed may have left some notes.
     session.notes.iter_mut().for_each(Vec::clear);
     let mut heard = 0;
+    // The first slide with a chart that found no room, how many there are, and the limit.
+    let mut lost: Option<(usize, usize, crate::room::Limit)> = None;
     let mut feet = crate::slide_feet::Feet::default();
     // Where a slide has no place among them, the pictures of all of them are not known. The text of the
     // masters comes after the slides.
@@ -879,7 +885,8 @@ fn read(
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if kind == Office::Ppt {
             // Each picture is named by its place among those of its slide.
-            origins.push(deck_pictures.put(index, &mut section.elements, session.media()));
+            let apart = |name: &str| session.media() && session.charts.named(name).is_none();
+            origins.push(deck_pictures.put(index, &mut section.elements, apart));
         }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
@@ -995,7 +1002,30 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
-            if slides
+            // An object that is a chart has its mark for a name.
+            let name = match &item {
+                Element::Image(image) if kind == Office::Ppt => image.alt_text.as_deref(),
+                _ => None,
+            };
+            if let Some(chart) = name.and_then(|name| session.charts.named(name)) {
+                let write = |out: &mut _| session.charts.emit(chart, out, &source, None);
+                match &mut lost {
+                    Some((_, count, _)) => *count += 1,
+                    None => {
+                        lost = crate::room::whole(out, write)?.map(|limit| (index + 1, 1, limit))
+                    }
+                }
+                // Its picture says the same. It is kept where pictures are, and nobody has to read it.
+                if let Element::Image(Image {
+                    data: Some(data), ..
+                }) = &item
+                {
+                    let scope = std::mem::replace(&mut session.scope, Scope::Pages);
+                    let kept = crate::media::embedded(out, session, source, data);
+                    session.scope = scope;
+                    kept?;
+                }
+            } else if slides
                 && !session.media()
                 && let Element::Image(image) = &item
             {
@@ -1050,6 +1080,10 @@ fn read(
     }
     if slides && out.unsign() {
         shape_ids.clear();
+    }
+    if let Some((slide, count, limit)) = lost {
+        let place = format!("slide {slide} and those behind it");
+        crate::room::missing(out, "chart", &place, count, limit);
     }
     feet.report(out);
     if !shape_ids.is_empty() {

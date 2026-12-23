@@ -439,6 +439,11 @@ impl Chart {
         }
     }
 
+    /// Whether it has values, or says at least what they are about.
+    pub fn tells(&self) -> bool {
+        !self.tables.is_empty()
+    }
+
     /// Write the chart under a heading when it belongs to a sheet, where `place`
     /// names the drawing and its cells, and under a caption in running text.
     pub fn emit(

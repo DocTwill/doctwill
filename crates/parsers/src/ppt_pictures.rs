@@ -67,6 +67,9 @@ const PIB: u16 = 0x0104;
 const FILL: u16 = 0x0186;
 /// What fills a shape ([MS-ODRAW] `fillType`): a texture and a picture, among others.
 const FILL_TYPE: u16 = 0x0180;
+/// How much of what stands behind the fill it hides, and the value of one that hides all.
+const FILL_OPACITY: u16 = 0x0182;
+const OPAQUE: u32 = 0x0001_0000;
 const PICTURE_FILLS: [u32; 2] = [2, 3];
 /// The flags of a fill: `fFilled`, and the bit that says it is set.
 const FILL_FLAGS: u16 = 0x01BF;
@@ -156,13 +159,13 @@ pub(crate) struct Placed<'a>(Vec<Vec<Own<'a>>>);
 
 impl Placed<'_> {
     /// Put the pictures of a slide to their [marks](mark), and those without one behind its text, before
-    /// what stands for an embedded object. The name of an object stands before its picture, `apart` from
-    /// it or as its description. Gives the place of each picture among those of the shapes.
+    /// what stands for an embedded object. The name of an object stands before its picture if `apart`
+    /// says so of it, or is its description. Gives the place of each picture among those of the shapes.
     pub(crate) fn put(
         &self,
         slide: usize,
         elements: &mut Vec<Element>,
-        apart: bool,
+        apart: impl Fn(&str) -> bool,
     ) -> Vec<Option<u32>> {
         let fill = |image: &mut Image, own: &PptImage| {
             image.data = Some(own.data.clone());
@@ -180,7 +183,9 @@ impl Placed<'_> {
             {
                 let found = own[..named].binary_search_by_key(&Some(marked), |own| own.0);
                 let found = found.ok().filter(|&at| std::mem::take(&mut left[at]));
-                if image.pixel_height.take().is_some() && apart && image.alt_text.is_some() {
+                if image.pixel_height.take().is_some()
+                    && image.alt_text.as_deref().is_some_and(&apart)
+                {
                     places.push(None);
                     elements.push(Element::Image(std::mem::take(image)));
                 }
@@ -685,6 +690,21 @@ pub(crate) fn fill(body: &[u8]) -> Option<(usize, bool)> {
     let shows = filled && PICTURE_FILLS.contains(&kind) && flags[0] & 1 == 0;
     let picture = picture.checked_sub(1).filter(|_| shows)?;
     Some((picture, flags[1] & BACKGROUND != 0))
+}
+
+/// Whether a shape hides what stands wholly behind it, by a picture or by its fill. One that does not say
+/// whether it is filled counts as such, unless it is `held` by a place of the master.
+pub(crate) fn covers(body: &[u8], held: bool) -> bool {
+    let tables = records(body).filter(|record| PROPERTIES.contains(&record.2));
+    let (mut filled, mut opaque) = (!held, true);
+    for (property, complex, value) in properties(tables) {
+        match property {
+            FILL_OPACITY if !complex => opaque = value >= OPAQUE,
+            FILL_FLAGS if !complex && value & USES_FILLED != 0 => filled = value & FILLED != 0,
+            _ => {}
+        }
+    }
+    filled && opaque || pib(body).is_some()
 }
 
 /// Whether a slide is hidden, as its `SlideShowSlideInfoAtom` says ([MS-PPT] 2.13.24).

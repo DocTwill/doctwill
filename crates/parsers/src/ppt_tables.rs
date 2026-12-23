@@ -15,6 +15,7 @@
 use crate::{
     office::bullets::is_label,
     picture_signs::Picture,
+    ppt_charts::Charts,
     ppt_pictures::{DeckStreams, properties, records},
 };
 use office_oxide::{
@@ -75,13 +76,15 @@ struct TableSpec {
 
 /// Reconstruct `fIsTable` tables and extract visible Escher WordArt (`gtextUNICODE`)
 /// on each slide of `ir` from the raw `.ppt`/`.pps` bytes, after the lists of its texts and of its
-/// notes, if `spoken` has them. Gives the pictures of the shapes of each slide, if the slides are known.
+/// notes, if `spoken` has them. A chart gets its mark for a name, see [`Charts`]. Gives the pictures of
+/// the shapes of each slide, if the slides are known.
 pub(crate) fn apply(
     out: &mut doctwill_core::Builder,
     streams: &DeckStreams,
     deck: Option<&PptDocument>,
     ir: &mut DocumentIR,
     spoken: &mut [Rc<str>],
+    charts: &mut Charts<'_>,
 ) -> Vec<Vec<Picture>> {
     let (main, current_user) = (&streams.main, streams.current_user.as_deref());
     if streams.encrypted() {
@@ -93,7 +96,7 @@ pub(crate) fn apply(
     let live = Live::read(main, current_user);
     let mut pictures = Vec::new();
     if let (Some(live), Some(deck)) = (&live, deck) {
-        pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart);
+        pictures = crate::ppt_lists::apply(live, deck, ir, spoken, has_wordart, charts);
         crate::ppt_feet::apply(out, live, ir);
         // It has come to its place.
         has_wordart = false;
@@ -238,6 +241,12 @@ impl<'a> Live<'a> {
             places,
             document,
         })
+    }
+
+    /// What stands under a number in the deck: the type of its record, the instance and the body.
+    pub(crate) fn saved(&self, number: u32) -> Option<(u16, u16, &'a [u8])> {
+        let (_, instance, kind, body, _) = next_record(self.stream, *self.places.get(&number)?)?;
+        Some((kind, instance, body))
     }
 
     /// The entries of the list of slides (instance 0) or of masters (instance 1).
