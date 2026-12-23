@@ -31,17 +31,17 @@ OCB_DATA=https://huggingface.co/datasets/microsoft/OfficeComprehensionBenchmark/
 readers() {
   local name hash
   case "$(uname -s)-$(uname -m)" in
-    Linux-aarch64) name=doctwill-0.3.2-cp310-abi3-manylinux_2_28_aarch64.whl
-      hash=22ddbb61c8e5902167c7722ff08ab884952014f2484cb1c3f1532eca745f82a1 ;;
-    Linux-x86_64) name=doctwill-0.3.2-cp310-abi3-manylinux_2_28_x86_64.whl
-      hash=94b15ed527e389381370c5bbc9ab0d2ae5d1a009c71ceaa6eb4d91a2f83a4bdb ;;
+    Linux-aarch64) name=doctwill-0.4.0-cp310-abi3-manylinux_2_28_aarch64.whl
+      hash=3f5c0fd57ef50e72c8aa23d590e65c9f5155bab3feb3c93b9b877b3b762f113c ;;
+    Linux-x86_64) name=doctwill-0.4.0-cp310-abi3-manylinux_2_28_x86_64.whl
+      hash=0c5d65093405a57597fc1d1352259238b0fd6d6a845e5e442e33cb1b092d64fb ;;
     *) echo "No wheel named here for $(uname -sm)" >&2; exit 1 ;;
   esac
   mkdir -p "$T/wheel"
-  [ -f "$T/wheel/$name" ] || uvx pip download -q --no-deps --only-binary :all: -d "$T/wheel" doctwill==0.3.2
+  [ -f "$T/wheel/$name" ] || uvx pip download -q --no-deps --only-binary :all: -d "$T/wheel" doctwill==0.4.0
   echo "$hash  $T/wheel/$name" | sha256sum -c -
-  # The commit of the tag v0.3.2, from which the wheel was built.
-  DOCTWILL_WHEEL=$T/wheel/$name DOCTWILL_COMMIT=0116dffdf4d65c01286085570a1d2bf177962683 DOCTWILL_MODIFIED=false \
+  # The commit of the tag v0.4.0, from which the wheel was built.
+  DOCTWILL_WHEEL=$T/wheel/$name DOCTWILL_COMMIT=0943d96b4d83c925ee8232f5d657503cc2c1be2f DOCTWILL_MODIFIED=false \
     bash "$W/benchmarks/speed/setup.sh" controller doctwill tika xberg markitdown pymupdf4llm docling
 }
 
