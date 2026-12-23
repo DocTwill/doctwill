@@ -69,6 +69,24 @@ def test_rows_and_columns_inside_the_drawn_cells(tmp_path):
     assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
 
 
+def test_a_field_of_two_lines_hides_no_column_in_its_drawn_cell(tmp_path):
+    # One upright rule parts the labels from all values. The second line of the last field is a row of
+    # its own to the rules.
+    fields = [
+        ["Name", "Images", "Queries", "Content"],
+        ["Holidays", "1,491", "500", "scenes"],
+        ["Ukbench", "10,200", "10,200", "common things"],
+        ["Paris", "6,412", "55", "buildings"],
+        ["Flickr", "99,782", "-", "from the tags|that many use"],
+    ]
+    middles = [160, 205, 265]
+    lines = [line([text.split("|")[0] for text in row], middles) for row in fields]
+    lines.append([(265, fields[-1][-1].split("|")[1])])
+    level = [(n, *SIDES) for n in (0, 1, 6)]
+    doc = load(draw(tmp_path / "wrapped.pdf", lines, level, [(130, 0, 6)]))
+    assert rows(doc.content) == [[text.replace("|", " ") for text in row] for row in fields]
+
+
 @pytest.mark.parametrize("count", [1, 2])
 def test_values_below_names_show_that_these_are_no_line_of_the_heading(tmp_path, count):
     # The headings fill their drawn cells, so the names below them could be the next line of the same text.

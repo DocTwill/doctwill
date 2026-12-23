@@ -924,13 +924,16 @@ fn build(
         m.row = boundaries[start] + 1;
     }
     merges.extend(groups);
-    let filled = values.iter().filter(|r| r.iter().any(|v| !v.is_empty()));
-    let filled = filled.count();
+    // How many rows have so many texts at least. A line that goes on with a field above it can stand
+    // here in a row of its own.
+    let filled = |least: usize| {
+        let texts = |r: &&Vec<String>| r.iter().filter(|v| !v.is_empty()).count();
+        values.iter().filter(|r| texts(r) >= least).count()
+    };
     if let Some(found) = painted
         && let width = found.fields[0].len()
-        && found.rows >= filled
         && width >= columns
-        && (found.rows > filled || width > columns)
+        && (found.rows > filled(1) || width > columns && found.rows >= filled(2))
         && found.rows * width <= limit.min(50_000)
     {
         (values, merges) = (found.fields, found.merges);
