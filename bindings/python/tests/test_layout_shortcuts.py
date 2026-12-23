@@ -400,9 +400,9 @@ def test_only_a_line_with_a_digit_at_its_end_is_read_for_an_index(monkeypatch):
     monkeypatch.setattr(_contents, "_word", lambda text: read.append(text) or word(text))
     graph = DocumentGraph("a.docx", "d")
     for n in range(40):
-        graph.add("text", f"In {n} cases it stands beside the name (see there).")
+        graph.add("text", f"In {n} cases it stands beside the name (see there).", {})
     assert not _contents.listed(graph.blocks) and not read
-    graph.add("text", "It stands there (see 12).")
+    graph.add("text", "It stands there (see 12).", {})
     assert not _contents.listed(graph.blocks) and len(read) == 1
 
     class Line:
