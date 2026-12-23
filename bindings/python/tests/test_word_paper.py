@@ -48,7 +48,6 @@ NOTE = f'<w:footnote w:id="2">{paragraph(run("SEEN ") + run("LEAK", WHITE))}</w:
         (SEEN + paragraph(run("LEAK", '<w:rStyle w:val="Pale"/>')), ""),
         (SEEN + paragraph("LEAK", '<w:pStyle w:val="White"/>'), ""),
         (SEEN + paragraph(run("LEAK", WHITE), TITLE), ""),
-        (SEEN + listed(run("LEAK", WHITE)), ""),
         (paragraph(run("SEEN") + reference("footnote", 2)), NOTE),
         # What lies under the letters is stated.
         (SEEN + paragraph(run("LEAK", WHITE + '<w:highlight w:val="white"/>')), ""),
@@ -68,6 +67,15 @@ def test_letters_in_the_colour_of_their_ground_stay_out(tmp_path, body, notes):
     [result] = doctwill.ingest(path)
     records = str(list(result.records()))
     assert result.hidden_content == {"text": 1} and "SEEN" in records and "LEAK" not in records
+
+
+def test_white_items_stay_out_where_no_paragraph_has_a_fill():
+    leak = run("LEAK", WHITE)
+    body = listed("SEEN") + listed(leak) + listed(leak, 1, more=fill("FFFFFF"))
+    cells = [cell("FFFFFF", listed(leak)), cell("203864", listed(run("SEEN", WHITE)))]
+    doc = read(word(body + table(cells, [paragraph("Hall"), paragraph("4")])))
+    assert doc.content.count("SEEN") == 2 and "LEAK" not in doc.content
+    assert doc.metadata["hidden_content"] == {"text": 3}
 
 
 def test_white_letters_in_heads_and_feet_stay_out_and_count_once(tmp_path):
@@ -91,7 +99,8 @@ ANCHOR = f'<w:r><w:drawing><wp:anchor xmlns:wp="{DRAWING}" behindDoc="{{}}"/></w
 SHAPE = '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;{}"/></w:pict></w:r>'
 BOX = '<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" fillcolor="#203864"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>'
 FRAME = '<w:framePr w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:xAlign="right" w:y="1"/>'
-PALE = paragraph(run("SEEN", WHITE))
+PALE_RUN = run("SEEN", WHITE)
+PALE = paragraph(PALE_RUN)
 BAR = paragraph("Hall", '<w:pStyle w:val="Bar"/>')
 
 
@@ -141,8 +150,68 @@ def test_pale_letters_that_may_show_are_read(body):
     assert "hidden_content" not in doc.metadata
 
 
+DARK = fill("203864")
+LEVEL = f'<w:lvl w:ilvl="0"><w:pPr>{DARK}</w:pPr></w:lvl>'
+LISTS = f'<w:abstractNum w:abstractNumId="0">{LEVEL}</w:abstractNum>'
+LISTS += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+LOW = '<w:spacing w:line="20" w:lineRule="exact"/>'
+
+
+def usual(more):
+    return f'<w:style w:type="paragraph" w:default="1" w:styleId="N">{more}</w:style>'
+
+
+def tables(more):
+    return f'<w:style w:type="table" w:styleId="T"><w:tblStylePr w:type="firstRow">{more}</w:tblStylePr></w:style>'
+
+
+@pytest.mark.parametrize(
+    ("body", "parts"),
+    [
+        # The tree does not tell the fill of an item, ...
+        (listed(PALE_RUN, more=DARK), {}),
+        (listed("Hall") + listed(PALE_RUN, 1, more=DARK) + listed("Yard"), {}),
+        (listed(PALE_RUN, more='<w:pStyle w:val="Bar"/>'), {}),
+        (listed(PALE_RUN), {"numbering": LISTS}),
+        (table([cell("FFFFFF", listed(PALE_RUN, more=DARK)), paragraph("4")]), {}),
+        # ... that of the usual style, that which a style gives to the text of a table, ...
+        (PALE, {"styles": usual(f"<w:pPr>{DARK}</w:pPr>")}),
+        (PALE, {"styles": usual(f"<w:rPr>{DARK}</w:rPr>")}),
+        (
+            PALE,
+            {"styles": f"<w:docDefaults><w:pPrDefault><w:pPr>{DARK}</w:pPr></w:pPrDefault></w:docDefaults>"},
+        ),
+        (table([cell("FFFFFF", PALE), paragraph("4")]), {"styles": tables(f"<w:pPr>{DARK}</w:pPr>")}),
+        (table([cell("FFFFFF", PALE), paragraph("4")]), {"styles": tables(f"<w:rPr>{DARK}</w:rPr>")}),
+        # ... that of the letters of the style of a heading, ...
+        (
+            paragraph(PALE_RUN, f'<w:pStyle w:val="Dark"/>{TITLE}'),
+            {"styles": style("paragraph", "Dark", f"<w:rPr>{DARK}</w:rPr>")},
+        ),
+        # ... or one that is no number.
+        (paragraph(PALE_RUN, fill("black")), {}),
+        (paragraph(run("SEEN", WHITE + fill("black"))), {}),
+        # Letters that are taller than their line lie on the bar before it.
+        (BAR + paragraph(PALE_RUN, LOW), {}),
+        (BAR + paragraph(run("SEEN", WHITE + '<w:position w:val="24"/>')), {}),
+    ],
+)
+def test_white_letters_are_read_where_nobody_tells_what_lies_under_them(body, parts):
+    doc = read(word(paragraph("Yards") + body, **({"styles": STYLES} | parts)))
+    assert "SEEN" in doc.content and "hidden_content" not in doc.metadata
+
+
 def test_white_letters_over_a_picture_of_the_head_are_read(tmp_path):
     path = tmp_path / "a.docx"
     head = {"h1": ("header", paragraph(ANCHOR.format(0)))}
     docx(path, PALE + sect(("header", "default", "h1"), last=True), head)
+    assert "SEEN" in doctwill.load(path).content
+
+
+def test_white_letters_that_begin_on_the_head_are_read(tmp_path):
+    path = tmp_path / "a.docx"
+    head = {"h1": ("header", paragraph("Hall", DARK))}
+    margin = '<w:pgMar w:top="-900" w:right="900" w:bottom="900" w:left="900" w:header="700"/>'
+    end = sect(("header", "default", "h1"), last=True).replace("</w:sectPr>", f"{margin}</w:sectPr>")
+    docx(path, PALE + end, head)
     assert "SEEN" in doctwill.load(path).content
