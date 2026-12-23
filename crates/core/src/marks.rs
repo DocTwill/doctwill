@@ -329,7 +329,8 @@ impl Page<'_> {
             b'+' => run == 1 && apart,
             b'_' => alone(3),
             b'=' => !first && rest.is_empty(),
-            b'-' if alone(3) || rest.is_empty() => true,
+            // Words can stand in a line that somebody drew: `- - - cut here - - -`.
+            b'-' if alone(3) || rest.is_empty() || text.starts_with("- - -") => true,
             b'-' if !first && columns_of_a_table(text) => true,
             b'-' if run == 1 && apart && !inside && !amount(rest) => {
                 self.item(at + 1..line.end);
@@ -1472,6 +1473,7 @@ mod tests {
             ("2. # of units", r"2. \# of units"),
             ("- > 65 years", r"- \> 65 years"),
             ("- - x", r"- \- x"),
+            ("- - - cut here - - -", r"\- - - cut here - - -"),
             ("3.      a figure", "3. a figure"),
             ("Total\n=====", "Total\n\\====="),
             ("Total\n---", "Total\n\\---"),

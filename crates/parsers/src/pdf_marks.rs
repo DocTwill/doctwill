@@ -553,7 +553,8 @@ impl<'p> Page<'p> {
         let mark = line.trim_start_matches('*');
         let stars = line.len() - mark.len();
         let words = mark.trim_start_matches(' ').strip_prefix("- ")?;
-        let ours = listed || !self.hyphens.has(words);
+        // `- - - cut here - - -` is a line that somebody drew.
+        let ours = !words.starts_with("- -") && (listed || !self.hyphens.has(words));
         (ours && (stars == 0 || !self.stars.has(words))).then_some(stars..line.len() - words.len())
     }
 
@@ -1495,6 +1496,8 @@ mod tests {
         }
         assert_eq!(read(&["___________"], "___________"), "\\___________");
         assert_eq!(read(&["1986. A year"], "1986. A year"), "1986\\. A year");
+        let line = "- ".repeat(40) + "cut here";
+        assert_eq!(read(&[&line], &line), format!("\\{line}"));
         // Links and tags that the page itself shows.
         assert_eq!(
             read(
