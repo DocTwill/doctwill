@@ -431,7 +431,8 @@ impl FontInfo {
         }
     }
 
-    /// The glyphs that viewers may take for a code of a simple font (9.6.6.4). No
+    /// The glyphs that viewers may take for a code of a simple font (9.6.6.4). A code
+    /// without any gets glyph 0, as in a composite font, and that is often a box. No
     /// answer where nothing tells them.
     fn simple_glyphs(&self, byte: u8) -> Option<impl Iterator<Item = u16> + '_> {
         let data = self.embedded_font_data.as_deref()?;
@@ -482,7 +483,9 @@ impl FontInfo {
         let number = program.filter(|_| count == 0).map(|_| u16::from(byte));
         let found = by_code.map(|glyph| glyph.0).chain(named).chain(number);
         let found = by_name.flatten().into_iter().chain(found);
-        Some(found.filter(|glyph| *glyph != 0))
+        let mut found = found.filter(|glyph| *glyph != 0).peekable();
+        let missing = found.peek().is_none().then_some(0);
+        Some(found.chain(missing))
     }
 
     /// The first glyph of a TrueType program with the name of each code.

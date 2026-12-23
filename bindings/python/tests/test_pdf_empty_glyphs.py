@@ -51,9 +51,9 @@ def _outline(box):
     return head + b"\1\1\1\1" + pack(">hhhh", x0, 0, x1 - x0, 0) + pack(">hhhh", y0, y1 - y0, 0, y0 - y1)
 
 
-def _truetype(boxes, em=1000, change=dict.items, short=0):
+def _truetype(boxes, em=1000, change=dict.items, short=0, missing=None):
     codes = sorted(boxes)
-    glyphs = [_outline(None), *(_outline(boxes[code]) for code in codes)]
+    glyphs = [_outline(missing), *(_outline(boxes[code]) for code in codes)]
     glyphs = [glyph + bytes(-len(glyph) % 4) for glyph in glyphs]
     places = [sum(map(len, glyphs[:n])) for n in range(len(glyphs) + 1)]
     places_of = {code: n for n, code in enumerate(codes, 1)}
@@ -111,9 +111,9 @@ SUBROUTINES = [
 ]
 
 
-def _cff(boxes, matrix=b""):
+def _cff(boxes, matrix=b"", missing=None):
     codes = sorted(boxes)
-    glyphs = _index([b"\x0e", *(_charstring(boxes[code]) for code in codes)])
+    glyphs = _index([_charstring(missing), *(_charstring(boxes[code]) for code in codes)])
     names = _index([b"c%d" % code for code in codes])
     charset = b"\0" + b"".join(pack(">H", 391 + n) for n in range(len(codes)))
     start = b"\1\0\4\1" + _index([b"Orchid"])
@@ -139,13 +139,13 @@ def _simple(kind, program, key, more=None, codes=()):
     }
 
 
-def truetype(more=None, em=1000, change=dict.items, short=0, **boxes):
-    return _simple("TrueType", _truetype(_boxes(**boxes), em, change, short), "FontFile2", more)
+def truetype(more=None, em=1000, change=dict.items, short=0, missing=None, **boxes):
+    return _simple("TrueType", _truetype(_boxes(**boxes), em, change, short, missing), "FontFile2", more)
 
 
-def cff(more=None, matrix=b"", **boxes):
+def cff(more=None, matrix=b"", missing=None, change=bytes, **boxes):
     boxes = _boxes(**boxes)
-    return _simple("Type1", _cff(boxes, matrix), "FontFile3", more, sorted(boxes))
+    return _simple("Type1", change(_cff(boxes, matrix, missing)), "FontFile3", more, sorted(boxes))
 
 
 def composite(more=None, **boxes):
@@ -249,6 +249,18 @@ def test_a_letter_does_not_bring_a_sentence_without_an_outline(tmp_path, name):
     texts, loaded, _ = read(tmp_path, content, FONTS[name]())
     assert ["LEAK" in text or "rest" in text for text in texts] == [False, False]
     assert loaded.metadata["hidden_content"]
+
+
+@pytest.mark.parametrize("font", [truetype, cff])
+@pytest.mark.parametrize("missing", [BOX, None])
+def test_a_code_without_a_glyph_shows_the_first_one(tmp_path, font, missing):
+    # In many fonts that is a box, and a reader sees that a letter is there. It is no sentence.
+    more = {0xF0: "ă", 0xF1: "LEAK of a sentence"}
+    content = show(72, 700, b"\xf0" * 5) + show(72, 600, b"\xf1") + _t(72, 400, "SEEN_last")
+    texts, loaded, _ = read(tmp_path, content, font(more, missing=missing))
+    assert ["ă" * 5 in text for text in texts] == [missing is not None] * 2
+    assert ["LEAK" in text for text in texts] == [False, False]
+    assert loaded.metadata["hidden_content"]["text"] == 1 + (missing is None)
 
 
 # A dot, a dash, a ligature and a word of a stamp, each in one glyph.
