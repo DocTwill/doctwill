@@ -1,7 +1,9 @@
 //! HTML as Markdown blocks. Tables leave the converter as numbered slots and
 //! come back through the shared grid renderer.
 use super::{
-    Node, Plan, citations, elements, lists,
+    Node, Plan, citations, elements,
+    lifted::Lifted,
+    lists,
     unseen::{self, Unseen},
     xhtml,
 };
@@ -214,7 +216,7 @@ impl Reader {
     fn build(limits: Limits, written: Option<Written>) -> Self {
         let tables = Arc::new(Mutex::new((0, Vec::new())));
         let pictures = Arc::new(AtomicUsize::new(0));
-        let converter = converter(limits, &tables, &pictures, &written, &[]);
+        let converter = converter(limits, &tables, &pictures, &written, &[], &[]);
         Self {
             converter,
             limits,
@@ -238,6 +240,8 @@ impl Reader {
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));
         let _page = unseen.enter();
+        let mut lifted = Lifted::find(&tree.root(), &text);
+        let _lifts = lifted.enter();
         walk(tree.root(), |node| match &mut links {
             Some(links) => links.visit(node, limits.max_blocks),
             None => Ok(()),
@@ -253,7 +257,7 @@ impl Reader {
         self.lock()?.0 = *left;
         self.pictures.store(0, Ordering::Relaxed);
         let skipping;
-        let converter = if unseen.tags.is_empty() {
+        let converter = if unseen.tags.is_empty() && lifted.tags.is_empty() {
             &self.converter
         } else {
             skipping = converter(
@@ -261,6 +265,7 @@ impl Reader {
                 &self.tables,
                 &self.pictures,
                 &self.written,
+                &lifted.tags,
                 &unseen.tags,
             );
             &skipping
@@ -374,13 +379,14 @@ fn stated(head: &htmd::node::Node) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The converter of a reader, which passes over the elements of the tags `skipped` that nothing on
-/// the page being read can show.
+/// The converter of a reader, which raises and lowers the text of elements of the tags `lifted`, and
+/// passes over those of the tags `skipped` that nothing on the page being read can show.
 fn converter(
     limits: Limits,
     tables: &Arc<Mutex<Tables>>,
     pictures: &Arc<AtomicUsize>,
     written: &Option<Written>,
+    lifted: &[&'static str],
     skipped: &[String],
 ) -> HtmlToMarkdown {
     let store = tables.clone();
@@ -444,6 +450,9 @@ fn converter(
             ],
             move |handlers: &dyn Handlers, el: &Element| wrapper(&found, handlers, el),
         );
+    }
+    if !lifted.is_empty() {
+        builder = builder.add_handler(lifted.to_vec(), elements::lift);
     }
     if !skipped.is_empty() {
         // What nothing on the page can show is passed over, whatever its tag.
