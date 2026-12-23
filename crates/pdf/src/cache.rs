@@ -188,8 +188,8 @@ mod tests {
             crate::document::tree_tests::from_objects(&["<</Type/Catalog>>".into(), font.into()]);
         let resources = |name: &str| {
             let font = Object::Reference(ObjectRef::new(2, 0));
-            let fonts = Object::Dictionary(HashMap::from([(name.to_owned(), font)]));
-            Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]))
+            let fonts = Object::Dictionary([(name.to_owned(), font)].into());
+            Object::Dictionary([("Font".to_owned(), fonts)].into())
         };
         let loaded = std::thread::scope(|scope| {
             let read = |name| {

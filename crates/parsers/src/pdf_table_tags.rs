@@ -4,11 +4,9 @@
 //! element (ISO 32000-1, 14.7.4.4), so a large structure tree is never walked.
 use doctwill_pdf::{
     PdfDocument,
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
 use std::collections::{HashMap, HashSet};
-
-type Dict = HashMap<String, Object>;
 
 /// Entries of the parent tree and of its lists that one document may read
 /// here. In a damaged file every page can name the same long list.

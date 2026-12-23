@@ -3,6 +3,7 @@
 
 use crate::error::{Error, Result};
 use std::borrow::Cow;
+use std::collections::{hash_map, HashMap};
 use std::sync::Arc;
 
 /// PDF object representation.
@@ -24,16 +25,86 @@ pub enum Object {
     /// Array of objects
     Array(Vec<Object>),
     /// Dictionary (key-value pairs)
-    Dictionary(std::collections::HashMap<String, Object>),
+    Dictionary(Dict),
     /// Stream (dictionary + data)
     Stream {
         /// Stream dictionary
-        dict: std::collections::HashMap<String, Object>,
+        dict: Dict,
         /// Stream data
         data: bytes::Bytes,
     },
     /// Indirect object reference
     Reference(ObjectRef),
+}
+
+/// Modified by DocTwill: the entries of a dictionary. Every object is handed
+/// out as a copy, and thousands of pages and forms can name one list of
+/// thousands of fonts and forms (ISO 32000-1, 7.8.3), or take it from the node
+/// above them. So copies share their entries until one is changed.
+#[derive(Clone, Default, PartialEq)]
+pub struct Dict(Arc<HashMap<String, Object>>);
+
+impl Dict {
+    /// Whether both are copies of one dictionary that nobody has changed.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Dict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for Dict {
+    type Target = HashMap<String, Object>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Dict {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<HashMap<String, Object>> for Dict {
+    fn from(entries: HashMap<String, Object>) -> Self {
+        Self(Arc::new(entries))
+    }
+}
+
+impl<const N: usize> From<[(String, Object); N]> for Dict {
+    fn from(entries: [(String, Object); N]) -> Self {
+        HashMap::from(entries).into()
+    }
+}
+
+impl FromIterator<(String, Object)> for Dict {
+    fn from_iter<T: IntoIterator<Item = (String, Object)>>(entries: T) -> Self {
+        HashMap::from_iter(entries).into()
+    }
+}
+
+impl IntoIterator for Dict {
+    type Item = (String, Object);
+    type IntoIter = hash_map::IntoIter<String, Object>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Dict {
+    type Item = (&'a String, &'a Object);
+    type IntoIter = hash_map::Iter<'a, String, Object>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
 }
 
 /// Reference to an indirect object.
@@ -162,6 +233,14 @@ impl Object {
         match self {
             Object::Dictionary(d) => Some(d),
             Object::Stream { dict, .. } => Some(dict),
+            _ => None,
+        }
+    }
+
+    /// Modified by DocTwill: the same to keep them, which copies nothing.
+    pub fn entries(&self) -> Option<&Dict> {
+        match self {
+            Object::Dictionary(entries) | Object::Stream { dict: entries, .. } => Some(entries),
             _ => None,
         }
     }

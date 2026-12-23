@@ -8,13 +8,13 @@ use super::{
 use crate::{
     decoders::{self, StreamDecoder},
     error::{Error, Result},
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
     PdfDocument,
 };
 use image::{DynamicImage, GrayImage, Rgb, RgbImage};
 use std::collections::HashMap;
 
-type Dict = HashMap<String, Object>;
+type Entries = HashMap<String, Object>;
 
 fn invalid() -> Error {
     Error::Image("invalid or unsupported PDF image or mask".into())
@@ -99,7 +99,7 @@ impl Plane {
         }
         let mut bytes = doc.decode_stream_with_encryption(
             &Object::Stream {
-                dict: Dict::new(),
+                dict: Dict::default(),
                 data,
             },
             id,
@@ -280,7 +280,7 @@ impl Plane {
         self.dict.remove("Filter");
         if let Some(id) = self.id.filter(|_| doc.is_encrypted()) {
             let encrypted = Object::Stream {
-                dict: Dict::new(),
+                dict: Dict::default(),
                 data: std::mem::take(&mut self.data),
             };
             self.data = doc.decode_stream_with_encryption(&encrypted, id)?.into();
@@ -522,7 +522,7 @@ pub(crate) fn soft_mask(
     doc: &PdfDocument,
     mask: Object,
     id: Option<ObjectRef>,
-    spaces: &Dict,
+    spaces: &Entries,
 ) -> Result<GrayImage> {
     let limit = Budget {
         pixels: decoders::SCAN_PIXELS,
@@ -555,7 +555,7 @@ impl Plane {
         }
     }
 
-    fn space(&mut self, doc: &PdfDocument, spaces: &Dict) -> Result<ColorSpace> {
+    fn space(&mut self, doc: &PdfDocument, spaces: &Entries) -> Result<ColorSpace> {
         if self.stencil {
             self.dict
                 .insert("ColorSpace".into(), Object::Name("DeviceGray".into()));
@@ -872,7 +872,7 @@ impl Plane {
     fn alpha(
         mut self,
         doc: &PdfDocument,
-        spaces: &Dict,
+        spaces: &Entries,
         limit: Budget,
     ) -> Result<(GrayImage, Option<Vec<f32>>)> {
         self.dict

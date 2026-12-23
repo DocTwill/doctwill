@@ -79,7 +79,7 @@ impl<'a> Untagged<'a> {
             root.remove(TREE);
             root.remove("MarkInfo");
             let mut update = Update::new(self.pdf)?;
-            update.replace(id, &Object::Dictionary(root));
+            update.replace(id, &Object::Dictionary(root.into()));
             let mut copy = update.open(self.pages)?;
             // Only the catalog's structure entries differ. Use the original
             // page positions to avoid scanning the entire copy for headers.

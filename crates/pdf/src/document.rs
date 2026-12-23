@@ -1741,7 +1741,7 @@ impl PdfDocument {
         // Get trailer dictionary
         let trailer = if let Some(trailer_dict) = xref.trailer() {
             // XRef stream: trailer is already in the xref table
-            Object::Dictionary(trailer_dict.clone())
+            Object::Dictionary(trailer_dict.clone().into())
         } else {
             // Traditional xref: parse trailer separately
             reader.seek(SeekFrom::Start(xref_offset))?;
@@ -1858,7 +1858,7 @@ impl PdfDocument {
                     }
                 }
             }
-            Object::Dictionary(resolved_dict)
+            Object::Dictionary(resolved_dict.into())
         } else {
             encrypt_obj
         };
@@ -2731,7 +2731,7 @@ impl PdfDocument {
                     let resolved_value = self.resolve_references(value, max_depth - 1)?;
                     resolved_dict.insert(key.clone(), resolved_value);
                 }
-                Ok(Object::Dictionary(resolved_dict))
+                Ok(Object::Dictionary(resolved_dict.into()))
             }
 
             Object::Array(arr) => {
@@ -4817,7 +4817,7 @@ impl PdfDocument {
                 }
                 self.page_cache
                     .lock_or_recover()
-                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict)));
+                    .insert(*page_index, Arc::new(Object::Dictionary(page_dict.into())));
                 *page_index += 1;
             }
             "Pages" => {
@@ -5113,7 +5113,7 @@ impl PdfDocument {
                         }
                     }
 
-                    Ok(Object::Dictionary(page_dict))
+                    Ok(Object::Dictionary(page_dict.into()))
                 } else {
                     *current_index += 1;
                     Err(Error::InvalidPdf(format!(
@@ -16464,7 +16464,7 @@ impl PdfDocument {
                 Some(rr) => self.load_object(rr)?,
                 None => r.clone(),
             },
-            None => Object::Dictionary(std::collections::HashMap::new()),
+            None => Object::Dictionary(Default::default()),
         };
         Ok(resources)
     }
@@ -17998,7 +17998,7 @@ impl PdfDocument {
         let resources = page_dict
             .get("Resources")
             .cloned()
-            .unwrap_or(Object::Dictionary(std::collections::HashMap::new()));
+            .unwrap_or(Object::Dictionary(Default::default()));
 
         // If it's a reference, resolve it
         if let Some(ref_val) = resources.as_reference() {
@@ -21151,7 +21151,7 @@ pub(crate) mod tree_tests {
     }
 
     fn first_font(doc: &PdfDocument, fonts: Object) -> Arc<crate::fonts::FontInfo> {
-        let resources = Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]));
+        let resources = Object::Dictionary([("Font".to_owned(), fonts)].into());
         let mut reader = crate::extractors::TextExtractor::new();
         doc.load_fonts(&resources, &mut reader).unwrap();
         let fonts = reader.font_list();
@@ -21171,7 +21171,7 @@ pub(crate) mod tree_tests {
         objects.extend((1..=OTHERS).map(direct));
         let doc = from_objects(&objects);
         let id = |id: usize| Object::Reference(ObjectRef::new(id as u32, 0));
-        let shared = |i| Object::Dictionary(HashMap::from([("F".to_owned(), id(2 + i))]));
+        let shared = |i| Object::Dictionary([("F".to_owned(), id(2 + i))].into());
         let own = |i| id(4 + OTHERS + i);
         let used = first_font(&doc, shared(0));
         for i in 2..2 + OTHERS {
@@ -21202,10 +21202,7 @@ pub(crate) mod tree_tests {
         ]);
         let fonts = [2, 3, 4].map(|id| {
             let font = Object::Reference(ObjectRef::new(id, 0));
-            first_font(
-                &doc,
-                Object::Dictionary(HashMap::from([("F".into(), font)])),
-            )
+            first_font(&doc, Object::Dictionary([("F".into(), font)].into()))
         });
         let texts = fonts.each_ref().map(|font| font.char_to_unicode(0xE9));
         assert_eq!(
@@ -22204,7 +22201,7 @@ mod header_pass_tests {
         // Simulate a tag-only update and a separate change to the page tree.
         let catalog = ObjectRef::new(1, 0);
         let mut root = source.catalog().unwrap().as_dict().unwrap().clone();
-        root.insert("MarkInfo".into(), Object::Dictionary(HashMap::new()));
+        root.insert("MarkInfo".into(), Object::Dictionary(Default::default()));
         root.insert(
             "StructTreeRoot".into(),
             Object::Reference(ObjectRef::new(11, 0)),
@@ -22212,7 +22209,7 @@ mod header_pass_tests {
         source
             .object_cache
             .lock_or_recover()
-            .insert(catalog, Object::Dictionary(root));
+            .insert(catalog, Object::Dictionary(root.into()));
         source.reuse_header_spans();
         source.extract_spans(0).unwrap();
         copy.reuse_running_headers_from(&source);

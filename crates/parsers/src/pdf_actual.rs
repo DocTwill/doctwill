@@ -323,7 +323,7 @@ impl<'p> Search<'p> {
             update.replace(
                 id,
                 &Object::Stream {
-                    dict,
+                    dict: dict.into(),
                     data: data.into(),
                 },
             );

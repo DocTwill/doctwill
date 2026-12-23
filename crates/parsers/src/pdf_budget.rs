@@ -13,7 +13,7 @@ use doctwill_pdf::{
     content::{Operator, parse_content_stream_images_only},
     decoders::{FlateDecoder, StreamDecoder},
     extractors::text::{ANY_PAGE, FORM_WORK, FORMS},
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,7 +94,7 @@ impl Cost {
     }
 }
 
-type Names = HashMap<String, Object>;
+type Names = Dict;
 
 /// Resources on a form replace those of its caller. If missing, Do uses
 /// the caller's dictionary, which can give the same name another meaning.
@@ -547,7 +547,7 @@ fn walk(
         exact,
         text,
     };
-    let cost = walk.cost((data, own), page, None, &Names::new(), 0)?;
+    let cost = walk.cost((data, own), page, None, &Names::default(), 0)?;
     Ok((cost, walk.actual))
 }
 
@@ -665,7 +665,7 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<(Action, usize)>
         }
         resources.insert("XObject".into(), Object::Dictionary(items.clone()));
         let replacement = Object::Dictionary(resources.clone());
-        let mut owner = Names::new();
+        let mut owner = Names::default();
         owner.insert("Resources".into(), replacement.clone());
         let owner = Object::Dictionary(owner);
         if let Ok((cost, _)) = measure(update, &owner, (&data, base), false)
@@ -714,7 +714,7 @@ pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef
         entry
             .entry("MediaBox".into())
             .or_insert_with(|| Object::Array([0, 0, 612, 792].map(Object::Integer).to_vec()));
-        ids.push(update.add(&Object::Dictionary(entry)));
+        ids.push(update.add(&Object::Dictionary(entry.into())));
     }
     let kids = ids.iter().copied().map(Object::Reference).collect();
     let tree = Names::from([
@@ -821,7 +821,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             Action::Skip(why) => {
                 page.remove("Contents");
                 page.remove("Annots");
-                page.insert("Resources".into(), Object::Dictionary(Names::new()));
+                page.insert("Resources".into(), Object::Dictionary(Names::default()));
                 skipped.push((index, why));
             }
             Action::Forms(resources) => {
@@ -834,7 +834,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             }
             Action::Paths(data) => {
                 let stream = Object::Stream {
-                    dict: Names::new(),
+                    dict: Names::default(),
                     data: data.into(),
                 };
                 page.insert("Contents".into(), Object::Reference(update.add(&stream)));
@@ -842,7 +842,7 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             }
             _ => unreachable!(),
         }
-        update.replace(id, &Object::Dictionary(page));
+        update.replace(id, &Object::Dictionary(page.into()));
     }
     let copy = update.open(pages).ok_or_else(failed)?;
     for &(index, _) in &skipped {

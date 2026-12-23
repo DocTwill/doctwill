@@ -547,7 +547,7 @@ impl Names {
             let own = |name: &str| Some((name.to_owned(), all.as_dict()?.get(name)?.clone()));
             let own = list.as_name().and_then(own).into_iter().collect();
             let own = HashMap::from([("Properties".to_owned(), Object::Dictionary(own))]);
-            let resources = &Object::Dictionary(own);
+            let resources = &Object::Dictionary(own.into());
             let resources = Some(resources);
             let dict = resolve_bdc_properties(&list, resources, Some(doc)).unwrap_or_default();
             let off = doc.default_off();

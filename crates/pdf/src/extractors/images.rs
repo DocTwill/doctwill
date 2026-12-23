@@ -2966,7 +2966,7 @@ pub(crate) fn image_handle_from_inline<'doc>(
         .any(|key| stream_dict.contains_key(*key));
     let compressed_bytes = bytes::Bytes::from(data);
     let stream_object = Object::Stream {
-        dict: stream_dict,
+        dict: stream_dict.into(),
         data: compressed_bytes.clone(),
     };
 
