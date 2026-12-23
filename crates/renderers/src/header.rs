@@ -997,7 +997,12 @@ impl<'a> Lines<'a> {
         };
         let below = &self.cells[rows.end..];
         if rows.len() == 1 && !below.is_empty() && below.iter().all(line) {
-            return false;
+            // Three names or more above one short line, such as `No entries`, are those of an empty table.
+            let names = self.own(rows.start);
+            let entries = below.len() > 1 || longer(self.text(&below[0][0]), NAME);
+            if names.len() < 3 || entries || names.iter().any(|name| name.kind != Shown::Text) {
+                return false;
+            }
         }
         let last = rows.end == self.cells.len() && rows.end < SAMPLE;
         self.count_below(rows.end).is_some()

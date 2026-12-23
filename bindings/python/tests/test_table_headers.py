@@ -817,6 +817,20 @@ def test_a_long_text_above_figures_is_their_name(tmp_path):
     assert of_merged(tmp_path, [names, ["61", "The plate was cold."]])[1] == []
 
 
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([["Kind", "Ending", "Description"], [("No kinds were registered this year.", 3, 1)]], [1]),
+        # Two texts above one line are a layout, a sum with its source is no name, and neither is a long text.
+        ([["Copyright 2021", "Rewards"], [("Leave the list", 2, 1)]], []),
+        ([["Total", "8", "18"], [("Source: the harbour office", 3, 1)]], []),
+        ([["Home", "News", "Contact"], [("The ferry leaves at noon. " * 12, 3, 1)]], []),
+    ],
+)
+def test_a_table_without_entries_keeps_its_names(tmp_path, rows, header):
+    assert of_merged(tmp_path, [bold(*rows[0]), rows[1]])[1] == header
+
+
 JOB = [["Project:", "Timetable for the ferry"], ["Task:", "Drawings"], ["Tools:", "Ruler, pencil"]]
 
 
