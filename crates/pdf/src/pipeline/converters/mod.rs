@@ -14,6 +14,7 @@ mod lists;
 mod markdown;
 mod marks;
 mod paragraphs;
+mod programs;
 mod register;
 mod sections;
 mod tagged;
@@ -1055,7 +1056,8 @@ pub(crate) fn merge_key_value_pairs(text: &str) -> String {
             return false;
         }
         // Must not itself be a value-only line
-        if is_value_line(line) {
+        // Modified by DocTwill: nor a longer row of numbers, which names nothing.
+        if is_value_line(line) || !trimmed.contains(char::is_alphabetic) {
             return false;
         }
         // Last non-whitespace character should be alphanumeric or ')' or ':'
