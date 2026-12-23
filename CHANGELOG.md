@@ -1,5 +1,127 @@
 # Changelog
 
+## 0.4.0 (23 December 2026)
+
+New are headings within slides, workbooks of Gnumeric, SYLK and DIF, and the lists and tables of Word 6 and 95. PDFs give more of their tables, forms, columns and titles as the page shows them. Some repairs concern text that nobody should see, so **please update, and rebuild an existing index**.
+
+### What to update for
+
+- **Hidden text of web pages and mails** came out when it stood in two or more equal elements side by side, such as two `<span style="display:none">` one after the other. It stays out now.
+- **Columns that only the usual width of a sheet hides stay hidden** (XLSX, XLSM, XLS). Where a sheet gives the width 0 to every column without an entry of its own, 0.3.3 told the text of these columns.
+- **Passwords inside messages and formulas of macros stay out,** also behind short words such as PIN: `MsgBox "PIN: 4711"` is told as "shows a message". A Power BI parameter named `Kennwort`, `비밀번호` or `dbPw` no longer shows its value, and neither does a description such as `pw = 'x7Kq'`.
+- **White words on white paper stay out of DOC text,** as in DOCX files since 0.3.3, and `hidden_content` counts them. White words on a fill, in a table cell or on a coloured page are still read.
+
+### Old and new formats
+
+- **Gnumeric, SYLK and DIF workbooks** (`.gnumeric`, `.slk`, `.dif`, also when named `.xls`) are read by `load()`, `ingest()` and `read_workbook()`, with number formats, notes, merged cells and hidden parts. A price of 0.5 in the format `0.00` gives `0.50`.
+- **Lists of Word 6 and 95 files** have their numbers and bullets, and numbered headings have their numbers: `# 1. Safety`, `1. drill`, `- bolts`. Their tables have the columns that a person sees: `| Bolt | 10 | 0.20 |`, where 0.3.3 could make seven columns of three.
+- **Workbooks of Excel 2** show their cells as their formats say, `11-Aug-87` and `1,234.50`, where `load()` gave `32000` and `1234.5`. XLS files that say they have no texts, and have them, keep them. A value that is no number shows as `#NUM!`, as in Excel.
+- RTF files show the words of buttons and equations, `^{kan}_{word}` for a word with its reading above it. DOC files written by LibreOffice keep the text of a box in the page header. ODT files show letters of Wingdings and other symbol fonts as the signs of the page: `☎ 2237`.
+
+### PDF: text
+
+- **The columns of a page are read one after the other on more pages:** where paragraphs of both columns happen to start side by side, in German text, below a title that stands over two columns, and where the tags of a file tear the sentences of both. Cards in rows are read row by row, and a text beside the first point of a list comes with that point.
+- **Hebrew, Arabic and Persian pages with three or more columns** are read one column after the other, from the right.
+- **PDFs in fonts older than Unicode give readable text:** Kruti Dev, Walkman Chanakya and AARitu (Hindi), SutonnyMJ (Bengali), CirTimes (Serbian), LitNusx (Georgian) and Arial Armenian. `fgUnh` is now `हिन्दी`, `Op{tina` is `Општина`. For other such fonts a warning names the font whose text stays in codes.
+- **Signs of Wingdings, Webdings, Symbol and Zapf Dingbats are read by the place of their glyph** where the file lists no characters for them or wrong ones: `the first shelf → the second`, where 0.3.3 gave `↓`. Empty boxes of these fonts come too, `- □ Individual`.
+- **A damaged file whose table of objects is lost keeps its letters.** 0.3.3 could give codes instead, without a warning. Text in a font that is missing or broken stays out, and the warning names the font and counts the glyphs.
+- **Text in typewriter letters is text.** A typed letter is no longer one code block; its paragraphs stand apart, and its titles can be headings. A program keeps its block, and each of its lines stays a line.
+- A sentence is torn less often on pages with tables, and a foot note comes behind the paragraph that refers to it. Two lists beside each other, each below its own title, stay two.
+- Whole numbers stand apart from the fraction behind them, `19 1/2x39 inches`. A small index is read at its letter, `BOD<sub>5</sub>`, and the number of a note is marked as raised also before a wide space.
+- Hindi, Punjabi and Thai words are torn less often at a vowel sign or tone mark.
+- Tags count on pages with large drawings too, so a tagged title there is a heading. A page that a program puts into one single tag is read by where its text stands.
+
+### PDF: headings, contents and page furniture
+
+- **Titles that look like the text are headings where the bookmarks of a PDF name them,** with the level of their bookmark, or where its table of contents names them with their page.
+- **`ingest()` takes the highest heading at the top of page 1 as the title of a PDF,** no longer the first one, which is often the name of a journal or a firm. A PDF without a heading there has the short lines at its top as its title.
+- **The clauses of a contract are text,** also where the file gives each of them the tag of a heading. A date, an address or an amount below a title stays out of it.
+- Labels such as `ITEM 1A.`, `Table 4` or `Annex B` stand before their titles in contents, also where the page paints all labels first. Each entry has the box of its own line in `metadata["block_boxes"]`.
+- **A line printed up the side of every sheet, or across it, is in the text once,** and so are a chapter's title in larger letters, the line that a browser prints with the time, and the running line of each part. Page numbers right below a text that ends early leave it. `page_furniture` holds the other copies.
+
+### PDF: tables and forms
+
+- **Links in the cells of tables keep their addresses:** `[Download](https://example.org/2.pdf)`, where 0.3.3 gave `Download`.
+- **More tagged PDFs give their tables back.** Many programs tag the fields of a table as paragraphs, and a row came out as text.
+- **A label in the middle of its rows covers them:** `<td rowspan="3">Harbour</td>` beside Ribbon, Saddle and Falcon. Names of groups stay in a table whose sides are not drawn.
+- **A table that came out as two, the second without names, is one,** and a row of names or years below a table begins the next one.
+- **Amounts that are painted in one piece stand in cells of their own, each with its sign:** `| $ (59) | $ (157) | $ 205 |`, where 0.3.3 gave `| $ (59) $ (157) $ | | 205 |`. A sum without a label is a row of its own. `512 × 128 × 1` stays in one cell.
+- **Boxes of a form are read however a page draws them:** as four single lines, a painted border, a black frame or a white square on a colour, and as letters of the form's own font. `☐ Cats ☒ Dogs`, where 0.3.3 gave `Cats Dogs`. An unreadable sign beside an empty box no longer ticks it.
+- **Each label of a form stands with its own value** on pages that also have a table, where the file holds all labels first and the values after them: `| Telephone: | 020 7382 9026 |`.
+
+### Tables in every format
+
+- **Names of columns are found in more tables:** above a row that counts the columns, `1 | 2 | 3 | 4`, as official forms have it; with `(1) | (2) | (3)` above them, as in papers; where they count up themselves, such as half hours, `I | II | III` or `01 | 02 | 03`; and where a name goes on in a second row, `No. of / the list`. The days of a month are no longer taken for names.
+- **Groups of columns keep their names** where a number stands in their line or is their name, and where an empty row follows them: `Boats Sign | Boats Set | 1250 Price | Ropes Sign`.
+- Passages keep the lines of a merged cell apart with `<br>`, as those of other cells.
+- **HTML and XML from `convert()` hold a table that stands in a cell inside this cell,** up to 32 deep. Markdown and text have it behind the outer table, as before.
+- Up to three short lines can stand between a title and its table, and a title below its table stays with the table that it touches (Word, RTF, OpenDocument, web, mail and Markdown).
+
+### Slides
+
+- **Headings within a slide** (PPTX, PPT): a poster or a slide of several parts gives a heading for each part, right above its text. Passages begin at these headings.
+- **Tables without lines are read by columns:** where boxes stand in rows below a row of headings, each heading has the boxes of its column below it.
+- Titles of PPT slides have level 2, `## Results`, as those of PPTX and ODP. A title on two lines in letters of two sizes is one title.
+- White words of drawings on dark PPT slides are read. A picture that a PPT file shows on 200 slides is read once.
+
+### Word, RTF and OpenDocument text
+
+- **DOC: headings in a style of the author's own are found** if the style is bold, in capitals, larger or underlined, as in DOCX files. Letters that switch off the bold or italics of their style read plain, as on the page.
+- `Article 1` above a title in larger letters is a heading too, and so is `Contents` above a table of contents whose entries are bold.
+- DOCX words in a tinted colour of the theme are read, where 0.3.3 left some out as white ones. A colour that is no colour no longer ends a Word file or a presentation with an error.
+- RTF: figures that a file only moves up or down are marked too, `10<sup>3</sup>`, `CO<sub>2</sub>`.
+
+### Spreadsheets
+
+- **The text of diagrams (SmartArt) on worksheets is read** (XLSX, XLSM), at the place of the diagram and in its own order. 0.3.3 left it out without a word.
+- **Each month of a calendar is a table of its own.** Four or more lines above values are rows of the table and no longer its title. `Soil | 1 | 2 | 3` above `Crop | wheat | oats | maize` gives the names `Soil Crop | 1 wheat | 2 oats | 3 maize`. A first column whose name stands one line above the others stays with its rows.
+- **The title of a sheet stands above the tables that it is for:** one merged over two small tables is said with both, `Part II` takes over from `Part I`, and an approval or a date in the right half of a sheet is no title of the tables further down.
+- `read_workbook()`, `read_agent()` and `read_layout()` read workbooks that write each cell as a row of its own, as `load()` does. A chart title of two lines keeps a blank between them.
+- **More macros are read:** those of large projects, of files written by other programs, and of projects that name no code page. A workbook whose list names one sheet many times is read once.
+
+### Web pages, mails and Markdown
+
+- **Web pages that raise text by a style,** as every page exported from Google Docs does, give `10<sup>3</sup> kg CO<sub>2</sub>`, where 0.3.3 gave `103 kg CO2`.
+- The plain version of a mail loses raised figures. A mail that has them only in its HTML version is read from that one.
+
+### Search and passages
+
+- **A small table and the short text beside it are one search unit.** In 0.3.3 they were two or three that all gave the same passage, so the first hits could repeat one text.
+- **A long table of contents, list of figures or index is a search unit of its own,** and its units have `contents: True`, so that a search can leave them out or rank them last. `packet["contents"]` tells where such lists stand in the passage.
+- **Search units of wide tables name their columns:** each unit lists the names once, so a question for `Shelf 17` finds the rows (XLSX, XLSM). Rows right below very long column names are found again, and two parts of a table whose search texts read alike both stay.
+- A deck of a title slide and one more slide is found by its words, no longer by its title alone.
+- **Search finds `m²` as `m2`** in every format, and spells units that East Asian fonts have in one character: `100㎡, 5㎏ at 15℃` is searched as `100m2, 5kg at 15°C`. Text, cells and excerpts keep the character. `index_text("How many m² of CO₂ filters?")` gives a question the same form.
+- Long cells with many lines are cut behind a line or a word, no longer inside a `<br>`.
+
+### Limits, damaged files and speed
+
+- **One picture beyond a limit no longer ends the reading** with `extract_images=True`. The text and the other pictures come, and a warning says: `Left out 1 picture, larger than max_pixels (32000000) allows: element 6.` The same holds for all pictures together. DOCX, PPTX and ODT files with many large pictures are read, also where these unpack to more than `max_archive_bytes`.
+- JSON files that hold their records in an object, `{"data": {"items": [...]}}`, end at a whole record beyond a limit, as other JSON files do since 0.3.3. `convert(path, to="chunks")` takes records with a field named `rows`.
+- Several kinds of damaged PDFs that ended with "internal error while reading pdf" are read. Some small files with very long lists of fonts, layers or styles took from ten seconds to minutes and take a fraction of a second.
+- A Word file whose rows leave out hundreds of columns takes a tenth of the memory. A DOC paragraph whose letters change their look 100,000 times is read in 0.04 s instead of 3.8.
+
+### Compatibility
+
+- **Rebuild your index.** Passages and search units change in PDFs, slide decks, workbooks and DOC files, in web pages and mails with raised or hidden text, and in every file that holds `²`, `₂`, `㎡` or `℃`. Indexes of workbooks with macros and of Power BI files that an earlier version made may hold a password.
+- Code that looks for lines with a single `#` in the text of a PPT file has to change: titles of slides have two.
+- `load()` no longer raises `LimitError` for pictures beyond a limit and for JSON with its records in an object. Look at `warnings` and `metadata["incomplete"]` instead. A file that is a picture itself still raises it.
+- In `convert.xsd` the cell of a table can hold tables and paragraphs.
+- A Gnumeric file holds no results of its formulas. `read_workbook()` lists them in `uncached_formulas`; save the workbook as XLSX to get the numbers.
+- A raised `[1]` in the name of a column is `Revenue^[1]`, where 0.3.3 wrote `Revenue^([1])`.
+
+### Worse than in 0.3.3, and known limits
+
+- **Search texts of workbooks are longer,** because each unit names its columns: Whoever pays for embeddings by the word pays that much more.
+- Over many files, a search by vectors finds a small table or the short text beside it slightly less often, because both share one vector. The slides of a short deck, or a short text beside a long one, can have the same excerpt, so the first hits can show a text twice. Take the next hit then.
+- PDF headings: the name of a person that has a bookmark is a heading now. `ingest()` can take another line at the top of page 1 for the title if it has larger letters. A title between clauses that all have one tag can go with them.
+- PDF tables: an index or a menu can come out as a table of two columns. A small table of two columns of text right above another table can come out as paragraphs, and two tables below each other can become one if the second has no bold names. In the new tables of tagged PDFs a link is plain text.
+- PDF order: on a few pages a caption, a label of a picture or a short column moves to a wrong place, and two articles of a newspaper can come in turns.
+- PDF text: a listing with few of the signs that programs have, such as an SQL query of three lines, is no code block any more. A small number beside a title, as that of a step, can be marked as raised.
+- PDF forms: round buttons that a page only draws, boxes in lines from right to left, and a label of two lines whose values come last are not read right yet.
+- Slides: on about one in fifty of the slides with new headings a label in a drawing is taken for one.
+- DOC: a short bold line that names nothing can become a heading. Where the letters of a paragraph change their look very often, its marks for bold and raised letters or its links are lost, with a warning.
+- A message of a macro that names a PIN beside a number of four or more digits is withheld, also where the number is harmless. A password that a macro takes from a function or a property with a neutral name is still told where it is written, as before.
+
 ## 0.3.3 (23 December 2026)
 
 Most of the work went into PDF: the order of columns, paragraphs, headings, lists, tables without lines, and forms. In every format, merged cells keep their names in the passages and raised and lowered text is marked. Word files have headings that no style names, and old Excel and PowerPoint files are read by their own content, charts included. Passages change in most PDFs and slide decks and in about half of the other Office files, so **rebuild an existing index**.
@@ -96,7 +218,7 @@ Most of the work went into PDF: the order of columns, paragraphs, headings, list
 - `ingest()`, `convert()` and `convert_all()` take larger limits, for example `limits={"max_blocks": 3_000_000}`, and the command line takes `--max-blocks` and `--max-cells`.
 - **One damaged part no longer stops a DOCX, PPTX, XLSX, ODT or ODP file.** A slide or a document body with a wrong checksum is read up to its first fault, and a notice names it. A damaged worksheet keeps its complete cells.
 - PDF pages with very many pieces of text no longer take minutes, and pages that share long lists of fonts, drawings or layers take time and memory for them once. A PDF page that draws more than the reader takes says so: `Page 3: over-budget forms omitted.`
-- **PDF and PPTX files and large workbooks are read faster than with 0.3.2.** 900 public XLSX files together take half of the time, and 900 XLS files three fifths of it with `load()`; a workbook of usual size takes as long as before. The first `ingest()` of a process takes about a third less time for most formats. A PDF of two pages and more is read on up to four processor cores, and so is a larger Word, PowerPoint or Excel file. The output does not depend on the number of cores.
+- **PDF and PPTX files and large XLSX and XLSM workbooks are read faster than with 0.3.2.** 900 public XLSX files together take half of the time; a workbook of usual size takes as long as before. The first `ingest()` of a process takes about a third less time for most formats. A PDF of two pages and more is read on up to four processor cores, and so is a larger Word, PowerPoint or Excel file. The output does not depend on the number of cores.
 - A process that reads many files of mixed formats holds a fifth less memory with `ingest()` than with 0.3.2. With `load()` it holds as much as before and needs an eighth more at its highest. Free pages go back to the system after 50 ms and free blocks of many pages after 100 ms. `MIMALLOC_PURGE_DELAY=100` and `MIMALLOC_ARENA_PURGE_MULT=10` in the environment set what 0.3.2 had.
 
 ### Compatibility
@@ -117,7 +239,7 @@ Most of the work went into PDF: the order of columns, paragraphs, headings, list
 
 ### Worse than in 0.3.2, and known limits
 
-- **Slower:** in a running process a usual DOCX, DOC, RTF or ODS file takes 7 to 18 % longer and an ODT file a quarter; a mail takes 0.03 ms instead of 0.02 with `load()`. PPT, XLS, ODP and HTML files take less than a tenth longer. An old workbook or deck with many charts can take several times as long, because its charts are read now. `load()` needs 5 to 14 MiB more for a Word, PowerPoint or Excel file, and some PDFs need more, as more threads read them.
+- **Slower:** in a running process a usual DOCX, DOC, RTF or ODS file takes 7 to 18 % longer and an ODT file a quarter; a mail takes 0.03 ms instead of 0.02 with `load()`. PPT, XLS, ODP and HTML files take less than a tenth longer. Large DWG drawings take about 8 % longer with `load()`. An old workbook or deck with many charts can take several times as long, because its charts are read now. `load()` needs 5 to 14 MiB more for a Word, PowerPoint or Excel file, and some PDFs need more, as more threads read them.
 - PDF tables: a title right above a table without lines can become its first row, a table whose columns stand no more than a blank apart can come as lines of text, and on a few pages of budgets and forms a label and its value, or a `$` and its amount, stand apart: of 4,990 public PDFs, 89 have fewer numbers beside their labels than with 0.3.2, and 610 have more. Some maps, organisation charts, calendars and sheets of music that a page draws with lines come out as small tables.
 - PDF headings: some bold lines that are no titles, such as names or items of a list, are headings now. Titles without text below them often stay text.
 - PDF order: on some pages that are read in the order in which the file paints them, columns and captions change places, and a web address loses its link. Newspapers, scans, pages whose columns nearly touch, and Arabic or Persian pages of several columns can still mix columns.

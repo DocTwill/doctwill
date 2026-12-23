@@ -1,5 +1,18 @@
 # Migrating to DocTwill
 
+## Changes since 0.3.3
+
+Rebuild your index: passages and search units change in PDFs, slide decks, workbooks and DOC files, in web pages and mails with raised or hidden text, and in every file that holds `²`, `₂`, `㎡` or `℃`. In code, look at these points:
+
+- **Slides.** The title of a PPT slide is a heading of level 2, `## Results`, as in PPTX and ODP files. PPTX and PPT slides of several parts have headings of level 3 below it.
+- **Search texts** write `m²` as `m2` and `CO₂` as `CO2`. Give questions the same form with `index_text()`. A small table and the short text beside it are one search unit now, and long tables of contents have units of their own with `contents: True`, which a search can leave out.
+- **Limits.** With `extract_images=True`, `load()` leaves out a picture beyond `max_pixels` or `max_media_bytes` and says so in `warnings`, where it ended with `LimitError` before. JSON files with their records in an object end at a whole record. A file that is a picture itself still raises the error.
+- **Gnumeric, SYLK and DIF files** are read without LibreOffice, also when they are named `.xls`. A Gnumeric file holds no results of formulas: `read_workbook()` lists them in `uncached_formulas`.
+- **XML and HTML from `convert()`** hold a table that stands in a cell inside this cell. In `convert.xsd` a cell can hold tables and paragraphs.
+- **Passwords.** Indexes of workbooks with macros and of Power BI files that an earlier version made may hold a password that stands in a message, a formula or a parameter. Rebuild them.
+
+Details: [0.4.0 in the changelog](../CHANGELOG.md#040-23-december-2026).
+
 ## Changes since 0.3.2
 
 Rebuild your index: passages change in most PDFs and slide decks and in about half of the other Office files. In code, look at these points:
