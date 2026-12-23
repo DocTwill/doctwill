@@ -148,6 +148,23 @@ def test_the_last_name_of_a_row_needs_no_rule_behind_it(tmp_path, sides):
     assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
 
 
+def test_the_labels_stay_in_a_table_whose_names_show_its_other_side(tmp_path):
+    # Only the rules at the top and at the bottom go on over the labels, which are painted before all values,
+    # and no side is drawn.
+    names = ["", *NAMES[1:]]
+    values = [[(175, "Strong"), (265, "Weak")], *(line(row)[1:] for row in [names, *BODY])]
+    level = [(0, *SIDES), (1, 130, SIDES[1]), (2, 130, SIDES[1]), (6, *SIDES)]
+    upright = [(x, first, 6) for x, first in [(130, 0), (170, 1), (220, 0), (270, 1)]]
+
+    def labels(page):
+        for n, row in enumerate(BODY, 2):
+            page.drawString(62, 700 - STEP * n - 9, row[0])
+
+    doc = load(draw(tmp_path / "labels.pdf", values, level, upright, before=labels))
+    assert rows(doc.content)[1:] == [names, *BODY]
+    assert {(1, 2, 1, 2, "Strong"), (1, 4, 1, 2, "Weak")} <= cells(doc)
+
+
 def test_values_beside_each_other_in_a_drawn_cell_are_no_field(tmp_path):
     # Upright rules stand behind the labels only, and a name over both of them shows the side of the table.
     # Each drawn row has two printed ones, the second of them with dashes.
