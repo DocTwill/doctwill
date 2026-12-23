@@ -101,7 +101,9 @@ fn plain(text: &str) -> Vec<char> {
             '\u{6f0}'..='\u{6f9}' => digit('\u{6f0}'),
             base => Some(base),
         };
-        found.extend(base.into_iter().flat_map(char::to_lowercase));
+        for c in base.map(char::to_lowercase).into_iter().flatten() {
+            found.push(c);
+        }
     }
     found
 }

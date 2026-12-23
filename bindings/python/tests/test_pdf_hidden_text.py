@@ -381,10 +381,14 @@ def _over_scan(content, notes=""):
     return SCAN + content, names, notes, WIDE_FONT | pictures, "", "0 0 612 792", "/F2 6 0 R"
 
 
-def _profile(space):
+# A spot colour whose values are given by a profile for Lab, in object 6.
+SPOT = "[/Separation/Spot[/ICCBased 6 0 R]<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]"
+
+
+def _profile(space, says=b"/N 3/Alternate[/Lab<</WhitePoint[.9642 1 .8249]>>]"):
     """The header of a colour profile for a space, whatever the file says of it."""
     header = bytes(12) + b"spac" + space + b"XYZ " + bytes(12) + b"acsp" + bytes(88)
-    return _stream(header, b"/N 3/Alternate[/Lab<</WhitePoint[.9642 1 .8249]>>]")
+    return _stream(header, says)
 
 
 def _hex(text):
@@ -579,15 +583,13 @@ UNSEEN = {
     ),
     "a spot colour by a profile for Lab": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
-        "/ColorSpace<</C[/Separation/Spot[/ICCBased 6 0 R]"
-        "<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]>>",
+        f"/ColorSpace<</C{SPOT}>>",
         "",
         {6: _profile(b"Lab ")},
     ),
     "a palette of spot colours by a profile for Lab": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
-        "/ColorSpace<</C[/Indexed[/Separation/Spot[/ICCBased 6 0 R]"
-        "<</FunctionType 2/Domain[0 1]/C0[100 0 0]/C1[55 78 52]/N 1>>]1<00FF>]>>",
+        f"/ColorSpace<</C[/Indexed{SPOT}1<00FF>]>>",
         "",
         {6: _profile(b"Lab ")},
     ),
@@ -603,6 +605,12 @@ UNSEEN = {
         "/ColorSpace<</C[/ICCBased 6 0 R]>>",
         "",
         {6: _profile(b"RGB ")},
+    ),
+    "a profile whose count of numbers stands apart": (
+        BODY + "/C cs 0 0 0 0 scn\n" + _t(72, 600, "LEAK_white") + "0 1 1 0 scn\n" + _t(72, 580, "SEEN_red"),
+        "/ColorSpace<</C[/ICCBased 6 0 R]>>",
+        "",
+        {6: _profile(b"CMYK", b"/N 7 0 R"), 7: "4"},
     ),
     "a spot colour that is given in Lab": (
         BODY + "/C cs 0 scn\n" + _t(72, 600, "LEAK_none") + "1 scn\n" + _t(72, 580, "SEEN_full"),
@@ -1486,6 +1494,9 @@ HIDDEN = "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_in_a_layer) Tj ET\n"
 SHEET = "1 g 0 0 612 792 re f 0 g\n"
 
 
+OCR = " OCR may be required."
+
+
 @pytest.mark.parametrize(
     "pages, warnings",
     [
@@ -1497,9 +1508,8 @@ SHEET = "1 g 0 0 612 792 re f 0 g\n"
         (
             [SCAN, SCAN + HIDDEN + SHEET, BODY, SCAN + HIDDEN + SHEET],
             [
-                "No visible text on pages 2, 4: the text layer there does not show and was left out. "
-                "OCR may be required.",
-                "No text layer on page 1: only pictures. OCR may be required.",
+                "No visible text on pages 2, 4: the text layer there does not show and was left out." + OCR,
+                "No text layer on page 1: only pictures." + OCR,
             ],
         ),
         ([BODY + HIDDEN, BODY], []),

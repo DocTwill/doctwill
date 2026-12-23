@@ -8,8 +8,8 @@
 //! line of a chart is longer, and the dashes of a rule are lower. Then the
 //! shapes must be those of its letters.
 use super::alphabet::{self, Alphabet, Row, GAP, STROKES};
-use super::shape::{cells, on, Area, Clip, Grid, Point};
-use super::{bits, stands_out, Ink, Mark, Run, Walk, ALL, ENOUGH, GLYPH};
+use super::shape::{cells, on, outline, Area, Clip, Grid, Point};
+use super::{bits, stands_out, Ink, Mark, Run, Walk, ALL, ENOUGH, GLYPH, PATHS};
 use crate::content::graphics_state::Matrix;
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -170,6 +170,33 @@ impl Traced {
             });
         }
         new
+    }
+
+    /// Whether a line that a page draws may be a letter of one of the texts. Only
+    /// then is it worth to follow the drawing for a second time.
+    pub fn any(&self, walk: &Walk) -> bool {
+        let near = |line: &Vec<Point>| {
+            let area = Area::around(line.iter().copied());
+            self.near(walk, area).next().is_some()
+        };
+        let mut paths = walk.paths.iter();
+        walk.paths.len() == PATHS
+            || paths.any(|(frame, bytes, matrix)| {
+                let path = &walk.frames[*frame].content[bytes.clone()];
+                !walk.may(path.len()) || outline(path, matrix).iter().any(near)
+            })
+    }
+
+    /// The texts that a line may be a letter of, by its place and its size.
+    fn near<'a>(&'a self, walk: &'a Walk, line: Area) -> impl Iterator<Item = usize> + 'a {
+        let [x0, y0, x1, y1] = line.0;
+        let middle = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        let cell = cells(walk.page, Area::around([middle])).next();
+        let near = cell.into_iter().flat_map(|(cell, _)| self.near.at(cell));
+        near.take_while(|_| walk.may(1)).filter(move |text| {
+            let text = &self.texts[*text];
+            text.area.holds(middle) && text.small(&line)
+        })
     }
 
     /// The line that a new one is a piece of. A thin line that starts or ends
@@ -632,18 +659,7 @@ impl Walk<'_> {
             }
             let area = Area::around(line.iter().copied());
             let index = traced.line(line, area, thin);
-            let [x0, y0, x1, y1] = area.0;
-            let middle = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
-            let Some((cell, _)) = cells(self.page, Area::around([middle])).next() else {
-                continue;
-            };
-            let near = traced.near.at(cell).take_while(|_| self.may(1));
-            let near: SmallVec<[usize; 8]> = near
-                .filter(|text| {
-                    let text = &traced.texts[*text];
-                    text.area.holds(middle) && text.small(&area)
-                })
-                .collect();
+            let near: SmallVec<[usize; 8]> = traced.near(self, area).collect();
             if near.is_empty() {
                 continue;
             }

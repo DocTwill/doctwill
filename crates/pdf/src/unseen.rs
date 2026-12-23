@@ -85,6 +85,9 @@ const DEPTH: usize = 32;
 /// a second. Text that is not told from its ground by then is taken out. The
 /// largest page seen, of a printed magazine, needs 240 million of them.
 const PATIENCE: usize = 400_000_000;
+/// So many paths of a page are kept, to look for letters among them. A page with
+/// more is followed for a second time without this look.
+const PATHS: usize = 1 << 17;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
 /// Steps to look at the outline of a glyph, at most.
@@ -167,10 +170,10 @@ impl PdfDocument {
         let scanned: Vec<_> = scanned.collect();
         // Letters that no picture shows may be drawn as lines, and so may others.
         let unread = scanned.iter().flatten().any(|read| read.contains(&false));
-        let traced = match unread || walk.runs.iter().any(|run| walk.veiled(run)) {
-            true => read(Some(Traced::new(&walk))).into_traced(),
-            false => None,
-        };
+        let asked = unread || walk.runs.iter().any(|run| walk.veiled(run));
+        let traced = asked.then(|| Traced::new(&walk));
+        let traced = traced.filter(|traced| traced.any(&walk));
+        let traced = traced.and_then(|traced| read(Some(traced)).into_traced());
         walk.finish(&scanned, traced.as_ref())
     }
 }
@@ -648,7 +651,7 @@ fn space(doc: &PdfDocument, object: &Object, may: impl Fn(usize) -> bool) -> Opt
         // The profile gives its components a shade, not another colour.
         "ICCBased" => {
             let profile = doc.resolve_object(part(1)?).ok()?;
-            match profile.as_dict()?.get("N").and_then(Object::as_integer) {
+            match components(doc, &profile) {
                 Some(1) => Space::Gray,
                 Some(4) => Space::Cmyk,
                 _ => match with_lab(doc, &object, &may, 0) {
@@ -676,7 +679,12 @@ fn with_lab(
     let inner = match parts.first()?.as_name()? {
         "ICCBased" => {
             let id = parts.get(1)?.as_reference()?;
-            let profile = form_content(doc, &doc.load_object(id).ok()?, id)?;
+            let profile = doc.load_object(id).ok()?;
+            // Those with four numbers are for print and can hold half a megabyte.
+            if components(doc, &profile) != Some(3) {
+                return None;
+            }
+            let profile = form_content(doc, &profile, id)?;
             if !may(profile.len()) || profile.get(16..20)? != b"Lab " {
                 return None;
             }
@@ -693,6 +701,12 @@ fn with_lab(
     let mut parts = parts.clone();
     parts[inner] = lab;
     Some(Object::Array(parts))
+}
+
+/// How many numbers a colour by a profile has.
+fn components(doc: &PdfDocument, profile: &Object) -> Option<i32> {
+    let count = entry(doc, profile, "N")?;
+    number(&count).map(|count| count as i32)
 }
 
 /// The decoded content of a form.
@@ -1419,6 +1433,9 @@ struct Walk<'d> {
     last: Option<usize>,
     /// Open sequences of layers that are off.
     off: usize,
+    /// The paths that are drawn or clip: their frames, their places in the content
+    /// and their matrices.
+    paths: Vec<(usize, Range<usize>, Matrix)>,
     /// Lines that may be letters, if they are asked for. Then no text is noted.
     traced: Option<Traced>,
     /// Comparisons that are left, and the place of what is painted after them.
@@ -1461,6 +1478,7 @@ impl<'d> Walk<'d> {
             pixels: RefCell::default(),
             last: None,
             off: 0,
+            paths: Vec::new(),
             traced: None,
             patience: Cell::new(PATIENCE),
             unclear: Area::NONE,
@@ -1502,7 +1520,12 @@ impl<'d> Walk<'d> {
                 b"W*" => clip = Some(true),
                 b"n" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" => {
                     if let Some(start) = path.take() {
-                        self.path(&data[start..operands.start], op, clip, &mut state);
+                        let bytes = start..operands.start;
+                        let used = self.off == 0 && (op != b"n" || clip.is_some());
+                        if used && self.traced.is_none() && self.paths.len() < PATHS {
+                            self.paths.push((frame, bytes.clone(), state.matrix));
+                        }
+                        self.path(&data[bytes], op, clip, &mut state);
                     }
                     clip = None;
                 }
