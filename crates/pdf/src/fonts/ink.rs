@@ -4,7 +4,7 @@
 //! A font can have letters without an outline, and a dot that stands for a
 //! sentence. No reader of the page sees such a text, and every program that
 //! asks the font reads it.
-use super::cff_encoding::{cff_table, parse_cff_gid_mapping};
+use super::cff_encoding::{cff_table, parse_cff_gid_mapping, Sound};
 use super::cff_glyph::{CffPlaces, Draws};
 use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
 use super::outline_edges::{self, Outline};
@@ -58,6 +58,8 @@ pub struct KnownInk {
     built_in: OnceLock<HashMap<u8, u16>>,
     /// The glyphs by the names that the file gives the codes.
     named: OnceLock<HashMap<u8, u16>>,
+    /// What is known of a CFF program that was opened for its outlines.
+    pub(super) sound: Sound,
 }
 
 impl KnownInk {
@@ -351,7 +353,7 @@ impl FontInfo {
     fn ink_size(&self, glyph: u16) -> Option<[f32; 2]> {
         let data = self.embedded_font_data.as_deref()?;
         let unit = self.known_ink.program(data)?.unit();
-        let size = outline_edges::size(data, glyph)?;
+        let size = outline_edges::size(self, glyph)?;
         Some(size.map(|side| side * unit))
     }
 
@@ -361,7 +363,7 @@ impl FontInfo {
         let data = self.embedded_font_data.as_deref()?;
         let glyph = self.glyph_for(code, width)?;
         let unit = self.known_ink.program(data)?.unit();
-        let mut path = outline_edges::outline(data, glyph)?;
+        let mut path = outline_edges::outline(self, glyph)?;
         let points = path.iter_mut().flatten().flatten();
         points.for_each(|part| *part *= unit);
         Some(path)

@@ -5,6 +5,7 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::mac_pages;
 use crate::office::fields;
 use crate::services::Session;
 use above::Head;
@@ -645,7 +646,8 @@ fn counted(label: &str) -> Option<String> {
 fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
     // The depth of the list entry above.
     let mut above: Option<usize> = None;
-    for block in blocks {
+    let mut blocks = blocks.into_iter().peekable();
+    while let Some(block) = blocks.next() {
         let (text, level, entry) = match block {
             Block::Table(plan) => {
                 plan.emit(out, None)?;
@@ -675,9 +677,18 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         }
         // An entry deeper than one level below the one above would read as code.
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
+        let is_entry = |block: &Block| matches!(block, Block::Text { entry: Some(_), .. });
+        let beside = above.is_some() || blocks.peek().is_some_and(is_entry);
         above = depth;
         let start = out.start_block()?;
-        let text = marks::own(&"    ".repeat(depth.unwrap_or(0))) + &text;
+        let mut lead = "    ".repeat(depth.unwrap_or(0));
+        // Viewers know no other label than a number, and let such lines run together. One that stands
+        // alone is like the number of an article, as in Word files.
+        let label = marks::leading(&text).filter(|_| depth.is_some() && beside);
+        if label.is_some_and(|label| label != "- " && !crate::office::is_marker(label)) {
+            lead += "- ";
+        }
+        let text = marks::own(&lead) + &text;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -1083,7 +1094,7 @@ impl Reader<'_> {
         // bytes, retain the file's ANSI text and report the contradiction.
         if problem.is_some()
             && self.state.single_byte
-            && matches!(page, 932 | 936 | 949 | 950 | 1361)
+            && (matches!(page, 932 | 936 | 949 | 950 | 1361) || mac_pages::wide(page).is_some())
             && let (fallback, None) = decode(self.page, raw)
         {
             text = fallback;

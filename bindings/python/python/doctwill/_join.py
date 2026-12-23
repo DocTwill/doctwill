@@ -19,6 +19,7 @@ import re
 import unicodedata
 
 from ._beside import beside, cut, headless, paragraphs, stands, titles
+from ._figures import moved
 from ._index import _ADDRESS, heading_text, path_line
 from ._line_budget import LineBudget
 from ._merged import title_lines
@@ -88,6 +89,8 @@ def join(graph, chunks, max_size, measure):
     # Retain the first chunk as received. A second chunk opens private
     # lists for the join, so later extensions need no more prefix copies.
     out, lines, told = [], [], set()
+    # The places of the figures in the passage, and the number of its characters.
+    figures, long = [], 0
     # The heading line of the last part, its slide and its last block: each slide begins with its title, below an empty
     # line.
     area_of_last = previous = named = None
@@ -97,12 +100,15 @@ def join(graph, chunks, max_size, measure):
         if len(lines) > 1:
             first = out[-1]
             text = "\n".join(lines)
-            out[-1] = LayoutChunk(text, ids, sources, first.parent, first.index, rows=rows, columns=columns)
+            shown = figures or None
+            out[-1] = LayoutChunk(
+                text, ids, sources, first.parent, first.index, rows=rows, columns=columns, figures=shown
+            )
 
     parts = _titled(beside(parts, lookup, max_size, measure), lookup)
     for n, (chunk, area, head, announced) in enumerate(parts):
         last = head, chunk.sources[-1].get("slide"), chunk.block_ids[-1]
-        if area is not None and area == area_of_last:
+        if _same(area, area_of_last):
             if named is None:
                 named = _last_names(lines[0]) if area[0] == "part" else ""
             slide = chunk.sources[0].get("slide")
@@ -129,6 +135,8 @@ def join(graph, chunks, max_size, measure):
                     seen = set(ids)
                     rows, columns = first.rows, first.columns
                 lines.append(extra)
+                long += 1 + len(extra)
+                figures += moved(chunk.figures, long - len(chunk.text))
                 if area[0] == "part":
                     told.update(title_lines(extra))
                     named = _last_names(extra) or named
@@ -150,7 +158,7 @@ def join(graph, chunks, max_size, measure):
         finish()
         out.append(chunk)
         area_of_last, previous = area, last
-        lines = [chunk.text]
+        lines, figures, long = [chunk.text], list(chunk.figures or ()), len(chunk.text)
         told = set(title_lines(chunk.text)) if area and area[0] == "part" else set()
         named = None
         budget.clear()
@@ -183,7 +191,7 @@ def _titled(parts, lookup):
             area is not None
             and area[0] == "prose"
             and below is not None
-            and below[1] == area
+            and _same(below[1], area)
             and below[0].sources[0].get("slide") == chunk.sources[-1].get("slide")
             and _announces(chunk.text[chunk.text.rfind("\n") + 1 :], count_tokens)
         ):
@@ -203,17 +211,32 @@ def _drawn(text):
     return all(c.isspace() or c in _DRAWING or unicodedata.category(c)[0] in "PZ" for c in text)
 
 
+def _same(area, other):
+    """Whether two parts can share a passage: those of one table, and the text of one place with the figures there."""
+    if area is None or other is None:
+        return False
+    return area == other or area[1:] == other[1:] and {area[0], other[0]} == {"prose", "figure"}
+
+
 def _area(lookup, chunk):
+    if chunk.figures and len(chunk.figures) == 1 and "part" in chunk.figures[0]:
+        # The parts of a figure that is longer than a passage are as long as they can be.
+        return None
     block = lookup[chunk.block_ids[0]]
+    if chunk.figures:
+        table = next((key for key in chunk.places or () if lookup[key].kind in _WHOLE), None)
+        if table is not None:
+            return ("part", table)
     if block.kind in _ALONE:
         return None
     if block.kind in _WHOLE:
         return ("part", chunk.block_ids[0])
     source = chunk.sources[0]
+    kind = "figure" if chunk.figures else "code" if block.kind == "code" else "prose"
     # Pages and slides join: a slide that holds only its title, or a page that holds one line, says too
     # little to be found alone.
     return (
-        "code" if block.kind == "code" else "prose",
+        kind,
         source.get("sheet"),
         source.get("layout"),
         source.get("layer"),

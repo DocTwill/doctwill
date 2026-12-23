@@ -2528,6 +2528,41 @@ fn is_citation_context(
     prev_is_superscript || next_is_superscript
 }
 
+/// Whether glyphs show by a thin line along their edges: they are not filled, or in white.
+///
+/// Added by DocTwill.
+fn is_outlined(state: &GraphicsState, size: f32) -> bool {
+    let is_white = |(red, green, blue): (f32, f32, f32)| red.min(green).min(blue) > 0.95;
+    let is_open = match state.render_mode {
+        1 | 5 => true,
+        2 | 6 => is_white(state.fill_color_rgb) && !is_white(state.stroke_color_rgb),
+        _ => false,
+    };
+    let scale = (state.ctm.a * state.ctm.d - state.ctm.b * state.ctm.c)
+        .abs()
+        .sqrt();
+    is_open && state.line_width * scale < size / 10.0
+}
+
+/// The sign that a filled one becomes when only its edges show.
+///
+/// Added by DocTwill.
+fn without_fill(sign: char) -> char {
+    match sign {
+        '■' => '□',
+        '▪' => '▫',
+        '◼' => '◻',
+        '●' => '○',
+        '◆' => '◇',
+        '▲' => '△',
+        '▶' => '▷',
+        '▼' => '▽',
+        '◀' => '◁',
+        '★' => '☆',
+        _ => sign,
+    }
+}
+
 /// Buffer for accumulating text from TJ array elements into a single span.
 ///
 /// Per PDF Spec ISO 32000-1:2008, Section 9.4.4 NOTE 6:
@@ -2581,6 +2616,8 @@ struct TjBuffer {
     /// Cached font reference — avoids per-Tj HashMap lookup in append.
     /// Set once at buffer creation, never changes (font change flushes buffer).
     cached_font: Option<PageFont>,
+    /// Whether only the edges of the glyphs show, so that a filled box is an empty one.
+    outlined: bool,
     /// Pre-computed effective font size (CTM × text_matrix scaling × font_size).
     /// Computed once at buffer creation to avoid matrix multiply + sqrt per flush.
     effective_font_size: f32,
@@ -2911,6 +2948,32 @@ fn is_collapsed_tw_space(
         && net_space_adv < (0.08 * font_size_scaled).min(space_glyph_adv * 0.35)
 }
 
+/// Letters with an outline of so much of their size, or more, are bold.
+const OUTLINE: f32 = 0.02;
+
+/// The weight of the letters that are painted now: that of their font, or bold if they have an outline in
+/// their own colour. So programs make letters bold for which there is no bold font, as for most Chinese,
+/// Japanese and Thai ones. Office takes 1/35 of the size for the outline, LibreOffice 1/30.
+fn weight_of(state: &crate::content::graphics_state::GraphicsState, size: f32) -> FontWeight {
+    let outlined = || {
+        let (fill, line) = (state.fill_color_rgb, state.stroke_color_rgb);
+        let alike = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let ctm = &state.ctm;
+        let scale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
+        matches!(state.render_mode, 2 | 6)
+            && state.stroke_alpha != 0.0
+            && alike(fill.0, line.0)
+            && alike(fill.1, line.1)
+            && alike(fill.2, line.2)
+            && state.line_width * scale > OUTLINE * size
+    };
+    if state.font.as_ref().is_some_and(|font| font.is_bold()) || outlined() {
+        FontWeight::Bold
+    } else {
+        FontWeight::Normal
+    }
+}
+
 impl TjBuffer {
     /// The run's width in text space, up to the end of its last glyph. A `Tm`
     /// inside the run leaves `accumulated_width` in the units its matrix maps
@@ -3027,10 +3090,7 @@ impl TjBuffer {
         // (`c`) with horizontal advance, inflating widths by ~3% per character.
         let rm = state.text_matrix.multiply(&state.ctm);
         let user_h_scale = rm.a.hypot(rm.b);
-        let font_weight = match &cached_font {
-            Some(f) if f.is_bold() => FontWeight::Bold,
-            _ => FontWeight::Normal,
-        };
+        let font_weight = weight_of(state, effective_font_size);
         let is_italic = cached_font.as_ref().map(|f| f.is_italic()).unwrap_or(false);
         // Invisible text (Tr 3, ISO 32000-1 §9.3.6) is never real visible
         // monospace content — it's an OCR text-sandwich layer sitting under
@@ -3079,6 +3139,7 @@ impl TjBuffer {
             mcid,
             accumulated_width: 0.0,
             cached_font,
+            outlined: is_outlined(state, effective_font_size),
             effective_font_size,
             font_weight,
             is_italic,
@@ -3205,7 +3266,10 @@ impl TjBuffer {
             attach_marks, logical_run, lone_word, presentation, rtl_letter, stands_still,
             visual_order,
         };
-        let text = std::mem::take(&mut self.unicode);
+        let mut text = std::mem::take(&mut self.unicode);
+        if self.outlined {
+            text = text.chars().map(without_fill).collect();
+        }
         if self.leftward {
             return (text, true, false);
         }
@@ -8610,25 +8674,34 @@ impl<'doc> TextExtractor<'doc> {
     }
 
     /// Modified by DocTwill: some programs turn the page upside down and set the letters
-    /// upright again by a negative size and a negative scale. While a text operator works,
-    /// both are positive here and the lines of text space count the other way, which paints
-    /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
-    /// the size of the letters needs the one that they have on the page.
+    /// upright again by a negative size and a negative scale, or by a negative size alone
+    /// where the page has half a turn. While a text operator works, both are positive here
+    /// and text space counts the other way, which paints the same letters at the same places
+    /// (ISO 32000-1, 9.4.4): every rule that measures by the size of the letters needs the
+    /// one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
         if self.state_stack.current().font.is_none() {
             self.stand_in(&op)?;
         }
         let state = self.state_stack.current();
-        if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
+        if state.font_size >= 0.0 || state.horizontal_scaling == 0.0 {
             return self.carry_out(op);
         }
+        let is_mirrored = state.horizontal_scaling < 0.0;
+        let along = |x: f32| if is_mirrored { x } else { -x };
         let op = match op {
             Operator::Tm { a, b, c, d, e, f } => {
-                let (c, d) = (-c, -d);
+                let (a, b, c, d) = (along(a), along(b), -c, -d);
                 Operator::Tm { a, b, c, d, e, f }
             }
-            Operator::Td { tx, ty } => Operator::Td { tx, ty: -ty },
-            Operator::TD { tx, ty } => Operator::TD { tx, ty: -ty },
+            Operator::Td { tx, ty } => Operator::Td {
+                tx: along(tx),
+                ty: -ty,
+            },
+            Operator::TD { tx, ty } => Operator::TD {
+                tx: along(tx),
+                ty: -ty,
+            },
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -8644,9 +8717,9 @@ impl<'doc> TextExtractor<'doc> {
             | Operator::Quote { .. } => op,
             _ => return self.carry_out(op),
         };
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         let done = self.carry_out(op);
-        self.state_stack.current_mut().turn_text_space();
+        self.state_stack.current_mut().turn_text_space(is_mirrored);
         done
     }
 
@@ -9365,6 +9438,14 @@ impl<'doc> TextExtractor<'doc> {
                     self.flush_tj_span_buffer()?;
                 }
                 self.state_stack.current_mut().render_mode = render;
+            }
+            // Modified by DocTwill: the edges of the letters make them bold, or fill a sign or leave it empty.
+            Operator::SetLineWidth { width } => {
+                let state = self.state_stack.current();
+                if matches!(state.render_mode, 1 | 2 | 5 | 6) && state.line_width != width {
+                    self.flush_tj_span_buffer()?;
+                }
+                self.state_stack.current_mut().line_width = width;
             }
             Operator::SetExtGState { dict_name } => {
                 if let Some((fill, stroke, font)) = self.look(&dict_name) {
@@ -11664,11 +11745,7 @@ impl<'doc> TextExtractor<'doc> {
         }
 
         // Step 4: Determine font weight
-        let font_weight = if state.font.as_ref().is_some_and(|f| f.is_bold()) {
-            FontWeight::Bold
-        } else {
-            FontWeight::Normal
-        };
+        let font_weight = weight_of(state, cluster[0].font_size);
 
         // Determine if italic
         let is_italic = state

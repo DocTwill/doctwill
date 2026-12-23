@@ -191,8 +191,7 @@ struct Found {
 /// The glyphs with ink that a font shows, each with its form and its numbers. `all` are
 /// also those for codes that only the font program knows.
 pub(super) fn shown_glyphs(font: &FontInfo, all: bool) -> Option<Vec<Shown>> {
-    let program = font.embedded_font_data.as_deref().map(Vec::as_slice);
-    let outlines = program.and_then(|program| Outlines::new(program, &font.glyph_steps));
+    let outlines = Outlines::of(font);
     let found = match font.subtype == "Type0" {
         true => of_cids(font, outlines?),
         false => of_bytes(font, outlines, all),
