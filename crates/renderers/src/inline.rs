@@ -740,24 +740,66 @@ fn autolink(rest: &str) -> Option<usize> {
 pub fn reference(rest: &str) -> Option<(char, usize)> {
     let end = rest.bytes().take(12).position(|b| b == b';')?;
     let name = rest.get(1..end)?;
-    let ch = match name {
-        "lt" => '<',
-        "gt" => '>',
-        "amp" => '&',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => '\u{a0}',
-        _ => {
-            let number = name.strip_prefix('#')?;
+    let ch = match name.strip_prefix('#') {
+        Some(number) => {
             let value = match number.strip_prefix(['x', 'X']) {
                 Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                 None => number.parse().ok()?,
             };
             char::from_u32(value).filter(|&c| c != '\0')?
         }
+        None => match NAMES.iter().find(|(known, _)| *known == name) {
+            Some((_, sign)) => *sign,
+            None => {
+                let at = LATIN
+                    .split_ascii_whitespace()
+                    .position(|known| known == name)?;
+                char::from_u32(0xa0 + at as u32)?
+            }
+        },
     };
     Some((ch, end + 1))
 }
+
+/// The names of characters that people write, from the table of HTML (section 13.5).
+const NAMES: [(&str, char); 29] = [
+    ("lt", '<'),
+    ("gt", '>'),
+    ("amp", '&'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("mdash", '—'),
+    ("ndash", '–'),
+    ("hellip", '…'),
+    ("lsquo", '‘'),
+    ("rsquo", '’'),
+    ("ldquo", '“'),
+    ("rdquo", '”'),
+    ("bull", '•'),
+    ("trade", '™'),
+    ("euro", '€'),
+    ("larr", '←'),
+    ("uarr", '↑'),
+    ("rarr", '→'),
+    ("darr", '↓'),
+    ("harr", '↔'),
+    ("minus", '−'),
+    ("ne", '≠'),
+    ("le", '≤'),
+    ("ge", '≥'),
+    ("infin", '∞'),
+    ("ensp", '\u{2002}'),
+    ("emsp", '\u{2003}'),
+    ("thinsp", '\u{2009}'),
+    ("check", '✓'),
+];
+/// Those of the characters from U+00A0 to U+00FF.
+const LATIN: &str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr \
+    deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest \
+    Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml \
+    ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig \
+    agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml \
+    eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml";
 
 /// Backslash escapes and character references only, for alternative text.
 pub fn unescape(text: &str) -> Cow<'_, str> {
@@ -813,6 +855,10 @@ mod tests {
         );
         assert_eq!(flat("<https://x.org>"), "https://x.org");
         assert_eq!(flat("a&lt;b &amp; c&#33;"), "a<b & c!");
+        assert_eq!(
+            flat("a&mdash;b &nbsp;&eacute;&yuml; &nope; &"),
+            "a—b \u{a0}éÿ &nope; &"
+        );
         assert_eq!(flat("line<br>next<br> cell"), "line\nnext\ncell");
         assert_eq!(flat("`a **b**` c"), "a **b** c");
         assert_eq!(flat("![chart](img.png)"), "chart");
