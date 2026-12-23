@@ -71,8 +71,12 @@ def test_a_composite_font_counts_the_glyphs_of_a_program_without_cids(tmp_path):
 
 def test_a_glyph_that_calls_others_without_end_does_not_stop_the_reader(tmp_path):
     """Each of nine subroutines calls the next one 16 times, and none of them draws."""
-    calls = [bytes([33 + n, 29]) * 16 + b"\x0b" for n in range(9)] + [b"\x0b"]
-    start = time.monotonic()
-    doc = read(tmp_path / "calls.pdf", b"\x20\x1d\x0e", calls)
-    assert time.monotonic() - start < 5
-    assert doc.content.strip() == "The fox"
+    took = []
+    for depth in (1, 9):
+        calls = [bytes([33 + n, 29]) * 16 + b"\x0b" for n in range(depth)] + [b"\x0b"]
+        start = time.monotonic()
+        doc = read(tmp_path / "calls.pdf", b"\x20\x1d\x0e", calls)
+        took.append(time.monotonic() - start)
+        assert doc.content.strip() == "The fox"
+    # Without an end the second file has 16 to the power of eight times as many calls.
+    assert took[1] < 100 * max(took[0], 0.05)
