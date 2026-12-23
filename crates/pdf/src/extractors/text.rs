@@ -9422,19 +9422,16 @@ impl<'doc> TextExtractor<'doc> {
                 }
                 self.state_stack.current_mut().text_rise = rise;
             }
-            // Modified by DocTwill: the edges of a glyph can be so thick that they fill it.
-            Operator::SetLineWidth { width } => {
-                self.state_stack.current_mut().line_width = width;
-            }
             Operator::Tr { render } => {
                 if self.state_stack.current().render_mode != render {
                     self.flush_tj_span_buffer()?;
                 }
                 self.state_stack.current_mut().render_mode = render;
             }
+            // Modified by DocTwill: the edges of the letters make them bold, or fill a sign or leave it empty.
             Operator::SetLineWidth { width } => {
                 let state = self.state_stack.current();
-                if matches!(state.render_mode, 2 | 6) && state.line_width != width {
+                if matches!(state.render_mode, 1 | 2 | 5 | 6) && state.line_width != width {
                     self.flush_tj_span_buffer()?;
                 }
                 self.state_stack.current_mut().line_width = width;
