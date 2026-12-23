@@ -461,12 +461,13 @@ impl PyDocument {
             .collect();
         view(py, &layout)
     }
-    /// The first block of each table or picture that has a title, with the block of the title and that
-    /// of a short line between the title and its table.
-    fn _titles(&self) -> Vec<(usize, usize, Option<usize>)> {
+    /// The first block of each table or picture that has a title, with the block of the title and those
+    /// of the short lines between the title and its table.
+    fn _titles(&self) -> Vec<(usize, usize, Vec<usize>)> {
+        let lines = |pair: &doctwill::Pair| pair.lines.into_iter().flatten().collect();
         let pairs = self.titles().pairs.iter();
         pairs
-            .map(|pair| (pair.shown, pair.title, pair.line))
+            .map(|pair| (pair.shown, pair.title, lines(pair)))
             .collect()
     }
     /// The block of each picture on a PDF page that has a title, with the block of the title.

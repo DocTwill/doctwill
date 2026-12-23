@@ -279,10 +279,10 @@ class DocumentGraph:
             if lookup[k].text and k not in blank and measure(v.text + "\n" + lookup[k].text[:1]) <= max_size
         }
         attached = {b.id for b in captions.values()}
-        # A table that the native code cuts shows the line below its title, too.
+        # A table that the native code cuts shows the lines below its title, too.
         cut = {k for k in self._lines if k in captions and tables.get(k)}
-        under = {k: lookup[self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
-        attached.update(b.id for b in under.values())
+        under = {k: [lookup[line] for line in self._lines[k]] for k in cut if not _kinds or "table" in _kinds}
+        attached.update(b.id for between in under.values() for b in between)
         if pack_neighbors:
             titles = self._titles(captions, attached, blank, getattr(measure, "_counter", None))
             captions.update(titles)
@@ -479,7 +479,7 @@ class DocumentGraph:
             if heading is None:
                 heading = paths[b.parent] = path_of(b.parent)
             if tables.get(b.id) and (b.kind == "table" or b.id in captions):
-                title = [t for t in (captions.get(b.id), under.get(b.id)) if t]
+                title = [t for t in (captions.get(b.id), *under.get(b.id, ())) if t]
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
                 # What the first part shows from above the table needs no passage of its own.
@@ -1200,11 +1200,11 @@ def _link_titles(graph, native, ids):
     """Give each table and picture its title. Which one that is, above it or below, the reader tells from all
     titles of the document."""
     graph._lines = {}
-    for shown, title, line in native._titles():
+    for shown, title, between in native._titles():
         if shown in ids and title in ids:
             graph.link(ids[shown], "caption", ids[title])
-            if line in ids:
-                graph._lines[ids[shown]] = ids[line]
+            if between := [ids[line] for line in between if line in ids]:
+                graph._lines[ids[shown]] = between
 
 
 def _word_pages(graph, path):
