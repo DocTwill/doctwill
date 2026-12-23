@@ -967,6 +967,11 @@ impl<'a> Group<'a> {
         let em = row.em().max(p.em);
         let n = row.cells.len();
         let left = if n > 1 { row.cells[n - 2].x1 } else { f32::MAX };
+        // A bullet above a row that begins with one is in the next column of a list.
+        let listed = n > 1
+            && p.y > top + 0.45 * em
+            && lone_bullet(&p.text())
+            && lone_bullet(&row.cells[0].lines[0].text());
         let cell = row.cells.last_mut().unwrap();
         if n.max(cell.lines.len()) > 400 {
             return Some(p);
@@ -996,7 +1001,8 @@ impl<'a> Group<'a> {
                 || (-0.85 * em..=-0.2 * em).contains(&drop)
                     && gap.abs() < 0.5 * em
                     && names_note(&p.text()));
-        if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
+        let level = p.y <= top + 3.2 * em && p.y >= low - 0.6 * em;
+        if !listed && p.x0 >= cell.x1 - 0.3 * em && level {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
         } else if item {
@@ -1037,6 +1043,12 @@ impl<'a> Group<'a> {
 /// Whether a text can be the sign of a note: "2", "[27]", "*".
 pub(super) fn names_note(text: &str) -> bool {
     text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
+}
+
+/// Whether a text is the bullet of an item and nothing else.
+fn lone_bullet(text: &str) -> bool {
+    let mut signs = text.trim().chars();
+    signs.next().is_some_and(super::compose::bullet) && signs.next().is_none()
 }
 
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
@@ -1806,15 +1818,17 @@ fn flow(mut lines: Vec<Piece>) -> Vec<Piece> {
     lines
 }
 
-/// Text painted in layers, e.g. font by font, leaves holes for a later layer.
-pub(crate) fn layered(groups: &[Group]) -> bool {
-    let mut all: Vec<(i8, f32, f32)> = groups
-        .iter()
-        .flat_map(|g| &g.rows)
-        .flat_map(|r| &r.cells)
-        .flat_map(|c| &c.lines)
-        .map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5))
-        .collect();
+/// Text painted in layers, e.g. font by font, leaves holes for a later layer. A field that covers rows
+/// below its own was painted before them and fills none of their holes, if fields `join` these rows.
+pub(crate) fn layered(groups: &[Group], join: bool) -> bool {
+    let mut all: Vec<(i8, f32, f32)> = Vec::new();
+    for g in groups {
+        for (r, beside) in g.rows.iter().zip(super::weave::beside(&g.rows, join)) {
+            let lines = r.cells.iter().flat_map(|c| &c.lines);
+            let own = lines.filter(|l| !beside.contains(&l.y));
+            all.extend(own.map(|l| (l.axis, l.y, (l.x0 + l.x1) * 0.5)));
+        }
+    }
     all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut filled = 0;
     for g in groups {

@@ -415,8 +415,13 @@ impl<'a> Reading<'a> {
 
     /// The lines for each of some tables, from the top of the page. There are none if other words stand
     /// between its own, or if the reading has these lines as a table that is no worse. Tables that
-    /// follow each other can take the place of one.
-    fn take(&self, tables: &[&[Vec<String>]]) -> Vec<(Range<usize>, usize)> {
+    /// follow each other can take the place of one. `covers` says which tables have fields that cover
+    /// several places and that no line can show so.
+    fn take(
+        &self,
+        tables: &[&[Vec<String>]],
+        covers: impl Fn(usize) -> bool,
+    ) -> Vec<(Range<usize>, usize)> {
         let places = tables.iter().enumerate();
         let places = places.filter_map(|(n, table)| Some((self.find(table)?, n)));
         let mut places: Vec<(Range<usize>, usize)> = places.collect();
@@ -430,7 +435,8 @@ impl<'a> Reading<'a> {
             let own = &self.lines[from..to];
             let has = |kind: Kind| own.iter().any(|l| l.kind == kind);
             let new: Vec<_> = run.iter().map(|(_, n)| tables[*n]).collect();
-            let stays = || cut(from) || cut(to) || !improve(own, &new);
+            let covers = run.len() == 1 && covers(run[0].1);
+            let stays = || cut(from) || cut(to) || !improve(own, &new, covers);
             if !(has(Kind::Taken) || has(Kind::Row) && stays()) {
                 out.extend_from_slice(run);
             }
@@ -440,10 +446,10 @@ impl<'a> Reading<'a> {
 }
 
 /// Whether some tables are better than the one that some lines show with the same words. More values
-/// stand in a field of their own there. Or they have as many, and lines of text are rows of several
-/// fields there, or they are several tables with names of their own, and one has no use for all
-/// columns.
-fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
+/// stand in a field of their own there. Or they have as many, and it is one table with fields that cover
+/// several places, which no line can show, or lines of text are rows of several fields there, or they
+/// are several tables with names of their own, and one has no use for all columns.
+fn improve(lines: &[Line], tables: &[&[Vec<String>]], covers: bool) -> bool {
     let filled = |f: &&String| !f.trim().is_empty();
     let values = |rows: &[Vec<String>]| {
         let fields = rows.iter().flatten().filter(filled);
@@ -467,6 +473,10 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
     let old = values(&rows);
     if new != old {
         return new > old;
+    }
+    let all = |rows: &[Vec<String>]| rows.iter().flatten().filter(filled).count();
+    if covers && tables.iter().all(|table| all(table) >= all(&rows)) {
+        return true;
     }
     // Lines above the rows are more than titles there, and those below are rows for the most part and
     // not a sum or a heading of the text.
@@ -536,7 +546,7 @@ pub(super) fn add(parts: Vec<Part>, view: &str) -> Vec<Part> {
         let own = &parts[own.clone()];
         own.iter().filter(entry).count() * 2 > own.len()
     };
-    let mut found = reading.take(&rows);
+    let mut found = reading.take(&rows, |_| false);
     found.retain(|(range, _)| !contents(range));
     let mut found = found.into_iter().peekable();
     let mut out: Vec<Part> = Vec::with_capacity(parts.len());
@@ -601,7 +611,13 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         Line { text, words, kind }
     });
     let reading = Reading::of(lines.collect());
-    let found = reading.take(&tables);
+    // A line shows a title over all columns as well.
+    let beside = |n: usize, m: &Merge| {
+        let row = m.row.checked_sub(1).and_then(|row| tables[n].get(row));
+        row.is_some_and(|row| row.iter().filter(|f| !f.trim().is_empty()).count() > 1)
+    };
+    let covers = |n: usize| merges[n].iter().any(|m| m.rowspan > 1 || beside(n, m));
+    let found = reading.take(&tables, covers);
     let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
     let shapes = shapes.collect();
     let found = found
