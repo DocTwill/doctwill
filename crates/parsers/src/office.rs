@@ -52,6 +52,8 @@ mod opc;
 mod origins;
 #[path = "office_package.rs"]
 mod package;
+#[path = "office_paper.rs"]
+mod paper;
 pub(crate) use package::ampersands;
 #[path = "office_pictures.rs"]
 pub(crate) mod pictures;
@@ -728,6 +730,9 @@ fn read(
         let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
         crate::visibility::left_out(out, "notes", notes);
         crate::visibility::left_out(out, "comments", comments);
+        if let Some(file) = &session.package {
+            crate::visibility::left_out(out, "text", paper::withhold(&mut ir, file, even));
+        }
     }
     // The shared reader goes on without a part that it cannot read. More of it may be left.
     let skipped = ir.metadata.warnings.iter().any(|said| mend::skipped(said));

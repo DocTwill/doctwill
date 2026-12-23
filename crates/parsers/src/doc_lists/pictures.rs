@@ -578,17 +578,25 @@ impl Hidden {
     }
 
     pub fn strip(&self, ir: &mut office_oxide::DocumentIR, out: &mut Builder) {
-        let mut removed = 0;
+        let (mut removed, mut objects) = (0, false);
+        // The shared reader puts the pictures of Data at the end, and behind them a name of its own
+        // for each embedded object, such as "Embedded OLE Object". Nobody wrote it, and it stands at
+        // no place of the page, so the metadata tells of the object. Keep every paragraph.
+        for section in &mut ir.sections {
+            section.elements.retain(|element| {
+                let office_oxide::ir::Element::Image(image) = element else {
+                    return true;
+                };
+                let picture = image.data.is_some();
+                objects |= !picture;
+                removed += usize::from(picture && self.blocked);
+                picture && !self.blocked
+            });
+        }
+        if objects {
+            out.field("embedded_packages_omitted", true);
+        }
         if self.blocked {
-            // DOC emits Data pictures as top-level images at the end.
-            // Keep every paragraph and embedded-object description.
-            for section in &mut ir.sections {
-                section.elements.retain(|element| {
-                    let image = matches!(element, office_oxide::ir::Element::Image(im) if im.data.is_some());
-                    removed += usize::from(image);
-                    !image
-                });
-            }
             out.warn(
                 "All DOC pictures were omitted because hidden pictures could not be isolated."
                     .into(),

@@ -24,8 +24,14 @@ CAPTIONS = (
     "CID: dissociation of ions @ 30 eV",
     "Image result for pump",
     r"\documentclass[12pt]{article} The flow is $\frac{a}{b}$ at the inlet",
+    "See https://example.org/pump for the pump",
 )
 OMITTED = (
+    "https://example.org/Private/valve?size=200",
+    "Macintosh HD:Users:Private:valve.png",
+    r"Description: C:\Users\Private\valve 2.png",
+    r"..\..\Private drawings\valve.gif",
+    "img/Private/valve.pdf",
     r"Z:\Private drawings\Inlet.BMP",
     "D:/Private drawings/Inlet.BMP",
     r"\\files\Private drawings\Inlet.PNG",

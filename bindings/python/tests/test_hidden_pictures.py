@@ -768,16 +768,32 @@ FHIDDEN = 0x0002_0002
 
 
 def compound_file(streams):
-    """A compound file (MS-CFB, version 3) that holds these streams, each of 4096 bytes or more."""
-    names, blobs = list(streams), list(streams.values())
+    """A compound file (MS-CFB, version 3) that holds these streams, each of 4096 bytes or more. A dictionary is a
+    storage with streams of its own."""
+    # Each entry: name, what it holds, the entries in it.
+    listed = []
+
+    def listing(folder):
+        numbers = []
+        for name, held in folder.items():
+            numbers.append(len(listed))
+            listed.append([name, held, []])
+            if isinstance(held, dict):
+                listed[numbers[-1]][2] = listing(held)
+        return numbers
+
+    top = listing(streams)
+    blobs = [b"" if isinstance(held, dict) else held for _, held, _ in listed]
     counts = [-(-len(blob) // 512) for blob in blobs]
     fats = 1
-    while fats * 128 < fats + 1 + sum(counts):
+    # The directory has four entries in a sector.
+    rooms = -(-(len(listed) + 1) // 4)
+    while fats * 128 < fats + rooms + sum(counts):
         fats += 1
-    fat, starts = [0xFFFFFFFD] * fats + [CHAIN_END], []
+    fat, starts = [0xFFFFFFFD] * fats + [*range(fats + 1, fats + rooms), CHAIN_END], []
     for count in counts:
-        starts.append(len(fat))
-        fat += [*range(len(fat) + 1, len(fat) + count), CHAIN_END]
+        starts.append(len(fat) if count else 0)
+        fat += [*range(len(fat) + 1, len(fat) + count), CHAIN_END] if count else []
     fat += [NOSTREAM] * (fats * 128 - len(fat))
 
     def entry(name, kind, child=NOSTREAM, left=NOSTREAM, start=0, size=0):
@@ -785,13 +801,20 @@ def compound_file(streams):
         fields = struct.pack("<HBBIII", len(coded), kind, 1, left, NOSTREAM, child)
         return coded.ljust(64, b"\0") + fields + bytes(36) + struct.pack("<IQ", start, size)
 
-    # The names form a tree, ordered by length and then by name; each holds the one before on its left.
-    order = sorted(range(len(names)), key=lambda at: (len(names[at]), names[at].upper()))
-    left = {order[k]: order[k - 1] + 1 for k in range(1, len(order))}
-    directory = entry("Root Entry", 5, child=order[-1] + 1, start=CHAIN_END)
-    for at, name in enumerate(names):
-        directory += entry(name, 2, left=left.get(at, NOSTREAM), start=starts[at], size=len(blobs[at]))
-    while len(directory) < 512:
+    # The names of a storage form a tree, ordered by length and then by name; each holds the one before on its left.
+    left = {}
+
+    def tree(numbers):
+        order = sorted(numbers, key=lambda at: (len(listed[at][0]), listed[at][0].upper()))
+        left.update({order[k]: order[k - 1] + 1 for k in range(1, len(order))})
+        return order[-1] + 1 if order else NOSTREAM
+
+    directory = entry("Root Entry", 5, child=tree(top), start=CHAIN_END)
+    inner = [tree(held) for _, _, held in listed]
+    for at, (name, held, _) in enumerate(listed):
+        kind = 1 if isinstance(held, dict) else 2
+        directory += entry(name, kind, inner[at], left.get(at, NOSTREAM), starts[at], len(blobs[at]))
+    while len(directory) < 512 * rooms:
         directory += bytes(68) + struct.pack("<III", NOSTREAM, NOSTREAM, NOSTREAM) + bytes(48)
     header = bytes.fromhex("d0cf11e0a1b11ae1") + bytes(16)
     numbers = (0x3E, 3, 0xFFFE, 9, 6, 0, fats, fats, 0, 4096, CHAIN_END, 0, CHAIN_END, 0)
