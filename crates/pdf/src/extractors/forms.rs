@@ -290,6 +290,11 @@ pub(crate) fn words_of(run: &TextSpan) -> (f32, &str) {
     (left + room.sum::<f32>(), words)
 }
 
+/// Signs of an empty box with a shadow. On most pages they are the points of a list.
+fn is_point(c: char) -> bool {
+    matches!(c, '❏' | '❐' | '❑' | '❒')
+}
+
 /// Whether a word is a box to tick and nothing else.
 pub(crate) fn is_lone_box(word: &str) -> bool {
     // Nearly every word is longer or a letter of one byte.
@@ -374,6 +379,7 @@ impl PdfDocument {
         spans: &mut Vec<TextSpan>,
         side: &mut Vec<TextSpan>,
     ) -> Vec<usize> {
+        self.tell_free_boxes(page, spans);
         let mut fields = self.fields_at(page, |_| true);
         let typed = fields.iter().filter_map(|field| field.note).collect();
         self.add_drawn_boxes(page, spans, &mut fields);
@@ -466,6 +472,27 @@ impl PdfDocument {
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
         typed
+    }
+
+    /// Write □ for the signs ❏❐❑❒ where a page is a form. On other pages they are the points of a list, and say nothing. It is
+    /// a form if there are places to write on. One with a tick has boxes anyway.
+    fn tell_free_boxes(&self, page: usize, spans: &mut [TextSpan]) {
+        const PLACES: usize = 3;
+        let begins = |run: &TextSpan| run.text.trim_start().starts_with(is_point);
+        let ticks = |run: &TextSpan| run.text.contains(crate::pipeline::converters::tick_box);
+        if !spans.iter().any(begins) || spans.iter().any(ticks) {
+            return;
+        }
+        let blanks = spans.iter().filter(|run| run.text.contains("___")).count();
+        let frames = || {
+            self.with_paths(page, |paths| printed::frames(paths, spans))
+                .unwrap_or(0)
+        };
+        if blanks >= PLACES || frames() >= PLACES {
+            for run in spans.iter_mut().filter(|run| run.text.contains(is_point)) {
+                run.text = run.text.replace(is_point, "□");
+            }
+        }
     }
 
     /// Add the boxes that the page itself draws to its fields. A field at the same place is the box.

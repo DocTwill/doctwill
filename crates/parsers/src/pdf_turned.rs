@@ -20,6 +20,10 @@ const GAP: f32 = 0.3;
 /// The height of a few lines, in sizes of the text of the page: three of them, or a large title.
 const SHORT: f32 = 4.;
 
+/// The area of a word of about ten letters, in squares of the size of the text. The number of a drawing
+/// that comes after the text beside it is less.
+const WORD: f32 = 5.;
+
 /// Titles above each other that stand together with the text below them.
 const LINES: usize = 4;
 
@@ -54,7 +58,8 @@ pub(super) struct Better {
 /// not. That a column at the side comes after the text is no fault. If the view goes back up, the page is
 /// read as it was painted, unless that was row by row, which weaves its columns, or has two titles in one
 /// line; else from one border to the next, with the order of the view between them. Columns of which each
-/// goes on for itself keep that of the view. Numbers that count up tell the order better than any place.
+/// goes on for itself keep that of the view. Numbers that count up tell the order better than any place: the
+/// page is read as it was painted if its items count up there and not in the view.
 pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> {
     let body = page.body;
     let level = places_of(parts);
@@ -92,7 +97,10 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
     };
     let (up, across) = (back(&level), back(&these));
     let worse = |[view, painted]: &[(usize, f32); 2]| {
-        view.0 > (order.len() / 10).max(1) && painted.0 * 2 <= view.0 && painted.1 <= view.1
+        view.0 > (order.len() / 10).max(1)
+            && view.1 >= WORD * body * body
+            && painted.0 * 2 <= view.0
+            && painted.1 <= view.1
     };
     // No border parts two columns if a sentence goes on from below it to above it, from the foot of one of
     // them to the head of the next, or if the page as it was painted goes back above it half as often as well.
@@ -113,7 +121,8 @@ pub(super) fn better(parts: &[Part], view: &str, page: &Page) -> Option<Better> 
     let alone = rows > 0 && go_on(&blocks, &floors, body);
     let titled = titles_beside(&blocks, &texts, &heads);
     let by_borders = worse(&across) && !no_border && !alone;
-    let as_painted = worse(&up) && !woven && !alone && !(titled && by_borders);
+    let as_painted = worse(&up) && !woven && !alone && !(titled && by_borders)
+        || counts_up(&text_of(parts), view);
     let ordered = as_painted || by_borders;
     if !ordered || !in_order(&these) || falls(&text_of(parts)) > falls(view) {
         return None;
@@ -200,8 +209,12 @@ struct Block {
     title: bool,
     /// Its level as a heading of the view, 1 for the largest one, or 0.
     level: usize,
+    /// It can be one: a title, or a text all in bold letters, that ends without a stop.
+    names: bool,
     /// Its text ends within a sentence.
     open: bool,
+    /// Its text begins with a small letter.
+    small: bool,
     /// The view of the page has it in one piece. Two titles that stand beside each other can be one line of
     /// the page as it was painted.
     known: bool,
@@ -222,11 +235,22 @@ impl Block {
             heads.get(&letters(text)).copied().unwrap_or_default()
         };
         let last = text.trim_end().chars().next_back();
+        let title = title || level > 0;
+        let bold = text
+            .trim_end()
+            .strip_prefix("**")
+            .and_then(|text| text.strip_suffix("**"));
+        let name = bold
+            .filter(|text| !text.contains("**"))
+            .or(title.then_some(text));
         Self {
             rect: part.rect,
-            title: title || level > 0,
+            title,
             level,
+            names: name
+                .is_some_and(|name| !name.trim_end().ends_with(['.', ',', ';', ':', '?', '!'])),
             open: last.is_some_and(|c| c.is_letter_or_digit() || ",-‐‑–—".contains(c)),
+            small: (text.chars().find(|c| c.is_letter_or_digit())).is_some_and(char::is_lowercase),
             known: true,
             torn: false,
         }
@@ -276,12 +300,18 @@ fn blocks_of(view: &str) -> Vec<&str> {
 
 /// The view with its blocks in a better order, in which each part of the page as it was painted has its
 /// place: a block goes to that of the part in which it begins, or of the first part that begins in it. What
-/// is no text of its own there stays behind the block before it, a title before the next one. The same view
+/// is no text of its own there stays behind the block before it, a title before the next one. The items of a
+/// list go to their places one by one, and stay a list where they still follow each other. The same view
 /// if its blocks are in this order: then it only goes on with a sentence below what stands between its two
 /// pieces. None if many of its blocks are not found, or if many of them have two parts of the page that do
 /// not follow each other.
 pub(super) fn reordered(view: &str, parts: &[Part], places: &[usize], body: f32) -> Option<String> {
-    let blocks = blocks_of(view);
+    let (mut blocks, mut listed) = (Vec::new(), Vec::new());
+    for block in blocks_of(view) {
+        let items = items_of(block);
+        listed.extend((0..items.len()).map(|n| n > 0));
+        blocks.extend(items);
+    }
     let texts: Vec<String> = blocks.iter().map(|b| letters(b)).collect();
     let named: Vec<String> = parts
         .iter()
@@ -363,8 +393,37 @@ pub(super) fn reordered(view: &str, parts: &[Part], places: &[usize], body: f32)
     if !few(apart.count(), found.len()) {
         return None;
     }
-    let blocks: Vec<&str> = order.into_iter().map(|block| blocks[block]).collect();
-    Some(blocks.join("\n\n"))
+    let mut text = String::with_capacity(view.len());
+    let mut before = None;
+    for block in order {
+        let list = listed[block] && before == Some(block - 1);
+        if before.is_some() {
+            text.push_str(if list { "\n" } else { "\n\n" });
+        }
+        text.push_str(blocks[block]);
+        before = Some(block);
+    }
+    Some(text)
+}
+
+/// The items of a list, each with the lines that belong to it. Any other block is one.
+fn items_of(block: &str) -> Vec<&str> {
+    let item = |line: &str| {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        line.starts_with("- ") || digits > 0 && line[digits..].starts_with(". ")
+    };
+    let (mut items, mut from, mut at) = (Vec::new(), 0, 0);
+    if item(block) {
+        for line in block.split_inclusive('\n') {
+            if at > from && item(line) {
+                items.push(block[from..at].trim_end_matches('\n'));
+                from = at;
+            }
+            at += line.len();
+        }
+    }
+    items.push(&block[from..]);
+    items
 }
 
 /// An end of a text.
@@ -497,7 +556,8 @@ fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
 /// texts beside each other, as on two pages of a book, if nothing goes across both of them. Columns of
 /// running text above a border are one text, which goes on from the foot of one column at the head of the
 /// next: two texts beside each other, as of a law in two languages, only have their paragraphs at the same
-/// heights.
+/// heights. And no border parts a line from the next one if the sentence goes on there. A title at the foot
+/// of a column goes below the border, to its text.
 fn floors(blocks: &[Block], page: &Page) -> Vec<usize> {
     let all: Vec<&Block> = blocks.iter().collect();
     let Some(middle) = middle(blocks, page) else {
@@ -616,6 +676,22 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
         });
         held[k]
     };
+    // Whether a sentence goes on through a white, from a line right above it to the next one below.
+    let sentence = |feet: &[usize], tops: &[usize]| {
+        let low = feet.last().map_or(0., foot);
+        let last = feet.iter().rev().take_while(|i| foot(i) <= low + body);
+        last.take(LOWEST).filter(|i| blocks[**i].open).any(|i| {
+            let a = blocks[*i];
+            let below = |i: &&usize| {
+                let b = blocks[**i];
+                b.rect.x + body < a.right() && a.rect.x + body < b.right()
+            };
+            let next = tops.iter().take(LOWEST).find(below).map(|i| blocks[*i]);
+            next.is_some_and(|b| {
+                b.small && a.rect.y - b.top() < 1.5 * body && (a.rect.x - b.rect.x).abs() < body
+            })
+        })
+    };
     let mut borders = Vec::new();
     let (mut from, mut above) = (0, NONE);
     for (k, &n) in whites.iter().enumerate() {
@@ -644,6 +720,7 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
         if !ends().all(|i| blocks[*i].title)
             && (between(&above) && across(&tops[n..end], above) || level() && !texts(&feet[..n]))
             && !holds(k)
+            && !sentence(&feet[..n], &tops[n..])
         {
             borders.push(n);
             above = NONE;
@@ -659,10 +736,45 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
     }
     let borders: Vec<f32> = borders.iter().map(|n| top(&tops[*n])).collect();
     let floor = |b: &&Block| borders.partition_point(|border| *border >= b.top());
-    blocks.iter().map(floor).collect()
+    let mut floors: Vec<usize> = blocks.iter().map(floor).collect();
+    if !borders.is_empty() {
+        headed(blocks, &mut floors, body);
+    }
+    floors
 }
 
-/// Whether each part is a single line at the head or the foot of the page, above or below all of its text.
+/// Puts a title that is the last line of its column above a border below that border, where its column goes
+/// on: no column ends with a title, but a picture can stand between it and its text. It has running text
+/// above it and below it, and another column beside it. The name of an author has none above it.
+fn headed(blocks: &[&Block], floors: &mut [usize], body: f32) {
+    let running = |b: &Block| b.rect.height >= SHORT * body;
+    let last = |&i: &usize| {
+        let title = blocks[i];
+        let on = |floor: usize| {
+            let others = blocks.iter().zip(&*floors).enumerate();
+            others
+                .filter(move |(j, (_, at))| *j != i && **at == floor)
+                .map(|(_, (b, _))| *b)
+        };
+        let own = |b: &&Block| b.rect.x + body < title.right() && title.rect.x + body < b.right();
+        let floor = floors[i];
+        on(floor).any(|b| !own(&b))
+            && on(floor).filter(own).any(running)
+            && on(floor)
+                .filter(own)
+                .all(|b| b.rect.y + body / 2. >= title.top())
+            && on(floor + 1).any(|b| running(b) && (b.rect.x - title.rect.x).abs() < body)
+    };
+    let titles = (0..blocks.len()).filter(|i| {
+        let b = blocks[*i];
+        b.names && b.rect.height <= 1.6 * body
+    });
+    let titles: Vec<usize> = titles.take(LOWEST).filter(last).collect();
+    titles.into_iter().for_each(|i| floors[i] += 1);
+}
+
+/// Whether each part is a single line at the head or the foot of the page, above or below all of its text,
+/// or an entry of two lines beside such lines at the foot, as a bar with the chapters of a report has it.
 fn edges(parts: &[Part], body: f32) -> Vec<bool> {
     let top = |r: &Rect| r.y + r.height;
     let (head, foot) = parts.iter().fold((f32::MIN, f32::MAX), |(head, foot), p| {
@@ -670,7 +782,16 @@ fn edges(parts: &[Part], body: f32) -> Vec<bool> {
     });
     let edge = BAND * body;
     let line = |r: &Rect| r.height <= 1.6 * body && (r.y >= head - edge || top(r) <= foot + edge);
-    parts.iter().map(|p| line(&p.rect)).collect()
+    let lines = parts
+        .iter()
+        .map(|p| &p.rect)
+        .filter(|r| line(r) && top(r) <= foot + edge);
+    let bar = lines.map(top).reduce(f32::max);
+    let within = |r: &Rect| bar.is_some_and(|bar| top(r) <= bar + 1.);
+    parts
+        .iter()
+        .map(|p| line(&p.rect) || within(&p.rect))
+        .collect()
 }
 
 /// A line that is written upwards at the side of a page: it stands beside the floors of the page.
@@ -735,6 +856,14 @@ fn seen(
     let paragraphs: Vec<usize> = paragraphs.collect();
     let paragraph = |at: usize| paragraphs.partition_point(|end| *end <= at);
     let lines: HashSet<String> = view.lines().map(letters).collect();
+    let shown = OnceCell::new();
+    // How many letters of a text the view has one behind the other, from its first ones on.
+    let along = |text: &str, from: usize| {
+        let all = || -> Vec<char> { view.chars().filter(|c| c.is_letter_or_digit()).collect() };
+        let shown = shown.get_or_init(all).iter();
+        let own = shown.skip((from + 1).saturating_sub(paint::WINDOW));
+        own.zip(text.chars()).take_while(|(a, b)| **a == *b).count()
+    };
     for (i, block) in blocks.iter_mut().enumerate() {
         let n = texts[i].chars().count();
         // Links and marks have letters as well, but other paragraphs stand between two texts.
@@ -743,7 +872,18 @@ fn seen(
             let most = if one { n.max(LETTERS) } else { paint::WINDOW };
             (from + n - paint::WINDOW).abs_diff(to) > most
         };
-        block.torn = places[i].zip(ends[i]).is_some_and(apart);
+        // Its end can have the letters of others, as "in the pool" has. Then it is torn if the view goes
+        // another way behind more than half of it: the last line of a paragraph and a caption beside it
+        // are one line of the page. A name before its text is short.
+        let ends_alone = |from: usize| {
+            let same = along(&texts[i], from);
+            same * 2 > n && same + paint::WINDOW <= n
+        };
+        block.torn = match (places[i], ends[i]) {
+            (Some(from), Some(to)) => apart((from, to)),
+            (Some(from), None) => ends_alone(from),
+            _ => false,
+        };
         let short = (paint::WINDOW..=LETTERS).contains(&n);
         let lost = places[i].is_none() && short && !lines.contains(&texts[i]);
         block.known = !block.torn && !lost;
@@ -780,6 +920,66 @@ fn falls(text: &str) -> usize {
     let numbers = text.lines().filter_map(number);
     let falls = numbers.filter(|(word, n)| last.insert(word, *n).is_some_and(|last| *n < last));
     falls.count()
+}
+
+/// The items of a text that begin a line, and how many of them have the next number or letter after the one
+/// before them, as "(b)" behind "(a)".
+fn items(text: &str) -> (usize, usize) {
+    /// The kind of an item, digits or letters and the signs around them, and its place in the count.
+    fn item(line: &str) -> Option<((bool, bool, char), u32)> {
+        let line = line.trim_start_matches(['#', '*', '-', ' ']);
+        let (open, line) = match line.strip_prefix('(') {
+            Some(line) => (true, line),
+            None => (false, line),
+        };
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let letter = line.chars().next().filter(char::is_ascii_lowercase);
+        let (number, rest) = match (digits, letter) {
+            (1..=3, _) => (line[..digits].parse().ok()?, &line[digits..]),
+            (0, Some(letter)) => (u32::from(letter), &line[1..]),
+            _ => return None,
+        };
+        let close = rest.chars().next().filter(|c| ".)".contains(*c))?;
+        let ends = !rest[1..].starts_with(char::is_alphanumeric);
+        ends.then_some(((digits == 0, open, close), number))
+    }
+    let items: Vec<_> = text.lines().filter_map(item).collect();
+    let next = items
+        .windows(2)
+        .filter(|two| two[0].0 == two[1].0 && two[1].1 == two[0].1 + 1);
+    (items.len(), next.count())
+}
+
+/// Whether another reading of a page has the items of its view, but fewer of them behind the one before:
+/// it goes from one side to the other between two texts that count alike, as those in two languages do.
+pub(super) fn tears_items(view: &str, other: &str) -> bool {
+    let ((all, follow), (found, still)) = (items(view), items(other));
+    still < follow && found * 10 >= all * 9
+}
+
+/// Whether the numbers of the items count up by one all over a page as it was painted, but not in its view,
+/// which has the same ones: the steps of a manual, beside each other below their pictures.
+fn counts_up(painted: &str, view: &str) -> bool {
+    /// Fewer numbers can follow each other by chance.
+    const ITEMS: usize = 4;
+    let numbers = |text: &str| -> Vec<u16> {
+        let number = |line: &str| {
+            let line = line.trim_start_matches(['#', '*', '-', '(', ' ']);
+            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+            let rest = line[digits..].strip_prefix(['.', ')'])?;
+            let listed =
+                (1..=3).contains(&digits) && !rest.starts_with(|c: char| c.is_ascii_digit());
+            listed.then(|| line[..digits].parse().ok())?
+        };
+        text.lines().filter_map(number).collect()
+    };
+    let up = |numbers: &[u16]| numbers.windows(2).all(|two| two[1] == two[0] + 1);
+    let (steps, mut others) = (numbers(painted), numbers(view));
+    if steps.len() < ITEMS || !up(&steps) || up(&others) {
+        return false;
+    }
+    others.sort_unstable();
+    steps == others
 }
 
 /// The strips of a page, `STRIPS` from one end of the blocks to the other, that each block covers.
@@ -859,7 +1059,9 @@ mod tests {
             rect,
             title: false,
             level: 0,
+            names: false,
             open: false,
+            small: false,
             known: true,
             torn: false,
         }
@@ -998,6 +1200,35 @@ mod tests {
             };
             assert_eq!(floors(&page, &ruled), line);
         }
+        // A title at the foot of the left column, and a picture between it and its text.
+        let mut sheet = of(&[
+            (92., 673., 414., 22.),
+            (63., 547., 218., 100.),
+            (63., 408., 218., 125.),
+            (317., 421., 218., 226.),
+            (63., 383., 45., 11.),
+            (63., 117., 218., 125.),
+            (317., 92., 218., 150.),
+        ]);
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 0, 0, 1, 1]);
+        sheet[4].names = true;
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 0, 1, 1, 1]);
+        // The last line of a head with two authors is the name of one of them.
+        sheet.drain(1..3);
+        assert_eq!(floors(&sheet, &at(11., 792.)), [0, 0, 0, 1, 1]);
+        // The lines of a caption beside the running head of the page.
+        let mut caption = of(&[
+            (521., 800., 23., 8.),
+            (471., 667., 41., 8.),
+            (471., 654., 63., 8.),
+            (471., 641., 53., 8.),
+            (397., 540., 73., 17.),
+            (57., 30., 92., 6.),
+            (546., 30., 10., 8.),
+        ]);
+        assert_eq!(floors(&caption, &at(8.5, 935.)), [0, 0, 1, 1, 1, 2, 2]);
+        (caption[1].open, caption[2].small) = (true, true);
+        assert_eq!(floors(&caption, &at(8.5, 935.)), [0; 7]);
         // A line that is written upwards at the side hides no white.
         page.push(block(Rect::new(40., 500., 12., 180.)));
         assert_eq!(floors(&page, &at(10., 792.)), [0, 0, 1, 1, 0]);
@@ -1129,6 +1360,71 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_of_two_lines_in_a_bar_at_the_foot_belongs_to_it() {
+        let page = |lines: &[(&str, [f32; 4])]| edges(&painted(lines), 9.);
+        let bar = [
+            ("A drawing with many names", [28., 209., 499., 523.]),
+            ("Start", [72., 128., 26., 35.]),
+            ("Our", [179., 249., 26., 35.]),
+            ("Plan", [197., 230., 15., 24.]),
+            ("Water & Air", [420., 464., 15., 35.]),
+            ("People", [523., 590., 26., 35.]),
+        ];
+        assert_eq!(page(&bar), [false, true, true, true, true, true]);
+        // Two lines alone are a text.
+        assert_eq!(page(&[bar[0], bar[4]]), [false, false]);
+        // And so are more lines, whatever stands beside the last ones.
+        let mut long = bar;
+        long[4].1[3] = 46.;
+        assert_eq!(page(&long), [false, true, true, true, false, true]);
+    }
+
+    #[test]
+    fn the_numbers_of_two_drawings_behind_the_text_are_no_fault_of_a_view() {
+        let steps = [
+            ("The cooling fan of the car", [44., 250., 784., 798.]),
+            ("Take the cover of the engine off", [45., 496., 434., 444.]),
+            ("Let the water out of the cooler", [45., 432., 419., 430.]),
+            (
+                "Take the case of the air filter off",
+                [45., 470., 364., 375.],
+            ),
+            ("Pull the plug of the motor off", [45., 361., 324., 346.]),
+            ("PB2609E", [506., 532., 494., 498.]),
+            ("PB1935E", [517., 543., 215., 220.]),
+            (
+                "Take the bolts out and lift the fan",
+                [45., 376., 193., 203.],
+            ),
+            (
+                "Put all of it back in the other order",
+                [45., 220., 134., 145.],
+            ),
+            (
+                "The fan is told by the board when to turn, see there for more",
+                [65., 551., 108., 130.],
+            ),
+        ];
+        let order = [0, 1, 2, 3, 4, 7, 8, 9, 5, 6];
+        let view = |steps: &[(&str, [f32; 4])]| {
+            let view = order.map(|i| steps[i].0).join("\n\n");
+            better(&painted(steps), &view, &at(10.5, 842.)).is_some()
+        };
+        assert!(!view(&steps));
+        // Two lines of text there are one.
+        let mut lines = steps;
+        lines[5] = (
+            "See the drawing of the fan beside it",
+            [390., 551., 488., 499.],
+        );
+        lines[6] = (
+            "The plug is the black one at its foot",
+            [390., 551., 210., 221.],
+        );
+        assert!(view(&lines));
+    }
+
+    #[test]
     fn columns_in_which_a_larger_title_stands_below_a_smaller_one_are_no_cards() {
         // Two columns of courses, which were painted from one side to the other. A day begins in each.
         let course = |day: &str| {
@@ -1235,6 +1531,49 @@ mod tests {
                 }
             ]
         );
+        // The notes of a report in two languages, which have the same numbers.
+        let notes = |order: &[&str]| {
+            let lines = order
+                .iter()
+                .map(|sign| format!("{sign} The shares are held by a firm"));
+            lines.collect::<Vec<_>>().join("\n\n")
+        };
+        let one = ["4.", "(a)", "(b)", "(c)", "5.", "6."];
+        let view = notes(&[one, one].concat());
+        assert_eq!(items(&view), (12, 6));
+        let rows: Vec<&str> = one.iter().flat_map(|sign| [*sign, *sign]).collect();
+        assert_eq!(items(&notes(&rows)), (12, 3));
+        assert!(tears_items(&view, &notes(&rows)));
+        assert!(!tears_items(&notes(&rows), &view) && !tears_items(&view, &view));
+        // The numbers of the lines stand before the items there, and hide them.
+        let lines = view.replace("4.", "540 4.").replace('(', "541 (");
+        assert!(!tears_items(&view, &lines));
+        assert_eq!(
+            items("3.5 metres\n\ne.g. this\n\n1999. A year\n\n- b) two"),
+            (1, 0)
+        );
+        // The steps of a manual below their pictures, two in each row.
+        let steps = |order: [u16; 4]| {
+            let lines = order.map(|n| format!("{n}. Turn the screw {n}"));
+            lines.join("\n\nHere\n\n")
+        };
+        assert!(counts_up(&steps([1, 2, 3, 4]), &steps([1, 3, 2, 4])));
+        assert!(counts_up(
+            &steps([17, 18, 19, 20]),
+            &steps([17, 19, 18, 20])
+        ));
+        for (painted, view) in [
+            ([1, 2, 3, 4], [1, 2, 3, 4]),
+            ([1, 2, 1, 2], [1, 1, 2, 2]),
+            ([1, 3, 2, 4], [1, 2, 3, 4]),
+            ([1, 2, 3, 4], [1, 3, 2, 5]),
+        ] {
+            assert!(!counts_up(&steps(painted), &steps(view)), "{painted:?}");
+        }
+        assert!(!counts_up(
+            "1. Rolls\n2. Soup\n3. Tea",
+            "1. Rolls\n3. Tea\n2. Soup"
+        ));
         // Items that count up are in order, whatever stands between them.
         let menu = "01. Rolls\n\n02. Soup\n\n- 03. Rice\n\n(4) Tea\n\n5 cups";
         assert_eq!(falls(menu), 0);
@@ -1244,6 +1583,43 @@ mod tests {
             falls("Figure 1: A mill\n\nTable 3: Mills\n\nFigure 2. A road\n\nTable 2: Roads"),
             1
         );
+    }
+
+    #[test]
+    fn a_paragraph_and_the_caption_beside_its_last_line_are_no_wide_text() {
+        let known = |first: &str, second: &str| {
+            let line = format!("{first} {second}");
+            let page = [
+                ("The garden behind the house", [60., 536., 700., 720.]),
+                (&*line, [60., 536., 72., 114.]),
+                (
+                    "Nobody has seen the pool in the garden from above in the snow of the winter",
+                    [310., 536., 500., 560.],
+                ),
+                ("The house at the river", [60., 536., 20., 30.]),
+            ];
+            let parts = painted(&page);
+            // The view has the two apart, and the last letters stand on the page twice.
+            let view = [page[0].0, first, page[2].0, second, page[3].0].join("\n\n");
+            let mut blocks: Vec<Block> = parts
+                .iter()
+                .map(|p| Block::of(p, &HashMap::new()))
+                .collect();
+            let texts: Vec<String> = parts.iter().map(text).collect();
+            let begins = places_in(&view, &texts, End::First);
+            seen(&texts, begins, &edges(&parts, 10.), &mut blocks, &view);
+            blocks[1].known
+        };
+        let long = "In winter the water is as warm as in summer, and the lamps burn until ten";
+        assert!(!known(
+            long,
+            "The pool in the garden from above in the snow of the winter"
+        ));
+        // A name before its text is no paragraph.
+        assert!(known(
+            "The view",
+            "How we see the pool in the garden from above in the snow of the winter"
+        ));
     }
 
     #[test]
@@ -1278,6 +1654,42 @@ mod tests {
         assert_eq!(
             reordered(&more, &parts, &places, 10.),
             Some(better.replace("No\n\nNobody", "No\n\n```\na = 1\n\nb = 2\n```\n\nNobody"))
+        );
+        // The items of a list go where they belong, and those that follow each other stay a list.
+        let list = "1. The road goes on to the north\n   - Yes, and to the south\n3. The mill at the bridge is closed\n4. Bread is sold at the door";
+        let steps = [
+            texts[0],
+            "1. The road goes on to the north",
+            "2. The boat waits at the landing",
+            "3. The mill at the bridge is closed",
+            "4. Bread is sold at the door",
+            texts[6],
+        ];
+        let steps: Vec<(&str, [f32; 4])> = (steps.iter().zip(0u8..))
+            .map(|(text, n)| {
+                (
+                    *text,
+                    [
+                        72.,
+                        272.,
+                        700. - 40. * f32::from(n),
+                        712. - 40. * f32::from(n),
+                    ],
+                )
+            })
+            .collect();
+        let view = format!(
+            "{}\n\n{list}\n\n{}\n\n{}",
+            steps[0].0, steps[2].0, steps[5].0
+        );
+        let wanted = view.replace("\n\n2. The boat waits at the landing", "");
+        let wanted = wanted.replace(
+            "south\n3.",
+            "south\n\n2. The boat waits at the landing\n\n3.",
+        );
+        assert_eq!(
+            reordered(&view, &painted(&steps), &places[..6], 10.),
+            Some(wanted)
         );
         // Two blocks of three are no text of this page.
         assert!(

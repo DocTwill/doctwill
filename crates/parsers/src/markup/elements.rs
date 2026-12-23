@@ -41,6 +41,7 @@ pub(super) fn register(builder: HtmlToMarkdownBuilder) -> HtmlToMarkdownBuilder 
         .add_handler(vec!["ol", "ul"], lists::list)
         .add_handler(vec!["li"], lists::entry)
         .add_handler(vec!["a"], link)
+        .add_handler(vec!["button"], button)
         .add_handler(vec!["area"], area)
         .add_handler(vec!["input", "select", "math", "svg"], field)
         .add_handler(vec!["pre"], preformatted)
@@ -334,6 +335,45 @@ fn link(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     linked(el, body)
 }
 
+/// A page with a blank between buttons that stand side by side. The converter reads two of them that look
+/// alike as one, and their words run together.
+pub(super) fn parted(page: Cow<'_, str>) -> Cow<'_, str> {
+    let mut page = page;
+    for (beside, apart) in [
+        ("</button><button", "</button> <button"),
+        ("</BUTTON><BUTTON", "</BUTTON> <BUTTON"),
+    ] {
+        if memchr::memmem::find(page.as_bytes(), beside.as_bytes()).is_some() {
+            page = page.replace(beside, apart).into();
+        }
+    }
+    page
+}
+
+/// A button in running text
+fn button(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
+    let text = handlers.fallback(el)?.content;
+    if text.trim().is_empty() || el.context.literal {
+        return Some(text.into());
+    }
+    let (before, after) = apart(el.node);
+    Some(format!("{before}{text}{after}").into())
+}
+
+/// The blanks around a button: it is a box, so its words stand apart from a word or a button right beside it.
+pub(super) fn apart(node: &Dom) -> (&'static str, &'static str) {
+    let is_button = |node: &Dom| node.tag_name() == Some("button");
+    let touches = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
+    let last = node.prev_sibling();
+    let before =
+        last.is_some_and(|last| is_button(&last) || touches(said(&last).chars().next_back()));
+    let next = node.next_sibling();
+    // Of two buttons the second one has the blank.
+    let after = next.is_some_and(|next| !is_button(&next) && touches(said(&next).chars().next()));
+    let blank = |apart: bool| if apart { " " } else { "" };
+    (blank(before), blank(after))
+}
+
 /// Image-map hotspot labels, linked when they point to a destination.
 fn area(_: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
     if !announced(el) {
@@ -391,8 +431,18 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     }
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
+    let more = |last: Dom| cut(&last, el.node);
+    let open = if el.node.prev_sibling().is_some_and(more) {
+        ""
+    } else {
+        "["
+    };
+    let more = |next: Dom| cut(el.node, &next);
+    if el.node.next_sibling().is_some_and(more) {
+        return Some(format!("{before}{open}{label}").into());
+    }
     let url = guarded(&url);
-    Some(format!("{before}[{label}]({url}{title}){after}").into())
+    Some(format!("{before}{open}{label}]({url}{title}){after}").into())
 }
 
 /// The same for a link in the cell of a table, whose words were written from `begin` on. A place in the
@@ -407,7 +457,47 @@ pub(super) fn addressed(node: &Dom, words: &mut Words, begin: usize) {
     {
         words.text.push_str(&label);
     }
-    words.link(begin, &url);
+    words.link(begin, &url, true);
+}
+
+/// Whether a word goes on from one letter to the next. A capital behind a small letter begins a word: two
+/// links to one address can also be a title and the line below it, which only a style parts.
+pub(super) fn goes_on(before: Option<char>, after: Option<char>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    before.is_alphabetic() && after.is_lowercase() || before.is_uppercase() && after.is_uppercase()
+}
+
+/// Whether a link stops in the middle of a word and the one behind it goes on. Editors and programs that
+/// mark some letters leave one link as two.
+fn cut(one: &Dom, two: &Dom) -> bool {
+    let leads = |node: &Dom| {
+        let href = node.attr("href").filter(|_| node.tag_name() == Some("a"));
+        href.and_then(|href| target(&href))
+    };
+    let Some(address) = leads(one).filter(|address| leads(two).as_ref() == Some(address)) else {
+        return false;
+    };
+    let (before, after) = (said(one), said(two));
+    goes_on(before.chars().next_back(), after.chars().next())
+        && ![&before, &after].contains(&&address)
+        && attribute(one, "title") == attribute(two, "title")
+        && worded(one)
+        && worded(two)
+}
+
+/// The text of an element as the file has it
+fn said(node: &Dom) -> String {
+    let mut text = String::new();
+    let mut nodes = vec![node.clone()];
+    while let Some(node) = nodes.pop() {
+        if let Some(words) = node.text() {
+            text.push_str(&words);
+        }
+        nodes.extend(std::iter::successors(node.last_child(), Dom::prev_sibling));
+    }
+    text
 }
 
 /// The title of a link or picture, if it adds to what is written there.

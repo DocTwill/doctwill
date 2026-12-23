@@ -135,6 +135,10 @@ A table or chart smaller than one search unit shares its passage with the text b
 
 A chart that is too long for one passage is cut between its rows, and each part repeats the heading and the names of the columns.
 
+What [OCR](ocr.md) reads in one picture of a document stays together: its title, text and tables, the links of a diagram and its last lines stand in one passage, in this order, with the caption that the document gives the picture. Where all of it does not fit below the text above it, it begins a new passage. A figure that is longer than a passage is cut only between its paragraphs and rows. Each part begins with the caption and the title, says which part it is in a line such as `Part 2 of 5 of the same picture`, and repeats the names of the columns above its rows. The search units of a figure have its title too.
+
+`packet["figures"]` lists the pictures that a passage shows. `reading` is the number of the picture in `result.readings`, which holds all that was read there and is never cut. `span` is the stretch of `text` that comes from it, as `[start, end)`. `title` is its title, or else the caption, and `part` and `parts` say which part of a longer figure it is. A figure can hold several tables: `data` is that of the first, and `data["further"]` lists the same for the others. A page that OCR reads as a whole, and a file that is a picture, are cut like any other text.
+
 The evidence packet uses a separate budget of `max(4096, 8 * chunk_size)` ordinary o200k tokens for text and metadata. With the default passage size, that is 32,768 tokens. This budget excludes the separate embedding layers and assembled excerpts. Check the available room in your model before sending full packets.
 
 ## Multiple vector inputs per chunk

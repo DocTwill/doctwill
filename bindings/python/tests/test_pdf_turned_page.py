@@ -49,3 +49,16 @@ def test_both_ways_to_write_a_page_give_the_same_text(tmp_path, size):
             line,
         )
     assert read(tmp_path, content) == b" ".join(lines).decode()
+
+
+@pytest.mark.parametrize("cm", [b"", b"-1 0 0 -1 612 792 cm\n"])
+def test_a_size_below_zero_alone_is_half_a_turn(tmp_path, cm):
+    """The page or the matrix of the text turns such letters back, and they stand upright."""
+    lines = [b"The clerk of the harbour writes down", b"every boat that leaves the pier,", b"and asks for 12 names."]
+    # The lines of its text space count from the top.
+    content = cm + b"BT /F1 -11 Tf 0.1 Tc -13 TL "
+    content += b"1 0 0 1 540 80 Tm " if cm else b"-1 0 0 -1 72 712 Tm "
+    content += b" T* ".join(b"(%s) Tj" % line for line in lines[:2])
+    # The pen goes back to the start of the line, and to the next one.
+    content += b" 0 13 Td (%s) Tj ET\n" % lines[2]
+    assert read(tmp_path, content) == b" ".join(lines).decode()

@@ -283,7 +283,18 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     let signs = |r: &Row| enumerator(&cell_text(&r.cells[0]));
     let listed = || values().filter(|(r, _)| signs(r)).count() * 2 > values().count();
     let note = |r: &Row| r.cells.len() == 2 && r.cells[1].x0 < edge && signs(r) && !listed();
-    let end = (rows[last + 1..].iter()).position(|r| prose(r) || note(r));
+    // So is a sentence: the second line of a label begins with a small letter and has no full stop.
+    let sentence = |r: &Row| {
+        let [text] = &r.cells[..] else {
+            return false;
+        };
+        let words = cell_text(text);
+        let first = words.chars().find(|c| c.is_alphanumeric());
+        first.is_some_and(char::is_uppercase)
+            && words.split_whitespace().nth(4).is_some()
+            && words.trim_end().ends_with(['.', '。'])
+    };
+    let end = (rows[last + 1..].iter()).position(|r| prose(r) || note(r) || sentence(r));
     from..end.map_or(rows.len(), |n| last + 1 + n)
 }
 

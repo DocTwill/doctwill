@@ -360,6 +360,7 @@ impl Kit {
         mut links: Option<&mut citations::Html>,
     ) -> Result<Page> {
         let (text, changes) = super::shallow::prepare(text);
+        let text = elements::parted(text);
         let tree = self.converter.html_to_tree(&text)?;
         // What nothing on the page can show is left out of all that reads it.
         let mut unseen = Unseen::find(&tree.root(), changes.styled.then_some(&*text));

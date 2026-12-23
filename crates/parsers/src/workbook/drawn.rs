@@ -2,14 +2,14 @@
 //! pictures.
 use super::labels::{Labels, Visibility};
 use super::model::Sheet;
-use super::packet::{CELL, Maker, Packet, node, range};
+use super::packet::{CELL, Maker, Packet, Unit, node, range};
 use super::parts::{self, Parts};
 use super::rows::{clip, quote};
 use crate::spreadsheet::{address, area};
 use calamine::Dimensions;
 use doctwill_core::{Block, Document, Kind, Source, is_amount, scripts};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, mem::replace, ops::Range, rc::Rc};
 
 /// Markdown as the reader of a chart writes it, without its marks.
 fn plain(markdown: &str) -> String {
@@ -34,6 +34,36 @@ fn line(row: &str) -> Option<String> {
     let row = row.trim().strip_prefix('|')?.strip_suffix('|')?;
     let rule = row.bytes().all(|b| matches!(b, b'-' | b':' | b'|' | b' '));
     (!rule).then(|| plain(row.trim()))
+}
+
+/// A row of a table with merged cells, which is written in HTML, with a bar between its cells.
+fn merged(row: &str) -> Option<String> {
+    let mut cells: Vec<String> = Vec::new();
+    for part in row.split('<').filter(|_| row.contains('<')) {
+        let (tag, text) = part.split_once('>').unwrap_or(("", part));
+        let name = tag.split([' ', '/']).next().unwrap_or_default();
+        if matches!(name, "td" | "th") {
+            cells.push(String::new());
+        }
+        if let Some(cell) = cells.last_mut() {
+            if name == "br" {
+                cell.push(' ');
+            }
+            cell.push_str(text);
+        }
+    }
+    let words = |cell: &String| cell.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = cells.iter().map(words).collect::<Vec<_>>().join(" | ");
+    let signs = [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&amp;", "&"),
+    ];
+    let text = signs
+        .iter()
+        .fold(text, |text, (name, sign)| text.replace(name, sign));
+    (!text.is_empty()).then(|| plain(&text))
 }
 
 fn sheet_of(block: &Block) -> &str {
@@ -401,7 +431,7 @@ pub(super) fn passages(maker: &mut Maker<'_>, document: &Document, sheets: &Hash
                     }
                 }
             } else {
-                picture(maker, document, &blocks[at..end], one, sheets);
+                picture(maker, document, at..end, one, sheets);
             }
         } else if block.kind == Kind::Heading && block.level == Some(2) {
             // All blocks of a chart have its place. The next heading starts another one.
@@ -430,47 +460,310 @@ pub(super) fn passages(maker: &mut Maker<'_>, document: &Document, sheets: &Hash
     }
 }
 
-/// The text that was read in one picture.
+/// A line of what was read in a picture. A row of a table has the lines that name it, by their
+/// places: the title of its table with the lines below that, and the names of its columns.
+struct Shown {
+    text: String,
+    names: Rc<[usize]>,
+}
+
+/// So many short lines between a title and the table of a figure, such as the unit of its values,
+/// name its rows too.
+const LED: usize = 3;
+const SHORT: usize = 48;
+
+/// A line in bold type and nothing else, as the reader writes a title inside a figure.
+fn bold(line: &str) -> bool {
+    let inner = line
+        .strip_prefix("**")
+        .and_then(|line| line.strip_suffix("**"));
+    inner.is_some_and(|inner| !inner.is_empty() && !inner.contains("**"))
+}
+
+/// Those of the lines from `since` on that name the table below them: its own title in bold type
+/// with the few short lines below it, or for the first table of a figure such lines alone.
+fn named_by(maker: &Maker<'_>, lines: &[Shown], since: usize, first: bool) -> Vec<usize> {
+    let short = |at: &usize| maker.count(&lines[*at].text) < SHORT;
+    let few = |from: usize| lines.len() - from <= LED && (from..lines.len()).all(|at| short(&at));
+    match (since..lines.len()).rfind(|at| bold(&lines[*at].text)) {
+        Some(title) if !short(&title) => Vec::new(),
+        Some(title) if few(title + 1) => (title..lines.len()).collect(),
+        Some(title) => vec![title],
+        None if first && few(since) => (since..lines.len()).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The text of these blocks, which were read in one picture, by its lines.
+fn shown(maker: &Maker<'_>, document: &Document, blocks: Range<usize>) -> Vec<Shown> {
+    let mut lines: Vec<Shown> = Vec::new();
+    let mut tables = document.tables.iter().peekable();
+    let nothing: Rc<[usize]> = Rc::new([]);
+    // The lines since the title of the figure or the last row, and what names the rows.
+    let (mut since, mut first, mut names) = (0, true, Vec::new());
+    for at in blocks {
+        let block = &document.blocks[at];
+        while tables.next_if(|table| table.end_block <= at).is_some() {}
+        let table = tables
+            .peek()
+            .filter(|table| table.start_block <= at && table.end_block > at);
+        let row = table.map(|table| at + 1 - table.start_block);
+        if row == Some(1) {
+            names = named_by(maker, &lines, since, first);
+            first = false;
+        }
+        let names_columns =
+            table.is_some_and(|table| row.is_some_and(|row| table.header_rows.contains(&row)));
+        let shared: Rc<[usize]> = match table.is_some() && !names_columns {
+            true => names.clone().into(),
+            false => nothing.clone(),
+        };
+        let text = document.block_text(block).unwrap_or_default();
+        let cells = matches!(block.kind, Kind::Table | Kind::TableHeader | Kind::TableRow);
+        for text in text.lines() {
+            let text = match cells {
+                true => line(text).or_else(|| merged(text)),
+                false => Some(plain(text)),
+            };
+            let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+                continue;
+            };
+            if names_columns {
+                names.push(lines.len());
+            }
+            let title = lines.is_empty() && bold(&text);
+            lines.push(Shown {
+                text,
+                names: shared.clone(),
+            });
+            if table.is_some() || title {
+                since = lines.len();
+            }
+        }
+    }
+    lines
+}
+
+/// The text that was read in one picture, in one passage where that has room for it. Each part of a
+/// longer one begins with the title of the figure, says which part it is, and has the names of the
+/// columns above its rows. So has each search unit.
 fn picture(
     maker: &mut Maker<'_>,
     document: &Document,
-    blocks: &[Block],
+    blocks: Range<usize>,
     reading: Option<u64>,
     sheets: &HashMap<&str, String>,
 ) {
-    let (sheet, source) = (sheet_of(&blocks[0]), &blocks[0].source);
-    let lines: Vec<_> = blocks
-        .iter()
-        .flat_map(|block| {
-            let text = document.block_text(block).unwrap_or_default();
-            let table = matches!(block.kind, Kind::Table | Kind::TableHeader | Kind::TableRow);
-            let lines = text.lines().filter_map(move |row| match table {
-                true => line(row),
-                false => Some(plain(row)),
+    let first = &document.blocks[blocks.start];
+    let (sheet, source) = (sheet_of(first), &first.source);
+    let head = format!("{} › picture", clip(sheet, 160));
+    let lines = shown(maker, document, blocks);
+    let whole: Vec<_> = lines.iter().map(|line| line.text.clone()).collect();
+    let title = lines
+        .first()
+        .map(|line| &line.text)
+        .filter(|line| bold(line));
+    // Of a title that is longer than an eighth of a passage each part has the first words.
+    let start = |title: &String| {
+        let most = (maker.size() / 8).max(8);
+        match maker.count(title) <= most {
+            true => title.clone(),
+            false => format!("{}…**", maker.start(title, most - 4).trim_end()),
+        }
+    };
+    let short = title.map(start);
+    let mut texts = maker.pack(&head, &whole);
+    let cut = texts.len() > 1;
+    // The name of the sheet takes at most a sixth of each part.
+    let most = (maker.size() / 6).max(8);
+    let mut top = match cut && maker.count(&head) > most {
+        true => format!("{}… › picture", maker.start(sheet, most - 4).trim_end()),
+        false => head.clone(),
+    };
+    if let Some(title) = &short {
+        top = format!("{top}\n{title}");
+    }
+    // Long names of columns, which every part repeats, take at most a quarter of it.
+    let mut brief = HashMap::new();
+    for line in lines.iter().filter(|_| cut) {
+        for &at in line.names.iter().filter(|at| !bold(&lines[**at].text)) {
+            brief.entry(at).or_insert_with(|| {
+                let (line, most) = (&lines[at].text, maker.size() / 4);
+                match maker.count(line) <= most {
+                    true => line.clone(),
+                    false => maker.shorter(line, most).unwrap_or_default(),
+                }
             });
-            lines.filter(|line| !line.trim().is_empty())
+        }
+    }
+    // What names a line and does not stand among these.
+    let named = |line: &Shown, own: &Range<usize>| {
+        let names = line.names.iter().filter(|at| !own.contains(at));
+        let names = names.map(|at| brief.get(at).unwrap_or(&lines[*at].text).as_str());
+        let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+        (!names.is_empty()).then(|| names.join("\n"))
+    };
+    if cut {
+        // The whole of a long title stands once, as the first of the lines.
+        let from = usize::from(title.is_some() && short.as_ref() == title);
+        // A title goes with the line below it, and what names a table with its first row.
+        let mut places: Vec<Range<usize>> = Vec::new();
+        let mut rows = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.names.is_empty());
+        let mut row = rows.next();
+        for (at, line) in lines.iter().enumerate().skip(from) {
+            while row.is_some_and(|(row, _)| row < at) {
+                row = rows.next();
+            }
+            let goes = |last: &Range<usize>| {
+                let above = last.end - 1;
+                let named = |at: usize| row.is_some_and(|(_, row)| row.names.contains(&at));
+                bold(&lines[above].text) || line.names.contains(&above) || named(above) && named(at)
+            };
+            match places.last_mut() {
+                Some(last) if goes(last) => last.end = at + 1,
+                _ => places.push(at..at + 1),
+            }
+        }
+        let rest: Vec<_> = (places.iter())
+            .map(|place| whole[place.clone()].join("\n"))
+            .collect();
+        let none = 0..0;
+        let mut last: Option<&Rc<[usize]>> = None;
+        let most = lines
+            .iter()
+            .filter(|line| replace(&mut last, Some(&line.names)) != Some(&line.names))
+            .filter_map(|line| named(line, &none))
+            .max_by_key(|names| maker.count(names));
+        let part = format!("{top}\n{}", part(999, 999));
+        // At least a third of each part is left for its lines.
+        let room = maker.size() * 2 / 3;
+        let most = most.filter(|names| maker.count(&format!("{part}\n{names}")) + 2 <= room);
+        let start = match &most {
+            Some(names) => format!("{part}\n{names}"),
+            None => part,
+        };
+        let packed = maker.pack(&start, &rest);
+        let parts = packed.len();
+        texts = Vec::with_capacity(parts);
+        for (n, (text, range)) in packed.into_iter().enumerate() {
+            let own = places[range.start].start..places[range.end - 1].end;
+            let body = match text.strip_prefix(&start) {
+                Some(body) => body.trim_start_matches('\n'),
+                None => &text,
+            };
+            let mut text = format!("{top}\n{}\n", self::part(n + 1, parts));
+            if let Some(names) = named(&lines[own.start], &own).filter(|_| most.is_some()) {
+                text.push_str(&names);
+                text.push('\n');
+            }
+            text.push_str(body);
+            texts.push((text, own));
+        }
+    }
+    let parts = texts.len();
+    let known = |n: u64| document.readings.get(n as usize).map(|r| r.object.as_str());
+    let packets: Vec<_> = texts
+        .into_iter()
+        .enumerate()
+        .map(|(n, (text, own))| {
+            let mut evidence = json!({"sheet": sheet, "source": source, "recognized": true});
+            let mut figure = None;
+            if let Some(reading) = reading {
+                evidence["reading"] = json!(reading);
+                if known(reading) == Some("picture") {
+                    let mut shown = json!({"reading": reading});
+                    if let Some(title) = title {
+                        shown["title"] = json!(title.trim_matches('*'));
+                    }
+                    if parts > 1 {
+                        shown["part"] = json!(n + 1);
+                        shown["parts"] = json!(parts);
+                    }
+                    figure = Some(shown);
+                }
+            }
+            if n > 0 {
+                evidence["part"] = json!(n + 1);
+            }
+            Packet {
+                category: "media",
+                kind: "image",
+                context: vec![sheet.to_owned()],
+                units: search(maker, &text, (&top, parts > 1), &lines[own], &named),
+                // Nobody asks for the line that says which part it is.
+                index: (parts > 1)
+                    .then(|| text.replacen(&format!("\n{}", part(n + 1, parts)), "", 1)),
+                text,
+                evidence: vec![evidence],
+                nodes: scope(sheet, sheets),
+                figure,
+                ..Default::default()
+            }
         })
         .collect();
-    let texts = maker.pack(&format!("{} › picture", clip(sheet, 160)), &lines);
-    for (n, (text, _)) in texts.into_iter().enumerate() {
-        let id = maker.id();
-        let mut evidence = json!({"id": id, "sheet": sheet, "source": source, "recognized": true});
-        if let Some(reading) = reading {
-            evidence["reading"] = json!(reading);
-        }
-        if n > 0 {
-            evidence["part"] = json!(n + 1);
-        }
-        maker.packets.push(Packet {
-            category: "media",
-            kind: "image",
-            context: vec![sheet.to_owned()],
-            text,
-            evidence: vec![evidence],
-            nodes: scope(sheet, sheets),
-            ..Default::default()
-        });
+    for mut packet in packets {
+        packet.evidence[0]["id"] = json!(maker.id());
+        maker.packets.push(packet);
     }
+}
+
+/// The line of a figure that several passages share, as it stands below its title.
+fn part(n: usize, of: usize) -> String {
+    format!("Part {n} of {of} of the same picture")
+}
+
+/// The search units of a passage with these lines of a figure, each below its title. A unit that
+/// begins with a row repeats what names it.
+fn search(
+    maker: &Maker<'_>,
+    text: &str,
+    (top, cut): (&str, bool),
+    lines: &[Shown],
+    named: &dyn Fn(&Shown, &Range<usize>) -> Option<String>,
+) -> Vec<Unit> {
+    // The first unit shows all that stands above the lines: the title, and which part it is.
+    let line = |at: usize| text[at..].find('\n').map_or(at, |end| at + end + 1);
+    let mut at = match text.strip_prefix(top) {
+        Some(rest) if rest.starts_with('\n') => top.len() + 1,
+        _ => 0,
+    };
+    if cut && at > 0 {
+        at = line(at);
+    }
+    let mut places = Vec::new();
+    for line in text[at..].split('\n') {
+        places.push((line.to_owned(), at..at + line.len()));
+        at += line.len() + 1;
+    }
+    let none = 0..0;
+    let names: Vec<_> = {
+        let mut next = lines.iter();
+        let places = places.iter().map(|(line, _)| {
+            // The title is one of the lines, too, and stands above all places.
+            let found = next.clone().take(2).position(|own| own.text == *line)?;
+            named(next.nth(found)?, &none)
+        });
+        places.collect()
+    };
+    let words = |i: usize, said: &str| match &names[i] {
+        // The words of a row are asked for again where the next unit begins with it.
+        Some(names) if names.split('\n').all(|name| said.contains(name)) => {
+            Cow::Owned(places[i].0.clone())
+        }
+        Some(names) => Cow::Owned(format!("{names}\n{}", places[i].0)),
+        None => Cow::Borrowed(places[i].0.as_str()),
+    };
+    let mut units = maker.units_with(text, top, &places, words);
+    for unit in &mut units {
+        let first = places.partition_point(|(_, place)| place.end <= unit.span.start);
+        if let Some(Some(names)) = names.get(first) {
+            unit.names = format!("{top}\n{names}");
+        }
+    }
+    units
 }
 
 /// The record of the chart under this heading: the next one in its place whose title is in it, which

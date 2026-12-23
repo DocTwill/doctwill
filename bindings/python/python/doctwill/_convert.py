@@ -452,8 +452,8 @@ def _place(name: str, evidence: list[dict], data: dict | None = None) -> tuple[d
             )
         # A table that the place names no closer than its page, slide or item names the rows of the
         # passage, counted in the table. On a sheet, rows are those of the sheet.
-        # The data of a JSON record can be any JSON value, and that of several records a list.
-        table = data.get("rows") if isinstance(data, dict) else None
+        # Of several small tables, nobody could tell whose rows these are.
+        table = data.get("rows") if data and "further" not in data else None
         if table and not sheets and not source.keys() & {"lines", "rows"}:
             name_rows(table)
     # Text read from pictures names its readings, as the blocks of the JSON do.

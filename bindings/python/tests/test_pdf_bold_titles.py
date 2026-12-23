@@ -135,6 +135,13 @@ def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
     assert headings(path) == [f"2.1 {boats}", f"Chapter 3. {north}", f"4. {people}"]
 
 
+@pytest.mark.parametrize("sign", ["§", "D", "IV", "B."])
+def test_the_sign_before_a_title_can_have_the_weight_of_the_text(tmp_path, sign):
+    words = "7 Rules of the harbour" if sign == "§" else "Rules of the harbour"
+    path = numbered(tmp_path / "sign.pdf", [(sign, words), "text"])
+    assert headings(path) == [f"{sign} {words}"]
+
+
 @pytest.mark.parametrize(
     "parts",
     [
@@ -144,6 +151,8 @@ def test_the_number_of_a_title_can_have_the_weight_of_the_text(tmp_path):
         [("2.", "Name of the boat:"), "text"],
         # The number of a page, or of a line.
         [("14", "Boats of the town"), "text"],
+        # The sign of an item.
+        [("o", "Ropes and sails"), "text"],
         # The words go on in the next line.
         [("2.1", "Letters to the office of the"), ("", "Harbour"), "table"],
         [("2.1", "Letters to the office"), ("", "And its Harbour"), "table"],

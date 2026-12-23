@@ -65,6 +65,9 @@ pub(super) fn packets<'py>(py: Python<'py>, book: &mut Workbook) -> PyResult<Bou
         if let Some(program) = &packet.program {
             item.set_item(intern!(py, "program"), view(py, program)?)?;
         }
+        if let Some(figure) = packet.figure() {
+            item.set_item(intern!(py, "figures"), view(py, &[figure])?)?;
+        }
         item.set_item(intern!(py, "context_nodes"), view(py, &packet.nodes)?)?;
         match &packet.index {
             Some(index) => item.set_item(intern!(py, "index_text"), index)?,

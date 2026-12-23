@@ -767,6 +767,12 @@ fn breaks(text: &str) -> String {
     text.replace('\n', &marks::own("  \n"))
 }
 
+/// Whether an element belongs to the text, as the link of some words and not that of a drawing does.
+fn of_text(node: Element<'_>) -> bool {
+    let name = node.tag_name();
+    name.namespace().is_none_or(|n| n.contains("text"))
+}
+
 fn push_link(out: &mut String, label: &str, target: &str) {
     let shown = label.trim();
     if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
@@ -1263,13 +1269,18 @@ impl<'a> Styles<'a> {
                     self.inline(child, line, aside, depth + 1, false)?;
                     line.push(')', 1);
                 }
-                "a" if links
-                    && child
-                        .tag_name()
-                        .namespace()
-                        .is_none_or(|n| n.contains("text")) =>
-                {
+                "a" if links && of_text(child) => {
+                    // Programs cut a link in pieces, also in the middle of a word.
+                    let leads = |node: Element<'a>| {
+                        let link = node.is_element() && tag(node) == "a" && of_text(node);
+                        let href = attr(node, "href").filter(|_| link && !self.gone(node));
+                        href.and_then(link_target)
+                    };
                     if let Some(target) = attr(child, "href").and_then(link_target) {
+                        let same = |node: &Element<'a>| leads(*node).as_ref() == Some(&target);
+                        if child.prev_sibling().is_some_and(|last| same(&last)) {
+                            continue;
+                        }
                         let mut inner = Line {
                             open: line.open,
                             concealing: line.concealing,
@@ -1278,7 +1289,10 @@ impl<'a> Styles<'a> {
                             face: line.face,
                             ..Line::default()
                         };
-                        self.inline(child, &mut inner, aside, depth + 1, false)?;
+                        let pieces = std::iter::successors(Some(child), |node| node.next_sibling());
+                        for piece in pieces.take_while(same) {
+                            self.inline(piece, &mut inner, aside, depth + 1, false)?;
+                        }
                         // The marks of its text stand inside the link.
                         inner.turn(None);
                         line.turn(None);
@@ -1372,8 +1386,9 @@ impl<'a> Styles<'a> {
         lines: &mut Vec<String>,
         aside: &mut Vec<Element<'a>>,
         depth: usize,
+        links: bool,
     ) -> Result<()> {
-        self.placed_lines(node, None, lines, aside, depth, false)
+        self.placed_lines(node, None, lines, aside, depth, links)
     }
 
     /// The lines of a table in a cell if it is a small list, and the pictures and notes in it.
@@ -1825,6 +1840,7 @@ pub(super) fn parse(
         margin: None,
         cut_hrefs,
         above: None,
+        alone: None,
         later: Vec::new(),
         note: None,
         known: Map::default(),
@@ -2074,6 +2090,8 @@ struct Reader<'a, 's, 'v, 'p> {
     cut_hrefs: HashSet<String>,
     /// The last entry of a list
     above: Option<Above>,
+    /// The last list that was asked, and whether its only entry stands alone
+    alone: Option<(NodeId, bool)>,
     /// Notes and comments of the entries of a list. They come after it, so that it stays whole.
     later: Vec<Element<'a>>,
     /// The label of a note whose first paragraph comes next
@@ -2127,6 +2145,8 @@ impl Notes {
 struct Above {
     list: usize,
     depth: usize,
+    /// How many levels deeper its list has it
+    shift: usize,
     /// Whether the entry has a further paragraph
     loose: bool,
     /// How many blocks there were behind it
@@ -2596,7 +2616,9 @@ impl<'a> Reader<'a, '_, '_, '_> {
                 let source = self.source(out);
                 out.prose(&text, Kind::Text, source, None)?;
             }
-            Some(place) if level.is_none() => self.entry(out, place, label.as_deref(), text)?,
+            Some(place) if level.is_none() => {
+                self.entry(out, node, place, label.as_deref(), text)?;
+            }
             _ => {
                 let source = self.source(out);
                 let body = self.margin.is_none();
@@ -2640,6 +2662,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
     fn entry(
         &mut self,
         out: &mut Builder,
+        node: Element<'a>,
         place: Place<'a>,
         label: Option<&str>,
         text: &str,
@@ -2649,7 +2672,10 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let depth = match (label, above) {
             // An entry deeper than one level below the one above would read as code.
             (Some(_), _) => place.level.min(above.map_or(0, |above| above.depth + 1)),
-            (None, Some(above)) if above.list == place.list => above.depth,
+            // Behind a list in an entry its text goes on at the depth of the entry.
+            (None, Some(above)) if above.list == place.list => {
+                place.level.saturating_sub(above.shift).min(above.depth)
+            }
             // The list shows no labels, or a table or a picture stands above.
             (None, _) => {
                 return out.prose(&breaks(text), Kind::Text, source, None);
@@ -2662,7 +2688,16 @@ impl<'a> Reader<'a, '_, '_, '_> {
         }
         let start = out.start_block()?;
         const INDENT: &str = "    ";
-        let lead = label.map_or(INDENT.to_owned(), |label| format!("{label} "));
+        let lead = match label {
+            // Viewers know no other label than a number, and let such lines run together.
+            Some(label)
+                if label != "-" && !crate::office::is_marker(label) && !self.is_alone(node) =>
+            {
+                format!("- {label} ")
+            }
+            Some(label) => format!("{label} "),
+            None => INDENT.to_owned(),
+        };
         let mut entry = marks::own(&(INDENT.repeat(depth) + &lead));
         for (i, line) in text.split('\n').enumerate() {
             if i > 0 {
@@ -2675,10 +2710,26 @@ impl<'a> Reader<'a, '_, '_, '_> {
         self.above = Some(Above {
             list: place.list,
             depth,
+            shift: place.level.saturating_sub(depth),
             loose: label.is_none(),
             blocks: out.doc.blocks.len(),
         });
         Ok(())
+    }
+
+    /// Whether an entry stands alone, like the number of an article, as in Word files.
+    fn is_alone(&mut self, node: Element<'a>) -> bool {
+        let Some(list) = lists::outermost(node) else {
+            return true;
+        };
+        match self.alone {
+            Some((id, alone)) if id == list.id() => alone,
+            _ => {
+                let alone = lists::is_alone(list);
+                self.alone = Some((list.id(), alone));
+                alone
+            }
+        }
     }
 
     /// A comment reads as it does in other documents. Slides leave comments out, like their notes.
@@ -2689,7 +2740,7 @@ impl<'a> Reader<'a, '_, '_, '_> {
         let (mut lines, mut aside) = (Vec::new(), Vec::new());
         for child in node.children().filter(|n| n.is_element()) {
             self.styles
-                .lines(child, &mut lines, &mut aside, depth + 1)?;
+                .lines(child, &mut lines, &mut aside, depth + 1, false)?;
         }
         let text = lines.join("\n\n");
         if !text.trim().is_empty() {

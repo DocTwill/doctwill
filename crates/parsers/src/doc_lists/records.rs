@@ -348,6 +348,24 @@ fn word6_chpx(grp: &[u8]) -> Option<(Option<u16>, Option<u16>, bool)> {
     rest.is_empty().then_some((ftc, lid, special))
 }
 
+/// The character set of each font of a Word 6.0 / Word 95 document (`Sttbfffn`, FIB 0xD0):
+/// [u16 cbTotal] followed by [u8 cb, FFN...].
+pub(super) fn old_fonts(doc: &[u8]) -> Vec<u8> {
+    let table = || {
+        let (at, size) = (long(doc, 0xd0)? as usize, long(doc, 0xd4)? as usize);
+        doc.get(at..at.checked_add(size)?)?.get(2..)
+    };
+    let mut rest = table().unwrap_or_default();
+    let mut fonts = Vec::new();
+    while let Some((&size, more)) = rest.split_first()
+        && let Some(font) = more.get(..size.into()).filter(|font| !font.is_empty())
+    {
+        fonts.push(font.get(3).copied().unwrap_or(0));
+        rest = &more[size.into()..];
+    }
+    fonts
+}
+
 /// Infer the effective single-byte non-Western LCID for a Word 6.0 / Word 95
 /// document whose FIB `lid` defaults to Windows-1252, using its font table
 /// (`Sttbfffn`, FIB 0xD0) and character runs (`PlcBteChpx`, FIB 0xB8).
@@ -363,22 +381,7 @@ pub(super) fn word6_lid(doc: &[u8]) -> Option<u16> {
     if non_western_lid(word(doc, 0x06)?).is_some() {
         return None;
     }
-    // Parse Word 6 Sttbfffn at 0xD0: [u16 cbTotal] followed by [u8 cb, FFN...].
-    let mut fonts = Vec::new();
-    let (fc_ffn, lcb_ffn) = (long(doc, 0xd0)? as usize, long(doc, 0xd4)? as usize);
-    if lcb_ffn > 2
-        && let Some(ffn) = doc.get(fc_ffn..fc_ffn.checked_add(lcb_ffn)?)
-    {
-        let mut pos = 2usize;
-        while pos < ffn.len() {
-            let cb = usize::from(ffn[pos]);
-            if cb == 0 || pos + 1 + cb > ffn.len() {
-                break;
-            }
-            fonts.push(ffn.get(pos + 4).copied().unwrap_or(0));
-            pos += 1 + cb;
-        }
-    }
+    let fonts = old_fonts(doc);
     let (fc_min, fc_mac) = (long(doc, 0x18)? as usize, long(doc, 0x1c)? as usize);
     let (fc_bte, lcb_bte) = (long(doc, 0xb8)? as usize, long(doc, 0xbc)? as usize);
     if fc_mac <= fc_min || lcb_bte < 10 || !(lcb_bte - 4).is_multiple_of(6) {
