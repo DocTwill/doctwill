@@ -97,3 +97,16 @@ def test_a_repeated_title_does_not_part_the_sections_below_the_first(tmp_path):
     under[2], under[4] = "2.1 Nets and ropes", "2.2 Sails"
     path = book(tmp_path / "numbers.pdf", [title] * 6 + [None] * 7, under=under, lower=13)
     assert levels(path) == [(title, 1), ("2.1 Nets and ropes", 2), ("2.2 Sails", 2)]
+
+
+def test_a_title_beyond_all_heights_does_not_lose_the_file(tmp_path):
+    """Four of the six numbers of its matrix are lost in a damaged file, and its letters reach up without end."""
+    path = tmp_path / "damaged.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica-Bold", 1)
+    page.addLiteral(f"BT 162180 16256891994 Tm ({BOATS}) Tj ET")
+    page.setFont("Helvetica", 11)
+    for number, line in enumerate(BODY):
+        page.drawString(72, 700 - 14 * number, line)
+    page.save()
+    assert BODY[0] in doctwill.load(path).content

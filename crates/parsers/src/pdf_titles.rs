@@ -552,8 +552,7 @@ impl Titles {
         for title in &self.found {
             let look = (title.look, title.parts, title.face);
             *looks.entry(look).or_default() += usize::from(title.shows);
-            // The height can differ by a point from page to page.
-            for top in title.top - 1..=title.top + 1 {
+            for top in heights(title.top) {
                 let words = [&title.key, &title.beside].into_iter();
                 for words in words.filter(|words| !words.is_empty()) {
                     let pages = places.entry((words.as_str(), top)).or_default();
@@ -2231,13 +2230,19 @@ fn ended((words, title, size): (&str, Place, f32), text: &str, column: (f32, f32
     room > (word + 0.5) * size
 }
 
+/// The heights that count as the same one: it can differ by a point from page to page. A damaged file can
+/// place a line anywhere, also at the ends of the numbers.
+fn heights(top: i32) -> std::ops::RangeInclusive<i32> {
+    top.saturating_sub(1)..=top.saturating_add(1)
+}
+
 /// The headings that are running heads: their words stand at the same height on three pages or more, each one
 /// or two behind the one before it, as left and right pages can have their own. The first of such a row stays
 /// a heading. Words in larger letters, as the title of a slide has them, stand on most pages of the file.
 fn running_heads(edges: &[Edge], pages: usize) -> HashSet<usize> {
     let mut places: HashMap<(&str, i32), BTreeSet<usize>> = HashMap::new();
     for edge in edges {
-        for top in edge.top - 1..=edge.top + 1 {
+        for top in heights(edge.top) {
             let place = places.entry((edge.key.as_str(), top)).or_default();
             place.insert(edge.page);
         }
