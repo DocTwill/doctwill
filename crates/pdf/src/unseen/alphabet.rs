@@ -40,6 +40,8 @@ pub(super) struct Letter {
     /// Its number in the alphabet, and that of the letter it may be drawn like.
     pub id: usize,
     pub like: usize,
+    /// The number of the very character. A capital has another one than its small letter.
+    pub own: usize,
     /// Whether it is a sign such as a full stop. Signs look alike.
     pub sign: bool,
     /// Whether it may have parts beside each other.
@@ -87,11 +89,11 @@ struct Key {
 }
 
 impl Alphabet {
-    /// The number of a letter, and that of the one it may be drawn like. Capital
-    /// and small letters often have one shape, and a text of capitals is often
-    /// kept in small letters. An I is often drawn like an l or a 1, and an O
-    /// like a zero.
-    pub fn letter(&mut self, text: &str, sign: bool) -> (usize, usize) {
+    /// The number of a letter, that of the one it may be drawn like, and that of
+    /// the very character. Capital and small letters often have one shape, and a
+    /// text of capitals is often kept in small letters. An I is often drawn like
+    /// an l or a 1, and an O like a zero.
+    pub fn letter(&mut self, text: &str, sign: bool) -> [usize; 3] {
         let mut number = |text: String| {
             let new = self.ids.len();
             let id = *self.ids.entry(text).or_insert(new);
@@ -100,13 +102,14 @@ impl Alphabet {
             }
             id
         };
+        let own = number(text.to_owned());
         let id = number(text.to_lowercase());
         let like = match text {
             "l" | "1" | "|" => number("i".to_owned()),
             "0" => number("o".to_owned()),
             _ => id,
         };
-        (id, like)
+        [id, like, own]
     }
 
     /// The number of a shape, which is that of the first one like it. It is
@@ -490,7 +493,7 @@ impl Row {
     /// nothing before and after.
     fn told(&self, key: &Key, count: &mut [usize]) -> Vec<i32> {
         let drawn = || self.letters.iter().filter(|letter| letter.drawn);
-        drawn().for_each(|letter| count[letter.id] += 1);
+        drawn().for_each(|letter| count[letter.own] += 1);
         let told = self.letters.iter().enumerate().map(|(i, letter)| {
             let shape = self.pairs[i].map(|pair| self.shapes[pair].1);
             match self.known(i, key) {
@@ -498,12 +501,12 @@ impl Row {
                 Some(id) if id == letter.like => 2,
                 Some(_) if shape.is_some_and(|shape| key.signs[shape]) => -1,
                 Some(_) => -2,
-                None if count[letter.id] > 1 => -2,
+                None if count[letter.own] > 1 => -2,
                 None => -i32::from(shape.is_some_and(|shape| key.mixed[shape])),
             }
         });
         let told = told.collect();
-        drawn().for_each(|letter| count[letter.id] = 0);
+        drawn().for_each(|letter| count[letter.own] = 0);
         told
     }
 

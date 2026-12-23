@@ -436,7 +436,7 @@ impl Traced {
                 let near = end.is_some_and(|end: f32| (a - end).abs() <= GAP);
                 word += usize::from(!near);
                 end = Some(b);
-                let (id, like) = match &text {
+                let [id, like, own] = match &text {
                     Some(text) => alphabet.letter(text, sign),
                     None => alphabet.letter(&format!("{:?}", glyph.code), sign),
                 };
@@ -446,6 +446,7 @@ impl Traced {
                     parts: text.as_ref().is_some_and(|text| text.contains(parts)),
                     id,
                     like,
+                    own,
                     sign,
                     place,
                     drawn: false,

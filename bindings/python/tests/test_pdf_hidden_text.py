@@ -488,11 +488,16 @@ STROKES = {
     "T": ["0 6 4 6", "2 6 2 0"],
     "W": ["0 6 1 0 2 4 3 0 4 6"],
     "_": ["0 0 4 0"],
+    "d": ["4 6 4 0 1 0 0 2 1 4 4 4"],
+    "e": ["0 2 4 2 3 4 1 4 0 2 1 0 4 0"],
+    "i": ["2 0 2 3", "2 5 2 6"],
+    "n": ["0 0 0 4 3 4 4 3 4 0"],
+    "s": ["4 4 1 4 0 3 4 1 3 0 0 0"],
 }
 
 
 def _drawn(x, y, text, paint="S"):
-    """A text in capital letters that is drawn as lines. Each letter is 7.2 wide."""
+    """A text that is drawn as lines. Each letter is 7.2 wide."""
     out = "0.6 w\n"
     for letter in text:
         for stroke in STROKES.get(letter, []):
@@ -1090,6 +1095,7 @@ UNSEEN = {
     "not painted": (BODY + "BT 3 Tr /F1 12 Tf 72 600 Td (LEAK_unpainted) Tj ET\n",),
     # Letters drawn as lines, with their text behind them.
     "drawn letters": _behind(_drawn(72, 600, "SEEN_DRAWN LINES"), "SEEN_DRAWN LINES"),
+    "drawn capitals and small letters": _behind(_drawn(72, 600, "SEEN_Insides"), "SEEN_Insides"),
     "drawn letters in single strings": (
         "% SEEN_DRAWN\n"
         + BODY
