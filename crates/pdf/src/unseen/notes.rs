@@ -1,6 +1,10 @@
 //! What the annotations of a page draw over its content (ISO 32000-1, 12.5).
-use super::shape::{corners, on, Area};
-use super::{entry, matrix, number, parts, Dict, Drawn, Frame, State, Walk};
+use super::scan::Scan;
+use super::shape::{corners, on, outline, Area};
+use super::{
+    entry, matrix, number, parts, stands_out, Dict, Drawn, Frame, Ink, Mark, Paint, Source, State,
+    Walk, PIXELS,
+};
 use crate::content::graphics_state::Matrix;
 use crate::document::PdfDocument;
 use crate::object::{Object, ObjectRef};
@@ -20,6 +24,49 @@ const MARKS: [&str; 9] = [
     "link",
     "popup",
 ];
+
+/// The strokes of a frame with round corners.
+const FRAME: usize = 9;
+/// Those of a line with an arrow from the frame to what the note is about, and of a line under the
+/// text. The letters of a word have more.
+const ARROW: usize = 6;
+/// Comparisons for one note, and bytes of what it draws.
+const NOTE: usize = 1 << 23;
+
+impl PdfDocument {
+    /// The normal appearance of an annotation, or that of its state (12.5.5).
+    pub(crate) fn look_of(&self, note: &Dict) -> Option<(ObjectRef, Object)> {
+        let looks = self.resolve_object(note.get("AP")?).ok()?;
+        let look = looks.as_dict()?.get("N")?;
+        match self.resolve_object(look).ok()? {
+            Object::Dictionary(states) => {
+                let id = states.get(note.get("AS")?.as_name()?)?.as_reference()?;
+                Some((id, self.load_object(id).ok()?))
+            }
+            found => Some((look.as_reference()?, found)),
+        }
+    }
+
+    /// Whether the appearance of an annotation shows something at its place that can be words, though
+    /// no letters: a picture, or more strokes than a frame has. Reads no more than about `most` bytes,
+    /// and takes away from it what it has read.
+    pub(crate) fn draws_words(&self, note: &Dict, place: [f32; 4], most: &mut usize) -> bool {
+        let Some((id, look)) = self.look_of(note).filter(|_| *most > 0) else {
+            return false;
+        };
+        let place = Area(place);
+        let mut walk = Walk::new(self, place, 1.0);
+        walk.strokes = Some(Vec::new());
+        walk.patience = NOTE.into();
+        let mut state = State::new(place);
+        state.matrix = fit(self, &look, place);
+        walk.form(id, &look, state, Drawn::Note(id), None, 0);
+        let read = walk.frames.iter().map(|frame| frame.content.len());
+        *most = most.saturating_sub(read.sum());
+        let strokes = walk.strokes.iter().flatten().map(|(_, strokes)| strokes);
+        walk.may(0) && (strokes.sum::<usize>() > ARROW || walk.shows_picture())
+    }
+}
 
 /// An annotation with text of its own.
 pub(super) struct Note {
@@ -67,17 +114,6 @@ pub(super) fn drawings(doc: &PdfDocument, page: &Object) -> Vec<Drawing> {
 }
 
 impl Drawing {
-    /// Its normal appearance (12.5.5).
-    fn look(&self, doc: &PdfDocument) -> Option<(ObjectRef, Object)> {
-        let looks = doc.resolve_object(self.note.get("AP")?).ok()?;
-        let mut look = looks.as_dict()?.get("N")?.clone();
-        if let Object::Dictionary(states) = doc.resolve_object(&look).ok()? {
-            look = states.get(self.note.get("AS")?.as_name()?)?.clone();
-        }
-        let id = look.as_reference()?;
-        Some((id, doc.load_object(id).ok()?))
-    }
-
     /// Whether it has a text of which its appearance need not tell.
     fn says(&self, doc: &PdfDocument) -> bool {
         let some = |text: Object| match text {
@@ -179,7 +215,76 @@ fn fit(doc: &PdfDocument, look: &Object, Area([x0, y0, x1, y1]): Area) -> Matrix
     Matrix::translation(x0, y0)
 }
 
+/// Whether a paint lies over all of an area.
+fn lies_over(paint: &Paint, Area([x0, y0, x1, y1]): Area) -> bool {
+    let (x, y) = (((x1 - x0) / 4.0).min(0.1), ((y1 - y0) / 4.0).min(0.1));
+    let inner = Area([x0 + x, y0 + y, x1 - x, y1 - y]);
+    corners(inner).into_iter().all(|point| paint.holds(point))
+}
+
 impl Walk<'_> {
+    /// The place of a path and the number of its strokes, if they stand out from what lies under them
+    /// and are no frame.
+    pub(super) fn strokes_seen(
+        &self,
+        path: &[u8],
+        marks: &[Mark],
+        state: &State,
+    ) -> Option<(Area, usize)> {
+        let points = outline(path, &state.matrix).into_iter().flatten();
+        let area = Area::around(points).common(&state.clip.area);
+        let area = area.common(&self.page);
+        let (Area([x0, y0, x1, y1]), Area([left, low, right, top])) = (area, self.page);
+        let (wide, high) = (x1 - x0, y1 - y0);
+        // Nobody can read what is smaller.
+        if !(wide >= 0.0 && high >= 0.0 && wide.max(high) >= 1.0 && self.may(path.len())) {
+            return None;
+        }
+        let mut steps = Scan::new(path);
+        let steps = std::iter::from_fn(|| steps.next());
+        let strokes = steps.filter(|(op, _)| matches!(*op, b"l" | b"c" | b"v" | b"y" | b"re"));
+        let strokes = strokes.count();
+        if strokes <= FRAME && 2.0 * wide > right - left && 2.0 * high > top - low {
+            return None;
+        }
+        let ground = self.ground(&Area([x0 - 0.1, y0 - 0.1, x1 + 0.1, y1 + 0.1]));
+        let under = ground.colour([(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
+        let shows = |mark: &Mark| {
+            let mark = state.mix(*mark);
+            let stands_out = |under| stands_out(mark, under);
+            mark.0 != Ink::Nothing && mark.1 > 0.0 && under.is_none_or(stands_out)
+        };
+        marks.iter().any(shows).then_some((area, strokes))
+    }
+
+    /// Forget the strokes that a paint covers.
+    pub(super) fn hide_strokes(&mut self, paint: &Paint) {
+        let count = self.strokes.as_ref().map_or(0, Vec::len);
+        // The small paints of a drawing cover no word.
+        if count == 0 || paint.area.size() * 20.0 < self.page.size() {
+            return;
+        }
+        if self.may(count * (4 + paint.points())) {
+            let strokes = self.strokes.iter_mut();
+            strokes.for_each(|strokes| strokes.retain(|(area, _)| !lies_over(paint, *area)));
+        }
+    }
+
+    /// Whether a picture that can show letters is left uncovered.
+    fn shows_picture(&self) -> bool {
+        let pictures = self.paints.iter().enumerate().rev();
+        let pictures =
+            pictures.filter_map(|(at, paint)| Some((at, paint, paint.picture.as_ref()?)));
+        let mut pictures = pictures.filter(|(.., picture)| picture.source != Source::Mask);
+        pictures.by_ref().take(8).any(|(at, paint, picture)| {
+            let covered = |over: &Paint| over.opaque().is_some() && lies_over(over, paint.area);
+            let large = |[wide, high]: [f32; 2]| wide.min(high) >= PIXELS;
+            self.pixels(picture.source).count.is_none_or(large)
+                && self.may(self.paints[at..].iter().map(Paint::points).sum())
+                && !self.paints[at + 1..].iter().any(covered)
+        })
+    }
+
     /// Draw annotations over the content of the page, the first one first.
     pub(super) fn annotate(&mut self, drawings: &[Drawing]) {
         let doc = self.doc;
@@ -187,7 +292,7 @@ impl Walk<'_> {
             self.last = None;
             let first = self.runs.len();
             let mut frame = None;
-            let look = drawing.look(doc);
+            let look = doc.look_of(&drawing.note);
             let bare = look.is_none();
             if let Some((id, look)) = look {
                 let mut state = State::new(self.page);
@@ -211,7 +316,9 @@ impl Walk<'_> {
                 made.push_str(&drawing.letters(doc));
             }
             if !made.is_empty() {
-                self.make(made, drawing);
+                // The colours of a word that is drawn are not those of the text beside it. Whether
+                // there is one at all is asked when the note is read.
+                self.make(made, drawing, !bare && drawing.kind != "widget");
             }
             let runs = first..self.runs.len();
             if read && !runs.is_empty() {
@@ -231,9 +338,11 @@ impl Walk<'_> {
         }
     }
 
-    /// Draw what a viewer makes up for an annotation.
-    fn make(&mut self, content: String, drawing: &Drawing) {
+    /// Draw what a viewer makes up for an annotation, or letters where it draws a word in colours of
+    /// its own.
+    fn make(&mut self, content: String, drawing: &Drawing, drawn: bool) {
         let mut state = State::new(self.page);
+        state.mixed = drawn;
         let opacity = drawing.note.get("CA").and_then(number);
         state.fill_alpha = opacity.unwrap_or(1.0);
         self.frames.push(Frame {

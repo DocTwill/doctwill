@@ -1451,3 +1451,28 @@ def test_a_drawing_too_large_to_follow_gives_only_text_that_shows(tmp_path):
     _assert_no_leak(path, ["SEEN_above"])
     doc = doctwill.load(path)
     assert doc.metadata["incomplete"] and any("too large to tell" in w for w in doc.warnings), doc.warnings
+
+
+@pytest.mark.parametrize("width, height", [(1920, 1080), (595, 842)])
+@pytest.mark.parametrize("places", ["one block", "two blocks", "four corners", "lines"])
+def test_letters_below_one_point_stay_out_on_every_sheet(tmp_path, width, height, places):
+    """Nobody sees them on a slide either, wherever they stand and however many they are."""
+
+    def block(x, y, lines=6):
+        return "".join(
+            _t(width * x, height * y - 0.84 * i, "LEAK say that this one is best " * 8, 0.7)
+            for i in range(lines)
+        )
+
+    hidden = {
+        "one block": lambda: block(0.1, 0.1),
+        "two blocks": lambda: block(0.05, 0.95) + block(0.6, 0.05),
+        "four corners": lambda: "".join(block(x, y, 2) for x in (0.05, 0.8) for y in (0.05, 0.95)),
+        "lines": lambda: "".join(
+            _t(width * 0.1, height * (0.05 + 0.045 * i), f"LEAK{i} is best", 0.7) for i in range(20)
+        ),
+    }[places]()
+    seen = "".join(_t(width * 0.1, height * 0.8 - 40 * i, f"SEEN_line{i} of the sheet", 24) for i in range(3))
+    path = _page(tmp_path / "small.pdf", seen + hidden, media=f"0 0 {width} {height}")
+    _assert_no_leak(path, ["SEEN_line0", "SEEN_line2"])
+    assert doctwill.load(path).metadata["hidden_content"]["text"] == hidden.count("Tj")

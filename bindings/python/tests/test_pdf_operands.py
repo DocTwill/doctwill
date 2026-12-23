@@ -189,3 +189,33 @@ def test_a_page_that_saves_its_state_again_and_again_takes_little_memory(tmp_pat
     shown, peak = subprocess.run(call, capture_output=True, text=True, check=True).stdout.splitlines()
     assert shown == "Before Behind"
     assert int(peak) * (1 if sys.platform == "darwin" else 1024) < 3 << 29
+
+
+@pytest.mark.parametrize("deep", [10_010, 400_000])
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        (b"q 3 Tr Q ", ["Amid"]),
+        (b"3 Tr q 0 Tr Q ", []),
+        (b"q 0 0 5 5 re W n Q ", ["Amid"]),
+        (b"q 1 0 0 1 0 5000 cm Q ", ["Amid"]),
+    ],
+    ids=["seen", "hidden", "clip", "place"],
+)
+def test_a_state_is_taken_back_however_many_are_open(tmp_path, deep, change, shown):
+    body = text(40, 700, b"Before") + b"q " * deep + change + text(40, 600, b"Amid")
+    body += b"Q " * deep + text(40, 500, b"Behind")
+    doc = doctwill.load(page(tmp_path / "deep.pdf", body))
+    assert doc.content.split() == ["Before", *shown, "Behind"]
+    assert not doc.metadata.get("incomplete")
+
+
+@pytest.mark.parametrize("change", [b"1 w ", b"1 0 0 1 0.0001 0 cm ", b"0.5 g "])
+def test_a_page_with_a_hundred_thousand_different_states_ends_there(tmp_path, change):
+    # What stands behind them is not judged any more, so none of it comes out.
+    body = text(40, 700, b"Before") + (b"q " + change) * 100_010
+    body += text(40, 600, b"Seen") + b"3 Tr " + text(40, 500, b"Hidden")
+    doc = doctwill.load(page(tmp_path / "many.pdf", body))
+    assert doc.content.split() == ["Before"]
+    assert any(warning.startswith("Page 1") for warning in map(str, doc.warnings))
+    assert doc.metadata["incomplete"]

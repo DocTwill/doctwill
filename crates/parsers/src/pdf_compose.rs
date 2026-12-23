@@ -3,7 +3,7 @@ use super::{
     arrange, clean_key, columns, contents, grow,
     heads::{self, Rules},
     listed::{Listed, Shown},
-    paint, weave,
+    paint, several, weave,
 };
 use crate::pdf_lines::Index;
 use doctwill_core::Merge;
@@ -69,8 +69,13 @@ impl Links {
         self.areas.push((area, at));
     }
 
+    /// The address of an area.
+    pub fn address(&self, at: usize) -> &str {
+        &self.addresses[at]
+    }
+
     /// The areas on the line at `y` which reach into the range from `x0` to `x1`.
-    fn near(&self, x0: f32, x1: f32, y: f32) -> Vec<(Rect, usize)> {
+    pub fn near(&self, x0: f32, x1: f32, y: f32) -> Vec<(Rect, usize)> {
         let here = |r: &Rect| {
             r.x - 1. <= x1 && x0 <= r.x + r.width + 1. && r.y - 1. <= y && y <= r.y + r.height + 1.
         };
@@ -595,6 +600,22 @@ fn section(line: &Line, body: f32) -> bool {
     depth(&paragraph(std::slice::from_ref(line), None)).is_some_and(deep)
 }
 
+/// The first line of a page with its number is a running header from here up, as a part of the height.
+const HANG: f32 = 0.85;
+
+/// Whether a row has a number of up to three digits at one end and words in all other fields.
+fn counts_page(row: &Row) -> bool {
+    let texts: Vec<String> = row.cells.iter().map(paint::cell_text).collect();
+    let number = |f: &String| f.len() <= 3 && f.parse::<u32>().is_ok();
+    let words = |rest: &[String]| rest.iter().all(|f| f.contains(char::is_alphabetic));
+    texts.len() > 1
+        && (texts.split_first()).zip(texts.split_last()).is_some_and(
+            |((first, behind), (last, before))| {
+                number(first) && words(behind) || number(last) && words(before)
+            },
+        )
+}
+
 struct Composer<'c> {
     links: &'c Links,
     marks: Option<&'c HeadingMarks>,
@@ -1079,7 +1100,8 @@ impl Composer<'_> {
     // A running header or footer can join the rows of a table below or above
     // it. It stands in the margin of the page, apart from the rows, and its
     // fields do not keep to their columns. A page number is no evidence: the
-    // entries of a table of contents end with one.
+    // entries of a table of contents end with one. Only the first line of a
+    // page can hang lower with it.
     fn margin(&self, rows: &[Row], first: bool) -> bool {
         let (row, others) = if first {
             rows.split_first()
@@ -1087,7 +1109,8 @@ impl Composer<'_> {
             rows.split_last()
         }
         .expect("a band has rows");
-        super::margin(row.low(), self.height)
+        let hangs = || row.low() > HANG * self.height && counts_page(row);
+        (super::margin(row.low(), self.height) || first && self.parts.is_empty() && hangs())
             && columns::apart(rows, first)
             && !columns::shares(row, others)
     }
@@ -1135,7 +1158,9 @@ impl Composer<'_> {
                 let (begin, stop) = (from + core.start, from + core.end);
                 // The prose around the values can part them from a table of words.
                 let above = columns::band(&rows[from..begin]).map(|(f, t)| (from + f, from + t));
-                for (from, end) in above.into_iter().chain([(begin, stop)]) {
+                let parts = several::tables(&rows[begin..stop]).into_iter();
+                let parts = parts.map(|part| (begin + part.start, begin + part.end));
+                for (from, end) in above.into_iter().chain(parts) {
                     let limit = match at.checked_sub(1) {
                         Some(last) => rows[last].low(),
                         None => self.low(&rows[at], axis),
@@ -1800,8 +1825,15 @@ pub(super) fn recover(
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
+    // The tables of a reading that is refused are still tables. Each of them goes only where the view
+    // has its words and no others.
+    let tables = |parts: Vec<Part>, titled: Option<String>| {
+        let tables = grow::tables(parts);
+        let better = titled.is_some() || !tables.is_empty();
+        better.then_some(Better::View(titled, tables))
+    };
     if kept.broken() {
-        return None;
+        return tables(parts, None);
     }
     let parts = grow::add(parts, view);
     let whole = || {
@@ -1820,16 +1852,17 @@ pub(super) fn recover(
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
     if !evidence.against(view) && !(worse && whole()) && !listed(&mut evidence) {
         let titled = titles_first(view, &parts);
-        let tables = grow::tables(parts);
-        let better = titled.is_some() || !tables.is_empty();
-        return better.then_some(Better::View(titled, tables));
+        return tables(parts, titled);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
-    (super::pdf_evidence::keeps_words(&before, &after)
+    let keeps = super::pdf_evidence::keeps_words(&before, &after)
         && keeps_values(values, &before, &text, &after)
-        && keeps_numbers(&before, &after))
-    .then_some(Better::Page(parts))
+        && keeps_numbers(&before, &after);
+    match keeps {
+        true => Some(Better::Page(parts)),
+        false => tables(parts, None),
+    }
 }
 
 /// A reading of a page with ruled tables, checked against the first view of

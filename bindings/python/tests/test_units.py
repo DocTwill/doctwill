@@ -105,6 +105,54 @@ def test_a_heading_never_ends_a_unit_apart_from_its_text():
 
 
 @pytest.mark.parametrize(
+    "heads", [["Pumps of the north"], ["Pumps of the north", "Spare parts, and who has them"]]
+)
+def test_a_heading_above_a_text_that_all_but_fills_a_unit_is_no_unit_of_its_own(heads):
+    # From some length on, the text fits in a unit but not below its heading.
+    for more in range(16):
+        blocks = [" ".join([*(_sentence(i + k, 6) for k in range(11)), _sentence(i, more)]) for i in (0, 50)]
+        packet = _packet("Plant", [*heads, *blocks])
+        packet["evidence"] = packet["evidence"][-2:]
+        text = packet["text"]
+        found = units(packet)
+        assert all("valve" in text[a:b] for _, a, b, *_ in found), (
+            more,
+            [text[a:b] for _, a, b, *_ in found],
+        )
+        # No word is lost, and no unit is longer than before.
+        assert "".join("".join(text[a:b] for _, a, b, *_ in found).split()) == "".join(text.split())
+        assert all(count_tokens(index) <= UNIT for index, *_ in found)
+
+
+def test_a_list_of_headings_is_not_cut_inside_one():
+    parts = "seals and filters, valves and hoses, belts and bearings, "
+    blocks = [
+        f"## Pump {i} of the north yard: {parts[: i % 7 * 9]}all of them spare| {i}"
+        for i in range(1700, 1800)
+    ]
+    packet = _packet("Numbers", blocks)
+    text, borders = packet["text"], {0, len(packet["text"]) + 1}
+    borders |= {i + 1 for i, c in enumerate(text) if c == "\n"}
+    found = units(packet)
+    assert len(found) > 3
+    assert all(a in borders and b + 1 in borders for _, a, b, *_ in found), [
+        text[a:b][-30:] for _, a, b, *_ in found
+    ]
+
+
+def test_a_long_text_that_the_file_holds_in_its_heading_is_no_title():
+    # The first paragraph belongs to the heading, so the passage cites no block for it.
+    title = "# Work of the year › Pumps of the north"
+    packet = _packet(
+        f"{title}\n{' '.join(_sentence(i, 8) for i in range(15))}", [_sentence(i) for i in range(20, 26)]
+    )
+    text = packet["text"]
+    (_, _, first, *_), *others = units(packet)
+    assert "valve" in text[:first], text[:first]
+    assert others and all(names.startswith(title) and "valve" not in names for *_, names in others)
+
+
+@pytest.mark.parametrize(
     "title",
     [
         "**Valves**",
@@ -379,6 +427,21 @@ def test_an_excerpt_ends_in_a_long_line_at_a_sentence_end():
     assert count_tokens(text[a:b]) <= _units.EXCERPT
 
 
+def test_an_excerpt_that_reaches_up_to_the_row_that_opens_its_group_says_it_once():
+    """The names say with a sign that its text is merged, where the row has it in each column. Above it other rows
+    begin."""
+    question = "Who carries the lantern to the gate?"
+    text = "| Number | Letter | Text |\n| --- | --- | --- |\n"
+    text += "".join(f"| 1.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    text += f"| 2. | {question} | {question} |\n"
+    text += "".join(f"|  | {letter} | The master of the yard {letter} |\n" for letter in "ABCDEFGH")
+    text += "".join(f"| 3.{n} | a | The kettle number {n} stands on the quay |\n" for n in range(40))
+    start, end = text.index("|  | F |"), text.index("\n| 3.0 |")
+    names = "| Number | Letter | Text |"
+    a, _, kept = _units.widen(text, start, end, f"{names}\n| 2. | {question} | ← |")
+    assert text.startswith("| 2. |", a) and kept == names
+
+
 def test_pages_and_unplaced_slides_share_a_unit_while_it_fits():
     # A page ends where the paper ends, not where the writer's point ends: pages share units.
     packet, _ = _deck("page")
@@ -515,13 +578,19 @@ def test_a_unit_inside_a_group_of_rows_names_the_group(size, titled):
         assert count_tokens(unit["text"]) <= UNIT and count_tokens(unit["excerpt"]) <= UNIT + UNIT // 8
 
 
-def test_rows_of_sums_and_tables_without_names_repeat_no_label():
+def test_rows_of_sums_repeat_no_label():
     rows = [["", "", f"2024-{i % 12 + 1:02}-{i % 28 + 1:02}", f"{i * 3}"] for i in range(400)]
-    named = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
-    bare = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
-    for packet in (named, bare):
-        assert len(packet.units) > 3
-        assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+    packet = _sheet(["Site", "Part", "Day", "Hours"], [["Ulm", "pumps", "2024-01-01", "13"], *rows])
+    assert len(packet.units) > 3
+    assert not any("Ulm" in unit["text"] + unit["excerpt"] for unit in packet.units[1:])
+
+
+def test_a_table_without_names_repeats_the_label_of_its_rows():
+    packet = _sheet([""] * 4, [["Ulm", "pumps", "1", "2"], *(["", f"v{i}", "3", "4"] for i in range(400))])
+    assert len(packet.units) > 3
+    for unit in packet.units[1:]:
+        # The label, and not the values beside it, which are those of another row.
+        assert "Ulm" in unit["text"] and "pumps" not in unit["text"] + unit["excerpt"], unit["text"][:200]
 
 
 def test_a_line_of_names_keeps_every_column_or_none():

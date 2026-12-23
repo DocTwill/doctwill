@@ -8,7 +8,10 @@
 //! The names of the columns stand in the same place on every page as well, if
 //! the table fills these pages. They stay.
 use super::{Desk, Furniture, Line, Shown, squeeze};
-use crate::{pdf::cells, ruled::Region};
+use crate::{
+    pdf::{cells, rule},
+    ruled::Region,
+};
 use doctwill_core::Merge;
 use doctwill_pdf::geometry::Rect;
 use std::collections::HashMap;
@@ -164,7 +167,7 @@ impl Furniture {
             return None;
         }
         let mut lines: Vec<&str> = text.lines().collect();
-        let ruled = lines.get(1).is_some_and(|line| line.contains("---"));
+        let ruled = lines.get(1).is_some_and(|line| rule(line));
         let rule = ruled.then(|| lines.remove(1));
         let rows: Vec<Vec<String>> = lines.iter().map(|line| cells(line)).collect();
         let (first, last) = self.edges(&rows, &[], at);
