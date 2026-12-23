@@ -1171,6 +1171,9 @@ impl Reader<'_> {
         // The sign for old readers can be a word.
         let text = match word {
             "tab" => "\t",
+            // Tabs that stand at an edge or in the middle of the page, whatever its width.
+            "pmartabql" | "pmartabqc" | "pmartabqr" => "\t",
+            "pindtabql" | "pindtabqc" | "pindtabqr" => "\t",
             "emdash" => "—",
             "endash" => "–",
             "bullet" => "•",
