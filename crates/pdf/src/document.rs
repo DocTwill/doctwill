@@ -3929,13 +3929,16 @@ impl PdfDocument {
     /// by row: what stands beside each other belongs together there, and could be taken for columns. Its rows are also
     /// better than a layout that goes to and fro on the page. The spans are `ordered` if they already stand as the
     /// layout reads them.
+    ///
+    /// Many tags that name nothing but paragraphs, on a page full of drawings, tell no order if they go back up the
+    /// page: a menu can have its last column first, and the lower parts of a column before the upper ones.
     pub(crate) fn struct_tree_of_page(
         &self,
         page_index: usize,
         spans: &[crate::layout::TextSpan],
         ordered: bool,
     ) -> Option<Arc<crate::structure::StructTreeRoot>> {
-        use crate::pipeline::reading_order::{drawn_row_by_row, rows_are_nearer};
+        use crate::pipeline::reading_order::{drawn_row_by_row, goes_back_up, rows_are_nearer};
         let tree = self.struct_tree_trustworthy()?;
         let page = page_index as u32;
         let content = self.structure_content(&tree).get(&page);
@@ -3956,7 +3959,13 @@ impl PdfDocument {
                     .with_bbox(crate::geometry::Rect::from_points(left, bottom, right, top));
                 drawn_row_by_row(spans) || rows_are_nearer(spans, ordered, &context)
             }
-            _ => true,
+            _ => {
+                let length = self
+                    .cached_page_content(page_index)
+                    .map_or(0, |data| data.len());
+                length <= crate::content::parser::LONG_STREAM
+                    || !goes_back_up(spans, &self.cached_mcid_order_for_page(&tree, page), page)
+            }
         };
         tells.then_some(tree)
     }
