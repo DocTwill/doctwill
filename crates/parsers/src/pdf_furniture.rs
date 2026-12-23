@@ -584,14 +584,27 @@ impl<'a> Row<'a> {
         })
     }
 
-    /// What each cell says and where it stands: a quad or more parts the cells.
-    fn cells(&self) -> impl Iterator<Item = (String, Rect)> {
-        let near = |a: &&TextSpan, b: &&TextSpan| b.bbox.x - a.bbox.right() < QUAD * self.size;
-        self.spans.chunk_by(near).filter_map(|runs| {
-            let area = runs.iter().map(|run| run.bbox).reduce(|a, b| a.union(&b))?;
-            let said: Vec<&str> = runs.iter().map(|run| run.text.trim()).collect();
-            Some((said.join(" "), area))
-        })
+    /// What each part says and where it stands: a quad or more parts them. With `blanks` several blanks of
+    /// a run do too, as in the lists of a line printer.
+    fn cells(&self, blanks: bool) -> impl Iterator<Item = (String, Rect)> {
+        let mut cells: Vec<(String, Rect)> = Vec::new();
+        for run in &self.spans {
+            let words = match blanks {
+                true => columns(run),
+                false => vec![(run.text.trim().to_owned(), run.bbox)],
+            };
+            for (n, (words, area)) in words.into_iter().enumerate() {
+                match cells.last_mut() {
+                    Some(last) if n == 0 && area.x - last.1.right() < QUAD * self.size => {
+                        last.0.push(' ');
+                        last.0.push_str(&words);
+                        last.1 = last.1.union(&area);
+                    }
+                    _ => cells.push((words, area)),
+                }
+            }
+        }
+        cells.into_iter()
     }
 
     /// The line has text on both sides of `x`.
@@ -1017,6 +1030,34 @@ fn brief(text: &str) -> bool {
     let year = |n: &str| lone(n).is_some_and(|n| (1900..2100).contains(&n));
     let short = |n: &str| n.chars().count() < 5 && !year(n);
     letters(text) == 0 && numbers.by_ref().take(2).all(short) && numbers.next().is_none()
+}
+
+/// The words of a run that two blanks or more part, each with its place.
+fn columns(run: &TextSpan) -> Vec<(String, Rect)> {
+    let (text, b) = (run.text.as_str(), run.bbox);
+    if !text.trim().contains("  ") {
+        return vec![(text.trim().to_owned(), b)];
+    }
+    let letter = b.width / text.chars().count() as f32;
+    let mut cells: Vec<(String, Rect)> = Vec::new();
+    let mut blanks = 2;
+    for (i, c) in text.chars().enumerate() {
+        if c.is_whitespace() {
+            blanks += 1;
+            continue;
+        }
+        let x = b.x + letter * i as f32;
+        match cells.last_mut().filter(|_| blanks < 2) {
+            Some((words, area)) => {
+                words.extend((blanks == 1).then_some(' '));
+                words.push(c);
+                area.width = x + letter - area.x;
+            }
+            None => cells.push((c.to_string(), Rect::new(x, b.y, letter, b.height))),
+        }
+        blanks = 0;
+    }
+    cells
 }
 
 /// A cell with nothing but a number and the signs of money.
@@ -2287,7 +2328,7 @@ impl Furniture {
         // The years and the units of a report come again on each of its pages. Two cells are years or say the
         // same, and two have their middle or their right edge in common with the amounts of two rows below.
         let years = |a: &Row, b: &Row| {
-            let cells: Vec<(String, Rect)> = a.cells().take(NAMES).collect();
+            let cells: Vec<(String, Rect)> = a.cells(true).take(NAMES).collect();
             let unit = |c: char| c.is_alphanumeric() || "%$€£¥".contains(c);
             let twice = |i: usize| {
                 let said = &cells[i].0;
@@ -2298,7 +2339,11 @@ impl Furniture {
                 return false;
             }
             let named = |r: &&Row| {
-                let amounts: Vec<Rect> = r.cells().filter(|c| amount(&c.0)).map(|c| c.1).collect();
+                let amounts: Vec<Rect> = r
+                    .cells(true)
+                    .filter(|c| amount(&c.0))
+                    .map(|c| c.1)
+                    .collect();
                 let near = |a: f32, b: f32| (a - b).abs() <= PLACE;
                 let there = |a: &Rect, b: &Rect| {
                     near(a.center().x, b.center().x) || near(a.right(), b.right())
@@ -2317,7 +2362,8 @@ impl Furniture {
                     a.rect.x >= next.rect.x - more && a.rect.right() <= next.rect.right() + more;
                 sides && a.y - next.y <= APART * pitch
             };
-            !a.whole() && after(a).filter(above).is_some_and(|next| years(next, b))
+            a.cells(true).nth(1).is_some()
+                && after(a).filter(above).is_some_and(|next| years(next, b))
         };
         let joined =
             |a: &Row, b: &Row, last: bool| joined(a, b, last) || years(a, b) || group(a, b);
@@ -2326,13 +2372,15 @@ impl Furniture {
         // The title of a form stands right over what is written there, that of
         // a table over its cells, a head over a full line of the text. A line
         // of a longer note that each page repeats does not leave without it.
+        // The line of a printer is one run with blanks between its columns.
+        let piece = |r: &Row| r.whole() && r.cells(true).nth(1).is_none();
         let full = |r: &Row| {
             let wide = 2. * r.rect.width >= visible.width;
-            wide && (r.size - body).abs() <= 0.15 * body && r.whole() && text(r)
+            wide && (r.size - body).abs() <= 0.15 * body && piece(r) && text(r)
         };
         let head = |r: &Row| (top - r.y) / height;
         // Two full lines are no rows of a table, so that a line with parts over them has no names of columns.
-        let lines = |r: &Row| full(r) && after(r).is_some_and(|next| next.whole() && text(next));
+        let lines = |r: &Row| full(r) && after(r).is_some_and(|next| piece(next) && text(next));
         let all = ALL
             .0
             .max((ALL.1 * margins.marks.len() as f32).ceil() as usize);
@@ -2341,9 +2389,9 @@ impl Furniture {
             r.size <= NOT_LARGER * wide && copies.any(|c| margins.pages(c.mark, true) >= all)
         };
         let over = |r: &Row, next: &Row| {
-            r.whole() && full(next) && most(r, true)
-                || !r.whole() && lines(next) && most(r, true)
-                || r.whole() && everywhere(r) && text(next) && !margins.labels(next, page)
+            piece(r) && full(next) && most(r, true)
+                || !piece(r) && lines(next) && most(r, true)
+                || piece(r) && everywhere(r) && text(next) && !margins.labels(next, page)
         };
         let mut head = edge(&rows, &order, pitch, head, cue, joined, over);
         // Under the title of a chapter, which not most pages have, a line with cells over two rows with as many
@@ -2352,10 +2400,10 @@ impl Furniture {
         if let Some(title) = head.iter().position(|(i, _)| chapter(&rows[*i])) {
             let last = head.last().map_or(title, |(i, _)| *i);
             let table = |r: &Row| {
-                let cells = r.cells().count();
+                let cells = r.cells(true).count();
                 let mut below = rows[last + 1..]
                     .iter()
-                    .filter(|row| row.cells().count() >= cells);
+                    .filter(|row| row.cells(true).count() >= cells);
                 cells > 1 && below.nth(FEW - 1).is_some()
             };
             let names =
