@@ -942,6 +942,8 @@ def test_a_long_text_above_figures_is_their_name(tmp_path):
     )
     names = bold("Pressure (GPa)", parts)
     assert of_merged(tmp_path, [names, ["61", "3.54 2.68 85.4 1,898 9.9 10/15 200"]])[1] == [1]
+    # Figures themselves name nothing, however many of them stand in a cell.
+    assert of_merged(tmp_path, [bold("(5 + 7)", "(501 - 50) + (7 * 12) - " * 12), ["(6 + 7)", "(5 - 4)"]])[1] == []
     # Such a text above a few others explains them.
     assert of_merged(tmp_path, [names, ["61", "The plate was cold."]])[1] == []
 
@@ -1035,6 +1037,12 @@ def test_fields_of_a_form_above_the_names_are_no_groups_of_them(tmp_path):
 def test_a_date_among_the_names_makes_no_field_of_them(tmp_path):
     rows = [["Ship", "sold", "in May"], ["Boat", "kept", "in June"], ["Raft", "sold", "in July"]]
     assert of_merged(tmp_path, [bold("Name", "31.12.2025", "Note"), *rows])[1] == [1]
+    # The version and the date of a device among the names of what it measures, above a note over some columns
+    names = ["Time", "Volt one", "Volt two", "Probe", "V1.30", ("2026-05-27 12:42", 2, 1), "Device"]
+    values = [["0.00", "1.5", "2.5", "10", ("Folder of the measurement", 3, 2), "1"]]
+    values += [["0.01", "1.6", "2.6", "10", "1"]]
+    values += [[f"0.0{n}", f"1.{n}", f"2.{n}", "10", "", "", "", "1"] for n in range(2, 9)]
+    assert of_merged(tmp_path, [names, *values])[1] == [1]
 
 
 def test_a_text_over_all_that_a_table_holds_is_its_title(tmp_path):

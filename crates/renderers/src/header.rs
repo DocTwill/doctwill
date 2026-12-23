@@ -958,7 +958,7 @@ impl<'a> Lines<'a> {
             let line = self.own(row);
             let groups =
                 line.iter().any(|cell| cell.spans()) && line.iter().any(|cell| cell.bottom > row);
-            groups || self.stands_out(row)
+            groups && self.can_name(row) || self.stands_out(row)
         };
         let fields =
             |row: usize| row + 1 < lines.len() && self.fields(row, row + 1) && names(row + 1);
@@ -1912,8 +1912,9 @@ impl<'a> Lines<'a> {
             if longer(text, NAME) {
                 let below = below(cell);
                 // Names typed into one cell with blanks between them stand above figures typed the same way.
-                let figures = |text: &&str| !text.contains(char::is_alphabetic);
-                return (below.is_empty() || !below.iter().all(figures))
+                let words = |text: &str| text.contains(char::is_alphabetic);
+                let figures = !below.is_empty() && !below.iter().any(|text| words(text));
+                return !(figures && words(text))
                     && (below.len() < ANSWERS || below.iter().any(|text| longer(text, LONG)));
             }
             prose(text) && {
@@ -2061,7 +2062,7 @@ impl<'a> Lines<'a> {
     /// Whether a row above the names has nothing but fields of a form, as `as of | 31.12.2025` is one: right before
     /// each date or number stands its label, above a name, and it is no group of names. One over all names behind the
     /// label is none either if the row above has a label and its value in the same places. Groups can have a field
-    /// beside them.
+    /// beside them, and a version and a date can stand among many names.
     fn fields(&self, row: usize, below: usize) -> bool {
         let line = self.own(row);
         let places = |line: &[&Cell]| -> Vec<_> {
@@ -2081,8 +2082,11 @@ impl<'a> Lines<'a> {
         };
         let value = |&at: &usize| matches!(line[at].kind, Shown::Date | Shown::Number);
         let group = |cell: &&Cell| cell.kind == Shown::Text && self.under(cell, below).count() > 1;
-        let mut values = (0..line.len()).filter(value).peekable();
-        values.peek().is_some() && !line.iter().any(group) && values.all(field)
+        let values: Vec<_> = (0..line.len()).filter(value).collect();
+        !values.is_empty()
+            && 4 * values.len() >= line.len()
+            && !line.iter().any(group)
+            && values.into_iter().all(field)
     }
 
     /// A cell above the row `next`, or a name.
