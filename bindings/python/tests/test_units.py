@@ -1,6 +1,7 @@
 """A long passage carries small search units, each with its own index text, citations and place."""
 
 import itertools
+import random
 import re
 import time
 
@@ -658,6 +659,34 @@ def test_one_long_line_is_cut_between_words_into_units_that_fit():
     for index_text, start, end, *_ in found:
         assert count_tokens(index_text) <= UNIT
         assert end == len(line) or line[end - 1] == " "
+
+
+def test_a_sentence_ends_where_the_plain_pattern_finds_it():
+    from doctwill._units import sentence_end
+
+    # The same rule read from left to right: what stands before a point, the sign, what closes behind it.
+    plain = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
+
+    def last(text, start, end):
+        found = None
+        for m in plain.finditer(text, start, end + 1):
+            if m.end() <= end and not (m[1] and (m[1].islower() or m[1].isnumeric())):
+                found = m.end()
+        return found
+
+    pick = random.Random(1223)
+    signs, words = (
+        ".!?…。！？\"'”’»)]*_」』） \n\u00a07Aaéß水",
+        ["12", " No", "Dr", ". ", "! ", "? ", "。」", "ab.", " J.", " 2."],
+    )
+    ends = 0
+    for _ in range(20_000):
+        text = "".join(pick.choices([*signs, *words], k=pick.randrange(1, 24)))
+        start = pick.randrange(len(text) + 1)
+        end = pick.randrange(start, len(text) + 1)
+        assert sentence_end(text, start, end) == last(text, start, end), (text, start, end)
+        ends += sentence_end(text, start, end) is not None
+    assert ends > 5_000
 
 
 @pytest.mark.parametrize(
