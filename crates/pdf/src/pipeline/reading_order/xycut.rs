@@ -1238,24 +1238,7 @@ impl XYCutStrategy {
         const CLUSTER_RADIUS_PT: f32 = 10.0;
         let mut sorted_gaps = gap_positions.clone();
         sorted_gaps.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
-        let mut best_size = 0usize;
-        let mut best_center = 0.0_f32;
-        for &pivot in &sorted_gaps {
-            let lo = pivot - CLUSTER_RADIUS_PT;
-            let hi = pivot + CLUSTER_RADIUS_PT;
-            let mut count = 0usize;
-            let mut sum = 0.0_f32;
-            for &g in &sorted_gaps {
-                if g >= lo && g <= hi {
-                    count += 1;
-                    sum += g;
-                }
-            }
-            if count > best_size {
-                best_size = count;
-                best_center = sum / count as f32;
-            }
-        }
+        let (best_size, best_center) = densest(&sorted_gaps, CLUSTER_RADIUS_PT);
         if best_size == 0 {
             return false;
         }
@@ -2880,10 +2863,55 @@ impl XYCutStrategy {
     }
 }
 
+/// How many of these sorted places lie around one of them, for the first one that has the most, and the
+/// middle of those.
+fn densest(places: &[f32], radius: f32) -> (usize, f32) {
+    let (mut most, mut centre) = (0, 0.0_f32);
+    for &pivot in places {
+        let (low, high) = (pivot - radius, pivot + radius);
+        let from = places.partition_point(|x| *x < low);
+        let near = &places[from..places.partition_point(|x| *x <= high).max(from)];
+        if near.len() > most {
+            most = near.len();
+            centre = near.iter().fold(0.0_f32, |sum, x| sum + x) / near.len() as f32;
+        }
+    }
+    (most, centre)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geometry::Rect;
+
+    #[test]
+    fn the_densest_place_is_the_one_that_a_look_at_all_pairs_finds() {
+        let mut state = 3_u64;
+        let mut below = |n: u64| {
+            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        for _ in 0..2000 {
+            let (n, wide) = (below(60), 1 + below(4000));
+            let mut places: Vec<f32> = (0..n).map(|_| below(wide) as f32 * 0.37 - 50.0).collect();
+            places.sort_by(|a, b| crate::utils::safe_float_cmp(*a, *b));
+            let (mut most, mut centre) = (0, 0.0_f32);
+            for &pivot in &places {
+                let (mut count, mut sum) = (0, 0.0_f32);
+                for &x in &places {
+                    if x >= pivot - 10.0 && x <= pivot + 10.0 {
+                        count += 1;
+                        sum += x;
+                    }
+                }
+                if count > most {
+                    (most, centre) = (count, sum / count as f32);
+                }
+            }
+            let found = densest(&places, 10.0);
+            assert_eq!((found.0, found.1.to_bits()), (most, centre.to_bits()));
+        }
+    }
 
     fn span(text: &str, x: f32, y: f32, w: f32, fs: f32, seq: usize) -> TextSpan {
         TextSpan {
