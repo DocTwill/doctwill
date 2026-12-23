@@ -73,11 +73,15 @@ pub(super) fn before(fields: &[Cell]) -> bool {
     let [name, text, rest @ ..] = fields else {
         return false;
     };
+    // All lines of a field can have gone to the ones beside it.
+    let (Some(from), Some(first)) = (name.lines.first(), text.lines.first()) else {
+        return false;
+    };
     (text.lines.len() > 1 || name.lines.len() > 1)
         && name.lines.len() <= LINES
         && label(name)
         && !text.lines.last().is_some_and(named)
-        && level(&name.lines[0], &text.lines[0])
+        && level(from, first)
         && name.x1 <= text.x0
         && rest.first().is_none_or(|c| c.lines.len() > 1 || label(c))
 }
@@ -175,8 +179,9 @@ fn values<'s, 'g, 'a>(
         let own = beside_piece(label[0], lines);
         let own = own.filter(|&at| label.iter().all(|p| lines[at].x0 >= p.x1));
         if let Some(at) = own {
-            // A line in large type can be level with two labels, and nothing tells whose value it is.
-            if last == Some(at) || at > 0 && goes_on(lines[at - 1], lines[at], right) {
+            // A line in large type can be level with two labels, and nothing tells whose value it is. The
+            // fields of a row can have their lines in another order than from the top.
+            if last >= Some(at) || at > 0 && goes_on(lines[at - 1], lines[at], right) {
                 return None;
             }
             last = Some(at);
@@ -555,6 +560,14 @@ mod tests {
             (value, 700.)
         ]));
         assert!(!stands(&[(&["Purpose:"], 688.), (text, 700.)]));
+        // A field whose lines have gone to the ones beside it.
+        let spans = [
+            run("Purpose of", 72., 700., 5., 0),
+            run("the visit:", 72., 688., 5., 1),
+        ];
+        let name = Cell::of(pieces(&spans).unwrap());
+        assert!(!before(&[name.clone(), Cell::of(Vec::new())]));
+        assert!(!before(&[Cell::of(Vec::new()), name]));
         assert!(!stands(&[(&["Purpose"], 700.), (text, 700.)]));
         assert!(!stands(&[(&["Purpose:"], 700.), (&text[..1], 700.)]));
         assert!(stands(&[
@@ -590,6 +603,13 @@ mod tests {
         assert_eq!(read(&labels, &[&above[..], &whole].concat()), None);
         let second = [("Day:", 700.), ("Hour:", 680.), ("Place:", 660.)];
         assert_eq!(read(&labels, &second), None);
+        // Labels that are painted in another order than from the top.
+        let turned = [labels[0], labels[2], labels[1]];
+        assert_eq!(read(&turned, &whole), None);
+        for order in [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            read(&labels, &order.map(|i| whole[i]));
+            read(&order.map(|i| labels[i]), &whole);
+        }
         // A sentence goes on from line to line.
         let sentence = [
             ("The pilots of the town meet", 700.),
