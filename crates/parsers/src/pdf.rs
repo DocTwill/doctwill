@@ -42,6 +42,8 @@ mod covers;
 mod figure;
 #[path = "pdf_fragments.rs"]
 mod fragments;
+#[path = "pdf_gaps.rs"]
+mod gaps;
 #[path = "pdf_grow.rs"]
 mod grow;
 #[path = "pdf_heads.rs"]
@@ -942,7 +944,9 @@ impl Finish {
             let spans = paint::rebase_shared(spans, || pdf.extract_chars(i).ok());
             let links = notes.links(pdf, i);
             let marks = pdf.heading_marks(i);
-            compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
+            let pages = || pdf.page_count().unwrap_or(0);
+            let view = (view, listed);
+            compose::recover(&spans, view, &marks, &links, values, geometry, &pages)
         };
         let whole = || better(md)?.lines();
         let ordered = row_order::recover(spans, md, values, whole);
@@ -1787,6 +1791,8 @@ fn write<'p>(
                     height,
                     blanks: blanks(sheet.as_ref()),
                     boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
+                    pages: &|| pages,
+                    contents: false,
                 };
                 let first: Vec<String> =
                     around(&spans, &regions).into_iter().map(|t| t.1).collect();

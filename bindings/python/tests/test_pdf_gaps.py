@@ -1,0 +1,284 @@
+"""Contents of a PDF without leaders: only a gap stands before the number of the page."""
+
+import doctwill
+import pytest
+from reportlab.pdfgen.canvas import Canvas
+
+FONT, SIZE = "Times-Roman", 11
+LEFT, RIGHT, TOP, STEP = 72, 432, 740, 16
+
+TITLES = [
+    "The Mill by the River",
+    "Flour and Water",
+    "The Flood",
+    "Repairs in the Winter",
+    "The Second Wheel",
+    "Who Paid the Miller",
+    "The Oven in the Cellar",
+    "Bread for the Village",
+    "The Railway",
+    "The Last Harvest",
+]
+PAGES = [3, 5, 9, 9, 12, 17, 21, 26, 30, 34]
+
+
+# So many letters in one field are no row of a table.
+LONG = "How the Miller of the Upper Village and His Three Daughters Rebuilt the Wheel and the Dam after"
+
+
+def draw(path, rows, name=None, pages=1, below=(), rule=None, size=SIZE):
+    """A page with rows of fields: the last one flush right, the others at their places."""
+    canvas = Canvas(str(path / "a.pdf"), invariant=1)
+    if name:
+        canvas.setFont("Times-Bold", 16)
+        canvas.drawString(LEFT, TOP + 30, name)
+    canvas.setFont(FONT, size)
+    y = TOP
+    for *fields, number in rows:
+        for x, text in fields:
+            canvas.drawString(LEFT + x, y, text)
+        canvas.drawRightString(RIGHT, y, str(number))
+        y -= STEP
+    if rule:
+        canvas.line(rule, TOP + SIZE, rule, y + STEP - 4)
+    for text in below:
+        canvas.drawString(LEFT, y - 30, text)
+        y -= STEP
+    for _ in range(pages):
+        canvas.showPage()
+    canvas.save()
+    return doctwill.load(path / "a.pdf")
+
+
+def rows(titles, numbers):
+    return [((0, title), number) for title, number in zip(titles, numbers)]
+
+
+def lines(titles, numbers):
+    return [f"{title}\t{number}" for title, number in zip(titles, numbers)]
+
+
+def table(doc):
+    """Whether the rows are those of a table."""
+    return doc.tables or "\n|" in doc.content
+
+
+def blocks(doc):
+    return [b.strip() for b in doc.content.split("\n\n") if b.strip()]
+
+
+@pytest.mark.parametrize("name", ["Contents", "Inhaltsverzeichnis", "Table des matières"])
+def test_entries_below_the_name_of_contents_are_lines(tmp_path, name):
+    doc = draw(tmp_path, rows(TITLES[:4], PAGES), name)
+    title, *entries = blocks(doc)
+    assert title.lstrip("# ") == name
+    assert entries == lines(TITLES[:4], PAGES)
+    assert not table(doc)
+
+
+def test_a_section_and_its_number_are_one_entry(tmp_path):
+    numbers = ["1", "1.1", "1.2", "2", "2.1", "3"]
+    fields = [((0, n), (36, title), page) for n, title, page in zip(numbers, TITLES, PAGES)]
+    doc = draw(tmp_path, fields, "Contents")
+    assert blocks(doc)[1:] == [f"{n} {line}" for n, line in zip(numbers, lines(TITLES, PAGES))]
+
+
+def test_words_in_brackets_go_on_with_a_title(tmp_path):
+    fields = rows(
+        [TITLES[0], "The Mill and the Bakery", "(and What Became of Them)", *TITLES[2:5]],
+        [3, "", 7, 9, 12, 17],
+    )
+    want = lines(
+        [TITLES[0], "The Mill and the Bakery (and What Became of Them)", *TITLES[2:5]], [3, 7, 9, 12, 17]
+    )
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
+def test_a_title_of_two_lines_has_one_number(tmp_path):
+    long = ["How the Miller and His Three Daughters Rebuilt the Wheel after", "the Flood of That Year"]
+    fields = rows([TITLES[0], *long, *TITLES[2:5]], [3, "", 7, 9, 12, 17])
+    want = lines([TITLES[0], " ".join(long), *TITLES[2:5]], [3, 7, 9, 12, 17])
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
+def test_long_titles_have_their_number_on_the_second_line(tmp_path):
+    figures, pages = range(10, 17), [15, 16, 17, 19, 22, 24, 27]
+    titles = [line for n in figures for line in (f"Figure {n}: {LONG}", f"the Flood of 18{n}")]
+    doc = draw(tmp_path, rows(titles, [n for page in pages for n in ("", page)]), pages=30, size=7.5)
+    want = [f"Figure {n}: {LONG} the Flood of 18{n}\t{page}" for n, page in zip(figures, pages)]
+    assert blocks(doc) == want
+
+
+def test_the_last_title_can_go_on_below_its_number(tmp_path):
+    fields = rows([*TITLES[:4], LONG, "the Flood of That Year"], [3, 5, 9, 12, 17, ""])
+    want = [*lines(TITLES[:4], [3, 5, 9, 12]), f"{LONG} the Flood of That Year\t17"]
+    assert blocks(draw(tmp_path, fields, "Contents", size=7.5))[1:] == want
+
+
+def test_a_part_without_a_page_stands_by_itself(tmp_path):
+    fields = rows(
+        ["Before the War", *TITLES[:3], "After the War", *TITLES[4:7]], ["", 3, 5, 9, "", 12, 17, 21]
+    )
+    want = [
+        "Before the War",
+        *lines(TITLES[:3], [3, 5, 9]),
+        "After the War",
+        *lines(TITLES[4:7], [12, 17, 21]),
+    ]
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
+def test_contents_go_on_without_a_name(tmp_path):
+    # Ten numbers that never fall, all of them pages of the file.
+    doc = draw(tmp_path, rows(TITLES, PAGES), pages=40)
+    assert blocks(doc) == lines(TITLES, PAGES)
+
+
+def test_numbers_beyond_the_last_page_are_values(tmp_path):
+    doc = draw(tmp_path, rows(TITLES, PAGES), pages=20)
+    assert table(doc)
+
+
+def test_a_word_above_the_numbers_names_a_column(tmp_path):
+    doc = draw(tmp_path, rows(["Village", *TITLES], ["Seats", *PAGES]), pages=40)
+    assert table(doc)
+
+
+def test_a_count_of_the_rows_is_no_page(tmp_path):
+    doc = draw(tmp_path, rows(TITLES, range(1, 11)), pages=40)
+    assert table(doc)
+
+
+def test_a_price_list_stays_a_table(tmp_path):
+    doc = draw(
+        tmp_path, rows(["Coffee", "Tea", "Cake", "Soup of the Day"], [2, 3, 4, 7]), "Our Prices", pages=40
+    )
+    assert table(doc)
+
+
+def test_a_table_with_a_drawn_line_stays_one(tmp_path):
+    assert table(draw(tmp_path, rows(TITLES, PAGES), pages=40, rule=RIGHT - 30))
+
+
+def test_contents_with_a_name_can_have_a_drawn_line(tmp_path):
+    doc = draw(tmp_path, rows(TITLES, PAGES), "Contents", rule=RIGHT - 30)
+    assert blocks(doc)[1:] == lines(TITLES, PAGES)
+
+
+def test_words_can_stand_in_the_place_of_a_number(tmp_path):
+    fields = rows([*TITLES[:5], "Map of the River", "Plan of the Mill"], [*PAGES[:5], *2 * ["in the pocket"]])
+    want = [
+        *lines(TITLES[:5], PAGES),
+        *(f"{t}\tin the pocket" for t in ("Map of the River", "Plan of the Mill")),
+    ]
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
+def test_the_head_of_a_page_above_the_numbers_is_no_name_for_them(tmp_path):
+    doc = draw(tmp_path, rows(["OFFICIAL GAZETTE", *TITLES[:5]], ["No. 131", *PAGES]), "Contents")
+    assert blocks(doc)[-5:] == lines(TITLES[:5], PAGES)
+
+
+def test_a_long_title_can_reach_the_longest_number(tmp_path):
+    """The number of a range begins further left than the first line of a title ends."""
+    first = "Letters to the Baker, the Miller, the Smith, the Weaver, the Tailor, and"
+    fields = [((0, t), n) for t, n in zip([*TITLES[:4], first, "to Others"], [3, 5, 9, 12, "", "155–158"])]
+    want = [*lines(TITLES[:4], [3, 5, 9, 12]), f"{first} to Others\t155–158"]
+    assert blocks(draw(tmp_path, fields, "Contents"))[1:] == want
+
+
+def test_a_word_for_the_page_can_stand_above_the_numbers(tmp_path):
+    doc = draw(tmp_path, rows(["Subject", *TITLES[:4]], ["Page", *PAGES]), "Contents")
+    assert blocks(doc)[1:] == ["Subject\tPage", *lines(TITLES[:4], PAGES)]
+
+
+def test_the_lines_of_a_title_can_begin_further_left_than_the_first(tmp_path):
+    first = "How the Miller of the Upper Village and His Three Daughters Rebuilt the"
+    fields = [
+        field
+        for i, page in enumerate(PAGES[:6], 1)
+        for field in (((20, f"{first} {TITLES[i]}"[: 74 + i]), ""), ((0, "and Dam after the Flood"), page))
+    ]
+    doc = draw(tmp_path, fields, "Contents", size=10)
+    assert len(blocks(doc)) == 7
+    assert all(line.endswith(f"and Dam after the Flood\t{n}") for line, n in zip(blocks(doc)[1:], PAGES))
+
+
+def test_the_title_of_a_part_stays_apart_from_its_first_entry(tmp_path):
+    """The number is painted behind both lines, so that they look like the lines of one field."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(LEFT, 760, "Contents")
+    y, want = 730, []
+    for i, part in enumerate(["The Village", "The Mill"]):
+        canvas.setFont("Times-Bold", SIZE)
+        canvas.drawString(LEFT, y, f"Part {i + 1}")
+        canvas.drawString(LEFT + 60, y, part)
+        canvas.setFont(FONT, SIZE)
+        for title, page in zip(TITLES[4 * i : 4 * i + 4], PAGES[4 * i :]):
+            y -= 14
+            canvas.drawString(LEFT + 60, y, title)
+            canvas.drawRightString(RIGHT, y, str(page))
+        y -= 18
+        want += [f"**Part {i + 1} {part}**", *lines(TITLES[4 * i : 4 * i + 4], PAGES[4 * i :])]
+    canvas.save()
+    assert blocks(doctwill.load(tmp_path / "a.pdf"))[1:] == want
+
+
+def test_entries_without_a_number_stay_apart(tmp_path):
+    """Close lines are those of a title only where they lead to its number."""
+    parts, below = TITLES[:3], ["Oak and Elm", "Iron", "Water from the Brook"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(LEFT, 760, "Contents")
+    for i, (part, page) in enumerate(zip(parts, PAGES)):
+        y = 730 - 90 * i
+        canvas.drawString(LEFT, y, part)
+        canvas.drawRightString(RIGHT, y, str(page))
+        for j, line in enumerate(below):
+            canvas.drawString(LEFT, y - 18 - 14 * j, line)
+    canvas.save()
+    want = [line for entry in lines(parts, PAGES) for line in (entry, *below)]
+    assert blocks(doctwill.load(tmp_path / "a.pdf"))[1:] == want
+
+
+def test_titles_go_on_below_their_numbers_where_small_letters_show_it(tmp_path):
+    """The lines of a title stand closer than two entries, also a line that begins with a capital."""
+    second = {0: "for the upper village", 1: "for the lower one", 3: "Wheels, Shafts and Stones"}
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(LEFT, 760, "Contents")
+    y = 730
+    for i, (title, page) in enumerate(zip(TITLES[:6], PAGES)):
+        canvas.drawString(LEFT, y, title)
+        canvas.drawRightString(RIGHT, y, str(page))
+        if i in second:
+            y -= 14
+            canvas.drawString(LEFT + 8, y, second[i])
+        y -= 20
+    canvas.save()
+    want = lines([f"{t} {second[i]}" if i in second else t for i, t in enumerate(TITLES[:6])], PAGES)
+    assert blocks(doctwill.load(tmp_path / "a.pdf"))[1:] == want
+
+
+def test_titles_below_each_other_that_lead_to_no_number_stay_apart(tmp_path):
+    """The widest of them has no room for the first word of the next one, and is no beginning of it."""
+    parts = ["Boxes for the Shutters of Old Houses", "Boxes for New Ones", "Frames"]
+    below = ["Installation-Box", "Installation-Box with a Screen of Zinc", "Installation-Box of Brick"]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawString(LEFT, 760, "Contents")
+    y = 730
+    for i, (part, page) in enumerate(zip(parts, PAGES)):
+        canvas.setFont("Helvetica-Bold", SIZE)
+        canvas.drawString(LEFT, y, part)
+        canvas.drawRightString(RIGHT, y, str(page))
+        canvas.setFont(FONT, SIZE)
+        for line in below if i == 0 else []:
+            y -= 20
+            canvas.drawString(LEFT, y, line)
+        y -= 20
+    canvas.save()
+    found = [line.replace("**", "") for line in blocks(doctwill.load(tmp_path / "a.pdf"))]
+    entries = lines(parts, PAGES)
+    assert found[1:] == [entries[0], *below, *entries[1:]]

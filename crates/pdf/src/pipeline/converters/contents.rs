@@ -118,6 +118,33 @@ fn page(text: &str) -> Option<(&str, Option<u32>)> {
     page.then(|| (&rest[title.len()..], number.parse().ok()))
 }
 
+/// The number of a page in a field of its own, and the letters of its annex or chapter before it.
+/// The first page stands for a range of pages. A roman number has no value here.
+pub fn number(text: &str) -> Option<(&str, Option<u32>)> {
+    let text = text.trim_matches(|c: char| c == '*' || c.is_whitespace());
+    let digits = |t: &str| (1..=PART).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+    if digits(text) {
+        return Some(("", text.parse().ok()));
+    }
+    let Some(at) = text.find(['-', '\u{2010}', '\u{2011}', '–']) else {
+        // One capital can be a mark or the name of a class.
+        let roman = |set: &str| text.chars().all(|c| set.contains(c));
+        let roman = !text.is_empty() && roman("ivxlc") || text.len() > 1 && roman("IVXLC");
+        return roman.then_some(("", None));
+    };
+    let (part, last) = (text[..at].trim_end(), &text[at..]);
+    let last = last.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = part.chars().count();
+    if !digits(last) || !(1..=PART).contains(&letters) || !part.chars().all(char::is_alphanumeric) {
+        return None;
+    }
+    let (first, last) = (part.parse::<u32>().ok(), last.parse::<u32>().ok());
+    if first.is_some() && first < last {
+        return Some(("", first));
+    }
+    Some((part, last))
+}
+
 /// Whether a text is an entry of a table of contents.
 pub fn entry(text: &str) -> bool {
     page(text).is_some()

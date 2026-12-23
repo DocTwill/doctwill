@@ -39,6 +39,49 @@ pub(super) fn alone(view: &str) -> usize {
     view.lines().filter(one).count()
 }
 
+/// The numbers of the pages in the order of their entries.
+#[derive(Default)]
+pub(super) struct Order {
+    pub all: usize,
+    /// The numbers that have a value, and how many different ones there are if they do not fall.
+    pub values: usize,
+    pub different: usize,
+    pub falls: usize,
+    /// Falls behind a line without a number, which can name a list of its own.
+    pub again: usize,
+    pub greatest: u32,
+    /// Steps from one number to the next one after it.
+    ones: usize,
+    last: Option<(String, u32)>,
+}
+
+impl Order {
+    pub fn add(&mut self, part: &str, value: Option<u32>, fresh: bool) {
+        self.all += 1;
+        let Some(value) = value else {
+            self.last = None;
+            return;
+        };
+        self.values += 1;
+        self.greatest = self.greatest.max(value);
+        match &self.last {
+            Some((before, last)) if before == part => {
+                self.falls += usize::from(value < *last && !fresh);
+                self.again += usize::from(value < *last && fresh);
+                self.different += usize::from(value > *last);
+                self.ones += usize::from(value == last + 1);
+            }
+            _ => self.different += 1,
+        }
+        self.last = Some((part.to_owned(), value));
+    }
+
+    /// Whether they count the rows, as the numbers of a list do.
+    pub fn counts(&self) -> bool {
+        self.ones + 1 >= self.values
+    }
+}
+
 /// Where a printed line stands, how its letters look, and whether it ends an entry.
 pub(super) struct Place {
     pub x0: f32,
