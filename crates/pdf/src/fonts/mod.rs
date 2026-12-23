@@ -32,6 +32,7 @@ pub(crate) mod known_texts;
 mod letter_codes;
 mod letter_pictures;
 mod letter_size;
+pub(crate) mod lost_font;
 pub(crate) mod old_codes;
 mod outline_edges;
 mod page_font;

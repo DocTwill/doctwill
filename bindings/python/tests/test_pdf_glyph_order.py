@@ -3,7 +3,7 @@
 import random
 import time
 import zlib
-from struct import pack
+from struct import pack, unpack
 
 import doctwill
 import pytest
@@ -81,7 +81,7 @@ def drawn(c):
 
 
 def sfnt(tables):
-    out, payload = pack(">IHHHH", 65536, len(tables), 64, 2, 16 * (len(tables) - 4)), b""
+    out, payload = pack(">IHHHH", 65536, len(tables), 64, 2, 16 * (len(tables) - 4) % 65536), b""
     for tag, data in sorted(tables.items()):
         out += pack(">4sIII", tag, 0, 12 + 16 * len(tables) + len(payload), len(data))
         payload += data + bytes(-len(data) % 4)
@@ -479,6 +479,36 @@ def test_many_fonts_with_one_program_of_crowded_glyphs(tmp_path, count):
     doc = doctwill.load(path)
     assert time.process_time() - start < 10
     assert any("Page 1" in w and "Orchid" in w for w in doc.warnings)
+
+
+def listing(tables, codes):
+    """A program that lists so many tables, and so many lists of codes in its `cmap`. All lists are the same one."""
+    program = truetype({1: (600, [[(0, 0), (0, 700), (500, 700), (500, 0)]])})
+    count = unpack(">H", program[4:6])[0]
+    records = [unpack(">4sIII", program[at : at + 16]) for at in range(12, 12 + 16 * count, 16)]
+    own = {tag: program[start : start + size] for tag, _, start, size in records}
+    one = pack(">HHIIIIII", 12, 0, 28, 0, 1, 0x4E00, 0x4E00, 1)
+    own[b"cmap"] = pack(">HH", 0, codes) + pack(">HHI", 0, 4, 4 + 8 * codes) * codes + one
+    own |= {b"%04x" % at: b"" for at in range(tables - len(own))}
+    return sfnt(own)
+
+
+@pytest.mark.parametrize("few, many", [((60, 1), (60_000, 1)), ((20, 60), (20, 60_000))])
+def test_many_fonts_with_one_program_that_lists_too_much(tmp_path, few, many):
+    def seconds(lists):
+        names = b"/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/zzqa]>>/FontDescriptor 7 0 R>>"
+        fonts = [b"<</Type/Font/Subtype/TrueType/BaseFont/Orchid%d" % at + names for at in range(400)]
+        descriptor = b"<</Type/FontDescriptor/FontName/Orchid/Flags 32/FontFile2 8 0 R>>"
+        data = stream(zlib.compress(listing(*lists)), b"/Filter/FlateDecode")
+        path = with_fonts(tmp_path / "lists.pdf", fonts, {7: descriptor, 8: data})
+        start = time.process_time()
+        doc = doctwill.load(path)
+        spent = time.process_time() - start
+        assert set(doc.content.split()) == {"BCDEFGH"}
+        assert any("no Unicode mapping" in w for w in doc.warnings)
+        return spent
+
+    assert seconds(many) < 4 * seconds(few)
 
 
 def test_many_fonts_with_one_long_drawing(tmp_path):

@@ -18,7 +18,7 @@ use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{listed, of_state, FontInfo, FontList, FontSet, PageFont};
+use crate::fonts::{listed, lost_font, of_state, FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -8589,6 +8589,9 @@ impl<'doc> TextExtractor<'doc> {
     /// the same letters at the same places (ISO 32000-1, 9.4.4): every rule that measures by
     /// the size of the letters needs the one that they have on the page.
     fn execute_operator(&mut self, op: Operator) -> Result<()> {
+        if self.state_stack.current().font.is_none() {
+            self.stand_in(&op)?;
+        }
         let state = self.state_stack.current();
         if state.font_size >= 0.0 || state.horizontal_scaling >= 0.0 {
             return self.carry_out(op);
@@ -8619,6 +8622,36 @@ impl<'doc> TextExtractor<'doc> {
         let done = self.carry_out(op);
         self.state_stack.current_mut().turn_text_space();
         done
+    }
+
+    /// Added by DocTwill: a font without letters takes the place of one that is not there, if the
+    /// codes of a string are the numbers of its glyphs.
+    fn stand_in(&mut self, op: &Operator) -> Result<()> {
+        let numbers = match op {
+            Operator::Tj { text }
+            | Operator::Quote { text }
+            | Operator::DoubleQuote { text, .. } => {
+                lost_font::numbers(std::iter::once(text.as_slice()))
+            }
+            Operator::TJ { array } => {
+                lost_font::numbers(array.iter().filter_map(|part| match part {
+                    TextElement::String(text) => Some(text.as_slice()),
+                    TextElement::Offset(_) => None,
+                }))
+            }
+            _ => false,
+        };
+        let name = self.state_stack.current().font_name.clone();
+        let (true, Some(name), Some(doc)) = (numbers, name, self.document) else {
+            return Ok(());
+        };
+        self.flush_tj_span_buffer()?;
+        if let Ok(font) = lost_font::stand_in(&name, doc) {
+            let font = Arc::new(font);
+            self.state_stack.current_mut().font = Some(Arc::clone(&font).into());
+            self.fonts.insert(name, font);
+        }
+        Ok(())
     }
 
     fn carry_out(&mut self, op: Operator) -> Result<()> {
