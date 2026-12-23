@@ -798,6 +798,41 @@ def test_a_table_can_have_one_row_of_boxes(tmp_path, comment):
     assert found[-1] == f"| Imagen | ☐ | ☒ | ☐ | ☐ | {comment} |"
 
 
+@pytest.mark.parametrize("below", ["", "This office answers in one week. " * 2])
+@pytest.mark.parametrize("before", [True, False])
+def test_lines_from_right_to_left_stay_as_they_are(tmp_path, before, below):
+    """The words of such a line are put in order by their letters, and a sign between them tore it. The
+    boxes of the lines from left to right on such a page are still read."""
+    rows = [
+        [("1.", "זכר"), ("2.", "נקבה")],
+        [("1.", "ארבעים"), ("2.", "חמישים")],
+        [("1.", "רווק"), ("2.", "גרוש")],
+    ]
+    codes = {chr(0x5D0 + n): chr(97 + n) for n in range(26)}
+    draw, own = word(72, 740, "Application", 14), {}
+    for n, row in enumerate(rows):
+        for k, (number, name) in enumerate(row):
+            right, y = 540 - 160 * k, 690 - 24 * n
+            painted = "".join(codes[c] for c in reversed(name))
+            left = right - 20 - 6 * len(name)
+            draw += word(right - 10, y, number) + word(left, y, painted).replace("/F ", "/Z ")
+            draw += square(right + 6 if before else left - 16, y - 1)
+    if below:
+        draw += (
+            "".join(word(72, 560 - 14 * n, below) for n in range(9)) + square(72, 419) + word(88, 420, "Yes")
+        )
+        draw += square(172, 419) + word(188, 420, "No")
+    names = "".join(f"/afii{57664 + n}" for n in range(26))
+    own[4] = stream(draw.encode())
+    own[6] = (
+        f"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Type/Encoding/Differences[97{names}]>>>>"
+    )
+    found = " ".join(lines(form(tmp_path / "turned.pdf", [], [], more=own)))
+    found = found.translate(dict.fromkeys(range(0x2066, 0x206A)))
+    assert " ".join(f"{number} {name}" for row in rows for number, name in row) in found
+    assert found.count("☐") == (2 if below else 0) and ("☐ Yes ☐ No" in found) == bool(below)
+
+
 def test_an_item_behind_a_title_is_no_title(tmp_path):
     """Tags call the whole line of a form a title, and a blank is painted between its two halves."""
     text = [f"Line {n} of the letter tells everyone how to come to the town and back." for n in range(4)]

@@ -686,6 +686,12 @@ pub(super) fn boxes(
     if squares.is_empty() {
         return squares;
     }
+    // The words of a line from right to left are put in order by their letters. A sign has none, and it
+    // would tear the line.
+    let turned = |run: &TextSpan| run.text.chars().any(crate::text::bidi::rtl_letter);
+    if 2 * spans.iter().filter(|run| turned(run)).count() > spans.len() {
+        return Vec::new();
+    }
     // The bars of a chart stand above their names as well, on the line of the chart.
     let (mut squares, mut left) = (squares, MAX_LINES);
     let beside = |square: &Square| {
@@ -766,6 +772,9 @@ pub(super) fn boxes(
                     two[usize::from(off < 0.0)].get_or_insert(run.bbox.x);
                 }
                 continue;
+            }
+            if turned(run) {
+                return false;
             }
             line |= words;
             let way = run.bbox.width.max(0.0);
