@@ -2984,6 +2984,14 @@ impl LiteralRecovery {
             }
             let escapes = input[..i].iter().rev().take_while(|&&b| b == b'\\').count();
             if escapes % 2 == 1 {
+                // Outside of a string the backslash means nothing and the
+                // reader tries this opener too. It would close where the
+                // next free ')' stands: without one it is known as well,
+                // or each of them reads to the end of the stream again.
+                if c == b'(' && closes == 0 {
+                    let n = input.len() - i;
+                    self.unmatched[n / 64] |= 1 << (n % 64);
+                }
                 continue;
             }
             if c == b')' {
