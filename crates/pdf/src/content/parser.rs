@@ -2247,36 +2247,41 @@ fn parse_operator_name(input: &[u8]) -> IResult<&[u8], &str> {
 /// (most PDF operators have 0-6 operands). The operands are consumed and dropped
 /// after extraction.
 fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
+    let last = operands.len().saturating_sub(1);
+    // Modified by DocTwill: an operator takes the operands right before it.
+    let first = |count: usize| operands.len().saturating_sub(count);
     match name {
         // Text positioning
         "Td" => {
-            let tx = get_number(&operands, 0).unwrap_or(0.0);
-            let ty = get_number(&operands, 1).unwrap_or(0.0);
+            let tx = get_number(&operands, first(2)).unwrap_or(0.0);
+            let ty = get_number(&operands, first(2) + 1).unwrap_or(0.0);
             Operator::Td { tx, ty }
         }
         "TD" => {
-            let tx = get_number(&operands, 0).unwrap_or(0.0);
-            let ty = get_number(&operands, 1).unwrap_or(0.0);
+            let tx = get_number(&operands, first(2)).unwrap_or(0.0);
+            let ty = get_number(&operands, first(2) + 1).unwrap_or(0.0);
             Operator::TD { tx, ty }
         }
         "Tm" => {
-            let a = get_number(&operands, 0).unwrap_or(1.0);
-            let b = get_number(&operands, 1).unwrap_or(0.0);
-            let c = get_number(&operands, 2).unwrap_or(0.0);
-            let d = get_number(&operands, 3).unwrap_or(1.0);
-            let e = get_number(&operands, 4).unwrap_or(0.0);
-            let f = get_number(&operands, 5).unwrap_or(0.0);
+            let a = get_number(&operands, first(6)).unwrap_or(1.0);
+            let b = get_number(&operands, first(6) + 1).unwrap_or(0.0);
+            let c = get_number(&operands, first(6) + 2).unwrap_or(0.0);
+            let d = get_number(&operands, first(6) + 3).unwrap_or(1.0);
+            let e = get_number(&operands, first(6) + 4).unwrap_or(0.0);
+            let f = get_number(&operands, first(6) + 5).unwrap_or(0.0);
             Operator::Tm { a, b, c, d, e, f }
         }
         "T*" => Operator::TStar,
 
         // Text showing
+        // Modified by DocTwill: viewers show the operand right before the
+        // operator, and nobody sees others before it.
         "Tj" => {
-            let text = get_string(&operands, 0).unwrap_or_default();
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::Tj { text }
         }
         "TJ" => {
-            let elements = if let Some(array) = get_array(&operands, 0) {
+            let elements = if let Some(array) = get_array(&operands, last) {
                 array
                     .iter()
                     .filter_map(|obj| match obj {
@@ -2292,13 +2297,13 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
             Operator::TJ { array: elements }
         }
         "'" => {
-            let text = get_string(&operands, 0).unwrap_or_default();
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::Quote { text }
         }
         "\"" => {
-            let word_space = get_number(&operands, 0).unwrap_or(0.0);
-            let char_space = get_number(&operands, 1).unwrap_or(0.0);
-            let text = get_string(&operands, 2).unwrap_or_default();
+            let word_space = get_number(&operands, first(3)).unwrap_or(0.0);
+            let char_space = get_number(&operands, first(3) + 1).unwrap_or(0.0);
+            let text = get_string(&operands, last).unwrap_or_default();
             Operator::DoubleQuote {
                 word_space,
                 char_space,
@@ -2308,32 +2313,32 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
 
         // Text state
         "Tc" => {
-            let char_space = get_number(&operands, 0).unwrap_or(0.0);
+            let char_space = get_number(&operands, last).unwrap_or(0.0);
             Operator::Tc { char_space }
         }
         "Tw" => {
-            let word_space = get_number(&operands, 0).unwrap_or(0.0);
+            let word_space = get_number(&operands, last).unwrap_or(0.0);
             Operator::Tw { word_space }
         }
         "Tz" => {
-            let scale = get_number(&operands, 0).unwrap_or(100.0);
+            let scale = get_number(&operands, last).unwrap_or(100.0);
             Operator::Tz { scale }
         }
         "TL" => {
-            let leading = get_number(&operands, 0).unwrap_or(0.0);
+            let leading = get_number(&operands, last).unwrap_or(0.0);
             Operator::TL { leading }
         }
         "Tf" => {
-            let font = get_name(&operands, 0).unwrap_or("").to_string();
-            let size = get_number(&operands, 1).unwrap_or(12.0);
+            let font = get_name(&operands, first(2)).unwrap_or("").to_string();
+            let size = get_number(&operands, first(2) + 1).unwrap_or(12.0);
             Operator::Tf { font, size }
         }
         "Tr" => {
-            let render = get_integer(&operands, 0).unwrap_or(0) as u8;
+            let render = get_integer(&operands, last).unwrap_or(0) as u8;
             Operator::Tr { render }
         }
         "Ts" => {
-            let rise = get_number(&operands, 0).unwrap_or(0.0);
+            let rise = get_number(&operands, last).unwrap_or(0.0);
             Operator::Ts { rise }
         }
 
@@ -2341,12 +2346,12 @@ fn build_operator(name: &str, operands: SmallVec<[Object; 6]>) -> Operator {
         "q" => Operator::SaveState,
         "Q" => Operator::RestoreState,
         "cm" => {
-            let a = get_number(&operands, 0).unwrap_or(1.0);
-            let b = get_number(&operands, 1).unwrap_or(0.0);
-            let c = get_number(&operands, 2).unwrap_or(0.0);
-            let d = get_number(&operands, 3).unwrap_or(1.0);
-            let e = get_number(&operands, 4).unwrap_or(0.0);
-            let f = get_number(&operands, 5).unwrap_or(0.0);
+            let a = get_number(&operands, first(6)).unwrap_or(1.0);
+            let b = get_number(&operands, first(6) + 1).unwrap_or(0.0);
+            let c = get_number(&operands, first(6) + 2).unwrap_or(0.0);
+            let d = get_number(&operands, first(6) + 3).unwrap_or(1.0);
+            let e = get_number(&operands, first(6) + 4).unwrap_or(0.0);
+            let f = get_number(&operands, first(6) + 5).unwrap_or(0.0);
             Operator::Cm { a, b, c, d, e, f }
         }
 
@@ -3758,6 +3763,11 @@ fn parse_tj_array_fast<const CHECK: bool>(
                     return None;
                 }
             }
+            // Modified by DocTwill: a comment shows nothing.
+            b'%' => {
+                let line = memchr::memchr2(b'\n', b'\r', &data[i..]);
+                i = line.map_or(data.len(), |length| i + length);
+            }
             _ => {
                 // Skip unknown token
                 i += 1;
@@ -3775,6 +3785,17 @@ fn parse_name_fast(data: &[u8], start: usize) -> (String, usize) {
         i += 1;
     }
     (name_text(&data[name_start..i]), i)
+}
+
+/// Modified by DocTwill: keep an operand. No text operator has eight, and an
+/// operator takes those right before it.
+fn push_operand(operands: &mut [Option<FastOperand>; 8], count: &mut usize, operand: FastOperand) {
+    if *count == operands.len() {
+        operands.rotate_left(1);
+        *count -= 1;
+    }
+    operands[*count] = Some(operand);
+    *count += 1;
 }
 
 /// Fast parser for a single operator inside a BT/ET text block.
@@ -3811,10 +3832,7 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None; // fallback
                 }
                 if let Some((num, consumed)) = parse_float_fast(&input[pos..]) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::Number(num));
-                        op_count += 1;
-                    }
+                    push_operand(&mut operands, &mut op_count, FastOperand::Number(num));
                     pos += consumed;
                 } else {
                     return None;
@@ -3826,10 +3844,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_literal_string_fast(input, pos) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::StringBytes(bytes),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3845,10 +3864,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((bytes, end)) = parse_hex_string_fast(input, pos) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::StringBytes(bytes));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::StringBytes(bytes),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3857,10 +3877,7 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
             // Name
             b'/' => {
                 let (name, end) = parse_name_fast(input, pos);
-                if op_count < 8 {
-                    operands[op_count] = Some(FastOperand::Name(name));
-                    op_count += 1;
-                }
+                push_operand(&mut operands, &mut op_count, FastOperand::Name(name));
                 pos = end;
             }
             // Array (for TJ)
@@ -3869,10 +3886,11 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     return None;
                 }
                 if let Some((elements, end)) = parse_tj_array_fast::<CHECK>(input, pos, recovery) {
-                    if op_count < 8 {
-                        operands[op_count] = Some(FastOperand::TextArray(elements));
-                        op_count += 1;
-                    }
+                    push_operand(
+                        &mut operands,
+                        &mut op_count,
+                        FastOperand::TextArray(elements),
+                    );
                     pos = end;
                 } else {
                     return None;
@@ -3898,16 +3916,27 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                     continue;
                 }
 
+                // Modified by DocTwill: an operator takes the operands right before
+                // it, so many as it has.
+                let last = op_count.saturating_sub(1);
+                let number = |of: usize, i: usize, other: f32| {
+                    let operand = operands.get(op_count.saturating_sub(of) + i);
+                    match operand.and_then(Option::as_ref) {
+                        Some(FastOperand::Number(n)) => *n,
+                        _ => other,
+                    }
+                };
                 // Match operator and build typed variant
                 let operator = match op_bytes {
                     b"ET" => Operator::EndText,
                     b"BT" => Operator::BeginText,
                     b"Tf" => {
-                        let font = match &operands[0] {
+                        let first = op_count.saturating_sub(2);
+                        let font = match &operands[first] {
                             Some(FastOperand::Name(n)) => n.clone(),
                             _ => String::new(),
                         };
-                        let size = match &operands[1] {
+                        let size = match &operands[first + 1] {
                             Some(FastOperand::Number(n)) => *n,
                             // Font name might be in slot 0 and size in slot 1,
                             // but if only one operand, try it as the font name
@@ -3916,73 +3945,48 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                         Operator::Tf { font, size }
                     }
                     b"Td" => {
-                        let tx = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
-                        let ty = match &operands[1] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let (tx, ty) = (number(2, 0, 0.0), number(2, 1, 0.0));
                         Operator::Td { tx, ty }
                     }
                     b"TD" => {
-                        let tx = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
-                        let ty = match &operands[1] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let (tx, ty) = (number(2, 0, 0.0), number(2, 1, 0.0));
                         Operator::TD { tx, ty }
                     }
-                    b"Tm" => {
-                        let get_n = |i: usize, def: f32| match &operands[i] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => def,
-                        };
-                        Operator::Tm {
-                            a: get_n(0, 1.0),
-                            b: get_n(1, 0.0),
-                            c: get_n(2, 0.0),
-                            d: get_n(3, 1.0),
-                            e: get_n(4, 0.0),
-                            f: get_n(5, 0.0),
-                        }
-                    }
+                    b"Tm" => Operator::Tm {
+                        a: number(6, 0, 1.0),
+                        b: number(6, 1, 0.0),
+                        c: number(6, 2, 0.0),
+                        d: number(6, 3, 1.0),
+                        e: number(6, 4, 0.0),
+                        f: number(6, 5, 0.0),
+                    },
                     b"T*" => Operator::TStar,
+                    // Modified by DocTwill: viewers show the operand right
+                    // before the operator, and nobody sees others before it.
                     b"Tj" => {
-                        let text = match operands[0].take() {
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
                         Operator::Tj { text }
                     }
                     b"TJ" => {
-                        let array = match operands[0].take() {
+                        let array = match operands[last].take() {
                             Some(FastOperand::TextArray(a)) => a,
                             _ => Vec::new(),
                         };
                         Operator::TJ { array }
                     }
                     b"'" => {
-                        let text = match operands[0].take() {
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
                         Operator::Quote { text }
                     }
                     b"\"" => {
-                        let word_space = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
-                        let char_space = match &operands[1] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
-                        let text = match operands[2].take() {
+                        let (word_space, char_space) = (number(3, 0, 0.0), number(3, 1, 0.0));
+                        let text = match operands[last].take() {
                             Some(FastOperand::StringBytes(b)) => b,
                             _ => Vec::new(),
                         };
@@ -3993,45 +3997,27 @@ fn parse_text_operator_fast<'a, const CHECK: bool>(
                         }
                     }
                     b"Tc" => {
-                        let char_space = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let char_space = number(1, 0, 0.0);
                         Operator::Tc { char_space }
                     }
                     b"Tw" => {
-                        let word_space = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let word_space = number(1, 0, 0.0);
                         Operator::Tw { word_space }
                     }
                     b"Tz" => {
-                        let scale = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 100.0,
-                        };
+                        let scale = number(1, 0, 100.0);
                         Operator::Tz { scale }
                     }
                     b"TL" => {
-                        let leading = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let leading = number(1, 0, 0.0);
                         Operator::TL { leading }
                     }
                     b"Tr" => {
-                        let render = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n as u8,
-                            _ => 0,
-                        };
+                        let render = number(1, 0, 0.0) as u8;
                         Operator::Tr { render }
                     }
                     b"Ts" => {
-                        let rise = match &operands[0] {
-                            Some(FastOperand::Number(n)) => *n,
-                            _ => 0.0,
-                        };
+                        let rise = number(1, 0, 0.0);
                         Operator::Ts { rise }
                     }
                     b"q" => Operator::SaveState,
@@ -4251,7 +4237,7 @@ pub(crate) const SCAN_SKIP: u8 = 0;
 pub(crate) const SCAN_ALPHA: u8 = 1;
 pub(crate) const SCAN_PAREN: u8 = 2;
 pub(crate) const SCAN_ANGLE: u8 = 3;
-const SCAN_BRACKET: u8 = 4;
+pub(crate) const SCAN_BRACKET: u8 = 4;
 pub(crate) const SCAN_SLASH: u8 = 5;
 pub(crate) const SCAN_PERCENT: u8 = 6;
 const SCAN_OTHER: u8 = 7;

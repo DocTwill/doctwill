@@ -18,7 +18,7 @@ use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, FontList, FontSet, PageFont};
+use crate::fonts::{listed, of_state, FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -4157,6 +4157,8 @@ pub struct TextExtractor<'doc> {
     /// resources as before. Such placements cannot be cached across pages.
     parent_fonts: Vec<FontSet>,
     font_fallbacks: usize,
+    /// Modified by DocTwill: the fonts that graphics states set.
+    state_fonts: HashMap<ObjectRef, Option<PageFont>>,
     /// Extracted text spans (complete strings from Tj/TJ operators)
     spans: Vec<TextSpan>,
     /// Extracted characters (for backward compatibility)
@@ -4369,6 +4371,7 @@ impl<'doc> TextExtractor<'doc> {
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
+            state_fonts: HashMap::new(),
             spans: Vec::new(),
             chars: Vec::new(),
             resources: None,
@@ -8625,7 +8628,6 @@ impl<'doc> TextExtractor<'doc> {
                 // Names belong to a resource dictionary (§7.8.3). Even at
                 // the same size and under the same name, Tf in a form may
                 // replace the inherited font and its decoding tables.
-                let state = self.state_stack.current();
                 let selected = self.fonts.get(&font).or_else(|| {
                     self.font_fallbacks += 1;
                     self.parent_fonts
@@ -8633,23 +8635,7 @@ impl<'doc> TextExtractor<'doc> {
                         .rev()
                         .find_map(|outer| outer.get(&font))
                 });
-                // Modified by DocTwill: the size that the letters have.
-                let scale = selected.as_ref().map_or(1.0, |font| font.letter_scale());
-                let size = size * scale;
-                let same_font = match (&state.font, &selected) {
-                    (Some(old), Some(new)) => old.is(new),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !same_font || state.font_name.as_ref() != Some(&font) || state.font_size != size
-                {
-                    self.flush_tj_span_buffer()?;
-                    let state = self.state_stack.current_mut();
-                    state.text_wmode = selected.as_ref().map_or(0, |f| f.wmode);
-                    state.font = selected;
-                    state.font_name = Some(font);
-                    state.font_size = size;
-                }
+                self.set_font(selected, font, size)?;
             }
 
             // Text positioning operators
@@ -9322,7 +9308,7 @@ impl<'doc> TextExtractor<'doc> {
                 self.state_stack.current_mut().render_mode = render;
             }
             Operator::SetExtGState { dict_name } => {
-                if let Some((fill, stroke)) = self.opacity(&dict_name) {
+                if let Some((fill, stroke, font)) = self.look(&dict_name) {
                     let previous = self.state_stack.current();
                     if fill.is_some_and(|a| (a == 0.) != (previous.fill_alpha == 0.))
                         || stroke.is_some_and(|a| (a == 0.) != (previous.stroke_alpha == 0.))
@@ -9335,6 +9321,10 @@ impl<'doc> TextExtractor<'doc> {
                     }
                     if let Some(alpha) = stroke {
                         state.stroke_alpha = alpha;
+                    }
+                    if let Some((font, size)) = font {
+                        let font = self.font_of_state(font);
+                        self.set_font(font, dict_name, size)?;
                     }
                 }
             }
@@ -11912,7 +11902,9 @@ impl<'doc> TextExtractor<'doc> {
         }
     }
 
-    fn opacity(&self, name: &str) -> Option<(Option<f32>, Option<f32>)> {
+    /// Modified by DocTwill: the opacity that a graphics state sets, and its font with the size.
+    #[allow(clippy::type_complexity)]
+    fn look(&self, name: &str) -> Option<(Option<f32>, Option<f32>, Option<(ObjectRef, f32)>)> {
         let resources = self.resource(self.resources.as_ref()?)?;
         let states = self.resource(resources.as_dict()?.get("ExtGState")?)?;
         let state = self.resource(states.as_dict()?.get(name)?)?;
@@ -11923,8 +11915,43 @@ impl<'doc> TextExtractor<'doc> {
                 .map(|a| a as f32)
                 .or_else(|| value.as_integer().map(|a| a as f32))
         };
-        let pair = (alpha("ca"), alpha("CA"));
-        (pair.0.is_some() || pair.1.is_some()).then_some(pair)
+        let font = state.as_dict()?.get("Font");
+        let font = font.and_then(|font| of_state(&*self.resource(font)?));
+        let look = (alpha("ca"), alpha("CA"), font);
+        (look.0.is_some() || look.1.is_some() || font.is_some()).then_some(look)
+    }
+
+    /// Modified by DocTwill: a page can use the state for each of its lines.
+    fn font_of_state(&mut self, id: ObjectRef) -> Option<PageFont> {
+        if let Some(known) = self.state_fonts.get(&id) {
+            return known.clone();
+        }
+        let mut loaded = TextExtractor::new();
+        let found = self.document?.load_fonts(&listed(id), &mut loaded);
+        let found = found.ok().and_then(|()| loaded.fonts.get(""));
+        self.state_fonts.insert(id, found.clone());
+        found
+    }
+
+    /// Modified by DocTwill: the work of `Tf`, which a graphics state can do too.
+    fn set_font(&mut self, font: Option<PageFont>, name: String, size: f32) -> Result<()> {
+        // The size that the letters have.
+        let size = size * font.as_ref().map_or(1.0, |font| font.letter_scale());
+        let state = self.state_stack.current();
+        let same_font = match (&state.font, &font) {
+            (Some(old), Some(new)) => old.is(new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_font || state.font_name.as_ref() != Some(&name) || state.font_size != size {
+            self.flush_tj_span_buffer()?;
+            let state = self.state_stack.current_mut();
+            state.text_wmode = font.as_ref().map_or(0, |f| f.wmode);
+            state.font = font;
+            state.font_name = Some(name);
+            state.font_size = size;
+        }
+        Ok(())
     }
 
     fn can_paint(&self, bounds: Rect) -> bool {

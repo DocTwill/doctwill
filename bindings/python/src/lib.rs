@@ -1237,6 +1237,12 @@ fn _typed_title<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStrin
     project(text, doctwill::typed_title)
 }
 
+/// A text without the signs that no viewer shows, as the native reader leaves them out.
+#[pyfunction]
+fn _cleared<'py>(text: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+    project(text, doctwill::cleared)
+}
+
 /// Use the Office reader's alternative text rule on worksheet drawings.
 #[pyfunction]
 fn written_description(text: &str) -> bool {
@@ -1391,6 +1397,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_typed_scripts, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_signs, m)?)?;
     m.add_function(wrap_pyfunction!(_brief_scripts, m)?)?;
+    m.add_function(wrap_pyfunction!(_cleared, m)?)?;
     m.add_function(wrap_pyfunction!(_typed_title, m)?)?;
     m.add_function(wrap_pyfunction!(written_description, m)?)?;
     m.add_function(wrap_pyfunction!(index_text, m)?)?;

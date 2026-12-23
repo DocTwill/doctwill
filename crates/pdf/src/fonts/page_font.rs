@@ -1,6 +1,7 @@
 // Added by DocTwill to pdf_oxide 0.3.78.
 //! The fonts of a page in the hands of the one thread that reads it.
 use super::FontInfo;
+use crate::object::{Object, ObjectRef};
 use std::{cell::RefCell, collections::HashMap, ops::Deref, sync::Arc};
 
 /// A font as the reader of one page holds it.
@@ -44,6 +45,25 @@ impl Deref for PageFont {
 /// The fonts that resources list, by their names.
 pub type FontList = HashMap<String, Arc<FontInfo>>;
 
+/// The font that a graphics state sets, and its size (ISO 32000-1, 8.4.5).
+pub(crate) fn of_state(font: &Object) -> Option<(ObjectRef, f32)> {
+    let [font, size] = font.as_array()?.as_slice() else {
+        return None;
+    };
+    let whole = || size.as_integer().map(|size| size as f64);
+    let size = size.as_real().or_else(whole)?;
+    Some((font.as_reference()?, size as f32))
+}
+
+/// Resources that list this font only, under the empty name.
+pub(crate) fn listed(font: ObjectRef) -> Object {
+    let list = |name: &str, entry| {
+        let entries = HashMap::from([(name.to_owned(), entry)]);
+        Object::Dictionary(entries.into())
+    };
+    list("Font", list("", Object::Reference(font)))
+}
+
 /// The fonts of a page or form. Thousands of them can share one list of
 /// thousands of fonts (ISO 32000-1, 7.8.3), so it is not copied, and each takes
 /// only what it uses.
@@ -85,7 +105,6 @@ impl From<Arc<FontList>> for FontSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::Object;
 
     #[test]
     fn a_page_takes_a_shared_font_once() {

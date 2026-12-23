@@ -7,7 +7,7 @@ use crate::{
     usual::{self, Group, Kind, Miss, Window},
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Result, invalid, scripts::Script};
+use doctwill_core::{Builder, Document, Result, invalid, scripts::Script};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -1222,13 +1222,18 @@ pub(super) struct WorksheetIndex {
 
 /// Count content that the file hides and the reader leaves out, in the
 /// metadata field `hidden_content`, by kind: sheets, rows, columns, cells,
-/// formulas, slides, shapes, tables or text. It holds counts only, never a
-/// name or a value of what is hidden, and it is absent when nothing is.
+/// formulas, slides, shapes, tables, text or characters. It holds counts only,
+/// never a name or a value of what is hidden, and it is absent when nothing is.
 pub(crate) fn left_out(out: &mut Builder, kind: &str, count: usize) {
+    withheld(&mut out.doc, kind, count);
+}
+
+/// The same for a document that is written already.
+pub(crate) fn withheld(doc: &mut Document, kind: &str, count: usize) {
     if count == 0 {
         return;
     }
-    let fields = &mut out.doc.metadata.fields;
+    let fields = &mut doc.metadata.fields;
     let field = fields
         .entry("hidden_content".to_owned())
         .or_insert_with(|| serde_json::Value::Object(Default::default()));

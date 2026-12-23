@@ -172,18 +172,18 @@ def test_type3_monospace_code_preserves_touching_dots_and_parens(tmp_path):
         b"4 beginbfchar <01><002E><02><0028><03><0029><04><002C> endbfchar\n"
         b"endcmap CMapName currentdict /CMap defineresource pop end end"
     )
-    gproc = stream(b"600 0 d0")
+    gproc = stream(b"600 0 d0 50 0 400 700 re f")
     f8 = (
         b"<</Type/Font/Subtype/Type3/FontMatrix[.001 0 0 .001 0 0]/FirstChar 0/LastChar 13"
         b"/FontBBox[0 -200 600 800]/ToUnicode 8 0 R/FontDescriptor 7 0 R"
         b"/Widths[600 600 600 600 600 600 600 600 600 600 600 600 600 600]"
-        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0 /g0]>>>>"
+        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0%s]>>>>" % (b"/g0" * 14)
     )
     f5 = (
         b"<</Type/Font/Subtype/Type3/FontMatrix[.001 0 0 .001 0 0]/FirstChar 0/LastChar 4"
         b"/FontBBox[0 -200 600 800]/ToUnicode 9 0 R/FontDescriptor 7 0 R"
         b"/Widths[600 600 600 600 600]"
-        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0 /g0]>>>>"
+        b"/CharProcs<</g0 10 0 R>>/Encoding<</Type/Encoding/Differences[0%s]>>>>" % (b"/g0" * 5)
     )
     # 10pt * 0.600 = 6.0pt per glyph (zero gap across font switches).
     content = (

@@ -636,6 +636,8 @@ pub struct FontInfo {
     pub std14_memo: std::sync::OnceLock<Option<Std14Flags>>,
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
+    /// What its glyphs show of their text, for [`Self::ink`].
+    pub(crate) known_ink: std::sync::Arc<super::ink::KnownInk>,
     pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
     pub(super) letter_codes_memo: std::sync::OnceLock<bool>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
@@ -2244,6 +2246,7 @@ impl FontInfo {
             glyphs_memo: std::sync::OnceLock::new(),
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
+            known_ink: Default::default(),
             letter_scale_memo: std::sync::OnceLock::new(),
             letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,

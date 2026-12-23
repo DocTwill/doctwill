@@ -57,6 +57,7 @@ mod parser;
 
 pub mod pipeline;
 pub mod rendering;
+mod replacement;
 pub mod structure;
 mod text;
 mod unseen;
