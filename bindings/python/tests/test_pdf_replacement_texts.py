@@ -117,8 +117,9 @@ def test_a_row_of_dots_does_not_spell_a_sentence(tmp_path):
 
 @pytest.mark.parametrize("letter", ["SEEN_x", None])
 @pytest.mark.parametrize("drawn", [" ", "."])
-def test_blanks_behind_a_letter_do_not_spell_a_sentence(tmp_path, letter, drawn):
-    parts = [SENTENCE[at : at + 2] for at in range(0, len(SENTENCE), 2)]
+@pytest.mark.parametrize("size", [1, 2])
+def test_blanks_behind_a_letter_do_not_spell_a_sentence(tmp_path, letter, drawn, size):
+    parts = [SENTENCE[at : at + size] for at in range(0, len(SENTENCE), size)]
     if letter:
         spots = f"({letter}) Tj " + "".join(_says(part, f"({drawn}) Tj 0 0 Td ") for part in parts)
     else:
@@ -126,8 +127,9 @@ def test_blanks_behind_a_letter_do_not_spell_a_sentence(tmp_path, letter, drawn)
         spots = "".join(f"1 g (x) Tj 0 g {_says(part, f'({drawn}) Tj ')}" for part in parts)
     texts, hidden = read(tmp_path, f"{BODY}BT /F1 12 Tf 72 600 Td {spots}ET\n")
     assert [("ig" in text or "nor" in text, "ru" in text) for text in texts] == [(False, False)] * 2
-    # The first one could be the rest of a ligature.
-    assert hidden["text"] >= sum(any(map(str.isalpha, part)) for part in parts) - bool(letter)
+    # The first two letters could be the rest of a ligature.
+    rest = 2 // size if letter else 0
+    assert hidden["text"] >= sum(any(map(str.isalpha, part)) for part in parts) - rest
 
 
 @pytest.mark.parametrize("drawn", [".", "- - -", SEEN, "x"])
@@ -171,6 +173,21 @@ def test_the_rest_of_a_ligature_hangs_on_a_blank(tmp_path):
     content = f"{BODY}BT /F1 12 Tf 72 600 Td (SEEN_tec) Tj {_says('h', '( ) Tj ')}ET\n"
     texts, hidden = read(tmp_path, content)
     assert ["SEEN_tech" in text for text in texts] == [True, True]
+    assert hidden is None
+
+
+def test_a_stroke_can_stand_before_the_rest_of_a_ligature(tmp_path):
+    # As in Arabic papers, whose letters are joined by strokes that say nothing.
+    content = f"{BODY}BT /F1 12 Tf 72 600 Td (SEEN_tec) Tj [(-) 250] TJ {_says('h', '(-) Tj ')}(nik) Tj ET\n"
+    texts, hidden = read(tmp_path, content)
+    assert ["SEEN_tec-hnik" in text for text in texts] == [True, True]
+    assert hidden is None
+
+
+def test_a_stroke_may_say_that_it_is_one(tmp_path):
+    stroke = _says("\u0640", "(-) Tj ")
+    texts, hidden = read(tmp_path, f"{BODY}BT /F1 12 Tf 72 600 Td (SEEN_) Tj {stroke}ET\n")
+    assert ["SEEN_\u0640" in text for text in texts] == [True, True]
     assert hidden is None
 
 

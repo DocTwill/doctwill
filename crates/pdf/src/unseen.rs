@@ -3143,7 +3143,12 @@ impl<'d> Walk<'d> {
 
     /// Whether the replacement text of a marked sequence says more than its glyphs
     /// show. One without glyphs is not read.
-    fn says_more(&self, mark: &Replaced, missing: &[Option<Vec<bool>>]) -> bool {
+    fn says_more(
+        &self,
+        mark: &Replaced,
+        missing: &[Option<Vec<bool>>],
+        borne: &mut ((usize, usize), usize),
+    ) -> bool {
         if mark.shows.is_empty() {
             return false;
         }
@@ -3155,7 +3160,7 @@ impl<'d> Walk<'d> {
         if said == 0 {
             return false;
         }
-        if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing) {
+        if said < FEW && mark.shows.len() == 1 && self.goes_on(mark, said, missing, borne) {
             return false;
         }
         let glyphs = self.glyphs(&self.runs[mark.runs.clone()]);
@@ -3190,31 +3195,51 @@ impl<'d> Walk<'d> {
         Some(glyphs)
     }
 
-    /// Whether a mark stands at the letter that is drawn right before it, as the
-    /// rest of a ligature does, and the dot of a letter. Both together say no more
-    /// than a ligature can.
-    fn goes_on(&self, mark: &Replaced, said: usize, missing: &[Option<Vec<bool>>]) -> bool {
-        let before = mark.before.and_then(|index| self.runs.get(index));
-        let Some(run) = before.filter(|run| self.may(run.count)) else {
-            return false;
-        };
-        let gone = mark.before.and_then(|index| missing[index].as_ref());
-        let (mut last, mut next) = (None, 0);
-        run.kind.write(self.operands(run), |glyph| {
-            let count = run.kind.text(&glyph).map_or(0, |text| letters(&text));
-            if count > 0 {
-                let seen = gone.is_none_or(|gone| gone.get(next) == Some(&false));
-                last = seen.then(|| (count, run.spots(&glyph)));
+    /// Whether a mark stands at the letter that is drawn before it, as the rest of a
+    /// ligature does, and the dot of a letter. Signs that are no letter may stand
+    /// between them, as the stroke that joins two Arabic letters does. A letter
+    /// and all that it has `borne` say no more than a ligature can.
+    fn goes_on(
+        &self,
+        mark: &Replaced,
+        said: usize,
+        missing: &[Option<Vec<bool>>],
+        borne: &mut ((usize, usize), usize),
+    ) -> bool {
+        let before = mark.before.into_iter().flat_map(|last| (0..=last).rev());
+        for index in before.take(FEW) {
+            let run = &self.runs[index];
+            if !self.may(run.count) {
+                return false;
             }
-            next += 1;
-        });
-        last.is_some_and(|(count, spots)| {
-            let Area([x0, y0, x1, y1]) = Area::around(spots);
+            let gone = missing[index].as_ref();
+            let (mut last, mut next) = (None, 0);
+            run.kind.write(self.operands(run), |glyph| {
+                let count = run.kind.text(&glyph).map_or(0, |text| letters(&text));
+                if count > 0 {
+                    let seen = gone.is_none_or(|gone| gone.get(next) == Some(&false));
+                    last = Some((next, count, seen.then(|| run.spots(&glyph))));
+                }
+                next += 1;
+            });
+            let Some((place, count, spots)) = last else {
+                continue;
+            };
+            let letter = (index, place);
+            let said = said + if borne.0 == letter { borne.1 } else { 0 };
             let near = run.em.abs() * NEXT;
             let near = near * (run.matrix.c.powi(2) + run.matrix.d.powi(2)).sqrt();
-            let area = Area([x0 - near, y0 - near, x1 + near, y1 + near]);
-            count + said <= FEW && area.holds(mark.at)
-        })
+            let goes_on = spots.is_some_and(|spots| {
+                let Area([x0, y0, x1, y1]) = Area::around(spots);
+                let area = Area([x0 - near, y0 - near, x1 + near, y1 + near]);
+                count + said <= FEW && area.holds(mark.at)
+            });
+            if goes_on {
+                *borne = (letter, said);
+            }
+            return goes_on;
+        }
+        false
     }
 
     fn finish(
@@ -3239,9 +3264,10 @@ impl<'d> Walk<'d> {
             }
         }
         // A replacement text would still say what its glyphs did.
+        let mut borne = ((0, 0), 0);
         let marks = self.replaced.iter().filter_map(|mark| {
             let gone = missing[mark.runs.clone()].iter().any(Option::is_some);
-            (gone || self.says_more(mark, &missing)).then_some((mark, gone))
+            (gone || self.says_more(mark, &missing, &mut borne)).then_some((mark, gone))
         });
         let marks: Vec<_> = marks.collect();
         let gone = |note: &Note| missing[note.runs.clone()].iter().any(Option::is_some);

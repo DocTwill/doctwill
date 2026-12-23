@@ -10,13 +10,13 @@ use super::font_dict::{standard_encoding_lookup, Encoding, FontInfo};
 use super::outline_edges::{self, Outline};
 use super::program_names::glyph_names;
 use super::truetype_cmap::mac_roman_to_unicode;
-use crate::replacement::is_small;
+use crate::replacement::{is_letter, is_small};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
 use ttf_parser::{cmap, Face, PlatformId, RawFace, TableRecord};
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+use unicode_normalization::UnicodeNormalization;
 
 /// The parts of a composed glyph that are looked at. An accented letter has two
 /// or three, and a part can be composed again.
@@ -506,9 +506,7 @@ impl FontInfo {
     }
 }
 
-/// How many letters and digits a text has. A vowel sign or a point stands with
-/// the letter before it.
+/// How many letters and digits a text has.
 pub(crate) fn letters(text: &str) -> usize {
-    let letter = |c: &char| c.is_alphanumeric() && !is_combining_mark(*c);
-    text.chars().filter(letter).count()
+    text.chars().filter(|c| is_letter(*c)).count()
 }

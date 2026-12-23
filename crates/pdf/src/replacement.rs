@@ -76,8 +76,10 @@ impl Glyphs {
     }
 }
 
-fn is_letter(c: char) -> bool {
-    c.is_alphanumeric() && !is_combining_mark(c)
+/// A vowel sign or a point stands with the letter before it, and a stroke that
+/// makes an Arabic word longer is only a line.
+pub(crate) fn is_letter(c: char) -> bool {
+    c.is_alphanumeric() && !is_combining_mark(c) && !matches!(c, '\u{640}' | '\u{7fa}')
 }
 
 /// The letters and digits of a text, without case, accents and forms.
