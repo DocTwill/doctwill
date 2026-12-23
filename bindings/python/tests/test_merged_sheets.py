@@ -737,34 +737,6 @@ GOODS = ["Code", "Goods", "Brand", "Lot", "Count", "Price"]
 
 
 @pytest.mark.parametrize(
-    ("above", "merges"),
-    [
-        # The lines of a form
-        (
-            [
-                ["Address: 4 Quay Road", None, None, "The paper mill", None, None],
-                ["Carrier: Ada Lund", None, None, "DAY OF DELIVERY:", None, "12 May"],
-            ],
-            ["A1:C1", "D1:F1", "A2:C2", "D2:E2"],
-        ),
-        # Sums of the whole list
-        ([["Goods received", 15, "Goods sold", 7, "Lost", 0]], []),
-        ([["Goods received", None, 15, "Goods sold", None, 7]], ["A1:B1", "D1:E1"]),
-        # The name of the list and its day
-        ([["List of goods in the yards of the harbour", None, None, "12 May", None, None]], []),
-    ],
-)
-def test_lines_above_the_names_do_not_join_them(tmp_path, above, merges):
-    """Also where the rows are frozen and look like the names."""
-    rows = [*above, GOODS, *below(6, labels=3)]
-    path = book(tmp_path / "a.xlsx", rows, merges, heads=len(above) + 1, frozen=len(above) + 1)
-    found = blocks(path)
-    assert " | ".join(GOODS) in [line for block in found for line in block]
-    texts = "\n".join(line for block in found for line in block)
-    assert all(str(text) in texts for row in above for text in row if text is not None)
-
-
-@pytest.mark.parametrize(
     ("above", "merges", "names"),
     [
         (
@@ -869,52 +841,6 @@ def test_a_heading_with_a_colon_stays_with_the_years_below_it(tmp_path, titles, 
     ((_, line, first, *_),) = blocks(path)
     assert line == " | ".join(["Region", *(f"Measure: average monthly income {year}" for year in years)])
     assert first == "North | 1000 | 1011 | 1022 | 1033 | 1044 | 1055"
-
-
-def test_a_long_text_over_many_names_stands_whole_once_in_each_row(tmp_path):
-    """In a wide sheet each value has its names. The first words stand for the text behind its first value."""
-    load = "Greatest load that a rope may carry in the harbour, in tons, at this length"
-    towns = ["Ulm", "Bonn", "Worms", "Speyer", "Mainz", "Trier"]
-    rows = [["Yard", load, *[None] * 19, "Price in spring", *[None] * 5], [None]]
-    rows[1] += [*(f"{n} m" for n in range(10, 30)), *towns]
-    rows += [[f"Yard {r}", *(r * 100 + c for c in range(26))] for r in range(1, 5)]
-    rows[3][1] = None
-    path = book(tmp_path / "a.xlsx", rows, ["A1:A2", "B1:U1", "V1:AA1"])
-    ((_, _, first, second, *_),) = blocks(path)
-    prices = [f"Price in spring {town}: {n}" for n, town in enumerate(towns, 120)]
-    loads = [f"Greatest load that a… {n} m: {n + 90}" for n in range(11, 30)]
-    assert first.split(" | ") == ["Yard: Yard 1", f"{load} 10 m: 100", *loads, *prices]
-    # Where the first column is empty the text stands at the next one.
-    assert second.split(" | ")[1:3] == [f"{load} 11 m: 201", "Greatest load that a… 12 m: 202"]
-
-
-def test_a_long_name_below_a_long_text_keeps_its_end_in_each_row(tmp_path):
-    """The end says most: `Weight when it arrived`, below two lines of groups."""
-    ship = "What the harbour office wrote down about each ship of the coast"
-    goods = "Goods of the ship as far as its papers and the word of its master tell about them"
-    parts = ["Kind when it arrived", "Weight when it arrived", "Kind when it left", "Weight when it left"]
-    names = [*(f"Day {n}" for n in range(1, 22)), *parts]
-    rows = [["Ship", ship, *[None] * 24], [None, *names[:21], goods, *[None] * 3], [None] * 22 + parts]
-    rows += [[f"Ship {r}", *(r * 100 + c for c in range(25))] for r in range(1, 5)]
-    merges = ["A1:A3", "B1:Z1", "W2:Z2", *(f"{column}2:{column}3" for column in "BCDEFGHIJKLMNOPQRSTUV")]
-    ((_, _, first, *_),) = blocks(book(tmp_path / "a.xlsx", rows, merges, heads=3))
-    said = [cell.rpartition(": ") for cell in first.split(" | ")]
-    assert all(name.endswith(part) for (name, _, _), part in zip(said[-4:], parts, strict=True)), said
-    assert len({name for name, _, _ in said}) == 26
-
-
-def test_two_long_texts_with_the_same_first_words_stay_whole_in_each_row(tmp_path):
-    """Else two values would have the same name, `Last yard of the ship… 3 m`."""
-    texts = [
-        f"Last yard of the ship before this one - {kind} harbours of the coast" for kind in ("old", "new")
-    ]
-    rows = [["Ship", texts[0], *[None] * 12, texts[1], *[None] * 12]]
-    rows += [[None, *(f"{n} m" for n in [*range(1, 14), *range(1, 14)])]]
-    rows += [[f"Ship {r}", *(r * 100 + c for c in range(26))] for r in range(1, 5)]
-    path = book(tmp_path / "a.xlsx", rows, ["A1:A2", "B1:N1", "O1:AA1"])
-    ((_, _, first, *_),) = blocks(path)
-    values = [f"{texts[c // 13]} {c % 13 + 1} m: {100 + c}" for c in range(26)]
-    assert first.split(" | ") == ["Ship: Ship 1", *values]
 
 
 PLATE = [["Place on the plate", None, None, "First look", *[None] * 14, "Second look", *[None] * 14]]

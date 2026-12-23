@@ -39,10 +39,6 @@ pub(super) const TITLE_LINES: usize = 4;
 const SHORT: usize = 80;
 /// Bytes of the name of a column for which there is room everywhere.
 const LONG: usize = 80;
-/// Bytes from which on a row says a text only once that the names of several columns begin with, and of
-/// the first words of it that stand before the other names.
-const OUTER: usize = 48;
-const FIRST: usize = 24;
 
 /// Places that name the header of a table, from the parts of the sheet.
 #[derive(Default)]
@@ -113,9 +109,6 @@ pub(crate) struct Table<'a> {
     pub names: Vec<String>,
     /// How many bytes each long name has in common with the start of another one.
     alike: Vec<usize>,
-    /// For each column the first one of its group and the bytes of the long text that all names of this
-    /// group begin with. Without such a text there are none.
-    outer: Vec<(usize, usize)>,
     /// How many columns at the left tell the rows apart.
     pub labels: usize,
     /// The first line with data.
@@ -172,25 +165,6 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// The first column of the group that this one belongs to, where all of its names begin with the same
-    /// long text.
-    pub fn group(&self, i: usize) -> Option<usize> {
-        let group = self.outer.get(i).filter(|(_, bytes)| *bytes > 0);
-        group.map(|&(first, _)| first)
-    }
-
-    /// The name of a column in a row that has the whole name of another one of its group already: the first
-    /// words stand for the text that they have in common. A longer rest would lose its end, which tells most.
-    pub fn brief(&self, i: usize, most: usize) -> String {
-        let name = scripts::untagged(&self.names[i]);
-        let (outer, own) = name.split_at(self.outer[i].1);
-        let own = scripts::tagged(own);
-        if own.len() > most - FIRST {
-            return self.name(i, most);
-        }
-        format!("{} {}", first_words(outer), clip(&own, most - FIRST))
-    }
-
     /// The same in words about the table, where a local file is named without its folders.
     pub fn told(&self, i: usize, most: usize) -> String {
         match folders::text(&self.names[i]) {
@@ -201,7 +175,6 @@ impl<'a> Table<'a> {
 
     fn set_names(&mut self, names: Vec<String>) {
         self.alike = alike(&names);
-        self.outer = outer(&names);
         self.names = names;
     }
 }
@@ -227,52 +200,6 @@ fn alike(names: &[String]) -> Vec<usize> {
         }
     }
     alike
-}
-
-/// The first words of a text that several names begin with, for names that do not say all of it.
-fn first_words(outer: &str) -> String {
-    clip(&scripts::tagged(outer), FIRST)
-}
-
-/// The columns side by side whose names begin with the same long text: for each one the first of them and
-/// the bytes of this text. A name keeps at least its last word. Two such texts with the same first words
-/// stay whole, for the names below them would not tell which one is meant.
-fn outer(names: &[String]) -> Vec<(usize, usize)> {
-    if names.iter().all(|name| name.len() <= OUTER) {
-        return Vec::new();
-    }
-    let names: Vec<_> = names.iter().map(|name| scripts::untagged(name)).collect();
-    let common = |a: &str, b: &str| {
-        let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b);
-        let words = &a.as_bytes()[..same.count()];
-        words.iter().rposition(|&byte| byte == b' ').unwrap_or(0)
-    };
-    let mut outer = vec![(0, 0); names.len()];
-    let (mut first, mut bytes) = (0, usize::MAX);
-    for i in 1..=names.len() {
-        let same = names.get(i).map_or(0, |name| common(&names[i - 1], name));
-        if same > OUTER {
-            bytes = bytes.min(same);
-            continue;
-        }
-        if i - first > 1 {
-            outer[first..i].fill((first, bytes));
-        }
-        (first, bytes) = (i, usize::MAX);
-    }
-    let first = |&at: &usize| outer[at].1 > 0 && outer[at].0 == at;
-    let words = |at: usize| (at, first_words(&names[at][..outer[at].1]));
-    let words: Vec<_> = (0..names.len()).filter(first).map(words).collect();
-    let mut times = HashMap::new();
-    for (_, words) in &words {
-        *times.entry(words).or_insert(0) += 1;
-    }
-    let again = words.iter().filter(|(_, words)| times[words] > 1);
-    let again: HashSet<_> = again.map(|(first, _)| *first).collect();
-    for group in outer.iter_mut().filter(|group| again.contains(&group.0)) {
-        *group = (0, 0);
-    }
-    outer
 }
 
 /// The start of a long name, and its end or what comes after the bytes that another begins with.
@@ -667,7 +594,6 @@ impl<'a> Reader<'a, '_> {
             above: Vec::new(),
             names: Vec::new(),
             alike: Vec::new(),
-            outer: Vec::new(),
             labels: 0,
             body: 0,
         };
@@ -821,7 +747,7 @@ impl<'a> Reader<'a, '_> {
                 below = Some(names.start);
             }
         }
-        // Lines of a form and titles above the names can look like these or stand in the frozen rows.
+        // Lines of a form above the names can look like these or stand in the frozen rows.
         let mut first = first;
         if below.is_none()
             && let Some(names) = self.names_below(table, first, end)
@@ -1085,8 +1011,7 @@ impl<'a> Reader<'a, '_> {
             || cells.iter().all(marked) && below().flat_map(|line| line.cells).all(named)
     }
 
-    /// The lines of names below others of the header that name no columns, if the rules of `load()` end the
-    /// names at the same line, or below lines of a form that look like names.
+    /// The lines of names below those of a form that look like names, as the rules of `load()` find them.
     fn names_below(&self, table: &Table<'_>, first: usize, end: usize) -> Option<Range<usize>> {
         let (lines, left) = (&table.lines, table.columns[0] as usize);
         let form = |at: usize| {
@@ -1102,37 +1027,9 @@ impl<'a> Reader<'a, '_> {
         }
         let (header, merges) = self.as_loaded(table, first);
         let (texts, rows) = header.read(&merges, 0, None);
-        let mut names = first + rows.first()? - 1..first + rows.last()?;
-        let form = names.start > first && form(names.start);
-        let found = names.end == end || names.end > end && form;
-        if !found || divides(table, first..names.start, names.end, &texts) {
-            return None;
-        }
-        while !form && names.start > first && self.over_columns(table, names.start - 1) {
-            names.start -= 1;
-        }
-        (names.start > first).then_some(names)
-    }
-
-    /// Whether a line above the names tells about some of the columns, so that each passage needs it above
-    /// them: a text in it is merged over several columns and not over all, or stands alone further right
-    /// than the first one. Amounts, and labels with their values, tell about the whole table.
-    fn over_columns(&self, table: &Table<'_>, at: usize) -> bool {
-        let (line, all) = (&table.lines[at], table.columns.len());
-        let wide = |cell: &Cell| {
-            let area = self.sheet.merge(cell);
-            area.map_or(1, |area| table.places(area).len())
-        };
-        let label = |cell: &Cell| self.sheet.plain(cell).trim_end().ends_with([':', '：']);
-        let field = |pair: &[Cell]| label(&pair[0]) && !label(&pair[1]);
-        let alone = match line.cells {
-            [only] => only.column > table.columns[0] && wide(only) < all,
-            _ => false,
-        };
-        let part = |cell: &Cell| (2..all).contains(&wide(cell));
-        header_like(line)
-            && !line.cells.windows(2).any(field)
-            && (alone || line.cells.iter().any(part))
+        let names = first + rows.first()? - 1..first + rows.last()?;
+        let found = names.start > first && names.end >= end && form(names.start);
+        (found && !divides(table, first..names.start, names.end, &texts)).then_some(names)
     }
 
     /// The lines from this one on and their merged cells as the rules of `load()` see them.
@@ -1160,8 +1057,8 @@ impl<'a> Reader<'a, '_> {
         (header, merges.collect())
     }
 
-    /// The lines of names in a table that nobody has filled in yet, by the rules of `load()`: they reach down
-    /// to its end, and each cell above the last line stands over several names, goes down to that line or
+    /// The lines of names in a table that nobody has filled in yet, by the rules of `load()`: they are all of
+    /// its lines, and each cell above the last one stands over several names, goes down to that line or
     /// stands at the left. The labels of a form have a colon or empty cells beside them.
     fn nothing_but_names(&self, table: &Table<'_>, first: usize) -> Option<Range<usize>> {
         let (lines, all) = (&table.lines, table.lines.len());
@@ -1187,7 +1084,7 @@ impl<'a> Reader<'a, '_> {
             .clone()
             .flat_map(|at| lines[at].cells.iter().map(move |cell| (at, cell)));
         let names_all = cells.all(|(at, cell)| is_label(cell) && !label(cell) && stands(at, cell));
-        (names.len() > 1 && names.end == all && names_all && groups > 0).then_some(names)
+        (names == (first..all) && names_all && groups > 0).then_some(names)
     }
 
     /// The lines that name columns of values by the rules of `load()`, which know no looks.
