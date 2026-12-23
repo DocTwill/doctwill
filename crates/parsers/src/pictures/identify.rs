@@ -1,6 +1,6 @@
 //! Picture signatures shared by the document router, mail and the decoders.
 //! Weak signatures (in particular TGA and DIB) need a consistent header.
-use super::{archive, be32, dicom, le16, le32, workstation};
+use super::{archive, be32, dicom, le16, le32, light, workstation};
 use doctwill_core::Format;
 
 pub(crate) fn identify(data: &[u8]) -> Option<Format> {
@@ -24,8 +24,6 @@ pub(crate) fn identify(data: &[u8]) -> Option<Format> {
         (b"\xc5\xd0\xd3\xc6", Eps),
         (b"\xd7\xcd\xc6\x9a", Wmf),
         (b"\x59\xa6\x6a\x95", Ras),
-        (b"#?RADIANCE", Hdr),
-        (b"#?RGBE", Hdr),
         (b"\x76\x2f\x31\x01", Exr),
         (b"\x97JB2\r\n\x1a\n", Jbig2),
         (b"\x8aMNG\r\n\x1a\n", Png),
@@ -175,6 +173,7 @@ fn with_header(data: &[u8]) -> Option<Format> {
         [0x01, 0xda, 0 | 1, 1 | 2, 0, 1..=3, ..] if data.len() > 512 => Some(Sgi),
         [b'D', b'D', b'S', b' ', 124, 0, 0, 0, ..] if turned(12) && turned(16) => Some(Dds),
         [b'q', b'o', b'i', b'f', ..] if side(4) && side(8) => Some(Qoi),
+        [b'#', b'?', b'R', b'A' | b'G', ..] => light::is_hdr(data).then_some(Hdr),
         [b'S', b'D', b'P', b'X', ..] if side(772) && side(776) => Some(Dpx),
         [b'X', b'P', b'D', b'S', ..] if turned(772) && turned(776) => Some(Dpx),
         [0x80, 0x2a, 0x5f, 0xd7, ..] if side(200) && side(204) => Some(Cin),
