@@ -1734,7 +1734,7 @@ fn compose<'a>(
             continue;
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
-        let groups = arrange::spread(groups);
+        let groups = arrange::spread(arrange::threaded(groups));
         let groups = columns::headed(weave::rows(groups));
         if paint::layered(&groups) || columns::stacked(&groups) {
             return None;
@@ -3918,6 +3918,48 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn lines_painted_before_their_neighbours_stand_between_them() {
+        // The first lines of all items are painted before their other lines.
+        let first = [
+            (
+                "The boats stay in the harbour until one of these days:",
+                72.,
+                700.,
+            ),
+            ("(i)", 72., 674.),
+            (
+                "(ii) the end of the period in which the pilots have to",
+                72.,
+                648.,
+            ),
+            (
+                "(iii) the day on which the captains give up the boats.",
+                72.,
+                622.,
+            ),
+        ];
+        let second = [
+            (
+                "the day of the next meeting, at which the captains",
+                92.,
+                674.,
+            ),
+            ("can give the permission again;", 92., 661.),
+            ("come back by the rules of the town; or", 92., 635.),
+        ];
+        let spans = painted(&[&first[..], &second].concat(), 5.);
+        assert_eq!(
+            bodies(&spans).1,
+            [
+                "The boats stay in the harbour until one of these days:",
+                "(i) the day of the next meeting, at which the captains can give the permission again;",
+                "(ii) the end of the period in which the pilots have to come back by the rules of the town; or",
+                "(iii) the day on which the captains give up the boats."
+            ]
+        );
+    }
+
+    #[test]
     fn rows_that_are_no_table_are_one_text_with_the_lines_around_them() {
         // The blanks in two lines of the paragraph stand below each other.
         let lines = [
@@ -3939,5 +3981,47 @@ pub(super) mod tests {
         let (tables, text) = bodies(&painted(&lines, 5.));
         assert!(tables.is_empty());
         assert_eq!(text.len(), 1);
+    }
+
+    #[test]
+    fn a_text_below_a_block_stays_below_it() {
+        // Lines that begin no item have their place in the order in which they are painted.
+        let first = [
+            (
+                "The boats stay in the harbour until one of these days:",
+                72.,
+                700.,
+            ),
+            ("Monday", 72., 674.),
+            (
+                "the end of the period in which the pilots have to",
+                72.,
+                648.,
+            ),
+            (
+                "the day on which the captains give up the boats.",
+                72.,
+                622.,
+            ),
+        ];
+        let second = [
+            (
+                "the day of the next meeting, at which the captains",
+                110.,
+                674.,
+            ),
+            ("can give the permission again;", 110., 661.),
+            ("come back by the rules of the town; or", 110., 635.),
+        ];
+        let text = bodies(&painted(&[&first[..], &second].concat(), 5.)).1;
+        let at = |start: &str| text.iter().position(|t| t.contains(start));
+        assert!(
+            at("the end of the period") < at("can give the permission"),
+            "{text:?}"
+        );
+        assert!(
+            at("give up the boats") < at("come back by the rules"),
+            "{text:?}"
+        );
     }
 }
