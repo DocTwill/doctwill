@@ -37,6 +37,10 @@ the 19,442 and count in the sums of the closed half.
    - **What set F holds:** 1,000 questions on 400 files, 92 of them without an answer in their file; a block of 120 on the
      program of macro workbooks; and, for the first time, a block of 98 on **merged cells**, where a value can be told from
      the others only through the text of a merged cell. Each block stands on its own and is never in the mean.
+   - **How the block on merged cells counts.** *Added on 23 December, 08:48, before any question of set F was asked.*
+     Every question counts alike. The page gives the right answers of each reader among all 98 and among those of each
+     format (24 on PDF files, 18 on DOCX, 8 on PPTX, 24 on XLSX and 24 on XLSM), with an interval from 2,000 draws of the
+     files. PyMuPDF4LLM reads PDF files only, so it stands with the 24 questions on them and nowhere as 0.
    - **Who sees it.** Nobody who changes DocTwill's code sees a question, an answer, a file name or a score of set F before
      its first grading. The list of its files is read by programs only. If this is not kept, set F is not called blind, and
      every text that names it says so.
