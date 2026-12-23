@@ -332,30 +332,36 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
       reader gives.
     - **DXF** stays without such a sentence. Xberg and MarkItDown hand out the raw file there, and that answers some
       questions.
-21. **A second search for set F.** *Written on 23 December 2026, 22:57, after the scores of set F with the first search
-    were known, for every reader, and before any request of the second one was built. The point on files left out, and
-    the numbers that follow from it, were added at 23:05, also before any request.* The question test of these rules
-    finds its passages with a small encoder of 256 numbers a passage and hands the model three passages of at most 1,600
+21. **A second search for all six question sets.** *Written on 23 December 2026, 22:57, after the scores of all sets
+    with the first search were known, for every reader, and before any request of the second one was built. The point on
+    files left out, and the numbers that follow from it, were added at 23:05, and at 23:10 the owner of DocTwill decided
+    that all six sets are asked again, not set F alone, with the answering model of the first search. For the time that
+    this takes, the reranker reads 30 passages and not 50, and the model gets 8,000 characters and not 16,000. All of
+    this was entered before any request of the second search was built.* The question test of these rules finds its
+    passages with a small encoder of 256 numbers a passage and hands the model three passages of at most 1,600
     characters. That is no longer how such a search is built, and it holds the scores of all readers down: in at least
     354 of the 409 questions that `ingest()` missed over all files, the answer did not stand in the three passages. So
-    the questions of set F are asked a second time, with the search below. The first result stays as it is, the two
-    stand side by side, and every text says from which search a number comes.
-    - **What was known.** We knew every score of set F with the first search when we chose this one, so the choice to
-      ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder raises
-      every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had been
-      asked part of the questions of set F with the passages of the first search. For `ingest()` over all files it
+    the questions of all six sets are asked a second time, with the search below. When all of it is graded, the second
+    result takes the place of the first in the README, on the web page and in the report. The first stays in the
+    repository with its rows, and the results page gives both.
+    - **What was known.** We knew every score of every set with the first search when we chose this one, so the choice
+      to ask again is not blind. From a trial on other questions (18 December) we also knew that a stronger encoder
+      raises every reader, and `load()` and `ingest()` more than the others. On the same evening gemini-4-hydrogen had
+      been asked part of the questions of set F with the passages of the first search. For `ingest()` over all files it
       answered 276 of 635 right, Qwen3.8 Flash Next 273 of the same; replies to requests that held text of a file left
-      out below were thrown away. **No setting of the new search was tried on set F.** Each one is common practice or
-      the default on the model's own page. The programs were tried on 100 questions of set D.
-    - **Files left out.** Our public lists leave out 97 of the 7,205 files: 67 hold private data of people, 6 have an
-      address that names a person, 21 one that holds a key, and 3 are spam or copied books. None of them is in the
-      second search, for any reader: neither in the index nor in the questions, so none of their text goes to the
-      answering model. With them 57 of the 1,120 questions of the main list fall away and 8 of the 98 on merged cells.
-      Where the two searches stand side by side, the first is counted on the same 1,063 and 90 questions; it had looked
-      through all 7,205 files.
+      out below were thrown away. **No setting of the new search was tried on set F or chosen by a score.** Each one is
+      common practice or the default on the model's own page. The programs were tried on 100 questions of set D.
+    - **Files left out.** Files that our public lists leave out are not in the second search. Of the 7,205 files of set
+      F these are 97: 67 hold private data of people, 6 have an address that names a person, 21 one that holds a key,
+      and 3 are spam or copied books. They are neither in the index nor in the questions, for any reader, so none of
+      their text goes to a machine that is not ours. With them 57 of the 1,120 questions of set F's main list fall away
+      and 8 of the 98 on merged cells. The same holds for the lists of the other sets; the results give the numbers.
+      Where the two searches stand side by side, the first is counted on the same questions; it had looked through all
+      files.
     - **What stays:** the other questions, the seven rows, the texts of the measurement of 0.4.0 (no file is read
-      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all 7,108
-      files), the instruction to the answering model, and the grader.
+      again), the windows of 256 words and the units of `ingest()`, both ways to search (the right file; all files of
+      the index), the answering model with its settings, the instruction to it, and the grader. So nothing but the
+      search differs between the two results.
     - **Vectors:** harrier-oss-v1-0.6b of Microsoft (MIT licence, March 2026; commit `f9b9dc8d`), as its page says: its
       instruction for searches in front of a question, nothing in front of a passage, the last token, all 1,024 numbers.
       We chose it from public tables: 69.0 on the multilingual MTEB v2, by its own page. A larger encoder
@@ -364,24 +370,21 @@ at most by 4.6 % in 400 trials. The rule was tried on the 412 intervals of 0.3.2
     - **Words:** BM25 (k1 1.2, b 0.75) over the same passages, with the word counts of the reader's whole index; words
       in lower case, runs of Chinese, Japanese, Thai, Lao, Khmer and Burmese as pairs of characters.
     - **Together:** the first 100 of each list by reciprocal rank fusion (k 60).
-    - **Order:** Qwen3-Reranker-4B (commit `22e68366`) reads the first 50 of that list with the question, as its page
+    - **Order:** Qwen3-Reranker-4B (commit `22e68366`) reads the first 30 of that list with the question, as its page
       says. Its order comes first, then the rest of the list in the order of the fusion.
-    - **What the model gets:** the first passages in that order until 16,000 characters are full, however many they are;
+    - **What the model gets:** the first passages in that order until 8,000 characters are full, however many they are;
       the last one is cut where they end. The point of this rule is the same amount of text for every reader. **Beside a
       fixed number of passages it helps `ingest()`,** whose passages are shorter than windows (1,033 characters on
-      average against 1,216 to 1,495): with ten passages for everybody it would have got a third less text than the
-      others.
+      average against 1,216 to 1,495): with the same number of passages for everybody it would have got about a third
+      less text than the others.
     - **For `ingest()`** a unit is searched and reranked by its `text`, and the model gets its `excerpt`, as the
       documentation tells users. For the other rows the window is both. A passage over 8,192 tokens is read in parts and
       counts with the best one, for the encoder and for the reranker.
     - **Blanks.** A run of blanks becomes one blank and a run of four or more dashes becomes three, for every reader, in
       what is searched and in what the model gets. **This helps Docling and nobody else:** it draws its tables to an
       even width, and 79 % of the characters of its passages are such runs, against 0 to 3 % for the others. Without
-      this rule they would have filled its 16,000 characters. The first search has no such rule.
-    - **The answering model** is gemini-4-hydrogen (thinking level "high") in place of Qwen3.8 Flash Next. It is a
-      service of Google and not a model that one can load, and its temperature is fixed at 1.0, so a second run gives
-      other letters. Equal requests are asked once.
+      this rule they would have filled its 8,000 characters. The first search has no such rule.
     - **Where it ran.** Texts of files with a public address were encoded on a rented graphics card and on others that
-      are not ours alone, those of the others on our own machine only. The requests to the answering model hold the
-      question and the passages, nothing else.
-    - **The result is published whatever it is,** for all seven rows and both ways.
+      are not ours alone, those of the others on our own machine only. The answering model runs on servers of our own
+      set-up, as in the first search.
+    - **The result is published whatever it is,** for all six sets, all seven rows and both ways.
