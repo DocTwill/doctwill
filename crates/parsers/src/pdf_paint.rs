@@ -48,7 +48,19 @@ pub(crate) struct Piece<'a> {
     pub y: f32,
     pub em: f32,
     axis: i8,
+    pub joint: Joint,
     pub bits: Vec<Bit<'a>>,
+}
+
+/// How a piece goes on with the one before it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Joint {
+    /// As it was painted after it.
+    Painted,
+    /// It went behind the name of its row.
+    Behind,
+    /// It has no name, and is no line of the field before it.
+    Row,
 }
 
 /// One field of a row. Its lines were painted directly below each other.
@@ -769,6 +781,7 @@ impl<'a> Piece<'a> {
             y: b.y,
             em: b.em,
             axis: b.axis,
+            joint: Joint::Painted,
             bits: vec![b],
         }
     }
@@ -989,7 +1002,15 @@ impl<'a> Group<'a> {
                 || (-0.85 * em..=-0.2 * em).contains(&drop)
                     && gap.abs() < 0.5 * em
                     && names_note(&p.text()));
-        if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
+        if p.joint == Joint::Row {
+            // Nothing above it goes on with it.
+            if low - p.y < 0.45 * em || low - p.y > 9. * em {
+                return Some(p);
+            }
+            self.rows.push(Row {
+                cells: vec![Cell::of(vec![p.clone()])],
+            });
+        } else if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
         } else if item {

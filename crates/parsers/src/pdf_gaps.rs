@@ -375,13 +375,18 @@ fn field(row: &Row) -> String {
 /// Whether some rows are only the numbers of pages, which the producer has painted as a column of
 /// their own.
 fn column(rows: &[Row], page: &Page) -> bool {
+    numbers(&rows.iter().map(field).collect::<Vec<_>>(), page)
+}
+
+/// Whether some texts are the numbers of pages in contents.
+pub(super) fn numbers(texts: &[String], page: &Page) -> bool {
     let (mut order, mut odd) = (contents::Order::default(), 0);
-    for row in rows {
-        match paged(&field(row)) {
+    for text in texts {
+        match paged(text) {
             Some((part, value)) => order.add(part, value, false),
             None => odd += 1,
         }
-        if odd > 1 + rows.len() / ODD {
+        if odd > 1 + texts.len() / ODD {
             return false;
         }
     }

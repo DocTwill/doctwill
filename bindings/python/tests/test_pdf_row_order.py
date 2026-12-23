@@ -893,9 +893,6 @@ def test_names_painted_before_all_values_stay_in_their_rows(tmp_path, words):
     page.save()
     text = doctwill.load(path).content.replace("|", " ")
     lines = [" ".join(line.split()) for line in text.split("\n")]
-    if words:
-        assert "DECREASE DECREASE DECREASE DECREASE DECREASE" in lines
-        del rows[8][1:]
     assert [line for line in lines if line.startswith((*names, "OUTLAYS", "RECEIPTS"))] == [
         " ".join(row).strip() for row in rows
     ]

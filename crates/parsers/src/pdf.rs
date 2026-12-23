@@ -85,6 +85,8 @@ mod ranks;
 mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
+#[path = "pdf_stacks.rs"]
+mod stacks;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_values.rs"]
@@ -2018,6 +2020,7 @@ fn write<'p>(
                     boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
                     pages: &|| pages,
                     contents: false,
+                    paired: true,
                 };
                 let texts = around(&spans, &regions);
                 let first: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
