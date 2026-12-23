@@ -648,8 +648,13 @@ fn continues(a: &Line, b: &Line, right: f32, pitch: f32, item: Option<&Line>) ->
 /// small letter: the boxes for the answer can stand behind the end of a question.
 fn fields_part(a: &Line, b: &Line) -> bool {
     // A picture beside a sentence parts the last word of a line from the others, and a formula that has
-    // no letters parts the words around it: ". Furthermore, | each".
-    let goes_on = |text: &str| lower(text) || text.starts_with(['.', ',', ';', ')']);
+    // no letters parts the words around it: ". Furthermore, | each". But a row of dots parts fields.
+    let dots = |text: &str| {
+        let signs = text.chars().filter(|c| !c.is_whitespace());
+        signs.take(2).eq("..".chars())
+    };
+    let goes_on =
+        |text: &str| !dots(text) && (lower(text) || text.starts_with(['.', ',', ';', ')']));
     let word =
         |piece: &Piece| (goes_on(&piece.text()) || a.last().ends_with(',')) && lower(b.first());
     // One letter in a field of its own can be the sign of an item, such as the "o" of Word.
@@ -3577,6 +3582,16 @@ pub(super) mod tests {
             (210., "2.7 to 3.0"),
         ];
         assert!(parted(&row, &next));
+        // Two entries whose dots a scan has in pieces.
+        let entry = [
+            (50., "Doors"),
+            (80., "..."),
+            (150., "."),
+            (160., "....."),
+            (190., "oak"),
+        ];
+        let next = [(50., "roof"), (80., "..."), (150., "...."), (190., "slate")];
+        assert!(parted(&entry, &next));
     }
 
     #[test]
