@@ -236,6 +236,23 @@ fn header_like(line: &Line<'_>) -> bool {
     line.cells.iter().all(is_label)
 }
 
+/// Whether these are three or more numbers that rise by the same step. They can begin again.
+fn is_scale(numbers: impl Iterator<Item = f64>) -> bool {
+    let numbers: Vec<_> = numbers.collect();
+    let Some(length) = (1..numbers.len())
+        .find(|&at| numbers[at] <= numbers[at - 1])
+        .or(Some(numbers.len()))
+        .filter(|&length| length > 2)
+    else {
+        return false;
+    };
+    let step = numbers[1] - numbers[0];
+    let even = |pair: &[f64]| (pair[1] - pair[0] - step).abs() <= step * 1e-6;
+    numbers
+        .chunks(length)
+        .all(|part| part[0] == numbers[0] && part.windows(2).all(even))
+}
+
 /// Whether a program stored this amount as a text: a number with decimals or with groups of digits, as
 /// `14.549,81` and `5,000` are. `12` and `1.1` are none.
 fn is_amount(sheet: &Sheet, cell: &Cell) -> bool {
@@ -666,8 +683,9 @@ impl<'a> Reader<'a, '_> {
         }
         let mut below = None;
         if end == first
-            && let Some(names) =
-                (self.names_by_words(table, first)).or_else(|| self.names_above_names(table, first))
+            && let Some(names) = (self.names_by_words(table, first))
+                .or_else(|| self.names_above_names(table, first))
+                .or_else(|| self.names_down(table, first))
         {
             if names.start == first {
                 end = names.end;
@@ -1002,6 +1020,81 @@ impl<'a> Reader<'a, '_> {
             && !below.cells.iter().any(value)
             && self.names_columns(table, next, next + 1);
         names.then_some(first..next + 1)
+    }
+
+    /// The lines of names where numbers stand among them or above them, as the scale in `Soil | 1 | 2 | 3`
+    /// or the weight above a name. The last one has nothing but words, most of them above numbers, and
+    /// a line with values follows. The lines above it belong to the names if they are words or scales,
+    /// or if they name columns that it leaves out.
+    fn names_down(&self, table: &Table<'a>, first: usize) -> Option<Range<usize>> {
+        let lines = &table.lines;
+        let values = |at: usize| lines[at].cells.iter().any(|cell| !is_label(cell));
+        let last = (first..lines.len().min(first + NAMES + 1) - 1)
+            .take_while(|&at| at == first || !parted(table, at))
+            .filter(|&at| lines[at].cells.len() > 1 && self.names_only(lines, at))
+            .find(|&at| values(at + 1) && !parted(table, at + 1))?;
+        if (first..=last).all(|at| self.names_only(lines, at)) {
+            return None;
+        }
+        let cells = lines[last].cells;
+        let mut over = 0;
+        for cell in cells {
+            let word = self.sheet.plain(cell);
+            let (mut numbers, mut words) = (0, 0);
+            let below = lines[last + 1..].iter().take(SAMPLE);
+            for other in below.filter_map(|line| cell_at(line, cell.column)) {
+                if other.kind != Kind::Text {
+                    numbers += 1;
+                } else if self.sheet.plain(other) == word {
+                    // It is one of the values.
+                    return None;
+                } else {
+                    words += 1;
+                }
+            }
+            if numbers > words {
+                over += 1;
+            } else if cell.column == table.columns[0] {
+                // A word above words at the left can be the label of the first row with data.
+                return None;
+            }
+        }
+        let mut start = last;
+        while start > first && self.names_above(table, start - 1, start..last + 1) {
+            start -= 1;
+        }
+        // The same word everywhere names nothing.
+        let word = self.sheet.plain(&cells[0]);
+        let same = start == last && cells.iter().all(|cell| self.sheet.plain(cell) == word);
+        (over > 1 && 2 * over > cells.len() && !same && self.names_columns(table, start, last + 1))
+            .then_some(start..last + 1)
+    }
+
+    /// Whether line `at` is one of the names that go on in the lines `below` it: words, a scale, or
+    /// names of columns that have none there. Beside such names a number belongs to the one below it, but
+    /// not beside the label of a row.
+    fn names_above(&self, table: &Table<'_>, at: usize, below: Range<usize>) -> bool {
+        let (lines, cells) = (&table.lines, table.lines[at].cells);
+        if self.names_only(lines, at) {
+            return cells.len() > 1;
+        }
+        let numbers = || cells.iter().filter(|cell| !is_label(cell));
+        if is_scale(numbers().map(|cell| cell.number)) {
+            return true;
+        }
+        let mut words = cells.iter().filter(|cell| is_label(cell)).peekable();
+        let named = |cell: &Cell| {
+            let mut lines = lines[below.clone()].iter();
+            cell.column == table.columns[0]
+                || lines.any(|line| cell_at(line, cell.column).is_some())
+        };
+        let (all, on) = numbers().fold((0, 0), |(all, on), cell| {
+            (
+                all + 1,
+                on + usize::from(cell_at(&lines[at + 1], cell.column).is_some()),
+            )
+        });
+        words.peek().is_some() && !words.any(named) && 2 * on > all
     }
 
     /// Short words above some names of the next line, in the same look: `Number` over
