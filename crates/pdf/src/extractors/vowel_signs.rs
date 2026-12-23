@@ -12,7 +12,9 @@
 //!
 //! The glyph of the "า" can have the name of the whole vowel wherever it stands:
 //! "กำร" for "การ". Then the ring alone tells which of the two is meant.
+use super::TextCharIter;
 use crate::{
+    content::operators::TextElement,
     fonts::{FontInfo, PageFont},
     layout::TextSpan,
 };
@@ -190,6 +192,36 @@ fn join_vowels(before: Option<&mut TextSpan>, run: &mut TextSpan) {
     if changed {
         write(run, &kept);
     }
+}
+
+/// Whether a move `by` thousandths of the em behind a sign only takes the pen to
+/// the end of the letter that carries it, and is no `space`. A move back stands
+/// before such a sign, or the character `spacing` takes the pen back: once for the
+/// letter and once for each sign (ISO 32000-1, 9.3.2).
+pub(super) fn back_to_letter(
+    before: &[TextElement],
+    by: f32,
+    spacing: f32,
+    font: Option<&FontInfo>,
+    space: f32,
+) -> bool {
+    let (Some(TextElement::String(string)), Some(font)) = (before.last(), font) else {
+        return false;
+    };
+    let (mut signs, mut all) = (0, 0);
+    for (code, bytes) in TextCharIter::new(string, Some(font)) {
+        let text = font.glyph_text(u32::from(code), bytes);
+        let sign = text.is_some_and(|text| text.chars().all(is_combining_mark))
+            && font.width_for_code(code, bytes) < 1000. * NARROW;
+        signs = if sign { signs + 1 } else { 0 };
+        all += 1;
+    }
+    let there = match before {
+        [.., TextElement::Offset(there), _] if signs == all => *there,
+        _ => 0.,
+    };
+    let taken = there - spacing.min(0.) * (signs.min(SIGNS) + 1) as f32;
+    signs > 0 && by + taken >= space
 }
 
 /// Joins each glyph that has no width with the letter before it, and each "า"

@@ -251,10 +251,10 @@ mod large_signs;
 pub(super) mod scripts;
 #[path = "struck_signs.rs"]
 mod struck_signs;
-#[path = "vowel_signs.rs"]
-mod vowel_signs;
 #[path = "traced.rs"]
 mod traced;
+#[path = "vowel_signs.rs"]
+mod vowel_signs;
 
 /// Source of a space decision in the unified pipeline.
 ///
@@ -10784,6 +10784,13 @@ impl<'doc> TextExtractor<'doc> {
                     let mut wide = || {
                         wide()
                             && !moves_for_mark(&array[idx..], font.as_deref(), threshold)
+                            && !vowel_signs::back_to_letter(
+                                &array[..idx],
+                                *offset,
+                                1000. * char_space / font_size,
+                                font.as_deref(),
+                                threshold,
+                            )
                             && blank_of_ideographs(&buffer, &array[idx..]).unwrap_or(true)
                     };
                     let blank = parted.as_ref().map(|parted| parted.moves[idx]);

@@ -138,3 +138,28 @@ def test_the_name_of_a_vowel_is_right_in_other_fonts(tmp_path, text):
     face = Face()
     codes = b"".join(face.code(c, 0.3 if c in "าำ" else 0.5) for c in text)
     assert read(tmp_path, face, b"<%s> Tj" % codes) == text
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "[<{letter}> 145 <{sign}> -144.5 <{next}>] TJ",
+        "-2 Tc [<{letter}{sign}> -286 <{next}>] TJ",
+        "-2 Tc [<{letter}>] TJ [<{sign}> -286 <{next}>] TJ",
+    ],
+    ids=["a move back", "character spacing", "character spacing, two arrays"],
+)
+@pytest.mark.parametrize("text", ["ਅੱਗ", "กุน", "मुर"])
+def test_the_pen_goes_back_to_the_end_of_the_letter(tmp_path, text, shown):
+    """The sign is drawn over its letter. The way from there to the end of the letter is no blank."""
+    face = Face()
+    letter, sign, behind = (face.code(c, w).decode() for c, w in zip(text, (0.5, 0, 0.5), strict=True))
+    assert read(tmp_path, face, shown.format(letter=letter, sign=sign, next=behind).encode()) == text
+
+
+@pytest.mark.parametrize("spacing, move", [(0, -300), (-0.7, -400), (-2, -600)])
+def test_a_wider_move_behind_a_sign_is_a_blank(tmp_path, spacing, move):
+    face = Face()
+    codes = b"".join(face.code(c, 0 if c == "ु" else 0.5) for c in "मगु")
+    shown = b"%g Tc [<%s> %d <%s>] TJ" % (spacing, codes, move, codes)
+    assert read(tmp_path, face, shown) == "मगु मगु"
