@@ -12,6 +12,7 @@ mod levels;
 mod lighter;
 mod notes;
 mod old;
+mod pale;
 mod pictures;
 mod raised;
 mod records;
@@ -160,6 +161,7 @@ impl Labels {
             && !drawn
             && !boxed
             && !may_hide
+            && !pale::may_hold(&doc, &table)
             && notes.references.is_empty()
             && !self.thorough
         {

@@ -1,6 +1,6 @@
 //! Read the Word 97+ properties needed for numbers and visibility. The
 //! shared reader exposes neither the paragraph's ilfo nor its position.
-use super::notes::Notes;
+use super::{notes::Notes, pale};
 use std::{collections::HashMap, ops::Range};
 
 /// How far from the mark of a comment the text that it is about is looked for.
@@ -55,6 +55,14 @@ pub(super) struct Props {
     pub font: Option<u16>,
     /// There is a line below it.
     pub underlined: bool,
+    /// Whether its letters are white, or look like it.
+    pub pale: Option<bool>,
+    /// It has a fill, or an effect that draws more of its letters than their colour.
+    pub ground: bool,
+    /// Its letters can stand out of their place.
+    pub moved: bool,
+    /// The file names a style for it and does not hold that style, so nobody knows how it looks.
+    pub lost: bool,
     pub table: bool,
     pub outline: Option<u8>,
     /// The style is Word's own for the title of a document.
@@ -95,6 +103,11 @@ impl Props {
         }
     }
 
+    /// Whether nobody sees its letters on white paper, as far as it tells itself.
+    pub fn sunk(self) -> bool {
+        self.pale == Some(true) && !(self.ground || self.moved || self.lost)
+    }
+
     /// Visibility in the shared paragraph reader before style resolution.
     pub fn excluded(self) -> bool {
         self.vanish == Some(1) || self.deleted == Some(true)
@@ -111,7 +124,10 @@ impl Props {
             0x41 => self.deleted = Some(first != 0),
             0x47 => self.binary = Some(first != 0),
             0x50 => self.character_style = word(value, 0),
+            0x4d => self.ground |= !matches!(first, 0 | pale::WHITE),
+            0x4e | 0x4f | 0x58 | 0x59 | 0x74 => self.ground |= first != 0,
             0x5c => self.vanish = Some(first),
+            0x62 => self.pale = Some(first == pale::WHITE),
             0x75 => self.special = Some(matches!(first, 1 | 0x81)),
             _ => {}
         }
@@ -119,16 +135,23 @@ impl Props {
 
     pub fn resolve(mut self, extra: Self, paragraph: Self, styles: &[Self]) -> Self {
         let mut base = paragraph;
-        if let Some(id) = extra.character_style.or(self.character_style)
-            && let Some(style) = styles.get(id as usize)
-        {
-            base = *style;
+        if let Some(id) = extra.character_style.or(self.character_style) {
+            base = Self::styled(styles, id);
             base.inherit(paragraph);
         }
         self.inherit(base);
         let mut result = extra;
         result.inherit(self);
         result
+    }
+
+    /// What the style with this number says.
+    fn styled(styles: &[Self], id: u16) -> Self {
+        let lost = || Self {
+            lost: true,
+            ..Self::default()
+        };
+        styles.get(usize::from(id)).copied().unwrap_or_else(lost)
     }
 
     pub fn inherit(&mut self, base: Self) {
@@ -150,6 +173,10 @@ impl Props {
         self.character_style = self.character_style.or(base.character_style);
         self.deleted = self.deleted.or(base.deleted);
         self.script = self.script.or(base.script);
+        self.pale = self.pale.or(base.pale);
+        self.ground |= base.ground;
+        self.moved |= base.moved;
+        self.lost |= base.lost;
     }
 }
 
@@ -212,6 +239,30 @@ pub(super) fn properties(data: &[u8]) -> Option<Props> {
             0x4a4f => props.font = word(value, 0),
             0x2a3e => props.underlined = value[0] != 0,
             0x300a => props.title_page = value[0] != 0,
+            0x2a42 => props.pale = Some(value[0] == pale::WHITE),
+            0x6870 => props.pale = Some(pale::white(value)),
+            // Letters with an outline, a shadow or a movement, and those that stand out or are cut in.
+            0x0838 | 0x0839 | 0x0854 | 0x0858 | 0x2859 => props.ground |= value[0] != 0,
+            0x2a0c => props.ground |= !matches!(value[0], 0 | pale::WHITE),
+            0x442d | 0x4866 => props.ground |= word(value, 0).is_some_and(pale::shaded_80),
+            0xc64d | 0xca71 => props.ground |= pale::shaded(value),
+            0xd609
+            | 0xd60c
+            | 0xd612
+            | 0xd616
+            | 0xd62d
+            | 0xd62e
+            | 0xd660
+            | 0xd670..=0xd672
+            | 0x7627
+            | 0x7628 => props.ground |= pale::cells(code, value),
+            // Raised or lowered letters, frames, and tables that float.
+            0x4845 | 0x2423 | 0x261b | 0x442b | 0x8418..=0x841a | 0x360d | 0x940e | 0x940f => {
+                props.moved |= value.iter().any(|&byte| byte != 0);
+            }
+            0x6412 => props.moved |= pale::tight(value),
+            // Below zero, the text of a page can begin on its head.
+            0x9023 | 0x9024 => props.moved |= value[1] & 0x80 != 0,
             _ => {}
         }
     })?;
@@ -224,26 +275,36 @@ pub(super) fn margins(doc: &[u8], table: &[u8]) -> (bool, Vec<bool>) {
     let even = part(doc, table, 0x192)
         .and_then(|dop| dop.first())
         .is_some_and(|b| b & 1 != 0);
-    let mut title_pages = Vec::new();
-    if let Some(sed) = part(doc, table, 0xca)
-        && sed.len() >= 20
-        && (sed.len() - 4).is_multiple_of(16)
-    {
-        let n = (sed.len() - 4) / 16;
-        let base = (n + 1) * 4;
-        for i in 0..n {
-            let fc = long(sed, base + i * 12 + 2).unwrap_or(u32::MAX) as i32;
-            let title = usize::try_from(fc)
-                .ok()
-                .and_then(|at| {
-                    let cb = usize::from(word(doc, at)?);
-                    properties(doc.get(at + 2..at.checked_add(2 + cb)?)?)
-                })
-                .is_some_and(|p| p.title_page);
-            title_pages.push(title);
-        }
+    let sections = sections(doc, table);
+    (
+        even,
+        sections.iter().map(|props| props.title_page).collect(),
+    )
+}
+
+/// What each section says about its pages, or nothing where that cannot be read. Sections can share a record:
+/// each is read once, and all of them together hold no more than the file.
+pub(super) fn sections(doc: &[u8], table: &[u8]) -> Vec<Props> {
+    let sed = part(doc, table, 0xca).unwrap_or_default();
+    if sed.len() < 20 || !(sed.len() - 4).is_multiple_of(16) {
+        return Vec::new();
     }
-    (even, title_pages)
+    let count = (sed.len() - 4) / 16;
+    let mut room = doc.len();
+    let mut read = |place: u32| {
+        let at = usize::try_from(place as i32).ok()?;
+        let size = usize::from(word(doc, at)?);
+        room = room.checked_sub(size)?;
+        properties(doc.get(at + 2..at.checked_add(2 + size)?)?)
+    };
+    let mut known = HashMap::new();
+    let places = (0..count).map(|i| long(sed, 4 * (count + 1) + 12 * i + 2).unwrap_or(u32::MAX));
+    let said = places.map(|place| {
+        *known
+            .entry(place)
+            .or_insert_with(|| read(place).unwrap_or_default())
+    });
+    said.collect()
 }
 
 /// Canonical single-byte non-Western LCID for a Windows LCID, or `None` for
@@ -434,8 +495,11 @@ pub(super) fn styles(
         let size = word(take(&mut bytes, 2)?, 0)?;
         let style = take(&mut bytes, size as usize)?;
         let kind = word(style, 2).unwrap_or(0);
-        let mut props = Props::default();
-        if matches!(kind & 15, 1 | 2) && word(style, 4)? & 15 != 0 {
+        let mut props = Props {
+            lost: !matches!(kind & 15, 1 | 2),
+            ..Props::default()
+        };
+        if !props.lost && word(style, 4)? & 15 != 0 {
             let mut start = if wide {
                 fixed.checked_add(4 + 2 * usize::from(word(style, fixed)?))?
             } else {
@@ -459,14 +523,20 @@ pub(super) fn styles(
                 props.caption = sti == 34;
                 start += 2 + n.next_multiple_of(2);
             }
-            if (kind & 15 == 2 || word(style, 4)? & 15 > 1)
-                && let Some(len) = word(style, start)
-                && let Some(raw) = style.get(start + 2..start + 2 + usize::from(len))
-                && let Some(chars) = properties(raw)
-            {
-                props.vanish = chars.vanish;
-                props.deleted = chars.deleted;
-                props.script = chars.script;
+            if kind & 15 == 2 || word(style, 4)? & 15 > 1 {
+                let raw = word(style, start)
+                    .and_then(|len| style.get(start + 2..start + 2 + usize::from(len)));
+                if let Some(chars) = raw.and_then(&properties) {
+                    props.vanish = chars.vanish;
+                    props.deleted = chars.deleted;
+                    props.script = chars.script;
+                    props.pale = chars.pale;
+                    props.ground |= chars.ground;
+                    props.moved |= chars.moved;
+                } else {
+                    // Nobody can tell whether it has a fill.
+                    props.ground = true;
+                }
             }
         }
         styles.push(props);
@@ -844,9 +914,16 @@ pub(super) fn paragraphs(
     let mut instructions = 0;
     let runs = || chars.0.iter().map(|r| &r.2);
     let veiled = styles.iter().chain(&groups).chain(runs());
+    // Whether some letters are white, and stand on nothing but the paper where the text tells no other ground.
+    let mut prms = (0..pieces).map(|i| word(plc, (pieces + 1) * 4 + i * 8 + 6));
+    let white = |props: &Props| props.pale == Some(true);
+    let bare = (veiled.clone().any(white) || prms.any(|prm| prm == Some(pale::PIECE))) && {
+        let paragraphs = para.0.iter().map(|r| &r.2);
+        pale::bare(doc, table, veiled.clone().chain(paragraphs))
+    };
     // Where text that must leave the stream begins, at the earliest. The shared reader leaves
     // the deleted text of the body out, but not that of the other stories.
-    let from = if veiled.copied().any(Props::veiled) {
+    let from = if bare || veiled.copied().any(Props::veiled) {
         0
     } else if runs().any(|run| run.deleted == Some(true)) {
         stories.parts[0].1
@@ -974,9 +1051,7 @@ pub(super) fn paragraphs(
                 props.inherit(direct);
                 props.table = direct.table;
                 let style = extra.style.or(direct.style).unwrap_or_default();
-                if let Some(base) = styles.get(style as usize) {
-                    props.inherit(*base);
-                }
+                props.inherit(Props::styled(&styles, style));
                 for (anchor, pos, piece, state) in pending.drain(..) {
                     let run = chars.at(pos).resolve(piece, props, &styles);
                     pictures.add(anchor, state.max(run.state()));
@@ -1055,8 +1130,26 @@ pub(super) fn paragraphs(
                                 }
                             }
                         } else {
-                            stretch = false;
-                            visible = visible || words(&doc[pos..end], size);
+                            let sunk = bare
+                                && run.sunk()
+                                && !special
+                                && !props.table
+                                && !matches!(kind, Part::Comment | Part::Box | Part::HeaderBox)
+                                && words(&doc[pos..end], size);
+                            if sunk && !scanned {
+                                uses = shared_bytes(plc, pieces, text_len, doc.len())?;
+                                scanned = true;
+                            }
+                            // Where the same bytes stand for other letters too, those may show.
+                            if sunk && (uses.is_empty() || !uses[pos..end].contains(&2)) {
+                                withheld.count += usize::from(!stretch);
+                                withheld.any = true;
+                                stretch = true;
+                                pale::blank(&mut doc[pos..end], size);
+                            } else {
+                                stretch = false;
+                                visible = visible || words(&doc[pos..end], size);
+                            }
                         }
                         pos = end;
                     }
