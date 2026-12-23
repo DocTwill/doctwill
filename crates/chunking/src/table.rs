@@ -729,6 +729,8 @@ struct Filler<'a> {
     over: Vec<String>,
     section: Option<Cell<'static>>,
     opening: Option<Row<'a>>,
+    /// Whether that row holds amounts beside its label.
+    record: bool,
     /// So many titles as wide as the table end with the last row.
     run: usize,
     area: usize,
@@ -811,6 +813,7 @@ impl<'a> Filler<'a> {
             over: Vec::new(),
             section: None,
             opening: None,
+            record: false,
             run: 0,
             area: 0,
             read: 0,
@@ -1142,7 +1145,8 @@ impl<'a> Filler<'a> {
         let level = match &section {
             Some((_, true)) => Some(Level::Title),
             Some((_, false)) => Some(Level::Section),
-            None => row.cells.first().filter(labelled).map(|_| Level::Row),
+            None => (row.cells.first().is_some_and(|cell| labelled(&cell)) || self.asks(&row))
+                .then_some(Level::Row),
         };
         let mut more = None;
         let mut parts = Vec::with_capacity(self.groups.len());
@@ -1247,7 +1251,11 @@ impl<'a> Filler<'a> {
                 (self.section, self.opening) = (None, None);
             }
             Some((cell, false)) => (self.section, self.opening) = (Some(cell), None),
-            None if level.is_some() => self.opening = Some(row),
+            None if level.is_some() => {
+                let amount = |cell: &Cell| Shown::of(&cell.text) == Shown::Number;
+                self.record = row.filled().skip(1).any(amount);
+                self.opening = Some(row);
+            }
             None => {}
         }
     }
@@ -1305,25 +1313,42 @@ impl<'a> Filler<'a> {
         }
     }
 
-    /// Whether this row has a value where the row that it goes on with has none that begins there, as an
-    /// answer has below its question. That row then says more than its label does. A label that reaches
-    /// down to this row stands in it, so there only a cell over several columns counts.
+    /// Whether a row below a label that reaches down is one more with others below it, as the second
+    /// question of a topic is: it has a cell over several columns, and is no answer itself.
+    fn asks(&self, row: &Row) -> bool {
+        let down = |cell: &Cell| cell.filled() && cell.row < row.number;
+        let own = |cell: &&Cell| cell.row == row.number;
+        row.cells.first().is_some_and(down)
+            && row
+                .filled()
+                .filter(own)
+                .any(|cell| cell.right > cell.column)
+            && !self.apart(row)
+    }
+
+    /// Whether the row that this one goes on with says more than its label does, as a question says
+    /// above its answers: at least half of the values here stand where none begins there. A row with
+    /// amounts is a record like the ones below it, unless these share no column with it, as the parts
+    /// of a whole. A label that reaches down to this row stands in it, so there a value has to stand
+    /// below a cell over several columns.
     fn apart(&self, row: &Row) -> bool {
         let down = row.cells.first().is_some_and(Cell::filled);
         // Both rows go from left to right, and no cell of a row covers another one.
         let mut above = self.opening.iter().flat_map(Row::filled).peekable();
         let mut last = None;
-        let mut own = row.filled().filter(|cell| cell.row == row.number);
-        own.any(|cell| {
+        let (mut own, mut new, mut below) = (0_usize, 0, !down);
+        for cell in row.filled().filter(|cell| cell.row == row.number) {
             while let Some(next) = above.next_if(|above| above.column <= cell.column) {
                 last = Some(next);
             }
-            match last {
-                Some(above) if above.column == cell.column => false,
-                Some(above) if down => cell.column <= above.right,
-                _ => !down,
+            own += 1;
+            if last.is_none_or(|above| above.column < cell.column) {
+                new += 1;
+                below |= last.is_some_and(|above| cell.column <= above.right);
             }
-        })
+        }
+        let enough = if self.record { own } else { own.div_ceil(2) };
+        below && new > 0 && new >= enough
     }
 
     /// A row as a group of columns shows some of its cells, and its size. The signs of merged cells
