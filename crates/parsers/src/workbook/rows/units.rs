@@ -74,9 +74,14 @@ impl<'a> Frame<'a> {
     }
 
     /// What a unit that begins with this row stands under: also the labels that are merged down to it
-    /// and that its words leave out.
+    /// and that its words leave out, unless a question above says them.
     pub(super) fn about(&self, row: &Row<'a>, under: &[Under]) -> String {
-        let mut about = self.above(row.at, under);
+        let above = self.above(row.at, under);
+        let said = |label: &str| {
+            let mut texts = above.split(" › ").flat_map(|text| text.split(" | "));
+            texts.any(|text| text == label)
+        };
+        let mut about = above.clone();
         let labels = row.places.iter();
         let labels = labels.take_while(|place| place.column < self.table.labels);
         let mut last = "";
@@ -87,7 +92,7 @@ impl<'a> Frame<'a> {
             let upto = row.cells.partition_point(|&(i, _)| i <= place.column);
             let own = upto.checked_sub(1).map(|at| row.cells[at].1);
             let own = own.is_some_and(|cell| flat(self.table.sheet.shown(cell)) == label);
-            if !own && label != last {
+            if !own && label != last && !said(label) {
                 about.push_str(" › ");
                 about.push_str(label);
             }
@@ -143,9 +148,8 @@ impl<'a> Frame<'a> {
                 ..open.end()?
             })
         };
-        // The unit at hand and its first row.
-        let mut open: Option<(Open, usize)> = None;
-        for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
+        let mut said = Vec::with_capacity(rows.len());
+        for row in rows {
             let plain = self.words(row, false);
             if !plain.is_empty() {
                 index.push('\n');
@@ -156,7 +160,23 @@ impl<'a> Frame<'a> {
                 None => self.words(row, true),
             };
             let cost = [maker.line(&words), row.cost];
-            if let Some((open, from)) = open.take_if(|(open, _)| !maker.takes(open, cost)) {
+            said.push((words, cost));
+        }
+        // The unit at hand and its first row.
+        let mut open: Option<(Open, usize)> = None;
+        // The end of the rows that go together, as a question and its answers do.
+        let mut together = 0;
+        for (n, (row, &start)) in rows.iter().zip(starts).enumerate() {
+            let (words, cost) = &said[n];
+            let cost = *cost;
+            let mut all = cost;
+            if n >= together {
+                together = self.together(rows, n, under);
+                let costs = said[n + 1..together].iter();
+                all = costs.fold(cost, |all, (_, cost)| [all[0] + cost[0], all[1] + cost[1]]);
+            }
+            let full = |open: &Open| !maker.takes(open, cost) || maker.stops(open, all);
+            if let Some((open, from)) = open.take_if(|(open, _)| full(open)) {
                 units.extend(end(open, &rows[from..n]));
             }
             let lead = lead.take();
@@ -174,7 +194,7 @@ impl<'a> Frame<'a> {
                 (open, n)
             });
             if maker.takes(unit, cost) {
-                unit.add(&words, cost, start..start + row.text.len());
+                unit.add(words, cost, start..start + row.text.len());
             } else {
                 open = None;
                 let above = self.about(row, under);
@@ -185,6 +205,16 @@ impl<'a> Frame<'a> {
             units.extend(end(open, &rows[from..]));
         }
         (index, units)
+    }
+
+    /// The end of the rows that go together from this one on: headings with what follows them, and a
+    /// row with a value at the left with those that go on with it.
+    fn together(&self, rows: &[Row<'a>], from: usize, under: &[Under]) -> usize {
+        let headings = rows[from..].iter().take_while(|row| self.opens(row.at));
+        let first = (from + headings.count()).min(rows.len() - 1);
+        let more = rows[first + 1..].iter();
+        let more = more.take_while(|row| self.goes_on(row.at, under) == Some(rows[first].at));
+        first + 1 + more.count()
     }
 
     /// The units of a row that is longer than one. Each repeats the label of the row and has the

@@ -279,6 +279,8 @@ pub(super) struct Open {
     text: String,
     /// What stands above its stretch.
     pub names: String,
+    /// What the names above its words take.
+    head: usize,
     /// What its words and its stretch of the passage take.
     used: [usize; 2],
     /// Whether the stretch begins where the passage does, and not at the first line.
@@ -741,7 +743,7 @@ impl<'m> Maker<'m> {
             ..Default::default()
         };
         if let Some(used) = self.top(head) {
-            (open.text, open.used[0]) = (head.to_owned(), used);
+            (open.text, open.head, open.used[0]) = (head.to_owned(), used, used);
         }
         open
     }
@@ -795,6 +797,14 @@ impl<'m> Maker<'m> {
     /// them. A hit shows its reader the stretch, so that nobody would find what is beyond.
     pub fn takes(&self, open: &Open, cost: [usize; 2]) -> bool {
         open.used[0] + cost[0] <= self.unit && open.used[1] + cost[1] <= self.stretch
+    }
+
+    /// Whether a unit ends before rows that go together and take this much: it has no room for all of
+    /// them, the next one has, and at least half of it is full.
+    pub fn stops(&self, open: &Open, cost: [usize; 2]) -> bool {
+        let full = 2 * open.used[0] >= self.unit || 2 * open.used[1] >= self.stretch;
+        let fits = open.head + cost[0] <= self.unit && cost[1] <= self.stretch;
+        full && fits && !self.takes(open, cost)
     }
 
     /// Joins small passages of data that stand next to each other on one sheet, from this one on.

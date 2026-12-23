@@ -52,14 +52,14 @@ impl<'a> Parts<'a> {
     }
 }
 
-/// The rows of one group of columns in their order, each with what it takes in the evidence.
+/// The rows of one group of columns in their order.
 pub(super) struct Rows<'a> {
     group: usize,
     /// As the first line finds them that nobody has begun.
     merged: Merged<'a>,
     next: usize,
-    given: VecDeque<Ticket<Vec<(Row<'a>, usize)>>>,
-    ready: vec::IntoIter<(Row<'a>, usize)>,
+    given: VecDeque<Ticket<Vec<Row<'a>>>>,
+    ready: vec::IntoIter<Row<'a>>,
 }
 
 /// What the threads do for one table.
@@ -92,7 +92,7 @@ impl<'r, 'a, 'm> Beside<'r, 'a, 'm> {
     }
 
     /// The next row, if there is one.
-    pub fn row(&self, maker: &mut Maker<'m>, rows: &mut Rows<'a>) -> Option<(Row<'a>, usize)> {
+    pub fn row(&self, maker: &mut Maker<'m>, rows: &mut Rows<'a>) -> Option<Row<'a>> {
         let Parts { frame, .. } = &*self.parts;
         let (group, lines) = (
             &self.parts.groups[rows.group],
@@ -118,11 +118,7 @@ impl<'r, 'a, 'm> Beside<'r, 'a, 'm> {
     }
 
     /// Leaves the next lines to others.
-    fn piece(
-        &self,
-        crew: &Crew<'_, 'a, Maker<'m>>,
-        rows: &mut Rows<'a>,
-    ) -> Ticket<Vec<(Row<'a>, usize)>> {
+    fn piece(&self, crew: &Crew<'_, 'a, Maker<'m>>, rows: &mut Rows<'a>) -> Ticket<Vec<Row<'a>>> {
         let (parts, n) = (self.parts.clone(), rows.group);
         let table = parts.frame.table;
         let (mut merged, first, mut cells) = (rows.merged.clone(), rows.next, 0);
