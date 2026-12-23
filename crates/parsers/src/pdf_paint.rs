@@ -2011,6 +2011,13 @@ pub(crate) mod tests {
         if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
             (out[n - last..].iter_mut()).for_each(|e| *e = (e.0 + miss, e.1 + miss));
         }
+        let level = next.filter(|t| (t.bbox.y - span.bbox.y).abs() < 0.2 * em);
+        if let (Some(t), Some(i)) = (level, seen.iter().rposition(|s| *s))
+            && (span.char_spacing > 0. || out[i].1 - out[i].0 > 0.95 * em)
+            && (out[i].0 + 0.2 * em..out[i].1).contains(&t.bbox.x)
+        {
+            out[i].1 = t.bbox.x;
+        }
         let mut next = f32::MAX;
         for i in (0..n).rev() {
             let (x0, x1) = out[i];
