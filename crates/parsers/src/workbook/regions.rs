@@ -5,7 +5,7 @@
 //! table. A cut needs evidence in the cells: a line of names in a look of its own above numbers, or
 //! words that `bands` takes for the names of another table. A plain table has none and stays whole.
 use super::{
-    layout::{Line, NAMES, TITLE_ROWS, cell_at, is_label},
+    layout::{Line, NAMES, TITLE_ROWS, amounts, cell_at, is_label},
     model::{Area, Block, Book, Cell, Kind, Sheet},
 };
 use crate::bands::{self, Value};
@@ -292,6 +292,9 @@ impl<'a> Cutter<'a, '_> {
             let below = i > 0 && line.at > lines[i - 1].at + 1;
             let whole = cells.iter().all(|cell| self.proud(cell));
             let opens = data && whole && below && !striped && self.opens(&lines[i..]);
+            // Amounts that are texts are values. Those that rise can be a scale behind an empty row.
+            let values = |cells| amounts(self.sheet, cells).is_some_and(|rise| !(rise && below));
+            let opens = opens && !values(cells);
             striped |= whole && !below && i > 0 && plain && cells.len() > 1;
             plain = !whole;
             data |= !self.is_title(line);
@@ -331,7 +334,7 @@ impl<'a> Cutter<'a, '_> {
                     to += 1;
                 }
                 let names = &cells[from..to];
-                if names.len() > 1 && self.leads(names, &lines[i + 1..]) {
+                if names.len() > 1 && self.leads(names, &lines[i + 1..]) && !values(names) {
                     let next = cells.get(to).map_or(u32::MAX, |cell| cell.column);
                     let mut left = names[0].column;
                     let before = from.checked_sub(1).map(|at| cells[at].column);
@@ -399,7 +402,9 @@ impl<'a> Cutter<'a, '_> {
     }
 
     fn is_title(&self, line: &Line<'a>) -> bool {
-        line.cells.len() <= 2 && line.cells.iter().all(|cell| self.proud(cell))
+        line.cells.len() <= 2
+            && line.cells.iter().all(|cell| self.proud(cell))
+            && amounts(self.sheet, line.cells).is_none()
     }
 
     /// Whether the line above the last one has the outer names of the same header: all of it is

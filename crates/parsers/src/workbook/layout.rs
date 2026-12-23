@@ -236,6 +236,30 @@ fn header_like(line: &Line<'_>) -> bool {
     line.cells.iter().all(is_label)
 }
 
+/// Whether at least half of these cells behind the first one are amounts that a program stored as texts,
+/// and whether three or more of them rise from cell to cell, as a scale does. Amounts are numbers with
+/// decimals or with groups of digits, as `14.549,81` and `5,000` are. Others can be names: `12`, `1.1`.
+pub(super) fn amounts(sheet: &Sheet, cells: &[Cell]) -> Option<bool> {
+    let amount = |cell: &Cell| {
+        let text = sheet.plain(cell).trim();
+        // Most names have no digit at all, and no amount is this long.
+        if cell.kind != Kind::Text || text.len() > 64 || !text.contains(char::is_numeric) {
+            return None;
+        }
+        let signs: Vec<_> = text.chars().collect();
+        let parted = signs.windows(4).any(|four| {
+            let sign = four[1].is_whitespace() || ".,'’٫٬".contains(four[1]);
+            sign && [four[0], four[2], four[3]].iter().all(|c| c.is_numeric())
+        });
+        let digits = signs.iter().filter_map(|c| c.to_digit(10));
+        let value = digits.fold(0.0, |value, digit| value * 10.0 + f64::from(digit));
+        (parted && Shown::of(text) == Shown::Number).then_some(value)
+    };
+    let found: Vec<f64> = cells.iter().filter_map(amount).collect();
+    let rise = found.len() > 2 && found.windows(2).all(|pair| pair[0] < pair[1]);
+    (!found.is_empty() && 2 * found.len() + 1 >= cells.len()).then_some(rise)
+}
+
 struct Reader<'a, 'b> {
     book: &'a Book,
     sheet: &'a Sheet,
@@ -483,6 +507,19 @@ impl<'a> Reader<'a, '_> {
         (table, names)
     }
 
+    /// Whether a line holds amounts that are texts, which name nothing. Only a scale does, and no other
+    /// amounts stand right below one.
+    fn counts(&self, lines: &[Line<'_>], at: usize) -> bool {
+        let amounts = |line: &Line<'_>| amounts(self.sheet, line.cells);
+        amounts(&lines[at])
+            .is_some_and(|rise| !rise || lines.get(at + 1).and_then(amounts).is_some())
+    }
+
+    /// Whether a line can be one of names: words, years and dates.
+    fn names_only(&self, lines: &[Line<'_>], at: usize) -> bool {
+        header_like(&lines[at]) && !self.counts(lines, at)
+    }
+
     /// The last line of the header that the file itself marks.
     fn marked(&self, table: &Table<'_>) -> Option<usize> {
         let (left, right) = (table.columns[0], *table.columns.last().unwrap());
@@ -504,7 +541,7 @@ impl<'a> Reader<'a, '_> {
                 .contains(&below)
                 .then(|| below - 1)
                 .filter(|&i| i + 1 < lines.len())
-                .filter(|&i| lines[i].cells.len() > 1 && header_like(&lines[i]))
+                .filter(|&i| lines[i].cells.len() > 1 && self.names_only(lines, i))
         };
         if let Some((first, end)) = self.marks.printed
             && lines[0].row <= end
@@ -582,7 +619,7 @@ impl<'a> Reader<'a, '_> {
                 end = last + 1;
             }
         } else if wide > 1
-            && header_like(&lines[first])
+            && self.names_only(lines, first)
             && (lines[first].cells.len() > 1
                 || lines
                     .get(first + 1)
@@ -807,8 +844,8 @@ impl<'a> Reader<'a, '_> {
         let (header, merges) = self.as_loaded(table, first);
         let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
-        let mut own = table.lines[names.clone()].iter();
-        if names.end == table.lines.len() || own.any(|line| self.answers(line)) {
+        let values = |at| self.answers(&table.lines[at]) || self.counts(&table.lines, at);
+        if names.end == table.lines.len() || names.clone().any(values) {
             return None;
         }
         let below = || table.lines[names.end..].iter().take(SAMPLE);
