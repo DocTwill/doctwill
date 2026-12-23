@@ -1487,7 +1487,8 @@ pub(crate) fn html_reading(
             Some(session) if session.ocr() => session.linked(page.linked),
             _ => crate::without_text::pictures(out, "the document"),
         }
-        if !signing || !page.text.contains(['\u{1}', '(']) {
+        let stands = page.text.contains('\u{1}') || page.text.contains("](img-");
+        if !signing || !stands {
             return Ok(shows);
         }
     }

@@ -132,7 +132,8 @@ pub(crate) fn pixels(
 fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Place) -> Result<()> {
     let standalone = place.object == "file";
     let (w, h) = page.stored;
-    for warning in page.warnings {
+    let told = !session.only_told();
+    for warning in page.warnings.into_iter().filter(|_| told) {
         session.incomplete = true;
         out.warn(format!("{:?}: {warning}", place.source));
     }
@@ -303,6 +304,7 @@ pub fn embedded(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
+    session.handed.told = false;
     if session.full() {
         return Ok(());
     }
@@ -395,6 +397,9 @@ pub(crate) fn drawn(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
+    if std::mem::take(&mut session.handed.told) {
+        return Ok(());
+    }
     // Threads have read the words of most metafiles already. Only a few of their bytes are left.
     let drawings = session.drawings.clone();
     let ahead = drawings.as_ref().and_then(|drawings| drawings.find(bytes));
