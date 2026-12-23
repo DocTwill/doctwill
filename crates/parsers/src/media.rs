@@ -393,6 +393,9 @@ pub(crate) fn drawn(
     let alike = session.drawn.get(&size);
     let known = alike.map(|alike| (digest(), alike));
     if let Some(&first) = known.as_ref().and_then(|(key, alike)| alike.get(key)) {
+        let Some(first) = first else {
+            return Ok(());
+        };
         let mut reading = out.doc.readings[first].clone();
         reading.source = source;
         reading.start_block = out.doc.blocks.len();
@@ -425,6 +428,9 @@ pub(crate) fn drawn(
         return Ok(());
     }
     let key = key.unwrap_or_else(digest);
+    // Until its text is written it is one whose words are not told, wherever it stands again.
+    let alike = session.drawn.entry(size).or_default();
+    alike.insert(key.clone(), None);
     // A picture that the file draws at no size gives no text at all, and one that it crops
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
@@ -518,7 +524,7 @@ pub(crate) fn drawn(
         reason: None,
     });
     let alike = session.drawn.entry(size).or_default();
-    alike.insert(key, index);
+    alike.insert(key, Some(index));
     Ok(())
 }
 
