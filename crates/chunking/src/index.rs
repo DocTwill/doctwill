@@ -47,11 +47,9 @@ pub(super) fn prose(text: &str, written: Written) -> Cow<'_, str> {
         Cow::Borrowed(text) => text,
         Cow::Owned(text) => return prose(&text, written).into_owned().into(),
     };
-    if !["|", "**", "<t", "</t", "<su"]
-        .iter()
-        .any(|s| text.contains(s))
-        && !scripts::signed(text)
-    {
+    let marks = ["|", "**", "<t", "</t", "<su"];
+    let star = written == Written::Plain && text.contains("\\*");
+    if !star && !marks.iter().any(|s| text.contains(s)) && !scripts::signed(text) {
         return Cow::Borrowed(text);
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -195,7 +193,7 @@ fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Writte
             }
             Role::Rule => false,
             _ if frame(line) => false,
-            _ if markup(&mut out, line, cut, keep) => out.len() > start,
+            _ if markup(&mut out, line, cut, keep, written) => out.len() > start,
             Role::Row => {
                 out.truncate(start);
                 // The names of the columns stay, also those that look like amounts.
@@ -220,10 +218,11 @@ fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Writte
                     false => 0,
                 };
                 next = i + 1 + more;
-                match more {
-                    0 => inline(&mut out, line, &[]),
-                    _ => inline(&mut out, &lines[i..next].join("\n"), &[]),
-                }
+                let text = match more {
+                    0 => Cow::Borrowed(*line),
+                    _ => lines[i..next].join("\n").into(),
+                };
+                inline(&mut out, &text, &[], written);
                 true
             }
         };
@@ -460,14 +459,14 @@ fn row(out: &mut String, line: &str, keep: Keep, written: Written) {
             Keep::Words if column == first => Keep::Key,
             keep => keep,
         };
-        cell(out, start, text, written.escapes(), keep);
+        cell(out, start, text, written.escapes(), keep, written);
     }
 }
 
 /// Appends one cell of a Markdown row to the others of its row.
 pub(super) fn field(out: &mut String, text: &str, first: bool) {
     let keep = if first { Keep::Key } else { Keep::Words };
-    cell(out, 0, text, CELL, keep);
+    cell(out, 0, text, CELL, keep, Written::Markdown);
 }
 
 /// A cell of a Markdown row without its escapes.
@@ -497,15 +496,22 @@ pub(super) fn escape(text: &str) -> String {
     scripts::tagged(&text).into_owned()
 }
 
-/// A line of prose.
+/// A line of prose in a passage.
 pub(super) fn line(text: &str) -> String {
     let mut out = String::new();
-    inline(&mut out, text, &[]);
+    inline(&mut out, text, &[], Written::Plain);
     out
 }
 
 /// Appends a cell, and tells whether it is filled. The sign that a merged cell covers it is no text.
-fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], keep: Keep) -> bool {
+fn cell(
+    out: &mut String,
+    start: usize,
+    text: &str,
+    escapes: Escapes,
+    keep: Keep,
+    written: Written,
+) -> bool {
     let text = text.trim();
     if text.is_empty() || is_covered(text) {
         return false;
@@ -515,7 +521,7 @@ fn cell(out: &mut String, start: usize, text: &str, escapes: &[(&str, &str)], ke
         out.push_str(GAP);
     }
     let at = out.len();
-    inline(out, text, escapes);
+    inline(out, text, escapes, written);
     if keep != Keep::All && is_amount(&out[at..], keep == Keep::Key) {
         out.truncate(end);
     }
@@ -537,7 +543,13 @@ fn frame(line: &str) -> bool {
 /// Returns false for any other markup. Cell text is escaped, so a `<` before a letter or a slash
 /// can only belong to a tag of the table or to one [`INSIDE`] a cell. A row whose cells are all left
 /// out adds nothing.
-fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep) -> bool {
+fn markup(
+    out: &mut String,
+    line: &str,
+    (first, last): (bool, bool),
+    keep: Keep,
+    written: Written,
+) -> bool {
     let line = line.trim();
     let head = line.starts_with("<tr><t");
     let tail = line.ends_with("</td></tr>") || line.ends_with("</th></tr>");
@@ -563,7 +575,7 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
         }
         let Some(close) = line[open..].find('>').map(|i| open + i + 1) else {
             // The end of the passage cuts this tag.
-            cell(out, start, &line[from..open], HTML, keep(filled));
+            cell(out, start, &line[from..open], HTML, keep(filled), written);
             return last;
         };
         if !INSIDE.contains(&&line[open..close]) {
@@ -578,12 +590,12 @@ fn markup(out: &mut String, line: &str, (first, last): (bool, bool), keep: Keep)
                 // The passage begins inside a tag.
                 text = rest;
             }
-            filled |= cell(out, start, text, HTML, keep(filled));
+            filled |= cell(out, start, text, HTML, keep(filled), written);
             from = close;
         }
         at = close;
     }
-    filled | cell(out, start, &line[from..], HTML, keep(filled))
+    filled | cell(out, start, &line[from..], HTML, keep(filled), written)
 }
 
 /// The tags of the text of a cell.
@@ -613,8 +625,53 @@ fn tag(name: &str) -> bool {
         })
 }
 
+/// Stands for a star of the file beside a mark of ours, which has a backslash in a passage: `**4\***`.
+const STAR: char = '\u{fdd8}';
+
 /// Copies one line or cell without paired strong marks. Text in backticks stays as it is.
-fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
+fn inline(out: &mut String, text: &str, escapes: Escapes, written: Written) {
+    if written == Written::Plain && text.contains("\\*") {
+        let mut words = String::with_capacity(text.len());
+        unmarked(&mut words, &outside_code(text, starred), escapes);
+        return out.push_str(&words.replace(STAR, "*"));
+    }
+    unmarked(out, text, escapes);
+}
+
+/// The text with [`STAR`] for each star with a backslash in a row that has others without one: only there
+/// does a passage need the backslash.
+fn starred(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    // Everything before `done` is written.
+    let (mut done, mut at) = (0, 0);
+    while let Some(next) = text[at..].find("\\*").map(|next| at + next) {
+        let begin = at + text[at..next].trim_end_matches('*').len();
+        let mut row = String::new();
+        at = begin;
+        while let Some((sign, star)) = [("\\*", STAR), ("*", '*')]
+            .into_iter()
+            .find(|(sign, _)| text[at..].starts_with(sign))
+        {
+            row.push(star);
+            at += sign.len();
+        }
+        if row.contains('*') {
+            let ends = [row.trim_start_matches('*'), row.trim_end_matches('*')];
+            let typed = row.trim_matches('*');
+            // Nothing else is marked in `Name**\***`.
+            let alone = ends[0].len() == ends[1].len() && typed.chars().all(|c| c == STAR);
+            out.push_str(&text[done..begin]);
+            out.push_str(if alone { typed } else { &row });
+            done = at;
+        }
+    }
+    match done {
+        0 => text.into(),
+        _ => (out + &text[done..]).into(),
+    }
+}
+
+fn unmarked(out: &mut String, text: &str, escapes: Escapes) {
     // Most cells have none of the signs that mean something, and stay as they are.
     let sign = |b: &u8| matches!(b, b'\\' | b'`' | b'*' | b'&' | b'<');
     if !text.as_bytes().iter().any(sign) && !scripts::signed(text) {
@@ -632,8 +689,16 @@ fn inline(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
 
 /// The text with marks around its raised and lowered figures. In code a tag or sign is text.
 fn scripted(text: &str) -> Cow<'_, str> {
-    if !text.contains('`') || !(text.contains("<su") || scripts::signed(text)) {
-        return scripts::raised(text);
+    match text.contains("<su") || scripts::signed(text) {
+        true => outside_code(text, scripts::raised),
+        false => scripts::raised(text),
+    }
+}
+
+/// The text with all but its code `edited`.
+fn outside_code(text: &str, edited: fn(&str) -> Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains('`') {
+        return edited(text);
     }
     let ticks = Ticks::new(text);
     let mut out = String::with_capacity(text.len());
@@ -643,12 +708,12 @@ fn scripted(text: &str) -> Cow<'_, str> {
         let code;
         (at, code) = ticks.end(next);
         if code {
-            out.push_str(&scripts::raised(&text[done..next]));
+            out.push_str(&edited(&text[done..next]));
             out.push_str(&text[next..at]);
             done = at;
         }
     }
-    out.push_str(&scripts::raised(&text[done..]));
+    out.push_str(&edited(&text[done..]));
     out.into()
 }
 
@@ -703,7 +768,7 @@ struct Open {
     written: Option<usize>,
 }
 
-fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
+fn marked(out: &mut String, text: &str, escapes: Escapes) {
     let bytes = text.as_bytes();
     let run = |at: usize| {
         let same = |b: &&u8| **b == bytes[at];
@@ -738,9 +803,12 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
                 let size = run(at);
                 let end = at + size;
                 let before = text[..at].chars().next_back();
-                // A line of a cell ends at `<br>`.
-                let line = !escapes.is_empty() && text[end..].starts_with("<br>");
-                let after = text[end..].chars().next().filter(|_| !line);
+                let rest = &text[end..];
+                // A line of a cell ends at `<br>`. The mark of a note is no index of a power: `2**3[0]`,
+                // but `**Name**[^1]`.
+                let line =
+                    !escapes.is_empty() && rest.starts_with("<br>") || rest.starts_with("[^");
+                let after = rest.chars().next().filter(|_| !line);
                 let closing = |open: &Open| match (open.stars, size) {
                     // `*one, **two***` and `***one,** two*`
                     (3, 2) => true,
@@ -940,7 +1008,8 @@ impl Parts {
 pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for name in names {
-        cell(&mut out, 0, &scripts::typed_of(name), &[], Keep::All);
+        let name = scripts::typed_of(name);
+        cell(&mut out, 0, &name, &[], Keep::All, Written::Markdown);
     }
     out.replace(['\r', '\n'], " ")
 }
@@ -948,6 +1017,39 @@ pub(super) fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_star_beside_a_mark_of_ours_has_no_backslash_in_the_search_text() {
+        for (text, wanted) in [
+            (r"**Total 4\*** of 2007", "Total 4* of 2007"),
+            (r"**\*Number of ships:** 2", "*Number of ships: 2"),
+            (r"\*\***Pilgrimage** in May", "**Pilgrimage in May"),
+            (r"**One**\* and **two\*\***", "One* and two**"),
+            (r"*in favour of this\**", "*in favour of this**"),
+            (r"*\* no list*", "** no list*"),
+            (r"***\*Look:*** here", "*Look: here"),
+            (
+                r"Name**\*** and *\** or two***\*\****",
+                "Name* and * or two**",
+            ),
+            (
+                "**Gifts**[^1] and **two**[^b] or a**b[^c",
+                "Gifts[^1] and two[^b] or a**b[^c",
+            ),
+            // Here the backslash is one of the file.
+            (r"The sign \* and a**b", r"The sign \* and a**b"),
+            (r"See \* there", r"See \* there"),
+            (r"`a\**b` and **c**", r"`a\**b` and c"),
+        ] {
+            assert_eq!(plain_index_text(text), wanted, "{text}");
+            // The lines of a text file are the author's own.
+            let kept = index_text(text).matches('\\').count();
+            assert_eq!(kept, text.matches('\\').count(), "{text}");
+        }
+        let rows = "| **Year\\*** | Load |\n| --- | --- |\n| **Mean\\*\\*** | 12 |";
+        assert_eq!(plain_index_text(rows), "Year*  Load\nMean**");
+        assert_eq!(plain_index_rows(rows), "Year*  Load\nMean**");
+    }
 
     #[test]
     fn a_text_without_marks_is_copied_as_the_long_way_would() {
@@ -961,7 +1063,7 @@ mod tests {
         for text in texts {
             for escapes in lists {
                 let (mut short, mut long) = (String::new(), String::new());
-                inline(&mut short, &text, escapes);
+                inline(&mut short, &text, escapes, Written::Markdown);
                 marked(&mut long, &text, escapes);
                 assert_eq!(short, long, "{text:?}");
             }

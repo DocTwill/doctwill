@@ -214,8 +214,8 @@ fn keys(row: &[String]) -> Vec<String> {
 fn tabular(rows: &[Vec<String>]) -> bool {
     let filled = |row: &&Vec<String>| row.iter().filter(|cell| !cell.is_empty()).count() > 1;
     let page = |row: &&Vec<String>| {
-        row.last()
-            .is_some_and(|cell| cell.ends_with(char::is_numeric))
+        let last = row.iter().rfind(|cell| !cell.is_empty());
+        last.is_some_and(|cell| cell.ends_with(char::is_numeric))
     };
     let contents = counts(rows) && rows.iter().filter(page).count() * 2 > rows.len();
     rows.iter().filter(filled).count() > 1 && !contents
@@ -356,6 +356,18 @@ mod tests {
         // A line between two of its rows leaves all of them lines.
         let torn = view.replace("\nOxen", "\nin May\nOxen");
         assert!(place(&torn, "", &mut vec![table(&CATTLE, vec![])], &[]).is_none());
+    }
+
+    #[test]
+    fn contents_whose_pages_stand_in_two_columns_become_no_table() {
+        let rows: [&[&str]; 4] = [
+            &["1", "", "The harbour", "", "4"],
+            &["", "1.1:", "Boats of the lake", "4", ""],
+            &["", "1.2:", "Duties of the crew", "5", ""],
+            &["2", "", "The town", "", "7"],
+        ];
+        let view = rows.map(|row| row.join(" ")).join("\n");
+        assert!(place(&view, "", &mut vec![table(&rows, vec![])], &[]).is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 """Files of Word 2, 6 and 95, written byte by byte after the Word for Windows 6.0 file format."""
 
 import struct
+import time
 
 import doctwill
 import pytest
@@ -10,6 +11,7 @@ WINDOWS, MACINTOSH = 0xA5DC, 0xA699
 HIDDEN, SHOWN, AS_STYLE, OTHER_THAN_STYLE = (bytes([92, value]) for value in (1, 0, 0x80, 0x81))
 DELETED, BOLD = bytes([65, 1]), bytes([85, 1])
 START = 1024
+IN_TABLE = bytes([24, 1])
 
 
 def styled(number):
@@ -17,10 +19,11 @@ def styled(number):
     return struct.pack("<BH", 80, number)
 
 
-def style(name, properties=b"", base=0xFFF, character=False, built_in=0xFFE):
-    """An entry of the style sheet: paragraph styles hold a record for paragraphs first. Styles that are Word's own
-    have a number for it, from 1 to 9 for the levels of headings and 62 for the title of a document."""
-    records = [properties] if character else [struct.pack("<H", 0), properties]
+def style(name, properties=b"", base=0xFFF, character=False, built_in=0xFFE, lines=b""):
+    """An entry of the style sheet: paragraph styles hold a record for paragraphs first, with the properties `lines`.
+    Styles that are Word's own have a number for it, from 1 to 9 for the levels of headings and 62 for the title of a
+    document."""
+    records = [properties] if character else [struct.pack("<H", 0) + lines, properties]
     entry = struct.pack("<4H", built_in, base << 4 | 1 + character, len(records), 0)
     entry += bytes([len(name)]) + name.encode() + b"\0"
     for record in records:
@@ -62,9 +65,9 @@ def indexes(ends, records, step, page):
 
 
 def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=None, groups=()):
-    """`paragraphs` holds the style number and the runs, (text, properties), of each paragraph, and for one of a table
-    its own properties. The last `notes` of them are footnotes. `pieces` cuts the text for a fast save: how many
-    characters, and their property word."""
+    """`paragraphs` holds the style number and the runs, (text, properties), of each paragraph, and some of its own
+    properties. The last `notes` of them are footnotes. `pieces` cuts the text for a fast save: how many characters,
+    and their property word."""
     runs, numbers, width = [], [], 2 if wide else 1
     ends, marks = [START], [START]
     for number, parts, *own in paragraphs:
@@ -75,7 +78,11 @@ def word_6(paragraphs, styles=(), magic=WINDOWS, wide=False, notes=0, pieces=Non
             ends.append(ends[-1] + width * len(text))
         ends[-1] += width
         marks.append(ends[-1])
-    texts = ["".join(text for text, _ in parts) + ("\7" if own else "\r") for _, parts, *own in paragraphs]
+    ending = ["\7" if b"".join(own).startswith(IN_TABLE) else "\r" for _, _, *own in paragraphs]
+    texts = [
+        "".join(text for text, _ in parts) + end
+        for (_, parts, *_), end in zip(paragraphs, ending, strict=True)
+    ]
     text, late = "".join(texts), sum(map(len, texts[len(texts) - notes :]))
     body = text.encode("utf-16-le" if wide else "cp1252")
     body += bytes(-len(body) % 512)
@@ -330,9 +337,6 @@ def test_the_styles_of_a_word_2_file_state_its_headings(tmp_path):
     assert [line for line in doctwill.load(path).content.split("\n") if line] == [line for *_, line in lines]
 
 
-IN_TABLE = bytes([24, 1])
-
-
 def row(edges, *cells, joined=(), grey=False, more=b""):
     """The paragraphs of a row of a table: its cells, and its end, which says where they stand. `joined` numbers the
     cells that are one with that before them, and `more` stands behind the definition."""
@@ -412,3 +416,194 @@ def test_definitions_of_rows_of_word_6_that_cannot_be_right(tmp_path):
         path.write_bytes(word_6([*good, *cells, (0, [], end + bad), *good, (0, [("SEEN three.", b"")])]))
         checked(path, ["SEEN one", "SEEN two", "SEEN three."])
         assert sum(rows for rows, _, _ in tables(path)) == 3
+
+
+def look(level, kind=255, before="", after="", start=1, above=False, spaced=False, more=b""):
+    """The two properties that say what stands in front of a paragraph: the look of its mark, and its level, which is
+    10 for a number, 11 for a bullet and 12 for nothing."""
+    letters = (before + after).encode("latin-1")
+    said = struct.pack("<5B5xH4x4s", kind, len(before), len(after), 4 * above, 2 * spaced, start, more)
+    return bytes([12, 52]) + said + letters + bytes(32 - len(letters)) + bytes([13, level])
+
+
+DOT, STEP = look(11, after="\xb7"), look(10, 0, after=".")
+NO_MARK = bytes([13, 0])
+
+
+@pytest.mark.parametrize(("magic", "wide"), KINDS)
+def test_the_marks_of_the_lists_of_word_6(tmp_path, magic, wide):
+    """Word 6 has no lists. Each paragraph says how its mark looks, and Word counts those that follow each other."""
+    parts = [
+        ("We need:", b""),
+        ("bolts", DOT),
+        ("nuts", DOT),
+        ("Do this:", b""),
+        ("drill", STEP),
+        ("clean", STEP),
+        # In the list, without a mark
+        ("with water", look(12, 0)),
+        ("screw", STEP),
+        ("The end of the list.", b""),
+        ("again", STEP),
+        # Word 97 gave each paragraph its number when it wrote such a file.
+        ("four", look(10, 0, after=")", start=4)),
+        ("five", look(10, 0, after=")", start=5)),
+        ("letters", look(10, 4, before="(", after=")", start=3)),
+        ("more letters", look(10, 4, before="(", after=")", start=3)),
+        ("roman", look(10, 1, after=".", start=9)),
+        ("part", look(10, 0, before="5.", after=" ", start=2)),
+        ("sign", look(10, 255, before="?")),
+        ("dash", look(10, 0, after="-")),
+        # A mark that nobody sees
+        ("without a letter", look(11)),
+        ("with a blank", look(10, after=" ")),
+    ]
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6([(0, [(text, b"")], own) for text, own in parts], magic=magic, wide=wide))
+    document = doctwill.load(path)
+    assert [line for line in document.content.replace("\\", "").split("\n") if line] == [
+        "We need:",
+        "- bolts",
+        "- nuts",
+        "Do this:",
+        "1. drill",
+        "2. clean",
+        "with water",
+        "3. screw",
+        "The end of the list.",
+        "1. again",
+        "4) four",
+        "5) five",
+        "- (c) letters",
+        "- (d) more letters",
+        "- IX. roman",
+        "- 5.2 part",
+        "- sign",
+        "- 1- dash",
+        "without a letter",
+        "with a blank",
+    ]
+    assert not document.warnings
+    (result,) = doctwill.ingest(path)
+    assert "2. clean" in " ".join(chunk["text"] for chunk in result.chunks)
+
+
+@pytest.mark.parametrize(
+    ("starts", "shown"),
+    [([2, 1, 1, 1], [2, 3, 4, 5]), ([1, 2, 3, 1, 2], [1, 2, 3, 1, 2]), ([3, 3, 4], [3, 4, 5])],
+)
+def test_a_list_of_word_6_counts_on(tmp_path, starts, shown):
+    """The first number that a paragraph names counts only where a list begins. Word 97 wrote into each its own number."""
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6([(0, [("x", b"")], look(10, 0, after=".", start=n)) for n in starts]))
+    found = doctwill.load(path).content.replace("\\", "").split("\n")
+    assert [line for line in found if line] == [f"{n}. x" for n in shown]
+
+
+def test_the_marks_of_word_6_that_a_style_gives(tmp_path):
+    styles = [
+        style("Normal"),
+        style("List Bullet", base=0, lines=DOT),
+        style("List Number", base=0, lines=STEP),
+        style("My list", base=2),
+    ]
+    lines = [(1, "one", b""), (1, "two", NO_MARK), (2, "three", b""), (3, "four", b""), (0, "five", b"")]
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6([(n, [(text, b"")], own) for n, text, own in lines], styles))
+    assert doctwill.load(path).content.split("\n\n") == ["- one", "two", "1. three\n2. four", "five"]
+
+
+def test_the_numbers_of_the_headings_of_word_6(tmp_path):
+    """As Word itself wrote them into the contents of a paper of ETSI, where level 3 comes right behind level 1."""
+    styles = [
+        style("Normal"),
+        style("heading 1", built_in=1, lines=look(1, 0, after=".", above=True)),
+        style("heading 2", base=1, built_in=2, lines=look(2, 0, above=True)),
+        style("heading 3", base=2, built_in=3, lines=look(3, 0, before=".", above=True)),
+        # A style for titles that is made from a heading has no number.
+        style("TT", base=1),
+    ]
+    lines = [
+        (4, "Contents", "# Contents"),
+        (1, "Scope", "# 1. Scope"),
+        (1, "Definitions", "# 2. Definitions"),
+        (3, "Symbols", "### 2.1.1 Symbols"),
+        (3, "Letters", "### 2.1.2 Letters"),
+        (0, "Words.", "Words."),
+        (1, "Single MS", "# 3. Single MS"),
+        (2, "Constraints", "## 3.1 Constraints"),
+        (3, "Bands", "### 3.1.1 Bands"),
+        (2, "Results", "## 3.2 Results"),
+        (3, "Range", "### 3.2.1 Range"),
+    ]
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6([(number, [(text, b"")]) for number, text, _ in lines], styles))
+    document = doctwill.load(path)
+    assert document.content.replace("\\", "").split("\n\n") == [line for *_, line in lines]
+    assert not document.warnings
+
+
+def test_marks_of_word_6_that_nobody_can_tell_are_reported(tmp_path):
+    cases = [
+        # A format without a known way to write it, letters of an unknown font, more letters than there are
+        look(10, 77, after="."),
+        look(10, 0, before="\xb0"),
+        bytes([12, 52, 0, 200, 200]) + bytes(49) + bytes([13, 10]),
+        bytes([12, 3, 0, 0, 0, 13, 10]),
+        bytes([13, 10]),
+        # A level of headings in a style that is none, and a number in a cell, where they go down or across
+        look(3, 0, after="."),
+    ]
+    path = tmp_path / "old.doc"
+    for own in cases:
+        path.write_bytes(word_6([(0, [("SEEN one", b"")], own), (0, [("SEEN two", b"")])]))
+        document = checked(path, ["SEEN one", "SEEN two"])
+        assert document.content.split("\n\n") == ["SEEN one", "SEEN two"]
+        assert any("list labels" in warning for warning in document.warnings), own
+    cells = row((0, 2000, 4000), "Bolt", "10")
+    cells[0] = (0, [("Bolt", b"")], IN_TABLE + STEP)
+    path.write_bytes(word_6([*cells, *row((0, 2000, 4000), "Nut", "20"), (0, [("End.", b"")])]))
+    document = doctwill.load(path)
+    assert "| Bolt | 10 |" in document.content
+    assert any("list labels" in warning for warning in document.warnings)
+
+
+@pytest.mark.parametrize("behind", [[], row((0, 2000, 4000), "a", "b")])
+def test_a_hidden_or_empty_paragraph_of_a_list_of_word_6_counts(tmp_path, behind):
+    """The end of a line or of a page stands inside of a paragraph, whether the file has a table or not."""
+    lines = [
+        ("one", b""),
+        ("LEAK", HIDDEN),
+        ("", b""),
+        ("four\x0bmore", b""),
+        ("five\x0cSEEN", b""),
+        ("six", b""),
+    ]
+    text = [(0, [part], STEP) for part in lines] + [(1, [("Head", b"")]), *behind]
+    path = tmp_path / "old.doc"
+    path.write_bytes(word_6(text, [style("Normal"), style("Title 1", built_in=1)]))
+    found = doctwill.load(path).content.replace("\\", "").split("\n")
+    found = [line.strip() for line in found if line]
+    assert found[:7] == ["1. one", "4. four", "more", "5. five", "SEEN", "6. six", "# Head"]
+
+
+def test_a_fast_save_of_word_6_changes_the_marks(tmp_path):
+    path = tmp_path / "old.doc"
+    text = [(0, [(word, b"")], STEP) for word in ("one", "two", "six")]
+    # The second paragraph lost its number. Its code stands in the piece itself.
+    path.write_bytes(word_6(text, pieces=[(4, 0), (4, 13 << 1), (4, 0)]))
+    assert doctwill.load(path).content.split("\n\n") == ["1. one", "two", "1. six"]
+    path.write_bytes(word_6(text, pieces=[(4, 0), (4, 1), (4, 0)], groups=[DOT]))
+    assert doctwill.load(path).content.split("\n") == ["1. one", "- two", "1. six"]
+
+
+def test_ten_thousand_marks_of_word_6(tmp_path):
+    path = tmp_path / "old.doc"
+    count = 10_000
+    path.write_bytes(
+        word_6([(0, [(f"w{n}", b"")], look(10, 0, after=".", start=n)) for n in range(1, count + 1)])
+    )
+    start = time.perf_counter()
+    lines = doctwill.load(path).content.split("\n")
+    assert (len(lines), lines[-1]) == (count, f"{count}. w{count}")
+    assert time.perf_counter() - start < 5
