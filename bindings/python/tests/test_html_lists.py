@@ -148,6 +148,8 @@ def test_lists_of_google_documents_tell_their_depth_by_a_class():
             "- [a](/)<br>- b<br>c",
         ),
         (word("·", "a") + word("2.", "b"), "- a<br>2. b"),
+        # An empty item leaves the words behind it alone.
+        ("<ul><li>one<ul><li></li></ul>中文字</li><li>é</li></ul>", "- one<br>中文字<br>- é"),
     ],
 )
 def test_lists_in_the_cells_of_a_table(cell, text):
