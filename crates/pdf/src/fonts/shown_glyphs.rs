@@ -304,7 +304,7 @@ impl FontInfo {
 
     /// The place of a CID in the font program. In a program that is not
     /// CID-keyed the two are the same (ISO 32000-1, 9.7.4.2).
-    fn glyph_place(&self, cid: u16) -> Option<u16> {
+    pub(super) fn glyph_place(&self, cid: u16) -> Option<u16> {
         match (self.cid_font_type.as_deref(), &self.cff_cid_to_gid) {
             (Some("CIDFontType0"), None) => Some(cid),
             _ => self.cid_gid(cid),

@@ -140,7 +140,7 @@ impl FontInfo {
             } else {
                 return None;
             };
-            self.cid_gid(cid)?
+            self.glyph_place(cid)?
         } else if self.is_truetype_font {
             self.truetype_cmap()?.code_to_gid(cid)?
         } else {

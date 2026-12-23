@@ -8,7 +8,7 @@ import pytest
 from test_pdf_cff_ascii import index
 from test_pdf_cff_ascii import number as operand
 from test_pdf_characters import stream
-from test_pdf_mapping import page
+from test_pdf_mapping import composite, page
 
 BAR = b"\xef\x8b\x15\xef\x06\xef\x07\x27\x06\x0e"  # A move and three lines.
 
@@ -54,6 +54,19 @@ def test_only_a_glyph_that_draws_nothing_is_a_blank(tmp_path, glyph, is_blank):
     doc = read(tmp_path / "blank.pdf", glyph, [BAR])
     assert doc.content.strip() == "The fox"
     assert any("1 glyph" in w for w in doc.warnings) != is_blank, doc.warnings
+
+
+def test_a_composite_font_counts_the_glyphs_of_a_program_without_cids(tmp_path):
+    """The number of a character is then the place of its glyph (ISO 32000-1, 9.7.4.2)."""
+    font = composite(descriptor=b"/FontDescriptor 7 0 R").replace(b"CIDFontType2", b"CIDFontType0")
+    more = {
+        7: b"<</Type/FontDescriptor/FontName/Orchid/Flags 4/FontFile3 8 0 R>>",
+        8: stream(program(b"\x0e", []), b"/Subtype/CIDFontType0C"),
+    }
+    shown = b"/Plain 12 Tf (The) Tj /Ink 12 Tf <0001> Tj /Plain 12 Tf (fox) Tj"
+    doc = doctwill.load(page(tmp_path / "place.pdf", font, shown, more))
+    assert doc.content.strip() == "The fox"
+    assert not doc.warnings
 
 
 def test_a_glyph_that_calls_others_without_end_does_not_stop_the_reader(tmp_path):
