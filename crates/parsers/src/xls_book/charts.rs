@@ -1,8 +1,9 @@
 //! The charts of an old workbook (MS-XLS 2.2.3) as the chart parts of a new one.
 //!
-//! A chart holds copies of its numbers only when they stand on another sheet. Those of its own sheet
-//! are taken from the cells, without the ones in hidden rows and columns when the chart plots
-//! visible cells only, as Excel leaves them out of the copies in a new workbook.
+//! Its numbers are those of the cells that it names, without the ones in hidden rows and columns when
+//! the chart plots visible cells only, as Excel leaves them out of the copies in a new workbook. A
+//! chart can hold copies too, as Excel writes them for cells of other sheets. They can be older than
+//! the cells, and count only where the workbook does not hold these.
 use super::{Cell, Globals, Pieces, Value, Version, formulas::error, parts::Parts, spend, truth};
 use crate::{
     bands::Hiding,
@@ -22,8 +23,6 @@ use std::{borrow::Cow, collections::BTreeSet};
 /// error bar is one more.
 const SERIES: usize = 255;
 const RECORDS: usize = 8 * SERIES;
-/// The reader of typed tables keeps so many points of a series, of new workbooks too.
-const POINTS: usize = 5_000;
 /// The readers of charts take so many levels of categories.
 const LEVELS: usize = 8;
 /// Excel numbers the groups of series from 0 to 9 (MS-XLS 2.4.48), and has two sets of three axes.
@@ -37,7 +36,7 @@ const FORMAT: usize = 255 * 4;
 /// What a series, a point and a cell that is passed over take from the room for what a file repeats:
 /// about the memory that each needs until the workbook is read.
 const SERIES_ROOM: usize = 1024;
-const POINT_ROOM: usize = 128;
+pub(super) const POINT_ROOM: usize = 128;
 const CELL_ROOM: usize = 8;
 
 const SERIES_RECORD: u16 = 0x1003;
@@ -57,9 +56,24 @@ struct Point {
     value: Value,
 }
 
-/// The cells of a sheet in the order of their rows and columns.
+/// Where a reader holds the cells of a sheet.
+pub(crate) trait Grid {
+    /// What a cell holds, and the number of its look.
+    fn at(&self, row: u16, column: u16) -> Option<(Value, u16)>;
+}
+
+/// The cells in the order of their rows and columns.
+impl Grid for Vec<Cell> {
+    fn at(&self, row: u16, column: u16) -> Option<(Value, u16)> {
+        let own = |cell: &Cell| (cell.row, cell.column);
+        let at = self.binary_search_by_key(&(row, column), own).ok()?;
+        Some((self[at].value.clone(), self[at].look))
+    }
+}
+
+/// The cells of a sheet.
 pub(super) struct Cells<'a> {
-    pub cells: &'a [Cell],
+    pub cells: &'a dyn Grid,
     pub shown: &'a Shown,
     pub globals: &'a Globals,
 }
@@ -81,27 +95,25 @@ impl Cells<'_> {
             }
             let index = list.count;
             list.count += 1;
-            if index >= POINTS {
+            if index >= self.globals.points {
                 break;
             }
-            let own = |cell: &Cell| (cell.row, cell.column);
-            let at = self.cells.binary_search_by_key(&(row, column), own);
-            let Some(cell) = at.ok().map(|at| &self.cells[at]) else {
+            let Some((value, look)) = self.cells.at(row, column) else {
                 continue;
             };
             // A text that cells share is not copied here.
-            let copied = match &cell.value {
+            let copied = match &value {
                 Value::Text(text) => text.len(),
                 _ => 0,
             };
             if !spend(room, POINT_ROOM + copied) {
                 break;
             }
-            let format = self.globals.look(cell.look).map(|look| look.format);
+            let format = self.globals.look(look).map(|look| look.format);
             list.points.push(Point {
                 index,
                 format: format.filter(|&format| format != list.format),
-                value: cell.value.clone(),
+                value,
             });
         }
     }
@@ -117,6 +129,8 @@ fn add<T>(list: &mut Vec<T>, most: usize, one: T) {
 /// Where a name or a list of values comes from, and what it holds.
 #[derive(Default)]
 struct Source {
+    /// Whether a record says where it comes from. Copies without one may be those of hidden cells.
+    known: bool,
     range: Option<String>,
     areas: Vec<Area>,
     format: u16,
@@ -179,6 +193,8 @@ pub(super) struct Chart {
     groups: Vec<Group>,
     series: Vec<Series>,
     labels: Vec<Label>,
+    /// Texts that somebody put on it.
+    pub notes: Vec<String>,
 }
 
 /// A text while its records are read.
@@ -196,7 +212,11 @@ struct Text {
 impl Chart {
     /// The records from the first one of a chart to its last one, or to where the room ends.
     pub fn read(stream: &[u8], mut at: usize, globals: &Globals, room: &mut usize) -> Self {
-        let mut chart = Self::default();
+        // A chart that has lost its setting shows nothing that is hidden.
+        let mut chart = Self {
+            visible: true,
+            ..Self::default()
+        };
         if globals.version < Version::Five {
             return chart;
         }
@@ -256,15 +276,19 @@ impl Chart {
                 }
                 // BRAI
                 0x1051 => {
-                    let tokens = super::tokens(data, 6).unwrap_or_default().0;
+                    let tokens = super::tokens(data, 6).map(|(tokens, _)| tokens);
                     let own = (flags(2) & 1 != 0).then(|| flags(4));
                     source = data.first().map_or(0, |&source| usize::from(source & 3));
                     match (owner, chart.series.last_mut(), texts.last_mut()) {
                         (Some(SERIES_RECORD), Some(series), _) => {
                             let source = &mut series.sources[source];
+                            let whole = tokens.unwrap_or_default();
                             source.format = flags(4);
-                            source.areas = globals.links.areas(tokens);
-                            source.range = globals.links.text(tokens, &[], None, room);
+                            source.areas = globals.links.areas(whole);
+                            source.range = globals.links.text(whole, &[], None, room);
+                            // Values that somebody typed into the chart have no cells.
+                            let typed = tokens == Some(&[]) && data.get(1) != Some(&2);
+                            source.known = typed || source.range.is_some();
                         }
                         (Some(TEXT), _, Some(text)) => text.format = own,
                         _ => {}
@@ -372,7 +396,7 @@ impl Chart {
                     }
                 }
                 // SHTPROPS
-                0x1044 => chart.visible = flags(0) & 2 != 0,
+                0x1044 => chart.visible = word(data, 0).is_none_or(|flags| flags & 2 != 0),
                 // DAT
                 0x1063 => chart.table = true,
                 // SIINDEX
@@ -390,13 +414,14 @@ impl Chart {
                         }
                     });
                     let index = usize::from(flags(0));
-                    if let (Some(value), Some(series), 0..POINTS) =
-                        (value, chart.series.get_mut(usize::from(flags(2))), index)
+                    let series = chart.series.get_mut(usize::from(flags(2)));
+                    let source = series.map(|series| &mut series.sources[cache]);
+                    if let (Some(value), Some(source)) = (value, source.filter(|s| s.known))
+                        && index < globals.points
                     {
                         if !spend(room, POINT_ROOM) {
                             break;
                         }
-                        let source = &mut series.sources[cache];
                         source.count = source.count.max(index + 1);
                         source.points.push(Point {
                             index,
@@ -457,12 +482,13 @@ impl Chart {
                 deleted,
                 format: text.format,
             }),
+            None if !deleted => self.notes.extend(string),
             _ => {}
         }
     }
 
-    /// Takes the values that the chart does not hold for one of its series from the cells of a sheet,
-    /// which is the one at this place in the directory.
+    /// Takes the values of one of its series from the cells of a sheet, which is the one at this place
+    /// in the directory.
     pub fn fill(&mut self, series: usize, entry: usize, cells: &Cells<'_>, room: &mut usize) {
         let visible = self.visible;
         let Some(series) = self.series.get_mut(series) else {
@@ -482,6 +508,13 @@ impl Chart {
                 continue;
             }
             let areas: Vec<_> = source.areas.iter().map(|&(_, area)| area).collect();
+            let mut found = Source {
+                format: source.format,
+                ..Source::default()
+            };
+            // The copies make room for the values.
+            let copies = source.points.len() * POINT_ROOM;
+            *room += copies;
             // Categories over several rows and columns are names in groups.
             if let (2, &[[top, bottom, left, right]]) = (kind, &areas[..])
                 && top < bottom
@@ -499,12 +532,14 @@ impl Chart {
                         ..Source::default()
                     };
                     cells.list(&mut list, &[area], visible, room);
-                    source.count = source.count.max(list.count);
-                    source.levels.push(list.points);
+                    found.count = found.count.max(list.count);
+                    found.levels.push(list.points);
                 }
-                continue;
+            } else {
+                cells.list(&mut found, &areas, visible && kind > 0, room);
             }
-            cells.list(source, &areas, visible && kind > 0, room);
+            (source.points, source.levels, source.count) =
+                (found.points, found.levels, found.count);
         }
     }
 
@@ -754,13 +789,10 @@ impl Group {
 }
 
 impl Source {
-    /// Whether the chart does not hold the values: all their cells have to be looked up. `kind` is
-    /// the number of the source in its series.
+    /// Whether its values are looked up in the cells. `kind` is the number of the source in its series:
+    /// the name of a series stands in the chart itself.
     fn open(&self, kind: usize) -> bool {
-        self.points.is_empty()
-            && self.levels.is_empty()
-            && !self.areas.is_empty()
-            && (kind > 0 || self.text.is_none())
+        !self.areas.is_empty() && (kind > 0 || self.text.is_none())
     }
 
     /// The name of a series.
@@ -935,9 +967,9 @@ mod tests {
             merges: 1,
             annotations: 1,
             bytes: 1 << 20,
+            points: 1,
         };
-        let mut parts = Parts::new(caps.bytes);
-        let globals = Globals::read(&[], Version::Eight, &caps, &mut parts, false).unwrap();
+        let globals = Globals::read(&[], Version::Eight, &caps, None).unwrap();
         let mut stream = vec![9, 8, 0, 0];
         let mut add = |tag: u16, data: &[u8]| {
             stream.extend(tag.to_le_bytes());

@@ -671,6 +671,11 @@ fn read(
     let doc_bytes = (kind == Office::Doc).then(|| package.file.clone());
     let xls_bytes =
         (kind == Office::Xls && session.options.include_workflows).then(|| package.file.clone());
+    let plotted = records.as_ref().is_some_and(|records| {
+        let mut sheets = 0..records.sheets.len();
+        sheets.any(|index| records.plotted(index).next().is_some())
+    });
+    let plotted = plotted.then(|| package.file.clone());
     let mut fixed = names::Fixed::default();
     let name = out.doc.metadata.filename.clone();
     let name = name.as_str();
@@ -811,7 +816,9 @@ fn read(
     };
     let mut sheets = records
         .zip((document.as_ref()).and_then(|document| document.one().as_xls()))
-        .map(|(records, book)| crate::xls::Sheets::new(out, records, book, &mut ir.sections));
+        .map(|(records, book)| {
+            crate::xls::Sheets::new(out, records, book, plotted, &mut ir.sections)
+        });
     // The shared reader reports damage it read around only in its metadata.
     for warning in &ir.metadata.warnings {
         out.warn(warning.clone());
@@ -1006,6 +1013,7 @@ fn read(
         }
         if let Some(sheets) = &mut sheets {
             sheets.shapes(out, index)?;
+            sheets.charts(out, index)?;
             sheets.notes(out, index, session.notes.as_mut());
         }
         margins.end(out, session, &mut writer)?;

@@ -2414,6 +2414,7 @@ impl<'a> Writer<'a> {
             }
             store(out, stored);
             name(out, self.band, region, names);
+            doctwill_renderers::part_titles(out);
         }
         Ok(())
     }

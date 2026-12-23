@@ -216,6 +216,7 @@ impl StandIns {
                 .map(|mut chart| {
                     if out.doc.metadata.format == Format::Pptx {
                         chart.slide_part = Some(name.to_owned());
+                        chart.blocks_told = true;
                     }
                     skipped.append(&mut chart.skipped);
                     self.charts.push(chart);

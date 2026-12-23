@@ -96,7 +96,7 @@ class DocumentGraph:
     warnings: list[str] = field(default_factory=list)
     version: int = 1
     # No fields: the native document, which cuts its own tables, and the ID of each of its blocks here. For PDF and
-    # Word also the block of each ID; there each title above the rows of a table has a line of its own.
+    # Word also the block of each ID.
     _native = None
     _ids = None
     _numbers = None
@@ -332,6 +332,7 @@ class DocumentGraph:
                     chunks.append(chunk)
 
         from . import _records
+        from ._chart_parts import cut as cut_chart
         from ._units import UNIT
 
         # The heading path of each parent, as far as it fits: the blocks of a section share it.
@@ -465,10 +466,6 @@ class DocumentGraph:
                 names = naming.get(b.id)
                 parts = self._cut_table(b, heading, lookup, max_size, measure, title, names, numbers)
                 shown = parts[0].block_ids[1:] if parts else []
-                if heading.split("\n", 1)[0] in self._headings:
-                    # A caption can stand behind the heading, on its line.
-                    first = (part.text.split("\n", 1)[0] for part in parts)
-                    self._headings.update(line for line in first if line.startswith("#"))
                 while chunks and chunks[-1].block_ids == shown:
                     chunks.pop()
                 parts[:0] = [
@@ -508,6 +505,11 @@ class DocumentGraph:
             text = b.line
             if text != b.text:
                 self._headings.add(text.split("\n", 1)[0])
+            if b.kind == "chart" and measure(f"{heading}\n{text}") > max_size:
+                flush()
+                for part in cut_chart(text, heading, max_size, measure):
+                    chunks.append(LayoutChunk(part, [b.id], [b.source], b.parent, len(chunks)))
+                continue
             # Keep merged ranges whole even where they span many visual rows.
             rows = text.splitlines() if b.kind == "table" else ()
             if b.kind == "table":
@@ -675,12 +677,11 @@ class DocumentGraph:
         holds the blocks of the caption, and `names` is the ID of the part that names the columns of a later part.
         `numbers` has the number of each block in the native document."""
         count = None if getattr(measure, "_byte_bound", False) else measure
-        native, index, ids, beside = self._native, b.source.get("table_index"), self._ids, {}
+        native, index, ids = self._native, b.source.get("table_index"), self._ids
+        numbers = self._numbers or numbers or {}
+        beside = {"lines": True, "caption": [numbers[t.id] for t in title if t.id in numbers] or None}
         if self._numbers is not None:
-            names = names and self._table(lookup[names])["headers"]
-            beside = {"lines": True, "names": names}
-        if title and index is not None:
-            beside |= {"lines": True, "caption": [numbers[t.id] for t in title]}
+            beside["names"] = names and self._table(lookup[names])["headers"]
         if index is None:
             from ._native import _page_table
 
@@ -882,7 +883,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
-    from ._slide_blocks import aside
+    from ._slide_blocks import aside, whole_charts
     from .structure import Lines, is_entry
 
     try:
@@ -896,7 +897,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     # A table is known by the block that it begins with.
     records = {table["start_block"]: n for n, table in enumerate(graph._tables)}
     table_ids = {}
-    blocks = doc._compat_blocks(plain=True)
+    blocks = whole_charts(doc._compat_blocks(plain=True), meta)
     if away := aside(meta):
         blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)
