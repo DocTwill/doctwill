@@ -835,7 +835,7 @@ pub(crate) fn cff_table(font_data: &[u8]) -> Option<&[u8]> {
 
 /// The operators of a DICT, each with the numbers before it. An operator of
 /// two bytes, 12 and another one, is 0x0c00 and more.
-fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
+pub(super) fn dict_entries(dict: &[u8]) -> Option<Vec<(u16, Vec<i32>)>> {
     let (mut pos, mut numbers, mut entries) = (0, Vec::new(), Vec::new());
     while let Some(&byte) = dict.get(pos) {
         if byte > 21 {
@@ -1377,6 +1377,9 @@ fn resolve_glyph_name<'a>(sid: u16, string_index: &'a [&'a [u8]]) -> Option<Stri
 
 /// Extract the CFF table from an OpenType (sfnt) wrapper.
 /// Returns the CFF data slice if found, or None if the data isn't an sfnt container.
+///
+/// Modified by DocTwill: also None for a TrueType program with outlines of its own,
+/// which are the ones that viewers draw.
 fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
     if data.len() < 12 {
         return None;
@@ -1387,11 +1390,12 @@ fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let mut found = None;
     // Table directory starts at offset 12
     let mut pos = 12;
     for _ in 0..num_tables {
         if pos + 16 > data.len() {
-            return None;
+            return found;
         }
         let tag = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
         let offset =
@@ -1403,13 +1407,16 @@ fn extract_cff_from_opentype(data: &[u8]) -> Option<&[u8]> {
             data[pos + 14],
             data[pos + 15],
         ]) as usize;
+        if tag == u32::from_be_bytes(*b"glyf") && magic == 0x00010000 {
+            return None;
+        }
         // CFF tag = 0x43464620 ("CFF ")
         if tag == 0x43464620 && offset + length <= data.len() {
-            return Some(&data[offset..offset + length]);
+            found = found.or(Some(&data[offset..offset + length]));
         }
         pos += 16;
     }
-    None
+    found
 }
 
 /// Extract the built-in encoding from a CFF font program.

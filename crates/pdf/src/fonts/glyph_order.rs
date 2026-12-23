@@ -120,11 +120,23 @@ impl Reading {
             likeness: self.likeness,
         };
         let is_low = |(_, c): &(u16, char)| *c < 'A';
-        let (mut low, mut text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
+        let is_spare = |(_, c): &(u16, char)| matches!(c, '['..='`' | '{'..='~');
+        let (mut low, text): (Vec<_>, Vec<_>) = self.text.into_iter().partition(is_low);
         let (low_misfits, misfits): (Vec<_>, Vec<_>) = self.misfits.into_iter().partition(is_low);
         low.extend(low_misfits);
+        let (spare, mut text): (Vec<_>, Vec<_>) = text.into_iter().partition(is_spare);
+        let (spare_misfits, misfits): (Vec<_>, Vec<_>) = misfits.into_iter().partition(is_spare);
         if is_sure {
             text.extend(misfits);
+        }
+        // An alphabet with more letters than the English one has them in the places
+        // of these signs, as in the national forms of ISO 646. A letter can have the
+        // edges of the sign, so most of them must fit.
+        if spare_misfits.len() < spare.len() {
+            text.extend(spare);
+            if is_sure {
+                text.extend(spare_misfits);
+            }
         }
         let guesses: HashMap<u16, char> = low.into_iter().collect();
         let low = glyphs
@@ -282,18 +294,23 @@ fn are_unicode(glyphs: &[Shown]) -> bool {
 }
 
 impl FontInfo {
+    /// The CID or the byte that a code stands for.
+    pub(super) fn key_of(&self, code: u32, width: usize) -> Option<u16> {
+        let key = u16::try_from(code).ok()?;
+        match (&self.code_to_cid, self.subtype == "Type0") {
+            (Some(encoding), true) => encoding.cid_for_width(key, width),
+            (None, true) if !matches!(self.encoding, Encoding::Identity) => None,
+            _ => Some(key),
+        }
+    }
+
     /// The text of a glyph by its place in a proven order. For use only after
     /// the usual ways and the proof of a blank have failed.
     pub(super) fn text_by_order(&self, code: u32, width: usize) -> Option<String> {
         if self.tex_slots.is_some() {
             return None;
         }
-        let key = u16::try_from(code).ok()?;
-        let key = match (&self.code_to_cid, self.subtype == "Type0") {
-            (Some(encoding), true) => encoding.cid_for_width(key, width)?,
-            (None, true) if !matches!(self.encoding, Encoding::Identity) => return None,
-            _ => key,
-        };
+        let key = self.key_of(code, width)?;
         let order = self.glyph_order.get_or_init(|| GlyphOrder::new(self));
         let order = order.as_ref()?;
         if order.blank == Some(key) {

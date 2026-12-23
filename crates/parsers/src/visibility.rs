@@ -1,17 +1,17 @@
 //! Calamine exposes cell values but not hidden row and column flags.
 //! Resolve worksheet parts by relationship id, then stream the visibility attributes.
+use crate::tree::Node;
 use crate::{
     bands::{DIGIT, LINE, MAX_COLUMNS},
     spreadsheet::{area, position},
     usual::{self, Group, Kind, Miss, Window},
 };
 use calamine::Dimensions;
-use doctwill_core::{Builder, Result, invalid, scripts::Script};
+use doctwill_core::{Builder, Document, Result, invalid, scripts::Script};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use roxmltree::Node;
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, Cursor, Read, Seek},
@@ -931,13 +931,15 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 continue;
             }
             Event::Eof => break,
-            Event::PI(ref mark) if let Some(next) = crate::long_sheets::end(mark) => {
-                let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
-                // Behind the end there can be rows that belong above it, so no row is told then.
-                hidden.end = Some(if hidden.disordered { 0 } else { end });
-                continue;
-            }
             event => {
+                if let Event::PI(mark) = &event
+                    && let Some(next) = crate::long_sheets::end(mark)
+                {
+                    let end = next.parse().map_or(row, |next: u32| next.max(1) - 1);
+                    // Behind the end there can be rows that belong above it, so no row is told then.
+                    hidden.end = Some(if hidden.disordered { 0 } else { end });
+                    continue;
+                }
                 if rich.in_text {
                     rich.content(&event);
                 }
@@ -1207,6 +1209,8 @@ pub(super) struct WorksheetIndex {
     pub shared_part: Option<String>,
     /// Visible sheets whose complete stream did not match the directory.
     pub damaged: Vec<String>,
+    /// Visible sheets whose cells are those of one before them.
+    pub again: Vec<String>,
     pub repaired: Option<Vec<u8>>,
     /// Whether workbook sheet visibility flags or worksheet dimensions were normalized.
     pub metadata_repaired: bool,
@@ -1220,13 +1224,18 @@ pub(super) struct WorksheetIndex {
 
 /// Count content that the file hides and the reader leaves out, in the
 /// metadata field `hidden_content`, by kind: sheets, rows, columns, cells,
-/// formulas, slides, shapes, tables or text. It holds counts only, never a
-/// name or a value of what is hidden, and it is absent when nothing is.
+/// formulas, slides, shapes, tables, text or characters. It holds counts only,
+/// never a name or a value of what is hidden, and it is absent when nothing is.
 pub(crate) fn left_out(out: &mut Builder, kind: &str, count: usize) {
+    withheld(&mut out.doc, kind, count);
+}
+
+/// The same for a document that is written already.
+pub(crate) fn withheld(doc: &mut Document, kind: &str, count: usize) {
     if count == 0 {
         return;
     }
-    let fields = &mut out.doc.metadata.fields;
+    let fields = &mut doc.metadata.fields;
     let field = fields
         .entry("hidden_content".to_owned())
         .or_insert_with(|| serde_json::Value::Object(Default::default()));
@@ -1280,6 +1289,9 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
     let (mut hidden, mut kept, mut guessed) = (0, 0, false);
     let mut names = HashSet::new();
     let mut twice = HashSet::new();
+    // A part is one sheet, however many entries name it. A small file could name a large one so often
+    // that nobody could wait for the end.
+    let (mut read, mut again) = (HashSet::new(), Vec::new());
     for sheet in doc.descendants().filter(|n| n.tag_name().name() == "sheet") {
         if let Some(name) = sheet.attribute("name")
             && !names.insert(name)
@@ -1315,6 +1327,10 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
             Some(full) => full.to_owned(),
             None => format!("xl/{}", path.trim_start_matches("./")),
         };
+        if !read.insert(part.to_ascii_lowercase()) {
+            again.push(name.to_owned());
+            continue;
+        }
         // ZIP checks the CRC on the read after the last byte. A Take of
         // exactly the declared length reports EOF without that final read,
         // letting a corrupt but syntactically valid number reach the reader.
@@ -1437,6 +1453,7 @@ pub(super) fn index<R: Read + Seek>(mut archive: ZipArchive<R>) -> Result<Worksh
         sheets: result,
         shared_part,
         damaged,
+        again,
         repaired,
         metadata_repaired,
         hidden,
@@ -1925,7 +1942,7 @@ mod tests {
                 true,
             ),
         ] {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let (objects, clear) = Objects::of(doc.root_element());
             let hidden = Hidden {
                 objects,
@@ -1942,7 +1959,7 @@ mod tests {
     #[test]
     fn a_shape_is_hidden_by_its_properties_its_style_or_its_group() {
         let hidden = |xml: &str| {
-            let doc = roxmltree::Document::parse(xml).unwrap();
+            let doc = crate::tree::Document::parse(xml).unwrap();
             let shape = doc.descendants().find(|n| n.has_tag_name("here"));
             hides(shape.unwrap())
         };

@@ -9,7 +9,11 @@ use crate::{
     spreadsheet::address,
     threads::{self, Crew},
 };
-use doctwill_core::{scripts, shorter_names, sought_names};
+use doctwill_core::{
+    scripts, shorter_names,
+    silent::{clear_around, clear_in, clear_json, without_forms},
+    sought_names,
+};
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -131,6 +135,39 @@ fn tells(text: &str, over: &str) -> bool {
 }
 
 impl Packet {
+    /// Leaves out the signs that no viewer shows, and says how many the passage had. The cells have
+    /// lost theirs before.
+    pub(super) fn clear(&mut self) -> usize {
+        let units = self.units.iter_mut().map(|unit| &mut unit.span);
+        let places = units.flat_map(|span| [&mut span.start, &mut span.end]);
+        let count = clear_around(&mut self.text, places);
+        let mut again = 0;
+        for unit in &mut self.units {
+            again += clear_in(&mut unit.text) + clear_in(&mut unit.names);
+            if let Cow::Owned(words) = without_forms(&unit.text) {
+                unit.text = words;
+            }
+        }
+        let lists = self.context.iter_mut().chain(&mut self.names);
+        let single = [&mut self.index, &mut self.sheet, &mut self.part]
+            .into_iter()
+            .flatten();
+        again += lists.chain(single).map(clear_in).sum::<usize>();
+        let values = self.evidence.iter_mut().chain(&mut self.nodes);
+        let values = values
+            .chain(self.data.values_mut())
+            .chain(&mut self.program);
+        again += values.map(clear_json).sum::<usize>();
+        let words = self.index.as_deref().unwrap_or(&self.text);
+        if let Cow::Owned(words) = without_forms(words) {
+            self.index = Some(words);
+        }
+        match count {
+            0 => again,
+            _ => count,
+        }
+    }
+
     /// A text of this packet below another one of its sheet: without the name of the sheet, and
     /// without its title `over` if the other one shows it.
     fn rest<'t>(&self, text: &'t str, over: &str) -> Cow<'t, str> {
@@ -281,19 +318,6 @@ fn outside(text: &str, end: usize) -> usize {
     match scripts::border(text, end) {
         0 => end,
         border => border,
-    }
-}
-
-/// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
-fn searched(packet: &mut Packet) {
-    let index = scripts::typed_of(packet.index.as_deref().unwrap_or(&packet.text));
-    if let Cow::Owned(index) = index {
-        packet.index = Some(index);
-    }
-    for unit in &mut packet.units {
-        if let Cow::Owned(text) = scripts::typed_of(&unit.text) {
-            unit.text = text;
-        }
     }
 }
 
@@ -1030,8 +1054,38 @@ impl<'m> Maker<'m> {
             }
             packet.units = units;
         }
-        if self.tagged {
-            packets.iter_mut().for_each(searched);
+        packets.iter_mut().for_each(|packet| self.searched(packet));
+    }
+
+    /// Raised and lowered text in the words to search for: `m2` and `10^3`, as people type them.
+    fn searched(&self, packet: &mut Packet) {
+        let typed = |text: &str, limit: usize| {
+            if !self.tagged && !scripts::signed(text) {
+                return None;
+            }
+            let Cow::Owned(typed) = scripts::typed_of(text) else {
+                return None;
+            };
+            let fits = |text: &str| self.within(text, limit);
+            if fits(&typed) {
+                return Some(typed);
+            }
+            // `10^2` and `m2` can take more room than `10²` and `㎡`, but never more than a tag.
+            let read = |text: &str| scripts::typed_of(text).into_owned();
+            let view = |first| scripts::partly(text, first, read);
+            scripts::fitted(scripts::costs(text), view, fits).or_else(|| {
+                match scripts::untagged(text) {
+                    Cow::Borrowed(_) => None,
+                    Cow::Owned(marks) => Some(scripts::typed(&marks).into_owned()),
+                }
+            })
+        };
+        let index = typed(packet.index.as_deref().unwrap_or(&packet.text), self.size);
+        packet.index = index.or(packet.index.take());
+        for unit in &mut packet.units {
+            if let Some(text) = typed(&unit.text, PROMISED.min(self.size)) {
+                unit.text = text;
+            }
         }
     }
 

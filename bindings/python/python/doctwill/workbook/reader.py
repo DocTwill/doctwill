@@ -6,10 +6,8 @@ from __future__ import annotations
 import datetime
 import io
 import os
-import re
 import shutil
 import tempfile
-import zlib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import replace
@@ -55,14 +53,14 @@ Source = Union[str, "os.PathLike[str]", IO[bytes], bytes]
 _FORMATS = {".xlsx": "xlsx", ".xlsm": "xlsm", ".xls": "xls", ".csv": "csv", ".tsv": "tsv"}
 # Templates and add-ins are workbooks with another ending.
 _FORMATS |= {".xltx": "xlsx", ".xltm": "xlsm", ".xlam": "xlsm", ".xlt": "xls", ".xla": "xls"}
+# The files of other spreadsheet programs.
+_FORMATS |= {".slk": "slk", ".sylk": "slk", ".dif": "dif", ".gnumeric": "gnumeric"}
 _ZIP, _OLE2 = b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-# What else a file with the name of a workbook can be: text in fields, and markup with tables in it.
-_FIELDS, _MARKUP = ("csv", "tsv", "txt", "md"), ("html", "eml", "xml")
+# What else a file with the name of a workbook can be: text in fields, markup with tables in it, and the files of
+# other spreadsheet programs.
+_FIELDS, _MARKUP = ("csv", "tsv", "txt", "md"), ("html", "eml", "xml", "slk", "dif", "gnumeric")
 _SHEETS_2003 = b"urn:schemas-microsoft-com:office:spreadsheet"
 _HEAD = 64 << 10  # bytes that tell the format
-# Files of other spreadsheet programs that look like text in fields. "ID;P" alone can begin a table of IDs and prices.
-_SYLK = re.compile(rb"[\r\n](?:C;(?:[XY]\d{1,5};){1,2}K|B;[XY]\d{1,5};[XY]\d{1,5})")
-_DIF = re.compile(rb'TABLE(?:\r\n?|\n)0,1(?:\r\n?|\n)"')
 _ENCRYPTED = "EncryptedPackage".encode("utf-16-le")
 _MAX_SAMPLES = 1_000  # formulas without a stored value listed per sheet
 _MAX_FORMULA = 8_192  # characters, Excel's own limit
@@ -82,9 +80,10 @@ def read_workbook(
     Args:
         source: a path, a binary file object (seekable or not) or the file's bytes. Formats: ``.xlsx``,
             ``.xlsm``, ``.xls`` (Excel 2 to 2003), their templates and add-ins (``.xltx``, ``.xltm``,
-            ``.xlam``, ``.xlt``, ``.xla``), ``.csv`` and ``.tsv``. The content decides, not the extension:
-            a web page, a web archive, Excel 2003 XML or plain text named ``.xls`` is read as what it is,
-            and :attr:`Workbook.format` tells it. Only text named ``.csv`` or ``.tsv`` is always read as such.
+            ``.xlam``, ``.xlt``, ``.xla``), ``.slk``, ``.dif``, ``.gnumeric``, ``.csv`` and ``.tsv``. The content
+            decides, not the extension: a web page, a web archive, Excel 2003 XML or plain text named ``.xls``
+            is read as what it is, and :attr:`Workbook.format` tells it. Only text named ``.csv`` or ``.tsv``
+            is always read as such.
         limits: bounds on the work the file may cause (:class:`WorkbookLimits`; its defaults when None).
         include_formulas: expose worksheet formulas by cell address, including cached ones.
         filename: the file's name, when ``source`` is a stream or bytes.
@@ -226,7 +225,8 @@ def _open(source: Source, filename: str | None, limits: WorkbookLimits, closers:
         fmt = _FORMATS.get(name.suffix.lower())
         if fmt is None:
             raise UnsupportedFormatError(
-                f"read_workbook() reads .xlsx, .xlsm and .xls files, their templates and add-ins, .csv and .tsv files, "
+                f"read_workbook() reads .xlsx, .xlsm and .xls files, their templates and add-ins, .slk, .dif, .gnumeric, "
+                f".csv and .tsv files, "
                 f"not {name.suffix or 'files without an extension'}"
             )
         stream = open(path, "rb")  # noqa: SIM115 - owned by the workbook until close()
@@ -291,26 +291,8 @@ def _signed(stream, head: bytes, fmt: str | None) -> str | None:
 
 
 def _markup(found: str, head: bytes) -> bool:
-    """Whether this is markup that can hold tables. Of XML only the one of Excel 2003 does."""
+    """Whether this is text that holds a workbook. Of XML only the one of Excel 2003 does."""
     return found in _MARKUP and (found != "xml" or _SHEETS_2003 in head.replace(b"\0", b""))
-
-
-def _refuse_codes(head: bytes, name: str) -> None:
-    """Refuse the file of another spreadsheet program whose lines hold codes, before they pass for values."""
-    kind = None
-    if head.startswith(b"ID;P") and _SYLK.search(head):
-        kind = "a SYLK file"
-    elif _DIF.match(head):
-        kind = "a DIF file"
-    elif head.startswith(b"\x1f\x8b"):
-        with suppress(zlib.error):
-            if b"gnumeric.org/" in zlib.decompressobj(31).decompress(head, 1 << 10):
-                kind = "a Gnumeric workbook"
-    if kind:
-        raise InvalidWorkbookError(
-            f"{name} is {kind}, which DocTwill does not read. For a file named .xls, "
-            'xls_engine="libreoffice" converts it'
-        )
 
 
 def _sniff(stream) -> str:
@@ -320,7 +302,6 @@ def _sniff(stream) -> str:
     head = _head(stream)
     if signed := _signed(stream, head, None):
         return signed
-    _refuse_codes(head, "the file")
     with suppress(DocumentError, UnsupportedFormatError):
         found, _ = route("", head)
         if found == "xls" or _markup(found, head):
@@ -339,7 +320,6 @@ def _checked(stream, fmt: str, name: Path, converted: bool) -> str:
         return signed
     if fmt in ("csv", "tsv") or converted and fmt == "xls":
         return fmt
-    _refuse_codes(head, name.name)
     try:
         found, notice = route(name.name, head)
     except (DocumentError, UnsupportedFormatError) as exc:

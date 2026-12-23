@@ -14,7 +14,7 @@ use std::{collections::HashSet, ops::Range, sync::LazyLock};
 
 // How far the last row may stand from the place where a field which covers
 // several rows expects it.
-const NEAR: f32 = 0.55;
+pub(super) const NEAR: f32 = 0.55;
 /// How far the signs of one column can stand from each other, in ems.
 const EVEN: f32 = 0.3;
 
@@ -1039,7 +1039,9 @@ const LINE: usize = 24;
 
 /// Whether the texts of many rows go on below the first field, as those of paragraphs with a number or a
 /// name in front do. In a table a text goes on in its own column. A line that begins with a capital says
-/// less than one in small letters: it can be the title of the rows below.
+/// less than one in small letters: it can be the title of the rows below. The number or the name is short.
+/// Two columns of prose have a line of text on each side, and where its blanks are stretched, a row of
+/// theirs is one field over both.
 fn paragraphs(rows: &[Row]) -> bool {
     let right = rows
         .iter()
@@ -1052,6 +1054,10 @@ fn paragraphs(rows: &[Row]) -> bool {
             continue;
         };
         if next.x0 >= first.x0 + first.em() || next.x1 <= second.x0 + second.em() {
+            continue;
+        }
+        let long = |l: &Piece| l.text().trim().chars().nth(LINE - 1).is_some();
+        if first.lines.iter().any(long) || 2. * (first.x1 - first.x0) > second.x1 - second.x0 {
             continue;
         }
         let Some(last) = ending(&w[0]) else {
@@ -1228,7 +1234,8 @@ pub(super) fn shares(row: &Row, others: &[Row]) -> bool {
 
 /// The last row which a field at the middle of several rows covers is as far
 /// below it as the first one is above. Its column is empty up to there. The
-/// page can end before that row.
+/// page can end before that row. The rest of the first row can be painted
+/// between the field and the next row, which begins at the left of the field.
 pub(super) fn covers<'a: 'b, 'b>(
     first: &Band,
     field: &Band,
@@ -1239,15 +1246,23 @@ pub(super) fn covers<'a: 'b, 'b>(
     if first.top - field.top < 0.4 * em {
         return false;
     }
-    let (mut last, mut pitch) = (first.top, 0f32);
+    let (mut last, mut pitch, mut rest) = (first.top, 0f32, false);
     for l in below
         .take(200)
         .flat_map(|r| &r.cells)
         .flat_map(|c| &c.lines)
     {
         if l.y > first.top - 0.4 * em {
+            if l.y < first.top + 0.4 * em && l.x0 >= field.x1 {
+                rest = true;
+                continue;
+            }
             break;
         }
+        if rest && l.x0 >= field.x1 {
+            return false;
+        }
+        rest = false;
         if l.y < foot - NEAR * em {
             return pitch > 0. && last - l.y > 1.4 * pitch;
         }
@@ -1310,7 +1325,7 @@ fn signed(text: &str) -> bool {
 
 /// Whether a text is one amount, with or without the sign of a currency. A dash behind a number
 /// begins a range.
-fn amount(text: &str) -> bool {
+pub(super) fn amount(text: &str) -> bool {
     let sign = |c: char| c == ' ' || is_currency(c.encode_utf8(&mut [0; 4]));
     let text = text.trim_matches(sign);
     match Shown::of(text) {
@@ -1637,6 +1652,45 @@ mod tests {
             &[("Whole", 72.), ("The region", 290.)],
         ];
         assert_eq!(table(&parts).len(), 4);
+    }
+
+    #[test]
+    fn rows_over_two_columns_of_prose_are_neither_a_column_nor_paragraphs_with_a_name_in_front() {
+        // The blanks of every other line are stretched, so that the white between the columns is none
+        // between fields. Its opening mark is painted by itself and tells nothing of the words behind it.
+        let parted = [
+            [
+                "the dancers of the company rehearse in a",
+                "hall above the harbour, and their guests",
+            ],
+            [
+                "which the choreographer has known since",
+                "over the floor and turns with the music",
+            ],
+            [
+                "first evening was shown to all who had",
+                "and there is no light. The next day they",
+            ],
+            [
+                "spoke for a while. The music came from",
+                "first, then faster, until each step is",
+            ],
+        ];
+        let over = [
+            "small town where the river is wide and slow, watch them from the stairs. A lamp hangs",
+            "her childhood. She tells how a film of the until the last of them has left the stage",
+            "helped to build the stage, and how nobody begin again with the first scene, slowly at",
+        ];
+        let mut lines: Vec<Vec<(&str, f32)>> = Vec::new();
+        for (n, [left, right]) in parted.into_iter().enumerate() {
+            lines.push(vec![(left, 72.), (right, 290.)]);
+            lines.extend(
+                over.get(n)
+                    .map(|over| vec![("\u{201e}", 72.), (*over, 77.)]),
+            );
+        }
+        let lines: Vec<&[(&str, f32)]> = lines.iter().map(|line| &line[..]).collect();
+        assert_eq!(table(&lines).len(), lines.len());
     }
 
     #[test]

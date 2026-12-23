@@ -8,13 +8,13 @@
 use super::{
     super::bands::{self, Names},
     model::{Book, Cell, Kind, Look, Sheet},
-    regions::{Part, SPACER, parts},
+    regions::{Part, SPACER, above_names, groups_names, heads, is_counted_title, parts},
     rows::clip,
 };
 use crate::folders;
 use calamine::Dimensions;
 use doctwill_core::{Merge, Shown, scripts};
-use doctwill_renderers::{Beside, Header, counts_item, names_beside};
+use doctwill_renderers::{Beside, Header, counts_item, fields_beside, names_beside, numbers_above};
 use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 /// Rows to look at when the first ones and the typical ones are compared.
@@ -90,6 +90,8 @@ pub(crate) struct Table<'a> {
     pub titles: Vec<&'a Cell>,
     /// The title of the sheet, where it stands above this table too and other tables between them.
     pub over: Vec<&'a Cell>,
+    /// How many cells at the start of the header are titles as well and name no column.
+    fields: usize,
     /// Positions in `lines`.
     pub header: Range<usize>,
     /// The lines of the header of a table further up, where only that one names these columns.
@@ -523,7 +525,7 @@ impl<'a> Reader<'a, '_> {
         let titles = part.titles.clone();
         let (mut table, names) = self.table(part, merges);
         let mut header = table.header.clone().skip(1);
-        let gap = header.rfind(|&i| parted(&table, i));
+        let gap = header.rfind(|&i| self.is_parted(&table, i));
         let Some(at) = names.or(gap) else {
             return vec![table];
         };
@@ -571,6 +573,7 @@ impl<'a> Reader<'a, '_> {
             merges,
             titles: part.titles,
             over: Vec::new(),
+            fields: 0,
             header: 0..0,
             above: Vec::new(),
             names: Vec::new(),
@@ -652,6 +655,10 @@ impl<'a> Reader<'a, '_> {
                         && next.is_some_and(|next| next.cells.len() > 2 && header_like(next))
                         && !next.is_some_and(|next| self.names_with(table, line, next))
                         && !self.tied(table, top, top, top + 1)
+                        || next.is_some_and(|next| {
+                            next.at == line.at + 1
+                                && is_counted_title(self.sheet, line, next, top == 0)
+                        })
                 }
                 _ => false,
             };
@@ -731,6 +738,13 @@ impl<'a> Reader<'a, '_> {
         };
         let titles = lines[..count].iter().flat_map(|line| line.cells);
         table.titles.extend(titles);
+        // A form can have a field beside the groups of columns.
+        if end > first + 1 {
+            let line = heads(self.sheet, &lines[first], lines[first + 1].row);
+            table.fields = fields_beside(&line);
+            let fields = lines[first].cells[..table.fields].iter();
+            table.titles.extend(fields);
+        }
         table.body = names.end;
         table.header = names;
         below
@@ -979,8 +993,11 @@ impl<'a> Reader<'a, '_> {
         let (_, rows) = header.read(&merges, 0, None);
         let names = first + rows.first()? - 1..first + rows.last()?;
         let values = |at: usize| {
-            let amounts = amounts(self.sheet, table.lines[at].cells);
-            self.answers(&table.lines[at]) || are_values(self.sheet, &table.lines, at, &amounts)
+            let (line, next) = (&table.lines[at], at + 1);
+            let amounts = amounts(self.sheet, line.cells);
+            // A field of a form can stand beside groups of columns.
+            let groups = || next < names.end && above_names(self.sheet, &table.lines[..=next]);
+            self.answers(line) && !groups() || are_values(self.sheet, &table.lines, at, &amounts)
         };
         if names.end == table.lines.len() || names.clone().any(values) {
             return None;
@@ -1192,7 +1209,22 @@ impl<'a> Reader<'a, '_> {
             && 2 * numbers.len() >= line.cells.len()
             && 2 * steps < numbers.len()
             && among_values(lines, at, &numbers, number);
-        if !header_like(line) || values || parted(table, at) {
+        // The numbers of the columns can stand between their groups and the names that divide these.
+        let numbers = |at: usize| {
+            let next = lines.get(at + 1).filter(|next| next.at == lines[at].at + 1);
+            at > first
+                && !parted(table, at)
+                && next.is_some_and(|next| {
+                    let above = heads(self.sheet, &lines[at - 1], lines[at].row);
+                    let line = heads(self.sheet, &lines[at], next.row);
+                    let names = heads(self.sheet, next, next.row + 1);
+                    above.len() > 1 && numbers_above(&above, &line, &names)
+                })
+        };
+        if numbers(at) || header_like(line) && numbers(at - 1) {
+            return true;
+        }
+        if !header_like(line) || values || self.is_parted(table, at) {
             return false;
         }
         if self.tied(table, first, at - 1, at) {
@@ -1252,6 +1284,12 @@ impl<'a> Reader<'a, '_> {
                 .count()
                 * 2
                 > line.cells.len()
+    }
+
+    /// Whether an empty row parts a line from the one above it, which holds no groups of its names.
+    fn is_parted(&self, table: &Table<'_>, at: usize) -> bool {
+        let groups = |at: usize| groups_names(self.sheet, &table.lines[at - 1], &table.lines[at]);
+        parted(table, at) && !groups(at)
     }
 
     /// Whether a line has a label with a colon beside a cell without one, as the lines of a form do.
@@ -1480,7 +1518,11 @@ impl<'a> Reader<'a, '_> {
             let spreads = apart && depth < last && repeat(&header[depth + 1..]);
             let spreads = |column| spreads && cell_at(&header[last], column).is_some();
             let mut carried: Option<&Cell> = None;
-            for (position, &column) in table.columns.iter().enumerate() {
+            let fields = &line.cells[..if depth == 0 { table.fields } else { 0 }];
+            let from = fields
+                .last()
+                .map_or(0, |cell| table.position(cell.column + 1));
+            for (position, &column) in table.columns.iter().enumerate().skip(from) {
                 let cell = cell_at(line, column);
                 let over = merged(table, line.row, column);
                 if cell.is_some() {

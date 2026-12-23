@@ -136,11 +136,13 @@ pub(crate) fn beside([left, top, right, bottom]: [f64; 4], [width, height]: [f64
 
 /// The order of reading of the shapes of a slide of this `size`, if their places contradict the one in
 /// which they are listed, a group before its members. `single` tells what a shape is that is no group, by
-/// its frame, and `letters` where its letters stand, if that is not its whole frame.
+/// its frame, and `letters` where its letters stand, if that is not its whole frame. `heads` are shapes that
+/// are headings, each with the shape below it that it names: both are read as one thing.
 pub(crate) fn order(
     nodes: &[Node],
     size: [f64; 2],
     side: Side,
+    heads: &[(usize, usize)],
     mut single: impl FnMut(usize) -> Option<Thing>,
     mut letters: impl FnMut(usize) -> Option<[f64; 4]>,
 ) -> Option<Order> {
@@ -169,16 +171,19 @@ pub(crate) fn order(
             order.entry(node.owner).or_default().push(at);
         }
     }
+    let behind = behind(nodes, &things, heads);
+    let moved = behind.follow(&mut order);
     let on = |things: &[Option<Thing>], members: &[usize]| -> Vec<Thing> {
         members.iter().filter_map(|&at| things[at]).collect()
     };
-    let mut ask = |members| frames(&on(&things, members), size, &mut work);
+    let joined = behind.join(&things);
+    let mut ask = |members| frames(&on(&joined, members), size, &mut work);
     let mut listed: Vec<_> = (order.iter())
         .map(|(key, members)| (*key, ask(members)))
         .filter(|(_, frames)| *frames != Frames::Agree)
         .collect();
     if listed.is_empty() {
-        return None;
+        return moved.then_some(order);
     }
     things = together(nodes, |at| {
         let thing = things[at]?;
@@ -190,11 +195,12 @@ pub(crate) fn order(
             ..thing
         })
     });
+    things = behind.join(&things);
     listed.retain(|(key, frames)| {
         *frames == Frames::Contradict || wrong(&on(&things, &order[key]), size, &mut work)
     });
     if listed.is_empty() {
-        return None;
+        return moved.then_some(order);
     }
     for (key, _) in listed {
         let members = order.get_mut(&key)?;
@@ -213,6 +219,80 @@ pub(crate) fn order(
         (read.into_iter()).for_each(|at| members.append(&mut runs[at + 1]));
     }
     Some(order)
+}
+
+/// What is read behind each heading: the text that it names, and what that names if it is a heading too.
+struct Behind(BTreeMap<usize, Vec<usize>>);
+
+fn behind(nodes: &[Node], things: &[Option<Thing>], heads: &[(usize, usize)]) -> Behind {
+    // A group with one thing that says something stands for it.
+    let mut says = vec![0; nodes.len()];
+    for (node, thing) in nodes.iter().zip(things) {
+        if let (Some(owner), Some(thing)) = (node.owner, thing) {
+            says[owner] += usize::from(thing.words || thing.picture);
+        }
+    }
+    let up = |at: usize| {
+        let owner = |at: &usize| nodes[*at].owner.filter(|&owner| says[owner] == 1);
+        std::iter::successors(Some(at), owner)
+    };
+    let pair = |&(head, text): &(usize, usize)| {
+        let texts: BTreeMap<_, _> = up(text).map(|text| (nodes[text].owner, text)).collect();
+        up(head)
+            .find_map(|head| Some((head, *texts.get(&nodes[head].owner)?)))
+            .filter(|(head, text)| things[*head].is_some() && things[*text].is_some())
+    };
+    let named: BTreeMap<usize, usize> = heads.iter().filter_map(pair).collect();
+    let texts: BTreeSet<&usize> = named.values().collect();
+    let first = named.keys().filter(|head| !texts.contains(head));
+    let all = |head: &usize| {
+        let texts = std::iter::successors(named.get(head), |text| named.get(text));
+        (*head, texts.copied().collect())
+    };
+    Behind(first.map(all).collect())
+}
+
+impl Behind {
+    /// Put each text behind its heading, and say whether that moves one.
+    fn follow(&self, order: &mut Order) -> bool {
+        let texts: BTreeSet<usize> = self.0.values().flatten().copied().collect();
+        let mut moved = false;
+        for members in order.values_mut().filter(|_| !texts.is_empty()) {
+            let own = members.iter().filter(|at| !texts.contains(at));
+            let next = own.flat_map(|at| {
+                let behind = self.0.get(at).into_iter().flatten();
+                std::iter::once(*at).chain(behind.copied())
+            });
+            let next: Vec<usize> = next.collect();
+            moved |= next != *members;
+            *members = next;
+        }
+        moved
+    }
+
+    /// The things with one for each heading and what is read behind it.
+    fn join(&self, things: &[Option<Thing>]) -> Vec<Option<Thing>> {
+        let mut joined = things.to_vec();
+        for (&head, texts) in &self.0 {
+            for &text in texts {
+                let both = joined[head].zip(joined[text].take());
+                joined[head] = both.map(|(head, text)| head.with(&text)).or(joined[head]);
+            }
+        }
+        joined
+    }
+}
+
+/// All shapes in this order, a group before its members.
+pub(crate) fn flat(order: &Order) -> Vec<usize> {
+    let members = |at: Option<usize>| order.get(&at).into_iter().flatten().rev().copied();
+    let mut todo: Vec<usize> = members(None).collect();
+    let mut all = Vec::new();
+    while let Some(at) = todo.pop() {
+        all.push(at);
+        todo.extend(members(Some(at)));
+    }
+    all
 }
 
 /// The order in which the shapes are listed, but with one of them in front, and with it the groups that it
@@ -776,6 +856,43 @@ mod tests {
         let mut things: Vec<_> = (0..6).rev().map(|at| picture(grid(at))).collect();
         things.push(text([30.0, 390.0, 200.0, 40.0]));
         assert_eq!(order(&things), Some(vec![5, 4, 3, 2, 6, 1, 0]));
+    }
+
+    #[test]
+    fn a_heading_and_its_text_are_one_thing() {
+        // Four pairs side by side, each a little higher than the one before, and all frames touch.
+        let node = |_| Node {
+            owner: None,
+            group: false,
+        };
+        let head = |at: usize| {
+            let (left, top) = (50.0 + 220.0 * at as f64, 400.0 - 60.0 * at as f64);
+            text([left, top, 200.0, 40.0])
+        };
+        let below = |at: usize| {
+            let [left, top, ..] = head(at).frame;
+            text([left, top + 30.0, 200.0, 250.0])
+        };
+        let things: Vec<Thing> = (0..4).flat_map(|at| [head(at), below(at)]).collect();
+        let read = |things: &[Thing], heads: &[(usize, usize)]| {
+            let nodes: Vec<Node> = (0..things.len()).map(node).collect();
+            let single = |at: usize| Some(things[at]);
+            let letters = |at: usize| Some(things[at].letters);
+            super::order(&nodes, SLIDE, Side::Left, heads, single, letters)
+                .map(|order| flat(&order))
+        };
+        let pairs = [(0, 1), (2, 3), (4, 5), (6, 7)];
+        assert_eq!(read(&things, &pairs), None);
+        // The headings are drawn first, and the last pair before the others.
+        let turned = [6, 0, 2, 4, 7, 1, 3, 5].map(|at| things[at]);
+        let pairs = [(0, 4), (1, 5), (2, 6), (3, 7)];
+        assert_eq!(read(&turned, &pairs), Some(vec![1, 5, 2, 6, 3, 7, 0, 4]));
+        // One that is no thing on the slide is followed by nothing.
+        let two = [head(0), below(0)];
+        assert_eq!(read(&two, &[(0, 1)]), None);
+        // A heading above a heading above a text.
+        let three = [below(1), head(1), text([270.0, 280.0, 200.0, 40.0])];
+        assert_eq!(read(&three, &[(2, 1), (1, 0)]), Some(vec![2, 1, 0]));
     }
 
     #[test]
