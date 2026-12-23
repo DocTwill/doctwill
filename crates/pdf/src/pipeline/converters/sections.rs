@@ -131,6 +131,68 @@ pub fn clauses(a: &str, b: &str) -> bool {
     (clause(a).zip(clause(b))).is_some_and(|(a, b)| a.len() + b.len() > 2 && counts_on(&a, &b))
 }
 
+/// The value of a number in digits or in the signs of Chinese: "12", "１２", "十二", "一百零五".
+fn value(text: &str) -> Option<u32> {
+    if text.is_empty() || text.chars().count() > 8 {
+        return None;
+    }
+    let digit = |c: char| match c {
+        '０'..='９' => Some(c as u32 - '０' as u32),
+        '零' => Some(0),
+        '两' | '兩' => Some(2),
+        _ => {
+            let signs = "〇一二三四五六七八九".chars().zip(0..);
+            c.to_digit(10)
+                .or_else(|| signs.clone().find(|sign| sign.0 == c).map(|sign| sign.1))
+        }
+    };
+    let (mut sum, mut last) = (0_u32, None);
+    for c in text.chars() {
+        if let Some(digit) = digit(c) {
+            last = Some(last.unwrap_or(0) * 10 + digit);
+            continue;
+        }
+        let power = match c {
+            '十' => 10,
+            '百' => 100,
+            '千' => 1000,
+            _ => return None,
+        };
+        sum = sum.saturating_add(last.take().unwrap_or(1_u32).saturating_mul(power));
+    }
+    Some(sum.saturating_add(last.unwrap_or(0)))
+}
+
+/// The article of a law, as `law` gives it.
+pub const ARTICLE: char = '条';
+
+/// The part of a law that a line in Chinese, Japanese or Korean begins with, and its number:
+/// "第三章 总则", "第 12 條" or "제5조(목적)". A blank, a bracket or the end of the line stands behind
+/// it. "第三条的规定" and "제3조 제1항" name one within a sentence.
+pub fn law(line: &str) -> Option<(char, u32)> {
+    let line = line.trim_start();
+    let korean = line.starts_with('제');
+    let rest = line.strip_prefix(['第', '제'])?.trim_start();
+    let sign = |c: char| {
+        c.is_ascii_digit() || "０１２３４５６７８９〇零一二两兩三四五六七八九十百千".contains(c)
+    };
+    let (number, rest) = rest.split_at(rest.find(|c| !sign(c))?);
+    let mut rest = rest.trim_start().chars();
+    let unit = match rest.next()? {
+        '编' | '編' | '편' => '编',
+        '章' | '장' => '章',
+        '节' | '節' | '절' => '节',
+        '条' | '條' | '조' => ARTICLE,
+        _ => return None,
+    };
+    let rest = rest.as_str();
+    let titled = rest.trim_start().starts_with(['(', '（']);
+    let apart = rest.is_empty() || rest.starts_with(char::is_whitespace);
+    let begins = titled || apart && !(korean && unit == ARTICLE);
+    let number = value(number)?;
+    begins.then_some((unit, number))
+}
+
 /// Whether a text is set in capitals.
 fn capitals(text: &str) -> bool {
     !text.contains(char::is_lowercase) && text.chars().filter(|c| c.is_uppercase()).count() > 3
@@ -695,6 +757,37 @@ fn ended(line: &Line, below: &[Line], spans: &[&OrderedTextSpan]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_or_a_bracket_stands_behind_the_number_of_an_article() {
+        for (line, part) in [
+            ("第一章 总则", ('章', 1)),
+            ("第十二条 本法", (ARTICLE, 12)),
+            ("第一百零五條　港口", (ARTICLE, 105)),
+            ("第二〇条", (ARTICLE, 20)),
+            ("第 3 節 船", ('节', 3)),
+            ("第１２条（目的）", (ARTICLE, 12)),
+            ("제5조(목적)", (ARTICLE, 5)),
+            ("제1장 총칙", ('章', 1)),
+        ] {
+            assert_eq!(law(line), Some(part), "{line}");
+        }
+        for line in [
+            "第三条的规定",
+            "第三条、第四条",
+            "第三者 船",
+            "第 船",
+            "第",
+            "제3조 제1항",
+            "제3조의 규정",
+            "三条 船",
+            "第九九九九九九九九九条 船",
+        ] {
+            assert_eq!(law(line), None, "{line}");
+        }
+        // The largest number that eight signs can write does no harm.
+        assert!(law("第9999999千条 船").is_some());
+    }
 
     #[test]
     fn a_title_stands_behind_the_number_of_its_section() {
