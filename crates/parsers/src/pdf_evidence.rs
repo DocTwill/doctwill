@@ -210,6 +210,14 @@ fn vocabulary(text: &str) -> HashSet<String> {
     words
 }
 
+/// Write a letter in lower case. Those of ASCII, which are most of them, need no table.
+pub(super) fn lower(out: &mut String, c: char) {
+    match c.is_ascii() {
+        true => out.push(c.to_ascii_lowercase()),
+        false => out.extend(c.to_lowercase()),
+    }
+}
+
 /// The words of a text. An ideograph is one by itself, as no blank parts it from the next one.
 fn tokens(text: &str) -> Vec<String> {
     let mut words: Vec<String> = vec![];
@@ -220,9 +228,11 @@ fn tokens(text: &str) -> Vec<String> {
             open = false;
             continue;
         }
-        match words.last_mut() {
-            Some(word) if open && !alone => word.extend(c.to_lowercase()),
-            _ => words.push(c.to_lowercase().collect()),
+        if !open || alone {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            lower(word, c);
         }
         open = !alone;
     }

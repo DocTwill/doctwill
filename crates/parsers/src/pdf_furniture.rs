@@ -895,7 +895,7 @@ fn spell(out: &mut String, text: &str) {
             space(out);
         }
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            super::pdf_evidence::lower(out, c);
         }
         if sign {
             space(out);
