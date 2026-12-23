@@ -3976,8 +3976,9 @@ impl<'a> Sizes<'a> {
         // them is a title only if it is as short as one.
         let several = 2 * (alike.all as u64).pow(2) >= 3 * alike.squares
             || alike.squares > (paragraphs::TITLE * alike.all) as u64;
-        // Where nothing is larger, the page is a cover if it has few letters or only capitals.
-        let cover = alike.all <= paragraphs::TITLE || alike.large > alike.small;
+        // Where nothing is larger, the page is a cover if it has few letters or most are capitals. The
+        // letters of many scripts are neither capitals nor small ones.
+        let cover = alike.all <= paragraphs::TITLE || 2 * alike.large > alike.all;
         let more = all > least || !cover;
         // A short form in capitals is a word as any other.
         let capitals = alphabetic(line) > 3

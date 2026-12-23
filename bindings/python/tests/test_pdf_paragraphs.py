@@ -5,6 +5,8 @@ import re
 import doctwill
 import pytest
 from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen.canvas import Canvas
 from test_pdf_characters import array, codes, stream, to_unicode
 from test_pdf_mapping import composite
@@ -606,6 +608,18 @@ def test_the_lines_of_a_page_with_nothing_larger_are_titles_all_or_none(tmp_path
     seen = blocks(tmp_path)
     assert [line.strip("#* ") for line in seen] == lines
     assert {line.startswith("#") for line in seen} == {titles}
+
+
+def test_short_forms_in_a_script_without_capitals_make_no_cover(tmp_path):
+    """The lines of a text in Persian were headings, as the only letters with a case were capitals."""
+    lines = [f"第{i}表に示すように、予測値のRMSEは{i}回目の測定値よりも小さい" for i in range(1, 9)]
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("HeiseiMin-W3", 15)
+    for i, line in enumerate(lines):
+        canvas.drawString(72, 740 - 60 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == lines
 
 
 @pytest.mark.parametrize(
