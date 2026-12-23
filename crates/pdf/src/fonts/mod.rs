@@ -19,6 +19,7 @@ pub mod font_dict; // Private module - only used internally by font_dict
 mod character_order;
 mod cyrillic_run;
 mod far_glyphs;
+mod figure_proof;
 /// Process-level cross-document font cache for batch processing.
 pub mod global_cache;
 mod glyph_forms;
@@ -49,8 +50,11 @@ pub(crate) mod weight;
 
 pub use cmap::{parse_tounicode_cmap, CMap, LazyCMap};
 
+pub(crate) use outline_edges::Allowance;
+
 pub use font_dict::{CIDSystemInfo, CIDToGIDMap, Encoding, FontInfo, VerticalMetrics};
-pub use page_font::PageFont;
+pub(crate) use page_font::FontSets;
+pub use page_font::{FontSet, PageFont};
 
 pub use provenance::MappingProvenance;
 pub use truetype_cmap::TrueTypeCMap;
