@@ -541,7 +541,7 @@ fn read(
         let look = || self::sides(cells.styles());
         hidden.frames.look(|| sides.get_or_init(look).clone());
         // The passages of a workbook have the words of a link alone.
-        let linked = session.book.is_none();
+        let linked = session.book.is_none() && !out.plain_cells;
         let mut places = match linked {
             true => Links::read(&hidden.rest, &hidden.relations),
             false => Links::default(),

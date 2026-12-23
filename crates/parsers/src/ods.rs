@@ -453,7 +453,7 @@ fn sheet<'a, 's: 'f, 'f>(
     // The texts of cells with links, by the places of these cells in the file
     let mut links = HashMap::new();
     let source = &table.document().input_text().as_bytes()[table.range()];
-    let has_links = memchr::memmem::find(source, b"href=").is_some();
+    let has_links = !out.plain_cells && memchr::memmem::find(source, b"href=").is_some();
     // Formulas without a stored result: their rows, the first column and how many there are in each.
     let mut open: Vec<(std::ops::Range<usize>, usize, usize)> = Vec::new();
     for (node, gone, _) in axis(table, "table-row") {

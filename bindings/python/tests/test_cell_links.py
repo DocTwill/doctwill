@@ -1,5 +1,6 @@
 """The links in the cells of web pages, mails, OpenDocument, RTF and XML files keep their addresses, as those of a
-paragraph do. The names of columns, the values of cells and the text of a search have the words alone."""
+paragraph do. The names of columns, the values of cells and the text of a search have the words alone, and so has a cell
+that holds nothing but an amount, such as the 12 here: a table of statistics can have a link on each."""
 
 import re
 import time
@@ -31,9 +32,7 @@ def named(tmp_path):
 def test_every_way_out_has_the_addresses(named):
     page = named("page.html", f"<table>{ROWS}</table>")
     doc = doctwill.load(page, include_table_cells=True)
-    assert doc.content == (
-        f"| [Name]({SITE}name) | Price |\n| --- | --- |\n| {LIST} | [12]({SITE}price) |\n| pear | 13 |"
-    )
+    assert doc.content == (f"| [Name]({SITE}name) | Price |\n| --- | --- |\n| {LIST} | 12 |\n| pear | 13 |")
     assert doc.tables[0]["headers"] == ["Name", "Price"]
     assert [c["text"] for c in doc.tables[0]["cells"]] == [
         "Name",
@@ -47,7 +46,7 @@ def test_every_way_out_has_the_addresses(named):
     assert f"<td>see {link}</td>" in doctwill.convert(page, to="html")
     xml = doctwill.convert(page, to="xml")
     assert f'<cell column="1">see <link href="{SITE}list">the list</link></cell>' in xml
-    assert f"see the list ({SITE}list)\t12 ({SITE}price)\n" in doctwill.convert(page, to="text")
+    assert f"see the list ({SITE}list)\t12\n" in doctwill.convert(page, to="text")
 
 
 def test_a_table_with_merged_cells(named):
@@ -56,7 +55,7 @@ def test_a_table_with_merged_cells(named):
     assert doc.content.startswith(
         f'<table>\n<tr><th>[Name]({SITE}name)</th><th colspan="2">Price</th></tr>\n'
     )
-    assert f"<tr><td>{LIST}</td><td>[12]({SITE}price)</td>" in doc.content
+    assert f"<tr><td>{LIST}</td><td>12</td>" in doc.content
     assert doc.tables[0]["headers"] == ["Name", "Price", "Price"]
 
 
@@ -130,13 +129,13 @@ def test_the_web_part_of_a_mail(named):
         f"Content-Type: text/html; charset=utf-8\r\n\r\n<table>{ROWS}</table>"
     )
     text = doctwill.load(named("mail.eml", mail)).content
-    assert f"| {LIST} | [12]({SITE}price) |" in text
+    assert f"| {LIST} | 12 |" in text
 
 
 def test_a_sheet_that_is_a_web_page_names_each_address_once(named):
     text = doctwill.load(named("sheet.xls", f"<html><body><table>{ROWS}</table></body></html>")).content
-    assert f"| {LIST} | [12]({SITE}price) |" in text
-    assert text.count(SITE) == 3
+    assert f"| {LIST} | 12 |" in text
+    assert text.count(SITE) == 2
 
 
 def table_of(first):
@@ -155,10 +154,10 @@ def test_a_table_of_an_opendocument_file(merged):
     doc = opendocument("odt", table(*(row(*cells) for cells in rows), *last), include_table_cells=True)
     lines = doc.content.split("\n")
     if merged:
-        assert f"<tr><td>{LIST}</td><td>[12]({SITE}price)</td></tr>" in lines
+        assert f"<tr><td>{LIST}</td><td>12</td></tr>" in lines
     else:
         assert lines[0] == f"| see [Name]({SITE}name) | Price |"
-        assert lines[2:] == [f"| {LIST} | [12]({SITE}price) |", "| pear | 13 |"]
+        assert lines[2:] == [f"| {LIST} | 12 |", "| pear | 13 |"]
     assert doc.tables[0]["headers"] == ["see Name", "Price"]
     assert [c["text"] for c in doc.tables[0]["cells"]][2:4] == ["see the list", "12"]
 
@@ -181,7 +180,7 @@ def test_a_table_of_an_rtf_file():
         for cells in rows
     )
     doc = doctwill.load_bytes("a.rtf", (r"{\rtf1\ansi " + body + r"\pard end\par}").encode())
-    assert f"| {LIST} | [12]({SITE}price) |" in doc.content.split("\n")
+    assert f"| {LIST} | 12 |" in doc.content.split("\n")
 
 
 def test_a_table_of_an_xml_file(named):
@@ -205,7 +204,9 @@ def test_a_link_in_pieces_is_one_link(named):
         whole = whole.replace("U", SITE + "x")
         links = "".join(f"<a href='{SITE}x'>{piece}</a>" for piece in pieces)
         table = f"<table><tr><th>A</th><th>B</th></tr><tr><td>see {links} there</td><td>1</td></tr></table>"
-        page = named("page.html", f"<h2>On {links}</h2><p>see {links} there</p><ul><li>{links}</li></ul>{table}")
+        page = named(
+            "page.html", f"<h2>On {links}</h2><p>see {links} there</p><ul><li>{links}</li></ul>{table}"
+        )
         doc = doctwill.load(page)
         assert doc.content.count(whole) == 4 and doc.content.count(SITE) == 4, doc.content
         (item,) = doctwill.ingest([page])
@@ -216,9 +217,13 @@ def test_a_link_in_pieces_is_one_link(named):
         text = opendocument("odt", p(f"see {links} there") + table_of(f"see {links} there")).content
         assert text.count(whole) == 2 and text.count(SITE) == 2, text
 
-        links = "".join(rf'{{\field{{\*\fldinst HYPERLINK "{SITE}x"}}{{\fldrslt {piece}}}}}' for piece in pieces)
+        links = "".join(
+            rf'{{\field{{\*\fldinst HYPERLINK "{SITE}x"}}{{\fldrslt {piece}}}}}' for piece in pieces
+        )
         rows = rf"\trowd\cellx3000\cellx6000 \pard\intbl see {links} there\cell 1\cell\row"
-        text = doctwill.load_bytes("a.rtf", rf"{{\rtf1 see {links} there\par {rows}\pard end\par}}".encode()).content
+        text = doctwill.load_bytes(
+            "a.rtf", rf"{{\rtf1 see {links} there\par {rows}\pard end\par}}".encode()
+        ).content
         assert text.count(whole) == 2 and text.count(SITE) == 2, text
 
         links = "".join(f"<ulink url='{SITE}x'>{piece}</ulink>" for piece in pieces)
@@ -242,8 +247,14 @@ def test_a_link_in_pieces_is_one_link(named):
         (f"<b><a href='{SITE}'>sea</a></b><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
         (f"<a href='{SITE}'>sea</a><a href='{SITE}'></a><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
         # What the page does not show, and a picture
-        (f"<a href='{SITE}'>sea</a><a href='{SITE}' hidden>x</a><a href='{SITE}'>lamps</a>", f"[sealamps]({SITE})"),
-        (f"<a href='{SITE}'>sea</a><a href='{SITE}'><img src='a.png' alt='Lamps'></a>", f"[sea]({SITE})[Lamps]({SITE})"),
+        (
+            f"<a href='{SITE}'>sea</a><a href='{SITE}' hidden>x</a><a href='{SITE}'>lamps</a>",
+            f"[sealamps]({SITE})",
+        ),
+        (
+            f"<a href='{SITE}'>sea</a><a href='{SITE}'><img src='a.png' alt='Lamps'></a>",
+            f"[sea]({SITE})[Lamps]({SITE})",
+        ),
     ],
 )
 def test_links_side_by_side_in_a_cell(named, html, shown):

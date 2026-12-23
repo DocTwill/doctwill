@@ -492,7 +492,8 @@ def _one(
     if fmt == "xls":
         options["include_workflows"] = True
         options["include_macro_source"] = include_macro_source
-    if fmt in ("pptx", "ppt", "pps", "xls"):
+    if fmt in ("pptx", "ppt", "pps", "xls", "ods"):
+        # Read so, the links on the cells of a worksheet give their words alone.
         doc, notes = Loader(**options)._noted(reader_name.name, data)
     else:
         doc, notes = Loader(**options).load_bytes(reader_name.name, data), []

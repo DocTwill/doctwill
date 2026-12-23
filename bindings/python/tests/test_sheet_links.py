@@ -8,7 +8,7 @@ import zipfile
 
 import doctwill
 import pytest
-from test_opendocument import XLINK
+from test_opendocument import XLINK, package
 from test_opendocument import load as opendocument
 
 xlsxwriter = pytest.importorskip("xlsxwriter")
@@ -96,7 +96,8 @@ def test_the_kind_of_a_value_is_told_without_its_link(tmp_path):
     path = book(tmp_path / "a.xlsx", write)
     doc = doctwill.load(path, include_table_cells=True)
     assert len(doc.tables) == 1 and doc.tables[0]["header_rows"] == [1]
-    assert f"| Pump 5 | [5]({SITE}5) | 2026-01-05 |" in doc.content
+    # An amount needs no address, and a table of statistics can have a link on each.
+    assert "| Pump 5 | 5 | 2026-01-05 |" in doc.content and SITE not in doc.content
 
 
 def test_a_link_over_an_area_and_on_merged_cells(tmp_path):
@@ -158,7 +159,7 @@ def hlink(row, column, address):
     return head + link + bytes.fromhex("e0c9ea79f9bace118c8200aa004ba90b") + struct.pack("<I", len(url)) + url
 
 
-def test_an_old_workbook(tmp_path):
+def old_book(path):
     workbook = xlwt.Workbook()
     sheet = workbook.add_sheet("Parts")
     for row, cells in enumerate([NAMES, ["Bolt", 3, 2019], ["Nut", 4, 2020]]):
@@ -169,9 +170,12 @@ def test_an_old_workbook(tmp_path):
     # Behind the cells, before the end of the sheet
     written = sheet.get_biff_data
     sheet.get_biff_data = lambda: written()[:-4] + data + struct.pack("<HH", 0x000A, 0)
-    path = tmp_path / "a.xls"
     workbook.save(str(path))
-    lines = doctwill.load(path).content.split("\n")
+    return path
+
+
+def test_an_old_workbook(tmp_path):
+    lines = doctwill.load(old_book(tmp_path / "a.xls")).content.split("\n")
     assert f"| [Bolt]({SITE}bolt) | 3 | 2019 |" in lines and "| Nut | 4 | 2020 |" in lines
 
 
@@ -202,10 +206,46 @@ def test_an_opendocument_sheet():
         f"| [Part]({SITE}parts) | Price |",
         "| --- | --- |",
         f"| see [Bolt]({SITE}bolt)<br>steel | 3 |",
-        f"| Nut | [4]({SITE}4) |",
+        "| Nut | 4 |",
     ]
     assert doc.tables[0]["headers"] == ["Part", "Price"]
     assert [cell["text"] for cell in doc.tables[0]["cells"]][2:] == ["see Bolt\nsteel", "3", "Nut", "4"]
+
+
+def open_book(path):
+    link = f'<text:a {XLINK} xlink:type="simple" xlink:href="{SITE}bolt">Bolt</text:a>'
+    texts = [["Part", "Price"], [link, "three"], ["Nut", "four"]]
+    cells = "".join(
+        "<table:table-row>"
+        + "".join(
+            f'<table:table-cell office:value-type="string"><text:p>{t}</text:p></table:table-cell>'
+            for t in row
+        )
+        + "</table:table-row>"
+        for row in texts
+    )
+    path.write_bytes(package("ods", f'<table:table table:name="Parts">{cells}</table:table>'))
+    return path
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "xls", "ods"])
+def test_no_passage_has_an_address(tmp_path, fmt):
+    """Whoever pays for embeddings by the word would pay for each of them."""
+    make = {
+        "xlsx": lambda path: book(path, lambda sheet, _: sheet.write_url("A2", SITE + "bolt", string="Bolt")),
+        "xls": old_book,
+        "ods": open_book,
+    }[fmt]
+    path = make(tmp_path / f"a.{fmt}")
+    assert f"[Bolt]({SITE}bolt)" in doctwill.load(path).content
+    read = [*doctwill.ingest([path]), *doctwill.ingest(path), *doctwill.ingest([path, path])]
+    told = [str([dict(chunk), chunk.units]) for item in read for chunk in item.chunks]
+    told += [str(list(item.records())) for item in read]
+    told += [str(doctwill.convert(path, to="chunks")), str(list(doctwill.read_agent(path).chunks()))]
+    told += [str([block.text for block in doctwill.read_layout(path).blocks])]
+    assert len(told) >= 11
+    for text in told:
+        assert "Bolt" in text and "example.org" not in text, text[:400]
 
 
 def test_many_links_take_no_longer_for_each(tmp_path):
