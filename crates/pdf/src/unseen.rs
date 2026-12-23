@@ -42,8 +42,8 @@ use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, matrix_of, name, numbers, one, pieces, plain, Piece, Scan};
 use shape::{
-    bands, cells, corners, count_cells, on, outline, straight, Area, Begun, Clip, Grid, Point,
-    Shape,
+    bands, cells, corners, count_cells, is_begun, on, outline, straight, Area, Begun, Clip, Grid,
+    Point, Shape,
 };
 use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -1960,7 +1960,7 @@ impl<'d> Walk<'d> {
             }
             self.painted();
         }
-        if let Some(even_odd) = clip {
+        if let Some(even_odd) = clip.filter(|_| is_begun(path)) {
             state.clip.add(inside(even_odd));
         }
     }
