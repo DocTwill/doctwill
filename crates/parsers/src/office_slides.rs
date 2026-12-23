@@ -8,7 +8,7 @@
 //! contradict it, the shapes are put into the order in which one reads them,
 //! and so are the members of each group.
 use super::package::{self, Edits, Package};
-use super::scene::{Cover, Family, Head, Look, Scene, Shared, Title, UPRIGHT, from_right};
+use super::scene::{self, Cover, Family, Head, Look, Scene, Shared, Title, UPRIGHT, from_right};
 use super::xml::Tags;
 use crate::picture_signs::Picture;
 use crate::slide_heads;
@@ -2021,26 +2021,37 @@ impl Slide {
     }
 }
 
-/// A layout or a master without the shapes that it hides and that hold words, or `None` when it hides
-/// none. The shared reader takes the words of its other shapes, which stand on every slide, and
-/// nothing else of it. `lost` is set when it hides something and cannot be read far enough to tell
-/// what. Then nothing of it is left.
+/// A layout or a master without the shapes with words that it hides or that stand beside slides of this
+/// `size`, or `None` when it has none. The shared reader takes the words of its other shapes, which stand
+/// on every slide, and nothing else of it. `lost` is set when it hides something and cannot be read far
+/// enough to tell what. Then nothing of it is left.
 pub(super) fn visible(
     package: &mut Package<'_>,
     name: &str,
     xml: Option<&str>,
+    size: Option<[f64; 2]>,
     lost: &mut bool,
 ) -> Option<String> {
     let hides = match xml {
-        Some(xml) if !xml.contains("hidden") => false,
-        Some(xml) => match scan(xml) {
-            Ok((found, _)) => {
-                let mut edits = found.edits;
-                edits.retain(|(range, _)| worded(&xml[range.clone()], false));
-                return (!edits.is_empty()).then(|| package::splice(xml, edits));
+        Some(xml) => {
+            let hides = xml.contains("hidden");
+            let size = size.filter(|size| scene::reaches_out(xml, *size));
+            match (hides || size.is_some()).then(|| scan(xml)) {
+                Some(Ok((found, _))) => {
+                    let mut edits = found.edits;
+                    edits.retain(|(range, _)| worded(&xml[range.clone()], false));
+                    let aside = size.map(|size| scene::aside(xml, &found.shapes, size));
+                    for own in aside.into_iter().flatten() {
+                        if !edits.iter().any(|(range, _)| range.contains(&own.start)) {
+                            edits.push((own, String::new()));
+                        }
+                    }
+                    return (!edits.is_empty()).then(|| package::splice(xml, edits));
+                }
+                Some(Err(_)) if hides => conceals(xml.as_bytes()).unwrap_or(true),
+                _ => false,
             }
-            Err(_) => conceals(xml.as_bytes()).unwrap_or(true),
-        },
+        }
         None => conceals(package.by_name(name).ok()?).unwrap_or(true),
     };
     *lost |= hides;

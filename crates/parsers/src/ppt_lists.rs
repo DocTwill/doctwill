@@ -21,6 +21,7 @@ use crate::{
     ppt_pictures::records,
     ppt_scene::{self, Head, Stage, Title, ground::Grounds},
     ppt_tables::{Listed, Live, SLIDE, read_i32, read_u16, read_u32},
+    slide_heads,
     slide_titles::{Hand, Line},
     symbol_fonts::{self, Font, is_code},
 };
@@ -1145,9 +1146,11 @@ pub(crate) fn apply(
     let mut grounds = Grounds::new(live.document, &masters);
     let mut pictures = vec![Vec::new(); deck.slides.len()];
     let sections = deck.slides.iter().zip(&mut ir.sections).zip(&mut pictures);
+    let mut opens = deck.slides.len() > slide_heads::SLIDES;
     for ((entry, number), ((slide, section), pictures)) in
         live.slides().into_iter().zip(numbers).zip(sections)
     {
+        let opens = std::mem::take(&mut opens);
         let spoken = spoken.next().filter(|notes| !notes.is_empty());
         if slide.hidden {
             continue;
@@ -1177,6 +1180,7 @@ pub(crate) fn apply(
             ends: &ends,
             slide,
             size,
+            opens,
             art,
             styles,
             dark: &dark,

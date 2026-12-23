@@ -327,6 +327,8 @@ pub(crate) struct Stage<'a> {
     pub slide: &'a SlideText,
     /// The width and the height of all slides.
     pub size: Option<[f64; 2]>,
+    /// Whether it is the title page of the deck.
+    pub opens: bool,
     /// Whether the deck has WordArt.
     pub art: bool,
     /// What its master says of its texts.
@@ -407,7 +409,7 @@ impl Stage<'_> {
             (!beside(frame, size)).then_some(frame)
         });
         let shows: Vec<[f64; 4]> = shows.collect();
-        slide_heads::heads(&seen.all, &titled, &shows, size[1])
+        slide_heads::heads(&seen.all, &titled, &shows, size[1], || self.opens)
     }
 
     fn arranged(
