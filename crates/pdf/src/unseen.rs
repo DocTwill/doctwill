@@ -1406,6 +1406,17 @@ impl Run {
         }
     }
 
+    /// The same, or what is seen of a text that something else hides in part. On the
+    /// edge of a dark box a word can lie twice, in black under the box and in white
+    /// over it.
+    fn left_or_split(&self) -> Option<&[u16]> {
+        self.left().or_else(|| {
+            let points = self.points.as_deref().filter(|_| !self.layer)?;
+            let has = |part: fn(&u16) -> bool| points.iter().any(part);
+            (has(|points| *points != 0) && has(|points| *points != ALL)).then_some(points)
+        })
+    }
+
     /// The height of the font on the page.
     fn size(&self) -> f32 {
         let at = &self.matrix;
@@ -3362,7 +3373,7 @@ impl<'d> Walk<'d> {
     /// whole: a later paint may hide the rest of them.
     fn join_copies(&mut self) {
         let shows = |points: u16| points.count_ones() >= ENOUGH;
-        let left = self.runs.iter().filter_map(Run::left);
+        let left = self.runs.iter().filter_map(Run::left_or_split);
         if left.flatten().all(|points| *points == 0) {
             return;
         }
@@ -3373,7 +3384,7 @@ impl<'d> Walk<'d> {
         let mut texts = Vec::new();
         for (index, run) in self.runs.iter().enumerate() {
             // A window that nothing is seen through has no letters to give.
-            let left = run.left();
+            let left = run.left_or_split();
             let left = left.filter(|left| !run.clips || left.iter().any(|points| shows(*points)));
             let Some(cut) = left else {
                 continue;
@@ -3446,8 +3457,9 @@ impl<'d> Walk<'d> {
         for (run, text) in &texts {
             let run = &self.runs[*run];
             let mut points: Vec<u16> = text.iter().map(|letter| letters[*letter].cut).collect();
-            let own = run.left().unwrap_or_default().iter();
-            parts.push(run.clips || own.zip(&points).any(|(own, all)| own != all));
+            let own = run.left_or_split().unwrap_or_default().iter();
+            let part = run.clips || own.zip(&points).any(|(own, all)| own != all);
+            parts.push(part);
             run.complete(self.operands(run), &mut points, false);
             let own = run.points.iter().flatten();
             for ((letter, points), own) in text.iter().zip(points).zip(own) {
@@ -3482,13 +3494,18 @@ impl<'d> Walk<'d> {
                 }
             }
         }
-        for (run, text) in &texts {
+        for ((run, text), part) in texts.iter().zip(&parts) {
+            let run = &mut self.runs[*run];
+            // What another copy shows is not looked for once more.
+            if *part && !run.clips && run.cut.is_none() {
+                run.cut.clone_from(&run.points);
+            }
             let mut text = text.iter().map(|letter| &letters[*letter]);
             let given = |letter: &Letter| {
                 let blank = |text: &GlyphText| text.chars().all(char::is_whitespace);
                 shows(letter.shown) || letter.text.as_ref().is_some_and(blank)
             };
-            self.runs[*run].copy = text.all(given);
+            run.copy = text.all(given);
         }
     }
 

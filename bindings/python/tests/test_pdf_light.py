@@ -148,6 +148,19 @@ def test_a_ground_counts_as_much_as_it_shows(tmp_path, name):
     _read(tmp_path, GROUNDS[name])
 
 
+@pytest.mark.parametrize("side", ["left", "right", "middle"])
+@pytest.mark.parametrize("edge", range(78, 130, 3))
+def test_a_letter_on_the_edge_of_a_box_is_read_once(tmp_path, side, edge):
+    # A word in black, then a dark box over a part of it, and the word again in white within the box.
+    left, right = {"left": (60, edge), "right": (edge, 300), "middle": (edge, edge + 17)}[side]
+    box = f"{left} 590 {right - left} 24 re"
+    word = "BT /F1 12 Tf 72 598 Td (SEEN_halves) Tj ET\n"
+    path = _page(tmp_path / "page.pdf", f"{BODY}0 g {word}0.1 g {box} f\n1 g q {box} W n\n{word}Q\n")
+    content = doctwill.load(path).content
+    assert content.count("SEEN_halves") == 1
+    assert content.count("SEEN") == BODY.count("SEEN") + 1
+
+
 @pytest.mark.parametrize("mode", ["Screen", "Overlay", "Lighten", "ColorDodge", "SoftLight", "Difference"])
 @pytest.mark.parametrize("ground", ["1 g ", "0 g "])
 def test_black_that_changes_nothing_is_not_read(tmp_path, mode, ground):
