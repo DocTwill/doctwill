@@ -116,7 +116,7 @@ def test_ruby_keeps_the_word_and_reading_in_its_run():
 def test_ruby_in_a_note_and_a_table_uses_the_same_rule():
     marked = paragraph(f"<w:r>{ruby(run('京'), run('きょう'))}</w:r>")
     note = f'<w:footnote w:id="2">{marked}</w:footnote>'
-    data = word(paragraph(reference("footnote", 2)) + table([marked]), footnotes=note)
+    data = word(paragraph(reference("footnote", 2)) + table([marked, paragraph("Kyoto")]), footnotes=note)
     doc = read(data, include_table_cells=True)
     assert doc.content.count("京(きょう)") == 2
     assert doc.tables[0]["cells"][0]["text"] == "京(きょう)"
@@ -126,11 +126,13 @@ def test_ruby_in_a_note_and_a_table_uses_the_same_rule():
     "wrapper", ["{}", "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", "<w:customXml>{}</w:customXml>"]
 )
 def test_tables_inside_a_paragraph_keep_their_position_and_parent_cell(wrapper):
-    inner = table([paragraph("Copper"), paragraph("17")])
-    part = paragraph(run("Before") + wrapper.format(inner) + run("After"))
+    names, copper = (
+        [paragraph(text) for text in row] for row in (("Metal", "2023", "2024"), ("Copper", "17", "19"))
+    )
+    part = paragraph(run("Before") + wrapper.format(table(names, copper)) + run("After"))
     doc = read(word(part), include_table_cells=True)
     assert doc.content.index("Before") < doc.content.index("Copper") < doc.content.index("After")
-    assert doc.tables[0]["cells"][1]["text"] == "17"
+    assert doc.tables[0]["cells"][4]["text"] == "17"
     doc = read(word(table([paragraph("Other"), part])), include_table_cells=True)
     assert doc.content.count("Copper") == 1
     assert doc.tables[1]["parent_cell"] == {"table_index": 0, "row": 1, "column": 2}
@@ -736,13 +738,13 @@ def test_signs_of_an_unknown_symbol_font_are_no_letters():
     body += paragraph(
         run("Two") + sign.format("Ornaments", "F020") + sign.format("Ornaments", "F0B7") + run("words")
     )
-    body += table([paragraph(run("Cell") + sign.format("Ornaments", "F042"))])
+    body += table([paragraph(run("Cell") + sign.format("Ornaments", "F042")), paragraph("Crane")])
     note = f'<w:footnote w:id="1">{paragraph(run("Note") + sign.format("Ornaments", "F043"))}</w:footnote>'
     doc = read(word(body + paragraph(run("End") + reference("footnote", 1)), fontTable=fonts, footnotes=note))
     text = doc.content
     assert "Berg und Tal" in text and "Not in the table\n" in text
     assert "Known: α✓" in text and "A font of letters: A" in text and "A code of its own: →" in text
-    assert "Two words" in text and "| Cell |" in text and "[^1]: Note\n" in text + "\n"
+    assert "Two words" in text and "| Cell | Crane |" in text and "[^1]: Note\n" in text + "\n"
     [notice] = [said for said in doc.warnings if "symbol fonts" in said]
     assert "Elsewhere & Co, Ornaments" in notice and "Letters" not in notice
 
@@ -757,6 +759,12 @@ def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
         more + run("60%"): "≥60%",
         run("at") + blank + run(" &gt; ", line) + blank + run("4 µg"): "at  ≥  4 µg",
         run("Both ") + less + run("2 and ") + more + run("1"): "Both ≤2 and ≥1",
+        run("Below ") + less + run("-5 °C"): "Below ≤-5 °C",
+        # An arrow, and a word between two signs.
+        run("Go on -") + more + run(" page 7"): "Go on -> page 7",
+        run("Back ") + less + run("- page 6"): "Back <- page 6",
+        run("Type ") + less + run("b") + more + run(" for bold"): "Type \\<b> for bold",
+        run("Type ") + less + run("i&gt; for italics"): "Type \\<i> for italics",
         # The words beside it are underlined too, or there is no line.
         run("p &lt; 5", line): "p < 5",
         run("p", line) + blank + less + run(" 5"): "p < 5",
@@ -767,8 +775,8 @@ def test_a_sign_that_is_underlined_by_itself_is_less_or_equal():
         # The line belongs to a link.
         link(less) + run(" 1 2 ") + link(more): "< 1 2 >",
     }
-    body = "".join(map(paragraph, texts)) + table([paragraph(more + run("155.0"))])
-    assert read(word(body)).content.split("\n\n") == [*texts.values(), "| ≥155.0 |\n| --- |"]
+    body = "".join(map(paragraph, texts)) + table([paragraph(more + run("155.0")), paragraph("mm")])
+    assert read(word(body)).content.split("\n\n") == [*texts.values(), "| ≥155.0 | mm |\n| --- | --- |"]
 
 
 def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
@@ -804,9 +812,10 @@ def test_letters_in_a_symbol_font_are_the_signs_that_word_draws():
         f"<w:pPr>{greek}</w:pPr>" + run("E m"): "E m",
         run("F ") + drawn("Symbol", "é", names='w:ascii="{0}"'): "F é",
     }
-    body = "".join(map(paragraph, lines)) + table([paragraph(run("Dose") + drawn("Symbol", "m"))])
+    cells = [paragraph(run("Dose") + drawn("Symbol", "m")), paragraph("Day")]
+    body = "".join(map(paragraph, lines)) + table(cells)
     doc = read(word(body))
-    assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ |\n| --- |"]
+    assert doc.content.split("\n\n") == [*lines.values(), "| Doseμ | Day |\n| --- | --- |"]
     assert not [said for said in doc.warnings if "symbol fonts" in said]
 
 
@@ -1110,7 +1119,8 @@ def test_headings_carry_no_weight_of_their_own():
 
 def test_the_end_of_a_line_inside_the_text_of_a_run_is_one_line_end():
     typed = "first&#13;second&#13;&#10;third"
-    body = paragraph(typed) + paragraph(typed, '<w:outlineLvl w:val="0"/>') + table([paragraph(typed)])
+    cells = [paragraph(typed), paragraph("fourth")]
+    body = paragraph(typed) + paragraph(typed, '<w:outlineLvl w:val="0"/>') + table(cells)
     doc = read(word(body), include_table_cells=True)
     assert "\r" not in doc.content and doc.content.startswith("first\nsecond\nthird\n\n# first")
     assert next(line for line in doc.content.split("\n") if line.startswith("|")).count("third") == 1
@@ -1172,7 +1182,7 @@ def test_a_drop_cap_stands_in_its_word():
         # Other frames stand beside the text.
         cap("Note", "none") + paragraph("The mill was sold."),
         # Nothing follows the letters, or they are gone.
-        cap("Z", "drop") + table([paragraph("cell")]),
+        cap("Z", "drop") + table([paragraph("cell"), paragraph("beside")]),
         f'<w:p><w:pPr><w:framePr w:dropCap="drop"/></w:pPr>{deleted}</w:p>' + paragraph("Last."),
     ]
     assert read(word("".join(body), numbering=sheet)).content.split("\n\n") == [
@@ -1182,7 +1192,7 @@ def test_a_drop_cap_stands_in_its_word():
         "Note",
         "The mill was sold.",
         "Z",
-        "| cell |\n| --- |",
+        "| cell | beside |\n| --- | --- |",
         "Last.",
     ]
 
@@ -1199,7 +1209,7 @@ def test_the_title_of_a_word_file_is_a_heading(tmp_path):
     body += paragraph("For the harbour board", subtitle) + paragraph("", title)
     for part in ("Survey of the quay", "Cost of the work"):
         body += paragraph(part, heading) + paragraph(text)
-    body += table([paragraph("Annex", title)])
+    body += table([paragraph("Annex", title), paragraph("Plan")])
     path = tmp_path / "quay.docx"
     path.write_bytes(word(body, styles=styles))
     doc = doctwill.load(path)
@@ -1208,7 +1218,7 @@ def test_the_title_of_a_word_file_is_a_heading(tmp_path):
         "# Survey of the quay",
         "# Cost of the work",
     ]
-    assert "\n**For the harbour board**\n" in doc.content and "| Annex |" in doc.content
+    assert "\n**For the harbour board**\n" in doc.content and "| Annex | Plan |" in doc.content
     # A passage names the document by its title and not by its first chapter.
     [result] = doctwill.ingest(path)
     titles = {packet["document"].get("title") for _, packet in result.records()}

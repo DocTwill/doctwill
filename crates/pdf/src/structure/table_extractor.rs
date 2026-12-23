@@ -18,6 +18,7 @@ use crate::geometry::Rect;
 use crate::layout::{Color, FontWeight, TextBlock, TextSpan};
 use crate::object::Object;
 use crate::structure::types::{StructChild, StructElem, StructType};
+use crate::text::ideographs;
 use std::collections::HashMap;
 
 /// A complete extracted table with rows and optional header information.
@@ -1014,8 +1015,8 @@ fn leave_other_pages(rows: &mut [Row], page: u32) {
         let mut pages: Vec<Vec<u32>> = Vec::with_capacity(cells.len());
         for cell in cells.iter() {
             marks.clear();
-            collect_mcids(cell, &mut marks);
-            pages.push(marks.iter().map(|&(_, page)| page).collect());
+            collect_mcids(cell, &mut 0, &mut marks);
+            pages.push(marks.iter().map(|&(_, page, _)| page).collect());
         }
         let all = || pages.iter().flatten().copied();
         let own = if all().any(|at| at == page) {
@@ -1353,13 +1354,12 @@ fn extract_cell(
     // Collect all marked-content references from this cell, each with the page
     // whose content stream its number belongs to.
     let mut mcid_refs = Vec::new();
-    collect_mcids(cell_elem, &mut mcid_refs);
+    collect_mcids(cell_elem, &mut 0, &mut mcid_refs);
     // `text_blocks` are one page's spans, so a reference naming another page's
     // stream can never be satisfied here and must not be matched by number.
     if let Some(page) = page_filter {
-        mcid_refs.retain(|(_, p)| *p == page);
+        mcid_refs.retain(|(_, p, _)| *p == page);
     }
-    let mcids: Vec<u32> = mcid_refs.iter().map(|(m, _)| *m).collect();
 
     // Find all text blocks that match these MCIDs, joining them with position-aware
     // spacing: insert a space only when there is a genuine horizontal gap between
@@ -1374,14 +1374,39 @@ fn extract_cell(
     // falls back from to plain text — losing ~73% of inline formatting
     // in the reporter's 54-PDF corpus.
     let mut cell_spans: Vec<TextSpan> = Vec::new();
-    let mut prev_block: Option<&TextBlock> = None;
-    for block in mcids.iter().flat_map(|&mcid| text.get(mcid)) {
+    let mut prev_block: Option<(&TextBlock, usize)> = None;
+    // Whether a blank of its own stands behind the last block.
+    let mut painted = false;
+    let blocks: Vec<(&TextBlock, usize)> = (mcid_refs.iter())
+        .flat_map(|&(mcid, _, paragraph)| text.get(mcid).map(move |block| (block, paragraph)))
+        .collect();
+    let edges = blocks.iter().map(|(block, _)| block.bbox.right());
+    let edge = edges.fold(f32::MIN, f32::max);
+    for (block, paragraph) in blocks {
         let mut leading_space = false;
+        let mut own = block.text.as_str();
+        if own.trim().is_empty() && ideographs::ends(&cell_text) {
+            painted = true;
+            continue;
+        }
+        let painted = std::mem::take(&mut painted);
         if !cell_text.is_empty() {
-            let need_space = if let Some(prev) = prev_block {
+            let need_space = if let Some((prev, before)) = prev_block {
                 let y_diff = (block.bbox.y - prev.bbox.y).abs();
                 let line_h = prev.bbox.height.max(block.bbox.height);
-                if prev.text.ends_with(' ') || block.text.starts_with(' ') {
+                if y_diff > line_h * 0.5 && ideographs::line_runs_on(&prev.text, own) {
+                    // Whether the page shows a blank at the end of this line does not
+                    // hang on those that the file writes there.
+                    own = own.trim_start();
+                    let parts = cell_spans.last_mut().map(|span| &mut span.text);
+                    for text in parts.into_iter().chain([&mut cell_text]) {
+                        text.truncate(text.trim_end().len());
+                    }
+                    let room = (edge - prev.bbox.right()) / prev.avg_font_size.max(1.0);
+                    paragraph != before || ideographs::had_room(own, room)
+                } else if painted {
+                    true
+                } else if prev.text.ends_with(' ') || own.starts_with(' ') {
                     false
                 } else if y_diff > line_h * 0.5 {
                     // Another line, unless the first one ends inside a word.
@@ -1441,7 +1466,7 @@ fn extract_cell(
                 leading_space = true;
             }
         }
-        cell_text.push_str(&block.text);
+        cell_text.push_str(own);
         // Synthesize a minimal TextSpan capturing the block's
         // style. Only the fields the markdown converter
         // consults (text, font_weight, is_italic, font_size,
@@ -1456,12 +1481,12 @@ fn extract_cell(
         // (their `already_has_space` guard), so this never
         // double-spaces.
         let span_text = if leading_space {
-            let mut s = String::with_capacity(block.text.len() + 1);
+            let mut s = String::with_capacity(own.len() + 1);
             s.push(' ');
-            s.push_str(&block.text);
+            s.push_str(own);
             s
         } else {
-            block.text.clone()
+            own.to_owned()
         };
         cell_spans.push(TextSpan {
             provenance: None,
@@ -1498,17 +1523,18 @@ fn extract_cell(
             rtl_painted: None,
             rtl_place: None,
             rtl_glyphs: None,
+            blank_before: None,
             mirrored: false,
             page_rotation_applied: 0,
             is_invisible: false,
         });
-        prev_block = Some(block);
+        prev_block = Some((block, paragraph));
     }
 
     let mut cell = TableCell::new(cell_text.trim().to_string(), is_header);
     let (rows, columns) = cell_span(cell_elem);
     (cell.rowspan, cell.colspan) = (rows as u32, columns as u32);
-    cell.mcids = mcids;
+    cell.mcids = mcid_refs.into_iter().map(|(mcid, ..)| mcid).collect();
     cell.spans = cell_spans;
 
     Ok(cell)
@@ -1525,15 +1551,22 @@ fn extract_cell(
 /// :35712) is what names the stream, and a `Table` element legitimately spans
 /// pages (§14.8.4.3.4, :37818). Dropping the page made every page's cells
 /// resolve against every other page's numbering.
-fn collect_mcids(elem: &StructElem, mcids: &mut Vec<(u32, u32)>) {
+///
+/// The third number tells the paragraphs of the cell apart: `paragraph` counts
+/// where one of them begins or ends.
+fn collect_mcids(elem: &StructElem, paragraph: &mut usize, mcids: &mut Vec<(u32, u32, usize)>) {
     for child in &elem.children {
         match child {
             StructChild::MarkedContentRef { mcid, page, .. } => {
-                mcids.push((*mcid, *page));
+                mcids.push((*mcid, *page, *paragraph));
             }
             StructChild::StructElem(child_elem) => {
+                let kind = &child_elem.struct_type;
+                let parts = usize::from(kind.is_block() || matches!(kind, StructType::LI));
+                *paragraph += parts;
                 // Recursively collect from child elements
-                collect_mcids(child_elem, mcids);
+                collect_mcids(child_elem, paragraph, mcids);
+                *paragraph += parts;
             }
             StructChild::ObjectRef(_, _) => {
                 // Skip object references

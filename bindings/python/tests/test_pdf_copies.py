@@ -70,6 +70,22 @@ def test_a_text_that_is_painted_several_times_to_make_it_bold_is_read_once(tmp_p
     assert seen.replace("*", "").split() == (text + " One line below").split()
 
 
+def test_the_words_of_a_line_that_is_painted_several_times_stay_apart(tmp_path):
+    """The steps back made each word as wide as two, so that it reached the next one."""
+    words = [(72, "FACTOR"), (135, "POINTS"), (195, "PERCENT")]
+    steps = [(0, 200), (0.12, 200), (0, 199.76), (0.12, 199.76)]
+    moves = b"".join(
+        b"BT /F1 12 Tf\n"
+        + b"".join(
+            b"1 0 0 1 %.2f %.2f Tm (%s) Tj\n" % (x + step, 792 - top, word.encode()) for step, top in steps
+        )
+        + b"ET\n"
+        for x, word in words
+    )
+    seen, _ = read(tmp_path / "head.pdf", moves + t(72, 220, "One line below"))
+    assert seen.replace("*", "").split()[:3] == [word for _, word in words]
+
+
 @pytest.mark.parametrize(("back", "letters"), [(470, 1), (60, 2)], ids=["bold", "next-letter"])
 def test_a_letter_that_an_array_paints_again_is_read_once(tmp_path, back, letters):
     """`[(E)470(E)]TJ` goes back over the letter; `[(E)60(E)]TJ` brings two of them together."""
