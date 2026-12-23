@@ -4739,7 +4739,7 @@ pub(super) mod tests {
         let text = "The committee met on the first day of the month and heard the reports of the \
                     pilots about the old boats of the harbour[4] there remains a difference of \
                     opinion about the dock that the town keeps for them";
-        for rise in [4., 5.7, 7.] {
+        for rise in [0., 4., 4.5, 5.7, 7., 8.2] {
             assert_eq!(read(rise), [text], "raised by {rise}");
         }
     }

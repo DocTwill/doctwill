@@ -641,9 +641,26 @@ impl<'a> Column<'a> {
             && usual().is_none_or(|usual| usual > 0.9 * step)
     }
 
-    /// How far a line stands below the one above it.
+    /// How far a line stands below the one above it. The raised number of a note in letters as large
+    /// as the text pushes its line down, but the line can also keep the step of the others.
     fn step(&self, i: usize) -> f32 {
-        self.lines[i - 1].y - self.lines[i].top
+        let step = |k: usize| self.lines[k - 1].y - self.lines[k].y;
+        let line = &self.lines[i];
+        if line.top <= line.y {
+            return step(i);
+        }
+        let near = i.saturating_sub(NEAR).max(1)..self.lines.len().min(i + NEAR + 1);
+        let plain = |k: &usize| {
+            let (a, b) = (&self.lines[k - 1], &self.lines[*k]);
+            b.top <= b.y && a.alike(line.em) && b.alike(line.em)
+        };
+        let mut steps: Vec<f32> = near.filter(plain).map(step).collect();
+        steps.sort_unstable_by(f32::total_cmp);
+        let usual = steps.get(steps.len() / 4);
+        match step(i) {
+            kept if usual.is_some_and(|usual| (kept - usual).abs() < 0.1 * usual) => kept,
+            _ => self.lines[i - 1].y - line.top,
+        }
     }
 
     /// Where a few lines end. A line can run on into the next column: if half of them end before it, and

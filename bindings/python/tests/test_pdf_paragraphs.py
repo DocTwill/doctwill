@@ -98,22 +98,27 @@ def test_paragraphs_below_a_table_without_lines(tmp_path, first, step):
 
 @pytest.mark.parametrize("below", [False, True], ids=["alone", "below a table"])
 @pytest.mark.parametrize("note", ["[31]", "[7]"])
-def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path, note, below):
-    """The whole line stands lower then. The next one is closer, and the others are as far as before."""
+@pytest.mark.parametrize(
+    "halves, low",
+    [((WORDS, MORE), 6), ((WORDS, MORE), 0), (WORDS.split(". ", 1), 2), (WORDS.split(". ", 1), 0)],
+    ids=["lower", "in its place", "short, a little lower", "short, in its place"],
+)
+def test_a_raised_number_in_the_letters_of_the_text_tears_no_paragraph(tmp_path, halves, note, low, below):
+    """The whole line can stand lower then. The next one is closer, and the others are as far as before."""
     canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
     y = table(canvas, 760) - 30 if below else 760.0
     canvas.setFont(FONT, SIZE)
-    for line in wrap(canvas, f"{WORDS} {note} {MORE}"):
+    for line in wrap(canvas, f" {note} ".join(halves)):
         words, sign, rest = line.partition(note)
-        low = 6 if sign else 0
+        base = y - (low if sign else 0)
         x = LEFT + canvas.stringWidth(words, FONT, SIZE)
-        canvas.drawString(LEFT, y - low, words)
-        canvas.drawString(x, y, sign)
-        canvas.drawString(x + canvas.stringWidth(sign, FONT, SIZE), y - low, rest)
+        canvas.drawString(LEFT, base, words)
+        canvas.drawString(x, base + 6, sign)
+        canvas.drawString(x + canvas.stringWidth(sign, FONT, SIZE), base, rest)
         y -= 13.2
     canvas.save()
     text = re.sub("</?sup>", "", "\n".join(blocks(tmp_path)[below:]))
-    assert text.replace(" [", "[") == f"{WORDS}{note} {MORE}"
+    assert text.replace(" [", "[") == f"{note} ".join(halves)
 
 
 @pytest.mark.parametrize("most", [10, 12], ids=["wide", "wider than usual"])
