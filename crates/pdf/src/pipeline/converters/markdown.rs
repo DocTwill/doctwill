@@ -12,6 +12,7 @@ use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::letters::Letter;
 use doctwill_core::titles::caption;
+use memchr::memmem;
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,38 @@ static RE_EMAIL: LazyLock<Regex> =
 /// two sides disagree only about spacing.
 fn squash_whitespace(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Modified by DocTwill: the glyphs of a table as it is rendered. Its runs come in the order of the table
+/// for the most part, so each is looked for near the last one before the whole table is searched.
+struct Shown {
+    glyphs: String,
+    at: usize,
+}
+
+impl Shown {
+    /// How far around the last find, in bytes.
+    const NEAR: usize = 2048;
+
+    fn of(rendered: &str) -> Self {
+        Self {
+            glyphs: squash_whitespace(rendered),
+            at: 0,
+        }
+    }
+
+    fn holds(&mut self, glyphs: &str) -> bool {
+        let (all, glyphs) = (self.glyphs.as_bytes(), glyphs.as_bytes());
+        let from = self.at.saturating_sub(Self::NEAR);
+        let near = from..all.len().min(self.at + Self::NEAR);
+        let whole = near.len() == all.len();
+        let mut found = memmem::find(&all[near], glyphs).map(|at| from + at);
+        if found.is_none() && !whole {
+            found = memmem::find(all, glyphs);
+        }
+        self.at = found.unwrap_or(self.at);
+        found.is_some()
+    }
 }
 
 /// A source line may supply several cells. The detector receives separate
@@ -2721,7 +2754,7 @@ impl MarkdownOutputConverter {
             // row's `|` delimiters are not whitespace and so survive the
             // squash, which keeps a span that straddles two cells from
             // matching the concatenation of their texts.
-            let rendered_glyphs = squash_whitespace(rendered);
+            let mut rendered_glyphs = Shown::of(rendered);
             let mut orphans: Vec<&&OrderedTextSpan> = skipped
                 .iter()
                 .filter(|s| {
@@ -2730,7 +2763,7 @@ impl MarkdownOutputConverter {
                         return false;
                     }
                     let glyphs = squash_whitespace(trimmed);
-                    !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
+                    !glyphs.is_empty() && !rendered_glyphs.holds(&glyphs)
                 })
                 .collect();
             if !orphans.is_empty() {
@@ -4251,6 +4284,31 @@ fn isolate_a_single_rule_without_slicing_past_it() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wherever the last find was, a table shows the same runs.
+    #[test]
+    fn a_table_shows_the_runs_that_its_text_holds() {
+        let word = |i: usize| format!("{}\u{e9}{:03}|", ["a", "bc", "def"][i % 3], i * 7919 % 1000);
+        let table: String = (0..3000).map(word).collect();
+        let mut shown = Shown::of(&format!(" {} \n\t", table.replace('|', " | ")));
+        assert_eq!(shown.glyphs, table);
+        // In the order of the table, from the end, and from anywhere to anywhere else.
+        let places = (0..3000).chain((0..3000).rev());
+        let mut found = [0; 2];
+        for i in places.chain((0..3000).map(|i| i * 1777 % 3000)) {
+            for run in [
+                word(i),
+                word(i + 1) + &word(i),
+                "\u{e9}".into(),
+                String::new(),
+            ] {
+                assert_eq!(shown.holds(&run), table.contains(&run), "{run}");
+                found[usize::from(table.contains(&run))] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
+        assert!(!Shown::of("").holds("a") && Shown::of("").holds(""));
+    }
 
     /// Both patterns are asked only for a text that can hold what they look
     /// for: a text that begins like one is still put right.
