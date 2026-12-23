@@ -209,6 +209,8 @@ struct Block {
     level: usize,
     /// Its text ends within a sentence.
     open: bool,
+    /// Its text begins with a small letter.
+    small: bool,
     /// The view of the page has it in one piece. Two titles that stand beside each other can be one line of
     /// the page as it was painted.
     known: bool,
@@ -234,6 +236,7 @@ impl Block {
             title: title || level > 0,
             level,
             open: last.is_some_and(|c| c.is_letter_or_digit() || ",-‐‑–—".contains(c)),
+            small: (text.chars().find(|c| c.is_letter_or_digit())).is_some_and(char::is_lowercase),
             known: true,
             torn: false,
         }
@@ -504,7 +507,7 @@ fn whole(texts: &[String], parts: &[String], at: &mut [Option<usize>]) {
 /// texts beside each other, as on two pages of a book, if nothing goes across both of them. Columns of
 /// running text above a border are one text, which goes on from the foot of one column at the head of the
 /// next: two texts beside each other, as of a law in two languages, only have their paragraphs at the same
-/// heights.
+/// heights. And no border parts a line from the next one if the sentence goes on there.
 fn floors(blocks: &[Block], page: &Page) -> Vec<usize> {
     let all: Vec<&Block> = blocks.iter().collect();
     let Some(middle) = middle(blocks, page) else {
@@ -623,6 +626,22 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
         });
         held[k]
     };
+    // Whether a sentence goes on through a white, from a line right above it to the next one below.
+    let sentence = |feet: &[usize], tops: &[usize]| {
+        let low = feet.last().map_or(0., foot);
+        let last = feet.iter().rev().take_while(|i| foot(i) <= low + body);
+        last.take(LOWEST).filter(|i| blocks[**i].open).any(|i| {
+            let a = blocks[*i];
+            let below = |i: &&usize| {
+                let b = blocks[**i];
+                b.rect.x + body < a.right() && a.rect.x + body < b.right()
+            };
+            let next = tops.iter().take(LOWEST).find(below).map(|i| blocks[*i]);
+            next.is_some_and(|b| {
+                b.small && a.rect.y - b.top() < 1.5 * body && (a.rect.x - b.rect.x).abs() < body
+            })
+        })
+    };
     let mut borders = Vec::new();
     let (mut from, mut above) = (0, NONE);
     for (k, &n) in whites.iter().enumerate() {
@@ -651,6 +670,7 @@ fn borders(blocks: &[&Block], page: &Page) -> Vec<usize> {
         if !ends().all(|i| blocks[*i].title)
             && (between(&above) && across(&tops[n..end], above) || level() && !texts(&feet[..n]))
             && !holds(k)
+            && !sentence(&feet[..n], &tops[n..])
         {
             borders.push(n);
             above = NONE;
@@ -867,6 +887,7 @@ mod tests {
             title: false,
             level: 0,
             open: false,
+            small: false,
             known: true,
             torn: false,
         }
@@ -1005,6 +1026,19 @@ mod tests {
             };
             assert_eq!(floors(&page, &ruled), line);
         }
+        // The lines of a caption beside the running head of the page.
+        let mut caption = of(&[
+            (521., 800., 23., 8.),
+            (471., 667., 41., 8.),
+            (471., 654., 63., 8.),
+            (471., 641., 53., 8.),
+            (397., 540., 73., 17.),
+            (57., 30., 92., 6.),
+            (546., 30., 10., 8.),
+        ]);
+        assert_eq!(floors(&caption, &at(8.5, 935.)), [0, 0, 1, 1, 1, 2, 2]);
+        (caption[1].open, caption[2].small) = (true, true);
+        assert_eq!(floors(&caption, &at(8.5, 935.)), [0; 7]);
         // A line that is written upwards at the side hides no white.
         page.push(block(Rect::new(40., 500., 12., 180.)));
         assert_eq!(floors(&page, &at(10., 792.)), [0, 0, 1, 1, 0]);
