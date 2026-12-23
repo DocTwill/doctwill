@@ -1278,7 +1278,7 @@ mod tests {
         };
         assert_eq!(offset(b"startxref\r189\r%%EOF"), Some(189));
         assert_eq!(offset(b"startxref\r\n189\0\0\0\n%%EOF\n\0\0"), Some(189));
-        assert_eq!(offset(b"startxref 7\n\xff\xfe\n\n 189 \n12\n"), Some(189));
+        assert_eq!(offset(b"startxref\xff\n7 0\n\n 189 \n12\n"), Some(189));
         assert_eq!(offset(b"startxref\n1\nstartxref\n189"), Some(189));
         assert_eq!(offset(b"startxref\n12 0 obj\n"), None);
     }

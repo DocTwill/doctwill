@@ -24,7 +24,7 @@
 //! appearance.
 use crate::content::graphics_state::{Matrix, Saved};
 use crate::document::PdfDocument;
-use crate::extractors::images::colours;
+use crate::extractors::images::{colours, Colours};
 use crate::extractors::text::spaced_script;
 use crate::extractors::TextExtractor;
 use crate::fonts::known_texts::GlyphText;
@@ -36,7 +36,6 @@ use crate::optional_content::{
 };
 use crate::rendering::resolution::color::ColorResolver;
 use crate::rendering::resolution::{LogicalColor, ResolutionContext, ResolvedColor};
-use image::RgbImage;
 use memchr::memmem;
 use notes::{drawings, Note};
 use scan::{all_numbers, before_string, name, numbers, one, pieces, Piece, Scan};
@@ -85,6 +84,10 @@ const DEPTH: usize = 32;
 /// a second. Text that is not told from its ground by then is taken out. The
 /// largest page seen, of a printed magazine, needs 240 million of them.
 const PATIENCE: usize = 400_000_000;
+/// The pixels of pictures that are looked at in a document. Each page has the same share of them, as pages are
+/// read side by side, and at least those of a sheet of paper with 150 for each inch.
+const SHARP: usize = 1_000_000_000;
+const SHARP_PAGE: usize = 2_200_000;
 /// What it takes to find the nine points of a glyph, in comparisons.
 const GLYPH: usize = 40;
 /// How many comparisons the decoding of one pixel costs.
@@ -254,7 +257,7 @@ enum Source {
 /// The pixels of a picture, if they can be told, and how many were asked for from
 /// side to side and from top to bottom.
 struct Sight {
-    image: Option<RgbImage>,
+    image: Option<Colours>,
     size: [u32; 2],
 }
 
@@ -1328,6 +1331,8 @@ struct Walk<'d> {
     traced: Option<Traced>,
     /// The place and the number of the strokes of each path that can be seen, if this is asked for.
     strokes: Option<Vec<(Area, usize)>>,
+    /// Pixels of pictures that may still be looked at.
+    sharp: Cell<usize>,
     /// Comparisons that are left, and the place of what is painted after them.
     patience: Cell<usize>,
     unclear: Area,
@@ -1370,6 +1375,7 @@ impl<'d> Walk<'d> {
             off: 0,
             traced: None,
             strokes: None,
+            sharp: Cell::new((SHARP / doc.page_count().unwrap_or(1).max(1)).max(SHARP_PAGE)),
             patience: Cell::new(PATIENCE),
             unclear: Area::NONE,
         }
@@ -1764,21 +1770,23 @@ impl<'d> Walk<'d> {
     }
 
     /// The pixels of a picture. Those of earlier ones go when it needs their room.
-    fn look(&self, id: ObjectRef, picture: &Picture) -> Option<RgbImage> {
+    fn look(&self, id: ObjectRef, picture: &Picture) -> Option<Colours> {
         let [wide, high] = self.pixels(picture.source).count?;
-        let cost = (wide * high) as usize * PIXEL;
-        if cost > self.patience.get() / 2 || !self.may(cost) {
+        let count = (wide * high) as usize;
+        let cost = count * PIXEL;
+        if count > self.sharp.get() || cost > self.patience.get() / 2 || !self.may(cost) {
             return None;
         }
+        self.sharp.set(self.sharp.get() - count);
         let image = colours(self.doc, id, Self::kept(picture), ROOM).ok()?;
-        let bytes = image.as_raw().len();
+        let bytes = image.bytes();
         if self.room.get() < bytes {
             let mut shown = self.shown.borrow_mut();
             shown.retain(|_, sight| sight.image.is_none());
             self.room.set(ROOM);
         }
         self.room.set(self.room.get().saturating_sub(bytes));
-        (!image.is_empty()).then_some(image)
+        (!image.size.contains(&0)).then_some(image)
     }
 
     /// What such a picture shows at a point of the page.
@@ -1793,9 +1801,9 @@ impl<'d> Walk<'d> {
         let [x, y] = in_unit_square(&picture.place, point);
         // The first row of a picture is the upper one.
         let pick = |along: f32, count: u32| (along * count as f32).clamp(0.0, count as f32 - 1.0);
-        let (wide, high) = image.dimensions();
-        let pixel = image.get_pixel(pick(x, wide) as u32, pick(1.0 - y, high) as u32);
-        Some(pixel.0.map(|part| f32::from(part) / 255.0))
+        let [wide, high] = image.size;
+        let pixel = image.at(self.doc, pick(x, wide) as u32, pick(1.0 - y, high) as u32)?;
+        Some(pixel.map(|part| f32::from(part) / 255.0))
     }
 
     /// Letters that clip what is painted show where it stands out. A picture
