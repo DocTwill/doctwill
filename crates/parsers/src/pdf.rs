@@ -1290,10 +1290,10 @@ fn prepare(
     };
     let work = content.saturating_add(fonts * super::pdf_ahead::FONT);
     let threads = steady && work >= super::pdf_ahead::HIDDEN;
-    let (pdf, unseen) = super::pdf_unseen::shown(pdf, pages, threads);
+    let (pdf, unseen, looks) = super::pdf_unseen::shown(pdf, pages, threads);
     // Turned pages measure their boxes on the page as it is shown.
     let corners: Vec<(f32, f32)> = (0..pages).map(|i| corner(&pdf, i)).collect();
-    let document = super::pdf_upright::open(pdf, pages);
+    let document = super::pdf_upright::open(pdf, pages, looks);
     Prepared {
         document,
         corners,
