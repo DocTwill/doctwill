@@ -824,10 +824,12 @@ enum Entries {
 }
 
 impl Evidence {
-    /// Whether a view of the page separates several of them.
-    pub fn against(&mut self, view: &str) -> bool {
-        lost(self.text.broken(&displayed(view), false))
-            || lost(self.rows.broken(&lines_of(view, true), true))
+    /// How many of them a view of the page separates, if they are several.
+    pub fn against(&mut self, view: &str) -> usize {
+        let text = self.text.broken(&displayed(view), false);
+        let rows = self.rows.broken(&lines_of(view, true), true);
+        let several = [text, rows].into_iter().filter(|places| lost(*places));
+        several.map(|(lost, _)| lost).max().unwrap_or(0)
     }
 
     /// How many entries of contents stand by themselves in this reading, if they do not all in the
@@ -1834,26 +1836,33 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
 pub(super) enum Better {
     /// The page as it was painted.
     Page(Vec<Part>),
-    /// The view with each title before its text, if that changes it, and tables of values that the
-    /// view may show as lines.
+    /// The view with each title before its text, if that changes it, and tables that the view may
+    /// show as lines.
     View(Option<String>, Vec<Part>),
 }
 
 impl Better {
     /// The paragraphs, the headings and the rows of the tables of a page that is better as it was painted.
-    pub fn lines(self) -> Option<String> {
+    pub fn lines(&self) -> Option<String> {
         let Self::Page(parts) = self else {
             return None;
         };
         let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
-        let text = |part: Part| match part.body {
-            Body::Text(text) | Body::Heading(text, 0) => Some(text),
-            Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
+        let text = |part: &Part| match &part.body {
+            Body::Text(text) | Body::Heading(text, 0) => Some(text.clone()),
+            Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat((*level).into()))),
             Body::Table(rows, _) => Some(rows.iter().map(row).collect::<Vec<_>>().join("\n")),
             Body::Region(_) => None,
         };
-        let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
+        let texts: Vec<_> = parts.iter().filter_map(text).collect();
         Some(texts.join("\n\n"))
+    }
+
+    /// Its tables.
+    pub fn tables(self) -> Vec<Part> {
+        let (Self::Page(mut parts) | Self::View(_, mut parts)) = self;
+        parts.retain(|part| matches!(part.body, Body::Table(..)));
+        parts
     }
 
     /// The painted page with the text that `restore` makes of its own, if that only adds spaces.
@@ -1978,7 +1987,7 @@ fn titles_first(view: &str, parts: &[Part]) -> Option<String> {
 /// the page.
 pub(super) fn recover(
     spans: &[TextSpan],
-    (view, listed, tagged): (&str, &Listed, bool),
+    (view, listed, tagged, by_rows): (&str, &Listed, bool, bool),
     marks: &HeadingMarks,
     links: &Links,
     values: &super::pdf_numbers::Values,
@@ -2003,16 +2012,15 @@ pub(super) fn recover(
     let mut kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     // Blocks that break a printed line are read line by line, so that the
     // rest of the page keeps its repair.
-    if kept.broken() {
+    let cut = kept.broken();
+    if cut {
         (parts, evidence) = compose(spans, &ctx, &regions(&kept.breaks, &first))?;
         kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
     }
     // The tables of a reading that is refused are still tables. Each of them goes only where the view
     // has its words and no others.
     let tables = |parts: Vec<Part>, titled: Option<String>| {
-        let tables = grow::tables(parts);
-        let better = titled.is_some() || !tables.is_empty();
-        better.then_some(Better::View(titled, tables))
+        Some(Better::View(titled, Better::Page(parts).tables()))
     };
     if kept.broken() {
         return tables(parts, None);
@@ -2031,7 +2039,7 @@ pub(super) fn recover(
     };
     let torn = kept.mended + evidence.text.absent(&before);
     let worse = !tagged && (torn > 0 || evidence.unlisted(view) || evidence.glued(view));
-    let against = !tagged && evidence.against(view);
+    let places = if tagged { 0 } else { evidence.against(view) };
     // Whether contents need this reading, `share` of all its parts at least.
     let mut entries = |share: usize| {
         let known = gaps::Page::new(view, pages, ctx.boxes).placed(spans);
@@ -2052,9 +2060,24 @@ pub(super) fn recover(
         if !entries(parts.len().div_ceil(2)) {
             return None;
         }
-    } else if !against && !(worse && whole()) && !entries(0) {
+    } else if places == 0 && !(worse && whole()) && !entries(0) {
         let titled = titles_first(view, &parts);
         return tables(parts, titled);
+    }
+    // A column of names that is painted by itself is a paragraph here, and the rows have only values.
+    let rows = view
+        .lines()
+        .filter(|line| line.trim_start().starts_with('|'));
+    let old = names(rows.map(super::merged::cells));
+    let new = names(parts.iter().flat_map(|part| match &part.body {
+        Body::Table(rows, _) => rows.clone(),
+        _ => vec![],
+    }));
+    let nameless = old.0.saturating_sub(new.0).min(new.1.saturating_sub(old.1));
+    // A table that was cut where it broke a line lacks rows that the reading by rows has.
+    let cut = by_rows && cut && old.0 > new.0 + torn;
+    if !tagged && (cut || nameless >= 3 && nameless > places.max(torn)) {
+        return tables(parts, None);
     }
     let text = text_of(&parts);
     let after = displayed(&text);
@@ -2248,6 +2271,23 @@ fn tables_of(view: &str) -> usize {
         inside && !before || line.starts_with("<table")
     };
     view.lines().filter(begins).count()
+}
+
+/// How many rows of these tables begin with a name before a value, and how many have only values.
+fn names(rows: impl Iterator<Item = Vec<String>>) -> (usize, usize) {
+    rows.fold((0, 0), |(named, bare), row| {
+        let mut fields = row.iter().filter(|field| !field.trim().is_empty());
+        let first = fields.next().map_or("", String::as_str);
+        let name = first.chars().filter(|c| c.is_alphabetic()).count() > 2;
+        let values = fields.clone().filter(|field| grow::value(field)).count();
+        let figures = first.contains(char::is_numeric)
+            || fields.clone().any(|f| f.contains(char::is_numeric));
+        let all = figures && values > 0 && values == fields.count() && grow::value(first);
+        (
+            named + usize::from(name && values > 0),
+            bare + usize::from(all),
+        )
+    })
 }
 
 /// The number of rows in the tables of a view that have two fields or more.
@@ -3114,7 +3154,7 @@ pub(super) mod tests {
         let (marks, links) = (HeadingMarks::default(), Links::default());
         let values = super::super::pdf_numbers::Values::in_text("");
         let listed = Listed::of(view);
-        let view = (view, &listed, false);
+        let view = (view, &listed, false, false);
         match recover(spans, view, &marks, &links, &values, (792., None), &|| 0)? {
             Better::Page(parts) => Some(parts.len()),
             Better::View(..) => None,
