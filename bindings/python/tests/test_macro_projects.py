@@ -112,6 +112,10 @@ def test_an_unknown_code_page_keeps_what_is_safe(tmp_path):
     code = CODE.format(name="First", word="Cena") + CODE.format(name="Second", word="Příjem")
     path.write_bytes(macro_book(project(("Module1", code), page=10029, codec="mac_latin2")))
     told, text = macros(path)
+    assert "writes “Příjem” to Data!B2" in told["Module1.Second"] and "Příjem" in text
+    code = CODE.format(name="First", word="Cena") + CODE.format(name="Second", word="Primărie")
+    path.write_bytes(macro_book(project(("Module1", code), page=10010, codec="mac_romanian")))
+    told, text = macros(path)
     assert "Cena" in told["Module1.First"] and "Cena" in text
     # A text that is not fully known is not told, but where it goes is.
     assert "writes to Data!B2" in told["Module1.Second"] and "�" not in text

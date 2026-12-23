@@ -5,8 +5,9 @@ import time
 import doctwill
 import pytest
 from test_ppt_order import HEAD, TITLE
+from test_ppt_order import deck as several
 from test_ppt_titles import content, deck, line, text
-from test_slide_heads import NAMES, WORDS
+from test_slide_heads import FOUR, NAMES, NINE, TEN, WORDS
 
 # Left, top, width and height on a slide of 5760 by 4320.
 TOPS = [(300 + 1760 * n, 950, 1640, 250) for n in range(3)]
@@ -71,9 +72,40 @@ def test_a_table_without_lines_is_read_by_columns():
     assert content(TITLED, *cells, *HEADS) == ["## Water on the island", *said]
 
 
+REST = (300, 3000, 5160, 1200)
+
+
+def two(words, more):
+    """Two headings above as many texts, and other words below them."""
+    boxes = [text(place, line(words)) for place in BELOW[:2]]
+    return [*HEADS[:2], *boxes, text(REST, line(" ".join(["water"] * more)))]
+
+
+def test_two_headings_are_enough_where_half_of_the_slide_stands_below_them():
+    said = [part for name in NAMES[:2] for part in (f"### {name}", TEN)]
+    assert content(TITLED, *two(TEN, 22))[1:5] == said
+
+
+def test_the_title_page_of_a_deck_has_no_headings():
+    def heads(*pages):
+        said = doctwill.load_bytes("a.ppt", several(*pages)).content.splitlines()
+        return [own for own in said if own.startswith("### ")]
+
+    page, other = [TITLED, *HEADS, *TEXTS], [text(HEAD, line("Rain", 32), kind=TITLE)]
+    assert not heads(page, other, other, other)
+    named = [f"### {name}" for name in NAMES]
+    assert heads(page, other, other) == heads(other, page, other, other) == named
+
+
 OTHERS = {
-    "only two of them": lambda: [*HEADS[:2], *TEXTS],
-    "few words": lambda: [*HEADS, *(text(place, line("Rain on the hills")) for place in BELOW)],
+    "two beside more words": lambda: two(TEN, 23),
+    "two above nine words": lambda: two(NINE, 20),
+    "names in a drawing": lambda: [
+        *HEADS,
+        *(text(place, line(FOUR)) for place in BELOW),
+        text(REST, line(" ".join(WORDS))),
+    ],
+    "few words": lambda: [*HEADS, *(text(place, line(FOUR)) for place in BELOW)],
     "letters as those of the text": lambda: [
         *(text(place, line(name)) for place, name in zip(TOPS, NAMES)),
         *TEXTS,

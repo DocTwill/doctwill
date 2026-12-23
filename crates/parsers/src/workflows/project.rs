@@ -229,8 +229,11 @@ pub(super) fn decode(page: u16, bytes: &[u8]) -> String {
     if let Some(encoding) = codepage::to_encoding_no_replacement(page) {
         return encoding.decode_without_bom_handling(bytes).0.into_owned();
     }
-    // Code page zero means the writer's system default, and some pages of Excel for Mac have no
-    // table here. Only invariant ASCII is safe.
+    if let Some((text, _)) = crate::mac_pages::decode(page, bytes) {
+        return text;
+    }
+    // Code page zero means the writer's system default, and a few others have no table here. Only
+    // invariant ASCII is safe.
     let safe = |byte: &u8| match byte.is_ascii() {
         true => *byte as char,
         false => char::REPLACEMENT_CHARACTER,
@@ -399,7 +402,8 @@ mod tests {
     #[test]
     fn unknown_system_codepage_preserves_only_ascii() {
         assert_eq!(decode(0, b"'\x81"), "'�");
-        assert_eq!(decode(10029, b"Sub A\x8e"), "Sub A�");
+        assert_eq!(decode(10021, b"Sub A\x8e"), "Sub A�");
+        assert_eq!(decode(10029, b"Sub A\x8e"), "Sub Aé");
         assert_eq!(decode(932, &[0x93, 0xfa, 0x96, 0x7b]), "日本");
     }
     /// The tags of a directory and the length of what stands behind them.

@@ -167,7 +167,7 @@ LISTS = "".join(
                 entry("stop"),
                 style="Steps",
             ),
-            "1. open\n    a) seal\n    b) dial\n        (i) deep\n2. start\n\n    and wait\n\n3. stop",
+            "1. open\n    - a) seal\n    - b) dial\n        - (i) deep\n2. start\n\n    and wait\n\n3. stop",
         ),
         (
             entries(entry("one", entries(entry("two"))), entry("three"), style="Dots"),
@@ -178,14 +178,14 @@ LISTS = "".join(
             entries(
                 entry("a", entries(entry("b"), entry("c"))), entry("d", entries(entry("e"))), style="Clauses"
             ),
-            "1 a\n    1.1. b\n    1.2. c\n2 d\n    2.1. e",
+            "- 1 a\n    - 1.1. b\n    - 1.2. c\n- 2 d\n    - 2.1. e",
         ),
         (
             entries(entry("a", entries(entry("b"))), entry("c"), style="Rules"),
-            "Rule 1: a\n    1-A b\nRule 2: c",
+            "- Rule 1: a\n    - 1-A b\n- Rule 2: c",
         ),
         # Levels that hold only a deeper list show no label and count as begun.
-        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "1.1. deep\n2 top"),
+        (entries(entry(entries(entry("deep"))), entry("top"), style="Clauses"), "- 1.1. deep\n- 2 top"),
         # A list goes on where another one stopped, if it says so and looks the same.
         (
             entries(entry("a"), entry("b"), style="Steps")
@@ -200,7 +200,7 @@ LISTS = "".join(
             entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
             + entries(entry("b"), style="Clauses")
             + entries(entry("c"), style="Steps", continue_list="x"),
-            "1. a\n1 b\n2. c",
+            "1. a\n- 1 b\n2. c",
         ),
         (
             entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
@@ -213,14 +213,17 @@ LISTS = "".join(
                 entry("a", entries(entry("b"), entry("<text:p/>"), entry("c")), entries(entry("d"))),
                 style="Steps",
             ),
-            "1. a\n    a) b\n    c) c\n    a) d",
+            "1. a\n    - a) b\n    - c) c\n    - a) d",
         ),
         (
             entries(entry("y", start_value=26), entry("z"), entry("y"), style="Letters")
             + entries(entry("y", start_value=26), entry("z"), entry("y"), style="Doubled"),
-            "z. y\naa. z\nab. y\nZ. y\nAA. z\nBB. y",
+            "- z. y\n- aa. z\n- ab. y\n- Z. y\n- AA. z\n- BB. y",
         ),
-        (entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"), "十一、 甲方\n十二、 乙方"),
+        (
+            entries(entry("甲方", start_value=11), entry("乙方"), style="Counted"),
+            "- 十一、 甲方\n- 十二、 乙方",
+        ),
         (entries(entry("a"), entry("b"), style="Dashes"), "- a\n- b"),
         # An entry can have a look of its own. It counts with the others, and a list in it looks as before.
         (
@@ -230,7 +233,7 @@ LISTS = "".join(
                 entry("d"),
                 style="Steps",
             ),
-            "1. a\n2 b\n    a) c\n\n3\\. d",
+            "1. a\n- 2 b\n    - a) c\n3. d",
         ),
         (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
         (
@@ -249,7 +252,7 @@ LISTS = "".join(
         # What stands between two entries ends the list, and code would begin four spaces in.
         (
             entries(entry("a", table(row("k")), entries(entry("b")), "c"), entry("d"), style="Steps"),
-            "1. a\n\n| k |\n| --- |\n\na) b\n\n    c\n\n2. d",
+            "1. a\n\n| k |\n| --- |\n\n- a) b\n\n    c\n\n2. d",
         ),
     ],
 )
@@ -321,7 +324,7 @@ def test_passages_keep_the_depth_of_a_list(tmp_path):
             f"<office:body><office:text>{body}</office:text></office:body></office:document-content>",
         )
     (item,) = doctwill.ingest([path])
-    assert item.chunks[0]["text"] == "1. one\n    a) two\n        (i) three\n2. four"
+    assert item.chunks[0]["text"] == "1. one\n    - a) two\n        - (i) three\n2. four"
 
 
 def test_what_stands_beside_a_paragraph_is_read_once():
@@ -333,11 +336,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         + p("deleted")
         + "</text:deletion></text:changed-region></text:tracked-changes>"
         + p("In 2019" + note.format(p("Source: audit")) + " costs rose")
-        + p(
-            "Frame<draw:frame><draw:text-box>"
-            + p("boxed")
-            + "</draw:text-box><svg:title>name</svg:title></draw:frame> here"
-        )
+        + p("Frame<draw:frame><draw:text-box>" + p("boxed") + "</draw:text-box></draw:frame> here")
         + p(
             "Text<office:annotation><dc:creator>Kim</dc:creator><dc:date>2024-01-01</dc:date>"
             + p("check")
@@ -345,7 +344,7 @@ def test_what_stands_beside_a_paragraph_is_read_once():
         )
     )
     assert load("odt", body).content == (
-        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nname\n\nText end\n\n**Comment (Kim):** check"
+        "In 2019[^1] costs rose\n\n[^1]: Source: audit\n\nFrame here\n\nboxed\n\nText end\n\n**Comment (Kim):** check"
     )
 
 
@@ -381,6 +380,45 @@ def test_visible_drawings_keep_written_descriptions_and_their_place(fmt):
     )
     if fmt == "odt":
         assert doc.content == "Here today\n\n河口\n\nFlood stages & gates\n\nNext"
+
+
+@pytest.mark.parametrize("fmt", ["odt", "odp", "ods"])
+def test_what_is_said_about_a_text_box_stays_out(fmt):
+    """The program that marks a file as secret writes a note for itself there. No page shows it, and DOCX files do not
+    give it either."""
+    note = "<svg:desc>{&quot;HashCode&quot;:-1264847310,&quot;Height&quot;:841.0}</svg:desc>"
+
+    def frame(inside):
+        return f"<draw:frame>{inside}<svg:title>MSIPCM</svg:title>{note}</draw:frame>"
+
+    boxes = frame("<draw:text-box/>") + frame(f"<draw:text-box>{p('Official')}</draw:text-box>")
+    # A box can stand for a picture where a program cannot show that.
+    both = (
+        frame("<draw:image/><draw:text-box/>").replace("HashCode", "Pump").replace("MSIPCM", "The new pump")
+    )
+    body = {
+        "odt": p("Here " + boxes + both) + table(row(tag("table-cell", p("Cell" + boxes)))),
+        "odp": f"<draw:page>{boxes}{both}</draw:page>",
+        "ods": table(row("First"), row(tag("table-cell", boxes + both))),
+    }[fmt]
+    content = load(fmt, body).content
+    assert "Hash" not in content and "MSIPCM" not in content
+    assert content.count("Official") == (2 if fmt == "odt" else 1)
+    assert content.count("The new pump") == 1
+
+
+@pytest.mark.parametrize("fmt", ["odt", "ods"])
+def test_a_span_or_a_repetition_of_nought_counts_as_one(fmt):
+    """LibreOffice reads it so. The whole file was refused."""
+    first = row(
+        cell("Pier", number_columns_spanned=0, number_rows_spanned=0),
+        cell("Boats", number_columns_repeated=0),
+    )
+    rows = first + row("North", "4", number_rows_repeated=0)
+    column = tag("table-column", number_columns_repeated=0) * 2
+    doc = load(fmt, table(column, rows), include_table_cells=True)
+    cells = [(c["row"], c["column"], c["rowspan"], c["colspan"], c["text"]) for c in doc.tables[0]["cells"]]
+    assert cells == [(1, 1, 1, 1, "Pier"), (1, 2, 1, 1, "Boats"), (2, 1, 1, 1, "North"), (2, 2, 1, 1, "4")]
 
 
 def test_descriptions_in_a_table_and_title_fields_have_distinct_roles():
@@ -642,7 +680,7 @@ def test_notes_have_a_mark_where_the_text_names_them():
         "Empty note, hidden[^3] note",
         "See [the plan](https://example.org/)[^5].",
         "[^5]: Draft",
-        "1. one[^*-2]\n    a) two\n- three[^iv]",
+        "1. one[^*-2]\n    - a) two\n- three[^iv]",
         "[^*-2]: - First",
         "**Comment:** check",
         "[^iv]: Third",

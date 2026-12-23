@@ -5,6 +5,7 @@ mod table;
 mod text;
 mod unstyled;
 use super::Plan;
+use crate::mac_pages;
 use crate::office::fields;
 use crate::services::Session;
 use above::Head;
@@ -179,10 +180,30 @@ enum Part {
     /// The lines above a page, or below it
     Margin {
         above: bool,
+        pages: Pages,
     },
     Frame,
     /// The table syntax survived, but the shape text destination did not.
     RecoveredTable,
+}
+
+/// The pages of a section that a header or a footer is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pages {
+    /// All, or those on the right
+    Most,
+    Left,
+    First,
+}
+
+/// A header or a footer that only some pages show.
+struct Side {
+    above: bool,
+    pages: Pages,
+    /// The number of its section
+    section: usize,
+    /// Its blocks among those above and below all pages
+    blocks: Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -398,6 +419,14 @@ struct Reader<'a> {
     math: Vec<Math>,
     margins: Vec<Block>,
     heads: Vec<Head>,
+    sides: Vec<Side>,
+    /// The document has other headers on the left than on the right.
+    facing: bool,
+    /// Whether each section has another header on its first page, and the one that is being read
+    first_pages: Vec<bool>,
+    first_page: bool,
+    /// Nothing was said yet about the section that is being read.
+    new_section: bool,
     title: String,
     /// The table of colors, and the entry of it that is being read.
     colors: Vec<Option<[u8; 3]>>,
@@ -482,6 +511,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         math: Vec::new(),
         margins: vec![],
         heads: vec![],
+        sides: vec![],
+        facing: false,
+        first_pages: vec![],
+        first_page: false,
+        new_section: true,
         title: String::new(),
         colors: vec![],
         color: None,
@@ -534,7 +568,11 @@ pub(crate) fn rtf(out: &mut Builder, session: &mut Session, bytes: &[u8]) -> Res
         blocks
     });
     let mut seen = HashSet::new();
+    let idle = reader.idle();
     let mut margins: Vec<_> = reader.margins.into_iter().map(Some).collect();
+    for blocks in idle {
+        margins[blocks].fill_with(|| None);
+    }
     let mut body = above::join(
         body.unwrap_or_default(),
         &mut margins,
@@ -645,7 +683,8 @@ fn counted(label: &str) -> Option<String> {
 fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result<()> {
     // The depth of the list entry above.
     let mut above: Option<usize> = None;
-    for block in blocks {
+    let mut blocks = blocks.into_iter().peekable();
+    while let Some(block) = blocks.next() {
         let (text, level, entry) = match block {
             Block::Table(plan) => {
                 plan.emit(out, None)?;
@@ -675,9 +714,18 @@ fn write(out: &mut Builder, session: &mut Session, blocks: Vec<Block>) -> Result
         }
         // An entry deeper than one level below the one above would read as code.
         let depth = entry.map(|depth| depth.min(above.map_or(0, |above| above + 1)));
+        let is_entry = |block: &Block| matches!(block, Block::Text { entry: Some(_), .. });
+        let beside = above.is_some() || blocks.peek().is_some_and(is_entry);
         above = depth;
         let start = out.start_block()?;
-        let text = marks::own(&"    ".repeat(depth.unwrap_or(0))) + &text;
+        let mut lead = "    ".repeat(depth.unwrap_or(0));
+        // Viewers know no other label than a number, and let such lines run together. One that stands
+        // alone is like the number of an article, as in Word files.
+        let label = marks::leading(&text).filter(|_| depth.is_some() && beside);
+        if label.is_some_and(|label| label != "- " && !crate::office::is_marker(label)) {
+            lead += "- ";
+        }
+        let text = marks::own(&lead) + &text;
         let kind = if level.is_some() {
             Kind::Heading
         } else {
@@ -1083,7 +1131,7 @@ impl Reader<'_> {
         // bytes, retain the file's ANSI text and report the contradiction.
         if problem.is_some()
             && self.state.single_byte
-            && matches!(page, 932 | 936 | 949 | 950 | 1361)
+            && (matches!(page, 932 | 936 | 949 | 950 | 1361) || mac_pages::wide(page).is_some())
             && let (fallback, None) = decode(self.page, raw)
         {
             text = fallback;
@@ -1653,6 +1701,16 @@ impl Reader<'_> {
                     self.author.clear();
                 }
                 self.paragraph(self.depth())?;
+                if word == "sect" && self.flows.len() == 1 {
+                    self.first_pages.push(self.first_page);
+                    self.new_section = true;
+                }
+            }
+            "facingp" => self.facing = true,
+            "titlepg" => (self.first_page, self.new_section) = (true, false),
+            // Word also writes this behind a field, and inside of a header, where it says less.
+            "sectd" if self.new_section && self.flows.len() == 1 => {
+                (self.first_page, self.new_section) = (false, false);
             }
             "cell" => self.cell(1)?,
             "nestcell" => self.cell(self.depth().max(2))?,
@@ -1876,7 +1934,12 @@ impl Reader<'_> {
             | "footerf" => {
                 if body {
                     let above = word.starts_with("header");
-                    self.enter(Part::Margin { above });
+                    let pages = match word.as_bytes().last() {
+                        Some(b'l') => Pages::Left,
+                        Some(b'f') => Pages::First,
+                        _ => Pages::Most,
+                    };
+                    self.enter(Part::Margin { above, pages });
                 } else {
                     self.state.place = Place::Skip;
                 }
@@ -2095,11 +2158,24 @@ impl Reader<'_> {
                     self.comments.append(&mut blocks);
                 }
             }
-            Part::Margin { above } => {
+            Part::Margin { above, pages } => {
                 let start = self.margins.len();
                 self.margins.append(&mut blocks);
                 let blocks = start..self.margins.len();
-                if !above || self.flows.len() > 1 {
+                let shows = match pages {
+                    Pages::Most => true,
+                    Pages::Left => self.facing,
+                    Pages::First => self.first_page,
+                };
+                if pages != Pages::Most {
+                    self.sides.push(Side {
+                        above,
+                        pages,
+                        section: self.first_pages.len(),
+                        blocks: blocks.clone(),
+                    });
+                }
+                if !above || !shows || self.flows.len() > 1 {
                     return Ok(());
                 }
                 // The names above a table do not name the rows of a section with another header, which
@@ -2133,6 +2209,40 @@ impl Reader<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The headers and footers that no page shows, by their blocks. Those for the left need a document with
+    /// `\facingp`, and those for the first page a section with `\titlepg`: their own one, or one behind
+    /// it that has none of its own.
+    fn idle(&mut self) -> Vec<Range<usize>> {
+        self.first_pages.push(self.first_page);
+        // The next section with a first page of its own, from each one on.
+        let mut next = vec![usize::MAX; self.first_pages.len() + 1];
+        for section in (0..self.first_pages.len()).rev() {
+            next[section] = if self.first_pages[section] {
+                section
+            } else {
+                next[section + 1]
+            };
+        }
+        // Where the next header and footer for a first page stand.
+        let mut ends = [usize::MAX; 2];
+        let mut idle = Vec::new();
+        for side in self.sides.iter().rev() {
+            let shows = match side.pages {
+                Pages::Most => true,
+                Pages::Left => self.facing,
+                Pages::First => {
+                    let end = &mut ends[usize::from(side.above)];
+                    let end = std::mem::replace(end, side.section);
+                    next[side.section] < end
+                }
+            };
+            if !shows {
+                idle.push(side.blocks.clone());
+            }
+        }
+        idle
     }
 
     /// Show what a field without a result stands for.

@@ -6,19 +6,23 @@ use super::{
     pdf_numbers,
     pdf_sheet::Sheet,
     picture, ruled,
-    services::{Scope, Session, reading::Place},
+    services::{
+        Scope, Session,
+        reading::{Look, Place},
+    },
     without_text::{Shows, WithoutText},
 };
 use bytes::Bytes;
 use doctwill_core::letters::{Letter, Tally};
 use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
 use doctwill_pdf::{
-    PdfDocument, QuickMap,
+    PdfDocument, QuickMap, Traces,
     elements::PathContent,
     extractors::images::PdfImageHandle,
     geometry::Rect,
     layout::TextSpan,
     rendering::{PageRenderer, RenderOptions},
+    structure::TableShape,
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -44,6 +48,8 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_crowded.rs"]
+mod crowded;
 #[path = "pdf_entire.rs"]
 mod entire;
 #[path = "pdf_entries.rs"]
@@ -58,6 +64,8 @@ mod grow;
 mod gutters;
 #[path = "pdf_heads.rs"]
 pub(super) mod heads;
+#[path = "pdf_index.rs"]
+mod index;
 #[path = "pdf_inner.rs"]
 pub(super) mod inner;
 #[path = "pdf_labels.rs"]
@@ -86,6 +94,8 @@ mod ranks;
 pub(super) mod several;
 #[path = "pdf_side_by_side.rs"]
 mod side_by_side;
+#[path = "pdf_stacks.rs"]
+mod stacks;
 #[path = "pdf_titled.rs"]
 mod titled;
 #[path = "pdf_turned.rs"]
@@ -577,7 +587,8 @@ fn page_text(
     let md = settled.as_deref().unwrap_or(md);
     let mut positions = Positions::new(spans, key);
     desk.headings(md);
-    let tables = (paint_rows, &mut merged, &known);
+    let printed = crowded::Printed::of(spans);
+    let tables = (paint_rows, &mut merged, &known, &printed);
     paragraphs(out, &mut positions, md, tables, place, desk, boxes)
 }
 
@@ -623,7 +634,12 @@ fn paragraphs(
     out: &mut Builder,
     positions: &mut Positions,
     md: &str,
-    (paint_rows, merged, known): (bool, &mut merged::Tables, &gaps::Page),
+    (paint_rows, merged, known, printed): (
+        bool,
+        &mut merged::Tables,
+        &gaps::Page,
+        &crowded::Printed,
+    ),
     (page, height): (usize, f32),
     desk: &mut Desk,
     boxes: &mut Map<String, Value>,
@@ -708,7 +724,11 @@ fn paragraphs(
             for line in lines {
                 out.block(&line, Kind::Text, Source::Page { page }, None)?;
             }
-        } else if kind != Kind::Table || !merged.draw(out, paragraph, page)? {
+        } else if kind != Kind::Table || !merged.draw(out, paragraph, page, printed)? {
+            let parted = (kind == Kind::Table)
+                .then(|| printed.text(paragraph))
+                .flatten();
+            let paragraph = parted.as_deref().unwrap_or(paragraph);
             let titled = (kind == Kind::Table)
                 .then(|| titled::split(paragraph))
                 .flatten();
@@ -754,6 +774,7 @@ fn outside_page(
     let pages = || pages;
     let known = gaps::Page::new(&view, &pages, drawn).placed(&spans);
     let mut positions = Positions::new(&spans, clean_key);
+    let printed = crowded::Printed::of(&spans);
     let mut regions: Vec<_> = regions.into_iter().map(Some).collect();
     for piece in pieces {
         let first = out.doc.blocks.len();
@@ -761,7 +782,7 @@ fn outside_page(
             Piece::Text(text) => {
                 let settled = apart::settle(&text, &known);
                 let text = settled.as_deref().unwrap_or(&text);
-                let (tables, place) = ((false, &mut merged, &known), (page, height));
+                let (tables, place) = ((false, &mut merged, &known, &printed), (page, height));
                 paragraphs(out, &mut positions, text, tables, place, desk, boxes)?;
                 for block in &out.doc.blocks[first..] {
                     tracker.text(&out.doc.content[block.start..block.end]);
@@ -995,8 +1016,8 @@ struct View<'p> {
     /// The text comes without Markdown inference.
     plain: bool,
     raised: Option<std::sync::Arc<doctwill_pdf::extractors::raised::Scripts>>,
-    /// A text of the page and its last steps, if they were done ahead.
-    finish: Option<(String, Finish)>,
+    /// The reading of the page, if it was made ahead.
+    ahead: Option<Ahead>,
     /// The pictures of the page, if they are asked for.
     pictures: Option<doctwill_pdf::Result<Vec<PdfImageHandle<'p>>>>,
 }
@@ -1046,12 +1067,12 @@ impl<'p> View<'p> {
         let doubt = (clear && readable(pdf, &text))
             .then(|| Doubt::of(&spans, &text, &pdf.cached_page_content(i).ok()?))
             .flatten();
-        let finish = notes
+        let ahead = notes
             .filter(|_| regions.as_ref().is_some_and(Vec::is_empty))
             .and_then(|notes| {
                 let view = (&*text, &listed, size, sheet.as_ref());
                 // The caller meets a failure at its own turn, if it gets there.
-                quietly(|| Finish::ahead(pdf, i, &spans, view, cells, notes)).ok()?
+                quietly(|| Ahead::of(pdf, i, &spans, view, cells, notes)).ok()?
             });
         Ok(Self {
             assumed_size: declared.is_none(),
@@ -1071,7 +1092,7 @@ impl<'p> View<'p> {
             settled: None,
             plain,
             raised,
-            finish,
+            ahead,
             pictures: pictures.then(|| pdf.page_image_handles(i)),
         })
     }
@@ -1288,15 +1309,121 @@ impl Finish {
         grow::place(&view, tables, tagged).map_or(view, |(view, _)| view)
     }
 
-    /// The steps for the text that `write` has if it needs no second reading.
-    fn ahead(
+    /// The last choice between the readings of the page. `first`: its text is that of the first view, whose lines
+    /// nothing has written again.
+    fn read(
+        self,
+        pdf: &PdfDocument,
+        i: usize,
+        spans: &[TextSpan],
+        md: &str,
+        (tagged, first): (bool, bool),
+    ) -> Reading {
+        let Self {
+            ordered,
+            text,
+            mut accented,
+            painted,
+            tables: more,
+        } = self;
+        let view = text.as_deref().unwrap_or(md);
+        let (painted, led, mut tables) = match painted {
+            Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
+            Some(compose::Better::View(led, tables)) => (None, led, tables),
+            None => (None, None, vec![]),
+        };
+        // The first view of the page stays, or only the page as it was
+        // painted is better. The columns are read again only now, so
+        // that they change no choice between the other readings.
+        let plain = painted.as_deref().map(side_by_side::plain);
+        let first = first
+            && plain != Some(None)
+            && led.is_none()
+            && accented.is_none()
+            && !ordered
+            && !pdf.follows_tags(i);
+        let plain = plain.flatten();
+        let columns = first
+            .then(|| side_by_side::recover(pdf, i, spans, view, plain.as_deref()))
+            .flatten();
+        let painted = painted.filter(|_| columns.is_none());
+        let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
+        // The reading by rows leaves the names above the columns lines of text.
+        let named = (ordered && painted.is_none())
+            .then(|| entire::place(view, md, &mut tables, &more))
+            .flatten();
+        let (named, mut shapes) = named.unzip();
+        let tags = tagged || pdf.follows_tags(i);
+        let grown = grow::place(named.as_deref().unwrap_or(view), &tables, tags);
+        let grown = grown.map(|(grown, more)| {
+            shapes.get_or_insert_default().extend(more);
+            grown
+        });
+        let grown = grown.or(named);
+        let better = painted.is_some() || led.is_some() || grown.is_some();
+        let view = grown.as_deref().unwrap_or(view);
+        let tags = pdf.follows_tags(i);
+        let beside = gutters::recover(pdf, i, spans, (view, tags), painted.as_deref());
+        // The accents of its letters are put back again.
+        let beside = beside.filter(|(text, _)| {
+            let new = super::pdf_accents::attach(pdf, i, text);
+            let whole = new.is_some() || accented.is_none();
+            if whole {
+                accented = new;
+            }
+            whole
+        });
+        let painted = painted.filter(|_| beside.is_none());
+        let (beside, others) = beside.unzip();
+        Reading {
+            bare: ordered || columns.is_some() || beside.is_some(),
+            text: beside.or(grown).or(columns).or(led).or(text),
+            accented,
+            painted,
+            shapes: shapes.into_iter().chain(others).flatten().collect(),
+            ordered,
+            better,
+        }
+    }
+}
+
+/// What a page without ruled tables is written from.
+struct Reading {
+    /// The text, if a step has changed it, and the one with its accents.
+    text: Option<String>,
+    accented: Option<String>,
+    /// The page as it was painted, in place of a text.
+    painted: Option<Vec<compose::Part>>,
+    /// Its tables with merged cells.
+    shapes: Vec<TableShape>,
+    /// Whether the rows of its tables were put in order.
+    ordered: bool,
+    /// Whether another reading took the place of the first view.
+    better: bool,
+    /// Whether the text has the bare signs of its lists.
+    bare: bool,
+}
+
+/// The reading of a page that a thread has made before its turn, for the case that `write` has the same text and
+/// needs no second reader.
+struct Ahead {
+    text: String,
+    /// Whether nothing has written its lines again.
+    first: bool,
+    reading: Reading,
+    /// What it leaves in the document for whoever asks.
+    traces: Traces,
+}
+
+impl Ahead {
+    fn of(
         pdf: &PdfDocument,
         i: usize,
         spans: &[TextSpan],
         (text, listed, size, sheet): (&str, &Listed, (f32, f32), Option<&Sheet>),
         cells: usize,
         notes: &links::Annotations,
-    ) -> Option<(String, Self)> {
+    ) -> Option<Self> {
         let visual = super::pdf_flow::visual_order(spans);
         let visual = visual.as_deref();
         let values = pdf_numbers::Values::positioned(spans, visual);
@@ -1305,13 +1432,20 @@ impl Finish {
         if !regions.is_empty() {
             return None;
         }
-        let mut md = text.to_owned();
-        restore_lines(spans, visual, &mut md, size.0, &values);
-        repair_fields(pdf, i, spans, visual, &mut md);
-        let geometry = (size.1, sheet);
-        let view = (&*md, listed, false);
-        let finish = Self::of(pdf, i, spans, view, &values, geometry, notes);
-        Some((md, finish))
+        let mut text = text.to_owned();
+        let (_, lines) = restore_lines(spans, visual, &mut text, size.0, &values);
+        let first = !repair_fields(pdf, i, spans, visual, &mut text) && !lines;
+        let (reading, traces) = pdf.read_ahead(i, || {
+            let view = (&*text, listed, false);
+            let finish = Finish::of(pdf, i, spans, view, &values, (size.1, sheet), notes);
+            finish.read(pdf, i, spans, &text, (false, first))
+        });
+        Some(Self {
+            text,
+            first,
+            reading,
+            traces,
+        })
     }
 }
 
@@ -1771,7 +1905,7 @@ fn write<'p>(
             settled,
             plain,
             raised: runs,
-            mut finish,
+            ahead,
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
@@ -1880,7 +2014,9 @@ fn write<'p>(
         let mut read = false;
         let mut rendered = false;
         let mut raster = None;
-        if whole {
+        // A page whose answer is there already is not drawn again.
+        let drawn = whole.then(|| session.drawn(i)).flatten();
+        if whole && drawn.is_none() {
             if out.limits.max_pixels == 0 {
                 return Err(Error::Limit("max_pixels", 0));
             }
@@ -1899,6 +2035,11 @@ fn write<'p>(
                 }
             }
         }
+        let raster = match (&raster, &drawn) {
+            (Some((image, failed, omitted)), _) => Some((Look::Pixels(image), *failed, *omitted)),
+            (None, Some(drawn)) => Some((Look::Drawn(drawn), 0, 0)),
+            (None, None) => None,
+        };
         if let Some((image, failed, omitted)) = raster {
             if omitted > 0 {
                 session.incomplete = true;
@@ -1916,7 +2057,7 @@ fn write<'p>(
             let mut context = Vec::new();
             let mut bytes = 0usize;
             for j in i.saturating_sub(n)..(i + 1 + n).min(pages) {
-                if i == j {
+                if i == j || matches!(image, Look::Drawn(_)) {
                     continue;
                 }
                 let pixels = out.limits.max_pixels.min(2_000_000);
@@ -1942,10 +2083,17 @@ fn write<'p>(
                 skip: None,
             };
             let first = out.doc.blocks.len();
-            if failed > 0 && picture::no_text(&image).is_some() {
+            let blank = match image {
+                Look::Pixels(image) => failed > 0 && picture::no_text(image).is_some(),
+                Look::Drawn(_) => false,
+            };
+            if blank {
                 session.skipped_image(out, &source, "page image decode failed");
                 unread.push(page);
-            } else if let Some(text) = session.read(out, &image, place)? {
+            } else if let Some(text) = session.read(out, image, place)? {
+                if failed == 0 && omitted == 0 {
+                    session.drew(i, out);
+                }
                 // Every block of the page's text stands on the whole page.
                 for index in first..out.doc.blocks.len() {
                     bbox(
@@ -2042,8 +2190,9 @@ fn write<'p>(
                 desk.start(found, close.unwrap_or_default());
             }
             wrapped.read(page, &spans);
-            // The text around the grids, as it was painted or as the first view reads it.
-            let (mut composed, mut outer) = (None, None);
+            // The text around the grids, as it was painted or as the first view reads it, and the text of the page
+            // without them with its last steps.
+            let (mut composed, mut outer, mut finish) = (None, None, None);
             if !regions.is_empty() {
                 let (links, marks) = (notes.links(pdf, i), pdf.heading_marks(i));
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
@@ -2062,6 +2211,7 @@ fn write<'p>(
                         boxes: sheet.as_ref().map_or(&[], Sheet::boxes),
                         pages: &|| pages,
                         contents: false,
+                        paired: true,
                     };
                     // The first view of the text around the tables, if somebody asks for it.
                     let outside = OnceCell::new();
@@ -2130,6 +2280,10 @@ fn write<'p>(
                     }
                 }
             }
+            let printed = crowded::Printed::of(&spans);
+            for region in &mut regions {
+                printed.drawn(&mut region.fields, &mut region.merges);
+            }
             if regions.is_empty() && composed.is_none() {
                 let before = &out.doc.content[previous_byte..first_byte];
                 let mut tagged = false;
@@ -2144,82 +2298,43 @@ fn write<'p>(
                         reflowed.push(page);
                     }
                 }
-                let Finish {
-                    ordered,
+                let first = reflowed.last() != Some(&page) && recovered.last() != Some(&page);
+                let how = (tagged, first);
+                let Reading {
                     text,
-                    mut accented,
+                    accented,
                     painted,
-                    tables: more,
-                } = match finish {
-                    Some((from, finish)) if !tagged && from == md => finish,
+                    shapes,
+                    ordered,
+                    better,
+                    bare: again,
+                } = match (finish, ahead) {
+                    (Some((from, finish)), _) if !tagged && from == md => {
+                        finish.read(pdf, i, &spans, &md, how)
+                    }
+                    (None, Some(ahead)) if !tagged && ahead.first == first && ahead.text == md => {
+                        pdf.leave(i, ahead.traces);
+                        ahead.reading
+                    }
                     _ => {
                         let geometry = (height, sheet.as_ref());
                         let view = (&*md, &listed, tagged);
                         Finish::of(pdf, i, &spans, view, &values, geometry, notes)
+                            .read(pdf, i, &spans, &md, how)
                     }
                 };
                 if ordered {
                     row_pages.push(page);
                 }
-                let view = text.as_deref().unwrap_or(&md);
-                let (painted, led, mut tables) = match painted {
-                    Some(compose::Better::Page(parts)) => (Some(parts), None, vec![]),
-                    Some(compose::Better::View(led, tables)) => (None, led, tables),
-                    None => (None, None, vec![]),
-                };
-                // The first view of the page stays, or only the page as it was
-                // painted is better. The columns are read again only now, so
-                // that they change no choice between the other readings.
-                let plain = painted.as_deref().map(side_by_side::plain);
-                let first = plain != Some(None)
-                    && led.is_none()
-                    && accented.is_none()
-                    && !ordered
-                    && !pdf.follows_tags(i)
-                    && reflowed.last() != Some(&page)
-                    && recovered.last() != Some(&page);
-                let plain = plain.flatten();
-                let columns = first
-                    .then(|| side_by_side::recover(pdf, i, &spans, view, plain.as_deref()))
-                    .flatten();
-                let painted = painted.filter(|_| columns.is_none());
-                let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
-                // The reading by rows leaves the names above the columns lines of text.
-                let named = (ordered && painted.is_none())
-                    .then(|| entire::place(view, &md, &mut tables, &more))
-                    .flatten();
-                let (named, mut shapes) = named.unzip();
-                let tags = tagged || pdf.follows_tags(i);
-                let grown = grow::place(named.as_deref().unwrap_or(view), &tables, tags);
-                let grown = grown.map(|(grown, more)| {
-                    shapes.get_or_insert_default().extend(more);
-                    grown
-                });
-                let grown = grown.or(named);
-                let better = painted.is_some() || led.is_some() || grown.is_some();
                 if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
-                let view = grown.as_deref().unwrap_or(view);
-                let tags = pdf.follows_tags(i);
-                let beside = gutters::recover(pdf, i, &spans, (view, tags), painted.as_deref());
-                // The accents of its letters are put back again.
-                let beside = beside.filter(|(text, _)| {
-                    let new = super::pdf_accents::attach(pdf, i, text);
-                    let whole = new.is_some() || accented.is_none();
-                    if whole {
-                        accented = new;
-                    }
-                    whole
-                });
-                let painted = painted.filter(|_| beside.is_none());
-                let (beside, others) = beside.unzip();
-                let view = beside.as_deref().unwrap_or(view);
+                let view = text.as_deref().unwrap_or(&md);
                 converted.push(page);
-                let shapes = shapes.into_iter().chain(others).flatten().collect();
                 let mut merged = merged::Tables::of(pdf, i).with(shapes);
                 if let Some(mut parts) = painted {
                     merged.give(&mut parts);
+                    printed.parts(&mut parts);
                     painted_page(
                         out,
                         parts,
@@ -2236,7 +2351,7 @@ fn write<'p>(
                         None => (view, clean_key),
                     };
                     // Lines that were written again have the bare signs of their lists.
-                    let again = bare || tagged || ordered || columns.is_some() || beside.is_some();
+                    let again = bare || tagged || again;
                     let items = again.then(|| listed.mark(view)).flatten();
                     let text = (items.as_deref().unwrap_or(view), key);
                     let pages = || pages;
@@ -2252,7 +2367,8 @@ fn write<'p>(
                         &mut boxes,
                     )?;
                 }
-            } else if let Some(parts) = composed {
+            } else if let Some(mut parts) = composed {
+                printed.parts(&mut parts);
                 if reflowed.last() != Some(&page) {
                     reflowed.push(page);
                 }
@@ -2362,7 +2478,7 @@ fn write<'p>(
                     pictures,
                     coverage,
                     (pdf, i, upright.get(&i)),
-                    &mut mask_work,
+                    (&mut mask_work, &mut boxes, height),
                 )?;
             }
         }
@@ -2540,7 +2656,7 @@ fn extract_pictures(
     mut pictures: Vec<doctwill_pdf::extractors::images::PdfImageHandle<'_>>,
     coverage: f32,
     (pdf, page, turn): (&PdfDocument, usize, Option<&super::pdf_upright::Turn>),
-    mask_work: &mut pictures::Work,
+    (mask_work, boxes, height): (&mut pictures::Work, &mut Map<String, Value>, f32),
 ) -> Result<()> {
     // A scan filling a page with its own text was already considered with
     // the page. The same rule applies however the scanner divided it.
@@ -2581,11 +2697,23 @@ fn extract_pictures(
     };
     let mut single = (0..pictures.len()).map(|i| (i..i + 1, None));
     let mut short_drawings = HashSet::new();
+    // What is read from a picture stands where the picture does.
+    let mut read_from: Option<(usize, Rect)> = None;
+    let mut stand = |out: &Builder, next: Option<Rect>| {
+        let end = out.doc.blocks.len();
+        if let Some((first, rect)) = read_from.take() {
+            (first..end).for_each(|block| bbox(boxes, block, rect, height));
+        }
+        read_from = next.map(|rect| (end, rect));
+    };
     while let Some((range, split)) = match groups.as_mut() {
         Some(q) => q.pop_front(),
         None => single.next(),
     } {
         let group = &pictures[range.clone()];
+        if session.ocr() {
+            stand(out, group.iter().map(|h| h.bbox).reduce(|a, b| a.union(&b)));
+        }
         let pic = &group[0];
         let window = paint.window(pic);
         if window == pictures::Window::Hidden
@@ -2830,6 +2958,7 @@ fn extract_pictures(
             _ => session.skipped_image(out, &source, "page image decode failed"),
         }
     }
+    stand(out, None);
     bands.sort_by(|a, b| {
         a.width
             .cmp(&b.width)
@@ -3107,18 +3236,35 @@ mod tests {
     }
 
     fn painted(finish: Finish) -> Option<Vec<(Rect, String)>> {
+        match finish.painted? {
+            compose::Better::Page(parts) => Some(shown(parts)),
+            compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
+        }
+    }
+
+    fn shown(parts: Vec<compose::Part>) -> Vec<(Rect, String)> {
         let body = |body: compose::Body| match body {
             compose::Body::Text(text) => text,
             compose::Body::Heading(text, level) => format!("{level} {text}"),
             compose::Body::Table(rows, _) => format!("{rows:?}"),
             compose::Body::Region(n) => n.to_string(),
         };
-        match finish.painted? {
-            compose::Better::Page(parts) => {
-                Some(parts.into_iter().map(|p| (p.rect, body(p.body))).collect())
-            }
-            compose::Better::View(text, _) => Some(vec![(Rect::new(0., 0., 0., 0.), text?)]),
-        }
+        parts.into_iter().map(|p| (p.rect, body(p.body))).collect()
+    }
+
+    /// All that a reading says.
+    fn told(reading: Reading) -> impl PartialEq + std::fmt::Debug {
+        let Reading {
+            text,
+            accented,
+            painted,
+            shapes,
+            ordered,
+            better,
+            bare,
+        } = reading;
+        let texts = (text, accented, painted.map(shown));
+        (texts, shapes, [ordered, better, bare])
     }
 
     #[test]
@@ -3215,34 +3361,69 @@ mod tests {
         );
         let notes = links::Annotations::of(&pdf);
         let view = |i, notes| View::of(&pdf, i, true, 1000, notes, false).unwrap();
-        assert!(view(0, None).finish.is_none());
+        assert!(view(0, None).ahead.is_none());
         let View {
             spans,
             sheet,
             text,
             listed,
-            finish,
+            ahead,
             ..
         } = view(0, Some(&notes));
-        let (from, ahead) = finish.unwrap();
-        assert_eq!(from, text);
+        let ahead = ahead.unwrap();
+        assert!(ahead.first && ahead.text == text);
         let visual = super::super::pdf_flow::visual_order(&spans);
         let values = pdf_numbers::Values::positioned(&spans, visual.as_deref());
-        let later = Finish::of(
-            &pdf,
-            0,
-            &spans,
-            (&from, &listed, false),
-            &values,
-            (800., sheet.as_ref()),
-            &notes,
-        );
-        assert_eq!(ahead.ordered, later.ordered);
-        assert_eq!(ahead.text, later.text);
-        assert_eq!(ahead.accented, later.accented);
-        assert_eq!(painted(ahead), painted(later));
+        let geometry = (800., sheet.as_ref());
+        let view_ = (&*text, &listed, false);
+        let later = Finish::of(&pdf, 0, &spans, view_, &values, geometry, &notes);
+        let later = later.read(&pdf, 0, &spans, &text, (false, true));
+        assert_eq!(told(ahead.reading), told(later));
         // The cells of a ruled table are written from the grid.
         let ruled = view(1, Some(&notes));
-        assert!(ruled.regions.is_some_and(|all| !all.is_empty()) && ruled.finish.is_none());
+        assert!(ruled.regions.is_some_and(|all| !all.is_empty()) && ruled.ahead.is_none());
+    }
+
+    /// Three columns of capitals whose rows are painted in one string each.
+    #[test]
+    fn columns_are_read_again_by_the_thread_that_reads_the_page() {
+        let mut seed = 7_u32;
+        let mut line = |row: usize| {
+            let mut word = |length: usize| -> String {
+                let letter = |_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    char::from(b'A' + (seed >> 16) as u8 % 26)
+                };
+                (0..length).map(letter).collect()
+            };
+            let mut words: Vec<String> = [5, 4, 7, 6, 6].map(&mut word).into();
+            words.rotate_left(row % 5);
+            if row % 5 == 2 {
+                words[1].pop();
+                words[1].push('.');
+            }
+            words.join(" ")
+        };
+        let columns: [Vec<String>; 3] = [(); 3].map(|()| (0..36).map(&mut line).collect());
+        let show = |row: usize| {
+            let [left, middle, right] = [0, 1, 2].map(|column| &columns[column][row]);
+            let y = 700 - 11 * row;
+            format!("BT /F 10 Tf 50 {y} Td [({left}) -1000 ({middle}) -1000 ({right})] TJ ET ")
+        };
+        let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
+        let widths = "500 ".repeat(95);
+        let font = format!(
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[{widths}]>>"
+        );
+        let pdf = pages(&[(entries, (0..36).map(show).collect())], &[font]);
+        let notes = links::Annotations::of(&pdf);
+        let follows = pdf.follows_tags(0);
+        let view = View::of(&pdf, 0, true, 1000, Some(&notes), false).unwrap();
+        let reading = view.ahead.unwrap().reading;
+        let letters = |text: &str| text.replace(|c: char| !c.is_alphanumeric(), "");
+        let want = letters(&columns.concat().concat());
+        assert_ne!(letters(&view.text), want);
+        assert_eq!(letters(&reading.text.unwrap()), want);
+        assert!(reading.bare && pdf.follows_tags(0) == follows);
     }
 }

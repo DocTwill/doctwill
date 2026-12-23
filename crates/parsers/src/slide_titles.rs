@@ -23,6 +23,8 @@ const LAID: f64 = 0.25;
 pub(crate) const LEVEL: u8 = 2;
 /// The most lines of a title in a placeholder for text. More of them are points without a mark.
 const LINES: usize = 2;
+/// The marks of a list and the arrows of a conclusion that people type.
+const MARKS: [&str; 12] = ["-", "–", "•", "·", "*", "=>", "->", "→", "⇒", "➔", "➜", "➢"];
 /// The most words of a text that is alone on its slide. Its letters are larger than these, in tenths of a
 /// point: those of a text box of which nobody has changed the size.
 const ALONE: usize = 12;
@@ -253,10 +255,10 @@ fn small_end(text: &str) -> bool {
     last.chars().count() < 4 && !last.is_empty() && last.chars().all(char::is_lowercase)
 }
 
-/// Whether somebody typed the mark of a list before a line.
+/// Whether somebody typed the mark of a list or an arrow before a line.
 pub(crate) fn marked(text: &str) -> bool {
     let first = text.split_whitespace().next();
-    matches!(first, Some("-" | "–" | "•" | "·" | "*"))
+    first.is_some_and(|own| MARKS.contains(&own))
 }
 
 /// Whether somebody typed the mark or the number of a list before a line.

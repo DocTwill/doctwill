@@ -46,7 +46,19 @@ pub(crate) struct Piece<'a> {
     pub y: f32,
     pub em: f32,
     axis: i8,
+    pub joint: Joint,
     pub bits: Vec<Bit<'a>>,
+}
+
+/// How a piece goes on with the one before it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Joint {
+    /// As it was painted after it.
+    Painted,
+    /// It went behind the name of its row.
+    Behind,
+    /// It has no name, and is no line of the field before it.
+    Row,
 }
 
 /// One field of a row. Its lines were painted directly below each other.
@@ -114,7 +126,7 @@ fn ink(c: char) -> bool {
 // and shift the text up to the next match, and a short run can be found in
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
-fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
+pub(crate) fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
@@ -209,7 +221,7 @@ pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
 
 /// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
 /// the height of the larger ones.
-fn size(span: &TextSpan) -> f32 {
+pub(crate) fn size(span: &TextSpan) -> f32 {
     let (size, height) = (span.font_size.abs(), span.bbox.height);
     let joined = height > 2. * size && span.rotation_degrees == 0.;
     (if joined { height } else { size }).clamp(1., 200.)
@@ -767,6 +779,7 @@ impl<'a> Piece<'a> {
             y: b.y,
             em: b.em,
             axis: b.axis,
+            joint: Joint::Painted,
             bits: vec![b],
         }
     }
@@ -1000,7 +1013,15 @@ impl<'a> Group<'a> {
                     && gap.abs() < 0.5 * em
                     && names_note(&p.text()));
         let level = p.y <= top + 3.2 * em && p.y >= low - 0.6 * em;
-        if !listed && p.x0 >= cell.x1 - 0.3 * em && level {
+        if p.joint == Joint::Row {
+            // Nothing above it goes on with it.
+            if low - p.y < 0.45 * em || low - p.y > 9. * em {
+                return Some(p);
+            }
+            self.rows.push(Row {
+                cells: vec![Cell::of(vec![p.clone()])],
+            });
+        } else if !listed && p.x0 >= cell.x1 - 0.3 * em && level {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
         } else if item {

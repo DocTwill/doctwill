@@ -5,6 +5,7 @@
 //! table with merged cells, with the text that the page has by then.
 use super::{
     compose::{Body, Part},
+    crowded::Printed,
     titled,
 };
 use doctwill_core::{Builder, Document, Format, Kind, Limits, Merge, Result, Source, scripts};
@@ -46,7 +47,13 @@ impl Tables {
     }
 
     /// Draws a pipe table with its merged cells. `false` if it has none.
-    pub fn draw(&mut self, out: &mut Builder, text: &str, page: usize) -> Result<bool> {
+    pub fn draw(
+        &mut self,
+        out: &mut Builder,
+        text: &str,
+        page: usize,
+        printed: &Printed,
+    ) -> Result<bool> {
         if self.0.is_empty() {
             return Ok(false);
         }
@@ -54,6 +61,7 @@ impl Tables {
         let Some((mut merges, header)) = self.take(&rows) else {
             return Ok(false);
         };
+        printed.part(&mut rows, &mut merges);
         let source = Source::Page { page };
         let all = rows.len();
         if let Some(caption) = titled::lift(&mut rows, &mut merges) {

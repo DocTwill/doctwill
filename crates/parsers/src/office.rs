@@ -74,6 +74,7 @@ mod strings;
 mod symbols;
 #[path = "office_text.rs"]
 mod text;
+pub(crate) use text::{evident, is_marker, target};
 #[path = "office_titles.rs"]
 mod titles;
 #[path = "office_unstyled.rs"]
@@ -382,7 +383,15 @@ fn read(
             if index.is_err() {
                 recover!();
             }
-            let index = index?;
+            let mut index = index?;
+            if let Some(names) = index.names.take() {
+                let copy = names.copy(package.zip.clone())?;
+                out.doc.warnings.truncate(before);
+                out.doc.warnings.extend(names.warning());
+                drop(package);
+                drop(bytes);
+                return read(out, copy.into(), session, original);
+            }
             if index.sheets.values().any(|sheet| sheet.uses_strings)
                 && let Some(part) = index.shared_part.as_ref()
                 && strings::damaged(&mut package.zip, &bytes.file, part)?

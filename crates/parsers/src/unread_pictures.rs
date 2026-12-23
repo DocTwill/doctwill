@@ -4,7 +4,7 @@
 use crate::{
     services::{Scope, Session},
     sheet_media::{attribute, relations},
-    tree::{self, Node},
+    tree::{self, Node, NodeId},
 };
 use doctwill_core::{Builder, Format, Source, sha256};
 use std::{
@@ -138,6 +138,7 @@ fn pictures<R: Read + Seek>(
     }
     let xml = tree::text(zip, &part.name)?;
     let doc = tree::parse(&xml)?;
+    let mut hidden = HashMap::new();
     let shown = doc.descendants().filter_map(|node| {
         let key = match node.tag_name().name() {
             "blip" => "embed",
@@ -145,15 +146,16 @@ fn pictures<R: Read + Seek>(
             _ => return None,
         };
         let picture = links.get(attribute(node, key)?)?;
-        let why = place(node)?;
+        let why = place(node, &mut hidden)?;
         Some((picture.clone(), why.or(part.why)?))
     });
     Ok(shown.collect())
 }
 
 /// Why the picture of an element is not read, if its place says so. None for one that nobody sees, and
-/// for one that only draws a line, letters or a bullet.
-fn place(node: Node<'_, '_>) -> Option<Option<&'static str>> {
+/// for one that only draws a line, letters or a bullet. `hidden` keeps what is known of the elements
+/// around it: a group can have thousands of pictures, and is looked at once.
+fn place(node: Node<'_, '_>, hidden: &mut HashMap<NodeId, bool>) -> Option<Option<&'static str>> {
     let mut why = (node.tag_name().name() == "fill").then_some(FILLS_SHAPE);
     for around in node.ancestors().skip(1) {
         match around.tag_name().name() {
@@ -165,11 +167,14 @@ fn place(node: Node<'_, '_>) -> Option<Option<&'static str>> {
             _ => {}
         }
         // The name of a shape stands in its first element, that of a drawing in Word beside it.
-        let mut names = around
-            .children()
-            .flat_map(|n| std::iter::once(n).chain(n.children()))
-            .filter(|n| matches!(n.tag_name().name(), "cNvPr" | "docPr"));
-        if names.any(|n| matches!(n.attribute("hidden"), Some("1" | "true"))) {
+        let is_hidden = || {
+            let mut names = around
+                .children()
+                .flat_map(|n| std::iter::once(n).chain(n.children()))
+                .filter(|n| matches!(n.tag_name().name(), "cNvPr" | "docPr"));
+            names.any(|n| matches!(n.attribute("hidden"), Some("1" | "true")))
+        };
+        if *hidden.entry(around.id()).or_insert_with(is_hidden) {
             return None;
         }
     }
