@@ -123,6 +123,15 @@ fn is_note(lines: &[Line<'_>], at: usize) -> bool {
     }
 }
 
+/// Whether a line numbers the columns of a table, as `1 | 2 | 3` below their names does.
+pub(super) fn numbers_columns(sheet: &Sheet, line: &Line<'_>) -> bool {
+    let is = |n: usize, cell: &Cell| match cell.kind {
+        Kind::Number => cell.number == n as f64,
+        _ => sheet.plain(cell).trim().parse() == Ok(n),
+    };
+    line.cells.len() > 2 && (1..).zip(line.cells).all(|(n, cell)| is(n, cell))
+}
+
 /// How many of the next cells of a column are words, years or dates, and how many there are.
 fn labels(lines: &[Line<'_>], column: u32, most: usize) -> (usize, usize) {
     lines
@@ -548,6 +557,18 @@ impl<'a> Cutter<'a, '_> {
             && (top..=bottom).take(64).filter(beside).nth(1).is_some()
     }
 
+    /// Whether cells at both sides of two columns are merged down over the same rows, so that these go
+    /// on from one side to the other.
+    fn level(&self, left: u32, right: u32) -> bool {
+        let merges = &self.block.merges;
+        let beside = |merge: &&Dimensions| {
+            let at = merges.binary_search_by_key(&(merge.start.0, right), |m| m.start);
+            at.is_ok_and(|at| merges[at].end.0 == merge.end.0)
+        };
+        let ends = |m: &&Dimensions| m.end.1 == left && m.end.0 > m.start.0;
+        merges.iter().filter(ends).filter(beside).nth(1).is_some()
+    }
+
     /// Two neighbouring columns that belong to different tables: names end or begin there, nothing
     /// reaches across, no label at the left names some rows at the right, and these have labels of
     /// their own.
@@ -601,15 +622,29 @@ impl<'a> Cutter<'a, '_> {
             let ends = |run: &&&Run| run.right == left && run.right > run.left + 1;
             !behind.is_empty() && runs.iter().filter(ends).any(|run| goes_on(run))
         };
+        // The columns that the line below the names numbers belong to one table.
+        let numbered = |run: &&Run| {
+            let line = lines.get(run.line - top + 1);
+            let line = line.filter(|line| numbers_columns(self.sheet, line))?;
+            Some((
+                line.cells[0].column,
+                line.cells[line.cells.len() - 1].column,
+            ))
+        };
+        let numbered: Vec<_> = runs.iter().filter_map(numbered).collect();
         seams.into_iter().find(|&(left, right)| {
             let crossed = notes(left, right)
                 || runs.iter().any(|r| r.left <= left && r.right >= right)
+                || numbered
+                    .iter()
+                    .any(|&(first, last)| first <= left && last >= right)
                 || self.block.merges.iter().any(|m| {
                     m.start.1 <= left
                         && m.start.0 <= last
                         && m.end.0 >= first
                         && (m.end.1 >= right || m.end.1 + 1 == right && self.reaches(m))
-                });
+                })
+                || self.level(left, right);
             if crossed {
                 return false;
             }

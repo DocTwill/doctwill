@@ -370,6 +370,46 @@ def test_a_table_begins_behind_a_column_without_a_name(tmp_path):
     assert (names, lines[0], lines[-7]) == ("Yard | Tons | Tons", "Yard 0 | 0 | 20", "Buyer | Paid")
 
 
+RULES = ["The gate is shut", "The lamp is lit", "The rope is dry", "The boat is tied", "The shed is locked"]
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+def test_a_name_one_line_above_the_others_keeps_its_column(tmp_path, numbered):
+    """The name of the first column stands beside the heading of the others, where nothing ties it to them. That
+    the rows go on says a line that numbers all columns, or cells that are merged over the same rows."""
+    rows = [["Form", None, None, "What the law says", None], [None, "No", "Rule", "Law", "Fine"]]
+    merges = ["D1:E1"]
+    if numbered:
+        rows.append([1, 2, 3, 4, 5])
+    for n, rule in enumerate(RULES, 1):
+        rows.append([f"NB {n}", f"{n}.01", rule, f"Article {n}7", n * 100])
+        if not numbered:
+            merges += [f"{column}{len(rows)}:{column}{len(rows) + 1}" for column in "ABCD"]
+            rows.append([None, None, None, None, n * 200])
+    (block,) = blocks(book(tmp_path / "a.xlsx", rows, merges))
+    assert block[1] == "Form | No | Rule | What the law says Law | What the law says Fine"
+    for n, rule in enumerate(RULES, 1):
+        assert f"NB {n} | {n}.01 | {rule} | Article {n}7 | {n}00" in block
+        assert numbered or f"NB {n} | {n}.01 | {rule} | Article {n}7 | {n * 2}00" in block
+
+
+def test_a_list_right_beside_a_table_stays_apart(tmp_path):
+    """One pair of merged cells side by side, or a line of other numbers, ties no rows together."""
+    path = tmp_path / "a.xlsx"
+    with writer.Workbook(path) as wb:
+        page, bold = wb.add_worksheet("Yard"), wb.add_format({"bold": True})
+        page.write_column(0, 0, ["Ferries", "Alder", "Birch", None, "Cedar", "Dogwood", "Elm"])
+        page.write_row(1, 1, ["Gate", "State", "Tons"], bold)
+        for r, row in enumerate(
+            [[3, 7, 9], ["North", "open", 20], ["South", "shut", 30], ["West", "open", 40]], 2
+        ):
+            page.write_row(r, 1, row)
+        page.merge_range("A3:A4", "Birch")
+        page.merge_range("B3:B4", "North")
+    (block,) = blocks(path)
+    assert "Dogwood" in block and "West | open | 40" in block
+
+
 def test_a_label_keeps_a_row_of_a_form_with_merged_names(tmp_path):
     """Names above a number open a table of their own, but not beside a label that reaches down to them."""
     rows = [
