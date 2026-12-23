@@ -964,11 +964,15 @@ impl Page<'_, '_> {
         });
         let pieces = &self.rows.pieces;
         let parts = self.parts(&names)?;
-        // The second one of two lists has only the first one before it.
+        // The second one of two lists has only the first one before it, and its names differ.
         let next = |&other: &usize| between(other, &|at| self.joined[at]);
+        let repeats = || {
+            let texts: HashSet<String> = own.clone().map(|row| self.first(row).text()).collect();
+            texts.len() * 2 <= own.len()
+        };
         let sound = own_names.len() >= LEAST
             && own_names.len() * 5 >= (own.len() - heads) * 4
-            && (!inner || found.iter().any(next))
+            && (!inner || found.iter().any(next) || repeats())
             && covers
             && heads <= HEADS
             && parts.iter().all(|part| part.1 >= LEAST)
@@ -1444,6 +1448,16 @@ mod tests {
         ];
         let rows = (0..9).map(|n| [names[n], days[n], places[n], counts[n]].join(" "));
         assert_eq!(read(&columns), Some(rows.collect::<Vec<_>>().join(" ")));
+        // The right half can be painted first. Its column of a few words again and again names no rows.
+        let kinds = ["Leaf", "Leaf", "Leaf", "Fruit", "Fruit", "Fruit"];
+        let halves: [(&[&str], f32, f32); 4] = [
+            (&kinds, 260., 0.),
+            (&counts[..6], 360., 0.),
+            (&names[..6], 72., 0.),
+            (&days[..6], 160., 0.),
+        ];
+        let rows = (0..6).map(|n| [names[n], days[n], kinds[n], counts[n]].join(" "));
+        assert_eq!(read(&halves), Some(rows.collect::<Vec<_>>().join(" ")));
         // The names of a second list are no column of the first one.
         let (first, second) = (["19", "3", "36"], ["5", "28", "23"]);
         let lists: [(&[&str], f32, f32); 4] = [
