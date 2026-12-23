@@ -42,3 +42,10 @@ def test_a_group_of_an_unknown_kind_is_still_left_out(tmp_path):
     document = read(tmp_path, r"One {\*\langfoo two }{\*\brdrfoo three }{\langfoo four}\par ")
     assert document.content == "One four"
     assert document.warnings
+
+
+@pytest.mark.parametrize("edge", ["pmartab", "pindtab"])
+def test_a_tab_to_an_edge_of_the_page_parts_two_words(tmp_path, edge):
+    """As Word writes a line above the page with a part at the left, one in the middle and one at the right."""
+    line = rf"{{\header Trial 7{{\ptablnone \{edge}qc }}Draft{{\ptabldot \{edge}qr }}May 2020\par}}Dose\par "
+    assert read(tmp_path, line).content == "Dose\n\nTrial 7\tDraft\tMay 2020"

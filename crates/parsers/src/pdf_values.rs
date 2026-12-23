@@ -2,7 +2,8 @@
 //!
 //! The marks come into the text of a document at the very end. Its tables hold
 //! the words of their cells and columns a second time. There such text gets the
-//! form that needs no tags: `10³`, `CO₂` and `1,234^(a)`.
+//! form that needs no tags: `10³`, `CO₂` and `1,234^(a)`. A fraction gets the
+//! space that parts it from the whole number before it.
 use super::merged;
 use crate::pdf_raised::{filler, same};
 use doctwill_core::{Document, scripts};
@@ -21,7 +22,7 @@ pub fn settle(doc: &mut Document) {
         let shown = |at: usize| doc.content.get(rows[at].start..rows[at].end);
         let shown = |at: usize| shown(at).unwrap_or_default();
         let tagged: Vec<usize> = (0..rows.len())
-            .filter(|&at| shown(at).contains("</su"))
+            .filter(|&at| shown(at).contains("</su") || mixed(shown(at)))
             .collect();
         for &at in &tagged {
             let Some(values) = &mut table.cells else {
@@ -42,7 +43,7 @@ pub fn settle(doc: &mut Document) {
                     continue;
                 };
                 next += found + 1;
-                if scripts::marked(&cell) {
+                if scripts::marked(&cell) || mixed(&cell) {
                     let text = &mut values[next - 1].text;
                     *text = carried(&cell, text);
                 }
@@ -65,7 +66,7 @@ pub fn settle(doc: &mut Document) {
         }
         let marked = |name: &str| {
             let cell = names.get(&letters(name))?.as_ref()?;
-            scripts::marked(cell).then(|| carried(cell, name))
+            (scripts::marked(cell) || mixed(cell)).then(|| carried(cell, name))
         };
         for name in &mut table.headers {
             *name = marked(name).unwrap_or_else(|| {
@@ -108,6 +109,24 @@ fn is_mark(c: char) -> bool {
     matches!(c, '\u{fdd2}'..='\u{fdd5}')
 }
 
+/// Whether a fraction begins here behind a whole number and a space: `33 1/3`.
+fn parts(text: &str, at: usize) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    let whole = text[..at].strip_suffix(' ');
+    if !whole.is_some_and(|whole| whole.ends_with(digit)) {
+        return false;
+    }
+    let rest = text[at..].trim_start_matches(digit);
+    let mut next = rest.chars();
+    rest.len() < text.len() - at
+        && next.next().is_some_and(|c| same(c) == '/')
+        && next.next().is_some_and(digit)
+}
+
+fn mixed(text: &str) -> bool {
+    text.match_indices(' ').any(|(at, _)| parts(text, at + 1))
+}
+
 /// What a cell shows, to compare it with a value.
 fn letters(text: &str) -> String {
     text.chars().filter(|c| !passed(*c)).map(same).collect()
@@ -118,8 +137,8 @@ fn letters(text: &str) -> String {
 fn carried(cell: &str, value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 6);
     let mut left = value.chars().peekable();
-    let (mut before, mut inside) = (' ', false);
-    for c in cell.chars() {
+    let (mut before, mut inside, mut upper) = (' ', false, false);
+    for (at, c) in cell.char_indices() {
         if is_mark(c) {
             inside = !inside;
             // The cell has the run at its word, wherever the page has a gap.
@@ -129,9 +148,16 @@ fn carried(cell: &str, value: &str) -> String {
             }
             out.push(c);
         } else if !passed(c) {
-            for c in left.by_ref() {
-                out.push(c);
-                if !passed(c) {
+            let fraction = parts(cell, at);
+            if fraction && left.peek().is_some_and(|c| !c.is_whitespace()) {
+                out.push(' ');
+            }
+            // The value can have the upper number in raised signs.
+            upper = (upper || fraction) && c.is_ascii_digit();
+            for own in left.by_ref() {
+                let last = !passed(own);
+                out.push(if last && upper { c } else { own });
+                if last {
                     break;
                 }
             }
@@ -197,6 +223,21 @@ mod tests {
             values(&doc)[4..11],
             ["Bonn", "10³", "CO₂ & <x>", "103", "1,234^(a)", "10³", "x*"]
         );
+    }
+
+    #[test]
+    fn a_value_has_the_space_before_a_fraction() {
+        let rows: [&[&str]; 4] = [
+            &["Size, 11/2", "Name"],
+            &["19¹⁰/20 x 7", "a"],
+            &["2 3/4", "b"],
+            &["31/12", "c"],
+        ];
+        let tags = [("11/2", "1 1/2"), ("19¹⁰/20", "**19 10/20**")];
+        let doc = settled(&rows, Vec::new(), &tags);
+        assert_eq!(doc.tables[0].headers[0], "Size, 1 1/2");
+        let first: Vec<&str> = values(&doc).into_iter().step_by(2).collect();
+        assert_eq!(first, ["Size, 1 1/2", "19 10/20 x 7", "2 3/4", "31/12"]);
     }
 
     #[test]
