@@ -204,6 +204,17 @@ def test_the_title_of_a_text_below_the_columns_stays_with_it(tmp_path):
     assert order([TITLE], left, right, [title], text) in key(found), found
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=["in-turn", "mixed"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_a_headline_across_the_columns_ends_those_above_it(tmp_path, count, mixed):
+    texts, title = prose(count, 12, 44), "The harbour of the town opens again in spring"
+    above, below = [text[:18] for text in texts], [text[18:] for text in texts]
+    content = beside(above, 12, mixed=mixed) + t(60, 90 + 11 * 18 + 14, title, 16)
+    content += beside(below, 12, top=90 + 11 * 18 + 40, mixed=mixed)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order(*above, [title], *below) in key(text), text
+
+
 @pytest.mark.parametrize("count", [2, 3])
 def test_a_block_apart_below_the_columns_follows_them(tmp_path, count):
     texts = prose(count, 18, 30)

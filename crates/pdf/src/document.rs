@@ -1456,6 +1456,17 @@ enum SoftHyphenSeam {
     Contiguous,
 }
 
+/// How the Markdown of a page finds the order of its columns.
+#[derive(Clone, Copy)]
+enum Columns<'a> {
+    /// The gutter in the middle of the page, if it has one.
+    Found,
+    /// The gutters of three and more columns.
+    Many,
+    /// None of them: the runs come in the order in which they are read, and these are the tables.
+    Given(&'a [crate::structure::Table]),
+}
+
 /// A gutter that parts a page of columns, with the gutters that part the half
 /// on its left and the half on its right once more.
 struct Gutter {
@@ -19462,7 +19473,7 @@ impl PdfDocument {
         // read earlier on this thread cannot claim them.
         let _sink = self.sink_scope();
         let (spans, side) = self.layout_spans(page_index)?;
-        let mut text = self.to_markdown_inner(page_index, options, spans, None, false)?;
+        let mut text = self.to_markdown_inner(page_index, options, spans, None, Columns::Found)?;
         self.append_slanted(page_index, side, options, &mut text);
         Ok(text)
     }
@@ -19482,7 +19493,7 @@ impl PdfDocument {
             options,
             self.page_layout(page_index)?.0,
             rules,
-            false,
+            Columns::Found,
         )
     }
 
@@ -19499,7 +19510,13 @@ impl PdfDocument {
         };
         let mut spans = self.page_layout(page_index)?.0;
         spans.retain(keep);
-        self.to_markdown_inner(page_index, &options, spans, Some(Vec::new()), false)
+        self.to_markdown_inner(
+            page_index,
+            &options,
+            spans,
+            Some(Vec::new()),
+            Columns::Found,
+        )
     }
 
     /// Whether the `spans` of a page stand in three or more columns.
@@ -19521,8 +19538,33 @@ impl PdfDocument {
         }
         let _sink = self.sink_scope();
         let spans = self.page_layout(page_index)?.0;
-        self.to_markdown_inner(page_index, options, spans, None, true)
+        self.to_markdown_inner(page_index, options, spans, None, Columns::Many)
             .map(Some)
+    }
+
+    /// Markdown of a page whose runs come in the order in which they are read, with these `tables` in it.
+    pub fn ordered_markdown(
+        &self,
+        page_index: usize,
+        options: &crate::converters::ConversionOptions,
+        spans: Vec<TextSpan>,
+        tables: &[crate::structure::Table],
+    ) -> Result<String> {
+        let _sink = self.sink_scope();
+        self.to_markdown_inner(page_index, options, spans, None, Columns::Given(tables))
+    }
+
+    /// The tables of a page, as its first Markdown finds them.
+    pub fn page_tables(
+        &self,
+        page_index: usize,
+        spans: &[TextSpan],
+    ) -> Vec<crate::structure::Table> {
+        if Self::prose_two_column_gutter(spans).is_some() {
+            return Vec::new();
+        }
+        let _sink = self.sink_scope();
+        self.extract_page_tables(page_index, spans, &Default::default(), true, None)
     }
 
     fn to_markdown_inner(
@@ -19531,7 +19573,7 @@ impl PdfDocument {
         options: &crate::converters::ConversionOptions,
         base_spans: Vec<TextSpan>,
         rules: Option<Vec<crate::elements::PathContent>>,
-        many_columns: bool,
+        columns: Columns<'_>,
     ) -> Result<String> {
         if self.is_encrypted_unreadable() {
             log::warn!("PDF is encrypted and could not be decrypted; returning empty markdown");
@@ -19561,9 +19603,16 @@ impl PdfDocument {
         // fallback: a short-cell two-column body must read column-major as
         // prose, not be re-gridded row-wise into a table.
         // Modified by DocTwill: or a two-column body whose first column is the right one.
-        let two_col_prose = Self::prose_two_column_gutter(&base_spans).is_some()
-            || rtl_columns::gutter(&base_spans, Self::prose_two_column_gutter).is_some();
-        let tables = if options.extract_tables && !two_col_prose {
+        let given = match columns {
+            Columns::Given(tables) => Some(tables),
+            _ => None,
+        };
+        let two_col_prose = given.is_none()
+            && (Self::prose_two_column_gutter(&base_spans).is_some()
+                || rtl_columns::gutter(&base_spans, Self::prose_two_column_gutter).is_some());
+        let tables = if let Some(tables) = given {
+            Self::tables_in_frame(tables.to_vec(), reading_frame)
+        } else if options.extract_tables && !two_col_prose {
             // text_fallback=true: to_markdown explicitly targets structured output,
             // so we enable the text-only spatial fallback for line-less tables
             // (e.g. sailing-score grids with no ruling lines — issue #486).
@@ -19587,8 +19636,10 @@ impl PdfDocument {
         // into different columns and split it mid-word. Mirrors the plain-text
         // path's pre-column `merge_adjacent_spans`; no-op (byte-identical) on any
         // page without such a gutter-crossing run.
-        if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans) {
-            spans = coalesced;
+        if given.is_none() {
+            if let Some(coalesced) = Self::coalesce_gutter_crossing_runs(&spans) {
+                spans = coalesced;
+            }
         }
 
         // Two-column-prose column-major reorder (#734): same gate + emit as the
@@ -19596,10 +19647,13 @@ impl PdfDocument {
         // than interleaving rows. When it fires (untagged pages only), the
         // pipeline preserves this order instead of re-deriving a row-major one;
         // a trustworthy struct tree's mcid order still wins.
-        let gutter = many_columns.then(|| Self::many_column_gutters(&spans));
+        let many = matches!(columns, Columns::Many);
+        let gutter = many.then(|| Self::many_column_gutters(&spans));
         // Whether the columns stand one after the other, with the right one first.
         let mut from_right = false;
-        let prose_reordered = if let Some(gutter) = gutter.flatten() {
+        let prose_reordered = if given.is_some() {
+            true
+        } else if let Some(gutter) = gutter.flatten() {
             from_right = rtl_columns::starts_right_of(&spans, gutter.x);
             Self::reorder_column_major_with_bands(&mut spans, gutter.x, Some(&gutter), from_right);
             true
@@ -19609,10 +19663,7 @@ impl PdfDocument {
             from_right = true;
             Self::reorder_column_major_with_bands(&mut spans, gutter_x, None, true);
             true
-        } else if let Some(ordered) = many_columns
-            .then(|| Self::beside_abstract(&spans))
-            .flatten()
-        {
+        } else if let Some(ordered) = many.then(|| Self::beside_abstract(&spans)).flatten() {
             spans = ordered;
             true
         } else {

@@ -27,7 +27,7 @@ mod beside;
 pub(crate) struct Bit<'a> {
     pub x0: f32,
     pub x1: f32,
-    y: f32,
+    pub y: f32,
     pub em: f32,
     axis: i8,
     pub span: &'a TextSpan,
@@ -482,6 +482,55 @@ impl<'a> Bit<'a> {
         }
         None
     }
+
+    /// Cut between two letters at a white place, whether or not the producer put a blank there.
+    fn split(&self, x: f32) -> Option<(Self, Self)> {
+        let edges = self.edges.as_ref()?.get(self.at..)?;
+        let mut left: Option<(usize, f32)> = None;
+        for (n, ((at, c), &(from, to))) in self.text.char_indices().zip(edges).enumerate() {
+            if !ink(c) {
+                continue;
+            }
+            if let Some((end, right)) = left
+                && from >= x
+            {
+                let (mut a, mut b) = (self.clone(), self.clone());
+                a.text = &self.text[..end];
+                a.x1 = right.max(a.x0);
+                b.text = &self.text[at..];
+                b.x0 = from.min(b.x1);
+                b.at += n;
+                (a.after, b.before) = (true, true);
+                return Some((a, b));
+            }
+            left = Some((at + c.len_utf8(), to));
+        }
+        None
+    }
+
+    /// Whether the producer painted a blank between the bit and the next one on its line.
+    pub fn spaced(&self, next: &Self) -> bool {
+        (self.after || next.before) && space(self, next) == " "
+    }
+
+    /// The part of its run that the bit holds, as a run of its own.
+    pub fn part(&self) -> TextSpan {
+        let mut run = self.span.clone();
+        if self.text.trim().len() == run.text.trim().len() {
+            return run;
+        }
+        let all = run.text.chars().count();
+        let held = self.at..self.at + self.text.chars().count();
+        for places in [&mut run.char_widths, &mut run.char_x_offsets] {
+            *places = match places.get(held.clone()) {
+                Some(part) if places.len() == all => part.to_vec(),
+                _ => Vec::new(),
+            };
+        }
+        run.text = self.text.to_owned();
+        (run.bbox.x, run.bbox.width) = (self.x0, self.x1 - self.x0);
+        run
+    }
 }
 
 /// How wide a letter can be in ems.
@@ -585,6 +634,85 @@ impl<'a> Piece<'a> {
         let left: Vec<_> = self.bits[..bit].iter().cloned().chain(head).collect();
         let right = std::iter::once(tail).chain(self.bits[bit + 1..].iter().cloned());
         (!left.is_empty()).then(|| (self.with(left), self.with(right.collect())))
+    }
+
+    /// A drop cap is as high as some lines, so that whole lines beside it pass for its marks. Here they stand on
+    /// their own.
+    pub fn freed(self) -> Vec<Self> {
+        let small = |b: &Bit| 2.0 * b.em < self.em;
+        let beside = self.bits.iter().filter(|b| small(b));
+        if beside.map(|b| b.text.len()).sum::<usize>() <= 16 {
+            return vec![self];
+        }
+        let (lines, letter): (Vec<Bit>, Vec<Bit>) = self.bits.into_iter().partition(small);
+        join(letter).into_iter().chain(join(lines)).collect()
+    }
+
+    /// The white between its words: where a word ends and where the next one starts.
+    pub fn gaps(&self) -> Vec<(f32, f32)> {
+        let (mut out, mut last) = (Vec::new(), None::<f32>);
+        let mut word = |x0: f32, x1: f32, apart: bool| {
+            if let Some(right) = last
+                && x0 > right
+                && (apart || x0 - right > 0.45 * self.em)
+            {
+                out.push((right, x0));
+            }
+            last = Some(last.map_or(x1, |right| right.max(x1)));
+        };
+        for bit in &self.bits {
+            let mut apart = bit.before;
+            let Some(edges) = bit.edges.as_ref().and_then(|e| e.get(bit.at..)) else {
+                word(bit.x0, bit.x1, apart);
+                continue;
+            };
+            for (c, &(x0, x1)) in bit.text.chars().zip(edges) {
+                if ink(c) {
+                    word(x0, x1, apart);
+                }
+                apart = !ink(c);
+            }
+        }
+        out
+    }
+
+    /// The way from each bit to the next one on its line, to the right and up. Raised marks do not count.
+    pub fn steps(&self) -> impl Iterator<Item = (f32, f32)> {
+        // The words of a scan can have sizes of their own.
+        let same = |pair: &&[Bit]| {
+            let (a, b) = (pair[0].em, pair[1].em);
+            a <= 1.2 * b && b <= 1.2 * a && pair[1].x0 > pair[0].x0
+        };
+        let level = |pair: &&[Bit]| (pair[1].y - pair[0].y).abs() <= 0.35 * pair[0].em;
+        let pairs = self.bits.windows(2).filter(|_| self.axis == 0);
+        pairs
+            .filter(same)
+            .filter(level)
+            .map(|pair| (pair[1].x0 - pair[0].x0, pair[1].y - pair[0].y))
+    }
+
+    /// Its parts on the left and on the right of a white place.
+    pub fn cut(self, x: f32) -> (Option<Self>, Option<Self>) {
+        if self.x1 <= x {
+            return (Some(self), None);
+        }
+        if self.x0 >= x {
+            return (None, Some(self));
+        }
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for bit in &self.bits {
+            let inside = bit.x0 < x && bit.x1 > x;
+            match inside.then(|| bit.split(x)).flatten() {
+                Some((a, b)) => {
+                    left.push(a);
+                    right.push(b);
+                }
+                None if bit.x0 + bit.x1 < 2.0 * x => left.push(bit.clone()),
+                None => right.push(bit.clone()),
+            }
+        }
+        let part = |bits: Vec<Bit<'a>>| (!bits.is_empty()).then(|| self.with(bits));
+        (part(left), part(right))
     }
 
     /// A piece of these bits on the same line.
@@ -883,9 +1011,9 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
     for s in items.iter().filter(|s| !blank(&s.text)) {
         let b = s.bbox;
         if s.wmode != 0
-            || s.text
-                .chars()
-                .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
+            || !s.text.is_ascii()
+                && (s.text.chars())
+                    .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
             || ![b.x, b.y, b.width, b.height, s.font_size]
                 .iter()
                 .all(|v| v.is_finite() && v.abs() < 1e6)

@@ -318,7 +318,7 @@ pub(super) fn ends_sentence(text: &str) -> bool {
 }
 
 /// Whether a marker comes right after another one in small letters: "(b)" after "(a)", "iv." after "iii.".
-fn follows(a: &str, b: &str) -> bool {
+pub(super) fn follows(a: &str, b: &str) -> bool {
     const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
     let core = |t: &str| t.trim_matches(['(', ')', '.', '、']).to_owned();
     let letter = |t: &String| (t.len() == 1).then(|| t.as_bytes()[0].wrapping_sub(b'a'));
@@ -2327,7 +2327,7 @@ fn headings(parts: &[Part]) -> usize {
     parts.iter().filter(heading).count()
 }
 
-fn text_of(parts: &[Part]) -> String {
+pub(super) fn text_of(parts: &[Part]) -> String {
     let mut text = String::new();
     for p in parts {
         match &p.body {
