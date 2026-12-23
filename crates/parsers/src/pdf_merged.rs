@@ -169,11 +169,11 @@ pub(crate) fn fields(text: &str) -> Vec<Vec<String>> {
 }
 
 /// Whether a line is the rule below the names of a table, or looks like it.
-pub(super) fn rule(line: &str) -> bool {
+pub(crate) fn rule(line: &str) -> bool {
     line.contains("---") && line.trim_matches(['|', '-', ' ']).is_empty()
 }
 
-pub(super) fn cells(line: &str) -> Vec<String> {
+pub(crate) fn cells(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let mut cells = vec![String::new()];

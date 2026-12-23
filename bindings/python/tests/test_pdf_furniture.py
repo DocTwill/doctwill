@@ -1874,6 +1874,149 @@ def test_a_number_that_is_not_the_page_s_stays_at_its_edge(tmp_path, number):
     assert furniture(doc) == []
 
 
+LABELS = {
+    "rules": [f"Standing Rule {n}" for n in (3, 4, 5, 8, 11, 13, 14, 17, 22, 24, 26, 27)],
+    "sheets": ["Activity Sheet 1", "Activity Sheet 2"] * 6,
+    "forms": ["", "Form 3", "Form 4", "Form 6", "Form 5"] + [""] * 7,
+    "figures": [f"Drawing H-{n}.{part}" for n in range(4, 10) for part in (2, 3)],
+}
+
+
+@pytest.mark.parametrize("kind", LABELS)
+@pytest.mark.parametrize("top", [735, 40])
+def test_a_label_with_a_number_of_its_own_stays(tmp_path, kind, top):
+    # The number of a page counts on from page to page, and that of a part
+    # stays for some pages in a row. That of a label does neither.
+    path = tmp_path / "rules.pdf"
+    page = canvas(path)
+    for n, label in enumerate(LABELS[kind], 1):
+        text(page, n)
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, top, label)
+        page.showPage()
+    page.save()
+    (item,) = doctwill.ingest(path)
+    for said in (doctwill.load(path).content, "\n".join(c["text"] for c in item.chunks)):
+        labels = re.findall(r"Standing Rule \d+|Activity Sheet \d|Form \d|Drawing H-\d\.\d", said)
+        assert labels == [label for label in LABELS[kind] if label]
+
+
+HEADS = {
+    "Harbour Review {}": list(range(231, 246)),
+    "Harbour Pages {}": list(range(40, 25, -1)),
+    "Harbour Slides {}": [1, 1, 2, 2, 2, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8],
+    "Harbour Rules {}": [1, 2, 3, 4, 5, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6],
+    "Annex {} to the harbour rules": [1] * 5 + [2] * 4 + [3] * 6,
+}
+
+
+@pytest.mark.parametrize("head", HEADS)
+@pytest.mark.parametrize("top", [735, 40])
+def test_a_head_with_the_number_of_its_page_or_part_leaves(tmp_path, head, top):
+    path = tmp_path / "review.pdf"
+    page = canvas(path)
+    numbers = HEADS[head]
+    for n, number in enumerate(numbers, 1):
+        text(page, n)
+        page.setFont("Helvetica", 10)
+        page.drawString(72, top, head.format(number))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    first = [n for n in range(1, 16) if n == 1 or "Annex" in head and numbers[n - 1] != numbers[n - 2]]
+    left = {n: words for n, _, words in furniture(doc)}
+    assert all(left.get(n) == head.format(numbers[n - 1]) for n in range(1, 16) if n not in first)
+
+
+@pytest.mark.parametrize("foot", ["{}", "Guide to the harbour forms {}"])
+def test_a_page_that_shows_its_number_has_no_other(tmp_path, foot):
+    # Each page has a rule of its own, so the numbers of both count on.
+    path = tmp_path / "bylaws.pdf"
+    page = canvas(path)
+    for n in range(1, 9):
+        text(page, n)
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(72, 735, f"Standing Rule {n + 5}")
+        page.setFont("Helvetica", 9)
+        page.drawString(200, 30, foot.format(n + 20))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert re.findall(r"Standing Rule (\d+)", doc.content) == [str(n + 5) for n in range(1, 9)]
+    first = 1 if foot == "{}" else 2
+    assert furniture(doc) == [(n, "footer", foot.format(n + 20)) for n in range(first, 9)]
+
+
+def test_the_line_of_a_print_shop_beside_the_page_number_leaves(tmp_path):
+    # It counts the sheets of its file, in letters smaller than the text.
+    path = tmp_path / "sheets.pdf"
+    page = canvas(path)
+    for n in range(1, 9):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 40, str(n + 20))
+        page.setFont("Helvetica", 6)
+        page.drawString(40, 12, f"Harbour_rules.indd {n} 12/03/21 14:05")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count(".indd") == 1
+    assert sum(".indd" in f[2] for f in furniture(doc)) == 7
+
+
+def test_a_measure_at_the_edge_of_a_plan_is_no_page_number(tmp_path):
+    path = tmp_path / "plans.pdf"
+    page = canvas(path)
+    for n in range(1, 13):
+        text(page, n)
+        page.setFont("Helvetica", 7)
+        if n in (3, 10):
+            page.drawString(180, 752, "3932")
+        page.drawString(300, 30, str(n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("3932") == 2
+    assert furniture(doc) == [(n, "footer", str(n)) for n in range(1, 13)]
+
+
+def test_the_page_numbers_of_a_thick_volume_leave(tmp_path):
+    path = tmp_path / "volume.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        text(page, n)
+        page.setFont("Helvetica", 9)
+        page.drawString(300, 30, str(3930 + n))
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert furniture(doc) == [(n, "footer", str(3930 + n)) for n in range(1, 7)]
+
+
+def test_tags_that_call_all_text_of_a_page_its_header_tell_nothing(tmp_path):
+    # What the tags name a header would leave from any place of a page, as
+    # soon as another page has the same words.
+    path = tmp_path / "commands.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page._code.append("/Artifact <</Type /Pagination /Subtype /Header>> BDC")
+        top = 740 - 9 * n
+        page.setFont("Helvetica-Bold", 16)
+        page.drawString(72, top, "Syntax")
+        page.setFont("Helvetica-Bold", 9)
+        page.drawString(72, top - 24, f"Table {3 * n}. Options and arguments")
+        text(page, n, top=top - 48, count=36)
+        page.setFont("Helvetica", 8)
+        page.drawString(72, 40, "Harbour Command Handbook")
+        page._code.append("EMC")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert len(re.findall(r"(?m)^#* *Syntax$", doc.content)) == 6
+    assert re.findall(r"Table (\d+)\. Options", doc.content) == [str(3 * n) for n in range(1, 7)]
+    assert furniture(doc) == [(n, "footer", "Harbour Command Handbook") for n in range(2, 7)]
+
+
 @pytest.mark.parametrize("place", ["end", "middle", "item"])
 def test_a_page_number_read_into_a_sentence_leaves(tmp_path, place):
     path = tmp_path / "gazette.pdf"
@@ -1972,6 +2115,57 @@ def test_a_word_printed_over_a_title_stays(tmp_path):
     assert kept == {n: " ".join(title) if n > 1 else "" for n in range(1, 9)}
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        ["repair manual or not, crew {} keeps", "the engine of its boat warm in the", "harbour until noon"],
+        ["crew {} keeps the engine of its boat", "warm until noon and then reads the", "whole repair manual"],
+    ],
+)
+def test_a_sentence_with_the_words_of_a_title_keeps_them(tmp_path, said):
+    # The title of each page is printed under the first lines of the text.
+    path = tmp_path / "engine.pdf"
+    page = canvas(path, (420, 298))
+    for n in range(1, 9):
+        page.setFillGray(0.78)
+        page.setFont("Helvetica-Bold", 16)
+        for i, line in enumerate(("Harbour Engine", "Repair Manual")):
+            page.drawString(42, 256 - 20 * i, line)
+        page.setFillGray(0)
+        page.setFont("Courier", 10)
+        for i, line in enumerate(said):
+            page.drawString(44, 242 - 12 * i, line.format(n))
+        for i in range(8):
+            page.drawString(44, 180 - 12 * i, f"boat {n}.{i} lay beside")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert len(re.findall(r"\brepair manual\b", doc.content)) == 8
+    kept = {text for _, _, text in furniture(doc)}
+    assert kept <= {"Harbour Engine", "Harbour Engine Repair Manual"} and kept
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+def test_a_block_of_code_keeps_its_end_when_the_page_number_leaves(tmp_path, pages):
+    path = tmp_path / "register.pdf"
+    page = canvas(path)
+    for n in range(1, pages + 1):
+        page.setFont("Courier", 10)
+        for i in range(54):
+            page.drawString(72, 720 - 12 * i, f"TOTAL-{n}-{i} = QUAY({i}) + {boat(n, i)}")
+        page.drawString(72, 60, "Certified on 10/25/2019 at the harbour office")
+        page.drawString(450, 60, f"Page {n}")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    numbers = [p for p, _, words in furniture(doc) if f"Page {p}" in words]
+    assert numbers == list(range(1, pages + 1))
+    assert doc.content.count("Certified on") == 1
+    fences = [i for i, line in enumerate(doc.content.split("\n")) if line.startswith("```")]
+    assert len(fences) == 2 * pages and fences[0] == 0
+    assert doc.content.rstrip().endswith("\n```")
+
+
 def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     # The labels of a card, and the column heads of a table.
     path = tmp_path / "cards.pdf"
@@ -2008,6 +2202,38 @@ def test_what_small_pages_repeat_in_their_text_stays(tmp_path):
     assert furniture(doc) == []
 
 
+def ruled(page, xs, ys, cells, tall=()):
+    """A table with drawn lines. The cells of `tall` reach over the next row, whose own is None."""
+    for r, row in enumerate(cells):
+        for c, cell in enumerate(row):
+            if cell is None:
+                continue
+            below = r + 1 + ((r, c) in tall)
+            page.rect(xs[c], ys[below], xs[c + 1] - xs[c], ys[r] - ys[below], stroke=1, fill=0)
+            for i, line in enumerate(cell.split("\n")):
+                page.drawString(xs[c] + 4, ys[r] - 11 - 11 * i, line)
+
+
+@pytest.mark.parametrize("wide", [540, 548])
+def test_a_foot_in_cells_leaves(tmp_path, wide):
+    # The last cell of the foot can reach over the edge of its box.
+    path = tmp_path / "letters.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        text(page, n)
+        page.setFont("Helvetica", 8)
+        first = ("Harbour Office", "Quay 4, Eastport", "Telephone 555 0147")
+        ruled(page, (72, 230, 400, 540), (58, 42, 26), [first, ("Lamps and ropes", "harbour.example", "")])
+        page.drawRightString(wide, 31, f"Bank of Eastport, account 16 220 731, sheet {n} of 6")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [doc.content.count(w) for w in ("Quay 4, Eastport", "Lamps and ropes")] == [1, 1]
+    aside = {n: " ".join(t for p, _, t in furniture(doc) if p == n) for n in range(2, 7)}
+    assert all("Quay 4, Eastport" in t and f"sheet {n} of 6" in t for n, t in aside.items())
+    assert all(f"Item {n}.39 of" in doc.content for n in range(1, 7))
+
+
 @pytest.mark.parametrize("top", [60, 720])
 @pytest.mark.parametrize("size", [12, 30])
 @pytest.mark.parametrize(
@@ -2032,6 +2258,93 @@ def boat(n, i):
     names = ("Heron", "Plover", "Curlew", "Gannet", "Osprey", "Merlin")
     names += ("Petrel", "Dunlin", "Linnet", "Siskin", "Avocet", "Bittern")
     return f"{names[(5 * n + i) % 12]} {names[(n + 7 * i) % 12]} {names[(3 * n + 5 * i) % 12]}"
+
+
+def test_a_head_right_above_a_table_leaves_and_the_names_of_its_columns_stay(tmp_path):
+    path = tmp_path / "register.pdf"
+    page = canvas(path)
+    xs = (60, 240, 380, 550)
+    for n in range(1, 7):
+        page.setFont("Helvetica", 9)
+        top = [("Harbour Board of Eastport", "", f"Page {n} of 6")]
+        top.append(("Name of the boat", "Length in feet", "Place at the quay"))
+        ruled(page, xs, (770, 754, 730), top)
+        page.rect(60, 702, 490, 28, stroke=1, fill=0)
+        page.drawString(64, 712, f"Boats that came with the {boat(n, 0)}")
+        rows = [
+            (f"{boat(n, i)}\nbuilt of oak\nin the yard", "ten", f"berth of {boat(i, n)}") for i in range(14)
+        ]
+        ruled(page, xs, [702 - 40 * i for i in range(15)], rows)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Harbour Board of Eastport") == 1
+    assert [f"Page {n} of 6" in doc.content for n in range(2, 7)] == [False] * 5
+    # The names of the columns stand in the same place on each page as well.
+    assert doc.content.count("Length in feet") == 6
+    assert doc.content.count("built of oak") == 6 * 14
+
+
+def test_a_name_over_several_columns_stays_and_a_title_over_all_of_them_leaves(tmp_path):
+    path = tmp_path / "fees.pdf"
+    page = canvas(path)
+    for n in range(1, 7):
+        page.setFont("Helvetica", 9)
+        ruled(page, (60, 550), (770, 740), [("Fees of the harbour of Eastport",)])
+        ruled(page, (60, 220, 400, 550), (740, 710), [("Service", "Order of the count", "Terms")])
+        rows = [(boat(n, i), "ten", "six", "two", f"for the {boat(i, n)}") for i in range(20)]
+        ruled(page, (60, 220, 280, 340, 400, 550), [710 - 30 * i for i in range(21)], rows)
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("Fees of the harbour of Eastport") == 1
+    assert doc.content.count("Order of the count") == doc.content.count("Terms") == 6
+    assert doc.content.count("for the ") == 6 * 20
+
+
+def test_the_names_of_columns_stay_where_no_row_shares_a_line_with_another_column(tmp_path):
+    # On one page the cells of a row begin at different heights.
+    path = tmp_path / "terms.pdf"
+    page = canvas(path, (842, 595))
+    outer = (84, 300, 624, 790)
+    for n in range(1, 8):
+        page.setFont("Helvetica", 9)
+        ruled(page, outer, (530, 508), [("Service", "Order of the count", "Terms")])
+        if n != 4:
+            rows = [(boat(n, i), f"{n * i} of the oars", f"for keel {i}.{n}") for i in range(10)]
+            ruled(page, outer, [508 - 42 * i for i in range(11)], rows)
+            page.showPage()
+            continue
+        ruled(page, (84, 790), (508, 487), [("Boats that come from the north",)])
+        inner = (84, 300, 408, 516, 624, 790)
+        ruled(page, inner, (487, 283, 80), [("", "ten", "six", "two", "")] * 2)
+        for r, top in enumerate((487, 283)):
+            page.drawString(90, top - 100, f"boats of the {('sea', 'lake')[r]}")
+            for i in range(8):
+                page.drawString(630, top - 25 - 9.4 * i, f"line {r}.{i} of the terms")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    for name in ("Service", "Order of the count", "Terms"):
+        assert doc.content.count(name) == 7
+
+
+def test_the_title_of_a_table_that_shares_a_cell_with_its_rows_stays(tmp_path):
+    # It counts on from page to page as a page number does.
+    path = tmp_path / "lessons.pdf"
+    page = canvas(path)
+    xs = (60, 200, 320, 550)
+    for n in range(1, 7):
+        page.setFont("Helvetica", 9)
+        top = [("Swimming", f"{n}. year", ""), ("Topic", "Hours", None)]
+        rows = [(f"{boat(n, i)}\nin calm water", "three", f"with the {boat(i, n)}") for i in range(20)]
+        ys = [770, 750, 730] + [730 - 28 * (i + 1) for i in range(20)]
+        ruled(page, xs, ys, top + rows, {(0, 2)})
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert [f"{n}. year" in doc.content for n in range(1, 7)] == [True] * 6
+    assert furniture(doc) == []
 
 
 def printed(words, height, left=80, step=18):
