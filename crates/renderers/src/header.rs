@@ -202,6 +202,34 @@ pub fn names_beside(rows: &[Vec<Beside>]) -> (usize, Option<Shown>) {
     (rows.len(), None)
 }
 
+/// Whether the cells below a text over several columns are the digits of one number and name nothing. A
+/// form can have a cell for each digit, and its rows further down are cut in other places: in most of
+/// them a cell takes in several of the digits, but not all, and what stands beside them. `further` gives
+/// the first and the last column of the cells in these rows.
+pub fn are_digits<R: Iterator<Item = (usize, usize)>>(
+    (first, last): (usize, usize),
+    below: impl Iterator<Item = Shown>,
+    further: impl Iterator<Item = R>,
+) -> bool {
+    let (numbers, all) = below.fold((0, 0), |(numbers, all), kind| {
+        (numbers + usize::from(kind == Shown::Number), all + 1)
+    });
+    if 2 * numbers <= all {
+        return false;
+    }
+    let inner = |column: usize| (first + 1..last).contains(&column);
+    let (mut other, mut same) = (0, 0);
+    for row in further {
+        let (cut, begins) = row.fold((false, false), |(cut, begins), (left, right)| {
+            let across = left < first && inner(right) || right > last && inner(left);
+            (cut || across, begins || (first..=last).contains(&left))
+        });
+        other += usize::from(cut);
+        same += usize::from(begins && !cut);
+    }
+    other > same
+}
+
 /// A cell of a line above the names of columns, or one of these names.
 pub struct Head<'a> {
     pub column: usize,
@@ -1131,7 +1159,27 @@ impl<'a> Lines<'a> {
         let (names, data) = self.names_among(row..last + 1);
         let end = row + names - 1;
         let named = data != Some(Shown::Text) || self.names_each(group, end);
+        let named = named && !self.digits(group, end);
         (last + 1 < self.cells.len() && named).then_some(end)
+    }
+
+    /// Whether the numbers below a cell over several columns, up to this row, are the digits of one.
+    fn digits(&self, group: &Cell, last: usize) -> bool {
+        let below = (group.bottom + 1..=last).flat_map(|row| self.under(group, row));
+        // The cell before these columns can reach into them.
+        let rows = (last + 1..self.cells.len()).map(|row| {
+            let line = &self.cells[row];
+            let from = line.partition_point(|cell| cell.column < group.column);
+            let line = line[from.saturating_sub(1)..].iter();
+            let line = line.take_while(|cell| cell.column <= group.right);
+            line.filter(move |cell| cell.top == row)
+                .map(|cell| (cell.column, cell.right))
+        });
+        are_digits(
+            (group.column, group.right),
+            below.map(|cell| cell.kind),
+            rows,
+        )
     }
 
     /// Whether each column below a cell over several ones has a name that ends with the rows up to this
