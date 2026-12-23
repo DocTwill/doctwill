@@ -935,6 +935,26 @@ pub(super) fn count(rows: &[Row]) -> Option<usize> {
     }
 }
 
+/// How many of the first rows are the caption of a table that is one only without them: the label,
+/// "Table 4", with a few words beside it that stand over none of the columns, and the lines that go on
+/// with them above the names.
+pub(super) fn captioned(rows: &[Row]) -> usize {
+    let [label, words] = rows.first().map_or(&[][..], |row| &row.cells[..]) else {
+        return 0;
+    };
+    let label = cell_text(label);
+    let end = crate::pdf_caption::table_label(&label);
+    if end != Some(label.trim_end().len()) || Shown::of(&cell_text(words)) != Shown::Text {
+        return 0;
+    }
+    let more = rows[1..].iter().take_while(|row| row.cells.len() == 1);
+    let lines = 1 + more.count();
+    match count(rows).is_none() && count(&rows[lines..]).is_some() {
+        true => lines,
+        false => 0,
+    }
+}
+
 /// Whether the last row of a group has several fields and stands just above the group painted next.
 fn above(head: &Group, body: &Group) -> bool {
     let (Some(row), Some(next)) = (head.rows.last(), body.rows.first()) else {
@@ -1756,6 +1776,29 @@ mod tests {
             });
         let rows = tables.unwrap_or_default();
         rows.iter().map(|row| row.join("|")).collect()
+    }
+
+    /// The lines of a small table, and its rows.
+    const SHOP: [&[(&str, f32)]; 4] = [
+        &[("Shop", 72.), ("2017", 300.), ("2016", 400.)],
+        &[("Net sales", 72.), ("15,191", 290.), ("13,981", 390.)],
+        &[("Cost of sales", 72.), ("12,741", 290.), ("11,654", 390.)],
+        &[("Gross profit", 72.), ("2,449", 295.), ("2,327", 395.)],
+    ];
+    const SHOPS: [&str; 4] = [
+        "Shop|2017|2016",
+        "Net sales|15,191|13,981",
+        "Cost of sales|12,741|11,654",
+        "Gross profit|2,449|2,327",
+    ];
+
+    #[test]
+    fn the_words_beside_the_label_of_a_table_are_none_of_its_columns() {
+        let label: &[(&str, f32)] = &[("Table 4", 72.), ("(continued)", 125.)];
+        assert_eq!(table(&[&[label][..], &SHOP].concat()), SHOPS);
+        // The title goes on in the line below.
+        let more: &[(&str, f32)] = &[("of the two shops in the north", 125.)];
+        assert_eq!(table(&[&[label, more][..], &SHOP].concat()), SHOPS);
     }
 
     #[test]

@@ -2365,6 +2365,12 @@ impl Composer<'_> {
     /// Writes rows of several fields as a table, if they are one, and the `text` rows above them. The
     /// first of them are the `head` that is known. `limit` is the baseline of the text above them.
     fn band(&mut self, rows: &[Row], text: usize, head: usize, limit: f32, axis: i8) -> bool {
+        // A caption goes to the text where the rows are a table only without it.
+        let caption = match head {
+            0 => columns::captioned(&rows[text..]),
+            _ => 0,
+        };
+        let text = text + caption;
         let (above, body) = rows.split_at(text);
         if let Some(written) = self.table(above, body, head, axis) {
             return written;
