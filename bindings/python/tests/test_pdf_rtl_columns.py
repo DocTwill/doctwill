@@ -1,6 +1,11 @@
 """The columns of a page that is read from the right begin at the right. The halves of a verse, the cells of a table and a
 label with its value are no columns: they are read row by row."""
 
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import doctwill
 import pytest
 from test_pdf_rtl_line import letters, read
 
@@ -38,8 +43,9 @@ def shown(chars, text, right, y, size=SIZE):
     return b"BT /R %d Tf %.2f %d Td <%s> Tj ET" % (size, right - 0.6 * size * len(text), y, code)
 
 
-def beside(tmp_path, first, second, *, order="columns", head=None, lower=0, more=()):
-    """Two columns of lines, the second one `lower` than the first. `more` holds other lines: text, right end and height."""
+def beside(tmp_path, first, second, *, order="columns", head=None, lower=0, more=(), blank=None):
+    """Two columns of lines, the second one `lower` than the first. `more` holds other lines: text, right end and height.
+    `blank` is the matrix of a blank."""
     chars = letters([[("R", text)] for text in [*first, *second, head or "", *(line[0] for line in more)]])
     places = [(380, 1, line, y) for y, line in enumerate(first)]
     places += [(196, 2, line, y + lower) for y, line in enumerate(second)]
@@ -49,6 +55,8 @@ def beside(tmp_path, first, second, *, order="columns", head=None, lower=0, more
         places.sort(key=lambda place: -place[1])
     draws = [shown(chars, line, right, round(240 - 9 * y)) for right, _, line, y in places]
     draws += [shown(chars, *line) for line in more]
+    if blank:
+        draws.append(b"BT /R 5 Tf %s 150 Tm <%02x> Tj ET" % (blank.encode(), chars.index(" ") + 65))
     if head:
         draws.insert(0, shown(chars, head, 380, 262, 9))
     return " ".join(read(tmp_path, chars, draws))
@@ -92,6 +100,37 @@ def test_a_table_across_the_columns_does_not_hide_them(tmp_path, order, lower):
     want = [" ".join(first), " ".join(second), caption, *(" ".join(line) for line in cells)]
     assert [text for text in want if text not in found] == []
     assert sorted(want, key=found.index) == want
+
+
+def within_a_time(path):
+    code = "import doctwill, sys; sys.stdout.buffer.write(doctwill.load(sys.argv[1]).content.encode())"
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(path)], timeout=20, check=True, capture_output=True
+    )
+    return SimpleNamespace(content=done.stdout.decode())
+
+
+@pytest.mark.parametrize("matrix", ["1 0 0 1 100000000000", "1 -2147483649 0 1 200", "1 2147483649 0 1 200"])
+@pytest.mark.parametrize("order", ["columns", "left"])
+def test_a_blank_far_outside_changes_nothing(tmp_path, monkeypatch, order, matrix):
+    """So far outside, two numbers stand further apart than the steps of a scan across the page."""
+    first, second = column(0), column(180)
+    want = beside(tmp_path, first, second, order=order)
+    assert want.index(" ".join(first)) < want.index(" ".join(second))
+    monkeypatch.setattr(doctwill, "load", within_a_time)
+    assert beside(tmp_path, first, second, order=order, blank=matrix) == want
+
+
+@pytest.mark.parametrize("place", [20_000_000, 100_000_000, 100_000_000_000])
+def test_a_page_far_outside_is_read_to_its_end(tmp_path, monkeypatch, place):
+    first, second = column(0), column(180)
+    chars = letters([[("R", text)] for text in [*first, *second]])
+    draws = [b"1 0 0 1 %d 0 cm" % place]
+    draws += [shown(chars, line, 380, 240 - 9 * y) for y, line in enumerate(first)]
+    draws += [shown(chars, line, 196, 240 - 9 * y) for y, line in enumerate(second)]
+    page = b"<</Type/Page/Parent 2 0 R/MediaBox[%d 0 %d 300]/Contents 4 0 R/Resources<</Font<</R 5 0 R>>>>>>"
+    monkeypatch.setattr(doctwill, "load", within_a_time)
+    read(tmp_path, chars, draws, {3: page % (place, place + 420)})
 
 
 def test_a_label_stays_with_its_values(tmp_path):

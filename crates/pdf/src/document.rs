@@ -12868,7 +12868,7 @@ impl PdfDocument {
                 close(run_start, x, &mut corridors, &mut best_w, &mut best_mid);
                 in_run = false;
             }
-            x += step;
+            x = Self::beyond(x, step)?;
         }
         if in_run {
             close(run_start, hi, &mut corridors, &mut best_w, &mut best_mid);
@@ -13432,6 +13432,13 @@ impl PdfDocument {
         2 * inside.count() > starts.len()
     }
 
+    /// The next place of a scan across a page. There is none where the numbers stand further
+    /// apart than a step: a scan at 100,000,000,000 points would stay where it is for ever.
+    fn beyond(x: f32, step: f32) -> Option<f32> {
+        let next = x + step;
+        (next > x).then_some(next)
+    }
+
     /// The gutter in the middle of some column-content spans between two
     /// edges, with the spans on its left and on its right.
     fn central_gutter_among(
@@ -13500,7 +13507,7 @@ impl PdfDocument {
                 }
                 in_run = false;
             }
-            x += step;
+            x = Self::beyond(x, step)?;
         }
         if in_run {
             let w = hi - run_start;
