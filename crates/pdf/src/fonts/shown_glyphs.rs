@@ -4,7 +4,7 @@ use super::cff_encoding::cff_table;
 use super::font_dict::{CIDToGIDMap, FontInfo};
 use super::glyph_likeness::Form;
 use super::glyph_order::LEAST;
-use super::outline_edges::{Outlines, LOOK};
+use super::outline_edges::{Outlines, Path, LOOK};
 use crate::{document::PdfDocument, object::Object};
 use std::collections::{BTreeMap, HashMap};
 use ttf_parser::{cff, Face, GlyphId};
@@ -204,13 +204,7 @@ fn of_bytes(font: &FontInfo, mut outlines: Option<Outlines>) -> Vec<Found> {
                     name,
                 });
             };
-            let place = if let Some(places) = &font.cff_gid_map {
-                places.get(&byte).copied()
-            } else {
-                let place = font.truetype_cmap().and_then(|m| m.code_to_gid(key));
-                place.or_else(|| Some(face.as_ref()?.glyph_index(char::from(byte))?.0))
-            };
-            let place = place.filter(|place| *place != 0)?;
+            let place = font.place_of_byte(byte, face.as_ref())?;
             let form = Form::new(&outlines.ink(place)?, Some(font.width_for_code(key, 1)));
             let of_cff = || names.as_ref()?.glyph_name(GlyphId(place));
             let of_program = || of_cff().or_else(|| font.embedded_glyph_name(place));
@@ -253,6 +247,49 @@ fn of_cids(font: &FontInfo, mut outlines: Outlines) -> Vec<Found> {
 }
 
 impl FontInfo {
+    /// The place of a byte in the font program.
+    fn place_of_byte(&self, byte: u8, face: Option<&Face>) -> Option<u16> {
+        let place = if let Some(places) = &self.cff_gid_map {
+            places.get(&byte).copied()
+        } else {
+            let cmap = self.truetype_cmap();
+            let place = cmap.and_then(|cmap| cmap.code_to_gid(byte.into()));
+            place.or_else(|| Some(face?.glyph_index(char::from(byte))?.0))
+        };
+        place.filter(|place| *place != 0)
+    }
+
+    /// The closed lines of the glyph of a CID or a byte and its width, both in em.
+    pub(super) fn path_of(&self, key: u16, outlines: &mut Outlines) -> Option<(Path, f32)> {
+        let (place, width) = if self.subtype == "Type0" {
+            let place = self.glyph_place(key).filter(|place| *place != 0)?;
+            (
+                place,
+                self.told_width(key).or_else(|| outlines.width(place))?,
+            )
+        } else {
+            let byte = u8::try_from(key).ok()?;
+            // The program is opened again only where no table tells the place.
+            let place = self.place_of_byte(byte, None).or_else(|| {
+                if self.cff_gid_map.is_some() {
+                    return None;
+                }
+                let face = Face::parse(self.embedded_font_data.as_deref()?, 0).ok()?;
+                self.place_of_byte(byte, Some(&face))
+            })?;
+            (place, self.width_for_code(key, 1))
+        };
+        Some((outlines.path(place)?, width / 1000.))
+    }
+
+    /// The CIDs or the bytes that can show a glyph of the font program.
+    pub(super) fn keys(&self, outlines: &Outlines) -> std::ops::Range<u16> {
+        match self.subtype == "Type0" {
+            true => 1..outlines.count(),
+            false => 0..256,
+        }
+    }
+
     /// The width that the file tells for a CID.
     fn told_width(&self, cid: u16) -> Option<f32> {
         let listed = self.cid_widths.as_ref().and_then(|widths| widths.get(&cid));
@@ -273,7 +310,7 @@ impl FontInfo {
 
     /// The place of a CID in the font program. In a program that is not
     /// CID-keyed the two are the same (ISO 32000-1, 9.7.4.2).
-    fn glyph_place(&self, cid: u16) -> Option<u16> {
+    pub(super) fn glyph_place(&self, cid: u16) -> Option<u16> {
         match (self.cid_font_type.as_deref(), &self.cff_cid_to_gid) {
             (Some("CIDFontType0"), None) => Some(cid),
             _ => self.cid_gid(cid),

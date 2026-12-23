@@ -11,7 +11,7 @@
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, TableCell, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
@@ -434,6 +434,70 @@ pub(super) struct Band {
     /// whether an empty column lies inside them. Such bands can be one table and keep their cells
     /// together.
     follows: Option<(usize, bool)>,
+}
+
+/// How a part of a table begins that stands beside others. All names of a table stand above its values,
+/// also those of a part at its right.
+#[derive(Clone, Default)]
+struct Start {
+    /// The row that names its columns.
+    names: Option<u32>,
+    /// The first row with values.
+    values: Option<u32>,
+    /// Whether this part or the one before it is a list of labels with their values, and begins beside
+    /// names of columns in the other.
+    list: bool,
+}
+
+impl Start {
+    /// Whether names stand beside values, which makes the next part another table.
+    fn is_apart(&self, next: &Self) -> bool {
+        let below = |names: Option<u32>, values: Option<u32>| {
+            (names.zip(values)).is_some_and(|(names, values)| names > values)
+        };
+        next.list || below(next.names, self.values) || below(self.names, next.values)
+    }
+
+    fn add(&mut self, next: &Self) {
+        self.names = self.names.or(next.names);
+        self.values = self.values.min(next.values).or(self.values).or(next.values);
+    }
+}
+
+/// The first row of a part of a table, whose cells come in reading order, if the part is a list: each
+/// row has a label at the left and nothing but values beside it. In the first row that is a number,
+/// because a year can be a name.
+fn list(cells: &[(u32, Seen)], left: u32) -> Option<u32> {
+    let mut rows = cells.chunk_by(|a, b| a.0 == b.0);
+    let line = |row: &[(u32, Seen)]| {
+        let mut rest = row[1..].iter();
+        (row[0].1.column, row[0].1.kind) == (left, TEXT) && rest.all(|(_, c)| c.kind & VALUES != 0)
+    };
+    let first = rows.next()?;
+    let list = line(first)
+        && first[1..].iter().any(|(_, cell)| cell.kind == NUMBER)
+        && rows.clone().any(|row| row.len() > 1)
+        && rows.all(line);
+    list.then(|| first[0].0)
+}
+
+/// Whether this row of such a part has several cells, all words, and most of them above values. They can
+/// say the same.
+fn names_in(cells: &[(u32, Seen)], row: u32) -> bool {
+    let from = cells.partition_point(|&(at, _)| at < row);
+    let to = cells.partition_point(|&(at, _)| at <= row);
+    let names = &cells[from..to];
+    let says = |(_, cell): &(u32, Seen)| cell.speaks && cell.kind & !LABELS == 0;
+    if names.len() < 2 || !names.iter().all(says) {
+        return false;
+    }
+    let mut values = vec![0_i64; names.len()];
+    for (_, cell) in &cells[to..] {
+        if let Ok(i) = names.binary_search_by_key(&cell.column, |(_, name)| name.column) {
+            values[i] += if cell.kind & VALUES == 0 { -1 } else { 1 };
+        }
+    }
+    2 * values.iter().filter(|&&values| values > 0).count() > names.len()
 }
 
 /// Consecutive columns and the rows they fill. Hidden columns in between are left out.
@@ -1156,20 +1220,16 @@ impl Band {
             && all.names * 10 <= all.body
     }
 
-    /// For each of these parts of the band: the row that names its columns, and the first one with
-    /// values. All names of a table stand above its values, also those of a part at its right.
-    fn starts(&self, regions: &[Region]) -> Vec<(Option<u32>, Option<u32>)> {
-        let mut parts: Vec<(Bands, Option<u32>)> = Vec::new();
+    /// How each of these parts of the band begins.
+    fn starts(&self, regions: &[Region]) -> Vec<Start> {
+        let mut parts: Vec<(Bands, Vec<(u32, Seen)>)> = Vec::new();
         parts.resize_with(regions.len(), Default::default);
         let kept = self.since <= self.first;
         for &(row, seen) in self.kept.iter().filter(|_| kept) {
             let i = regions.partition_point(|region| region.right < seen.column);
-            if let Some(region) = regions.get(i).filter(|region| region.contains(seen.column)) {
+            if (regions.get(i)).is_some_and(|region| region.contains(seen.column)) {
                 parts[i].0.seen(row, seen);
-                // The number of a row is no value.
-                if seen.kind & VALUES != 0 && seen.column > region.left {
-                    parts[i].1.get_or_insert(row);
-                }
+                parts[i].1.push((row, seen));
             }
         }
         let names = |bands: Bands| {
@@ -1179,10 +1239,29 @@ impl Band {
                 .find(|band| band.head.is_some())?;
             first.is_headed().then(|| first.head.unwrap().row)
         };
-        parts
-            .into_iter()
-            .map(|(bands, values)| (names(bands), values))
-            .collect()
+        let beside = |i: usize| {
+            let (one, other) = (
+                (&parts[i - 1].1, &regions[i - 1]),
+                (&parts[i].1, &regions[i]),
+            );
+            let list = |a: (&Vec<_>, &Region), b: (&Vec<_>, &Region)| {
+                list(a.0, a.1.left).is_some_and(|row| names_in(b.0, row))
+            };
+            list(one, other) || list(other, one)
+        };
+        let lists: Vec<_> = (0..parts.len()).map(|i| i > 0 && beside(i)).collect();
+        let parts = parts.into_iter().zip(regions).zip(lists);
+        let start = parts.map(|(((bands, cells), region), list)| {
+            // The number of a row is no value.
+            let value = |cell: &Seen| cell.kind & VALUES != 0 && cell.column > region.left;
+            let values = cells.iter().find(|(_, cell)| value(cell));
+            Start {
+                names: names(bands),
+                values: values.map(|&(row, _)| row),
+                list,
+            }
+        });
+        start.collect()
     }
 
     /// Takes the empty columns before such a part into the table. `spare` is the number of empty
@@ -1192,7 +1271,7 @@ impl Band {
         let closed = |pair: &[Region]| hidden.closes(pair[0].right + 1..pair[1].left);
         let starts = match regions.windows(2).any(closed) {
             true => self.starts(&regions),
-            false => vec![(None, None); regions.len()],
+            false => vec![Start::default(); regions.len()],
         };
         let mut regions = regions.into_iter().zip(starts);
         let names = |region: &Region| {
@@ -1205,20 +1284,16 @@ impl Band {
         let mut named = names(&left);
         let mut room = self.allowance().min(*spare);
         let mut bridges = Vec::new();
-        for (region, (header, values)) in regions {
+        for (region, next) in regions {
             let gap = left.right + 1..region.left;
             let shown = || gap.clone().filter(|&column| !hidden.column(column)).count();
-            // Names beside values are those of another table.
-            let below = |names: Option<u32>, values: Option<u32>| {
-                (names.zip(values)).is_some_and(|(names, values)| names > values)
-            };
-            let apart = || below(header, start.1) || below(start.0, values);
             if gap.len() <= GAP
                 && let shown = shown()
                 && shown <= SPACERS
                 && let padding = shown.saturating_mul(self.rows.len()) + gap.len() - shown
                 && padding <= room
-                && (hidden.closes(gap.clone()) && !apart() || self.belongs(&left, named, &region))
+                && (hidden.closes(gap.clone()) && !start.is_apart(&next)
+                    || self.belongs(&left, named, &region))
             {
                 room -= padding;
                 *spare -= padding;
@@ -1227,13 +1302,10 @@ impl Band {
                 left.right = region.right;
                 left.rows =
                     left.rows.start.min(region.rows.start)..left.rows.end.max(region.rows.end);
-                start = (
-                    start.0.or(header),
-                    start.1.min(values).or(start.1).or(values),
-                );
+                start.add(&next);
             } else {
                 named = names(&region);
-                (left, start) = (region, (header, values));
+                (left, start) = (region, next);
             }
         }
         for column in bridges.into_iter().flatten() {
@@ -2283,7 +2355,7 @@ pub(super) struct Writer<'a> {
 pub(super) type Shown = (u32, String, Option<String>);
 
 /// Adds the stored values to the cells of the table that was written last. Both are in the order
-/// of reading.
+/// of reading, and nearly every cell has a value: the next one is not looked for far away.
 fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
     let table = out.doc.tables.last_mut();
     let Some(cells) = table.and_then(|table| table.cells.as_mut()) else {
@@ -2291,7 +2363,8 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
     };
     let mut at = 0;
     for (row, column, value) in values {
-        at += cells[at..].partition_point(|cell| (cell.row, cell.column) < (row, column));
+        let before = |cell: &&TableCell| (cell.row, cell.column) < (row, column);
+        at += cells[at..].iter().take_while(before).count();
         if let Some(cell) = cells.get_mut(at)
             && (cell.row, cell.column) == (row, column)
         {

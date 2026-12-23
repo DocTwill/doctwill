@@ -152,6 +152,57 @@ def test_a_side_column_beside_a_text_in_columns(tmp_path):
         assert f"{name.decode()}<sup>1</sup> {names[k - 1].decode()}<sup>2</sup>" in text, text
 
 
+@pytest.mark.parametrize("title", [0, 20])
+@pytest.mark.parametrize(("summary", "lines"), [(12, 24), (20, 10)])
+def test_a_side_column_beside_the_abstract_alone(tmp_path, summary, lines, title):
+    """Below them the text begins in two columns, whether most lines of the page are
+    theirs or those of the abstract. The first column can begin with a title."""
+    names = [
+        body(b"Anna One"),
+        up(b"1"),
+        body(b", Berta Two"),
+        up(b"2"),
+        body(b" and Clara Three"),
+        up(b"1,2"),
+    ]
+    told = [
+        b"sentence %d of the summary about the water of the hills and the rivers" % k for k in range(summary)
+    ]
+    top = 640 - 13 * summary
+    page = [runs(36, 740, (TITLE, 16, 0)), runs(36, 712, *names)]
+    page += [*column(36, 680, SIDE, size=8, step=22), *column(200, 680, told)]
+    page += [runs(36, top + 20, (b"The lakes", 11, 0))] if title else []
+    page += [*column(36, top, numbered(lines)), *column(318, top, numbered(lines, 2 * lines))]
+    text = read(tmp_path, *page).replace("#", "").replace("*", "")
+    order = [
+        TITLE.decode(),
+        "Berta Two<sup>2</sup>",
+        *(line.decode() for line in told),
+        *(line.decode() for line in SIDE),
+        *(["The lakes"] if title else []),
+        *(line.decode() for line in numbered(2 * lines)),
+    ]
+    assert in_order(text, order), text
+
+
+def test_the_name_of_the_journal_comes_before_a_title_beside_the_side_column(tmp_path):
+    """The title begins at the edge of the abstract. The marks of the authors stand high, and some a
+    little behind the name, where the page has a picture between them."""
+    names = [body(b"Anna One,"), up(b"a", 8, 5.2), (b"Berta Two,", BODY, 0, 4), up(b"b", 8, 5.2, 14)]
+    names += [(b"Clara Three", BODY, 0, 4), up(b"a", 8, 5.2), body(b" and Dora Four"), up(b"b", 8, 5.2)]
+    told = [b"sentence %d of the summary about the water of the hills and the rivers" % k for k in range(12)]
+    page = [runs(36, 760, (b"Journal of the Hills", 14, 0)), *column(36, 700, SIDE, size=8, step=30)]
+    page += [*column(200, 730, [TITLE[:32], TITLE[33:]], size=16, step=18), runs(200, 690, *names)]
+    page += [*column(200, 670, told), *column(36, 480, numbered(24)), *column(318, 480, numbered(24, 48))]
+    text = read(tmp_path, *page).replace("#", "").replace("*", "")
+    authors = (
+        "Anna One,<sup>a</sup> Berta Two, <sup>b</sup> Clara Three<sup>a</sup> and Dora Four<sup>b</sup>"
+    )
+    order = ["Journal of the Hills", TITLE.decode(), authors, *(line.decode() for line in told)]
+    order += [line.decode() for line in SIDE + numbered(48)]
+    assert in_order(text, order), text
+
+
 @pytest.mark.parametrize(
     ("size", "step", "lines"),
     [

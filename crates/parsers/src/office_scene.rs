@@ -16,7 +16,7 @@ use crate::{
     sheet_media::links,
     slide_order::{self, Letters, Node, Order, Side, Thing},
     slide_titles::{self, Text},
-    threads::Table,
+    threads::{Table, lock},
 };
 use doctwill_core::{Format, Limits};
 use quick_xml::events::Event;
@@ -24,7 +24,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// How much of a text a picture or a box has to hide. Two frames that somebody laid over each other
@@ -39,6 +39,11 @@ const REPLACED: f64 = 0.5;
 const COVERS: usize = 256;
 /// How many times the largest picture that the limits allow is looked through in one deck.
 const PICTURES: u64 = 4;
+/// A picture with more pixels than a full screen, or in more bytes, is large.
+const SCREEN: u64 = 1920 * 1200;
+const BYTES: u64 = 2 << 20;
+/// So many bytes tell a drawing from a photo.
+const HEAD: u64 = 64;
 /// How a text box says that its lines run down, the first one on the right, as in Chinese and Japanese.
 pub(super) const UPRIGHT: &str = "eaVert";
 
@@ -387,9 +392,10 @@ pub(super) struct Shared {
     seen: Table<String, (bool, u64)>,
     /// The same as far as there were pixels left for it.
     opaque: Table<String, bool>,
-    /// The pixels that may still be looked through. Who looks holds them, so one picture is in memory
-    /// at a time.
+    /// The pixels that may still be looked through.
     pixels: Mutex<u64>,
+    /// Who looks at a large picture holds this, so that one of them is in memory at a time.
+    large: Mutex<()>,
     limits: Limits,
 }
 
@@ -401,6 +407,7 @@ impl Shared {
             seen: Table::default(),
             opaque: Table::default(),
             pixels: Mutex::new(limits.max_pixels.saturating_mul(PICTURES)),
+            large: Mutex::default(),
             limits,
         }
     }
@@ -408,8 +415,8 @@ impl Shared {
     /// The same deck from its first slide on, if there were too few pixels for its pictures. Then it
     /// counts which slide comes first. What was seen of a picture stays known.
     pub fn again(self) -> Option<Self> {
-        let left = self.pixels.into_inner();
-        (left.unwrap_or_else(PoisonError::into_inner) == 0).then(|| Self {
+        let left = *lock(&self.pixels);
+        (left == 0).then(|| Self {
             deck: self.deck,
             holders: self.holders,
             seen: self.seen,
@@ -424,12 +431,12 @@ impl Shared {
     fn hides(&self, package: &mut Package<'_>, file: String) -> bool {
         let key = file.clone();
         self.opaque.get(key, || {
-            let mut left = self.pixels.lock().unwrap_or_else(PoisonError::into_inner);
-            if *left == 0 {
+            if *lock(&self.pixels) == 0 {
                 return false;
             }
             let look = || self.look(package, &file).unwrap_or_default();
             let (answer, pixels) = self.seen.get(file.clone(), look);
+            let mut left = lock(&self.pixels);
             *left = left.saturating_sub(pixels);
             answer
         })
@@ -443,8 +450,15 @@ impl Shared {
         if file.size() > most {
             return None;
         }
+        let (large, mut file) = (file.size() > BYTES, file.take(most));
         let mut bytes = Vec::new();
-        file.take(most).read_to_end(&mut bytes).ok()?;
+        // The first bytes tell a drawing, which can be much longer than any text.
+        (&mut file).take(HEAD).read_to_end(&mut bytes).ok()?;
+        if pictures::is_metafile(&bytes) {
+            return None;
+        }
+        let mut alone = large.then(|| lock(&self.large));
+        file.read_to_end(&mut bytes).ok()?;
         use Format::*;
         if !matches!(
             pictures::identify(&bytes)?,
@@ -452,18 +466,10 @@ impl Shared {
         ) {
             return None;
         }
-        let page = pictures::decode(&bytes, &self.limits).ok()?.next()?.ok()?;
-        let pixels = u64::from(page.image.width()) * u64::from(page.image.height());
-        // The points are looked at where they are. A copy of them can be larger than the file.
-        use image::DynamicImage::*;
-        let open = match &page.image {
-            ImageLumaA8(image) => image.pixels().any(|point| point[1] < u8::MAX),
-            ImageRgba8(image) => image.pixels().any(|point| point[3] < u8::MAX),
-            ImageLumaA16(image) => image.pixels().any(|point| point[1] < u16::MAX),
-            ImageRgba16(image) => image.pixels().any(|point| point[3] < u16::MAX),
-            other => other.color().has_alpha(),
-        };
-        Some((!open, pixels))
+        if pictures::pixels(&bytes).is_none_or(|pixels| pixels > SCREEN) {
+            alone.get_or_insert_with(|| lock(&self.large));
+        }
+        pictures::opaque(&bytes, &self.limits)
     }
 
     /// The placeholders of a layout or a master. `above` is the kind of the part that they take their
@@ -712,9 +718,9 @@ impl<'a> Scene<'a> {
         };
         let side = self.side;
         // The frame of a text says little about its place, unless one sees the frame.
-        let seen = |at: usize| {
+        let letters = |at: usize| {
             let (shape, spot) = (&shapes[at], spots[at]?);
-            if shape.kind != Kind::Text || !shape.filled || !spot.upright || shape.framed() {
+            if shape.kind != Kind::Text || !shape.filled || !spot.upright {
                 return None;
             }
             if let Some(seen) = texts.seen(at) {
@@ -724,7 +730,7 @@ impl<'a> Scene<'a> {
             let markup = &xml[shape.span.clone()];
             Some(letters::seen(markup, &usual, spot.sides))
         };
-        slide_order::order(&nodes, size, side, single, seen)
+        slide_order::order(&nodes, size, side, single, letters)
     }
 
     /// The file of the picture in a shape.
@@ -981,6 +987,8 @@ fn thing(shape: &Shape, spot: &Spot, size: [f64; 2]) -> Option<Thing> {
     Some(Thing {
         frame: spot.sides,
         seen: spot.sides,
+        letters: spot.sides,
+        framed: shape.framed(),
         words: shape.filled || shape.kind == Kind::Other,
         picture,
         title: shape.titled(),

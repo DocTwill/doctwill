@@ -4,9 +4,12 @@
 //! the categories of the first series only. In Word it drops a chart in a list
 //! item or in compatibility markup. Give it a copy of the package in which a mark
 //! stands for every chart, and exchange the marks in its output for the charts.
+//!
+//! In a deck from before 2007 a chart is an object of another program. The name of the object is a
+//! mark there, see `ppt_charts`.
 use super::{
     concealed::{Embedded, Lines, office_2007},
-    load, part_text,
+    load, part_text, read,
     tables::Chart,
 };
 use crate::{
@@ -18,6 +21,7 @@ use crate::{
     },
     sheet_media::{attribute, links},
     visibility::{flagged, hides},
+    xls_book::plots::Alone,
 };
 use doctwill_core::{Builder, Error, Format, Result, Source, invalid, marks};
 use ooxml_numfmt::DateSystem;
@@ -51,6 +55,8 @@ const EMPTY: &str = "<chartSpace/>";
 pub(crate) struct StandIns {
     mark: String,
     charts: Vec<Chart>,
+    /// What each picture says about the trend lines of a chart, by its digest.
+    fits: HashMap<String, Vec<String>>,
 }
 
 /// A run, or a fallback that repeats the choice before it for older readers.
@@ -306,6 +312,43 @@ impl StandIns {
         }
         let copy = copy.finish().map_err(invalid)?.into_inner();
         Ok(Some(Exchange::Copy(copy)))
+    }
+
+    /// Keeps the chart of an object, and gives its mark. Nothing for one without a table.
+    pub fn keep(&mut self, mut alone: Alone) -> Option<String> {
+        let (part, notes) = (alone.part.take()?, std::mem::take(&mut alone.notes));
+        let mut chart = read(&part, alone.dates, &mut alone.lines()).ok()?;
+        if !chart.tells() {
+            return None;
+        }
+        chart.notes.extend(notes);
+        chart.blocks_told = true;
+        if self.charts.is_empty() {
+            self.mark = format!("{}:", doctwill_core::sha256(part.as_bytes()));
+        }
+        self.charts.push(chart);
+        Some(format!("{}{};", self.mark, self.charts.len() - 1))
+    }
+
+    /// The chart that has this mark.
+    pub fn named(&self, name: &str) -> Option<usize> {
+        let number = name.strip_prefix(&self.mark)?.strip_suffix(';')?;
+        number
+            .parse()
+            .ok()
+            .filter(|&number| number < self.charts.len())
+    }
+
+    /// Adds what the picture of a chart says about its trend lines, where the file has no text for it.
+    pub fn fit(&mut self, chart: usize, picture: &[u8], read: impl FnOnce() -> Vec<String>) {
+        let chart = &mut self.charts[chart];
+        let lines = std::mem::take(&mut chart.fitted);
+        if lines > 0 {
+            // Many charts can have one picture.
+            let said = self.fits.entry(doctwill_core::sha256(picture));
+            let said = said.or_insert_with(read);
+            chart.notes.extend(said.iter().take(2 * lines).cloned());
+        }
     }
 
     /// Take the marks out of rendered text. Returns the charts they stand for.

@@ -8,7 +8,7 @@ import zipfile
 import doctwill
 import pytest
 
-KINDS = ["xlsx", "xls", "ods"]
+KINDS = ["xlsx", "xls", "ods", "xml"]
 
 
 def xlsx(cells, merges, rows, columns, secret=()):
@@ -82,6 +82,30 @@ def ods(cells, merges, rows, columns):
     return file.getvalue()
 
 
+def xml(cells, merges, rows, columns, secret=()):
+    """Excel 2003 XML."""
+    spans = {(top, left): (bottom - top, right - left) for top, left, bottom, right in merges}
+    hidden = ' ss:Hidden="1"'
+    text = "".join(f'<Column ss:Index="{column + 1}"{hidden}/>' for column in columns)
+    for row in range(max(row for row, _ in [*cells, *spans]) + 1):
+        text += f'<Row ss:Index="{row + 1}"{hidden * (row in rows)}>'
+        for at in sorted({at for at in [*cells, *spans] if at[0] == row}):
+            down, across = spans.get(at, (0, 0))
+            style = f' ss:StyleID="{"hides" if at in secret else "Default"}"'
+            text += f'<Cell ss:Index="{at[1] + 1}" ss:MergeDown="{down}" ss:MergeAcross="{across}"{style}>'
+            if at in cells:
+                value = cells[at]
+                text += f'<Data ss:Type="{"String" if isinstance(value, str) else "Number"}">{value}</Data>'
+            text += "</Cell>"
+        text += "</Row>"
+    names = "urn:schemas-microsoft-com:office:spreadsheet"
+    style = '<Style ss:ID="Default"/><Style ss:ID="hides"><NumberFormat ss:Format=";;;"/></Style>'
+    return (
+        f'<?xml version="1.0"?><Workbook xmlns="{names}" xmlns:ss="{names}"><Styles>{style}</Styles>'
+        f'<Worksheet ss:Name="Report"><Table>{text}</Table></Worksheet></Workbook>'
+    ).encode()
+
+
 def read(kind, folder, cells, merges, rows=(), columns=(), **options):
     """The document, its only table as rows of texts, and the text of its passages."""
     path = folder / f"report.{kind}"
@@ -145,7 +169,7 @@ def test_a_label_stands_beside_the_rows_that_remain(kind, hidden, tmp_path):
     assert sum(block["text"].count("North") for block in blocks) == (left if kind == "xlsx" else 1)
 
 
-@pytest.mark.parametrize("kind", ["xlsx", "xls"])
+@pytest.mark.parametrize("kind", ["xlsx", "xls", "xml"])
 def test_a_label_that_its_format_hides_stays_out(kind, tmp_path):
     cells = TOWNS | {(1, 0): "LEAK"}
     doc, grid, passages = read(kind, tmp_path, cells, REGIONS, rows=(1,), secret={(1, 0)})
@@ -236,6 +260,9 @@ def test_a_value_below_a_merged_cell_stays_out(kind, tmp_path):
     assert [row[0] for row in grid[2:]] == ["Ada", "Ada"]
     assert "LEAK" not in passages + str(doc.to_dict())
     assert doc.metadata["hidden_content"] == {"rows": 1, "columns": 1, "cells": 3}
+    if kind == "xml":
+        # Its reader keeps no merged cells without a text.
+        return
     # Nor does it show where the merged cell is empty.
     cells = {at: value for at, value in (RESULTS | below).items() if at not in ((0, 1), (2, 0))}
     doc, grid, passages = read(kind, tmp_path, cells, merges, rows=(2,), columns=(1,))

@@ -85,7 +85,7 @@ pub(crate) mod xml;
 use crate::{
     charts::Exchange,
     picture_signs::{Sign, Signs},
-    services::{Beside, Session},
+    services::{Beside, Scope, Session},
 };
 use doctwill_core::marks::{own, parts, trim, words};
 use doctwill_core::{Builder, Error, Format, Kind, Result, Source, invalid, scripts};
@@ -94,7 +94,7 @@ use joined::Joined;
 use office_oxide::{
     DocumentFormat as Office, DocumentIR,
     cfb::CfbReader,
-    ir::{Element, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
+    ir::{Element, Image, InlineContent, ParagraphAlignment, Section, TableCell, TextSpan},
     pptx::{BulletStyle, TextBody},
 };
 use std::{
@@ -295,7 +295,7 @@ fn read(
             };
             // Without OCR or `extract_images` nobody looks at a photo.
             if !session.media() && matches!(format, Format::Docx | Format::Pptx) {
-                photos = Some(held::Photos::look(&bytes));
+                photos = Some(held::Photos::look(&bytes, &out.limits));
             }
             let zip = ZipArchive::new(bytes.view()).map_err(invalid)?;
             package = package::Package::new(zip);
@@ -669,7 +669,7 @@ fn read(
     let (mut whole, mut guesses, mut runs) = (None, None, Vec::new());
     if matches!(kind, Office::Docx | Office::Pptx) && !session.media() {
         let length = package.more.len();
-        (package, guesses) = held::thin(package, photos.take(), true);
+        (package, guesses) = held::thin(package, photos.take(), &out.limits, true);
         let thinned = package.more.len() > length;
         // While nobody else holds the package, it grows in its place.
         if kind == Office::Pptx {
@@ -695,10 +695,13 @@ fn read(
     let name = name.as_str();
     let mut document = names::open(package, runs, kind, &settings, name, &mut fixed);
     // The photos are looked at beside the reader. It tells what is wrong with a damaged one.
-    if let Some(photos) = guesses.and_then(held::Guesses::wrong)
+    let checked = guesses.map(held::Guesses::check).transpose();
+    session.drawings = checked.as_ref().ok().cloned().flatten().flatten();
+    if let Err(photos) = checked
         && let Some(whole) = whole.clone()
     {
-        let (package, _) = held::thin(whole, Some(photos), false);
+        let (package, guesses) = held::thin(whole, Some(photos), &out.limits, false);
+        session.drawings = guesses.and_then(|guesses| guesses.check().ok().flatten());
         session.package = Some(package.clone());
         deck = deck.map(|_| package.clone());
         fixed = names::Fixed::default();
@@ -726,6 +729,11 @@ fn read(
         crate::visibility::left_out(out, "text", word::inherited(doc, even));
     }
     let mut ir = tree(&mut document, whole, kind, &settings, name)?;
+    let styled = match (document.one().as_docx(), &mut labels) {
+        (Some(doc), _) => unstyled::Styled::of(doc, &ir.sections),
+        (_, Some(labels)) => unstyled::Styled::old(labels.heads()),
+        _ => unstyled::Styled::default(),
+    };
     if let Some(doc) = document.one().as_docx() {
         let [notes, comments] = notes::withhold(doc, even, &marks, &mut ir);
         crate::visibility::left_out(out, "notes", notes);
@@ -750,8 +758,12 @@ fn read(
         None => Vec::new(),
     };
     if let Some(streams) = streams {
+        let mut charts = crate::ppt_charts::Charts::new(&mut session.charts, &out.limits);
         let deck = document.one().as_ppt();
-        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken);
+        pages = crate::ppt_tables::apply(out, &streams, deck, &mut ir, &mut spoken, &mut charts);
+        if let Some((count, limit)) = charts.lost() {
+            crate::room::missing(out, "embedded object", "the deck", count, limit);
+        }
         // The cells of tables are told by their text, so its signs are drawn after them.
         for section in &mut ir.sections {
             crate::symbol_fonts::draw(&mut section.elements);
@@ -860,7 +872,7 @@ fn read(
             writer.set_aside(&mut last.elements);
         }
         heads::correct(&mut ir.sections);
-        unstyled::find(&mut ir.sections);
+        unstyled::find(&mut ir.sections, &styled);
     }
     let mut element = 0;
     let word_breaks = session.options.location_markers && kind == Office::Docx;
@@ -869,6 +881,8 @@ fn read(
     // A pass that failed may have left some notes.
     session.notes.iter_mut().for_each(Vec::clear);
     let mut heard = 0;
+    // The first slide with a chart that found no room, how many there are, and the limit.
+    let mut lost: Option<(usize, usize, crate::room::Limit)> = None;
     let mut feet = crate::slide_feet::Feet::default();
     // Where a slide has no place among them, the pictures of all of them are not known. The text of the
     // masters comes after the slides.
@@ -879,7 +893,8 @@ fn read(
     for (index, mut section) in ir.sections.into_iter().enumerate() {
         if kind == Office::Ppt {
             // Each picture is named by its place among those of its slide.
-            origins.push(deck_pictures.put(index, &mut section.elements, session.media()));
+            let apart = |name: &str| session.media() && session.charts.named(name).is_none();
+            origins.push(deck_pictures.put(index, &mut section.elements, apart));
         }
         margins.read(out, session, &mut writer, &mut section, index + 1)?;
         if matches!(kind, Office::Doc | Office::Docx) {
@@ -995,7 +1010,37 @@ fn read(
             }
             let start = out.doc.blocks.len();
             let id = ids.next().copied().flatten();
-            if slides
+            // An object that is a chart has its mark for a name.
+            let name = match &item {
+                Element::Image(image) if kind == Office::Ppt => image.alt_text.as_deref(),
+                _ => None,
+            };
+            if let Some(chart) = name.and_then(|name| session.charts.named(name)) {
+                if let Element::Image(Image {
+                    data: Some(data), ..
+                }) = &item
+                {
+                    let read = || crate::media::fits(out, data);
+                    session.charts.fit(chart, data, read);
+                }
+                let write = |out: &mut _| session.charts.emit(chart, out, &source, None);
+                match &mut lost {
+                    Some((_, count, _)) => *count += 1,
+                    None => {
+                        lost = crate::room::whole(out, write)?.map(|limit| (index + 1, 1, limit))
+                    }
+                }
+                // Its picture says the same. It is kept where pictures are, and nobody has to read it.
+                if let Element::Image(Image {
+                    data: Some(data), ..
+                }) = &item
+                {
+                    let scope = std::mem::replace(&mut session.scope, Scope::Pages);
+                    let kept = crate::media::embedded(out, session, source, data);
+                    session.scope = scope;
+                    kept?;
+                }
+            } else if slides
                 && !session.media()
                 && let Element::Image(image) = &item
             {
@@ -1051,6 +1096,10 @@ fn read(
     if slides && out.unsign() {
         shape_ids.clear();
     }
+    if let Some((slide, count, limit)) = lost {
+        let place = format!("slide {slide} and those behind it");
+        crate::room::missing(out, "chart", &place, count, limit);
+    }
     feet.report(out);
     if !shape_ids.is_empty() {
         shape_ids.resize(out.doc.blocks.len(), None);
@@ -1092,6 +1141,12 @@ fn tree(
     }
 }
 
+/// Whether a picture is a metafile, or what is left of one.
+fn draws(session: &Session, data: &[u8]) -> bool {
+    let known = |drawings: &held::Drawings| drawings.find(data).is_some();
+    crate::pictures::is_metafile(data) || session.drawings.as_ref().is_some_and(known)
+}
+
 /// A picture of a slide: its sign, and the words of a drawing that says them itself. The number of
 /// signs that say nothing but that there is a picture.
 fn picture(
@@ -1105,7 +1160,7 @@ fn picture(
     let (mut drawing, mut words, mut linked) = (None, String::new(), false);
     if let Element::Image(image) = &mut item {
         let data = image.data.take();
-        drawing = data.filter(|data| crate::pictures::is_metafile(data));
+        drawing = data.filter(|data| draws(session, data));
         words = image.alt_text.clone().unwrap_or_default();
         linked = image.source_url.is_some();
     }
@@ -1162,7 +1217,7 @@ fn render(
             drawing = im
                 .data
                 .as_ref()
-                .filter(|d| crate::pictures::is_metafile(d))
+                .filter(|data| draws(session, data))
                 .cloned();
             (Kind::Text, None)
         }

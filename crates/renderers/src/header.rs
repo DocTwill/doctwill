@@ -181,7 +181,9 @@ pub fn names_beside(rows: &[Vec<Beside>]) -> (usize, Option<Shown>) {
         if below_words(row, Shown::Number) {
             return (at, Some(Shown::Number));
         }
-        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && !text.item);
+        // Words stand beside the sign of an item, no amount as in `0.5 | 1 | 2.5`.
+        let words_of = |text: &Beside| text.kind == Shown::Text && !text.item;
+        let item = matches!(&row[..], [sign, text, ..] if at > 0 && sign.item && words_of(text));
         if item || words(at) && words(at + 1) {
             return (at, Some(Shown::Text));
         }
@@ -764,10 +766,11 @@ impl<'a> Lines<'a> {
     }
 
     /// How many of these rows have one value for a whole group of columns beside others, and how many
-    /// begin a value below it.
+    /// begin a value below it. A text from the left edge on covers the labels too, as a note does.
     fn below(&self, group: &Cell, rows: impl Iterator<Item = usize>) -> (usize, usize) {
         rows.fold((0, 0), |(whole, parts), row| {
-            let covers = |cell: &Cell| cell.top == row && cell.right >= group.right;
+            let covers =
+                |cell: &Cell| cell.top == row && cell.column > 0 && cell.right >= group.right;
             let covered = over(&self.cells[row], group.column).is_some_and(covers);
             (
                 whole + usize::from(covered && self.own(row).len() > 1),

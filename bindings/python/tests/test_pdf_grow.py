@@ -1,5 +1,7 @@
 """Tables of values that a page shows without lines, and what stands close to them."""
 
+import re
+
 import doctwill
 import pytest
 from test_pdf_paint import canvas, lines, rows, width
@@ -443,3 +445,85 @@ def test_names_in_large_letters_are_the_head_of_the_table_below(tmp_path):
             page.drawString(x, 700 - 24 * i, field)
     page.save()
     assert [tuple(row) for row in rows(doctwill.load(path).content)] == [names, *funds]
+
+
+def test_the_end_of_a_sentence_is_no_row_of_the_table_below(tmp_path):
+    path = tmp_path / "note.pdf"
+    page = canvas(path)
+    page.setFont("Helvetica", 10)
+    page.drawString(72, 716, "(9)")
+    said = "The dues that all harbours of the north had from their members in these two years"
+    page.drawString(100, 716, said)
+    page.drawString(72, 702, "were as follows:")
+    account = [("", "2020", "2019"), *ACCOUNT]
+    for i, row in enumerate(account):
+        fields(page, 688 - 14 * i, row, [430, 520])
+    page.save()
+    content = doctwill.load(path).content
+    assert [tuple(row) for row in rows(content)] == account
+    assert f"{said} were as follows:" in content
+
+
+def framed(page, top, caption, table):
+    """A table within lines whose first row holds the caption."""
+    xs, step = [72, 200, 320, 440], 18
+    page.setLineWidth(0.5)
+    page.setFont("Helvetica", 9)
+    for i in range(len(table) + 2):
+        page.line(xs[0], top - step * i, xs[-1], top - step * i)
+    for i, x in enumerate(xs):
+        page.line(x, top if i in (0, len(xs) - 1) else top - step, x, top - step * (len(table) + 1))
+    page.drawString(xs[0] + 4, top - 13, caption)
+    for i, row in enumerate(table, 1):
+        for x, value in zip(xs, row):
+            page.drawString(x + 4, top - step * i - 13, value)
+
+
+def test_a_caption_within_the_lines_of_a_table_stands_above_it(tmp_path):
+    path = tmp_path / "captions.pdf"
+    page = canvas(path)
+    goods = [["Harbour", "Goods", "Owner"], ["Aldby", "Wood", "Town"], ["Barrow", "Iron", "Crown"]]
+    ships = [["Harbour", "Ships", "Crew"], ["Aldby", "Three", "Sixty"], ["Barrow", "Four", "Ninety"]]
+    framed(page, 720, "Table 1: goods of the harbours", goods)
+    framed(page, 600, "Table 2: ships of the harbours", ships)
+    page.save()
+    text = doctwill.load(path).content
+    parts = [part for part in text.split("\n\n") if part.strip()]
+    assert parts[0::2] == ["Table 1: goods of the harbours", "Table 2: ships of the harbours"]
+    assert [rows(part) for part in parts[1::2]] == [goods, ships]
+    # Each passage shows its own caption, not that of the table below.
+    (document,) = doctwill.ingest(path)
+    texts = [chunk["text"] for chunk in document.chunks]
+    for caption, field, other in (("Table 1", "Wood", "Table 2"), ("Table 2", "Sixty", "Table 1")):
+        found = [t for t in texts if field in t]
+        assert found
+        for t in found:
+            lines_of = t.splitlines()
+            at = next(i for i, line in enumerate(lines_of) if field in line)
+            above = [line for line in lines_of[:at] if line.startswith("Table ")]
+            assert above[-1].startswith(caption), (caption, other, t)
+
+
+def test_the_years_painted_after_the_page_stand_above_their_columns(tmp_path):
+    path = tmp_path / "years.pdf"
+    page = canvas(path)
+    # A producer can paint the rows of all tables first, and the names of their columns last.
+    tops = [700, 480]
+    for top in tops:
+        values(page, top)
+        for i, line in enumerate(PROSE):
+            page.drawString(72, top - 100 - 14 * i, line)
+    for i, top in enumerate(tops):
+        right(page, 430, top + 15, str(2019 - i))
+        right(page, 500, top + 15, str(2018 - i))
+        page.drawString(418, top + 29, "Year ended")
+    page.save()
+    text = doctwill.load(path).content
+    # The words over the two years are a merged cell, which only HTML can show.
+    tables = [part for part in text.split("\n\n") if part.startswith("<table>")]
+    assert len(tables) == 2
+    for i, table in enumerate(tables):
+        found = [re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row) for row in table.split("<tr>")[1:]]
+        assert found[0] == ["", "Year ended"]
+        assert found[1] == ["", str(2019 - i), str(2018 - i)]
+        assert [tuple(row) for row in found[2:]] == ACCOUNT

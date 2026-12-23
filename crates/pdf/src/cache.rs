@@ -163,6 +163,30 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// Modified by DocTwill: the paths of pages that were read for one reason and are asked for again for
+/// the next one. The page that was kept first goes first.
+#[derive(Default)]
+pub(crate) struct PagePaths(std::collections::VecDeque<(usize, Vec<crate::elements::PathContent>)>);
+
+impl PagePaths {
+    /// Pages, and paths of all these pages together. A drawing can have a million of them.
+    const PAGES: usize = 16;
+    const PATHS: usize = 1 << 16;
+
+    pub(crate) fn take(&mut self, page: usize) -> Option<Vec<crate::elements::PathContent>> {
+        let at = self.0.iter().position(|(own, _)| *own == page)?;
+        self.0.remove(at).map(|(_, paths)| paths)
+    }
+
+    pub(crate) fn keep(&mut self, page: usize, paths: Vec<crate::elements::PathContent>) {
+        self.0.push_back((page, paths));
+        let all = |pages: &Self| pages.0.iter().map(|(_, paths)| paths.len()).sum::<usize>();
+        while self.0.len() > 1 && (self.0.len() > Self::PAGES || all(self) > Self::PATHS) {
+            self.0.pop_front();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,14 +212,14 @@ mod tests {
             crate::document::tree_tests::from_objects(&["<</Type/Catalog>>".into(), font.into()]);
         let resources = |name: &str| {
             let font = Object::Reference(ObjectRef::new(2, 0));
-            let fonts = Object::Dictionary(HashMap::from([(name.to_owned(), font)]));
-            Object::Dictionary(HashMap::from([("Font".to_owned(), fonts)]))
+            let fonts = Object::Dictionary([(name.to_owned(), font)].into());
+            Object::Dictionary([("Font".to_owned(), fonts)].into())
         };
         let loaded = std::thread::scope(|scope| {
             let read = |name| {
                 let mut reader = crate::extractors::TextExtractor::new();
                 doc.load_fonts(&resources(name), &mut reader).unwrap();
-                Arc::clone(&reader.get_font_set()[0].1)
+                Arc::clone(&reader.font_list()[name])
             };
             let threads = ["A", "B", "C", "D"].map(|name| scope.spawn(move || read(name)));
             threads.map(|thread| thread.join().unwrap())

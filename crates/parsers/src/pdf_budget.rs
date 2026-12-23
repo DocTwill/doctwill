@@ -13,7 +13,7 @@ use doctwill_pdf::{
     content::{Operator, parse_content_stream_images_only},
     decoders::{FlateDecoder, StreamDecoder},
     extractors::text::{ANY_PAGE, FORM_WORK, FORMS},
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,7 +94,7 @@ impl Cost {
     }
 }
 
-type Names = HashMap<String, Object>;
+type Names = Dict;
 
 /// Resources on a form replace those of its caller. If missing, Do uses
 /// the caller's dictionary, which can give the same name another meaning.
@@ -547,7 +547,7 @@ fn walk(
         exact,
         text,
     };
-    let cost = walk.cost((data, own), page, None, &Names::new(), 0)?;
+    let cost = walk.cost((data, own), page, None, &Names::default(), 0)?;
     Ok((cost, walk.actual))
 }
 
@@ -569,9 +569,64 @@ fn reading(update: &Update, page: &Object, data: &[u8], drawn: Cost, exact: bool
     forms.map_or(0, |(cost, _)| work(cost))
 }
 
+/// What pages over the budget can keep of their lists of forms, by the address
+/// of the whole list. A thousand pages can share one of thousands.
+#[derive(Default)]
+struct Lists(HashMap<usize, (Names, [Names; 2])>);
+
+impl Lists {
+    /// The pictures with the forms that only show text, and the pictures alone.
+    fn kept(&mut self, update: &Update, whole: Names) -> [Names; 2] {
+        if let Some((_, kept)) = self.0.get(&whole.address()) {
+            return kept.clone();
+        }
+        let mut items: Vec<_> = whole.iter().collect();
+        items.sort_unstable_by_key(|(name, _)| *name);
+        let [mut both, mut pictures] = [Names::default(), Names::default()];
+        let mut left = CONTENT;
+        for (name, item) in items {
+            let object = item.as_reference().map(|id| (id, update.pdf.held(item)));
+            let Some((id, Ok(object))) = object else {
+                continue;
+            };
+            let kind = object.as_dict().and_then(|dict| dict.get("Subtype"));
+            match kind.and_then(Object::as_name) {
+                Some("Image") => {
+                    pictures.insert(name.clone(), item.clone());
+                }
+                Some("Form") => {
+                    let Ok(body) = decode(update, &object, Some(id), left) else {
+                        continue;
+                    };
+                    left -= body.len();
+                    if memchr::memmem::find(&body, b"BT").is_none()
+                        || memchr::memmem::find(&body, b"Do").is_some()
+                    {
+                        continue;
+                    }
+                }
+                _ => continue,
+            }
+            both.insert(name.clone(), item.clone());
+        }
+        // Most files have one list or a few. Each page can also have its own.
+        if self.0.len() == 64 {
+            self.0.clear();
+        }
+        let kept = [both, pictures];
+        self.0.insert(whole.address(), (whole, kept.clone()));
+        kept
+    }
+}
+
 /// What to do with a page, and how much work the text of its forms takes, if
 /// that is more than every page may do.
-fn check(update: &Update, index: usize, room: usize) -> Checked<(Action, usize)> {
+fn check(
+    update: &Update,
+    index: usize,
+    room: usize,
+    lists: &mut Lists,
+) -> Checked<(Action, usize)> {
     let pdf = update.pdf;
     let page = pdf.page(index).map_err(|_| BROKEN)?;
     let data = content(update, &page, index)?;
@@ -623,49 +678,15 @@ fn check(update: &Update, index: usize, room: usize) -> Checked<(Action, usize)>
     let Object::Dictionary(mut resources) = pdf.resolve_object(source).map_err(|_| BROKEN)? else {
         return Ok((Action::Skip(reason), 0));
     };
-    let mut items = names(pdf, &page).unwrap_or_default();
-    let mut labels = false;
-    let mut left = CONTENT;
-    items.retain(|_, item| {
-        let Some(id) = item.as_reference() else {
-            return false;
-        };
-        let Ok(object) = pdf.load_object(id) else {
-            return false;
-        };
-        match object
-            .as_dict()
-            .and_then(|d| d.get("Subtype"))
-            .and_then(Object::as_name)
-        {
-            Some("Image") => true,
-            Some("Form") => {
-                let Ok(body) = decode(update, &object, Some(id), left) else {
-                    return false;
-                };
-                left -= body.len();
-                let text = memchr::memmem::find(&body, b"BT").is_some()
-                    && memchr::memmem::find(&body, b"Do").is_none();
-                labels |= text;
-                text
-            }
-            _ => false,
-        }
-    });
-    for keep_labels in [true, false] {
-        if !keep_labels {
-            items.retain(|_, item| {
-                item.as_reference()
-                    .is_some_and(|id| !pdf.is_form_xobject(id))
-            });
-            labels = false;
-        }
+    let kept = lists.kept(update, names(pdf, &page).unwrap_or_default());
+    let labels = kept[0].len() > kept[1].len();
+    for (items, labels) in kept.into_iter().zip([labels, false]) {
         if base.text == 0 && !labels {
             break;
         }
-        resources.insert("XObject".into(), Object::Dictionary(items.clone()));
+        resources.insert("XObject".into(), Object::Dictionary(items));
         let replacement = Object::Dictionary(resources.clone());
-        let mut owner = Names::new();
+        let mut owner = Names::default();
         owner.insert("Resources".into(), replacement.clone());
         let owner = Object::Dictionary(owner);
         if let Ok((cost, _)) = measure(update, &owner, (&data, base), false)
@@ -707,8 +728,9 @@ pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef
         let mut entry = pdf
             .get_page(index)
             .ok()
-            .and_then(|p| p.as_dict().cloned())
+            .and_then(|p| p.entries().cloned())
             .unwrap_or_default();
+        update.set_apart(&mut entry, "Resources");
         entry.insert("Type".into(), Object::Name("Page".into()));
         entry.insert("Parent".into(), Object::Reference(parent));
         entry
@@ -724,6 +746,17 @@ pub(super) fn rebuild(update: &mut Update, pages: usize) -> Option<Vec<ObjectRef
     ]);
     update.replace(parent, &Object::Dictionary(tree));
     Some(ids)
+}
+
+/// Resources whose parts are written once for all pages that share them.
+fn parted(update: &mut Update, resources: Object) -> Object {
+    let Object::Dictionary(mut resources) = resources else {
+        return resources;
+    };
+    for key in resources.keys().cloned().collect::<Vec<_>>() {
+        update.set_apart(&mut resources, &key);
+    }
+    Object::Dictionary(resources)
 }
 
 /// Replace page dictionaries, never shared streams, and check that the
@@ -745,13 +778,15 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             content: usize::MAX,
         });
     };
+    let failed = || invalid("could not isolate an unreadable PDF page");
+    let mut ids: Option<Vec<ObjectRef>> = None;
+    let mut lists = Lists::default();
     let mut content = 0usize;
-    let mut edits = Vec::new();
     let mut room = max_output;
     let mut left = FILE_FORMS;
     for i in 0..pages {
         doctwill_core::cancel::check()?;
-        let checked = quietly(|| check(&update, i, room)).unwrap_or(Err(BROKEN));
+        let checked = quietly(|| check(&update, i, room, &mut lists)).unwrap_or(Err(BROKEN));
         let action = checked.map(|(action, work)| {
             if work > 0 {
                 let given = work.min(PAGE_FORMS).min(left);
@@ -780,30 +815,24 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
                 plain.insert(i, text);
                 Action::Skip("dense PDF text read without page layout")
             }
+            Ok(edit @ Action::Skip(_)) => edit,
+            Ok(_) if update.is_full() => Action::Skip(LARGE),
             Ok(edit) => edit,
         };
-        edits.push((i, edit));
-    }
-    if edits.is_empty() {
-        return Ok(CheckedPages {
-            pdf,
-            skipped,
-            actual,
-            partial,
-            plain,
-            content,
-        });
-    }
-    let failed = || invalid("could not isolate an unreadable PDF page");
-    let ids = super::pdf_upright::page_ids(&pdf, pages)
-        .or_else(|| rebuild(&mut update, pages))
-        .ok_or_else(failed)?;
-    for (index, edit) in edits {
-        let id = ids[index];
+        // Written at once, since a page can keep much of its content
+        let id = match &ids {
+            Some(ids) => ids[i],
+            None => {
+                let found = super::pdf_upright::page_ids(&pdf, pages)
+                    .or_else(|| rebuild(&mut update, pages))
+                    .ok_or_else(failed)?;
+                ids.insert(found)[i]
+            }
+        };
         let mut page = pdf
-            .get_page(index)
+            .get_page(i)
             .ok()
-            .and_then(|p| p.as_dict().cloned())
+            .and_then(|p| p.entries().cloned())
             .unwrap_or_default();
         if pdf
             .load_object(id)
@@ -821,28 +850,35 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
             Action::Skip(why) => {
                 page.remove("Contents");
                 page.remove("Annots");
-                page.insert("Resources".into(), Object::Dictionary(Names::new()));
-                skipped.push((index, why));
+                page.insert("Resources".into(), Object::Dictionary(Names::default()));
+                skipped.push((i, why));
             }
             Action::Forms(resources) => {
-                page.insert("Resources".into(), resources);
-                partial.push((index, OMITTED));
+                page.insert("Resources".into(), parted(&mut update, resources));
+                partial.push((i, OMITTED));
             }
             Action::Unwrapped(resources) => {
-                page.insert("Resources".into(), resources);
+                page.insert("Resources".into(), parted(&mut update, resources));
                 actual = true;
             }
             Action::Paths(data) => {
-                let stream = Object::Stream {
-                    dict: Names::new(),
-                    data: data.into(),
-                };
-                page.insert("Contents".into(), Object::Reference(update.add(&stream)));
-                partial.push((index, "painted paths omitted to keep the text"));
+                page.insert("Contents".into(), update.content(data));
+                partial.push((i, "painted paths omitted to keep the text"));
             }
             _ => unreachable!(),
         }
+        update.set_apart(&mut page, "Resources");
         update.replace(id, &Object::Dictionary(page));
+    }
+    if ids.is_none() {
+        return Ok(CheckedPages {
+            pdf,
+            skipped,
+            actual,
+            partial,
+            plain,
+            content,
+        });
     }
     let copy = update.open(pages).ok_or_else(failed)?;
     for &(index, _) in &skipped {
@@ -856,8 +892,10 @@ pub(super) fn bounded(pdf: PdfDocument, pages: usize, max_output: usize) -> Resu
     }
     if !partial.is_empty() {
         let checked = Update::new(&copy).ok_or_else(failed)?;
+        let mut lists = Lists::default();
         for &(index, _) in &partial {
-            if !matches!(check(&checked, index, 0), Ok((Action::Read(..), _))) {
+            let checked = check(&checked, index, 0, &mut lists);
+            if !matches!(checked, Ok((Action::Read(..), _))) {
                 return Err(failed());
             }
         }

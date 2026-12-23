@@ -183,6 +183,11 @@ fn table(text: &str) -> Option<Captures<'_>> {
     found.flatten()
 }
 
+/// The end of "Table 2" at the start of a text.
+pub fn table_label(text: &str) -> Option<usize> {
+    Some(table(text)?.get(0)?.end())
+}
+
 fn after(text: &str) -> bool {
     opens(text, usize::MAX, CUE) && AFTER.is_match(text)
 }

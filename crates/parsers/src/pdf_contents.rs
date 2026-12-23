@@ -27,15 +27,50 @@ pub(super) fn entry(pieces: &[&Piece]) -> bool {
             .1
 }
 
-/// Where the next entry begins in a line that holds those of two columns, side by side.
-pub(super) fn beside(pieces: &[&Piece]) -> Option<usize> {
-    let named = |rest: &[&Piece]| rest[0].text().contains(char::is_alphabetic);
-    let ends = |end: &usize| {
-        let (own, rest) = pieces.split_at(*end);
-        named(rest) && entry(own) && entry(rest)
-    };
+/// The entries of a line that holds those of two columns, side by side. Another line stays whole.
+pub(super) fn split<'a, 'b>(mut pieces: Vec<&'b Piece<'a>>) -> Vec<Vec<&'b Piece<'a>>> {
+    let mut out = Vec::new();
     // Most lines end with a word.
-    entry(pieces).then(|| (1..pieces.len()).find(ends))?
+    if pieces.len() > 1 && entry(&pieces) {
+        let texts = |p: &&Piece<'a>| p.bits.iter().map(|b| b.text.trim()).collect();
+        let texts: Vec<Vec<&str>> = pieces.iter().map(texts).collect();
+        let ends = ends(&texts).into_iter().rev();
+        out.extend(ends.map(|end| pieces.split_off(end)));
+    }
+    out.push(pieces);
+    out.reverse();
+    out
+}
+
+/// Where the next entry begins in a line that is given by the texts of its pieces: behind the number
+/// of a page, with a word, and with a number behind leaders at the end of the line. The line is read
+/// twice, however many pieces and entries it has.
+fn ends(pieces: &[Vec<&str>]) -> Vec<usize> {
+    // Whether the rest of the line from each piece on is an entry, told from its end: for a row of
+    // leaders that begins there, and for one that has begun before.
+    let mut state: Option<[bool; 2]> = None;
+    let mut rest = vec![false; pieces.len()];
+    for (piece, rest) in pieces.iter().zip(&mut rest).rev() {
+        for text in piece.iter().rev() {
+            let rows = [false, true].map(|before| contents::leaders(text, before));
+            state = Some(rows.map(|(row, number)| match state {
+                Some(state) => state[usize::from(row)],
+                None => number,
+            }));
+        }
+        *rest = state.is_some_and(|state| state[0]);
+    }
+    let named = |piece: &[&str]| piece.iter().any(|text| text.contains(char::is_alphabetic));
+    let mut row = (false, false);
+    let mut ends = Vec::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        if row.1 && rest[at] && named(piece) {
+            ends.push(at);
+            row = (false, false);
+        }
+        row = (piece.iter()).fold(row, |row, text| contents::leaders(text, row.0));
+    }
+    ends
 }
 
 /// The title and the value of a line that is one entry.
@@ -162,4 +197,70 @@ pub(super) fn goes_on(lines: &[impl Printed], at: usize) -> bool {
 pub(super) fn shown(view: &str) -> bool {
     super::gaps::named(view)
         || contents::listed(view.lines().filter(|line| !line.trim().is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contents, ends};
+
+    /// The same told piece by piece, as it was before: the first end behind which an entry stands, and
+    /// again for the rest.
+    fn slowly(pieces: &[Vec<&str>]) -> Vec<usize> {
+        let entry = |pieces: &[Vec<&str>]| {
+            let row = |row: (bool, bool), text: &&str| contents::leaders(text, row.0);
+            pieces.iter().flatten().fold((false, false), row).1
+        };
+        let named = |piece: &[&str]| piece.concat().contains(char::is_alphabetic);
+        let (mut from, mut out) = (0, Vec::new());
+        while entry(&pieces[from..])
+            && let Some(end) = (from + 1..pieces.len()).find(|&end| {
+                named(&pieces[end]) && entry(&pieces[from..end]) && entry(&pieces[end..])
+            })
+        {
+            out.push(end);
+            from = end;
+        }
+        out
+    }
+
+    #[test]
+    fn the_entries_of_one_line_are_parted() {
+        let line = |texts: &[&'static str]| texts.iter().map(|t| vec![*t]).collect::<Vec<_>>();
+        let two = ["The Mill", ".......", "12", "The Oven", "......... 14"];
+        assert_eq!(ends(&line(&two)), [3]);
+        let three = [
+            "The Mill ...... 12",
+            "The Oven ...... 14",
+            "Bread ........ xii",
+        ];
+        assert_eq!(ends(&line(&three)), [1, 2]);
+        assert!(ends(&line(&two[..3])).is_empty());
+        // The words behind the last number belong to no entry.
+        assert!(ends(&line(&["The Mill ..... 12", "The Oven"])).is_empty());
+    }
+
+    #[test]
+    fn all_short_lines_are_parted_as_piece_by_piece() {
+        let texts = [
+            "Mill",
+            "......",
+            "...",
+            "12",
+            "xii",
+            "The Oven ..... 14",
+            "3 .....",
+        ];
+        for length in 1..=5 {
+            for number in 0..texts.len().pow(length) {
+                let digit = |at| texts[number / texts.len().pow(at) % texts.len()];
+                let mut pieces: Vec<Vec<&str>> = (0..length).map(|at| vec![digit(at)]).collect();
+                assert_eq!(ends(&pieces), slowly(&pieces), "{pieces:?}");
+                // A piece can have several bits.
+                if let Some(second) = (length > 2).then(|| pieces.remove(1)) {
+                    pieces[0].extend(second);
+                    assert_eq!(ends(&pieces), slowly(&pieces), "{pieces:?}");
+                }
+            }
+        }
+    }
 }

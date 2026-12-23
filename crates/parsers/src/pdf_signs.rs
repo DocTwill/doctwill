@@ -67,7 +67,7 @@ fn alone(span: &TextSpan) -> bool {
 }
 
 /// List markers have a form of their own in Markdown.
-fn marker(c: char) -> bool {
+pub(super) fn marker(c: char) -> bool {
     matches!(
         c,
         '►' | '•'
@@ -106,7 +106,7 @@ fn dash(c: char) -> bool {
 }
 
 /// Private and invisible characters tell a reader nothing. The conversion keeps the boxes to tick.
-fn readable(c: char) -> bool {
+pub(super) fn readable(c: char) -> bool {
     !c.is_control()
         && !matches!(c, TICKED | EMPTY)
         && !matches!(

@@ -189,8 +189,8 @@ pub fn unescape(text: &str) -> Option<String> {
     (!escapes.is_empty()).then_some(out)
 }
 
-/// Where the backslashes stand that Markdown needs in front of punctuation. In code and in the
-/// address of a link, a backslash is a sign of its own.
+/// Where the backslashes stand that Markdown needs in front of punctuation. In code a backslash is a
+/// sign of its own.
 fn escapes(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
@@ -230,8 +230,14 @@ fn escapes(text: &str) -> Vec<usize> {
                 at = ends.get(&at).copied().unwrap_or(at + length);
             }
             b']' if bytes.get(at + 1) == Some(&b'(') => {
-                let address = bytes[at + 2..].iter();
-                at += 2 + address.take_while(|b| !matches!(b, b' ' | b')')).count();
+                at += 2;
+                while at < bytes.len() && !matches!(bytes[at], b' ' | b')') {
+                    if escape(at) {
+                        found.push(at);
+                        at += 1;
+                    }
+                    at += 1;
+                }
             }
             _ => at += 1,
         }
@@ -286,8 +292,8 @@ mod tests {
             ),
             (r"\`no\* code\`", "`no* code`"),
             (
-                r#"[a \[1\]](file:///c:\_x\_y "see \*") \_"#,
-                r#"[a [1]](file:///c:\_x\_y "see *") _"#,
+                r#"[a \[1\]](file:///c:\\_x\\_y?a\&amp;b "see \*") \_"#,
+                r#"[a [1]](file:///c:\_x\_y?a&amp;b "see *") _"#,
             ),
             (r"end\", r"end\"),
             (r"line\ break", r"line\ break"),

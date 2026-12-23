@@ -27,7 +27,7 @@ mod beside;
 pub(crate) struct Bit<'a> {
     pub x0: f32,
     pub x1: f32,
-    y: f32,
+    pub y: f32,
     pub em: f32,
     axis: i8,
     pub span: &'a TextSpan,
@@ -57,6 +57,8 @@ pub(crate) struct Cell<'a> {
     pub x0: f32,
     pub x1: f32,
     pub lines: Vec<Piece<'a>>,
+    /// How many rows it covers by the lines around it, from its own down.
+    pub rows: usize,
 }
 
 #[derive(Clone)]
@@ -114,7 +116,7 @@ fn ink(c: char) -> bool {
 // and shift the text up to the next match, and a short run can be found in
 // another column. The character before a merged run can be as wide as the gap:
 // it counts as a common letter then, or as the square of a Chinese character.
-fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
+fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Rc<[(f32, f32)]>> {
     let n = span.char_x_offsets.len();
     if n == 0
         || span.rotation_degrees != 0.
@@ -124,24 +126,29 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         return None;
     }
     let em = size(span);
-    let mut seen = Vec::with_capacity(n);
-    let mut out: Vec<(f32, f32)> = Vec::with_capacity(n);
-    for ((x, w), c) in (span.char_x_offsets.iter().zip(&span.char_widths)).zip(span.text.chars()) {
-        let width = match *w > 1.3 * em {
-            true if cjk(c) => em,
-            true => 0.6 * em,
-            false => *w,
-        };
-        seen.push(ink(c));
-        out.push((*x, x + width));
+    let mut wide = false;
+    let places = span.char_x_offsets.iter().zip(&span.char_widths);
+    let mut kept: Rc<[(f32, f32)]> = places
+        .map(|(x, w)| {
+            wide |= *w > 1.3 * em;
+            (*x, x + w)
+        })
+        .collect();
+    let out = Rc::get_mut(&mut kept)?;
+    if wide {
+        for ((e, w), c) in out.iter_mut().zip(&span.char_widths).zip(span.text.chars()) {
+            if *w > 1.3 * em {
+                e.1 = e.0 + if cjk(c) { em } else { 0.6 * em };
+            }
+        }
     }
     // The first word starts with the box, and no word ends behind it. The box
     // can be too wide, unless the next run starts exactly where it ends. Its
     // first letter with a width starts the word: a soft hyphen in front of it
     // has none, and can stand anywhere.
     let (left, right) = (span.bbox.x, span.bbox.x + span.bbox.width);
-    let first = seen.iter().take_while(|s| **s).count();
-    let last = seen.iter().rev().take_while(|s| **s).count();
+    let first = span.text.chars().take_while(|c| ink(*c)).count();
+    let last = span.text.chars().rev().take_while(|c| ink(*c)).count();
     let shift = |word: &mut [(f32, f32)], by: f32| {
         word.iter_mut().for_each(|e| *e = (e.0 + by, e.1 + by));
     };
@@ -150,18 +157,27 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
     if miss.abs() > 0.5 * em {
         shift(&mut out[..first], miss);
     }
+    let next = next.filter(|t| (t.bbox.y - span.bbox.y).abs() < 0.2 * em);
     let miss = right - out[n - 1].1;
-    let exact = next.is_some_and(|t| {
-        (t.bbox.y - span.bbox.y).abs() < 0.2 * em && (t.bbox.x - right).abs() < 0.35 * em
-    });
+    let exact = next.is_some_and(|t| (t.bbox.x - right).abs() < 0.35 * em);
     if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
         shift(&mut out[n - last..], miss);
     }
+    // The pen goes on by the space between letters behind the last letter too, and a letter for which the
+    // font gives no width has that of a whole square. The run that is painted next can stand there, and
+    // the letter ends where it begins.
+    let end = span.text.chars().rev().position(ink).map(|i| n - 1 - i);
+    if let (Some(next), Some(last)) = (next, end)
+        && (span.char_spacing > 0. || out[last].1 - out[last].0 > 0.95 * em)
+        && (out[last].0 + 0.2 * em..out[last].1).contains(&next.bbox.x)
+    {
+        out[last].1 = next.bbox.x;
+    }
     // Where the previous character has to end.
     let mut next = f32::MAX;
-    for i in (0..n).rev() {
+    for (i, c) in (0..n).rev().zip(span.text.chars().rev()) {
         let (x0, x1) = out[i];
-        if !seen[i] {
+        if !ink(c) {
             let step = out.get(i + 1).map_or(0., |e| e.0 - x0);
             next -= if step > 0. {
                 step.min(x1 - x0)
@@ -177,23 +193,28 @@ fn edges(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
         }
         next = out[i].0;
     }
-    let start = seen.iter().position(|s| *s).map_or(left, |i| out[i].0);
-    let end = seen.iter().rposition(|s| *s).map_or(right, |i| out[i].1);
-    (start > left - em && end < right + em).then_some(out)
+    let start = span.text.chars().position(ink).map_or(left, |i| out[i].0);
+    let end = span.text.chars().rev().position(ink);
+    let end = end.map_or(right, |i| out[n - 1 - i].1);
+    (start > left - em && end < right + em).then_some(kept)
 }
 
 /// Where each word of a run begins and ends, if the places of its letters are known.
 pub(crate) fn words(span: &TextSpan) -> Option<Vec<(f32, f32)>> {
     let edges = edges(span, None)?;
-    let letters: Vec<(char, (f32, f32))> = span.text.chars().zip(edges).collect();
+    let letters: Vec<(char, (f32, f32))> = (span.text.chars().zip(edges.iter().copied())).collect();
     let words = letters
         .split(|letter| !ink(letter.0))
         .filter(|w| !w.is_empty());
     Some(words.map(|w| (w[0].1.0, w[w.len() - 1].1.1)).collect())
 }
 
+/// The size of the letters. A tiny sign can be joined with the large letters behind it, and the box has
+/// the height of the larger ones.
 fn size(span: &TextSpan) -> f32 {
-    span.font_size.abs().clamp(1., 200.)
+    let (size, height) = (span.font_size.abs(), span.bbox.height);
+    let joined = height > 2. * size && span.rotation_degrees == 0.;
+    (if joined { height } else { size }).clamp(1., 200.)
 }
 
 // A run can hold several fields of a monospaced report, or end in blanks that
@@ -202,7 +223,7 @@ fn bits<'a>(span: &'a TextSpan, next: Option<&TextSpan>, out: &mut Vec<Bit<'a>>)
     let (x, y, axis) = frame(span);
     let em = size(span);
     let text = span.text.as_str();
-    let edges: Option<Rc<[_]>> = edges(span, next).map(Rc::from);
+    let edges = edges(span, next);
     let mut push = |from: usize, to: usize, at: usize, x0: f32, x1: f32| {
         out.push(Bit {
             x0,
@@ -474,6 +495,55 @@ impl<'a> Bit<'a> {
         }
         None
     }
+
+    /// Cut between two letters at a white place, whether or not the producer put a blank there.
+    fn split(&self, x: f32) -> Option<(Self, Self)> {
+        let edges = self.edges.as_ref()?.get(self.at..)?;
+        let mut left: Option<(usize, f32)> = None;
+        for (n, ((at, c), &(from, to))) in self.text.char_indices().zip(edges).enumerate() {
+            if !ink(c) {
+                continue;
+            }
+            if let Some((end, right)) = left
+                && from >= x
+            {
+                let (mut a, mut b) = (self.clone(), self.clone());
+                a.text = &self.text[..end];
+                a.x1 = right.max(a.x0);
+                b.text = &self.text[at..];
+                b.x0 = from.min(b.x1);
+                b.at += n;
+                (a.after, b.before) = (true, true);
+                return Some((a, b));
+            }
+            left = Some((at + c.len_utf8(), to));
+        }
+        None
+    }
+
+    /// Whether the producer painted a blank between the bit and the next one on its line.
+    pub fn spaced(&self, next: &Self) -> bool {
+        (self.after || next.before) && space(self, next) == " "
+    }
+
+    /// The part of its run that the bit holds, as a run of its own.
+    pub fn part(&self) -> TextSpan {
+        let mut run = self.span.clone();
+        if self.text.trim().len() == run.text.trim().len() {
+            return run;
+        }
+        let all = run.text.chars().count();
+        let held = self.at..self.at + self.text.chars().count();
+        for places in [&mut run.char_widths, &mut run.char_x_offsets] {
+            *places = match places.get(held.clone()) {
+                Some(part) if places.len() == all => part.to_vec(),
+                _ => Vec::new(),
+            };
+        }
+        run.text = self.text.to_owned();
+        (run.bbox.x, run.bbox.width) = (self.x0, self.x1 - self.x0);
+        run
+    }
 }
 
 /// How wide a letter can be in ems.
@@ -485,16 +555,18 @@ fn widest(c: char) -> f32 {
     }
 }
 
-// Smaller than its neighbour, or a few digits of the same size off the line.
+// Smaller than its neighbour, or a few digits of the same size off the line, as in "[31]".
 const SMALL: f32 = 0.88;
 
 fn marked(b: &Bit, em: f32, rise: f32) -> bool {
+    let number = |text: &str| {
+        let inside = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        let digits = inside.unwrap_or(text);
+        digits.len() <= 3 && digits.bytes().all(|c| c.is_ascii_digit())
+    };
     b.em < SMALL * em
         || b.span.text_rise.abs() >= 0.1
-        || rise.abs() >= 0.2
-            && b.em < 1.05 * em
-            && b.text.len() <= 3
-            && b.text.bytes().all(|c| c.is_ascii_digit())
+        || rise.abs() >= 0.2 && b.em < 1.05 * em && number(b.text)
 }
 
 // A producer can paint the scripts of a line before or after its text. The
@@ -577,6 +649,85 @@ impl<'a> Piece<'a> {
         let left: Vec<_> = self.bits[..bit].iter().cloned().chain(head).collect();
         let right = std::iter::once(tail).chain(self.bits[bit + 1..].iter().cloned());
         (!left.is_empty()).then(|| (self.with(left), self.with(right.collect())))
+    }
+
+    /// A drop cap is as high as some lines, so that whole lines beside it pass for its marks. Here they stand on
+    /// their own.
+    pub fn freed(self) -> Vec<Self> {
+        let small = |b: &Bit| 2.0 * b.em < self.em;
+        let beside = self.bits.iter().filter(|b| small(b));
+        if beside.map(|b| b.text.len()).sum::<usize>() <= 16 {
+            return vec![self];
+        }
+        let (lines, letter): (Vec<Bit>, Vec<Bit>) = self.bits.into_iter().partition(small);
+        join(letter).into_iter().chain(join(lines)).collect()
+    }
+
+    /// The white between its words: where a word ends and where the next one starts.
+    pub fn gaps(&self) -> Vec<(f32, f32)> {
+        let (mut out, mut last) = (Vec::new(), None::<f32>);
+        let mut word = |x0: f32, x1: f32, apart: bool| {
+            if let Some(right) = last
+                && x0 > right
+                && (apart || x0 - right > 0.45 * self.em)
+            {
+                out.push((right, x0));
+            }
+            last = Some(last.map_or(x1, |right| right.max(x1)));
+        };
+        for bit in &self.bits {
+            let mut apart = bit.before;
+            let Some(edges) = bit.edges.as_ref().and_then(|e| e.get(bit.at..)) else {
+                word(bit.x0, bit.x1, apart);
+                continue;
+            };
+            for (c, &(x0, x1)) in bit.text.chars().zip(edges) {
+                if ink(c) {
+                    word(x0, x1, apart);
+                }
+                apart = !ink(c);
+            }
+        }
+        out
+    }
+
+    /// The way from each bit to the next one on its line, to the right and up. Raised marks do not count.
+    pub fn steps(&self) -> impl Iterator<Item = (f32, f32)> {
+        // The words of a scan can have sizes of their own.
+        let same = |pair: &&[Bit]| {
+            let (a, b) = (pair[0].em, pair[1].em);
+            a <= 1.2 * b && b <= 1.2 * a && pair[1].x0 > pair[0].x0
+        };
+        let level = |pair: &&[Bit]| (pair[1].y - pair[0].y).abs() <= 0.35 * pair[0].em;
+        let pairs = self.bits.windows(2).filter(|_| self.axis == 0);
+        pairs
+            .filter(same)
+            .filter(level)
+            .map(|pair| (pair[1].x0 - pair[0].x0, pair[1].y - pair[0].y))
+    }
+
+    /// Its parts on the left and on the right of a white place.
+    pub fn cut(self, x: f32) -> (Option<Self>, Option<Self>) {
+        if self.x1 <= x {
+            return (Some(self), None);
+        }
+        if self.x0 >= x {
+            return (None, Some(self));
+        }
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for bit in &self.bits {
+            let inside = bit.x0 < x && bit.x1 > x;
+            match inside.then(|| bit.split(x)).flatten() {
+                Some((a, b)) => {
+                    left.push(a);
+                    right.push(b);
+                }
+                None if bit.x0 + bit.x1 < 2.0 * x => left.push(bit.clone()),
+                None => right.push(bit.clone()),
+            }
+        }
+        let part = |bits: Vec<Bit<'a>>| (!bits.is_empty()).then(|| self.with(bits));
+        (part(left), part(right))
     }
 
     /// A piece of these bits on the same line.
@@ -722,7 +873,9 @@ impl End {
     /// so far is only a raised mark, e.g. a footnote number, so that `b`
     /// gives it its baseline.
     fn next(&self, b: &Bit) -> Option<bool> {
-        let em = self.em.max(b.em);
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let dash = b.em > 1.3 * self.em && b.text.chars().all(|c| "-–—".contains(c));
+        let em = if dash { self.em } else { self.em.max(b.em) };
         let gap = b.x0 - self.x1;
         let rise = (b.y - self.y) / em;
         if b.axis != self.axis || self.axis == 3 || gap < -0.35 * em || b.x1 < self.x0 {
@@ -747,6 +900,7 @@ impl<'a> Cell<'a> {
             x0: lines.iter().map(|l| l.x0).fold(f32::MAX, f32::min),
             x1: lines.iter().map(|l| l.x1).fold(f32::MIN, f32::max),
             lines,
+            rows: 1,
         }
     }
     fn push(&mut self, p: Piece<'a>) {
@@ -818,6 +972,23 @@ impl<'a> Group<'a> {
         let item = drop.abs() < 0.3 * em
             && (-0.1 * em..4. * em).contains(&(p.x0 - last.x1))
             && names_item(&last.text());
+        // The rest of a line that is set to the width of its field, whose blanks can be as wide as the
+        // gap between two fields. Another line of the field ends where it does. A number that stands
+        // apart can be a value. The raised sign of a note stands close to the word before it.
+        let gap = p.x0 - last.x1;
+        let wide = || {
+            if p.text().contains(char::is_alphabetic) {
+                4.
+            } else {
+                1.2
+            }
+        };
+        let rest = cell.lines.len() > 1
+            && p.x1 <= cell.x1 + 0.3 * em
+            && (drop.abs() < 0.2 * em && gap >= 0. && gap < wide() * em
+                || (-0.85 * em..=-0.2 * em).contains(&drop)
+                    && gap.abs() < 0.5 * em
+                    && names_note(&p.text()));
         if p.x0 >= cell.x1 - 0.3 * em && p.y <= top + 3.2 * em && p.y >= low - 0.6 * em {
             // Next field of the row. Centred fields may start higher.
             row.cells.push(Cell::of(vec![p.clone()]));
@@ -827,6 +998,11 @@ impl<'a> Group<'a> {
             line.em = p.em;
             line.bits.extend(p.bits.iter().cloned());
             cell.push(line);
+        } else if rest {
+            let line = cell.lines.last_mut().unwrap();
+            line.x1 = p.x1;
+            line.em = line.em.max(p.em);
+            line.bits.extend(p.bits.iter().cloned());
         } else if p.x0 > left - 0.3 * em
             && drop > 0.45 * em
             && drop < 3.3 * em
@@ -849,6 +1025,11 @@ impl<'a> Group<'a> {
         self.x1 = self.x1.max(p.x1);
         None
     }
+}
+
+/// Whether a text can be the sign of a note: "2", "[27]", "*".
+pub(super) fn names_note(text: &str) -> bool {
+    text.chars().count() <= 5 && !text.contains(char::is_alphabetic)
 }
 
 /// Whether a text is the sign or the number of an item. Digits alone can be a value.
@@ -874,9 +1055,9 @@ pub(crate) fn pieces_over<'a>(spans: &'a [TextSpan], blanks: &[Blank]) -> Option
     for s in items.iter().filter(|s| !blank(&s.text)) {
         let b = s.bbox;
         if s.wmode != 0
-            || s.text
-                .chars()
-                .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
+            || !s.text.is_ascii()
+                && (s.text.chars())
+                    .any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fefc}'))
             || ![b.x, b.y, b.width, b.height, s.font_size]
                 .iter()
                 .all(|v| v.is_finite() && v.abs() < 1e6)
@@ -1113,12 +1294,52 @@ fn join(bits: Vec<Bit>) -> Vec<Piece> {
     pieces
 }
 
+/// Whether a piece is a number or a sign in the margin behind a block, such as the number of a line.
+/// One before it can be the number of an item.
+fn margin(g: &Group, p: &Piece) -> bool {
+    p.x0 > g.x1 + 0.5 * p.em && names_note(&p.text())
+}
+
+/// Whether a piece is the next line of the text that a block ends with, or the text of its last item.
+fn goes_on_below(g: &Group, p: &Piece) -> bool {
+    let row = g.rows.last().filter(|row| row.cells.len() == 1);
+    let Some((cell, last)) = row.and_then(|row| Some((&row.cells[0], row.cells[0].lines.last()?)))
+    else {
+        return false;
+    };
+    let drop = (last.y - p.y) / p.em;
+    let edge = |a: f32, b: f32| (a - b).abs() < 0.5 * p.em;
+    let (above, text) = (last.text(), p.text());
+    let below = (0.45..1.7).contains(&drop) && (edge(cell.x0, p.x0) || edge(cell.x1, p.x1));
+    let beside = drop.abs() < 0.2 && (0. ..4. * p.em).contains(&(p.x0 - last.x1));
+    !names_note(&text) && (below && !names_note(&above) || beside && names_item(&above))
+}
+
 pub(crate) fn groups<'a>(pieces: Vec<Piece<'a>>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group> = Vec::new();
-    for p in pieces {
+    // The groups of signs in the margin that are painted since the last block of text, which goes on
+    // behind them.
+    let mut signs = 0;
+    for mut p in pieces {
+        let text = groups.len().checked_sub(signs + 1);
+        let sign = text.is_some_and(|at| margin(&groups[at], &p));
+        let goes_on = |at: &usize| signs > 0 && !sign && goes_on_below(&groups[*at], &p);
+        if let Some(at) = text.filter(goes_on) {
+            match groups[at].add(p) {
+                Some(rest) => p = rest,
+                None => continue,
+            }
+        }
         let rest = match groups.last_mut() {
             Some(g) => g.add(p),
             None => Some(p),
+        };
+        // Several numbers side by side are the row of a table, which can be painted before its name.
+        let row = groups.last().and_then(|g| g.rows.last());
+        signs = match &rest {
+            Some(_) if sign => signs + 1,
+            None if sign && row.is_some_and(|row| row.cells.len() == 1) => signs,
+            _ => 0,
         };
         if let Some(p) = rest {
             groups.push(Group::new(p));
@@ -1133,7 +1354,7 @@ pub(crate) fn cjk(c: char) -> bool {
 
 /// Whether the text of one run goes on in the next one without a blank, as their whole
 /// line tells for Chinese and Japanese. None for other text.
-fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
+pub(crate) fn goes_on(a: &Bit, b: &Bit) -> Option<bool> {
     if a.after || b.before {
         return None;
     }
@@ -1610,9 +1831,10 @@ pub(crate) fn layered(groups: &[Group]) -> bool {
 #[derive(Default)]
 pub(crate) struct Joints {
     text: Vec<char>,
-    cuts: Vec<usize>,
+    /// The places, each with whether it stands between two fields of a grid of boxes.
+    cuts: Vec<(usize, bool)>,
     start: usize,
-    windows: Vec<(usize, usize)>,
+    windows: Vec<(usize, usize, bool)>,
 }
 
 const WINDOW: usize = 8;
@@ -1620,12 +1842,26 @@ const WINDOW: usize = 8;
 impl Joints {
     pub fn piece(&mut self, p: &Piece, linked: bool) {
         if linked {
-            if self.text.len() > self.start {
-                self.cuts.push(self.text.len());
-            }
+            self.link(false);
         } else {
             self.close();
         }
+        self.write(p);
+    }
+
+    /// The first line of a field in a grid of boxes, which follows the field before it.
+    pub fn answer(&mut self, p: &Piece) {
+        self.link(true);
+        self.write(p);
+    }
+
+    fn link(&mut self, grid: bool) {
+        if self.text.len() > self.start {
+            self.cuts.push((self.text.len(), grid));
+        }
+    }
+
+    fn write(&mut self, p: &Piece) {
         for b in &p.bits {
             self.text
                 .extend(b.text.chars().filter(|c| c.is_letter_or_digit()));
@@ -1646,19 +1882,19 @@ impl Joints {
             return;
         }
         self.text.extend(last.iter().rev());
-        self.cuts.push(self.text.len());
+        self.cuts.push((self.text.len(), false));
         self.text.extend(after.chars().filter(letters).take(WINDOW));
         self.close();
     }
 
     fn close(&mut self) {
         let end = self.text.len();
-        for cut in self.cuts.drain(..) {
+        for (cut, grid) in self.cuts.drain(..) {
             let from = cut.saturating_sub(WINDOW / 2).max(self.start);
             let to = (from + WINDOW).min(end);
             let from = to.saturating_sub(WINDOW).max(self.start);
             if cut < to && to - from == WINDOW {
-                self.windows.push((from, to));
+                self.windows.push((from, to, grid));
             }
         }
         self.start = end;
@@ -1667,7 +1903,7 @@ impl Joints {
     /// How many of these places the other reading separates, and how many
     /// exist. A line break separates the fields of a row, but not a sentence.
     pub fn broken(&mut self, text: &str, rows: bool) -> (usize, usize) {
-        let found = self.found(text, rows);
+        let found = self.found(text, rows, true);
         let lost = found
             .values()
             .map(|(want, have)| want.saturating_sub(*have));
@@ -1675,14 +1911,16 @@ impl Joints {
     }
 
     /// How many of the places of sentences the other reading does not have at all. Those near the end of a
-    /// line can have the same letters around them, and it has these letters once.
+    /// line can have the same letters around them, and it has these letters once. In a grid of boxes no
+    /// sentence goes on from one field into the next one: these are a question and the names of its answers,
+    /// and another reading can put other lines of the head between them.
     pub fn absent(&mut self, text: &str) -> usize {
-        let found = self.found(text, false);
+        let found = self.found(text, false, false);
         found.values().filter(|(_, have)| *have == 0).count()
     }
 
     /// How often the letters around each place stand on the page, and in the other reading.
-    fn found(&mut self, text: &str, rows: bool) -> HashMap<&[char], (usize, usize)> {
+    fn found(&mut self, text: &str, rows: bool, grids: bool) -> HashMap<&[char], (usize, usize)> {
         self.close();
         if self.windows.is_empty() {
             return HashMap::new();
@@ -1698,7 +1936,7 @@ impl Joints {
             |key: u64, c: &char| key << 8 ^ u64::from(*c).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut keys = vec![false; 1 << 16];
         let mut left: HashMap<&[char], (usize, usize)> = HashMap::new();
-        for &(from, to) in &self.windows {
+        for &(from, to, _) in self.windows.iter().filter(|w| grids || !w.2) {
             let window = &self.text[from..to];
             keys[(window.iter().fold(0, next) >> 48) as usize] = true;
             left.entry(window).or_default().0 += 1;
@@ -1742,6 +1980,104 @@ pub(crate) mod tests {
             char_widths: vec![w; n],
             ..Default::default()
         }
+    }
+
+    /// The places of the letters, with a list of those that are no blanks.
+    fn edges_by_a_list(span: &TextSpan, next: Option<&TextSpan>) -> Option<Vec<(f32, f32)>> {
+        let n = span.char_x_offsets.len();
+        if n == 0 || span.char_widths.len() != n || span.text.chars().count() != n {
+            return None;
+        }
+        let em = size(span);
+        let seen: Vec<bool> = span.text.chars().map(ink).collect();
+        let mut out = Vec::new();
+        for (i, c) in span.text.chars().enumerate() {
+            let (x, w) = (span.char_x_offsets[i], span.char_widths[i]);
+            let common = if cjk(c) { em } else { 0.6 * em };
+            out.push((x, x + if w > 1.3 * em { common } else { w }));
+        }
+        let (left, right) = (span.bbox.x, span.bbox.x + span.bbox.width);
+        let first = seen.iter().take_while(|s| **s).count();
+        let last = seen.iter().rev().take_while(|s| **s).count();
+        let anchor = (0..first).find(|&i| out[i].1 > out[i].0).unwrap_or(0);
+        let miss = left - out[anchor].0;
+        if miss.abs() > 0.5 * em {
+            (out[..first].iter_mut()).for_each(|e| *e = (e.0 + miss, e.1 + miss));
+        }
+        let miss = right - out[n - 1].1;
+        let exact = next.is_some_and(|t| {
+            (t.bbox.y - span.bbox.y).abs() < 0.2 * em && (t.bbox.x - right).abs() < 0.35 * em
+        });
+        if last < n && (miss < -0.5 * em || miss > 0.5 * em && exact) {
+            (out[n - last..].iter_mut()).for_each(|e| *e = (e.0 + miss, e.1 + miss));
+        }
+        let level = next.filter(|t| (t.bbox.y - span.bbox.y).abs() < 0.2 * em);
+        if let (Some(t), Some(i)) = (level, seen.iter().rposition(|s| *s))
+            && (span.char_spacing > 0. || out[i].1 - out[i].0 > 0.95 * em)
+            && (out[i].0 + 0.2 * em..out[i].1).contains(&t.bbox.x)
+        {
+            out[i].1 = t.bbox.x;
+        }
+        let mut next = f32::MAX;
+        for i in (0..n).rev() {
+            let (x0, x1) = out[i];
+            if !seen[i] {
+                let step = out.get(i + 1).map_or(0., |e| e.0 - x0);
+                next -= if step > 0. {
+                    step.min(x1 - x0)
+                } else {
+                    x1 - x0
+                };
+                continue;
+            }
+            if x1 > next {
+                let part = next - x0 > 0.4 * (x1 - x0);
+                out[i] = (if part { x0 } else { next - x1 + x0 }, next);
+            }
+            next = out[i].0;
+        }
+        let start = seen.iter().position(|s| *s).map_or(left, |i| out[i].0);
+        let end = seen.iter().rposition(|s| *s).map_or(right, |i| out[i].1);
+        (start > left - em && end < right + em).then_some(out)
+    }
+
+    #[test]
+    fn the_letters_of_a_run_are_placed_without_a_list_of_its_blanks() {
+        let mut state = 9_u64;
+        let mut below = |n: u64| {
+            state = (state.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+            (state >> 33) % n
+        };
+        let letters: Vec<char> = "abc,é字漢\u{ad} \u{a0}\u{200b}".chars().collect();
+        let mut known = [0; 2];
+        for round in 0..20_000 {
+            let n = below(9);
+            let few = 1 + below(letters.len() as u64);
+            let text: String = (0..n).map(|_| letters[below(few) as usize]).collect();
+            let mut s = run(&text, 50., 100., 5., 0);
+            for (x, w) in s.char_x_offsets.iter_mut().zip(&mut s.char_widths) {
+                *x += [0., 0., 0., 1.7, -2.3, 30.][below(6) as usize];
+                *w = [5., 5., 5., 0., 9., 14., 40., f32::NAN][below(8 - round % 2) as usize];
+            }
+            s.bbox.width += [0., 0., 3., 12., -4.][below(5) as usize];
+            s.bbox.x += [0., 0., 6., -6.][below(4) as usize];
+            let next = run("x", s.bbox.x + s.bbox.width + below(5) as f32, 100., 5., 1);
+            let next = (below(2) == 0).then_some(&next);
+            let bits = |places: &[(f32, f32)]| -> Vec<(u32, u32)> {
+                places
+                    .iter()
+                    .map(|e| (e.0.to_bits(), e.1.to_bits()))
+                    .collect()
+            };
+            let (new, old) = (edges(&s, next), edges_by_a_list(&s, next));
+            assert_eq!(
+                new.as_deref().map(bits),
+                old.as_deref().map(bits),
+                "{text:?}"
+            );
+            known[usize::from(new.is_some())] += 1;
+        }
+        assert!(known.iter().all(|n| *n > 1000), "{known:?}");
     }
 
     // The text of runs on one line.
@@ -1808,7 +2144,7 @@ pub(crate) mod tests {
                 }
                 let mut joints = Joints {
                     text: text.clone(),
-                    windows: windows.clone(),
+                    windows: windows.iter().map(|&(a, b)| (a, b, false)).collect(),
                     ..Default::default()
                 };
                 assert_eq!(joints.broken(&other, rows), (lost, windows.len()));
@@ -2269,5 +2605,78 @@ pub(crate) mod tests {
         assert!(pieces(&[broken]).is_none());
         assert!(pieces(&[run("שלום", 0., 0., 5., 0)]).is_none());
         assert!(pieces(&[run("fine", 0., 0., 5., 0)]).is_some());
+    }
+
+    #[test]
+    fn a_letter_without_a_width_does_not_part_its_word() {
+        // The font gives no width for the first letter, which counts as wide as a square then.
+        let mut mu = run("µ", 50., 0., 10., 0);
+        mu.bbox.width = 10.;
+        let rest = run("έσα", 55.5, 0., 5., 1);
+        assert_eq!(pieces(&[mu.clone(), rest]).unwrap().len(), 1);
+        // The next run stands on the line below: the letter is as wide as it says.
+        let below = run("έσα", 55.5, -12., 5., 1);
+        assert_eq!(pieces(&[mu, below]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_space_between_letters_is_no_part_of_the_last_one() {
+        // Each letter is followed by four points, also the last one of a run.
+        let mut first = run("lette", 50., 0., 9., 0);
+        first.char_spacing = 4.;
+        let rest = run("rs", 90.5, 0., 5., 1);
+        assert_eq!(pieces(&[first, rest]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_tiny_sign_does_not_make_the_letters_behind_it_small() {
+        let mut span = run(".The harbour", 50., 0., 5., 0);
+        span.font_size = 1.;
+        assert_eq!(size(&span), 10.);
+        // The box of turned type is as high as the text is long.
+        span.rotation_degrees = 90.;
+        assert_eq!(size(&span), 1.);
+    }
+
+    #[test]
+    fn a_dash_as_large_as_it_is_long_does_not_join_two_columns() {
+        // The recognised text of a scan gives a dash the size that fits its length.
+        let mut dash = run("—", 112., 0., 18., 1);
+        (dash.font_size, dash.bbox.height) = (20., 20.);
+        let word = |x| run("with the", x, 0., 5., 0);
+        assert_eq!(pieces(&[word(60.), dash.clone()]).unwrap().len(), 2);
+        // Close behind a word it belongs to it.
+        dash.bbox.x = 104.;
+        dash.char_x_offsets = vec![104.];
+        assert_eq!(pieces(&[word(60.), dash]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn numbers_apart_from_each_other_are_no_rest_of_a_line() {
+        // The days of a calendar below a text that is wider than all of them, beside another field.
+        let lines = |step: f32| {
+            let mut spans = vec![
+                run("March", 0., 0., 5., 0),
+                run("The pilots work on all of these days", 100., 0., 5., 1),
+                run("and on no other one of the month:", 100., -13., 5., 2),
+            ];
+            for i in 0..4 {
+                spans.push(run(
+                    &(12 + i).to_string(),
+                    100. + step * i as f32,
+                    -26.,
+                    5.,
+                    i + 3,
+                ));
+            }
+            let groups = groups(pieces(&spans).unwrap());
+            let cells = groups.iter().flat_map(|g| &g.rows).flat_map(|r| &r.cells);
+            cells
+                .flat_map(|c| &c.lines)
+                .map(Piece::text)
+                .skip(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(32.), ["12", "13", "14", "15"]);
     }
 }

@@ -310,6 +310,33 @@ def test_names_beside_values_are_those_of_another_table(hidden, tmp_path):
     assert beside(0) == ["A1:G5"]
 
 
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_label_and_its_value_beside_names_begin_another_table(hidden, tmp_path):
+    towns = [["Town", "Rent", "Fuel"], ["Ulm", 1.5, 2.5], ["Bonn", 3.5, 4.5], ["Kiel", 5.5, 6.5]]
+    # Names that say the same, with their numbers below
+    lots = [[None, "Lot", "Lot"], [None, 1, 2], ["Row 1", 0.5, 0.25], ["Row 2", 1.5, 2.25]]
+    form = [["Correction factor", -0.95], ["Foot length", 4], ["Conversion", 20], ["measured in May"]]
+
+    def beside(left, right):
+        rows = [[*a, *[None] * (3 - len(a)), None, *b] for a, b in zip(left, right, strict=True)]
+        return ranges(tmp_path, rows, hidden=hidden, thin=[3])
+
+    assert beside(towns, form) == ["A1:C4", "E1:F4"]
+    assert beside(lots, form) == ["A1:C4", "E1:F4"]
+    assert beside(form, towns) == ["A1:B4", "E1:G4"]
+    # A year or a number can be a name, and a table without names goes on in the same rows.
+    assert beside(towns, [["Fees", 2025], ["low", 7.5], ["high", 8.5], ["low", 9.5]]) == ["A1:F4"]
+    assert beside(towns, [[0.5, 1.5], [7.5, 6.5], [8.5, 9.5], [9.5, 4.5]]) == ["A1:F4"]
+    assert beside(towns, [["Fees", 0.5], [7.5, 6.5], [8.5, 9.5], [9.5, 4.5]]) == ["A1:F4"]
+    words = [
+        ["Ulm", "south", "red"],
+        ["Bonn", "west", "red"],
+        ["Kiel", "north", "blue"],
+        ["Trier", "west", "red"],
+    ]
+    assert beside(words, [["low", 0.5], ["high", 6.5], ["low", 9.5], ["high", 4.5]]) == ["A1:F4"]
+
+
 def test_thin_lines_side_by_side_make_a_gap(tmp_path):
     def lines(count):
         rows = [["North", "Rent", "Fuel"], *[[]] * count, ["South", "Rent", "Fuel"]]

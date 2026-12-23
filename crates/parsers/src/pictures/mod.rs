@@ -5,6 +5,7 @@ mod gdi;
 mod identify;
 mod legacy;
 mod modern;
+mod opaque;
 mod patches;
 pub(crate) mod png;
 mod svg;
@@ -12,6 +13,7 @@ mod tiff;
 mod vector;
 pub(crate) use gdi::Words;
 pub(crate) use identify::identify;
+pub(crate) use opaque::opaque;
 
 use crate::{picture::check, route};
 use doctwill_core::{Error, Format, Limits, Result, invalid, quietly};
@@ -106,6 +108,16 @@ pub(crate) fn decode_at<'a>(
     })
 }
 
+/// How many pixels a PNG or a JPEG has, as its header says.
+pub(crate) fn pixels(bytes: &[u8]) -> Option<u64> {
+    let (width, height) = match identify(bytes)? {
+        Format::Png => (be32(bytes, 16).ok()?, be32(bytes, 20).ok()?),
+        Format::Jpeg => doctwill_pdf::decoders::jpeg_dimensions(bytes).ok()?,
+        _ => return None,
+    };
+    Some(u64::from(width) * u64::from(height))
+}
+
 /// Whether the bytes are a Windows metafile, compressed or not.
 pub(crate) fn is_metafile(bytes: &[u8]) -> bool {
     matches!(identify(bytes), Some(Format::Emf | Format::Wmf))
@@ -118,6 +130,16 @@ pub(crate) enum Said {
     Pdf(Vec<u8>, Words),
     /// The lines of its text records.
     Lines(Words),
+}
+
+impl Said {
+    /// Whether it has no words of its own and leaves none out either.
+    pub fn nothing(&self) -> bool {
+        matches!(self, Self::Lines(words) if words.lines.is_empty()
+            && words.unread == 0
+            && words.hidden == 0
+            && !words.cut)
+    }
 }
 
 /// Whether [`said`] can find anything in a picture, by its first bytes.

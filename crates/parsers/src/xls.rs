@@ -423,6 +423,7 @@ pub(super) struct Sheets<'a> {
     /// The workbook until the first chart is read, and then its charts.
     file: Option<bytes::Bytes>,
     plots: Option<Plots>,
+    ahead: charts::Ahead,
     /// The first table of the sheet at hand, and the bytes of all notes that an index got.
     first: usize,
     heard: usize,
@@ -476,6 +477,7 @@ impl<'a> Sheets<'a> {
             notes: BTreeMap::new(),
             file,
             plots: None,
+            ahead: charts::Ahead::default(),
             first: 0,
             heard: 0,
             records,

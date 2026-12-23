@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from ._native import _plain_scripts, _typed_title
 
@@ -136,12 +137,24 @@ def shows(text, name):
     """Whether a text holds the title, also where a reader parted a wrapped title into a heading and the line
     below it, or into two headings of a path: its words in their order, whatever breaks or path marks stand
     between them."""
+    typed, line, words = _sought(name)
     # A passage has tags around raised figures, and its index text has them as people type them.
-    if (typed := _typed_title(name, True)) != name:
-        name, text = typed, _typed_title(text, True)
-    name = _flat(name)
-    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text.
-    return max(name.split(" "), key=len) in text.casefold() and name in _flat(text)
+    # Without the marks of paths most texts are ASCII, whose letters are lowered at once.
+    text = (_typed_title(text, True) if typed else text).replace("›", " ").casefold()
+    # Most texts lack a word of the title. A word stands whole in the text, so that needs no other text. Most of the
+    # others have the title on one line.
+    if not all(word in text for word in words):
+        return False
+    return line in text and not line.startswith("#") or line in _flat(text)
+
+
+@lru_cache(8)
+def _sought(name):
+    """Whether a title has tags around raised figures, then its words as people type them: on one line, and each of
+    them, the longest one first."""
+    typed = _typed_title(name, True)
+    line = _flat(typed)
+    return typed != name, line, sorted(line.split(" "), key=len, reverse=True)
 
 
 def _flat(text):

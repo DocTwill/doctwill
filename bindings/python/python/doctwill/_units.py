@@ -64,8 +64,11 @@ _LETTER = re.compile(r"[^\W\d_]")
 # Raised or lowered text whose tag has no end, or is cut in two itself.
 _TORN = re.compile(r"<(?:s(?:u(?:[bp](?:>(?:(?!</su[bp]>).)*)?)?)?)?$")
 # The end of a sentence. A number or a small letter behind the sign goes on with it, as in "No. 7" or "e.g. a pump", and
-# a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps".
-_SENTENCE = re.compile(r"(?:(?<!\b\w)(?<!\b\d\d)\.|[!?…])[\"'”’»)\]*_]*\s+(?=(\S))|[。！？][”’」』）]*")
+# a point behind one letter or a short number is no end, as in "J. Doe" or "2. Pumps". The sign stands first and the
+# looks behind follow it, so that a search goes from sign to sign and tries nothing at the letters between them.
+_SENTENCE = re.compile(
+    r"[.!?…。！？](?:(?<![。！？])(?<!\b\w\.)(?<!\b\d\d\.)[\"'”’»)\]*_]*\s+(?=(\S))|(?<=[。！？])[”’」』）]*)"
+)
 # The signs that end a sentence or a part of one.
 _ENDS = (".", "!", "?", "…", ",", ";", "。", "！", "？", "，", "；")
 # The most characters of a title or label of rows that units repeat, and the most titles that follow each other as the
@@ -122,18 +125,21 @@ def place(packet, texts) -> bool:
     if shared(packet) is not None:
         # The passage was put together from its blocks, each with its place.
         return True
-    found, at = [], 0
+    found, at, size = [], 0, len(text)
     for entry in packet.get("evidence", ()):
         body = texts.get(entry.get("id"))
         if not body:
             continue
         start = text.find(body, at)
-        if start >= 0 and not _whole(text, start, start + len(body)):
+        end = start + len(body)
+        # The same as `_whole`, which is asked for so many blocks nowhere else.
+        if start >= 0 and ((start and text[start - 1] != "\n") or (end < size and text[end] != "\n")):
             start = find(text, body, start + 1)
+            end = start + len(body)
         if start < 0:
             return False
-        found.append((entry, start, start + len(body)))
-        at = start + len(body)
+        found.append((entry, start, end))
+        at = end
     for entry, start, end in found:
         entry["span"] = [start, end]
     return bool(found)
@@ -246,8 +252,13 @@ def units(packet, primary=None, size=UNIT, measure=None):
     written = {r: text[lines[r - 1][0] : lines[r - 1][1]] for r in headers}
     # The lines that name a table's columns and the rule below them, which a unit of its rows repeats.
     marks = {i for r in headers for i in (r - 1, r)}
-    # A table near the start: the lines above it name it too.
-    rule = next((r for r in headers if top <= r < top + 6), None)
+    # A table near the start: the lines above it name it too. The table of a worksheet can have many of them, since its
+    # titles stand above each other.
+    rule = next((r for r in headers if r >= top), None)
+    if rule is not None and rule >= top + 6:
+        rows = any(text.startswith("|", a) for a, _ in lines[top : rule - 1])
+        sheet = packet.get("kind") == "table" and any(e.get("type") == "sheet" for e in evidence)
+        rule = rule if sheet and not rows else None
     # Rows that go on from a table on an earlier page without names of their own repeat the names of that table,
     # which the packet cites as context.
     if goes_on := _continued(packet, text, lines, table_of, headers):
@@ -1094,7 +1105,7 @@ def _pieces(text, a, b, budget, measure):
         at += len(part)
 
 
-def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False):
+def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=False, sheet=False):
     """The stretch that an excerpt gives for the unit [start, end) of `text`, and the names to put above it.
 
     A passage that fits in an excerpt is given whole. In a longer one, whole lines around the unit join it, one below
@@ -1103,7 +1114,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=F
     sentence end, else between words. A title joins only with text below it. Rows above join only from the unit's own
     table, whose column names the names repeat: a row is never given without them, and a table above is not entered
     from below. In a `tall` table, whose cells can reach down over several rows, a row above does not join where its
-    signs stand for other labels. A line of the names that the lines above the unit show already is not repeated.
+    signs stand for other labels. Neither does a row of a `sheet` above one that begins a group. A line of the names
+    that the lines above the unit show already is not repeated.
     Returns (start, end, names)."""
     if start == 0 and end == len(text):
         return start, end, names
@@ -1162,6 +1174,8 @@ def widen(text, start, end, names="", size=EXCERPT, measure=count_tokens, tall=F
         line = text[a : top - 1]
         if wide(text, top) and not wide(text, a):
             # A cell over the whole width of a table begins a group of rows: those above it are of another one.
+            return None
+        if sheet and _parted(line, text[top : _line_end(text, top)]):
             return None
         if line.startswith("|") and (not in_rows or _ruled(line)):
             return None
@@ -1243,6 +1257,13 @@ def sentence_end(text, start, end):
 def _line_end(text, at):
     end = text.find("\n", at)
     return len(text) if end < 0 else end
+
+
+def _parted(above, line):
+    """Whether a row of a worksheet begins a group, so that the one above it is of another one: its value is alone, or
+    it has one at the left where the other has none."""
+    alone = " | " in above and " | " not in line
+    return alone or above.startswith(" | ") and not line.startswith(" | ")
 
 
 def _ruled(line):

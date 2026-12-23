@@ -39,7 +39,7 @@ fn process(
     bytes: &[u8],
     standalone: bool,
 ) -> Result<()> {
-    if !standalone && session.services.scope == Scope::Pages && !session.options.extract_images {
+    if !standalone && session.scope == Scope::Pages && !session.options.extract_images {
         return Ok(());
     }
     let key = (!standalone
@@ -191,7 +191,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
         }
         return Ok(());
     }
-    let scope = session.services.scope;
+    let scope = session.scope;
     if !standalone && scope == Scope::Pages {
         return Ok(());
     }
@@ -372,17 +372,26 @@ pub(crate) fn drawn(
     source: Source,
     bytes: &[u8],
 ) -> Result<()> {
+    // Threads have read the words of most metafiles already. Only a few of their bytes are left.
+    let drawings = session.drawings.clone();
+    let ahead = drawings.as_ref().and_then(|drawings| drawings.find(bytes));
     // Photos and screenshots hold no text of their own. They are not hashed either.
     if session.ocr()
         || out.doc.readings.len() >= out.limits.max_entries
-        || !pictures::may_say(bytes)
+        || (ahead.is_none() && !pictures::may_say(bytes))
     {
+        return Ok(());
+    }
+    let words = ahead.as_ref().and_then(|ahead| ahead.words());
+    if ahead.is_some() && words.is_none() {
         return Ok(());
     }
     // A digest takes longer than looking for words in a picture that has none. It is needed for
     // one with words, and to find such a picture again, which then has as many bytes.
-    let alike = session.drawn.get(&bytes.len());
-    let known = alike.map(|alike| (doctwill_core::sha256(bytes), alike));
+    let size = ahead.as_ref().map_or(bytes.len(), |ahead| ahead.size());
+    let digest = || words.map_or_else(|| doctwill_core::sha256(bytes), |w| w.sha256.clone());
+    let alike = session.drawn.get(&size);
+    let known = alike.map(|alike| (digest(), alike));
     if let Some(&first) = known.as_ref().and_then(|(key, alike)| alike.get(key)) {
         let mut reading = out.doc.readings[first].clone();
         reading.source = source;
@@ -394,44 +403,52 @@ pub(crate) fn drawn(
         return Ok(());
     }
     let key = known.map(|(key, _)| key);
-    let read = |crop| match pictures::said(bytes, &out.limits, crop) {
+    let read = |bytes: &[u8], crop| match pictures::said(bytes, &out.limits, crop) {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             Err(Error::Io(error))
         }
         found => Ok(found.ok().flatten()),
     };
-    let Some((kind, mut said)) = read(None)? else {
+    let found = match words {
+        Some(_) => None,
+        None => read(bytes, None)?,
+    };
+    let found = found.as_ref().map(|(kind, said)| (*kind, said));
+    let Some((kind, mut said)) = words.map(|words| (words.kind, &words.said)).or(found) else {
         return Ok(());
     };
     // A picture without words of its own withholds none: no notice, and the file stays whole.
     // Runs left out are words that may be seen, so they count.
-    if let pictures::Said::Lines(words) = &said
-        && words.lines.is_empty()
-        && words.unread == 0
-        && words.hidden == 0
-        && !words.cut
-    {
+    if said.nothing() {
         return Ok(());
     }
-    let key = key.unwrap_or_else(|| doctwill_core::sha256(bytes));
+    let key = key.unwrap_or_else(digest);
     // A picture that the file draws at no size gives no text at all, and one that it crops
     // that of the part that is left. Which those are is looked up once, at the first picture
     // with words, so that files without such pictures pay nothing for it.
     let package = session.package.take();
-    let cut = (session.cut).get_or_insert_with(|| crate::office_cut::cut(package.as_ref()?.view()));
+    let look = || crate::office_cut::cut(package.as_ref()?.view(), drawings.as_ref());
+    let cut = session.cut.get_or_insert_with(look);
+    let part;
     if cut.as_ref().is_none_or(|cut| cut.pictures.contains(&key)) {
         let crop = cut.as_ref().and_then(|cut| cut.crops.get(&key));
-        let left = crop.map(|crop| read(Some(*crop))).transpose()?.flatten();
-        let Some((_, words)) = left else {
+        let whole = || match &ahead {
+            Some(ahead) => ahead.bytes().map(Into::into),
+            None => Some(std::borrow::Cow::Borrowed(bytes)),
+        };
+        let left = crop.and_then(|crop| Some((whole()?, *crop)));
+        let left = left.map(|(bytes, crop)| read(&bytes, Some(crop)));
+        let Some((_, words)) = left.transpose()?.flatten() else {
             session.drawn_hidden.insert(key);
             return Ok(());
         };
-        said = words;
+        part = words;
+        said = &part;
     }
     // Each run of text gives its words only where the drawing surely shows them. A PDF does
     // not say where its words stand in the drawing, so a clip or a hidden run beside it
     // leaves only the records' own words.
-    let (pdf, words) = match &said {
+    let (pdf, words) = match said {
         pictures::Said::Pdf(data, words) => (Some(data), words),
         pictures::Said::Lines(words) => (None, words),
     };
@@ -496,9 +513,17 @@ pub(crate) fn drawn(
         same_as: None,
         reason: None,
     });
-    let alike = session.drawn.entry(bytes.len()).or_default();
+    let alike = session.drawn.entry(size).or_default();
     alike.insert(key, index);
     Ok(())
+}
+
+/// What the picture of a chart says about its trend lines.
+pub(crate) fn fits(out: &Builder, bytes: &[u8]) -> Vec<String> {
+    match pictures::said(bytes, &out.limits, None) {
+        Ok(Some((_, pictures::Said::Lines(words)))) => words.fits,
+        _ => Vec::new(),
+    }
 }
 
 /// What the metafile pictures of a document left out of their text, told once.
@@ -565,7 +590,7 @@ fn pdf_text(
     )?;
     inner.table_style = out.table_style;
     inner.include_table_cells = out.include_table_cells;
-    match crate::pdf::parse(&mut inner, data.to_vec(), &mut session) {
+    match crate::pdf::parse(&mut inner, data.to_vec().into(), &mut session) {
         Ok(()) => (),
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
             return Err(Error::Io(error));

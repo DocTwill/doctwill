@@ -5,6 +5,8 @@ mod buffered;
 pub mod cancel;
 #[doc(hidden)]
 pub use buffered::json_bytes;
+#[doc(hidden)]
+pub mod comments;
 pub mod emphasis;
 #[doc(hidden)]
 pub mod letters;

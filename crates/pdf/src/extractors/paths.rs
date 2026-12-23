@@ -24,8 +24,12 @@ use crate::elements::{LineCap, LineJoin, PathContent, PathOperation};
 use crate::geometry::{Point, Rect};
 use crate::layout::Color;
 
-/// The resources of a page or form, and what they name as `XObject`.
-type Scope = (Option<crate::object::Object>, Option<Names>);
+/// The resources of a page or form, what they name as `XObject`, and the colour spaces looked up in them.
+type Scope = (
+    Option<crate::object::Object>,
+    Option<Names>,
+    Vec<(String, super::forms::Space)>,
+);
 
 /// Copy-only graphics state for path extraction (no String/Vec fields).
 /// Enables allocation-free q/Q save/restore unlike the full [`GraphicsState`].
@@ -37,6 +41,9 @@ pub(crate) struct PathGraphicsState {
     pub line_width: f32,
     pub line_cap: u8,
     pub line_join: u8,
+    /// Modified by DocTwill: what the numbers of `SC` and of `sc` mean.
+    pub stroke_space: super::forms::Space,
+    pub fill_space: super::forms::Space,
 }
 
 impl PathGraphicsState {
@@ -48,6 +55,8 @@ impl PathGraphicsState {
             line_width: 1.0,
             line_cap: 0,
             line_join: 0,
+            stroke_space: Default::default(),
+            fill_space: Default::default(),
         }
     }
 }
@@ -123,6 +132,8 @@ pub struct PathExtractor {
     /// Current graphics state snapshot (for colors, line style)
     current_stroke_color: Option<Color>,
     current_fill_color: Option<Color>,
+    /// Modified by DocTwill: the colour spaces that were looked up in these resources.
+    spaces: Vec<(String, super::forms::Space)>,
     current_line_width: f32,
     current_line_cap: LineCap,
     current_line_join: LineJoin,
@@ -153,6 +164,8 @@ pub struct PathExtractor {
     /// inherits the layer already in effect. The top entry is therefore
     /// always the active layer, making `current_layer` O(1).
     oc_layer_stack: Vec<Option<String>>,
+    /// Modified by DocTwill: how many entries the stack had when a layer began that is switched off.
+    switched_off: Option<usize>,
 }
 
 impl PathExtractor {
@@ -165,6 +178,7 @@ impl PathExtractor {
             subpath_start: None,
             current_stroke_color: Some(Color::black()),
             current_fill_color: None,
+            spaces: Vec::new(),
             current_line_width: 1.0,
             current_line_cap: LineCap::Butt,
             current_line_join: LineJoin::Miter,
@@ -176,6 +190,7 @@ impl PathExtractor {
             names: None,
             scopes: Scopes::default(),
             oc_layer_stack: Vec::new(),
+            switched_off: None,
         }
     }
 
@@ -200,7 +215,12 @@ impl PathExtractor {
     /// No-op if the stack is empty — keeps extraction robust against PDFs
     /// with unbalanced markers.
     pub fn pop_oc_layer(&mut self) {
-        self.oc_layer_stack.pop();
+        self.truncate_oc_layers(self.oc_layer_stack.len().saturating_sub(1));
+    }
+
+    /// Modified by DocTwill: the layer pushed last is switched off, and all that begins inside it.
+    pub(crate) fn switch_off(&mut self) {
+        self.switched_off.get_or_insert(self.oc_layer_stack.len());
     }
 
     /// Current marked-content nesting depth. Paired with [`truncate_oc_layers`]
@@ -216,6 +236,7 @@ impl PathExtractor {
     /// PDFs occasionally violate it.
     pub(crate) fn truncate_oc_layers(&mut self, depth: usize) {
         self.oc_layer_stack.truncate(depth);
+        self.switched_off = self.switched_off.filter(|from| *from <= depth);
     }
 
     /// Return the active Optional Content Group ("layer") name, or `None`
@@ -256,14 +277,15 @@ impl PathExtractor {
         new_resources: impl FnOnce() -> crate::object::Object,
     ) -> (Key, Scope) {
         let known = self.scopes.take(key);
-        let scope = known.unwrap_or_else(|| (Some(new_resources()), None));
+        let scope = known.unwrap_or_else(|| (Some(new_resources()), None, Vec::new()));
         (key, self.set_scope(scope))
     }
 
-    fn set_scope(&mut self, (resources, names): Scope) -> Scope {
+    fn set_scope(&mut self, (resources, names, spaces): Scope) -> Scope {
         (
             std::mem::replace(&mut self.resources, resources),
             std::mem::replace(&mut self.names, names),
+            std::mem::replace(&mut self.spaces, spaces),
         )
     }
 
@@ -272,6 +294,18 @@ impl PathExtractor {
     pub(crate) fn restore_resources(&mut self, (key, outer): (Key, Scope)) {
         let scope = self.set_scope(outer);
         self.scopes.keep(key, scope);
+    }
+
+    /// Modified by DocTwill: the colour space with a name in the resources in use.
+    pub(crate) fn space(&mut self, doc: &crate::PdfDocument, name: &str) -> super::forms::Space {
+        if let Some((_, space)) = self.spaces.iter().find(|(known, _)| known == name) {
+            return *space;
+        }
+        let space = doc.space_of(self.resources.as_ref(), name);
+        if self.spaces.len() < 64 {
+            self.spaces.push((name.to_owned(), space));
+        }
+        space
     }
 
     /// Resolve an XObject name to its ObjectRef.
@@ -394,6 +428,11 @@ impl PathExtractor {
     ///
     /// Begins a new subpath at the specified point.
     pub fn move_to(&mut self, x: f32, y: f32) {
+        // Modified by DocTwill: of two `m` in a row the first leaves no trace (ISO 32000-1, 8.5.2.1). Its
+        // point was counted, and the path seemed to reach as far as that.
+        if let Some(PathOperation::MoveTo(..)) = self.current_operations.last() {
+            self.current_operations.pop();
+        }
         let point = self.transform_point(x, y);
         self.current_operations
             .push(PathOperation::MoveTo(point.x, point.y));
@@ -578,6 +617,7 @@ impl PathExtractor {
         // Attach the active Optional Content Group (PDF "layer") name, if
         // the path was emitted inside a `BDC /OC … EMC` region.
         path.layer = self.current_layer();
+        path.unseen = self.switched_off.is_some();
 
         self.paths.push(path);
 

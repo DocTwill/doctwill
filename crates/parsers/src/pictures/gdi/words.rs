@@ -3,9 +3,11 @@
 //! where they start and how far each one advances, so its words need no
 //! recognizer. Runs of glyph numbers and runs in a symbol font do not say which
 //! characters they draw: they are left out and counted.
+use doctwill_core::scripts::Script;
 use tiny_skia::Point;
 
 /// One run of text where the drawing puts it, in its pixels.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Piece {
     pub text: String,
     /// Where its baseline starts.
@@ -23,6 +25,9 @@ pub(super) struct Piece {
 pub(crate) struct Words {
     /// Its lines in reading order.
     pub lines: Vec<String>,
+    /// The equations of trend lines and how well they fit, with marks around raised letters. None if
+    /// the drawing holds a run that was left out.
+    pub fits: Vec<String>,
     /// Runs that were left out because they do not say which characters they draw.
     pub unread: usize,
     /// The records stopped being readable before the end of the drawing.
@@ -42,6 +47,9 @@ const SAME_LINE: f32 = 0.5;
 /// A gap wider than this part of the letters is a space. A space is about a
 /// quarter of a letter, the gap between two letters of a word near nothing.
 const SPACE: f32 = 0.15;
+
+/// No equation is longer than this, not even one with the sixth power, the highest there is.
+const MAX_FIT: usize = 256;
 
 /// The lines of the runs: those that read in one direction together, along it,
 /// line after line from the top. A run that repeats the text of the one before
@@ -72,6 +80,45 @@ pub(super) fn lines(pieces: Vec<Piece>) -> Vec<String> {
         out.extend(group_lines(group));
     }
     out
+}
+
+/// What Office draws beside the trend lines of a chart, such as `y = 0.05x² + 2` and `R² = 0.95`. Each
+/// is a few runs, one after the other, and an exponent is a smaller one that stands higher.
+pub(super) fn fits(pieces: &[Piece]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = pieces;
+    while let Some((first, more)) = rest.split_first() {
+        rest = more;
+        let text = first.text.trim_start();
+        let equation = text.starts_with("y = ");
+        if !equation && text != "R" || !(first.height > 0. && first.height.is_finite()) {
+            continue;
+        }
+        let across = |run: &Piece| run.start.y * first.along.x - run.start.x * first.along.y;
+        let from = |run: &Piece| run.start.x * first.along.x + run.start.y * first.along.y;
+        let (size, base) = (first.height, across(first));
+        let mut end = from(first) + first.length;
+        let mut line = text.to_owned();
+        while let Some((run, more)) = rest.split_first() {
+            let higher = base - across(run);
+            let near = |distance: f32| distance.abs() < SAME_LINE * size;
+            if !near(from(run) - end) || !near(higher) || run.height > 1.1 * size {
+                break;
+            }
+            if run.height < 0.9 * size && higher > 0. && !run.text.trim().is_empty() {
+                line.push_str(&Script::Raised.mark(&run.text));
+            } else {
+                line.push_str(&run.text);
+            }
+            (rest, end) = (more, from(run) + run.length);
+        }
+        let line = line.trim_end();
+        let whole = equation && line != "y =" || !equation && line.contains(" = ");
+        if whole && line.len() <= MAX_FIT {
+            found.push(line.to_owned());
+        }
+    }
+    found
 }
 
 /// A run placed along the direction of its group: the start and end along the
@@ -193,6 +240,48 @@ mod tests {
             piece(" ", 0., 0., 5., 10.),
         ]);
         assert_eq!(found, ["Title", "ABC"]);
+    }
+
+    #[test]
+    fn an_equation_is_read_as_the_program_draws_it() {
+        let raised = |text: &str| Script::Raised.mark(text);
+        // Excel draws the exponent two fifths of a letter higher.
+        let quadratic = |y: f32| {
+            vec![
+                piece("Rates", 0., y, 40., 20.),
+                piece("y = 0.0527x", 476., y, 142., 23.),
+                piece("2", 618., y - 9.4, 10., 15.),
+                piece(" - 0.057x + 0.0195", 628., y, 200., 23.),
+                piece("R", 591., y + 32., 17., 23.),
+                piece("2", 608., y + 22.6, 10., 15.),
+                piece(" = 0.9525", 618., y + 32., 90., 23.),
+                piece("0", 88., 431., 10., 20.),
+            ]
+        };
+        let equation = format!("y = 0.0527x{} - 0.057x + 0.0195", raised("2"));
+        let fit = format!("R{} = 0.9525", raised("2"));
+        assert_eq!(fits(&quadratic(83.)), [equation.clone(), fit.clone()]);
+        // Two of them
+        let two = [quadratic(83.), quadratic(300.)].concat();
+        let pair = [equation, fit];
+        assert_eq!(fits(&two), [&pair[..], &pair].concat());
+        // Other texts, a piece that stands apart, and one without a size
+        for others in [
+            vec![
+                piece("R", 0., 0., 9., 10.),
+                piece("Revenue", 0., 20., 40., 10.),
+            ],
+            vec![
+                piece("y = ", 0., 0., 20., 10.),
+                piece("3", 90., 0., 5., 10.),
+            ],
+            vec![piece("y = 2x", 0., 0., 30., f32::NAN)],
+            vec![piece("Rate = 3", 0., 0., 30., 10.)],
+        ] {
+            assert_eq!(fits(&others), [""; 0]);
+        }
+        let line = vec![piece("y = 2x + 1", 0., 0., 50., 10.)];
+        assert_eq!(fits(&line), ["y = 2x + 1"]);
     }
 
     #[test]

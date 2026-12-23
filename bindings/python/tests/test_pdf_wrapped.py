@@ -136,6 +136,63 @@ def test_the_word_in_one_piece_decides(tmp_path):
     assert "and overall it is high" in doc.content
 
 
+def test_a_hyphen_inside_a_line_stays_where_the_end_of_another_line_divides_the_word(tmp_path):
+    """The file writes "schoolwide" on one page and "school-wide" on others, once at the end of a line."""
+    pages = [
+        [
+            "The schoolwide plan names a coach for every building. A schoolwide team",
+            "meets each month. The schoolwide goals hang in the hall, and every",
+            "schoolwide rule is read aloud in the first week of the year.",
+        ],
+        [
+            "Some schools write about school-wide aims and others about their plans.",
+            "Lunch duty is a school-wide task, and trips need two adults.",
+        ],
+        [
+            "The board pays for the training of all teachers. It also pays for the school-",
+            "wide survey in May, for a school-wide feast and for the prizes.",
+        ],
+    ]
+    path = tmp_path / "both.pdf"
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792))
+    for lines in pages:
+        canvas.setFont("Times-Roman", 11)
+        for i, line in enumerate(lines):
+            canvas.drawString(72, 700 - 13 * i, line)
+        canvas.showPage()
+    canvas.save()
+    text = " ".join(doctwill.load(path).content.split())
+    assert "about school-wide aims and others" in text
+    assert "Lunch duty is a school-wide task" in text
+    assert "It also pays for the schoolwide survey in May, for a school-wide feast" in text
+
+
+def test_words_divided_beside_a_large_title_are_joined(tmp_path):
+    """The title of the next column is as high as three lines, and longer than each of them."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(tmp_path / "title.pdf"), pagesize=(842, 595), invariant=1
+    )
+    canvas.setFont("Times-Bold", 34)
+    canvas.drawString(260, 466, "Slow decay of all solids in cold water")
+    canvas.setFont("Times-Roman", 10)
+    lines = [
+        "The vessel is filled at noon",
+        "and closed by hand. A lamp",
+        "shows that the solid decompo-",
+        "ses, and that the gases propor-",
+        "tional to its weight leave the",
+        "vessel by the upper pipe.",
+    ]
+    for i, line in enumerate(lines):
+        canvas.drawString(72, 512 - 11 * i, line)
+        canvas.drawString(
+            260, 440 - 11 * i, "Each of the solids stands in a vessel of its own, and a lamp shows the hour."
+        )
+    canvas.save()
+    text = " ".join(doctwill.load(tmp_path / "title.pdf").content.split())
+    assert "the solid decomposes, and that the gases proportional to its weight" in text
+
+
 def test_two_words_that_share_their_end_keep_the_first_hyphen(tmp_path):
     """The pair inside a line proves it, whatever a slip has written elsewhere."""
     doc = page(
@@ -330,6 +387,70 @@ def test_a_title_in_capitals_and_a_part_of_a_longer_word(tmp_path):
     text = page(tmp_path / "longer.pdf", lines).content
     assert "the meta-analysis of all" in text, text
     assert "the state-of-the-art pumps" in text, text
+
+
+PROSE = [
+    "The vessel is filled at noon and closed by",
+    "hand. A lamp shows that the lid is shut, and",
+    "the pump then starts to run by itself. In the",
+    "first hour the solid falls apart, and all that",
+    "is left of it stays at the bottom. The two men",
+    "write down what they see, hour after hour,",
+    "and in the evening they clean the vessel.",
+    "Nobody opens the upper pipe before that.",
+]
+
+
+def sheets(path, *pages):
+    """Pages of columns, each with its place at the left and its lines."""
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(
+        str(path), pagesize=(612, 792), invariant=1
+    )
+    for columns in pages:
+        canvas.setFont("Times-Roman", 11)
+        for x, lines in columns:
+            for i, line in enumerate(lines):
+                canvas.drawString(x, 700 - 13 * i, line)
+        canvas.showPage()
+    canvas.save()
+    doc = doctwill.load(path)
+    raw = doc.content.encode()
+    texts = [raw[b["start"] : b["end"]].decode() for b in doc.blocks]
+    assert all(t and t == t.strip() for t in texts), texts
+    return " ".join(doc.content.split())
+
+
+@pytest.mark.parametrize("turn", [False, True])
+def test_a_word_divided_at_the_foot_of_a_column_or_a_page(tmp_path, turn):
+    """The next column begins with its second part. The file has the word in one piece elsewhere."""
+    first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
+    second = ["sition gases again and close the book.", *PROSE]
+    pages = [[(72, first)], [(72, second)]] if turn else [[(72, first), (330, second)]]
+    out = sheets(tmp_path / "foot.pdf", *pages)
+    assert "they weigh the decomposition gases again and close the book." in out, out
+
+
+def test_a_compound_divided_at_the_foot_of_a_column(tmp_path):
+    first = ["The long-range order of the solid is lost.", *PROSE, "On the next day they look for the long-"]
+    second = ["range order again and close the book.", *PROSE]
+    out = sheets(tmp_path / "compound.pdf", [(72, first), (330, second)])
+    assert "they look for the long-range order again" in out, out
+
+
+def test_a_column_that_goes_on_with_another_word_keeps_it(tmp_path):
+    """The next column can begin with a text of its own, and the word goes on somewhere else."""
+    first = ["The decomposition of the solid needs heat.", *PROSE, "On the next day they weigh the decompo-"]
+    second = ["the gases again, and they close the book.", *PROSE]
+    out = sheets(tmp_path / "other.pdf", [(72, first), (330, second)])
+    assert "they weigh the decompo- the gases again" in out, out
+
+
+def test_a_second_part_that_is_no_word_belongs_to_the_word_on_the_page_before(tmp_path):
+    first = [*PROSE, "On the next day they weigh the decompo-"]
+    out = sheets(
+        tmp_path / "page.pdf", [(72, first)], [(72, ["sition gases again and close the book.", *PROSE])]
+    )
+    assert "they weigh the decomposition gases again" in out, out
 
 
 def bold(path, lines, top=700, lead=13, size=11):

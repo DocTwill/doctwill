@@ -169,7 +169,12 @@ fn unless_blank(out: String, text: &str) -> Cow<'_, str> {
 fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Written) -> String {
     let mut out = String::new();
     let mut first = true;
+    // The lines before it are read.
+    let mut next = 0;
     for (i, (line, role)) in lines.iter().zip(roles).enumerate() {
+        if i < next {
+            continue;
+        }
         let end = out.len();
         if !first {
             out.push('\n');
@@ -198,7 +203,20 @@ fn read(lines: &[&str], roles: &[Role], table: bool, keep: Keep, written: Writte
             }
             Role::Other => {
                 out.truncate(start);
-                inline(&mut out, line, &[]);
+                // Marked text can go on behind a line break of its paragraph.
+                let goes_on = |at: &usize| {
+                    let below = lines.get(at + 1).filter(|below| !below.starts_with('<'));
+                    lines[*at].ends_with("  ") && below.is_some() && roles[at + 1] == Role::Other
+                };
+                let more = match line.contains("**") {
+                    true => (i..lines.len()).take_while(goes_on).count(),
+                    false => 0,
+                };
+                next = i + 1 + more;
+                match more {
+                    0 => inline(&mut out, line, &[]),
+                    _ => inline(&mut out, &lines[i..next].join("\n"), &[]),
+                }
                 true
             }
         };
@@ -653,6 +671,8 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
         bytes[at..].iter().take_while(same).count()
     };
     let mut open: Option<(usize, usize)> = None;
+    // The star of italic text that is open. It stays.
+    let mut italic: Option<usize> = None;
     // Everything before `done` is written. A pending opening mark holds back the rest.
     let mut done = 0;
     let mut at = 0;
@@ -684,7 +704,25 @@ fn marked(out: &mut String, text: &str, escapes: &[(&str, &str)]) {
                         done = end;
                         open = None;
                     }
-                    _ if size == 1 => {}
+                    // `*one, **two***` and `***one,** two*`.
+                    Some((from, n))
+                        if ((n, size) == (3, 2) || (n, size) == (2, 3) && italic.is_some())
+                            && closes(before, after)
+                            && text[from + n..at].contains(char::is_alphanumeric) =>
+                    {
+                        unescape(out, &text[done..from + n - 2], escapes);
+                        unescape(out, &text[from + n..at], escapes);
+                        done = at + 2;
+                        open = None;
+                        italic = (n == 3).then_some(from);
+                    }
+                    _ if size == 1 => {
+                        italic = match italic {
+                            Some(_) if closes(before, after) => None,
+                            None if opens(before, after) => Some(at),
+                            open => open,
+                        };
+                    }
                     _ => open = (size < 4 && opens(before, after)).then_some((at, size)),
                 }
                 at = end;

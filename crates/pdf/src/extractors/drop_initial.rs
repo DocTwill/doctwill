@@ -1,4 +1,5 @@
-//! A dropped initial belongs to the first line running alongside it.
+//! A dropped initial belongs to the first line running alongside it, and one that
+//! stands on that line has the size of its words.
 //! In particular, that line is not a superscript of the large letter.
 //! The page's character geometry stays as drawn. Only the reading-order
 //! span is aligned with the body before script and layout detection.
@@ -7,6 +8,13 @@ use crate::layout::TextSpan;
 // A bounded number of whole-page probes, even if every glyph is a
 // separate large initial. The ordinary case needs one quick pass.
 const MAX_PROBES: usize = 32;
+/// How far the text beside an initial can reach under it, in sizes of its letters: the first words are
+/// often set right at its edge, or a little closer to it.
+const REACH: f32 = 0.25;
+/// How far two runs on one line can stand from each other, in sizes of the letters.
+const LEVEL: f32 = 0.1;
+/// The height of a capital, in sizes of its letters.
+const CAPITAL: f32 = 0.7;
 
 fn upright(s: &TextSpan) -> bool {
     s.wmode == 0
@@ -20,10 +28,25 @@ fn upright(s: &TextSpan) -> bool {
         && s.bbox.y.is_finite()
 }
 
+/// Whether a text can go on with the word that an initial begins. The first words of an article are
+/// often set in capitals.
+fn goes_on(text: &str) -> bool {
+    let word = text.split(char::is_whitespace).next().unwrap_or(text);
+    word.starts_with(char::is_lowercase)
+        || word.starts_with(char::is_uppercase) && !word.contains(char::is_lowercase)
+}
+
+/// Whether nothing in the tags parts an initial from a line. They can give each a piece of its own,
+/// but not only one of the two.
+fn together(cap: &TextSpan, line: &TextSpan) -> bool {
+    line.mcid_scope == cap.mcid_scope && line.mcid.is_some() == cap.mcid.is_some()
+}
+
 /// A drop cap may be drawn before the rest of the page or after the
 /// paragraph, so use the uppermost indented baseline in its height.
 fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
     let edge = cap.bbox.x + cap.bbox.width;
+    let beside = |s: &TextSpan| s.bbox.x >= edge - REACH * s.font_size;
     let top = cap.bbox.y + cap.font_size;
     if !edge.is_finite() || !top.is_finite() {
         return None;
@@ -31,10 +54,10 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
     let mut upper: Option<usize> = None;
     let mut y = cap.bbox.y;
     for (i, s) in spans.iter().enumerate() {
-        if s.bbox.y <= cap.bbox.y
+        if s.bbox.y <= cap.bbox.y + LEVEL * s.font_size
             || s.bbox.y < y
             || s.bbox.y + s.font_size > top
-            || s.bbox.x < edge
+            || !beside(s)
             || s.bbox.x - edge > s.font_size
             || (s.bbox.y == y && upper.is_some_and(|k| spans[k].bbox.x <= s.bbox.x))
             || !upright(s)
@@ -46,9 +69,11 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
         upper = Some(i);
         y = s.bbox.y;
     }
-    let i = upper?;
+    let Some(i) = upper else {
+        return raised(cap, spans).filter(|&i| beside(&spans[i]));
+    };
     let line = &spans[i];
-    if line.mcid != cap.mcid || !line.text.starts_with(char::is_lowercase) {
+    if !together(cap, line) || !goes_on(&line.text) {
         return None;
     }
     // Require a second indented line, with distinct body ems.
@@ -57,14 +82,14 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
     let mut second = None;
     for s in spans {
         if std::ptr::eq(cap, s)
-            || s.bbox.y < cap.bbox.y
+            || s.bbox.y < cap.bbox.y - LEVEL * s.font_size
             || s.bbox.y > y
             || s.mcid_scope != cap.mcid_scope
             || !upright(s)
         {
             continue;
         }
-        if s.bbox.x < edge
+        if !beside(s)
             && s.bbox.x + s.bbox.width > cap.bbox.x
             && s.text.chars().any(char::is_alphanumeric)
         {
@@ -72,7 +97,7 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
         }
         if s.bbox.y + s.font_size <= y
             && s.font_size == line.font_size
-            && s.bbox.x >= edge
+            && beside(s)
             && s.bbox.x - edge <= s.font_size
             && s.text.starts_with(char::is_alphabetic)
         {
@@ -82,7 +107,32 @@ fn first(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
     // The initial drops from this first line. Room for a whole extra
     // line above it suggests a display letter beside a block of text.
     let leading = y - second?;
-    (top - y - line.font_size < leading).then_some(i)
+    let above = CAPITAL * (cap.font_size - line.font_size) - (y - cap.bbox.y);
+    (above < leading).then_some(i)
+}
+
+/// An initial can also stand on its first line and reach above it. Then the second line begins below
+/// the letter.
+fn raised(cap: &TextSpan, spans: &[TextSpan]) -> Option<usize> {
+    let edge = cap.bbox.x + cap.bbox.width;
+    let alike = |s: &TextSpan| upright(s) && s.mcid_scope == cap.mcid_scope;
+    let i = spans.iter().position(|s| {
+        (s.bbox.y - cap.bbox.y).abs() <= LEVEL * s.font_size
+            && 2. * s.font_size <= cap.font_size
+            && (s.bbox.x - edge).abs() <= s.font_size
+            && s.text.starts_with(char::is_lowercase)
+            && together(cap, s)
+            && alike(s)
+    })?;
+    let size = spans[i].font_size;
+    let below = |s: &TextSpan| {
+        (0.8 * size..2.2 * size).contains(&(cap.bbox.y - s.bbox.y))
+            && s.font_size == size
+            && (s.bbox.x - cap.bbox.x).abs() < size
+            && s.text.starts_with(char::is_alphanumeric)
+            && alike(s)
+    };
+    spans.iter().any(below).then_some(i)
 }
 
 pub(super) fn place(spans: &mut [TextSpan]) {
@@ -205,6 +255,72 @@ mod tests {
             place(&mut page);
             assert_eq!(page[0].font_size, 30.);
             assert_eq!(page[0].bbox.y, 500.);
+        }
+    }
+
+    #[test]
+    fn the_text_can_begin_a_little_before_the_edge_of_the_initial() {
+        for (left, placed) in [(63.99, true), (62., true), (59., false)] {
+            let mut page = [
+                run("C", 40., 100., 32., 24.),
+                run("hina and", left, 115., 11., 6.),
+                run("the river", left, 99.99, 11., 6.),
+            ];
+            place(&mut page);
+            assert_eq!(page[0].bbox.y == 115., placed, "{left}");
+            assert_eq!(page[0].bbox.width == left - 40., placed, "{left}");
+        }
+    }
+
+    #[test]
+    fn an_initial_can_rise_above_its_line_and_begin_a_word_in_capitals() {
+        let below = run("the river", 64., 100., 11., 6.);
+        // A letter of three lines has room for one more above two of them.
+        for (size, text, placed) in [
+            (40., "hina and", true),
+            (56., "hina and", false),
+            (32., "HINA and", true),
+            (32., "Hina and", false),
+        ] {
+            let cap = run("C", 40., 100., size, 24.);
+            let mut page = [cap, run(text, 64., 115., 11., 6.), below.clone()];
+            place(&mut page);
+            assert_eq!(page[0].bbox.y == 115., placed, "{size} {text}");
+        }
+    }
+
+    #[test]
+    fn the_tags_can_give_an_initial_a_piece_of_its_own() {
+        for (own, placed) in [(Some(4), true), (None, false)] {
+            let mut page = [
+                run("C", 40., 100., 32., 24.),
+                run("hina and", 64., 115., 11., 6.),
+                run("the river", 64., 100., 11., 6.),
+            ];
+            (page[0].mcid, page[1].mcid, page[2].mcid) = (own, Some(5), Some(6));
+            place(&mut page);
+            assert_eq!(page[0].bbox.y == 115., placed);
+            assert_eq!(page[0].mcid, own);
+        }
+    }
+
+    #[test]
+    fn an_initial_on_its_first_line_has_the_size_of_the_text() {
+        let cap = run("J", 40., 115., 32., 16.);
+        let line = run("uan and", 56., 115.2, 11., 6.);
+        let below = run("the river", 40., 102., 11., 6.);
+        let mut page = [cap.clone(), line.clone(), below.clone()];
+        place(&mut page);
+        assert_eq!((page[0].bbox.y, page[0].font_size), (115.2, 11.));
+        // A letter that stands alone, one before another word and one beside a text keep their size.
+        for others in [
+            vec![line.clone()],
+            vec![run(" and", 56., 115., 11., 6.), below.clone()],
+            vec![line, run("the river", 56., 102., 11., 6.)],
+        ] {
+            let mut page = [vec![cap.clone()], others].concat();
+            place(&mut page);
+            assert_eq!(page[0].font_size, 32.);
         }
     }
 

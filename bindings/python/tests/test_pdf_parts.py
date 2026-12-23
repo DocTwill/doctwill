@@ -128,6 +128,14 @@ def test_the_names_of_parts_in_lists_and_sentences_are_no_headings(tmp_path):
     assert headings(page_of(tmp_path / "lists.pdf", parts, center=False)) == []
 
 
+def test_the_list_below_the_name_of_the_annexes_is_no_heading(tmp_path):
+    items = ["A. RULES OF THE HARBOUR", "B. LETTERS OF THE CAPTAINS", "C. DUES OF THE BOATS"]
+    parts = [TEXT, [("ANNEXES", "")], *([(item, "")] for item in items), TEXT]
+    assert headings(page_of(tmp_path / "list.pdf", parts, center=False)) == ["ANNEXES"]
+    parts = [TEXT, [("ANNEXES", "")], [(items[0], "")], TEXT]
+    assert headings(page_of(tmp_path / "one.pdf", parts, center=False)) == ["ANNEXES", items[0]]
+
+
 def test_a_part_above_every_page_is_its_running_head(tmp_path):
     path = page_of(tmp_path / "running.pdf", [TEXT] * 60, footer="Chapter 4")
     assert "# Chapter 4" not in doctwill.load(path).content
@@ -313,3 +321,50 @@ def test_a_part_is_no_value_and_no_item(tmp_path):
     ]
     path = page_of(tmp_path / "items.pdf", parts, center=False)
     assert headings(path) == ["1 artikla", "2. artikla"]
+
+
+def test_small_letters_refer_to_a_part(tmp_path):
+    """Below the name of a schedule stands the section that it belongs to."""
+    parts = [[("Schedule 1 Dictionary", "bold")], [("section 6", "")], TEXT, [("art. 5", "")], TEXT]
+    found = headings(page_of(tmp_path / "reference.pdf", parts))
+    assert not {"section 6", "art. 5"} & set(found)
+
+
+ACT = "HARBOUR REGULATION (TOWN) 2026/787"
+SUBJECT = "on the sale of boats and nets by the office of the harbour"
+
+
+def act(*parts):
+    """The parts of a title in bold type above the text of a law."""
+    return [*([(words, "bold")] for words in parts), [("THE COUNCIL OF THE TOWN,", "")], TEXT, TEXT]
+
+
+@pytest.mark.parametrize("date", ["of 8 April 2026", "(8 April 2026)", "2026. gada 3. julijs"])
+def test_the_first_line_of_the_title_of_an_act_is_a_heading(tmp_path, date):
+    path = page_of(tmp_path / "act.pdf", [*act(ACT, date, SUBJECT), [("Article 1", "")], TEXT])
+    assert levels(path) == [(ACT, 1), ("Article 1", 2)]
+    # The other parts of it stay in the text.
+    assert SUBJECT in doctwill.load(path).content
+
+
+def test_the_title_of_an_act_can_have_commas(tmp_path):
+    lines = [f"{ACT},", "annettu 8 huhtikuuta 2026,", SUBJECT]
+    path = page_of(tmp_path / "commas.pdf", [*act(*lines), [("Article 1", "")], TEXT])
+    assert levels(path) == [(f"{ACT},", 1), ("Article 1", 2)]
+    # "Dear Sir," begins a letter.
+    path = page_of(tmp_path / "letter.pdf", act("DEAR CAPTAINS,"), center=False)
+    assert headings(path) == []
+
+
+@pytest.mark.parametrize(
+    ("parts", "center"),
+    [
+        ((ACT, "of 8 April 2026", SUBJECT), False),
+        (("OFFICE OF THE HARBOUR", "info@harbour.example"), True),
+        (("NETS AND ROPES", "44 boats", "7 nets"), True),
+        ((ACT, *["on the sale of boats"[: 20 - i] for i in range(7)]), True),
+    ],
+    ids=["left", "address", "counts", "poster"],
+)
+def test_other_bold_lines_above_each_other_begin_no_title(tmp_path, parts, center):
+    assert headings(page_of(tmp_path / "lines.pdf", act(*parts), center=center)) == []

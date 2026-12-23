@@ -163,6 +163,19 @@ def test_the_article_above_comes_before_the_one_below(tmp_path):
     assert order([TITLE], *above, [second], *below) in key(text), text
 
 
+def test_columns_that_were_painted_through_two_articles(tmp_path):
+    """Each column was painted at once, with its part of the article above and its part of the one below."""
+    texts, size = prose(3, 18, 48, 8), 8
+    above, below = [text[:24] for text in texts], [text[24:] for text in texts]
+    second = "A second report on the harbour of the town"
+    content = t(60, 60, TITLE, 18) + t(60, 390, second, 18)
+    for turn in range(3):
+        for part, top in ((above, 90), (below, 420)):
+            content += beside([part[turn] if c == turn else [] for c in range(3)], 18, top=top, size=size)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order([TITLE], *above, [second], *below) in key(text), text
+
+
 def test_two_lines_that_share_no_column_are_no_table(tmp_path):
     """The fields of a table stand below each other. Of these two lines only the first ones do."""
     text = prose(1, 0, 30)[0]
@@ -189,6 +202,17 @@ def test_the_title_of_a_text_below_the_columns_stays_with_it(tmp_path):
     content = t(60, 60, TITLE, 18) + beside([left, right], 18) + below
     found = doctwill.load(page(tmp_path / "a.pdf", content)).content
     assert order([TITLE], left, right, [title], text) in key(found), found
+
+
+@pytest.mark.parametrize("mixed", [False, True], ids=["in-turn", "mixed"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_a_headline_across_the_columns_ends_those_above_it(tmp_path, count, mixed):
+    texts, title = prose(count, 12, 44), "The harbour of the town opens again in spring"
+    above, below = [text[:18] for text in texts], [text[18:] for text in texts]
+    content = beside(above, 12, mixed=mixed) + t(60, 90 + 11 * 18 + 14, title, 16)
+    content += beside(below, 12, top=90 + 11 * 18 + 40, mixed=mixed)
+    text = doctwill.load(page(tmp_path / "a.pdf", content)).content
+    assert order(*above, [title], *below) in key(text), text
 
 
 @pytest.mark.parametrize("count", [2, 3])

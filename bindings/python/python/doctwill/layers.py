@@ -52,7 +52,7 @@ class LayeredRecord(TypedDict):
 class ChunkPacket(dict):
     """A doctwill.chunk.v1 dictionary. Its layers and search units are computed on demand."""
 
-    __slots__ = ("_headings", "_lettering", "_limit", "_tall", "_titled", "_units")
+    __slots__ = ("_headings", "_left", "_lettering", "_limit", "_tall", "_titled", "_units")
 
     def __init__(
         self,
@@ -75,6 +75,8 @@ class ChunkPacket(dict):
         self._units = units
         # Each line of a drawing's lettering and its index form, where the drawing writes in capitals.
         self._lettering = None
+        # While the packet is made: how many bytes of its budget its JSON leaves at least, where that is known.
+        self._left = None
 
     @property
     def layers(self) -> list[EmbeddingLayer]:
@@ -228,8 +230,8 @@ def _layers(packet: dict, excerpts: bool) -> list[EmbeddingLayer]:
         if span is not None:
             layer["span"] = span
             if excerpts:
-                tall = getattr(packet, "_tall", False)
-                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, tall=tall)
+                of = {"tall": getattr(packet, "_tall", False), "sheet": packet.get("kind") == "row"}
+                start, end, names = widen(packet["text"], span[0], span[1], names, measure=measure, **of)
                 stretch = packet["text"][start:end]
                 layer["excerpt"] = f"{names}\n{stretch}" if names else stretch
                 layer["lead"] = len(names) + 1 if names else 0

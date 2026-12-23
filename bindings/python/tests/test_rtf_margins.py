@@ -1,6 +1,7 @@
 """Headers and footers of RTF files."""
 
 import doctwill
+import pytest
 
 
 def load(body):
@@ -133,6 +134,34 @@ def test_each_section_has_the_names_above_its_pages():
         + "| Bergen | 2019 | 2021 | 14 |\n| Oslo | 2020 | 2022 | 31 |",
         "End",
     ]
+
+
+@pytest.mark.parametrize("end", [r"\sect\sectd ", r"{\pard\par}\sect\sectd ", r"\pard\par\sect\sectd "])
+@pytest.mark.parametrize("above", ["other names", "a line", "the same names", "the same names and title"])
+def test_a_section_begins_right_behind_a_row(end, above):
+    """The rows of both sections are one table only where the same header stands above both."""
+    title = lines("Table 1")
+    second = {
+        "other names": lines("Table 2") + table([("Yard", "City", "Boats", "Cars")]),
+        "a line": lines("Yards"),
+        "the same names": lines("Table 2") + table([NAMES]),
+        "the same names and title": title + table([NAMES]),
+    }[above]
+    doses = table(VALUES[:3]).removesuffix(r"\pard ")
+    yards = [("Y1", "Lund", "4", "7"), ("Y2", "Molde", "5", "9")]
+    doc = load(header(title, table([NAMES])) + doses + end + header(second) + table(yards) + lines("End"))
+    first, *more = doc.tables
+    assert first["headers"] == list(NAMES)
+    if above == "the same names and title" and end.startswith(r"\sect"):
+        assert first["rows"] == 6 and not more
+        return
+    assert first["rows"] == 4 and len(more) == 1
+    names = {"other names": ["Yard", "City", "Boats", "Cars"], "a line": list(yards[0])}.get(
+        above, list(NAMES)
+    )
+    assert (more[0]["headers"], more[0]["header_rows"]) == (names, [] if above == "a line" else [1])
+    assert more[0]["rows"] == (2 if above == "a line" else 3)
+    assert doc.content.count("Patient") == 1 + above.startswith("the same")
 
 
 def test_other_tables_above_the_page_stay_there():

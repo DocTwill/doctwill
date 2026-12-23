@@ -235,6 +235,11 @@ impl Printed {
         })
     }
 
+    /// Whether it is a part of this line.
+    pub fn within(&self, line: &Rect) -> bool {
+        holds(line, &self.rect)
+    }
+
     /// Both are the number at one place.
     pub fn stands(&self, other: &Self) -> bool {
         holds(&self.rect, &other.rect) || holds(&other.rect, &self.rect)

@@ -4,12 +4,14 @@
 //! A box in such a table has no words beside it. Without its column it says that something was
 //! ticked and not what. Two rows of boxes that stand below each other show the columns better than
 //! words can, which begin wherever they like.
-use super::{is_box, is_lone_box};
+use super::beside::letters;
+use super::{is_box, is_lone_box, EMPTY, TICKED};
+use crate::elements::PathContent;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
 use crate::structure::table_extractor::{Table, TableCell, TableRow};
 use crate::utils::safe_float_cmp;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// Words of a page that are looked at, at most.
@@ -24,6 +26,58 @@ const LEADING: f32 = 1.5;
 const BLANK: f32 = 0.6;
 /// The next row is not farther away, in letter sizes.
 const FAR: f32 = 8.0;
+
+/// Take the frames of the boxes to tick out of the lines that can rule a table. They cross each other like
+/// the lines of cells, and a box stood in a cell of its own and once more in that of the table around it.
+pub(crate) fn drop_frames(paths: &mut Vec<PathContent>, spans: &[TextSpan]) {
+    /// Boxes are looked up by squares of the page with sides of this length, in points.
+    const PLACE: f32 = 16.0;
+    /// Boxes in one such square, at most.
+    const CROWD: usize = 8;
+    /// How far the frame can reach beyond the box, in points.
+    const EDGE: f32 = 1.0;
+    let at = |x: f32| (x / PLACE).floor() as i32;
+    let mut boxes: HashMap<(i32, i32), Vec<Area>> = HashMap::new();
+    for run in spans
+        .iter()
+        .filter(|run| run.text.contains([EMPTY, TICKED]))
+    {
+        let edges = letters(run);
+        for (sign, edge) in run.text.chars().zip(edges.windows(2)) {
+            let wide = edge[1] - edge[0];
+            if !matches!(sign, EMPTY | TICKED) || !(0.0..PLACE * 2.0).contains(&wide) {
+                continue;
+            }
+            // The run tells the line that the box stands on, and a box reaches somewhat below or above it.
+            let (low, high) = (run.bbox.y - wide * 0.6, run.bbox.y + wide * 1.6);
+            let place = [edge[0] - EDGE, low, edge[1] + EDGE, high];
+            for column in at(place[0])..=at(place[2]) {
+                for row in at(low)..=at(high) {
+                    let near = boxes.entry((column, row)).or_default();
+                    if near.len() < CROWD {
+                        near.push(place);
+                    }
+                }
+            }
+        }
+    }
+    if boxes.is_empty() {
+        return;
+    }
+    paths.retain(|path| {
+        let b = &path.bbox;
+        // A box is as high as it is wide, and the side of a cell is longer.
+        let within = |&[left, low, right, high]: &Area| {
+            let over = b.x >= left && b.y >= low && b.right() <= right && b.y + b.height <= high;
+            over && b.height <= right - left
+        };
+        let near = boxes.get(&(at(b.x), at(b.y)));
+        !near.is_some_and(|near| near.iter().any(within))
+    });
+}
+
+/// Left, lower, right and upper edge of a place on the page.
+type Area = [f32; 4];
 
 /// The words on one line, from the left.
 struct Line {

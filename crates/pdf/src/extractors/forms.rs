@@ -7,6 +7,7 @@
 //! columns and tables.
 use crate::cache::MutexExt;
 use crate::document::PdfDocument;
+use crate::elements::PathContent;
 use crate::error::Error;
 use crate::geometry::Rect;
 use crate::layout::TextSpan;
@@ -20,6 +21,12 @@ use std::collections::HashMap;
 mod beside;
 mod grid;
 mod look;
+mod paint;
+mod printed;
+mod stacked;
+
+pub(crate) use grid::drop_frames;
+pub(crate) use paint::Space;
 
 type Dict = HashMap<String, Object>;
 
@@ -86,6 +93,11 @@ pub(crate) fn is_state(c: char) -> bool {
 /// gives one, and is no title.
 pub fn has_box(text: &str) -> bool {
     text.contains([TICKED, EMPTY])
+}
+
+/// Whether a line begins with a box to tick: it is an item to choose.
+pub fn begins_with_box(line: &str) -> bool {
+    line.trim_start().starts_with(is_state)
 }
 
 /// Whether a line has two labels of a form or more, each with a colon and with room behind it for what
@@ -185,6 +197,25 @@ fn join_typed(fields: &mut Vec<Field>, has_word: impl Fn(&Rect) -> bool) {
     });
 }
 
+/// Which of the boxes stand in their column so that no other one reaches into their height.
+fn apart(boxes: &[Rect]) -> Vec<bool> {
+    let column = |at: usize| (boxes[at].x / 6.0).round() as i32;
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| {
+        let below = safe_float_cmp(boxes[a].y, boxes[b].y);
+        column(a).cmp(&column(b)).then(below)
+    });
+    let mut apart = vec![true; boxes.len()];
+    for pair in order.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if column(a) == column(b) && boxes[b].y < boxes[a].y + boxes[a].height {
+            apart[a] = false;
+            apart[b] = false;
+        }
+    }
+    apart
+}
+
 /// Each line of a note goes into the line of the form beside it. Where two of them would meet in one,
 /// all of its lines stay where they are painted.
 fn part_lines(marks: &mut [Mark], line_of: impl Fn(&Mark) -> Option<f32>) {
@@ -242,6 +273,19 @@ pub(crate) fn take_outside(spans: &mut Vec<TextSpan>) -> [Vec<TextSpan>; 2] {
     let above = above.collect();
     let below = spans.extract_if(.., |s| outside(s) && s.bbox.y + s.bbox.height <= low);
     [above, below.collect()]
+}
+
+/// Where the words of a run begin, and these words. The box to tick before them is none of them: it
+/// says nothing about whether they are running text, a list or the cells of a table.
+pub(crate) fn words_of(run: &TextSpan) -> (f32, &str) {
+    let (left, text) = (run.bbox.left(), run.text.trim_start());
+    let words = text.strip_prefix(is_state).map(str::trim_start);
+    let Some(words) = words.filter(|words| !words.is_empty()) else {
+        return (left, text);
+    };
+    let known = run.char_widths.len() == run.text.chars().count();
+    let room = run.char_widths.iter().take(if known { 2 } else { 0 });
+    (left + room.sum::<f32>(), words)
 }
 
 /// Whether a word is a box to tick and nothing else.
@@ -330,6 +374,7 @@ impl PdfDocument {
     ) -> Vec<usize> {
         let mut fields = self.fields_at(page, |_| true);
         let typed = fields.iter().filter_map(|field| field.note).collect();
+        self.add_drawn_boxes(page, spans, &mut fields);
         if fields.is_empty() {
             return typed;
         }
@@ -337,6 +382,10 @@ impl PdfDocument {
         let named = self.tagged_fields(page);
         let mut beside = Beside::of(spans);
         join_typed(&mut fields, |between| beside.has_word(spans, between));
+        let is_button = |field: &&Field| matches!(field.shows, Shows::Button(_));
+        let buttons: Vec<Rect> = fields.iter().filter(is_button).map(|f| f.place).collect();
+        let mut stacked = beside.stacked(spans, &buttons).into_iter();
+        let mut free = apart(&buttons).into_iter();
         let mut marks = Vec::new();
         for Field {
             place,
@@ -352,10 +401,14 @@ impl PdfDocument {
                 Shows::Words(_) => Side::Field,
                 Shows::Caption(_) => Side::Alone,
             };
+            let apart = side == Side::Label && free.next().unwrap_or(false);
             let words = match shows {
                 Shows::Button(chosen) => {
-                    let sign = if chosen { TICKED } else { EMPTY };
-                    if beside.fill_box(spans, &place, sign) || beside.name_box(spans, &place, sign)
+                    let mut sign = if chosen { TICKED } else { EMPTY };
+                    let word = stacked.next().flatten();
+                    if beside.fill_box(spans, &place, &mut sign)
+                        || word.is_some_and(|word| beside.name_box(spans, &word, sign))
+                        || beside.name_box(spans, &place, sign)
                     {
                         continue;
                     }
@@ -384,6 +437,7 @@ impl PdfDocument {
                 side,
                 note,
                 room: None,
+                apart,
             });
         }
         if beside.make_room(spans, &mut marks) {
@@ -410,6 +464,46 @@ impl PdfDocument {
         insert(spans, runs);
         spans.retain(|run| !run.text.is_empty());
         typed
+    }
+
+    /// Add the boxes that the page itself draws to its fields. A field at the same place is the box.
+    fn add_drawn_boxes(&self, page: usize, spans: &[TextSpan], fields: &mut Vec<Field>) {
+        let (printed, signs) = (printed::printed_boxes(spans), self.unread_signs(page));
+        let find = |paths: &[PathContent], pictures: &[Rect]| {
+            let mut squares = printed::squares(paths, &printed, &signs);
+            let places: Vec<Rect> = squares.iter().map(|square| square.place).collect();
+            if places.len() > 1 {
+                let words = Beside::of(spans).stacked(spans, &places);
+                let named = squares.iter_mut().zip(words);
+                named.for_each(|(square, word)| square.named = word.is_some());
+            }
+            printed::see(&mut squares, pictures);
+            printed::boxes(squares, spans, paths)
+        };
+        let boxes = self.with_paths(page, |paths| {
+            let boxes = find(paths, &[]);
+            if boxes.is_empty() && printed.is_empty() {
+                return boxes;
+            }
+            // Few pages have boxes, and only for these it is asked what the list of paths leaves out.
+            let small = self.small_paints(page, printed::PICTURE);
+            let clear = printed::without(paths, &small.faint);
+            match (&clear, &small.pictures[..]) {
+                (None, []) => boxes,
+                (clear, pictures) => find(clear.as_deref().unwrap_or(paths), pictures),
+            }
+        });
+        for square in boxes.unwrap_or_default() {
+            let at = square.place.center();
+            if !fields.iter().any(|field| field.place.contains_point(&at)) {
+                fields.push(Field {
+                    place: square.place,
+                    content: None,
+                    shows: Shows::Button(square.marked),
+                    note: None,
+                });
+            }
+        }
     }
 
     /// Add the tables of boxes to tick that no line divides, where no other table was found.
@@ -457,7 +551,12 @@ impl PdfDocument {
         let text = text.filter(|text| !text.trim().is_empty());
         let same = text.as_ref().map(|text| take_value(&mut lines, text));
         // Whoever looks at the page reads the letters of the look, whatever the note says besides.
-        let other = same == Some(Match::Other);
+        let count = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+        let shown = || lines.iter().map(|line| count(&line.text)).sum::<usize>();
+        let withheld = match same {
+            Some(Match::Same) => text.as_ref().is_some_and(|text| count(text) > shown()),
+            _ => same == Some(Match::Other),
+        };
         let own = same.is_none_or(|same| same != Match::Unread);
         // Each line at its own place, like the printed ones around it.
         let words: Vec<_> = if own {
@@ -477,7 +576,7 @@ impl PdfDocument {
             Some((Rect::from_points(left, low, right, high), words))
         };
         let words = Vec::from_iter(words.into_iter().filter_map(placed));
-        *hidden += usize::from(other && !words.is_empty());
+        *hidden += usize::from(withheld && !words.is_empty());
         words
     }
 
@@ -521,22 +620,22 @@ impl PdfDocument {
             return Some((painted, false));
         };
         let letters = painted.chars().filter(|c| !c.is_whitespace()).count();
-        Some(match take_value(&mut lines, &text) {
-            Match::Unread => (text, true),
-            Match::Other => {
-                // What a stamp says besides is a remark on it.
-                let kind = note.get("Subtype").and_then(Object::as_name);
-                let typed = kind.is_some_and(|kind| kind.eq_ignore_ascii_case("freetext"));
-                *hidden += usize::from(typed);
-                (painted, false)
-            }
+        let (said, own, all) = match take_value(&mut lines, &text) {
+            Match::Unread => (text, true, true),
+            Match::Other => (painted, false, false),
             // The rest of the text did not fit.
             Match::Same => {
                 let mut ends = text.char_indices().filter(|(_, c)| !c.is_whitespace());
-                let end = ends.nth(letters).map_or(text.len(), |(next, _)| next);
-                (text[..end].trim_end().to_owned(), true)
+                let end = ends.nth(letters).map(|(next, _)| next);
+                let said = &text[..end.unwrap_or(text.len())];
+                (said.trim_end().to_owned(), true, end.is_none())
             }
-        })
+        };
+        // What a stamp says besides is a remark on it.
+        let kind = note.get("Subtype").and_then(Object::as_name);
+        let typed = kind.is_some_and(|kind| kind.eq_ignore_ascii_case("freetext"));
+        *hidden += usize::from(typed && !all);
+        Some((said, own))
     }
 
     /// Whether the look of a note shows its text, though no line of letters is read from it.
@@ -641,7 +740,7 @@ impl PdfDocument {
             }
             let stale = *stale.get_or_insert_with(|| self.looks_are_stale());
             Some(vec![Field {
-                shows: self.shows(page, widget, &place, stale, &mut looks)?,
+                shows: self.shows(page, widget, &place, stale, &mut looks, &mut hidden)?,
                 content: id.and_then(field_content),
                 place,
                 note: None,
@@ -712,7 +811,8 @@ impl PdfDocument {
         matches!(need, Some(Object::Boolean(true)))
     }
 
-    /// What a field shows. `looks` is what is left to read of the appearances of the page.
+    /// What a field shows. `looks` is what is left to read of the appearances, the long texts and the
+    /// lists of choices of the page.
     fn shows(
         &self,
         page: usize,
@@ -720,6 +820,7 @@ impl PdfDocument {
         place: &Rect,
         stale: bool,
         looks: &mut usize,
+        hidden: &mut usize,
     ) -> Option<Shows> {
         let entry = |key| self.resolve_inherited_field_object(widget, key);
         let kind = entry("FT");
@@ -735,12 +836,26 @@ impl PdfDocument {
                 let look = self.resolve_object(widget.get("MK")?).ok()?;
                 Self::name_or_text(&self.resolve_object(look.as_dict()?.get("CA")?).ok()?)
             })(),
-            Some("Ch") => self.extract_choice_display_text(widget),
+            Some("Ch") => self.extract_choice_display_text(widget, looks),
             Some("Sig") => None,
-            _ => entry("V").and_then(|value| Self::name_or_text(&value)),
+            _ => {
+                // Thousands of fields can share one long text.
+                let text = |value: &Object| {
+                    let length = value.as_string().map_or(0, <[u8]>::len);
+                    *looks = looks.checked_sub(length)?;
+                    Self::name_or_text(value)
+                };
+                self.at_field_entry(widget, "V", text).flatten()
+            }
         };
         let value = value.filter(|value| !value.trim().is_empty());
         let mut lines = self.painted_lines(page, widget, place, looks);
+        // A viewer paints the look that the file has, and this one says nothing of the value.
+        let given = value.is_some() && matches!(kind, Some("Tx" | "Ch"));
+        if given && lines.is_empty() && !stale && self.is_blank(page, widget, place, looks) {
+            *hidden += usize::from(*hidden < MAX_FIELDS);
+            return None;
+        }
         // The list of a choice shows entries that are not chosen, and a password no letters. The
         // letters of a word with a cell for each stand too far apart to be read as one.
         let own = field_flags::PASSWORD | field_flags::COMB;
@@ -780,9 +895,16 @@ impl PdfDocument {
 
     /// Whether a button has a look for each state. One look for all of them shows none.
     fn has_states(&self, button: &Dict) -> bool {
-        let entry = |dict: &Dict, key: &str| self.resolve_object(dict.get(key)?).ok();
-        let looks = entry(button, "AP").and_then(|looks| entry(looks.as_dict()?, "N"));
-        !matches!(looks, Some(Object::Stream { .. }))
+        let one = |looks: &Object| matches!(looks, Object::Stream { .. });
+        !self.at_looks(button, one).unwrap_or(false)
+    }
+
+    /// Look at the normal appearances of a field (ISO 32000-1, 12.5.5), of which it can have one for each
+    /// of many states.
+    fn at_looks<T>(&self, field: &Dict, look: impl FnOnce(&Object) -> T) -> Option<T> {
+        let looks = self.held(field.get("AP")?).ok()?;
+        let normal = self.held(looks.as_dict()?.get("N")?).ok()?;
+        Some(look(&normal))
     }
 
     /// Whether a viewer shows this check box or radio button as chosen.
@@ -803,25 +925,25 @@ impl PdfDocument {
         if state.is_empty() || state.eq_ignore_ascii_case("off") {
             return false;
         }
-        let looks = || read(read(button.get("AP")?)?.as_dict()?.get("N")?);
-        match looks() {
-            // Of a state without an appearance nothing is painted.
-            Some(Object::Dictionary(looks)) => looks
-                .get(&state)
-                .and_then(read)
-                .is_some_and(|look| matches!(look, Object::Stream { .. })),
-            _ => alone,
-        }
+        // Of a state without an appearance nothing is painted.
+        let painted = |looks: &Object| {
+            let own = matches!(looks, Object::Dictionary(_)).then(|| looks.as_dict()?.get(&state));
+            own.map(|look| {
+                look.and_then(|look| self.held(look).ok())
+                    .is_some_and(|look| matches!(*look, Object::Stream { .. }))
+            })
+        };
+        self.at_looks(button, painted).flatten().unwrap_or(alone)
     }
 
     /// Whether no other button belongs to the field of this one.
     fn has_one_widget(&self, button: &Dict) -> bool {
-        let field = button
-            .get("Parent")
-            .and_then(|field| self.resolve_object(field).ok());
-        let field = field.as_ref().and_then(Object::as_dict);
-        let kids = field.and_then(|field| self.resolve_object(field.get("Kids")?).ok());
-        kids.is_none_or(|kids| kids.as_array().is_none_or(|kids| kids.len() < 2))
+        let kids = || {
+            let field = self.held(button.get("Parent")?).ok()?;
+            let kids = self.held(field.as_dict()?.get("Kids")?).ok()?;
+            kids.as_array().map(Vec::len)
+        };
+        kids().is_none_or(|kids| kids < 2)
     }
 }
 
