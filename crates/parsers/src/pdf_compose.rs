@@ -1018,6 +1018,17 @@ fn body_size(looks: &BTreeMap<(i32, bool), usize>) -> f32 {
     (mode as f32 * 0.5).min(12.)
 }
 
+/// Whether most of the letters in the size of the text are those of a typewriter.
+fn typed_text(pieces: &[Piece], body: f32) -> bool {
+    let bits = pieces.iter().flat_map(|p| &p.bits);
+    let own = bits.filter(|b| (b.em * 2.).round() * 0.5 == body);
+    let (all, typed) = own.fold((0, 0), |(all, typed), b| {
+        let n = b.text.len();
+        (all + n, typed + if b.span.is_monospace { n } else { 0 })
+    });
+    2 * typed >= all
+}
+
 /// The size of the letters that more than half of the page has, and whether they are bold. Without such
 /// letters the size is none.
 fn letters_of_text(looks: &BTreeMap<(i32, bool), usize>) -> (f32, bool) {
@@ -1081,6 +1092,33 @@ fn overlaid(line: &Line) -> bool {
         let shared = w[0].x1.min(w[1].x1) - w[0].x0.max(w[1].x0);
         shared > 0.5 * (w[0].x1 - w[0].x0).min(w[1].x1 - w[1].x0)
     })
+}
+
+/// How much larger the letters of a typewriter are set to look as large as those of another type: their
+/// small letters are 0.43 of the size high, and those of Helvetica 0.52.
+const TYPED: f32 = 1.2;
+
+/// Whether most letters of a line are those of a typewriter. These are as wide as each other, which is
+/// not so in every font that claims it.
+fn typewritten(line: &Line) -> bool {
+    let one_width = |b: &Bit| {
+        let widths = b.span.text.chars().zip(&b.span.char_widths);
+        let widths = widths.filter(|(c, _)| c.is_alphanumeric()).map(|w| *w.1);
+        let (least, most) = widths.fold((f32::MAX, 0f32), |(a, b), w| (a.min(w), b.max(w)));
+        most - least < 0.05 * b.em
+    };
+    let (mut all, mut typed) = (0, 0);
+    // A run can have many pieces.
+    let mut last = (std::ptr::null(), false);
+    for b in line.pieces.iter().flat_map(|p| &p.bits) {
+        let span = std::ptr::from_ref(b.span);
+        if last.0 != span {
+            last = (span, b.span.is_monospace && one_width(b));
+        }
+        all += b.text.len();
+        typed += if last.1 { b.text.len() } else { 0 };
+    }
+    2 * typed > all
 }
 
 fn level(line: &Line, text: &str, body: f32) -> Option<u8> {
@@ -1158,6 +1196,8 @@ struct Composer<'c> {
     /// Headings that only their type makes ones, as the paragraphs that they are otherwise, and whether
     /// they are lines of the text.
     unknown: Vec<(usize, String, bool)>,
+    /// Whether the text of the page is in the letters of a typewriter.
+    typewriter: bool,
     /// The letters of what the first view shows outside of its programs, if it has some.
     prose: Option<String>,
     evidence: Evidence,
@@ -1824,8 +1864,12 @@ impl Composer<'_> {
             };
             alike && lines.len() > 1 && mostly_caseless(&plain) && !lines.windows(2).all(set)
         };
+        let body = match !self.typewriter && typewritten(&lines[0]) {
+            true => TYPED * self.body,
+            false => self.body,
+        };
         let level = known
-            .or_else(|| level(&lines[0], &plain, self.body).filter(|_| !amid()))
+            .or_else(|| level(&lines[0], &plain, body).filter(|_| !amid()))
             .filter(|_| !signed && !lines.iter().any(|l| l.entry) && !overlaid(&lines[0]));
         let own = known.is_none() && level.is_some() && own();
         let look = Look {
@@ -2459,13 +2503,14 @@ fn compose<'a>(
         }
     }
     let (uneven, looks) = (uneven(&pieces), amounts(&pieces));
+    let body = body_size(&looks);
     let page = gaps::Page::new(ctx.view.unwrap_or(""), ctx.pages, ctx.boxes);
     let mut composer = Composer {
         links: ctx.links,
         marks: ctx.marks,
         headings,
         listed: ctx.listed,
-        body: body_size(&looks),
+        body,
         text: letters_of_text(&looks),
         height: ctx.height,
         boxes: ctx.boxes,
@@ -2481,6 +2526,7 @@ fn compose<'a>(
         looks: HashMap::new(),
         typed: Vec::new(),
         unknown: Vec::new(),
+        typewriter: typed_text(&pieces, body),
         prose: ctx.view.and_then(|view| beside_code(view, &pieces)),
         evidence: Evidence::default(),
     };
@@ -5690,7 +5736,7 @@ The door stays open until the last boat is in.";
     fn a_text_in_the_type_of_a_typewriter_is_no_program() {
         // The first view puts it into a program for its type alone.
         let typed = [
-            "Inspection of the scales",
+            "Inspection of the scales II",
             "Nominal value up to",
             "one pound of salt",
         ];
@@ -5714,21 +5760,43 @@ The door stays open until the last boat is in.";
         for span in &mut spans[1..4] {
             (span.is_monospace, span.font_size, span.bbox.height) = (true, 14., 14.);
         }
+        // Its number is in other letters.
+        let (words, number) = typed[0].split_at(25);
+        let line = [run(words, 72., 660., 6., 1), run(number, 222., 660., 6., 1)];
+        for (i, mut span) in line.into_iter().enumerate() {
+            (span.is_monospace, span.font_size, span.bbox.height) = (i == 0, 14., 14.);
+            spans.insert(1 + i, span);
+        }
+        spans.remove(3);
         let view = format!(
             "{}\n\n```\n{}\n```\n\n{}",
             lines[0].0,
             typed.join(" "),
             lines[4].0
         );
-        let read = beside(&spans, Some(&view));
-        // Its letters look larger than those of the text and make no headings.
-        assert!(
-            !read
-                .iter()
-                .any(|part| part.contains("```") || part.starts_with('#')),
-            "{read:?}"
-        );
-        assert!(read.len() > 2);
+        // The letters of the typewriter are larger than those of the text and make no headings, also if the
+        // first view has no program.
+        for view in [view.clone(), view.replace("```\n", "")] {
+            let read = beside(&spans, Some(&view));
+            let marked = |part: &String| part.contains("```") || part.starts_with('#');
+            assert!(!read.iter().any(marked), "{read:?}");
+            assert!(read.len() > 2);
+        }
+        // The letters of a title are larger by more.
+        let view = view.replace("```\n", "");
+        let titled = |span: TextSpan| {
+            let mut spans = spans.clone();
+            spans[1] = span;
+            beside(&spans, Some(&view))[1].starts_with('#')
+        };
+        let mut large = spans[1].clone();
+        (large.font_size, large.bbox.height) = (20., 20.);
+        assert!(titled(large));
+        // A font can claim one width for letters that have many.
+        let mut other = spans[1].clone();
+        let widths = other.text.char_indices();
+        other.char_widths = widths.map(|(i, _)| 5. + (i % 3) as f32).collect();
+        assert!(titled(other));
     }
 
     #[test]
