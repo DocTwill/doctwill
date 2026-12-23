@@ -581,6 +581,10 @@ impl<'a> Printed<'a> {
                 cells.filter(|(_, words)| !words.is_empty()).collect()
             })
             .collect();
+        // A form can have a table of nothing but dots to write on.
+        if cells.iter().all(Vec::is_empty) {
+            return false;
+        }
         let placed = lines.rows(&cells);
         let columns = columns(lines, &placed, rows, merges, &wide);
         // The next row that stands on the page, for each one.
@@ -1079,6 +1083,15 @@ mod tests {
         let (mut table, mut merges) = (rows(table), merges.to_vec());
         Printed::of(spans).part(&mut table, &mut merges);
         (table.swap_remove(row), merges.len())
+    }
+
+    #[test]
+    fn a_table_of_nothing_but_dots_stays_as_it_is() {
+        let dots = ["..... .....", "* *", ". . . ."];
+        let line = |(n, text): (usize, &&str)| run(text, 72., 700. - 14. * n as f32);
+        let spans: Vec<TextSpan> = dots.iter().enumerate().map(line).collect();
+        let table: [&[&str]; 3] = [&[dots[0], ""], &[dots[1], ""], &["", dots[2]]];
+        assert_eq!(part(&spans, &table, &[], 0).0, [dots[0], ""]);
     }
 
     /// Three names with two amounts each that end below each other, on the lines from 700 down.
