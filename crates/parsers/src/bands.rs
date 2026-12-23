@@ -11,7 +11,7 @@
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
 use calamine::Dimensions;
-use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, invalid};
+use doctwill_core::{Builder, Error, Limits, Merge, Result, Source, TableCell, invalid};
 use doctwill_renderers::Grid;
 use std::{
     cmp::Reverse,
@@ -2283,7 +2283,7 @@ pub(super) struct Writer<'a> {
 pub(super) type Shown = (u32, String, Option<String>);
 
 /// Adds the stored values to the cells of the table that was written last. Both are in the order
-/// of reading.
+/// of reading, and nearly every cell has a value: the next one is not looked for far away.
 fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
     let table = out.doc.tables.last_mut();
     let Some(cells) = table.and_then(|table| table.cells.as_mut()) else {
@@ -2291,7 +2291,8 @@ fn store(out: &mut Builder, values: Vec<(usize, usize, String)>) {
     };
     let mut at = 0;
     for (row, column, value) in values {
-        at += cells[at..].partition_point(|cell| (cell.row, cell.column) < (row, column));
+        let before = |cell: &&TableCell| (cell.row, cell.column) < (row, column);
+        at += cells[at..].iter().take_while(before).count();
         if let Some(cell) = cells.get_mut(at)
             && (cell.row, cell.column) == (row, column)
         {
