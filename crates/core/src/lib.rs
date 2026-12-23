@@ -300,11 +300,36 @@ impl std::str::FromStr for TableStyle {
         }
     }
 }
+/// How the text of a document has the formulas of a PDF. Tables and the names of their columns hold
+/// them as text in any case.
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Math {
+    /// As text, with `<sub>` and `<sup>`.
+    #[default]
+    Text,
+    /// As LaTeX between dollar signs where the reader is sure of a formula, and as text elsewhere.
+    Latex,
+}
+impl std::str::FromStr for Math {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "text" => Ok(Self::Text),
+            "latex" => Ok(Self::Latex),
+            _ => Err(Error::Option(format!(
+                "math must be 'text' or 'latex', not {s:?}"
+            ))),
+        }
+    }
+}
 /// Document reader options. All flags default to false.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Options {
     /// Rendering for tables such as merged grids. Defaults to [TableStyle::MinimalHtml].
     pub table_style: TableStyle,
+    /// How the formulas of a PDF are written. Defaults to [Math::Text].
+    pub math: Math,
     /// Bounds on the work of reading a file. See [Limits] for defaults.
     pub limits: Limits,
     /// CSV separator, detected by default. Use an ASCII byte other than NUL, CR, LF or

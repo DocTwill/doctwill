@@ -240,6 +240,8 @@ def _packets(doc, graph, size, kinds=None, meta=None):
     cost.token_ends = token_ends
     # JSON records are counted line by line with the same measure, so that one keeps the document's lines.
     cost.lines = tokens
+    # A document with formulas as LaTeX: no passage ends within one.
+    cost.formulas = "math" in meta
     # The title takes the first line of an index text, so each passage leaves room for it.
     # A page heading belongs to one report page. Joining adjacent pages,
     # model entries or expressions would also give them a shared citation.
@@ -450,6 +452,7 @@ def _one(
     limits=None,
     extract_images=False,
     readings=None,
+    math="text",
 ):
     path = Path(name)
     # The content decides the format, the name only helps: the same routing as load().
@@ -458,6 +461,7 @@ def _one(
     reader_name = path if keep else Path(path.parent, f"{path.stem or 'document'}.{fmt}")
     notices = [notice] if notice else []
     options = {
+        "math": math,
         "include_table_cells": fmt != "pbix",
         "include_formulas": True,
         "image_references": fmt == "pdf" and not extract_images,
@@ -581,6 +585,7 @@ def ingest(
     include_macro_source: bool = False,
     extract_images: bool = False,
     readings: dict[str, str | dict] | None = None,
+    math: Literal["text", "latex"] = "text",
     limits: Mapping[str, int] | None = None,
 ) -> Iterator[IngestedDocument]:
     """Yield one IngestedDocument per input, in order.
@@ -593,6 +598,9 @@ def ingest(
     include_macro_source adds the VBA source of macro workbooks with its line
     numbers, behind the description of each macro. Source code can hold
     passwords, server names and paths, so it is off by default.
+
+    math="latex" writes the formulas of a PDF as LaTeX between dollar signs
+    where the reader is sure of them. By default they are the text of the page.
 
     OCR and video readings are off by default. The optional recording limits
     are per document (600 seconds, 32 calls). Collections use 1 to 64 workers,
@@ -625,6 +633,7 @@ def ingest(
                 include_macro_source=include_macro_source,
                 extract_images=extract_images,
                 readings=readings,
+                math=math,
                 **limits,
             ),
             workers,

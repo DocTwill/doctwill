@@ -34,6 +34,8 @@ The input can be a path, bytes, a binary file, a directory, a ZIP, TAR, TGZ or T
 
 For macro workbooks, `include_macro_source=True` adds the VBA source of each macro behind its description. It is off by default because [source code can hold secrets](industry.md#the-source-code-of-macros).
 
+`math="latex"` writes the [formulas of a PDF](formulas.md) as LaTeX in the passages, where the reader is sure of them.
+
 `limits` changes the [reading limits](loaders.md#loader-options) by their names, for example `limits={"max_blocks": 3_000_000}`.
 
 `extract_images=True` gives [the pictures of each document](ocr.md#pictures-without-ocr) in `doc.images`, for a reader of your own. A passage names those that stand in it in `packet["images"]`. `readings={id: text}` puts what you have read in them into the passages.

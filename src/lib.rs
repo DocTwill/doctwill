@@ -16,8 +16,9 @@ pub use doctwill_core::scripts::{
     released as released_signs, typed_of as typed_scripts, typed_signs, typed_title,
 };
 pub use doctwill_core::{
-    AgentView, Block, Document, Error, Format, Kind, Limits, Merge, Metadata, Options, ParentCell,
-    Picture, PicturePlace, ReadStatus, Reading, Result, Sent, Source, Table, TableCell, TableStyle,
+    AgentView, Block, Document, Error, Format, Kind, Limits, Math, Merge, Metadata, Options,
+    ParentCell, Picture, PicturePlace, ReadStatus, Reading, Result, Sent, Source, Table, TableCell,
+    TableStyle,
 };
 #[doc(hidden)]
 pub use doctwill_core::{

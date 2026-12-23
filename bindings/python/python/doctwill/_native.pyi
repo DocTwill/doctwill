@@ -1,7 +1,7 @@
 import os
 from collections.abc import Callable, Iterator
 from os import PathLike
-from typing import IO, Any, TypeAlias
+from typing import IO, Any, Literal, TypeAlias
 
 def _video_sample(data: bytes, query: dict[str, Any]) -> dict[str, Any]: ...
 def count_tokens(text: str) -> int: ...
@@ -208,6 +208,7 @@ class Loader:
         timeout: int = 60,
         encoding: str | None = None,
         table_style: str = "minimal_html",
+        math: Literal["text", "latex"] = "text",
     ) -> None: ...
     def load(self, path: str | PathLike[str]) -> Document: ...
     def to_png(

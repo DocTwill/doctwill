@@ -15,7 +15,7 @@ use super::{
 };
 use bytes::Bytes;
 use doctwill_core::letters::{Letter, Tally};
-use doctwill_core::{Builder, Error, Kind, Limits, Result, Source, invalid, quietly};
+use doctwill_core::{Builder, Error, Kind, Limits, Math, Result, Source, invalid, quietly};
 use doctwill_pdf::{
     PdfDocument, QuickMap, Traces,
     elements::PathContent,
@@ -1026,6 +1026,7 @@ struct View<'p> {
     /// The text comes without Markdown inference.
     plain: bool,
     raised: Option<std::sync::Arc<doctwill_pdf::extractors::raised::Scripts>>,
+    formulas: Vec<doctwill_pdf::formulas::Part>,
     /// The reading of the page, and the lines in its margins, if they were found ahead.
     ahead: Option<Ahead>,
     heads: Option<Furniture>,
@@ -1074,7 +1075,7 @@ impl<'p> View<'p> {
         ruled: bool,
         cells: usize,
         whole: Option<Whole>,
-        pictures: bool,
+        (pictures, math): (bool, Math),
     ) -> Result<Self> {
         let declared = pdf.page_media_box(i).map_err(invalid)?;
         let media = declared.unwrap_or(PdfDocument::LETTER);
@@ -1157,6 +1158,10 @@ impl<'p> View<'p> {
             settled: None,
             plain,
             raised,
+            formulas: match math {
+                Math::Text => Vec::new(),
+                _ => quietly(|| pdf.formulas_in_text(i)).unwrap_or_default(),
+            },
             ahead,
             heads,
             around,
@@ -1911,7 +1916,8 @@ pub fn parse(out: &mut Builder, bytes: Bytes, session: &mut Session) -> Result<(
         turns: &document.turns,
     });
     let pictures = session.media() || session.options.image_references || estimate;
-    let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, pictures);
+    let asked = (pictures, session.options.math);
+    let view = |i: usize| View::of(pdf, i, ruled, cells, ahead, asked);
     let in_turn = Mutex::new(InTurn::default());
     // A page that OCR reads whole needs no more than the first question.
     let all = !session.ocr();
@@ -1967,6 +1973,7 @@ fn write<'p>(
     let mut raised = super::pdf_raised::Raised::default();
     let mut linked = super::pdf_linked::Linked::default();
     let mut signs = super::pdf_marks::Signs::default();
+    let mut formulas = super::pdf_formulas::Formulas::default();
     let mut titles = super::pdf_titles::Titles::default();
     titles.look_for(&pdf.bookmarks(super::pdf_titles::MAX_TITLES));
     let mut recovered = Vec::new();
@@ -2045,12 +2052,14 @@ fn write<'p>(
             settled,
             plain,
             raised: runs,
+            formulas: math,
             ahead,
             heads,
             around: ready,
             pictures: handles,
         } = view(i)?;
         raised.read(page, runs);
+        formulas.read(page, math);
         let turned = sides.get(&i).into_iter().flatten();
         let turned = turned.map(|side| side.text.as_str());
         let slanting = slanted.iter().map(|(_, line)| line.as_str());
@@ -2392,7 +2401,7 @@ fn write<'p>(
                 };
                 let around = loose::Around::of(&regions, &texts, beside);
                 // The first view of such a page is empty. It is asked for only where it can be better.
-                let other = || View::of(pdf, i, false, cell_limit, None, false);
+                let other = || View::of(pdf, i, false, cell_limit, None, (false, Math::Text));
                 if around.loses()
                     && let Ok(other) = other()
                     && !other.plain
@@ -2792,6 +2801,11 @@ fn write<'p>(
     }
     linked.mark(&mut out.doc, out.limits.max_output_bytes);
     signs.finish(&mut out.doc, &converted, out.limits.max_output_bytes);
+    formulas.finish(
+        &mut out.doc,
+        session.options.math,
+        out.limits.max_output_bytes,
+    );
     Ok(())
 }
 
@@ -3329,7 +3343,8 @@ mod tests {
         let entries = "/Resources<</Font<</F 3 0 R>>>>".to_owned();
         let pdf = pages(&[(entries, text)], &[font]);
         let notes = links::Annotations::of(&pdf);
-        let View { spans, text, .. } = View::of(&pdf, 0, true, 1000, None, false).unwrap();
+        let View { spans, text, .. } =
+            View::of(&pdf, 0, true, 1000, None, (false, Math::Text)).unwrap();
         assert!(text.contains("thewinter"), "{text}");
         // The view puts the end of a sentence at the foot of the page.
         assert!(text.contains(page[3]), "{text}");
@@ -3356,7 +3371,11 @@ mod tests {
     fn the_pictures_of_a_page_are_found_by_the_thread_that_reads_it() {
         let picture = "q 40 0 0 30 100 200 cm BI /W 1/H 1/CS/G/BPC 8 ID x EI Q";
         let pdf = super::super::pdf_update::sample::pages(&[(String::new(), picture.into())], &[]);
-        let view = |asked| View::of(&pdf, 0, true, 1000, None, asked).unwrap().pictures;
+        let view = |asked| {
+            View::of(&pdf, 0, true, 1000, None, (asked, Math::Text))
+                .unwrap()
+                .pictures
+        };
         assert!(view(false).is_none());
         let found = view(true).unwrap().unwrap();
         assert_eq!(found.len(), 1);
@@ -3402,7 +3421,7 @@ mod tests {
             edges: &edges,
             turns: &turns,
         };
-        let view = |i, whole| View::of(&pdf, i, true, 1000, whole, false).unwrap();
+        let view = |i, whole| View::of(&pdf, i, true, 1000, whole, (false, Math::Text)).unwrap();
         assert!(view(0, None).ahead.is_none());
         let View {
             spans,
@@ -3471,7 +3490,7 @@ mod tests {
             edges: &edges,
             turns: &turns,
         };
-        let view = View::of(&pdf, 0, true, 1000, Some(whole), false).unwrap();
+        let view = View::of(&pdf, 0, true, 1000, Some(whole), (false, Math::Text)).unwrap();
         let reading = view.ahead.unwrap().reading;
         let letters = |text: &str| text.replace(|c: char| !c.is_alphanumeric(), "");
         let want = letters(&columns.concat().concat());
@@ -3502,7 +3521,7 @@ mod tests {
             turns: &turns,
         };
         let found = |i, ruled, whole| {
-            let view = View::of(&pdf, i, ruled, 1000, whole, false).unwrap();
+            let view = View::of(&pdf, i, ruled, 1000, whole, (false, Math::Text)).unwrap();
             view.heads.is_some()
         };
         assert_eq!(
