@@ -318,13 +318,18 @@ fn lines<'a, 'b>(rows: &'b [Row<'a>]) -> Vec<Line<'a, 'b>> {
     out
 }
 
+/// The pieces that raised numbers and formulas make of a line, at most.
+const PIECES: usize = 128;
+
 /// Adds the pieces of a line. If they go on right where the line before ends, they are a part of it, as
 /// a raised number is in the letters of the text and as the words behind it are.
 fn put<'a, 'b>(out: &mut Vec<Line<'a, 'b>>, pieces: Vec<&'b Piece<'a>>) {
     let line = Line::new(pieces);
     let goes_on = |a: &mut Line| {
         let em = a.em.max(line.em);
-        (a.y - line.y).abs() < 0.65 * em && (-0.3 * em..em).contains(&(line.x0 - a.x1))
+        a.pieces.len() < PIECES
+            && (a.y - line.y).abs() < 0.65 * em
+            && (-0.3 * em..em).contains(&(line.x0 - a.x1))
     };
     let Some(before) = out.pop_if(goes_on) else {
         return out.push(line);
@@ -2867,6 +2872,26 @@ pub(super) mod tests {
             beside(&spans, Some(&deep))[2],
             "- from the shop and the workshop"
         );
+    }
+
+    #[test]
+    fn a_line_does_not_grow_without_end() {
+        // Each word stands a little higher or lower than the one before it.
+        let words: Vec<_> = (0..=PIECES)
+            .map(|i| {
+                let y = 700. + 5. * (i % 2) as f32;
+                vec![run("ice", 72. + 18. * i as f32, y, 5., i)]
+            })
+            .collect();
+        let pieces: Vec<Piece> = (words.iter())
+            .flat_map(|word| paint::pieces(word).unwrap())
+            .collect();
+        let lines = |count: usize| {
+            let mut out = Vec::new();
+            (pieces[..count].iter()).for_each(|piece| put(&mut out, vec![piece]));
+            out.len()
+        };
+        assert_eq!([PIECES, PIECES + 1].map(lines), [1, 2]);
     }
 
     #[test]

@@ -45,6 +45,8 @@ const SIGN: usize = 4;
 const REACH: usize = 400;
 /// The lines that go on in other letters where these say nothing about the end of a title.
 const JUMPS: usize = 3;
+/// The words of a justified line that stand as far apart as columns do. No page has room for more.
+const APART: usize = 32;
 /// The middle dots of Japanese and Korean. Inside a name none of them may stand at the beginning of
 /// a line, so there it is the sign of an item.
 pub(super) const DOTS: [char; 3] = ['・', '･', 'ㆍ'];
@@ -1045,7 +1047,8 @@ fn spread(lines: &[Line], places: &mut [Option<Place>]) {
         rows.push(row);
         rest = next;
     }
-    for (i, words) in rows.iter().enumerate().filter(|(_, words)| words.len() > 1) {
+    let few = |(_, words): &(usize, &&[Line])| (2..=APART).contains(&words.len());
+    for (i, words) in rows.iter().enumerate().filter(few) {
         let ends = |row: &[Line]| (row[0].x0, row[row.len() - 1].x1);
         let ((left, right), em) = (ends(words), words[0].em);
         let gaps = words.windows(2).map(|w| w[1].x0 - w[0].x1);
@@ -1239,28 +1242,36 @@ fn columns(lines: &[Line], parted: Vec<usize>, places: &mut [Option<Place>]) {
 mod tests {
     use super::*;
 
+    /// Whether the second word of the second of three rows goes on in its line.
+    fn goes_on_beside(rows: [&[(&str, f32, f32)]; 3]) -> bool {
+        let mut lines = Vec::new();
+        for (row, words) in rows.into_iter().enumerate() {
+            for &(text, x0, x1) in words {
+                let y = 500. - 12. * row as f32;
+                let run = Run::new(text, (x0, x1), y, 10., false, |_, _| 0.);
+                lines.push(Line::of(lines.len(), &run));
+            }
+        }
+        let mut places = vec![None; lines.len()];
+        columns(&lines, Vec::new(), &mut places);
+        spread(&lines, &mut places);
+        places[rows[0].len() + 1].is_some_and(|place| place.on)
+    }
+
+    #[test]
+    fn a_line_has_room_for_few_words_that_stand_far_apart() {
+        for (count, on) in [(8, true), (APART, true), (APART + 1, false)] {
+            let place = |i: usize| 60. + 65. * i as f32;
+            let words: Vec<_> = (0..count)
+                .map(|i| ("asked", place(i), place(i) + 30.))
+                .collect();
+            let text = [("the miller asked them all", 60., place(count - 1) + 30.)];
+            assert_eq!(goes_on_beside([&text, &words, &text]), on, "{count}");
+        }
+    }
+
     #[test]
     fn the_words_of_a_justified_line_have_text_above_or_below_their_gap() {
-        let goes_on = |rows: [&[(&str, f32, f32)]; 3]| {
-            let mut lines = Vec::new();
-            for (row, words) in rows.into_iter().enumerate() {
-                for &(text, x0, x1) in words {
-                    let run = Run::new(
-                        text,
-                        (x0, x1),
-                        500. - 12. * row as f32,
-                        10.,
-                        false,
-                        |_, _| 0.,
-                    );
-                    lines.push(Line::of(lines.len(), &run));
-                }
-            }
-            let mut places = vec![None; lines.len()];
-            columns(&lines, Vec::new(), &mut places);
-            spread(&lines, &mut places);
-            places[rows[0].len() + 1].is_some_and(|place| place.on)
-        };
         let words = [("neighbours", 60., 110.), ("asked", 510., 540.)];
         let above = [(
             "the miller had heard the ice break in the night and all of his",
@@ -1272,7 +1283,7 @@ mod tests {
             60.,
             540.,
         )];
-        assert!(goes_on([&above, &words, &below]));
+        assert!(goes_on_beside([&above, &words, &below]));
         // The key words of a paper beside its summary.
         let row = |key, text| [(key, 60., 142.), (text, 176., 540.)];
         let above = row(
@@ -1287,7 +1298,7 @@ mod tests {
             "fracture fixation",
             "insertion of two wires. The ends of these wires are bent",
         );
-        assert!(!goes_on([&above, &words, &below]));
+        assert!(!goes_on_beside([&above, &words, &below]));
     }
 
     #[test]
