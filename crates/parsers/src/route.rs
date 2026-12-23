@@ -416,7 +416,7 @@ fn signature(data: &[u8], named: Option<Format>) -> Content {
         return Content::Archive("TAR");
     }
     // Readers accept a header after up to 1,024 bytes of other data.
-    if head.windows(5).any(|w| w == b"%PDF-") {
+    if memchr::memmem::find(head, b"%PDF-").is_some() {
         return Content::Proven(Pdf);
     }
     // Short or offset signatures cannot displace an archive, a PDF
@@ -974,7 +974,8 @@ fn looks_like_text(sample: &[u8]) -> bool {
 /// UTF-16 without a byte order mark: most ASCII characters leave one byte of a pair zero.
 fn utf16_without_mark(sample: &[u8]) -> Option<&'static Encoding> {
     let pairs = sample.len() / 2;
-    if pairs < 8 {
+    // Most texts have no zero at all.
+    if pairs < 8 || memchr::memchr(0, sample).is_none() {
         return None;
     }
     let zero = |parity: usize| {

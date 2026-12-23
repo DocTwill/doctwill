@@ -225,7 +225,7 @@ fn ending(path: &Path) -> String {
 }
 
 /// Resource limits for one document or batch. Byte limits use binary units.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Limits {
     /// Bytes in a single input, including an archive passed as input. Default 64 MiB.
     pub max_input_bytes: usize,

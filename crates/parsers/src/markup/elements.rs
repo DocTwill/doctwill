@@ -13,6 +13,7 @@ use htmd::{
     Element, HtmlToMarkdownBuilder,
     element_handler::{Context, HandlerResult, Handlers},
 };
+use std::borrow::Cow;
 
 type Dom<'a> = htmd::node::Node<'a>;
 
@@ -292,13 +293,13 @@ fn definition(handlers: &dyn Handlers, el: &Element) -> Option<HandlerResult> {
 
 /// Where a link leads, unless only a script or this page knows.
 pub(super) fn target(href: &str) -> Option<String> {
-    let href: String = href
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
-        .collect();
+    // The data of a picture can be written over many lines.
+    let mut href = Cow::Borrowed(href.trim());
+    if memchr::memchr3(b'\n', b'\r', b'\t', href.as_bytes()).is_some() {
+        href = href.replace(['\n', '\r', '\t'], "").into();
+    }
     let scheme = href.split(':').next().unwrap_or_default();
-    if matches!(href.as_str(), "" | "#")
+    if matches!(&*href, "" | "#")
         || ["javascript", "data", "vbscript"]
             .iter()
             .any(|name| scheme.trim().eq_ignore_ascii_case(name))

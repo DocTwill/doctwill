@@ -190,8 +190,66 @@ fn cell_pictures(node: &Node, found: &Written, slots: &mut String) {
     }
 }
 
-/// One converter for a document, or for every HTML value inside of one.
-pub(super) struct Reader {
+/// The readers of pages that no document needs at the moment. To make one takes as long as to read a
+/// short page.
+static IDLE: Mutex<Vec<Kit>> = Mutex::new(Vec::new());
+
+/// More threads than that rarely read pages at the same time.
+const MOST_IDLE: usize = 8;
+
+/// Reads the pages of one document: the document itself, or every HTML value inside of one. It keeps
+/// nothing of a page, and what it needs goes on to the next document.
+pub(super) struct Reader(Option<Kit>);
+
+impl Reader {
+    pub(super) fn new(limits: Limits) -> Self {
+        let kit = IDLE.try_lock().ok().and_then(|mut idle| {
+            let at = idle.iter().rposition(|kit| kit.limits == limits)?;
+            Some(idle.swap_remove(at))
+        });
+        Self(Some(kit.unwrap_or_else(|| Kit::build(limits, None))))
+    }
+
+    /// With OCR: the pictures written into the page are read where they stand.
+    pub(super) fn reading(limits: Limits) -> Self {
+        Self(Some(Kit::build(limits, Some(Written::default()))))
+    }
+
+    /// Convert one document or fragment. `left` is the number of table cells
+    /// the whole document may still hold.
+    pub(super) fn read(
+        &self,
+        text: &str,
+        limits: Limits,
+        left: &mut usize,
+        links: Option<&mut citations::Html>,
+    ) -> Result<Page> {
+        let kit = self.0.as_ref().ok_or_else(|| invalid("pages"))?;
+        kit.read(text, limits, left, links)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let Some(kit) = self.0.take().filter(|kit| kit.written.is_none()) else {
+            return;
+        };
+        // A page that stopped at a limit leaves its tables. After a panic nothing is sure.
+        match kit.tables.lock() {
+            Ok(mut tables) if !std::thread::panicking() => *tables = (0, Vec::new()),
+            _ => return,
+        }
+        if let Ok(mut idle) = IDLE.try_lock() {
+            if idle.len() == MOST_IDLE {
+                idle.remove(0);
+            }
+            idle.push(kit);
+        }
+    }
+}
+
+/// A converter with the places where it leaves what it finds.
+struct Kit {
     converter: HtmlToMarkdown,
     limits: Limits,
     tables: Arc<Mutex<Tables>>,
@@ -201,16 +259,7 @@ pub(super) struct Reader {
     written: Option<Written>,
 }
 
-impl Reader {
-    pub(super) fn new(limits: Limits) -> Self {
-        Self::build(limits, None)
-    }
-
-    /// With OCR: the pictures written into the page are read where they stand.
-    pub(super) fn reading(limits: Limits) -> Self {
-        Self::build(limits, Some(Written::default()))
-    }
-
+impl Kit {
     fn build(limits: Limits, written: Option<Written>) -> Self {
         let tables = Arc::new(Mutex::new((0, Vec::new())));
         let pictures = Arc::new(AtomicUsize::new(0));
@@ -224,9 +273,7 @@ impl Reader {
         }
     }
 
-    /// Convert one document or fragment. `left` is the number of table cells
-    /// the whole document may still hold.
-    pub(super) fn read(
+    fn read(
         &self,
         text: &str,
         limits: Limits,
@@ -1238,4 +1285,46 @@ pub(crate) fn html_reading(
         links.finish(out);
     }
     Ok(shows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(page: &str, limits: Limits) -> Result<doctwill_core::Document> {
+        let path = std::path::Path::new("a.html");
+        let mut out = Builder::new(path, Format::Html, page.as_bytes(), limits)?;
+        html(&mut out, page)?;
+        Ok(out.doc)
+    }
+
+    #[test]
+    fn a_reader_takes_nothing_from_one_document_to_the_next() {
+        let limits = Limits::default();
+        let few = Limits {
+            max_cells: 3,
+            ..limits
+        };
+        let table = "<p>One</p><table><tr><th>a<th>b<tr><td>1<td>2</table><img src=a.png alt=Pump>";
+        let fresh = |page: &str, limits| {
+            // More pages at once than there are idle readers.
+            let busy: Vec<Reader> = (0..=MOST_IDLE).map(|_| Reader::new(limits)).collect();
+            let told = read(page, limits).map(|doc| doc.content);
+            drop(busy);
+            told
+        };
+        let first = fresh(table, limits).unwrap();
+        assert!(first.contains("Pump"), "{first}");
+        for _ in 0..3 {
+            assert_eq!(read(table, limits).unwrap().content, first);
+            // The table does not fit, and what was read of it goes.
+            assert!(read(&format!("{table}{table}"), few).is_err());
+            assert_eq!(
+                read("<p>Two</p>", few).unwrap().content,
+                fresh("<p>Two</p>", few).unwrap()
+            );
+        }
+        let idle = IDLE.lock().unwrap();
+        assert!(!idle.is_empty() && idle.len() <= MOST_IDLE);
+    }
 }
