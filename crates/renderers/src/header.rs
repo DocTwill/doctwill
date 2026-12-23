@@ -4,6 +4,7 @@
 //! cells show has to tell: a name is a text, or a year or date above numbers.
 use crate::Looks;
 use doctwill_core::{Merge, Shown, is_currency};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -415,6 +416,7 @@ impl Header {
                 }
             }
         };
+        let rows = lines.reached(rows);
         let filled: Vec<_> = (rows.clone().filter(|&row| !lines.cells[row].is_empty()))
             .map(|row| row + 1)
             .collect();
@@ -923,6 +925,36 @@ impl<'a> Lines<'a> {
             true => rows,
             false => 0..0,
         }
+    }
+
+    /// The rows of the names and those that most of the last names reach down to. The other names go on
+    /// there, as `Name of` above `the ship` does: above values a name ends in its own row. Half of the
+    /// names are enough if they end together. Labels at both sides of a grid reach down beside its values.
+    fn reached(&self, mut rows: Range<usize>) -> Range<usize> {
+        while let Some(last) = rows.clone().next_back() {
+            let line = &self.cells[last];
+            let ends = line.iter().map(|name| name.bottom);
+            let tall: Vec<_> = ends.filter(|&end| end > last).collect();
+            let Some(&end) = tall.iter().min() else { break };
+            if tall.len() < 2 || end - rows.start >= DEPTH || end + 1 >= self.cells.len() {
+                break;
+            }
+            let value = |cell: &Cell| {
+                let group = over(line, cell.column).is_some_and(Cell::spans);
+                cell.kind == Shown::Number && !group
+            };
+            let mut below = (last + 1..=end).flat_map(|row| self.own(row));
+            let enough = match (tall.len() * 2).cmp(&line.len()) {
+                Ordering::Less => false,
+                Ordering::Equal => tall.iter().all(|&other| other == end) && !below.any(value),
+                Ordering::Greater => true,
+            };
+            if !enough {
+                break;
+            }
+            rows.end = end + 1;
+        }
+        rows
     }
 
     /// Whether something sets the rows of the header apart from the rows below them. The first row of

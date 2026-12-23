@@ -610,6 +610,33 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
             ["Page", "Speed / m/s", "Damping / by length / 900", "Damping / by length / 1500"],
             [1, 2, 3],
         ),
+        # The other names go on beside those that reach down.
+        (
+            [["No. of", ("Ship", 1, 2), ("Length", 1, 2), "Owner and", ("Crew", 1, 2)], ["the list", "harbour"]]
+            + [[f"{n}", f"Boat {n}", f"{n}7.5", f"Town of Hook {n}", f"{n + 3}"] for n in range(1, 7)],
+            ["No. of / the list", "Ship", "Length", "Owner and / harbour", "Crew"],
+            [1, 2],
+        ),
+        (
+            [[("Name", 1, 2), ("Trip", 2, 1), ("Hours", 1, 2), ("Crew", 1, 2)], ["from", "to"]]
+            + [[f"Boat {n}", f"{n} May", f"{n + 2} May", f"{n}8", f"{n + 3}"] for n in range(1, 7)],
+            ["Name", "Trip / from", "Trip / to", "Hours", "Crew"],
+            [1, 2],
+        ),
+        (
+            [["Canton", ("People", 1, 2), ("Homes", 1, 2), ("Homes by number of people", 3, 1)], ["", "1", "2", "3"]]
+            + [[f"Town {n}", f"{n}7,833", f"{n},420", f"{n}86", f"{n}10", f"{n}39"] for n in range(1, 7)],
+            ["Canton", "People", "Homes", *(f"Homes by number of people / {n}" for n in (1, 2, 3))],
+            [1, 2],
+        ),
+        # Fewer than half of them reach down, beside the first of the values.
+        (
+            [[("Region", 1, 3), ("Year", 1, 3), "Ship", "Harbour", "Owner"]]
+            + [[f"Boat {n}", f"Hook {n}", f"Town {n}"] for n in range(1, 3)]
+            + [["South", "2024", f"Raft {n}", f"Quay {n}", f"Firm {n}"] for n in range(1, 6)],
+            ["Region", "Year", "Ship", "Harbour", "Owner"],
+            [1],
+        ),
         # Each record says in its first row how it is divided.
         (
             [["Site", "Shops", "Doors"]]
@@ -1085,6 +1112,12 @@ CHANCES = "Many people at the harbour know the boats and would like to learn how
             [[("Shutter", 1, 9), "", "60 pictures", "50 pictures", ("Iris", 1, 6), "", ""]]
             + [[f"1{n:X}", f"1/{20 - n}000", f"1/{20 - n}00", f"{n}", f"F{14 - n}"] for n in range(8, 13)]
             + [[f"0{n:X}", f"1/{n}00", f"1/{n}0"] for n in (12, 11, 10)],
+            [1],
+        ),
+        (
+            [[("Depth", 1, 6), "North", "South", ("Width", 1, 6)]]
+            + [[f"{n}2", f"{n}8"] for n in range(1, 6)]
+            + [[f"Hook {n}", f"{n}30", f"{n}41", f"{n}9"] for n in range(1, 6)],
             [1],
         ),
         # A single text goes on from the page before.
