@@ -141,11 +141,29 @@ pub fn without_forms(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// One look at the bytes tells of nearly all texts that they have none of these signs. Tables have
-/// thousands of short ones.
+/// Whether a text has a sign that [`clear`] looks at. One look at the bytes tells of nearly all texts
+/// that they have none. Tables have thousands of short ones.
 #[inline]
-fn may_have(text: &str) -> bool {
-    !text.is_ascii() && holds_one(text.as_bytes())
+pub fn may_have(text: &str) -> bool {
+    !is_ascii(text.as_bytes()) && holds_one(text.as_bytes())
+}
+
+/// Names of fields and cells of tables have few letters: eight at a time and the last eight, some of
+/// them twice.
+#[inline]
+fn is_ascii(bytes: &[u8]) -> bool {
+    let Some(last) = bytes.last_chunk::<8>() else {
+        return bytes.iter().fold(0, |all, byte| all | byte) < 0x80;
+    };
+    if bytes.len() > 64 {
+        return bytes.is_ascii();
+    }
+    let word = |bytes: &[u8; 8]| u64::from_le_bytes(*bytes);
+    let (words, _) = bytes.as_chunks::<8>();
+    let all = words
+        .iter()
+        .fold(word(last), |all, eight| all | word(eight));
+    all & 0x8080_8080_8080_8080 == 0
 }
 
 fn holds_one(bytes: &[u8]) -> bool {
@@ -252,7 +270,7 @@ impl Document {
         let mut again = 0;
         let texts = self.unescaped.values_mut().chain(&mut self.warnings);
         again += texts.map(clear_in).sum::<usize>();
-        again += self.cad.as_mut().map_or(0, clear_json);
+        again += self.clear_drawing();
         for table in &mut self.tables {
             again += table.headers.iter_mut().map(clear_in).sum::<usize>();
             for cell in table.cells.iter_mut().flatten() {
@@ -271,6 +289,20 @@ impl Document {
             0 => again,
             _ => count,
         }
+    }
+
+    /// The model of a drawing has ten times as many values as all that is told about it.
+    fn clear_drawing(&mut self) -> usize {
+        let Some(cad) = &mut self.cad else {
+            return 0;
+        };
+        let native = cad.get_mut("native").filter(|_| self.plain_model);
+        let native = native.map(Value::take);
+        let count = clear_json(cad);
+        if let Some(native) = native {
+            cad["native"] = native;
+        }
+        count
     }
 }
 
@@ -373,6 +405,21 @@ mod tests {
         assert_eq!(cleared("a\u{fe0f}é\u{fe01}ж\u{fe02}"), "aéж");
         assert_eq!(without_forms("葛\u{e0100}城市"), "葛城市");
         assert!(matches!(without_forms("葛城市 🏴"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_sign_is_found_at_every_place_of_a_short_text() {
+        for length in 0..90 {
+            let plain = "a".repeat(length);
+            assert!(!may_have(&plain) && is_ascii(plain.as_bytes()));
+            for at in 0..=length {
+                for (sign, found) in [("\u{206a}", true), ("\u{e0041}", true), ("é", false)] {
+                    let text = format!("{}{sign}{}", &plain[..at], &plain[at..]);
+                    assert!(!is_ascii(text.as_bytes()), "{length} {at}");
+                    assert_eq!(may_have(&text), found, "{length} {at}");
+                }
+            }
+        }
     }
 
     #[test]
