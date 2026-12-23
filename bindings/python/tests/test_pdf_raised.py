@@ -310,6 +310,24 @@ def test_the_end_of_a_sentence_in_large_type_is_no_heading(tmp_path, mark):
     assert content.startswith(f"members of the community.{mark}\n"), content
 
 
+@pytest.mark.parametrize(
+    ("price", "words"),
+    [
+        ([(b"$", 16, 9), (b"49", 27, 0), (b".99", 16, 9)], "$49"),
+        ([(b"94,-", 30, 0), (b" $", 12, 0)], "94,- $"),
+    ],
+)
+def test_a_price_keeps_its_small_sign_of_money(tmp_path, price, words):
+    """On a poster the sign is much smaller than the number, and no word stands beside them."""
+    text = read(
+        tmp_path,
+        runs(72, 700, body(b"Brushes for the carpet")),
+        runs(72, 660, *price),
+        runs(72, 620, body(b"In stores of the town from the first of May")),
+    )
+    assert words in text.replace("*", ""), text
+
+
 def test_letters_that_the_page_also_shows_on_the_line_stay_plain(tmp_path):
     raised = [body(b"we saw 10"), up(b"3"), body(b" cells")]
     text = read(tmp_path, runs(72, 700, *raised), runs(72, 660, body(b"we saw 103 cells")))

@@ -3320,6 +3320,23 @@ fn in_formula(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     })
 }
 
+/// Whether a sign of money is much smaller than the number that it touches, as in the prices of a
+/// poster, where it often stands higher as well. The amounts of a table and their signs have one size.
+fn of_price(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
+    let sign = &sorted[idx].span;
+    let near = [idx.checked_sub(1), Some(idx + 1)].into_iter().flatten();
+    near.filter_map(|at| sorted.get(at)).any(|number| {
+        let number = &number.span;
+        let em = number.font_size;
+        let gap = (sign.bbox.x - number.bbox.right()).max(number.bbox.x - sign.bbox.right());
+        sign.font_size < 0.8 * em
+            && number.rotation_degrees == 0.0
+            && number.text.contains(|c: char| c.is_ascii_digit())
+            && (-0.1 * em..em).contains(&(sign.bbox.y - number.bbox.y))
+            && gap.abs() <= VALUE_REACH * sign.font_size
+    })
+}
+
 /// Whether the signs of a span belong to the text: a sign that stands on a line
 /// with a word is read with it. An ornament stands alone on its line, or is
 /// part of a drawn row of the same sign, or stands on both sides of a page
@@ -3365,6 +3382,9 @@ fn sign_beside_word(sorted: &[&OrderedTextSpan], idx: usize) -> bool {
     // money also head a column of amounts, and stand at its sum. Their loss there is
     // what calls for the reading of the page that keeps the rows of a table.
     if text.chars().all(|c| "$€£¥%".contains(c)) {
+        if of_price(sorted, idx) {
+            return true;
+        }
         let number = [-1, 1].into_iter().any(|step| {
             beside(sorted, sign, idx, step).is_some_and(|n| {
                 let run = &sorted[n].span;
