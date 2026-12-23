@@ -164,7 +164,7 @@ pub(super) fn cut(row: &mut Row) {
 
 /// Whether half of the fields behind the first one of a row are values, and at least one is. The
 /// sign before an item of a list is no field, so that a date in each item makes no values of them.
-fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
+pub(super) fn figures<T: AsRef<str>>(row: impl Iterator<Item = T>) -> bool {
     let sign = |f: &T| {
         let text = f.as_ref().trim();
         !text.is_empty() && !text.contains(char::is_alphanumeric)
@@ -236,7 +236,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
 
 /// Whether the only values of a table are whole numbers that never fall from a row to the next one,
 /// as those of pages, of formulas and of items do.
-fn counts(rows: &[Vec<String>]) -> bool {
+pub(super) fn counts(rows: &[Vec<String>]) -> bool {
     let mut last = 0;
     rows.iter().all(|row| {
         let mut values = row.iter().skip(1).filter(|f| !f.is_empty() && value(f));
@@ -267,12 +267,6 @@ fn holds(rows: &[Vec<String>]) -> bool {
         && !counts(rows)
         && with.len() >= without.len()
         && (named * 2 >= with.len() || without.into_iter().chain(with).any(names))
-}
-
-/// The tables of values among the parts of a page.
-pub(super) fn tables(parts: Vec<Part>) -> Vec<Part> {
-    let holds = |p: &Part| matches!(&p.body, Body::Table(rows, _) if holds(rows));
-    parts.into_iter().filter(holds).collect()
 }
 
 /// The tables of values in a view.
@@ -321,7 +315,7 @@ fn plain(field: &str) -> String {
 }
 
 /// The words of a text as it is displayed: runs of letters and digits.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let shown = displayed(text);
     let words = shown.split(|c: char| !c.is_alphanumeric());
     words
@@ -393,7 +387,7 @@ impl<'a> Reading<'a> {
 }
 
 /// A table in the lines of a view.
-fn pipes(rows: &[Vec<String>]) -> String {
+pub(super) fn pipes(rows: &[Vec<String>]) -> String {
     let mut out = String::new();
     for (n, row) in rows.iter().enumerate() {
         for field in row {
@@ -466,12 +460,12 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
-/// A view with tables in the place of the lines that hold their words, and the shapes of these
-/// tables.
+/// A view with tables of values in the place of the lines that hold their words, and the shapes of
+/// these tables.
 pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
-    if tables.is_empty() {
-        return None;
-    }
+    let values = |p: &&Part| matches!(&p.body, Body::Table(rows, _) if holds(rows));
+    let mut tables = tables.iter().filter(values).peekable();
+    tables.peek()?;
     let mut code = false;
     let lines = view.lines().map(|text| {
         let line = text.trim_start();
@@ -496,15 +490,21 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         shapes.push(shape(rows, merges));
         found.push((range, pipes(rows)));
     }
+    let lines: Vec<_> = reading.lines.iter().map(|line| line.text).collect();
+    Some((replaced(&lines, found)?, shapes))
+}
+
+/// The lines of a view with these tables in the place of some of them. None without a table.
+pub(super) fn replaced(lines: &[&str], mut found: Vec<(Range<usize>, String)>) -> Option<String> {
     if found.is_empty() {
         return None;
     }
     found.sort_by_key(|(range, _)| range.start);
-    let mut out = String::with_capacity(view.len() + 256);
+    let mut out = String::new();
     let mut at = 0;
     for (range, table) in found {
-        for line in &reading.lines[at..range.start] {
-            out.push_str(line.text);
+        for line in &lines[at..range.start] {
+            out.push_str(line);
             out.push('\n');
         }
         out.push('\n');
@@ -512,14 +512,14 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         out.push_str("\n\n");
         at = range.end;
     }
-    for line in &reading.lines[at..] {
-        out.push_str(line.text);
+    for line in &lines[at..] {
+        out.push_str(line);
         out.push('\n');
     }
-    Some((out, shapes))
+    Some(out)
 }
 
-fn shape(rows: &[Vec<String>], merges: &[Merge]) -> TableShape {
+pub(super) fn shape(rows: &[Vec<String>], merges: &[Merge]) -> TableShape {
     let from = |m: &Merge| {
         Some([
             m.row.checked_sub(1)?,

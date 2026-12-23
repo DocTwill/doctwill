@@ -1666,26 +1666,33 @@ fn regions(breaks: &[crate::pdf_lines::Break], first: &[String]) -> Plain {
 pub(super) enum Better {
     /// The page as it was painted.
     Page(Vec<Part>),
-    /// The view with each title before its text, if that changes it, and tables of values that the
-    /// view may show as lines.
+    /// The view with each title before its text, if that changes it, and tables that the view may
+    /// show as lines.
     View(Option<String>, Vec<Part>),
 }
 
 impl Better {
     /// The paragraphs, the headings and the rows of the tables of a page that is better as it was painted.
-    pub fn lines(self) -> Option<String> {
+    pub fn lines(&self) -> Option<String> {
         let Self::Page(parts) = self else {
             return None;
         };
         let row = |cells: &Vec<String>| format!("| {} |", cells.join(" | ").replace('\n', " "));
-        let text = |part: Part| match part.body {
-            Body::Text(text) | Body::Heading(text, 0) => Some(text),
-            Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat(level.into()))),
+        let text = |part: &Part| match &part.body {
+            Body::Text(text) | Body::Heading(text, 0) => Some(text.clone()),
+            Body::Heading(text, level) => Some(format!("{} {text}", "#".repeat((*level).into()))),
             Body::Table(rows, _) => Some(rows.iter().map(row).collect::<Vec<_>>().join("\n")),
             Body::Region(_) => None,
         };
-        let texts: Vec<_> = parts.into_iter().filter_map(text).collect();
+        let texts: Vec<_> = parts.iter().filter_map(text).collect();
         Some(texts.join("\n\n"))
+    }
+
+    /// Its tables.
+    pub fn tables(self) -> Vec<Part> {
+        let (Self::Page(mut parts) | Self::View(_, mut parts)) = self;
+        parts.retain(|part| matches!(part.body, Body::Table(..)));
+        parts
     }
 
     /// The painted page with the text that `restore` makes of its own, if that only adds spaces.
@@ -1854,9 +1861,8 @@ pub(super) fn recover(
     let listed = |e: &mut Evidence| e.listed(&before, &displayed(&text_of(&parts)));
     if !evidence.against(view) && !(worse && whole()) && !listed(&mut evidence) {
         let titled = titles_first(view, &parts);
-        let tables = grow::tables(parts);
-        let better = titled.is_some() || !tables.is_empty();
-        return better.then_some(Better::View(titled, tables));
+        let better = Better::Page(parts);
+        return Some(Better::View(titled, better.tables()));
     }
     let text = text_of(&parts);
     let after = displayed(&text);

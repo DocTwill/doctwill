@@ -19,6 +19,7 @@ use doctwill_pdf::{
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -38,6 +39,8 @@ mod compose;
 mod contents;
 #[path = "pdf_covers.rs"]
 mod covers;
+#[path = "pdf_entire.rs"]
+mod entire;
 #[path = "pdf_figure.rs"]
 mod figure;
 #[path = "pdf_fragments.rs"]
@@ -920,6 +923,8 @@ struct Finish {
     text: Option<String>,
     accented: Option<String>,
     painted: Option<compose::Better>,
+    /// The tables of the second reading that the rows were put in order with.
+    tables: Vec<compose::Part>,
 }
 
 impl Finish {
@@ -944,7 +949,8 @@ impl Finish {
             let marks = pdf.heading_marks(i);
             compose::recover(&spans, (view, listed), &marks, &links, values, geometry)
         };
-        let whole = || better(md)?.lines();
+        let second = OnceCell::new();
+        let whole = || second.get_or_init(|| better(md)).as_ref()?.lines();
         let ordered = row_order::recover(spans, md, values, whole, || notes.links(pdf, i));
         let view = ordered.as_deref().unwrap_or(md);
         let complete = super::pdf_signs::restore(spans, view);
@@ -966,6 +972,10 @@ impl Finish {
             text: parted.or(complete).or(ordered),
             accented,
             painted,
+            tables: second
+                .into_inner()
+                .flatten()
+                .map_or(vec![], compose::Better::tables),
         }
     }
 
@@ -1703,6 +1713,7 @@ fn write<'p>(
                     text,
                     accented,
                     painted,
+                    tables: more,
                 } = match finish {
                     Some((from, finish)) if !tagged && from == md => finish,
                     _ => {
@@ -1737,7 +1748,15 @@ fn write<'p>(
                     .flatten();
                 let painted = painted.filter(|_| columns.is_none());
                 let view = columns.as_deref().or(led.as_deref()).unwrap_or(view);
-                let (grown, shapes) = grow::place(view, &tables).unzip();
+                // The reading by rows leaves the names above the columns lines of text.
+                let grown = if painted.is_some() {
+                    None
+                } else if ordered {
+                    entire::place(view, &md, tables.iter().chain(&more))
+                } else {
+                    grow::place(view, &tables)
+                };
+                let (grown, shapes) = grown.unzip();
                 let better = painted.is_some() || led.is_some() || grown.is_some();
                 if better && reflowed.last() != Some(&page) {
                     reflowed.push(page);

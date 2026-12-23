@@ -166,11 +166,12 @@ def test_a_row_painted_in_two_passes_is_one_row(tmp_path, first, angle):
     assert tables(doctwill.load(path).content) == [rows]
 
 
-def in_runs(path, count, years, *, size, step, missing, titles=(), below="", more=None):
+def in_runs(path, count, years, *, size, step, missing, titles=(), below="", over=(), more=None):
     """A statement that paints neighbouring values of most rows in one run, with wide blanks between them.
     Every seventh value can be missing, and one line is a title over the rows below it. The lines of `titles`
-    stand above it, and `below` stands below them, but is painted after the first one. `more` gets the page
-    and the baseline of each row, to paint something else on it."""
+    stand above it, and `below` stands below them, but is painted after the first one. Each name of `over`
+    stands above as many columns as the others. `more` gets the page and the baseline of each row, to paint
+    something else on it."""
     page = pytest.importorskip("reportlab.pdfgen.canvas").Canvas(str(path), pagesize=(612, 792), invariant=1)
     page.setFont("Helvetica-Bold", 20)
     for i, title in enumerate(titles, 1):
@@ -196,6 +197,8 @@ def in_runs(path, count, years, *, size, step, missing, titles=(), below="", mor
     width = page.stringWidth("11,137", "Helvetica", size)
     pitch = width + 0.9 * size
     left = 570 - pitch * len(years)
+    for j, name in enumerate(over):
+        page.drawCentredString(left + pitch * len(years) * (j + 0.5) / len(over), 710 + step, name)
     for i, row in enumerate(rows):
         y = 710 - step * i
         page.drawString(40, y, row[0])
@@ -794,6 +797,19 @@ def test_a_stamp_painted_within_a_line_leaves_the_line_whole(tmp_path):
     assert tables(doc.content) == [rows]
     lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
     assert lines[:2] == ["REF 69084-X8", "11. The towns of the province send *all*"]
+
+
+def test_a_table_that_is_read_by_its_rows_has_the_names_above_its_columns(tmp_path):
+    path = tmp_path / "above.pdf"
+    names = ["Year ended in March", "Year ended in May"]
+    rows = in_runs(path, 14, YEARS[:8], size=6, step=9, missing=True, over=names)
+    doc = doctwill.load(path)
+    assert doc.metadata["ordered_table_pages"] == [1]
+    head = [f"<th></th>{''.join(f'<th colspan=\"4\">{name}</th>' for name in names)}"]
+    head.append("".join(f"<th>{cell}</th>" for cell in rows[0]))
+    body = ["".join(f"<td>{cell}</td>" for cell in row) for row in rows[1:]]
+    lines = [line for line in doc.content.split("\n") if line]
+    assert lines == ["<table>", *(f"<tr>{row}</tr>" for row in head + body), "</table>"]
 
 
 def test_values_painted_apart_from_their_names_go_into_the_rows_beside_a_table(tmp_path):
