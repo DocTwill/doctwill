@@ -233,6 +233,28 @@ def test_a_cell_keeps_every_line_of_its_text(tmp_path):
     assert doc.content.count("tonnes") == 1 and doc.content.count("river") == 1
 
 
+def test_the_place_of_a_table_holds_all_its_cells(tmp_path):
+    """The cell beside a high one begins far above its last line. It stands in no next column of the page."""
+    high = "\n".join(f"line {n} of the notes" for n in range(1, 9))
+    rows = [
+        [("TH", 0, "Depot", ""), ("TH", 1, "Coal", ""), ("TH", 2, "Gas", "")],
+        [("TD", 0, high, ""), ("TD", 1, "21.5", ""), ("TD", 2, "22.5", "")],
+        *([] for _ in range(5)),
+        [("TD", 0, "Barrow", ""), ("TD", 1, "31.5", ""), ("TD", 2, "32.5", "")],
+    ]
+    doc = doctwill.load(tagged(tmp_path / "a.pdf", [rows]))
+    places = [
+        doc.metadata["block_boxes"][str(n)]
+        for n, block in enumerate(doc.blocks)
+        if block["kind"].startswith("table")
+    ]
+    assert places
+    for left, top, right, bottom in places:
+        # From "Depot" to the last value.
+        assert left <= X[0] and right > X[2] + 10
+        assert top < 792 - 700 and bottom > 792 - (700 - 18 * 7) - 1
+
+
 def test_a_wide_gap_between_two_columns_does_not_make_the_tags_wrong(tmp_path):
     """The cells of a row stand side by side by nature. The remark stands at the top of the page, and the tags
     put it last."""
