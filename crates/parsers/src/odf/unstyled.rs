@@ -176,6 +176,8 @@ impl<'a, 's> Looks<'a, 's> {
         };
         let rest = &common[start + 1..];
         let mut rest = &rest[..group.find(rest.as_bytes()).unwrap_or(rest.len())];
+        // Where no style ends any more, none further on does. A damaged file can have very many.
+        let mut closed = true;
         while let Some(at) = style.find(rest.as_bytes()) {
             let Some(length) = memchr::memchr(b'>', &rest.as_bytes()[at..]) else {
                 break;
@@ -184,9 +186,12 @@ impl<'a, 's> Looks<'a, 's> {
             let open = before.rfind('<').unwrap_or(at);
             let name = before[open..].rsplit(':').next();
             let tag = &rest[at..end];
-            let whole = match tag.ends_with('/') {
-                true => tag,
-                false => &rest[at..end + ends.find(&rest.as_bytes()[end..]).unwrap_or(0)],
+            let whole = if closed && !tag.ends_with('/') {
+                let found = ends.find(&rest.as_bytes()[end..]);
+                closed = found.is_some();
+                &rest[at..end + found.unwrap_or(0)]
+            } else {
+                tag
             };
             rest = &rest[(at + whole.len()).max(end)..];
             let (mut family, mut own) = (None, None);
@@ -564,4 +569,33 @@ fn write<'a>(line: &mut Line<'a>, text: &'a str, run: Run, read: &mut Paragraph)
         words.push(' ');
     }
     line.add(&words, run);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styles_that_never_end_take_no_quadratic_time() {
+        let open = "<style:style style:name=\"a\" style:family=\"paragraph\">";
+        for (style, end) in [
+            (open, ""),
+            (open, "</style:style>"),
+            ("<style:default-style style:family=\"paragraph\">", ""),
+            (
+                "<style:style style:name=\"a\" style:family=\"paragraph\"/>",
+                "",
+            ),
+            ("<a>style ", ">"),
+            ("style ", ""),
+            ("style >", ""),
+        ] {
+            let growth = crate::effort::growth(5_000, |styles| {
+                let styles = style.repeat(styles);
+                let text = format!("<office:styles>{styles}{end}</office:styles>");
+                Looks::new(&Styles::default(), Shared::Written(&text));
+            });
+            assert!(growth < 10.0, "{style}: {growth}");
+        }
+    }
 }
