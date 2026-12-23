@@ -50,11 +50,17 @@ pub enum Marks {
     Scripts,
     /// The same with such backslashes. A tag behind one is a text of the file.
     EscapedScripts,
-    /// Markdown written by a reader or by a person.
+    /// Markdown written by the reader of another format.
     Markdown,
+    /// Markdown written by a person, with comments that no viewer shows.
+    Person,
 }
 
 impl Marks {
+    pub fn markdown(self) -> bool {
+        matches!(self, Marks::Markdown | Marks::Person)
+    }
+
     /// How to read a text of such a document that has backslashes.
     pub fn escaped(self) -> Self {
         match self {
@@ -87,6 +93,11 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             }
         }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
+        Marks::Person => {
+            let mut parser = Parser::new(text);
+            parser.comments = true;
+            parser.run(0, text.len(), 0)
+        }
     }
 }
 
@@ -195,6 +206,8 @@ struct Parser<'a> {
     text: &'a str,
     /// Whether it is a [cell].
     cell: bool,
+    /// Whether comments are hidden.
+    comments: bool,
     index: Option<Index<'a>>,
 }
 
@@ -444,6 +457,7 @@ impl<'a> Parser<'a> {
         Self {
             text,
             cell: false,
+            comments: false,
             index: None,
         }
     }
@@ -465,10 +479,25 @@ impl<'a> Parser<'a> {
                 add(out, Span::Text(Cow::Borrowed(&text[from..to])));
             }
         };
+        let mut comments = self.comments;
         while at < end {
             let b = bytes[at];
             match b {
                 b'\\' | b'`' | b'*' | b'_' | b'~' | b'!' if self.cell => at += 1,
+                b'<' if comments && text[at..end].starts_with("<!--") => {
+                    // `<!-->` is a whole one.
+                    match text[at + 2..end].find("-->") {
+                        Some(close) => {
+                            let next = at + close + 5;
+                            let blank = next == end || bytes[next] == b' ';
+                            let one = blank && at > plain_from && bytes[at - 1] == b' ';
+                            flush(&mut out, plain_from, at - usize::from(one));
+                            (at, plain_from) = (next, next);
+                        }
+                        // None ends in what comes behind either.
+                        None => comments = false,
+                    }
+                }
                 b'\\' if at + 1 < end && bytes[at + 1].is_ascii_punctuation() => {
                     flush(&mut out, plain_from, at);
                     add(&mut out, Span::Text(Cow::Borrowed(&text[at + 1..at + 2])));

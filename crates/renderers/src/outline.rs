@@ -2,7 +2,9 @@
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
 use crate::inline::{self, Marks, Span};
-use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described, scripts};
+use doctwill_core::{
+    Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described, scripts,
+};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -172,6 +174,7 @@ pub fn marks(format: Format) -> Marks {
     match format {
         Txt | Csv | Tsv | Json | Jsonl | Dxf | Dwg => Marks::None,
         Xlsx | Xlsm | Xls | Ods => Marks::Scripts,
+        Md => Marks::Person,
         _ => Marks::Markdown,
     }
 }
@@ -221,6 +224,8 @@ struct Walker<'a> {
     code: Option<(usize, usize)>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
+    /// The comments of a Markdown file.
+    comments: Option<Comments<'a>>,
     /// The reading of the blocks being read, and where each reading starts in `items`.
     reading: Option<usize>,
     runs: Vec<(usize, Option<usize>)>,
@@ -266,6 +271,7 @@ impl<'a> Walker<'a> {
             pipes_are_table: false,
             code: None,
             last: usize::MAX,
+            comments: (doc.metadata.format == Format::Md).then(|| Comments::new(&doc.content)),
             reading: None,
             runs: Vec::new(),
         }
@@ -305,7 +311,7 @@ impl<'a> Walker<'a> {
     /// How to read words that are no Markdown in any format.
     fn typed(&self) -> Marks {
         match self.marks {
-            Marks::Markdown => Marks::None,
+            marks if marks.markdown() => Marks::None,
             marks => marks,
         }
     }
@@ -346,8 +352,14 @@ impl<'a> Walker<'a> {
         if let Some(run) = self.paragraph.take() {
             let doc = self.doc;
             let text = &doc.content[run.start..run.end];
+            let before = &doc.content[..run.start];
+            let indented = before.ends_with('\t') || before.ends_with("    ");
             let spans = match run.object {
                 Some(_) => inline::spans(text, self.typed()),
+                // Such a line is code for a viewer, which shows the comments in it.
+                None if self.marks == Marks::Person && indented => {
+                    inline::spans(text, Marks::Markdown)
+                }
                 None => self.spans(text),
             };
             self.items.push(Item::Paragraph {
@@ -412,7 +424,16 @@ impl<'a> Walker<'a> {
                 for line in text.split('\n') {
                     let end = at + line.len();
                     let trimmed = line.strip_suffix('\r').map_or(end, |l| at + l.len());
-                    self.line(at, trimmed, object);
+                    let shown = match &mut self.comments {
+                        Some(comments) => comments.shown(at..trimmed),
+                        None => at..trimmed,
+                    };
+                    if shown.start > at {
+                        self.close_paragraph();
+                    }
+                    if shown.start == at || !doc.content[shown.clone()].trim().is_empty() {
+                        self.line(shown.start, shown.end, object);
+                    }
                     at = end + 1;
                 }
             }
@@ -516,7 +537,7 @@ impl<'a> Walker<'a> {
             self.close_pipes();
             return;
         }
-        let markdown = self.marks == Marks::Markdown;
+        let markdown = self.marks.markdown();
         if object.is_none()
             && trimmed.starts_with('|')
             && trimmed.trim_end().ends_with('|')
@@ -785,7 +806,9 @@ impl<'a> Walker<'a> {
                             }
                             let spans = match self.marks {
                                 // What a model has read can hold any Markdown.
-                                Marks::Markdown if block.reading.is_none() => inline::cell(body),
+                                marks if marks.markdown() && block.reading.is_none() => {
+                                    inline::cell(body)
+                                }
                                 marks => cell_spans(html_text(body, marks), marks),
                             };
                             cells.push((column, rowspan, colspan, spans));
@@ -999,7 +1022,7 @@ fn pipe_unescape(field: &str, marks: Marks) -> Cow<'_, str> {
         let (text, len) = match sign {
             _ if tail.starts_with("<br>") => ("\n", 4),
             Some(sign) if tail.starts_with('\\') => match marks {
-                Marks::Markdown if *sign != b'|' => (&tail[..2], 2),
+                marks if marks.markdown() && *sign != b'|' => (&tail[..2], 2),
                 _ => (&tail[1..2], 2),
             },
             _ => (&tail[..1], 1),
@@ -1035,7 +1058,7 @@ fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
 fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
     fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
         match marks {
-            Marks::Markdown => inline::spans(text, marks),
+            Marks::Markdown | Marks::Person => inline::spans(text, marks),
             Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
             Marks::None | Marks::Escapes => inline::spans(text, Marks::None),
         }
