@@ -335,3 +335,155 @@ def test_a_long_list_that_forms_share_costs_time_once(own, tmp_path):
 
     few, many = seconds(5), seconds(6000)
     assert many < 4 * few + 1, (few, many)
+
+
+def book(pages, fonts, forms, place):
+    """Pages that name the same fonts and forms. A form has resources of its own or uses those of what draws it."""
+    first = 7 + len(forms)
+    named = "".join(f"/{name} {7 + n} 0 R" for n, name in enumerate(forms))
+    lists = [f"<<{fonts}>>", f"<<{named}>>"]
+    whole = f"<</Font{lists[0]}/XObject{lists[1]}>>"
+    have = {"lists": "/Resources<</Font 5 0 R/XObject 6 0 R>>", "object": "/Resources 4 0 R", "node": ""}[
+        place
+    ]
+    kids = " ".join(f"{first + 2 * n} 0 R" for n in range(len(pages)))
+    node = f"/Resources{whole}" if place == "node" else ""
+    objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        f"<</Type/Pages/Kids[{kids}]/Count {len(pages)}/MediaBox[0 0 600 800]{node}>>",
+        FONT,
+        whole,
+        *lists,
+    ]
+    for body, own in forms.values():
+        head = "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]" + ("/Resources 4 0 R" if own else "")
+        objects.append(stream(body, head))
+    for n, body in enumerate(pages):
+        objects += [f"<</Type/Page/Parent 2 0 R/Contents {first + 2 * n + 1} 0 R{have}>>", stream(body)]
+    return pdf(objects)
+
+
+@pytest.mark.parametrize("place", ["lists", "object", "node"])
+def test_pages_that_share_a_list_show_a_form_in_their_own_ways(place, tmp_path):
+    """A form is written once for each part of it that shows, and all pages find the right one in their list."""
+    both = word("SEEN-left") + " " + word("SEEN-right", 200)
+    forms = {
+        "Both": (both, True),
+        "Bare": (word("SEEN-bare", 0, -20) + " /Both Do", False),
+        "Outer": (word("SEEN-outer", 0, -40) + " /Bare Do", True),
+        "Deep": ("/Bare Do", False),
+    }
+    left, right = "0 0 200 800 re W n", "200 0 400 800 re W n"
+    pages = {
+        f"q {left} 1 0 0 1 20 500 cm /Both Do Q": "left",
+        f"q {right} 1 0 0 1 20 500 cm /Both Do Q": "right",
+        "q 1 0 0 1 20 500 cm /Both Do Q": "left right",
+        f"q {left} 1 0 0 1 20 500 cm /Outer Do Q": "outer bare left",
+        f"q {right} 1 0 0 1 20 500 cm /Outer Do Q": "right",
+        f"q {left} 1 0 0 1 20 300 cm /Deep Do Q": "bare left",
+        f"q {left} 1 0 0 1 20 500 cm /Deep Do Q q 1 0 0 1 20 200 cm /Deep Do Q": "bare left bare left right",
+        "q 1 0 0 1 20 500 cm /Outer Do Q": "outer bare left right",
+    }
+    for order in (list(pages), list(pages)[::-1]):
+        contents = [f"{word(f'SEEN-page-{n}', 20, 50 + 80 * n)} {page}" for n, page in enumerate(order)]
+        doc, status, _ = read(book(contents, "/F 3 0 R", forms, place), tmp_path)
+        assert not doc.warnings and status == "ok"
+        for n, page in enumerate(order):
+            expected = [f"SEEN-page-{n}", *(f"SEEN-{name}" for name in pages[page].split())]
+            assert sorted(on_page(doc, n + 1)) == sorted(expected), (n, page)
+
+
+def test_a_page_that_is_its_own_list_keeps_its_hidden_text_hidden(tmp_path):
+    """The page is written without its hidden word and, as the list of its forms, with a new name: only one can be."""
+    page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 6 0 R/Resources 4 0 R"
+    objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[4 0 R]/Count 1>>",
+        FONT,
+        page + "/Font<</F 3 0 R>>/XObject<</X 5 0 R>>>>",
+        stream(
+            word("SEEN-form") + " 1 g " + word("LEAK-form", 0, 50),
+            "/Type/XObject/Subtype/Form/BBox[0 0 600 800]/Resources 4 0 R",
+        ),
+        stream(word("SEEN-page", 20, 500) + " 1 g " + word("LEAK-page", 20, 400) + " /X Do"),
+    ]
+    path = tmp_path / "own.pdf"
+    path.write_bytes(pdf(objects))
+    try:
+        found = doctwill.load(path)
+        found = found.content + " ".join(map(str, found.warnings))
+    except doctwill.DocTwillError as error:
+        found = str(error)
+    assert "LEAK" not in found and "hidden text could not be left out" in found
+
+
+@pytest.mark.parametrize("place", ["lists", "object", "node"])
+def test_a_long_list_that_pages_share_costs_time_once(place, tmp_path):
+    """400 pages that name the same 3,000 fonts and forms, with a hidden word in a form of a form: this took seconds
+    and gigabytes."""
+
+    def seconds(names):
+        fonts = "/F 3 0 R" + "".join(f"/F{n} 3 0 R" for n in range(names))
+        forms = {"In": (word("SEEN-in", 0, -20) + " 1 g " + word("LEAK-in", 0, -40), True)}
+        forms |= {f"X{n}": (word(f"SEEN-form-{n % 7}") + " /In Do", True) for n in range(names)}
+        pages = [
+            f"{word(f'SEEN-page-{n}', 300, 60 + n * 37 % 600)} q 1 0 0 1 20 {60 + n * 53 % 600} cm /X{n % 5} Do Q"
+            for n in range(400)
+        ]
+        start = time.process_time()
+        doc, status, passages = read(book(pages, fonts, forms, place), tmp_path)
+        expected = {f"SEEN-page-{n}" for n in range(400)} | {f"SEEN-form-{n}" for n in range(5)} | {"SEEN-in"}
+        assert set(words(doc.content)) == expected == set(passages) and status == "ok"
+        return time.process_time() - start
+
+    few, many = seconds(5), seconds(3000)
+    assert many < 4 * few + 1, (few, many)
+
+
+@pytest.mark.parametrize("place", ["lists", "object", "node"])
+def test_pages_that_draw_too_much_share_what_they_keep(place, tmp_path):
+    """400 pages draw a form that stands for a billion others, and name 3,000 labels: each page read all the labels
+    and kept a list of its own."""
+
+    def seconds(names):
+        forms = {f"T{n}": (f"/T{n + 1} Do " * 12, True) for n in range(9)} | {"T9": ("0 0 1 1 re f", True)}
+        forms |= {f"X{n}": (word(f"SEEN-form-{n % 7}"), True) for n in range(names)}
+        pages = [
+            f"{word(f'SEEN-page-{n}', 300, 60 + n * 37 % 600)} q 1 0 0 1 20 {60 + n * 53 % 600} cm /X{n % 5} Do Q /T0 Do"
+            for n in range(400)
+        ]
+        start = time.process_time()
+        doc, status, passages = read(book(pages, "/F 3 0 R", forms, place), tmp_path)
+        expected = {f"SEEN-page-{n}" for n in range(400)} | {f"SEEN-form-{n}" for n in range(5)}
+        assert set(words(doc.content)) == expected == set(passages) and status == "partial"
+        assert doc.warnings[0] == "Page 1: over-budget forms omitted."
+        return time.process_time() - start
+
+    few, many = seconds(5), seconds(3000)
+    assert many < 4 * few + 1, (few, many)
+
+
+def test_what_a_damaged_file_lost_does_not_turn_up_as_something_else(tmp_path):
+    """A file without its table names forms that are gone. A page that is written again without its hidden word
+    must not take their numbers."""
+    lost = range(9, 60)
+    names = "".join(f"/Lost{n} {n} 0 R" for n in lost)
+    objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[4 0 R 6 0 R]/Count 2/MediaBox[0 0 600 800]>>",
+        FONT,
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</Font<</F 3 0 R>>/XObject<</X 8 0 R>>>>>>",
+        stream(word("SEEN-page-1", 20, 500) + " q 1 0 0 1 20 300 cm /X Do Q"),
+        f"<</Type/Page/Parent 2 0 R/Contents 7 0 R/Resources<</Font<</F 3 0 R>>/XObject<<{names}>>>>>>",
+        stream(word("SEEN-page-2", 20, 500) + " 1 0 0 1 20 300 cm " + " ".join(f"/Lost{n} Do" for n in lost)),
+        stream(
+            word("SEEN-form") + " 1 g " + word("LEAK-form", 0, -20),
+            "/Type/XObject/Subtype/Form/BBox[0 -500 600 800]/Resources<</Font<</F 3 0 R>>>>",
+        ),
+    ]
+    data = pdf(objects)
+    for file in (data, data[: data.rindex(b"xref\n0")]):
+        doc, _, passages = read(file, tmp_path)
+        assert on_page(doc, 1) == ["SEEN-page-1", "SEEN-form"]
+        assert on_page(doc, 2) == ["SEEN-page-2"]
+        assert sorted(passages) == ["SEEN-form", "SEEN-page-1", "SEEN-page-2"]

@@ -413,13 +413,9 @@ pub fn annotation_is_excluded(
     doc: &PdfDocument,
     excluded: &HashSet<String>,
 ) -> bool {
-    let resolved = if let Some(r) = oc_obj.as_reference() {
-        match doc.load_object(r) {
-            Ok(o) => o,
-            Err(_) => return false,
-        }
-    } else {
-        oc_obj.clone()
+    // Modified by DocTwill: without a copy. A drawing can begin the same layer for each of its lines.
+    let Ok(resolved) = doc.held(oc_obj) else {
+        return false;
     };
     let dict = match resolved.as_dict() {
         Some(d) => d,

@@ -309,13 +309,13 @@ fn find_trailer<R: Read + Seek>(
                     .is_some_and(|r| catalog_has_live_pages(reader, xref, r))
                 {
                     if best_valid_trailer.as_ref().is_none_or(|(_, bo)| off > *bo) {
-                        best_valid_trailer = Some((Object::Dictionary(dict.clone()), off));
+                        best_valid_trailer = Some((Object::Dictionary(dict.clone().into()), off));
                     }
                 } else if best_fallback_trailer
                     .as_ref()
                     .is_none_or(|(_, bo)| off > *bo)
                 {
-                    best_fallback_trailer = Some((Object::Dictionary(dict.clone()), off));
+                    best_fallback_trailer = Some((Object::Dictionary(dict.clone().into()), off));
                 }
             } else {
                 for key in ["Encrypt", "ID", "Info"] {
@@ -501,7 +501,7 @@ fn reconstruct_minimal_trailer<R: Read + Seek>(
         }
     }
 
-    Ok((Object::Dictionary(trailer_dict), synthetic))
+    Ok((Object::Dictionary(trailer_dict.into()), synthetic))
 }
 
 /// Rebuild a Catalog (and, if needed, a page-tree root) from the surviving page
@@ -641,7 +641,10 @@ fn synthesize_catalog_from_pages<R: Read + Seek>(
     Ok((
         ObjectRef::new(catalog_num, 0),
         vec![
-            (ObjectRef::new(pages_num, 0), Object::Dictionary(pages)),
+            (
+                ObjectRef::new(pages_num, 0),
+                Object::Dictionary(pages.into()),
+            ),
             (ObjectRef::new(catalog_num, 0), catalog),
         ],
     ))
@@ -652,7 +655,7 @@ fn catalog_dict(pages: ObjectRef) -> Object {
     let mut d = HashMap::new();
     d.insert("Type".to_string(), Object::Name("Catalog".to_string()));
     d.insert("Pages".to_string(), Object::Reference(pages));
-    Object::Dictionary(d)
+    Object::Dictionary(d.into())
 }
 
 /// Recover pages packed inside object streams when no uncompressed page survived.
@@ -782,7 +785,10 @@ fn recover_from_objstms<R: Read + Seek>(
             Object::Integer(792),
         ]),
     );
-    injected.push((ObjectRef::new(pages_num, 0), Object::Dictionary(pages)));
+    injected.push((
+        ObjectRef::new(pages_num, 0),
+        Object::Dictionary(pages.into()),
+    ));
     injected.push((
         ObjectRef::new(synth_catalog, 0),
         catalog_dict(ObjectRef::new(pages_num, 0)),

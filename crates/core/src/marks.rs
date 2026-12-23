@@ -58,7 +58,6 @@ pub fn written(text: &str, own: &[Range<usize>], place: Place) -> Option<(String
 type Edit = (usize, usize);
 
 fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
-    let sign = |b: &u8| SIGNS[usize::from(*b)];
     // One look tells of most texts that they need nothing, also behind a mark such as `- ` or `# `.
     let begins = || {
         let front = own.first().filter(|mark| mark.start == 0);
@@ -67,7 +66,7 @@ fn edits(text: &str, own: &[Range<usize>], place: Place) -> Vec<Edit> {
         begins(words) || lines().any(begins) || front.starts_with('#') && words.contains('#')
     };
     let begins = || place == Place::Lines && begins();
-    let first = text.as_bytes().iter().position(sign);
+    let first = first_sign(text.as_bytes());
     let mut page = Page {
         text,
         own,
@@ -127,6 +126,25 @@ const SIGNS: [bool; 256] = {
     table
 };
 
+/// Where the first of them stands. Most texts have none, so sixteen bytes at once are compared with all
+/// of them, and with `^`.
+fn first_sign(bytes: &[u8]) -> Option<usize> {
+    let sign = |b: &u8| SIGNS[usize::from(*b)];
+    // The six signs from `[` to the backtick stand side by side.
+    let near =
+        |b: u8| (b.wrapping_sub(b'[') < 6) | (b == b'&') | (b == b'*') | (b == b'<') | (b == b'~');
+    let (blocks, rest) = bytes.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        if block.iter().fold(false, |any, &b| any | near(b))
+            && let Some(at) = block.iter().position(sign)
+        {
+            return Some(16 * i + at);
+        }
+    }
+    let at = rest.iter().position(sign)?;
+    Some(16 * blocks.len() + at)
+}
+
 /// The same with those that a cell of a table cannot hold, and the first byte of [`OPEN`].
 const CELL: [bool; 256] = {
     let mut table = SIGNS;
@@ -142,16 +160,36 @@ pub fn fits(text: &str) -> bool {
     !text.bytes().any(|b| CELL[usize::from(b)])
 }
 
+/// Whether the first signs of a line of plain text need a backslash. `inside` the item of a list, a
+/// number that somebody typed would begin one more.
+pub fn opens(line: &str, inside: bool) -> bool {
+    let mut page = Page {
+        text: line,
+        own: &[],
+        first: line.len(),
+        edits: Vec::new(),
+        fences: Vec::new(),
+    };
+    page.begin(0..line.len(), true, inside);
+    !page.edits.is_empty()
+}
+
 /// Whether the first sign of a line can be a mark, or blanks before it make it code. More lines can
-/// follow.
+/// follow. Many texts are a number alone, as `12.5` and `-5`.
 fn begins(line: &str) -> bool {
-    match line.as_bytes() {
-        [
-            b'#' | b'>' | b'-' | b'+' | b'=' | b'|' | b':' | b' ' | b'\t',
-            ..,
-        ] => true,
-        [first, ..] => first.is_ascii_digit(),
-        [] => false,
+    let bytes = line.as_bytes();
+    let apart = |at: usize| bytes.get(at).is_none_or(|b| *b <= b' ' || !b.is_ascii());
+    match bytes.first() {
+        Some(b'>' | b'|' | b':' | b' ' | b'\t') => true,
+        Some(sign @ (b'#' | b'=')) => apart(1) || bytes[1] == *sign,
+        Some(b'-') => apart(1) || matches!(bytes[1], b'-' | b':' | b'|'),
+        Some(b'+') => apart(1),
+        Some(b'0'..=b'9') => {
+            let digits = bytes.iter().take(10).take_while(|b| b.is_ascii_digit());
+            let digits = digits.count();
+            matches!(bytes.get(digits), Some(b'.' | b')')) && apart(digits + 1)
+        }
+        _ => false,
     }
 }
 
@@ -285,20 +323,25 @@ impl Page<'_> {
     /// The first signs of a line. `first`: a paragraph begins with it. `inside`: marked text goes on
     /// in it, and an item of a list would end that.
     fn begin(&mut self, line: Range<usize>, first: bool, inside: bool) {
+        // Most lines begin with a letter.
+        let letter = |b: &u8| b.is_ascii_alphabetic() || !b.is_ascii();
+        if self.text.as_bytes().get(line.start).is_none_or(letter) {
+            return;
+        }
         let (indent, columns) = blanks(&self.text[line.clone()]);
         let at = line.start + indent;
         let text = self.text[at..line.end].trim_end();
-        let Some(&sign) = text.as_bytes().first().filter(|sign| sign.is_ascii()) else {
+        let Some(&sign) = text.as_bytes().first() else {
             return;
         };
-        if self.owned(at).is_some() {
-            return;
-        }
         if columns > 3 {
             if !first {
                 return;
             }
             self.edits.push((line.start, indent));
+        }
+        if !sign.is_ascii() || self.owned(at).is_some() {
+            return;
         }
         let run = text.bytes().take_while(|b| *b == sign).count();
         let rest = &text[run..];
@@ -315,9 +358,14 @@ impl Page<'_> {
             b'+' => run == 1 && apart,
             b'_' => alone(3),
             b'=' => !first && rest.is_empty(),
-            b'-' if alone(3) || rest.is_empty() => true,
+            // Words can stand in a line that somebody drew: `- - - cut here - - -`.
+            b'-' if alone(3) || rest.is_empty() || text.starts_with("- - -") => true,
             b'-' if !first && columns_of_a_table(text) => true,
-            b'-' => run == 1 && apart && (inside || amount(rest)),
+            b'-' if run == 1 && apart && !inside && !amount(rest) => {
+                self.item(at + 1..line.end);
+                false
+            }
+            b'-' => run == 1 && apart,
             b'|' | b':' => !first && columns_of_a_table(text),
             b'<' => block(text),
             b'`' | b'~' if run > 2 && !(sign == b'`' && rest.contains('`')) => {
@@ -329,15 +377,16 @@ impl Page<'_> {
                 self.fences.push(at);
                 false
             }
-            // A list has no item of a thousand, and a year begins a sentence.
+            // A list has no item of a thousand, and a year begins a sentence. So does a date: no item
+            // begins with another one, as `4. 5. 2024` does.
             b'0'..=b'9' => {
-                let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-                let rest = text[digits..].strip_prefix(['.', ')']);
-                if (inside || digits > 3)
-                    && digits < 10
-                    && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-                {
-                    self.put(at + digits);
+                if let Some(digits) = number(text) {
+                    let words = text[digits + 1..].trim_start_matches([' ', '\t']);
+                    if inside || digits > 3 || number(words).is_some() {
+                        self.put(at + digits);
+                    } else {
+                        self.item(at + digits + 1..line.end);
+                    }
                 }
                 false
             }
@@ -346,6 +395,20 @@ impl Page<'_> {
         if mark {
             self.put(at);
         }
+    }
+
+    /// The text of an item that somebody typed, behind its hyphen or number. It begins like a line, and
+    /// no other item begins with it.
+    fn item(&mut self, words: Range<usize>) {
+        let (indent, columns) = blanks(&self.text[words.clone()]);
+        if indent == words.len() {
+            return;
+        }
+        // More blanks would make it code.
+        if columns > 4 {
+            self.edits.push((words.start + 1, indent - 1));
+        }
+        self.begin(words.start + indent..words.end, true, true);
     }
 
     /// The signs inside one paragraph or cell.
@@ -382,7 +445,11 @@ impl Page<'_> {
                         }
                         b'[' if at + 1 == mark.end => linked = true,
                         b'!' if at + 2 == mark.end => linked = true,
-                        b']' => linked = false,
+                        b']' => {
+                            linked = false;
+                            let guards = guards(&text[mark.clone()]);
+                            guards.for_each(|sign| self.put(mark.start + sign));
+                        }
                         _ => {}
                     }
                     at = mark.end.max(at + 1);
@@ -425,7 +492,7 @@ impl Page<'_> {
                         self.put(at);
                     } else if let Some(open) = brackets.pop() {
                         let label = &text[open + 1..at];
-                        if rest.strip_prefix('(').is_some_and(address)
+                        if rest.strip_prefix('(').is_some_and(target)
                             || open == words && rest.strip_prefix(':').is_some_and(definition)
                             || label.starts_with('^')
                                 && label.len() < LABEL
@@ -564,6 +631,16 @@ impl Page<'_> {
                         runs[other].escaped = true;
                         stack.remove(look);
                     }
+                    // A line to fill in is a long row. One of two needs no backslashes.
+                    (false, false) if open.length.max(close.length) > 3 => {
+                        let first = open.length <= close.length;
+                        let short = if first { other } else { i };
+                        runs[short].escaped = true;
+                        if !first {
+                            break;
+                        }
+                        stack.remove(look);
+                    }
                     (partner, false) => {
                         if !partner {
                             runs[other].escaped = true;
@@ -627,22 +704,36 @@ impl Run {
     }
 }
 
-/// Whether a run of `sign` can open and close marked text here. `symbols`: signs outside of ASCII
-/// that are not letters count as punctuation. Older readers do not count `€` or `°`.
+/// Punctuation outside of ASCII, such as `“`, `…` and `、`. Every reader counts it as such. That of the
+/// less common scripts is not here, and counts as a symbol.
+fn point(c: char) -> bool {
+    matches!(c,
+        '¡' | '§' | '«' | '¶' | '·' | '»' | '¿'
+        | '\u{5be}' | '\u{5f3}' | '\u{5f4}' | '\u{60c}' | '\u{61b}' | '\u{61f}' | '\u{6d4}'
+        | '\u{964}' | '\u{965}'
+        | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{2043}' | '\u{2045}'..='\u{2051}'
+        | '\u{2053}'..='\u{205e}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
+        | '\u{3014}'..='\u{301f}' | '\u{ff01}'..='\u{ff03}' | '\u{ff05}'..='\u{ff0a}'
+        | '\u{ff0c}'..='\u{ff0f}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}' | '\u{ff20}'
+        | '\u{ff3b}'..='\u{ff3d}' | '\u{ff3f}' | '\u{ff5b}' | '\u{ff5d}' | '\u{ff5f}'..='\u{ff65}')
+}
+
+/// Whether a run of `sign` can open and close marked text here. `symbols`: the other signs outside of
+/// ASCII that are not letters count as punctuation too. Older readers do not count `€` or `°`.
 pub fn flanks(sign: u8, before: Option<char>, after: Option<char>, symbols: bool) -> (bool, bool) {
     let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let point = |c: Option<char>| {
+    let mark = |c: Option<char>| {
         c.is_some_and(|c| match c.is_ascii() {
             true => c.is_ascii_punctuation(),
-            false => symbols && !c.is_alphanumeric() && !c.is_whitespace(),
+            false => point(c) || symbols && !c.is_alphanumeric() && !c.is_whitespace(),
         })
     };
-    let left = !space(after) && (!point(after) || space(before) || point(before));
-    let right = !space(before) && (!point(before) || space(after) || point(after));
+    let left = !space(after) && (!mark(after) || space(before) || mark(before));
+    let right = !space(before) && (!mark(before) || space(after) || mark(after));
     match sign {
         b'_' => (
-            left && (!right || point(before)),
-            right && (!left || point(after)),
+            left && (!right || mark(before)),
+            right && (!left || mark(after)),
         ),
         _ => (left, right),
     }
@@ -676,6 +767,14 @@ enum Lead {
     Blank,
     Item,
     Heading,
+}
+
+/// The digits of `12. ` or `12) ` at the start of a text that a reader takes for the number of an item.
+fn number(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = text[digits..].strip_prefix(['.', ')'])?;
+    let apart = rest.is_empty() || rest.starts_with([' ', '\t']);
+    (apart && (1..10).contains(&digits)).then_some(digits)
 }
 
 /// Whether a mark stands in front of a line rather than inside it. A star with no blank behind it is
@@ -717,7 +816,7 @@ fn columns_of_a_table(line: &str) -> bool {
 }
 
 /// Whether what follows `](` is an address with an optional title and the closing bracket.
-fn address(rest: &str) -> bool {
+fn target(rest: &str) -> bool {
     let blank = [' ', '\t', '\n'];
     let rest = rest.trim_start_matches(blank);
     let after = match rest.strip_prefix('<') {
@@ -1064,6 +1163,47 @@ fn first(text: &str) -> Option<(&str, &str)> {
     }
 }
 
+/// An address as `](address)` can hold it, where a blank or a bracket would end it. In Markdown it is
+/// [`guarded`].
+pub fn address(url: &str) -> Cow<'_, str> {
+    // Most have none of these. The control characters beyond ASCII begin with this byte.
+    let looks = |b: u8| b <= b' ' || matches!(b, b'(' | b')' | b'<' | b'>' | 0x7f | 0xc2);
+    if !url.bytes().any(looks) {
+        return url.into();
+    }
+    let ends = |c: char| matches!(c, ' ' | '(' | ')' | '<' | '>') || c.is_control();
+    let mut out = String::with_capacity(url.len() + 8);
+    for c in url.chars() {
+        match c {
+            c if c.is_control() => {}
+            c if ends(c) => out.push_str(&format!("%{:02X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+/// An address as it stands in Markdown. A reader takes a backslash before a sign, and a reference such
+/// as `&amp;`, for what they are in a text, so both have a backslash.
+pub fn guarded(address: &str) -> Cow<'_, str> {
+    let mark = format!("{address})");
+    let mut out = edited(&mark, guards(&mark).map(|at| (at, 0)));
+    if out.len() == mark.len() {
+        return address.into();
+    }
+    out.pop();
+    out.into()
+}
+
+/// The signs in `](address)` that need a backslash.
+fn guards(mark: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = mark.as_bytes();
+    memchr::memchr2_iter(b'\\', b'&', bytes).filter(|at| match bytes[*at] {
+        b'\\' => bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation),
+        _ => reference(&bytes[at + 1..]),
+    })
+}
+
 /// Takes away the pairs of marks that hold nothing any more, after something between `before` and
 /// `after` was cut out. Returns what is left of `after`.
 pub fn close_up<'t>(before: &mut String, mut after: &'t str) -> &'t str {
@@ -1281,10 +1421,56 @@ mod tests {
             ("a*b*c*d", r"a\*b\*c*d"),
             // Two readers do not agree about signs such as `°`.
             ("20*°C*", r"20\*°C\*"),
+            // Of two lines to fill in, the shorter one gets the backslashes.
+            ("Phone: (____)_________", r"Phone: (\_\_\_\_)_________"),
+            ("(____)_________ (____)", r"(\_\_\_\_)_________ (____)"),
+            ("*****Note*** and ****", r"*****Note\*\*\* and ****"),
         ] {
             assert_eq!(lines(text), markdown);
             assert_eq!(inside(text), markdown);
             assert_eq!(crate::plain::unescape(markdown).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn an_address_ends_where_its_link_ends() {
+        for (url, written) in [
+            (
+                "https://example.org/a_b?c=*&d=[2]#e",
+                "https://example.org/a_b?c=*&d=[2]#e",
+            ),
+            ("https://example.org/a(1)", "https://example.org/a%281%29"),
+            ("an old plan.docx", "an%20old%20plan.docx"),
+            (
+                "https://example.org/<id>\r\n",
+                "https://example.org/%3Cid%3E",
+            ),
+            (r"\\server\plans\_old", r"\\server\plans\_old"),
+            (
+                "https://example.org/\u{85}Übersicht",
+                "https://example.org/Übersicht",
+            ),
+        ] {
+            assert_eq!(address(url), written);
+        }
+        // A backslash before a letter stays one for each reader.
+        for (url, written) in [
+            (r"\\server\plans\_old", r"\\\server\plans\\_old"),
+            (r"C:\plans\", r"C:\plans\\"),
+            (
+                "https://example.org/?a=1&copy=2",
+                "https://example.org/?a=1&copy=2",
+            ),
+            (
+                "https://example.org/?a&amp;b",
+                r"https://example.org/?a\&amp;b",
+            ),
+        ] {
+            assert_eq!(guarded(url), written);
+            assert_eq!(
+                marks(&format!("{{[}}x{{]({url})}}")),
+                format!("[x]({written})")
+            );
         }
     }
 
@@ -1330,6 +1516,14 @@ mod tests {
             ("_____ _____", r"\_____ _____"),
             ("***", r"\***"),
             ("1986. A year", r"1986\. A year"),
+            // No item begins with a number, so this is a date. The text of an item begins like a line.
+            ("4. 5. 2024 in Bonn", r"4\. 5. 2024 in Bonn"),
+            ("1) ________", r"1) \________"),
+            ("2. # of units", r"2. \# of units"),
+            ("- > 65 years", r"- \> 65 years"),
+            ("- - x", r"- \- x"),
+            ("- - - cut here - - -", r"\- - - cut here - - -"),
+            ("3.      a figure", "3. a figure"),
             ("Total\n=====", "Total\n\\====="),
             ("Total\n---", "Total\n\\---"),
             ("a | b\n--- | ---", "a | b\n\\--- | ---"),
@@ -1340,6 +1534,7 @@ mod tests {
             ("    far in", "far in"),
             ("one\n    far in", "one\n    far in"),
             ("one\n\n    far in", "one\n\nfar in"),
+            ("    вдали", "вдали"),
         ] {
             assert_eq!(lines(text), markdown);
         }
@@ -1349,6 +1544,29 @@ mod tests {
         }
         for text in ["=====", "+3", "-5", "#5", ">", "1. one\n2. two"] {
             assert_eq!(lines(text), if text == ">" { r"\>" } else { text });
+        }
+    }
+
+    #[test]
+    fn the_first_look_at_a_line_misses_nothing() {
+        let signs: Vec<char> = "#>-+=|: \t\n1.)a\u{a0}".chars().collect();
+        for n in 0..signs.len().pow(4) {
+            let digits = (0..4).map(|at| n / signs.len().pow(at) % signs.len());
+            let short: String = digits.map(|digit| signs[digit]).collect();
+            for before in ["", "a\n", "- ", "12"] {
+                let text = format!("{before}{short}");
+                let mut page = Page {
+                    text: &text,
+                    own: &[],
+                    first: text.len(),
+                    edits: Vec::new(),
+                    fences: Vec::new(),
+                };
+                page.lines();
+                page.edits.sort_unstable();
+                page.edits.dedup();
+                assert_eq!(edits(&text, &[], Place::Lines), page.edits, "{text:?}");
+            }
         }
     }
 
@@ -1382,6 +1600,7 @@ mod tests {
             ("{~~}~x{~~} y", r"~~\~x~~ y"),
             ("one ` and {`` a`b ``}", r"one \` and `` a`b ``"),
             ("{- }5 °C", "- 5 °C"),
+            ("{- }    {**}one{**}", "- **one**"),
             ("{- }- 5 °C", r"- \- 5 °C"),
             ("{## }C #", r"## C \#"),
             ("{## }# 5", "## # 5"),

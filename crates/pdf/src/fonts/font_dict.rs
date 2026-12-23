@@ -511,6 +511,10 @@ pub struct FontInfo {
     /// The order of the glyphs, if they prove one. It is looked for when a code
     /// has no text by any other way.
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
+    /// The signs of a Type 3 font that names its glyphs by their characters.
+    signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
+    /// The letters that the font tells, by their pictures.
+    pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
     /// The steps that the document has left to look at the forms of glyphs.
     pub(super) glyph_steps: super::Allowance,
     pub(super) type1_low_slots: u32,
@@ -631,6 +635,7 @@ pub struct FontInfo {
     /// See [`FontInfo::usual_blank`].
     blank_memo: std::sync::OnceLock<Option<f32>>,
     pub(super) letter_scale_memo: std::sync::OnceLock<f32>,
+    pub(super) letter_codes_memo: std::sync::OnceLock<bool>,
     /// Raw `/Differences` glyph names retained by character code (simple fonts).
     /// Populated alongside the `Encoding::Custom` map during `parse_encoding`,
     /// but unlike the Custom map (which stores the *resolved* char) this keeps the
@@ -2180,6 +2185,8 @@ impl FontInfo {
             blank_procedures,
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
+            signs_by_name: std::sync::OnceLock::new(),
+            pictures: std::sync::OnceLock::new(),
             glyph_steps: doc.glyph_steps.clone(),
             tex_slots,
             standard_tt_gids: StandardTrueTypeGids::None,
@@ -2225,6 +2232,7 @@ impl FontInfo {
             std14_memo: std::sync::OnceLock::new(),
             blank_memo: std::sync::OnceLock::new(),
             letter_scale_memo: std::sync::OnceLock::new(),
+            letter_codes_memo: std::sync::OnceLock::new(),
             diff_glyph_names,
             wmode,
             cid_vertical_metrics,
@@ -5034,10 +5042,18 @@ impl FontInfo {
                 return cached.clone();
             }
         }
-        let result = self
-            .char_to_unicode_uncached(char_code, width)
-            .or_else(|| self.blank_for_width(char_code, width))
-            .or_else(|| self.text_by_order(char_code, width))
+        let result = match self.char_to_unicode_uncached(char_code, width) {
+            // A list can also tell that it knows no letter for a glyph.
+            Some(none) if none == "\u{fffd}" => {
+                self.text_by_picture(char_code, width).or(Some(none))
+            }
+            Some(text) => Some(text),
+            None => self
+                .blank_for_width(char_code, width)
+                .or_else(|| self.text_by_order(char_code, width))
+                .or_else(|| self.text_by_picture(char_code, width)),
+        };
+        let result = result
             .map(|s| normalize_cjk_radical_forms(&s))
             .map(one_hyphen)
             .map(|s| self.sign_drawn(char_code, s));
@@ -5066,12 +5082,27 @@ impl FontInfo {
         let (Some(c), None) = (chars.next(), chars.next()) else {
             return text;
         };
+        if let Some(sign) = super::symbol_fonts::right(c) {
+            // Symbol is the only font of signs with letters.
+            let font = self.named_glyphs().signs;
+            let symbol = font.is_some_and(|font| !font.signs_only());
+            let slot = u8::try_from(code).ok();
+            let name = slot.and_then(|code| self.diff_glyph_names.get(&code));
+            let list = &super::adobe_glyph_list::ADOBE_GLYPH_LIST;
+            let named = name.is_some_and(|name| list.get(name.as_str()) == Some(&c));
+            return if symbol || named {
+                sign.to_string()
+            } else {
+                text
+            };
+        }
         let private = super::symbol_fonts::is_code(c);
         if !private && !matches!(c, '!'..='~' | '\u{a1}'..='\u{3ff}') {
             return text;
         }
         let Some(font) = self.named_glyphs().signs else {
-            return text;
+            let letter = if private { self.letter_at(c) } else { None };
+            return letter.unwrap_or(text);
         };
         let key = if private {
             Some(u32::from(c) - 0xF000)
@@ -5110,6 +5141,34 @@ impl FontInfo {
         (type1 && c != sign && is_formula_sign(sign) && !can_stand_for(c, sign)).then_some(sign)
     }
 
+    /// Added by DocTwill: the letters that a glyph of a Type 1 font is by its name, as
+    /// `ff` and `T_h`, where the table of the file has other text for it: a blank, "k" or
+    /// "↵" inside of a word, or only one of its letters. Fonts name no other glyph so.
+    fn letters_by_name(&self, code: u32, text: &str) -> Option<String> {
+        let Encoding::Custom(names) = &self.encoding else {
+            return None;
+        };
+        if !matches!(self.subtype.as_str(), "Type1" | "MMType1") {
+            return None;
+        }
+        let code = u8::try_from(code).ok()?;
+        let letters = match self.multi_char_map.get(&code) {
+            Some(letters) => letters.as_str(),
+            None => expand_ligature_char(*names.get(&code)?)?,
+        };
+        // The table can spell them as one sign, as capitals of a small size, or
+        // with a mark between them that forbids to join them.
+        use unicode_normalization::UnicodeNormalization;
+        let shown = text
+            .nfkc()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace());
+        let same = shown
+            .flat_map(char::to_lowercase)
+            .eq(letters.chars().flat_map(char::to_lowercase));
+        let latin = letters.chars().all(|c| c.is_ascii_alphabetic());
+        (latin && !same).then(|| letters.to_owned())
+    }
+
     /// Uncached decode cascade behind [`Self::char_to_unicode`].
     pub(super) fn char_to_unicode_uncached(&self, code: u32, width: usize) -> Option<String> {
         // ISO 32000-1 §9.10.2 orders the evidence per character. A partial
@@ -5128,6 +5187,9 @@ impl FontInfo {
             if let Some(text) = cmap.get_with_width(code, width) {
                 if let Some(sign) = self.sign_by_name(code, &text) {
                     return Some(sign.to_string());
+                }
+                if let Some(letters) = self.letters_by_name(code, &text) {
+                    return Some(letters);
                 }
                 if !text.is_empty()
                     && text.chars().all(|c| {
@@ -5166,7 +5228,15 @@ impl FontInfo {
             // Type 3 CharProcs may have arbitrary names. The TeX-specific
             // aliases used for Type 1 maths fonts have no meaning here.
             if let Some(name) = self.diff_glyph_names.get(&byte) {
-                return super::character_mapper::glyph_name_to_unicode(name);
+                let signs = || {
+                    let width = |code: u8| {
+                        let place = u32::from(code).checked_sub(self.first_char?)?;
+                        self.widths.as_ref()?.get(place as usize).copied()
+                    };
+                    super::tex::signs_by_name(&self.diff_glyph_names, width)
+                };
+                return super::character_mapper::glyph_name_to_unicode(name)
+                    .or_else(|| self.signs_by_name.get_or_init(signs).get(&byte).cloned());
             }
         }
         match &self.encoding {

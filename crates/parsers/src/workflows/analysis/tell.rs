@@ -90,7 +90,7 @@ impl Line<'_> {
         self.state.places.work.get().checked_sub(1)?;
         let places = &self.state.places;
         let mut teller = places.teller(self.context, self.symbols, &self.proc.module);
-        let text = say(&mut teller).filter(|_| teller.open())?;
+        let text = say(&mut teller).filter(|text| teller.open(text))?;
         Some((text, teller.used.into_iter().collect()))
     }
     /// The words for the name of a file or for a formula that the code puts together.
@@ -318,7 +318,9 @@ impl Line<'_> {
             }
         }
         let (text, uses) = self.words(|teller| teller.part(all))?;
-        Some((format!("for each {name} in {text}"), uses))
+        let values = &self.state.places.values;
+        (!values.private(name) || !values::shows(&text))
+            .then(|| (format!("for each {name} in {text}"), uses))
     }
     /// A variable goes through sheets or cells, or through something that is neither.
     fn holds_one(&mut self, key: &str, held: Option<Held>) {
@@ -419,7 +421,7 @@ impl Line<'_> {
             if list {
                 self.state.change(Update::Variable(key));
                 self.state.places.held.insert(key.into(), Held::List);
-                self.sets(key, format!("starts an empty list {name}"), vec![]);
+                self.sets(&t[0], format!("starts an empty list {name}"), vec![]);
             }
             return list;
         }
@@ -473,11 +475,11 @@ impl Line<'_> {
         };
         self.covers(told.is_some(), &t[3..]);
         match told {
-            Some((text, uses)) => self.sets(key, text, uses),
+            Some((text, uses)) => self.sets(&t[0], text, uses),
             None => {
                 self.proc.untold.insert(self.number);
                 let text = format!("changes {name} in a way that has no words here");
-                self.sets(key, text, vec![]);
+                self.sets(&t[0], text, vec![]);
             }
         }
         true

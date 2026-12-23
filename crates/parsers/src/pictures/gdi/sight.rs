@@ -567,9 +567,9 @@ impl Scene {
         }
         trace
     }
-    /// The runs that show, and how many others the drawing holds whose words it does not show
-    /// elsewhere.
-    pub(super) fn settle(self, mut budget: u64) -> (Vec<words::Piece>, usize) {
+    /// The runs that show, how many others the drawing holds whose words it does not show
+    /// elsewhere, and whether there are no others at all.
+    pub(super) fn settle(self, mut budget: u64) -> (Vec<words::Piece>, usize, bool) {
         let mut hidden = self.hidden;
         // A path that is never painted shows nothing.
         let unused = self.trace.into_iter().flat_map(|trace| trace.runs);
@@ -586,7 +586,7 @@ impl Scene {
         // The shadow of a run, or a run drawn again on a new ground, is no loss.
         let shown: HashSet<&str> = pieces.iter().map(|p| p.text.trim()).collect();
         let lost = hidden.iter().filter(|t| !shown.contains(t.trim())).count();
-        (pieces, lost)
+        (pieces, lost, hidden.is_empty())
     }
 }
 

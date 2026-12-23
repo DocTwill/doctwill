@@ -171,12 +171,29 @@ def test_a_label_that_begins_further_right_stays_there(tmp_path):
     path = html(tmp_path / "a.html", "!2*Item | !2025", *rows)
     (packet,) = passages(path)
     assert shown(packet["text"])[1] == [
-        "| Money in the bank | Money in the bank | 90 |",
+        "| Money in the bank | ← | 90 |",
         "|  | In euro | 60 |",
         "|  | In dollars | 30 |",
-        "| Goods | Goods | 40 |",
+        "| Goods | ← | 40 |",
         "|  | Rods | 40 |",
     ]
+
+
+def test_a_value_as_wide_as_its_name_stands_once(tmp_path):
+    """Two rows of a timetable have other borders, so that a name and the values below it cover two columns each. Only a
+    column with a name of its own says a value again."""
+    rows = ["2*North | 2*8:05 | 2*9:05", "2*Mill | 2*8:20 | 2*9:20", "Runs on | 3*weekdays | 2*Saturday"]
+    rows += ["Fare | 5*3 crowns"]
+    (packet,) = passages(html(tmp_path / "a.html", "!2*Quay | !2*Boat 1 | !2*Boat 2", *rows))
+    assert shown(packet["text"]) == (
+        "| Quay | Quay | Boat 1 | Boat 2 |",
+        [
+            "| North | ← | 8:05 | 9:05 |",
+            "| Mill | ← | 8:20 | 9:20 |",
+            "| Runs on | weekdays | weekdays | Saturday |",
+            "| Fare | 3 crowns | 3 crowns | 3 crowns |",
+        ],
+    )
 
 
 def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
@@ -186,6 +203,56 @@ def test_a_form_on_a_fine_grid_says_each_text_once(tmp_path):
     (packet,) = passages(html(tmp_path / "a.html", *fields, ruler))
     assert all(packet["text"].count(f"northern coast {n}") == 1 for n in range(9))
     assert f"| {ruler} |" in packet["text"]
+
+
+def test_a_value_of_a_form_stands_once(tmp_path):
+    """No names stand above the columns of a programme or a form, so that a text beside itself says nothing more. A sign
+    says how far it reaches, and a unit has it once."""
+    programme = [
+        "09:00 | 2*Welcome by the harbour master",
+        "10:00 | Ropes, room 1 | Engines, room 2",
+        "11:00 | 2*Break",
+        "11:30 | Weather, room 1 | Law, room 2",
+    ]
+    (packet,) = passages(html(tmp_path / "a.html", *programme))
+    assert packet["text"].split("\n")[-4:] == [
+        "| 09:00 | Welcome by the harbour master | ← |",
+        "| 10:00 | Ropes, room 1 | Engines, room 2 |",
+        "| 11:00 | Break | ← |",
+        "| 11:30 | Weather, room 1 | Law, room 2 |",
+    ]
+    (unit,) = packet.units
+    assert unit["text"].count("Break") == 1 and "←" not in unit["text"]
+    form = [
+        "Applicant | 5*Harbour board of Aldermouth",
+        "2*Name of the project | 4*A new shed for the ferry",
+        "Begins | in April | 2*Ends | 2*in October",
+        "Street | 2*Quay road | Town | 2*Aldermouth",
+    ]
+    (packet,) = passages(html(tmp_path / "b.html", *form))
+    assert packet["text"].split("\n")[-4:] == [
+        "| Applicant | Harbour board of Aldermouth | ← | ← | ← |",
+        "| Name of the project | ← | A new shed for the ferry | ← | ← |",
+        "| Begins | in April | Ends | ← | in October |",
+        "| Street | Quay road | ← | Town | Aldermouth |",
+    ]
+
+
+def test_headings_in_a_table_without_names_stand_over_each_of_their_columns(tmp_path):
+    """Two boats side by side, each with a list of its own. The columns below a heading go on in the next rows."""
+    rows = [
+        "2*Boats of the north | 2*Boats of the south",
+        "of wood | 14 | of wood | 9",
+        "of steel | 3 | of steel | 8",
+        "2*all of them painted | 2*none painted",
+    ]
+    (packet,) = passages(html(tmp_path / "a.html", *rows))
+    assert packet["text"].split("\n")[-4:] == [
+        "| Boats of the north | Boats of the north | Boats of the south | Boats of the south |",
+        "| of wood | 14 | of wood | 9 |",
+        "| of steel | 3 | of steel | 8 |",
+        "| all of them painted | ← | none painted | ← |",
+    ]
 
 
 def test_rows_with_the_same_number_of_cells_have_no_value_under_two_names(tmp_path):
@@ -218,7 +285,7 @@ def test_the_columns_of_a_worksheet_are_its_own(tmp_path):
         f"<Table>{rows}</Table></Worksheet></Workbook>"
     )
     (packet,) = passages(path)
-    assert "| 4 | none | none | none | 6 |\n| open | open | open | 8 | 9 |" in packet["text"]
+    assert "| 4 | none | none | none | 6 |\n| open | ← | open | 8 | 9 |" in packet["text"]
 
 
 def test_a_long_text_over_several_columns_stands_once(tmp_path):
@@ -363,8 +430,7 @@ LONG += "the yard was closed for the holidays"
 
 @pytest.mark.parametrize("wide", [3, 6])
 def test_an_empty_cell_beside_a_merged_one_is_empty(tmp_path, wide):
-    """Two labels over three columns each stand in all of them. Over six they would take more room than the table, and
-    a sign says how far they reach."""
+    """Two labels below two names stand once, however many columns these have, and a sign says how far they reach."""
     rest, count = [""] * (wide - 1), 2 * wide
     lines = [
         ["Depot north", *rest, "Depot south", *rest],
@@ -377,9 +443,7 @@ def test_an_empty_cell_beside_a_merged_one_is_empty(tmp_path, wide):
     (packet,) = passages(word(tmp_path / "a.docx", lines, halves))
     names, body = shown(packet["text"])
     assert names == f"| {' | '.join(['Depot north'] * wide + ['Depot south'] * wide)} |"
-    berg, lund = (
-        [name] + ([name] if wide == 3 else ["←"]) * len(rest) for name in (lines[2][0], lines[2][wide])
-    )
+    berg, lund = ([name] + ["←"] * len(rest) for name in (lines[2][0], lines[2][wide]))
     assert body == [
         f"| {' | '.join(lines[1])} |",
         f"| {' | '.join(berg + lund)} |",
@@ -597,7 +661,7 @@ def test_borders_at_other_places_are_no_merged_cells(tmp_path):
     assert shown(packet["text"])[1] == [
         "| Slab | 1 | 2 | ←2 |",
         "| Rod | Rod | 3 | 4 |",
-        "| Pipe | 5 | ←5 | 6 |",
+        "| Pipe | 5 | ← | 6 |",
         "| Checked by Berg | ← | ← |",
         f"| Nail | {LONG} | ← | ← |",
         "| Bolt |  | 7 | 8 |",

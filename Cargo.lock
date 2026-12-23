@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "doctwill-chunking",
  "doctwill-core",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-chunking"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "serde",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "clap",
  "doctwill",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "memchr",
  "serde",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-layout"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "regex",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-parsers"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "acadrust",
  "aes 0.9.4",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-pdf"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aes 0.9.4",
  "brotli",
@@ -869,6 +869,7 @@ dependencies = [
  "image",
  "jbig2-decoder",
  "jpeg-decoder",
+ "libdeflater",
  "log",
  "md-5 0.11.0",
  "memchr",
@@ -890,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-python"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bytes",
  "doctwill",
@@ -907,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "doctwill-renderers"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "doctwill-core",
  "foldhash",

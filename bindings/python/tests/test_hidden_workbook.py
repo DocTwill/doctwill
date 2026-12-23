@@ -5,6 +5,7 @@ import io
 import json
 import re
 import struct
+import time
 import zipfile
 import zlib
 
@@ -308,6 +309,21 @@ def test_a_sheet_that_does_not_say_what_it_hides_tells_no_cell(tmp_path, hides):
     assert item.status == "partial" and any("Löhne" in warning for warning in item.warnings)
     for reader in TYPED:
         assert said[str(reader)].startswith("stopped: ")
+
+
+def test_very_many_entries_that_hide_all_columns_cost_no_more_than_others(tmp_path):
+    """No column stands in two entries of a sound file, but a file of 15 KB has room for 100,000 entries."""
+    f = tmp_path / "wages.xlsx"
+    whole, took = wages(f), []
+    for last in (4, 16384):
+        entry = f'<col min="4" max="{last}" width="9" hidden="1"/>'
+        f.write_bytes(patched(whole, {SHEET: [("<cols>", "<cols>" + 50_000 * entry)]}))
+        start = time.process_time()
+        doc = doctwill.load(f)
+        took.append(time.process_time() - start)
+        assert "Tainan" in doc.content and not [word for word in SECRETS if word in doc.content]
+    assert any("Löhne" in warning and "does not say which" in warning for warning in doc.warnings)
+    assert took[1] < 4 * took[0]
 
 
 @pytest.mark.parametrize(

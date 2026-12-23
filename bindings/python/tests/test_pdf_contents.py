@@ -264,3 +264,78 @@ def test_a_number_can_stand_right_behind_a_long_title(tmp_path):
     name, *found = page(tmp_path, ["Contents", *(entry(*line) for line in lines)], step=26)
     assert name == "Contents"
     assert found == [f"{title}\t{n}" for title, n in lines]
+
+
+def test_an_entry_can_lead_to_several_pages(tmp_path):
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    pages = ["3", "18 – 19", "78, 181", "12", "47 + 103", "104"]
+    lines = [entry(title, page) for title, page in zip(TITLES * 2, pages)]
+    for i, line in enumerate(lines):
+        canvas.drawRightString(RIGHT, 760 - 14 * i, line)
+    canvas.save()
+    assert blocks(tmp_path) == [f"{title}\t{page}" for title, page in zip(TITLES * 2, pages)]
+
+
+@pytest.mark.parametrize("inset", [0, 14])
+def test_an_entry_goes_on_by_its_words(tmp_path, inset):
+    """All lines are equally far apart, and the first line of an entry leaves room for more."""
+    lines = [
+        (TITLES[0], 3),
+        ("The Repairs in the Winter,", None),
+        ("the dam and the wheel", 7),
+        (TITLES[1], 9),
+        ("What the Village", None),
+        ("paid for the flour", 12),
+        (TITLES[2], 15),
+        (TITLES[3], 21),
+    ]
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont(FONT, SIZE)
+    canvas.drawRightString(RIGHT, 790, "pages")
+    want = []
+    for i, (title, number) in enumerate(lines):
+        small = title[0].islower()
+        x = LEFT + (inset if small else 0)
+        canvas.drawString(x, 760 - 14 * i, entry(title, number, RIGHT - x) if number else title)
+        want += [title] if not small else []
+        want[-1] += f" {title}" if small else ""
+        want[-1] += f"\t{number}" if number else ""
+    canvas.save()
+    assert blocks(tmp_path) == ["pages", *want]
+
+
+INDEX = [
+    ("Abbey, 3", 0),
+    ("Bakery, 12, 14–16", 0),
+    ("oven of the, 13", 1),
+    ("Dam", 0),
+    ("before the flood, 7", 1),
+    ("repairs, 9, 31", 1),
+    ("Families of the millers in the", 0),
+    ("years after the flood, 40", 2),
+    ("Flood, 7, 8", 0),
+    ("Mill, 2, 5, 11, 17, 23, 29, 37,", 0),
+    ("41, 43", 2),
+    ("wheel of the, 19", 1),
+    ("Railway, 21", 0),
+    ("School, 33", 0),
+]
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_each_entry_of_an_index_is_a_line(tmp_path, columns):
+    """The entries below another one stand further in, and so do the lines that go on."""
+    canvas = Canvas(str(tmp_path / "a.pdf"), invariant=1)
+    canvas.setFont("Helvetica", 9)
+    for column in range(columns):
+        for i, (text, depth) in enumerate(INDEX):
+            canvas.drawString(72 + 240 * column + 10 * depth, 700 - 11 * i, text)
+    canvas.save()
+    want = []
+    for text, depth in INDEX:
+        if depth == 2:
+            want[-1] += f" {text}"
+        else:
+            want.append(text)
+    assert blocks(tmp_path) == want * columns

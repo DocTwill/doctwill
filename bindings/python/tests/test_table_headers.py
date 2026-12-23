@@ -489,6 +489,20 @@ def test_notes_merged_over_the_whole_table_hide_no_names(tmp_path):
     assert (table["headers"], table["header_rows"]) == (["Region", *names], [1, 2])
 
 
+def test_notes_below_two_tables_beside_each_other_hide_no_names(tmp_path):
+    names = [("Harvest", 1, 2), ("Boxes", 1, 2), ("Weight in week", 2, 1)]
+    note = ("The boxes of one harvest are counted once, and empty ones never.", 4, 1)
+    lots = [[f"lot {n}", str(n % 3 + 2), f"{n}.5", f"{n}.7"] for n in range(11, 17)]
+    rows = [
+        [*names, "", *names],
+        ["1", "2", "", "1", "2"],
+        *([*left, "", *right] for left, right in zip(lots[:3], lots[3:], strict=True)),
+        *([note, "", note] for _ in range(3)),
+    ]
+    own = ["Harvest", "Boxes", "Weight in week / 1", "Weight in week / 2"]
+    assert of_merged(tmp_path, rows) == ([*own, "", *own], [1, 2])
+
+
 def test_a_wide_table_of_words(tmp_path):
     rows = ["|".join(f"r{row}c{column}x" for column in range(3000)) for row in range(80)]
     # Rows that differ only in their numbers have no names above them.
@@ -523,6 +537,13 @@ LOSS = ("Loss of power in percent, by the distance from the coast in kilometres"
             [[("Set-up", 1, 2), LOSS], ["2", "4", "8", "16"]]
             + [[f"Mast {n}", f"{n}.2", f"{n}.4", f"{n}.7", f"{n}.9"] for n in range(5)],
             ["Set-up", *(f"{LOSS[0]} / {n}" for n in (2, 4, 8, 16))],
+            [1, 2],
+        ),
+        # One with a point in it is no sign of an item, as `2.1` is before a text.
+        (
+            [[("Set-up", 1, 2), LOSS], ["0.5", "1", "2.5", "10"]]
+            + [[f"Mast {n}", f"{n}.2", f"{n}.4", f"{n}.7", f"{n}.9"] for n in range(5)],
+            ["Set-up", *(f"{LOSS[0]} / {n}" for n in ("0.5", "1", "2.5", "10"))],
             [1, 2],
         ),
         (

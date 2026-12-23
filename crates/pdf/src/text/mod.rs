@@ -14,6 +14,7 @@ pub mod ideographs;
 
 pub mod kangxi;
 pub mod ligature_processor;
+pub mod rtl_columns;
 pub mod rtl_detector;
 pub mod rtl_line;
 pub mod script_detector;

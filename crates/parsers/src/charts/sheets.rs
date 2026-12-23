@@ -2,7 +2,7 @@
 use super::{
     MAX_NESTING, child,
     concealed::{Lines, Workbook},
-    load, one_line, part_text, read, sentence,
+    load, one_line, part_text, sentence,
     tables::Chart,
 };
 use crate::{
@@ -116,9 +116,10 @@ fn frame(
     })
 }
 
-/// A chart of a workbook from before 2007 that shows, with the part that was made of its records.
+/// A chart of a workbook from before 2007 that shows.
 pub(crate) struct Old<'a> {
-    pub part: &'a str,
+    /// What was read of the part that was made of its records
+    pub chart: Result<Chart>,
     /// The texts that somebody put on it.
     pub notes: Vec<String>,
     /// The cells of its upper left and its lower right corner.
@@ -127,21 +128,15 @@ pub(crate) struct Old<'a> {
 }
 
 /// Writes such a chart. Gives the limit that leaves no room for it.
-pub(crate) fn old(
-    out: &mut Builder,
-    sheet: &str,
-    old: Old<'_>,
-    dates: DateSystem,
-    lines: &mut dyn Lines,
-) -> Result<Option<room::Limit>> {
-    let mut chart = match read(old.part, dates, lines) {
+pub(crate) fn old(out: &mut Builder, sheet: &str, old: Old<'_>) -> Result<Option<room::Limit>> {
+    let mut chart = match old.chart {
         Ok(chart) => chart,
         Err(error) => {
             out.warn(format!("A chart on sheet {sheet} skipped: {error}"));
             return Ok(None);
         }
     };
-    chart.notes = old.notes;
+    chart.notes.extend(old.notes);
     chart.blocks_told = true;
     let frame = Frame {
         part: String::new(),

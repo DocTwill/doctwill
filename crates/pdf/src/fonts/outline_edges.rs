@@ -185,7 +185,12 @@ struct Drawing {
     is_up: bool,
     /// Whether there are more lines than are told apart.
     is_full: bool,
+    /// All points of the lines, if somebody asks for them.
+    path: Option<Path>,
 }
+
+/// The points of closed lines in em, and whether a line begins there.
+pub(super) type Path = Vec<(f32, f32, bool)>;
 
 impl Drawing {
     fn new(em: f32) -> Self {
@@ -196,6 +201,7 @@ impl Drawing {
             lines: Vec::new(),
             is_up: true,
             is_full: false,
+            path: None,
         }
     }
 
@@ -206,7 +212,11 @@ impl Drawing {
 
     fn see(&mut self, (x, y): (f32, f32)) {
         let (x, y) = (x + self.from.0, y + self.from.1);
-        if std::mem::take(&mut self.is_up) && self.lines.len() < LINES {
+        let begins = std::mem::take(&mut self.is_up);
+        if let Some(path) = &mut self.path {
+            path.push((x, y, begins));
+        }
+        if begins && self.lines.len() < LINES {
             self.lines.push(Line::new(x, y));
         } else if let Some(line) = self.lines.last_mut() {
             line.see(x, y, self.grain);
@@ -395,22 +405,62 @@ impl<'a> Outlines<'a> {
                 font.ink(GlyphId(glyph), &mut self.steps)
             }
             Program::Cff(outlines) => {
-                let mut charstring = Charstring {
-                    outlines,
-                    local: outlines.local(glyph),
-                    steps: &mut self.steps,
-                    numbers: Vec::new(),
-                    stems: 0,
-                    drawing: Drawing::new(1000.),
-                };
-                let code = outlines.glyphs.get(usize::from(glyph))?;
-                let is_read = charstring.run(code, 0).is_some();
-                is_read.then(|| charstring.drawing.ink()).flatten()
+                let drawn = draw_cff(outlines, glyph, Drawing::new(1000.), &mut self.steps);
+                drawn.and_then(|drawing| drawing.ink())
             }
         };
         self.allowance.take((before - self.steps) as usize + LOOK)?;
         ink
     }
+
+    /// The closed lines of a glyph. `None` if it has none or cannot be read.
+    pub fn path(&mut self, glyph: u16) -> Option<Path> {
+        self.allowance.take(1)?;
+        let before = self.steps;
+        let new = |em| Drawing {
+            path: Some(Vec::new()),
+            ..Drawing::new(em)
+        };
+        let (em, drawn) = match &self.program {
+            Program::TrueType(font) => {
+                let mut drawing = new(font.em);
+                let is_whole = *font.bytes(GlyphId(glyph))?.first()? < 0x80;
+                let drawn = if is_whole {
+                    font.draw(GlyphId(glyph), &mut drawing, &mut self.steps)
+                } else {
+                    font.draw_parts(GlyphId(glyph), &mut drawing, &mut self.steps, 2)
+                };
+                (font.em, drawn.map(|()| drawing))
+            }
+            Program::Cff(outlines) => {
+                let drawn = draw_cff(outlines, glyph, new(1000.), &mut self.steps);
+                (1000., drawn)
+            }
+        };
+        self.allowance.take((before - self.steps) as usize + LOOK)?;
+        let path = drawn?.path.filter(|path| !path.is_empty())?;
+        let in_em = |(x, y, begins)| (x / em, y / em, begins);
+        Some(path.into_iter().map(in_em).collect())
+    }
+}
+
+/// Follow the program of a CFF glyph.
+fn draw_cff(
+    outlines: &CffOutlines,
+    glyph: u16,
+    drawing: Drawing,
+    steps: &mut u32,
+) -> Option<Drawing> {
+    let mut charstring = Charstring {
+        outlines,
+        local: outlines.local(glyph),
+        steps,
+        numbers: Vec::new(),
+        stems: 0,
+        drawing,
+    };
+    charstring.run(outlines.glyphs.get(usize::from(glyph))?, 0)?;
+    Some(charstring.drawing)
 }
 
 impl<'a> Program<'a> {

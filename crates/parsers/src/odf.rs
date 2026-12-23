@@ -715,19 +715,7 @@ fn push_link(out: &mut String, label: &str, target: &str) {
     out.push_str(&label[..lead]);
     marks::put(out, "[");
     out.push_str(shown);
-    let mut address = String::from("](");
-    for c in target.chars() {
-        match c {
-            ' ' => address.push_str("%20"),
-            '(' => address.push_str("%28"),
-            ')' => address.push_str("%29"),
-            '<' => address.push_str("%3C"),
-            '>' => address.push_str("%3E"),
-            c => address.push(c),
-        }
-    }
-    address.push(')');
-    marks::put(out, &address);
+    marks::put(out, &format!("]({})", marks::address(target)));
     out.push_str(&label[label.len() - trail..]);
 }
 

@@ -1,8 +1,12 @@
 //! The blocks of a document read back into places and items for the HTML, XML
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
+use crate::definitions::Definitions;
 use crate::inline::{self, Marks, Span};
-use doctwill_core::{Document, Format, Kind, Result, Source, Table, plain::described, scripts};
+use doctwill_core::{
+    Block, Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described,
+    scripts,
+};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -109,9 +113,12 @@ pub enum Item<'a> {
     },
 }
 
+/// The number of an entry, also as the file writes it: `12` and `)`.
+type Number<'a> = (u64, &'a str, &'a str);
+
 #[derive(Debug)]
 pub struct Entry<'a> {
-    pub number: Option<u64>,
+    pub number: Option<Number<'a>>,
     pub spans: Vec<Span<'a>>,
     /// Lists nested in this entry.
     pub lists: Vec<Item<'a>>,
@@ -169,6 +176,7 @@ pub fn marks(format: Format) -> Marks {
     match format {
         Txt | Csv | Tsv | Json | Jsonl | Dxf | Dwg => Marks::None,
         Xlsx | Xlsm | Xls | Ods => Marks::Scripts,
+        Md => Marks::Person,
         _ => Marks::Markdown,
     }
 }
@@ -216,8 +224,13 @@ struct Walker<'a> {
     pipes: Vec<(usize, usize, Option<usize>)>,
     pipes_are_table: bool,
     code: Option<(usize, usize)>,
+    /// The page on which a row of backticks began code that has not ended.
+    fenced: Option<usize>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
+    /// The comments of a Markdown file, and the addresses that stand apart from their links.
+    comments: Option<Comments<'a>>,
+    definitions: Option<Definitions<'a>>,
     /// The reading of the blocks being read, and where each reading starts in `items`.
     reading: Option<usize>,
     runs: Vec<(usize, Option<usize>)>,
@@ -234,7 +247,7 @@ struct Level<'a> {
     ordered: bool,
     entries: Vec<Entry<'a>>,
     /// The entry still growing: its number and text range.
-    open: Option<(Option<u64>, usize, usize)>,
+    open: Option<(Option<Number<'a>>, usize, usize)>,
 }
 
 impl<'a> Walker<'a> {
@@ -251,6 +264,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        let file = (doc.metadata.format == Format::Md).then_some(doc.content.as_str());
         Self {
             doc,
             marks: marks(doc.metadata.format),
@@ -262,7 +276,10 @@ impl<'a> Walker<'a> {
             pipes: Vec::new(),
             pipes_are_table: false,
             code: None,
+            fenced: None,
             last: usize::MAX,
+            comments: file.map(Comments::new),
+            definitions: file.and_then(Definitions::of),
             reading: None,
             runs: Vec::new(),
         }
@@ -296,13 +313,17 @@ impl<'a> Walker<'a> {
     }
 
     fn spans(&self, text: &'a str) -> Vec<Span<'a>> {
-        inline::spans(text, self.marks)
+        spans(text, self.marks, self.definitions.as_ref())
+    }
+
+    fn cell(&self, text: Cow<'a, str>) -> Vec<Span<'a>> {
+        cell_spans(text, self.marks, self.definitions.as_ref())
     }
 
     /// How to read words that are no Markdown in any format.
     fn typed(&self) -> Marks {
         match self.marks {
-            Marks::Markdown => Marks::None,
+            marks if marks.markdown() => Marks::None,
             marks => marks,
         }
     }
@@ -343,8 +364,14 @@ impl<'a> Walker<'a> {
         if let Some(run) = self.paragraph.take() {
             let doc = self.doc;
             let text = &doc.content[run.start..run.end];
+            let before = &doc.content[..run.start];
+            let indented = before.ends_with('\t') || before.ends_with("    ");
             let spans = match run.object {
                 Some(_) => inline::spans(text, self.typed()),
+                // Such a line is code for a viewer, which shows the comments in it.
+                None if self.marks == Marks::Person && indented => {
+                    inline::spans(text, Marks::Markdown)
+                }
                 None => self.spans(text),
             };
             self.items.push(Item::Paragraph {
@@ -360,6 +387,24 @@ impl<'a> Walker<'a> {
             let doc = self.doc;
             fenced(&doc.content[start..end], None, "", &mut self.items);
         }
+    }
+
+    /// Whether a text is code. The reader of PDFs gives code as text between two rows of three backticks,
+    /// which can stand in two blocks of a page. Such a row that somebody typed has backslashes.
+    fn coded(&mut self, block: &Block, text: &str) -> bool {
+        let open = self.fenced.take();
+        let Source::Page { page } = block.source else {
+            return false;
+        };
+        let open = open == Some(page);
+        let row = |line: Option<&str>| line == Some("```");
+        let ours = block.kind == Kind::Text && self.marks == Marks::Markdown;
+        if !ours || (!open && !row(text.split('\n').next())) {
+            return false;
+        }
+        let ends = row(text.rsplit('\n').next()) && (open || text.len() > 3);
+        self.fenced = (!ends).then_some(page);
+        true
     }
 
     fn block(&mut self, index: usize, emit: &mut impl FnMut(Part<'a>) -> Result<()>) -> Result<()> {
@@ -379,10 +424,14 @@ impl<'a> Walker<'a> {
             self.close();
             self.marks = marks;
         }
-        if block.kind != Kind::Code {
+        let kind = match self.coded(block, text) {
+            true => Kind::Code,
+            false => block.kind,
+        };
+        if kind != Kind::Code {
             self.close_code();
         }
-        match block.kind {
+        match kind {
             Kind::Heading => {
                 self.close();
                 let title = heading_text(text);
@@ -408,8 +457,26 @@ impl<'a> Walker<'a> {
                 let mut at = block.start;
                 for line in text.split('\n') {
                     let end = at + line.len();
+                    if self
+                        .definitions
+                        .as_ref()
+                        .is_some_and(|known| known.hold(at))
+                    {
+                        self.close_paragraph();
+                        at = end + 1;
+                        continue;
+                    }
                     let trimmed = line.strip_suffix('\r').map_or(end, |l| at + l.len());
-                    self.line(at, trimmed, object);
+                    let shown = match &mut self.comments {
+                        Some(comments) => comments.shown(at..trimmed),
+                        None => at..trimmed,
+                    };
+                    if shown.start > at {
+                        self.close_paragraph();
+                    }
+                    if shown.start == at || !doc.content[shown.clone()].trim().is_empty() {
+                        self.line(shown.start, shown.end, object);
+                    }
                     at = end + 1;
                 }
             }
@@ -438,7 +505,9 @@ impl<'a> Walker<'a> {
                 self.close_lists();
                 self.close_pipes();
                 // Words above a listing in the same block.
-                if let Some(text) = doc.unescaped.get(&index) {
+                if block.kind == Kind::Code
+                    && let Some(text) = doc.unescaped.get(&index)
+                {
                     self.close_code();
                     fenced(text, None, "", &mut self.items);
                     self.last = block.end;
@@ -504,6 +573,8 @@ impl<'a> Walker<'a> {
         let doc = self.doc;
         let content = &doc.content;
         let joined = self.last != usize::MAX && content.get(self.last..start) == Some("\n");
+        // Two blanks before the end of a line: only the line ends there.
+        let broken = joined && content[..self.last].ends_with("  ");
         self.last = end;
         let text = &content[start..end];
         let trimmed = text.trim_start();
@@ -513,7 +584,7 @@ impl<'a> Walker<'a> {
             self.close_pipes();
             return;
         }
-        let markdown = self.marks == Marks::Markdown;
+        let markdown = self.marks.markdown();
         if object.is_none()
             && trimmed.starts_with('|')
             && trimmed.trim_end().ends_with('|')
@@ -528,11 +599,24 @@ impl<'a> Walker<'a> {
             return;
         }
         self.close_pipes();
+        // A number that is held back goes on with a list, or it begins a paragraph.
+        let begins = !joined || (!broken && !self.lists.is_empty());
         if object.is_none()
-            && let Some((ordered, number, offset)) = list_marker(trimmed, markdown)
+            && let Some((number, offset)) = list_marker(trimmed, markdown)
+                .or_else(|| self.held_number(trimmed).filter(|_| begins))
         {
             self.close_paragraph();
-            self.entry(indent, ordered, number, start + indent + offset, end);
+            let (mut number, mut from) = (number, indent + offset);
+            let mut at = indent;
+            // An item can begin with the first item of another list: `- - one`.
+            while markdown
+                && self.lists.len() < 16
+                && let Some((next, offset)) = list_marker(&text[from..], markdown)
+            {
+                self.entry(at, number, start + from, start + from);
+                (at, number, from) = (from, next, from + offset);
+            }
+            self.entry(at, number, start + from, end);
             return;
         }
         if markdown && object.is_none() {
@@ -552,10 +636,23 @@ impl<'a> Walker<'a> {
                 self.close_lists();
                 return;
             }
+            // Below the first line of an item a heading is no block of its own. Further in it is code.
+            let inside = self.lists.last().map_or(0, |list| list.indent + 2);
+            if indent < inside + 4
+                && let Some((level, title)) = titled(trimmed)
+            {
+                self.close_paragraph();
+                self.close_lists();
+                self.items.push(Item::Heading {
+                    level,
+                    spans: self.spans(title),
+                });
+                return;
+            }
         }
-        // An indented line right below a list entry continues it.
+        // An indented line right below a list entry continues it, and so does one behind a line break.
         if joined
-            && indent > 0
+            && (indent > 0 || broken)
             && object.is_none()
             && let Some(level) = self.lists.last_mut()
             && let Some(open) = &mut level.open
@@ -577,19 +674,36 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn entry(
-        &mut self,
-        indent: usize,
-        ordered: bool,
-        number: Option<u64>,
-        start: usize,
-        end: usize,
-    ) {
+    /// The number of an item behind which our Markdown has a backslash, `5\\. five`, because a viewer
+    /// would count it otherwise. A year, a date and a number behind a line break inside a paragraph have
+    /// one too, and are no items.
+    fn held_number(&self, line: &'a str) -> Option<(Option<Number<'a>>, usize)> {
+        // In every other text the backslash is one of the file.
+        let ours = matches!(
+            self.marks,
+            Marks::Markdown | Marks::Escapes | Marks::EscapedScripts
+        );
+        ours.then_some(())?;
+        let count = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = count(line);
+        let rest = line[digits..].strip_prefix('\\')?;
+        let text = rest.strip_prefix(['.', ')'])?;
+        let body = text.trim_start();
+        let begins = body.trim_start_matches(|c: char| c.is_ascii_digit());
+        let date = begins.len() < body.len() && begins.starts_with(['.', ')']);
+        let item = (1..=3).contains(&digits) && body.len() < text.len() && !body.is_empty();
+        (item && !date).then_some(())?;
+        let number = (line[..digits].parse().ok()?, &line[..digits], &rest[..1]);
+        Some((Some(number), line.len() - body.len()))
+    }
+
+    fn entry(&mut self, indent: usize, number: Option<Number<'a>>, start: usize, end: usize) {
+        let ordered = number.is_some();
         while self.lists.len() > 1 && self.lists.last().is_some_and(|l| indent < l.indent) {
             self.pop_list();
         }
         let open = Some((number, start, end));
-        let (doc, marks) = (self.doc, self.marks);
+        let (doc, marks, definitions) = (self.doc, self.marks, self.definitions.as_ref());
         match self.lists.last_mut() {
             None => self.lists.push(Level {
                 indent,
@@ -599,7 +713,7 @@ impl<'a> Walker<'a> {
             }),
             // Deeper: a list inside the open entry.
             Some(level) if indent >= level.indent + 2 => {
-                close_entry(level, doc, marks);
+                close_entry(level, doc, marks, definitions);
                 self.lists.push(Level {
                     indent,
                     ordered,
@@ -608,13 +722,13 @@ impl<'a> Walker<'a> {
                 });
             }
             Some(level) if level.ordered == ordered => {
-                close_entry(level, doc, marks);
+                close_entry(level, doc, marks, definitions);
                 level.open = open;
             }
             // The other kind of list at this depth ends this one.
             Some(_) => {
                 self.pop_list();
-                self.entry(indent, ordered, number, start, end);
+                self.entry(indent, number, start, end);
             }
         }
     }
@@ -623,7 +737,7 @@ impl<'a> Walker<'a> {
         let Some(mut level) = self.lists.pop() else {
             return;
         };
-        close_entry(&mut level, self.doc, self.marks);
+        close_entry(&mut level, self.doc, self.marks, self.definitions.as_ref());
         let list = Item::List {
             ordered: level.ordered,
             entries: level.entries,
@@ -685,7 +799,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(pipe_text(raw, self.marks), self.marks),
+                    spans: self.cell(pipe_text(raw, self.marks)),
                 })
                 .collect();
             rows.push(Row {
@@ -771,8 +885,10 @@ impl<'a> Walker<'a> {
                             }
                             let spans = match self.marks {
                                 // What a model has read can hold any Markdown.
-                                Marks::Markdown if block.reading.is_none() => inline::cell(body),
-                                marks => cell_spans(html_text(body, marks), marks),
+                                marks if marks.markdown() && block.reading.is_none() => {
+                                    inline::cell(body)
+                                }
+                                marks => self.cell(html_text(body, marks)),
                             };
                             cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
@@ -808,7 +924,7 @@ impl<'a> Walker<'a> {
                             }
                             let (rowspan, colspan) = merge.unwrap_or((1, 1));
                             reached = reached.max(column + colspan.max(1) - 1);
-                            let spans = cell_spans(pipe_text(field, self.marks), self.marks);
+                            let spans = self.cell(pipe_text(field, self.marks));
                             cells.push((column, rowspan, colspan, spans));
                         }
                     }
@@ -861,14 +977,50 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn close_entry<'a>(level: &mut Level<'a>, doc: &'a Document, marks: Marks) {
+fn spans<'a>(text: &'a str, marks: Marks, definitions: Option<&Definitions<'a>>) -> Vec<Span<'a>> {
+    match marks {
+        Marks::Person => inline::person(text, definitions),
+        marks => inline::spans(text, marks),
+    }
+}
+
+fn close_entry<'a>(
+    level: &mut Level<'a>,
+    doc: &'a Document,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) {
     if let Some((number, start, end)) = level.open.take() {
+        let text = &doc.content[start..end];
+        let line = text.split('\n').next().unwrap_or(text);
+        // An item can begin with a heading.
+        let title = titled(line).filter(|_| marks.markdown());
+        let mut words = Vec::new();
+        let rest = match title {
+            Some((_, title)) => {
+                words.push(Span::Strong(spans(title, marks, definitions)));
+                text[line.len()..].trim_start()
+            }
+            None => text,
+        };
+        if title.is_some() && !rest.is_empty() {
+            words.push(Span::Break);
+        }
+        words.extend(spans(rest, marks, definitions));
         level.entries.push(Entry {
             number,
-            spans: inline::spans(&doc.content[start..end], marks),
+            spans: words,
             lists: Vec::new(),
         });
     }
+}
+
+/// The level and the title of a line that is a heading.
+fn titled(line: &str) -> Option<(u8, &str)> {
+    let depth = line.bytes().take_while(|b| *b == b'#').count();
+    let words = &line[depth..];
+    let title = (1..=6).contains(&depth) && words.starts_with([' ', '\t']);
+    (title && !words.trim().is_empty()).then(|| (depth as u8, heading_text(line)))
 }
 
 fn row_number(source: &Source) -> Option<usize> {
@@ -896,8 +1048,8 @@ fn heading_text(text: &str) -> &str {
     }
 }
 
-/// A list marker at the start of a line: ordered or not, its number, and where the text starts.
-fn list_marker(line: &str, markdown: bool) -> Option<(bool, Option<u64>, usize)> {
+/// A list marker at the start of a line: its number, if it has one, and where the text starts.
+fn list_marker(line: &str, markdown: bool) -> Option<(Option<Number<'_>>, usize)> {
     let bytes = line.as_bytes();
     let gap = |at: usize| -> Option<usize> {
         if !matches!(bytes.get(at), Some(b' ' | b'\t')) {
@@ -911,11 +1063,14 @@ fn list_marker(line: &str, markdown: bool) -> Option<(bool, Option<u64>, usize)>
         if markdown && rule(line) {
             return None;
         }
-        return gap(1).map(|at| (false, None, at));
+        return gap(1).map(|at| (None, at));
     }
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
-        return gap(digits + 1).map(|at| (true, line[..digits].parse().ok(), at));
+        let at = gap(digits + 1)?;
+        let written = (&line[..digits], &line[digits..=digits]);
+        let number = (line[..digits].parse().ok()?, written.0, written.1);
+        return Some((Some(number), at));
     }
     None
 }
@@ -982,7 +1137,7 @@ fn pipe_unescape(field: &str, marks: Marks) -> Cow<'_, str> {
         let (text, len) = match sign {
             _ if tail.starts_with("<br>") => ("\n", 4),
             Some(sign) if tail.starts_with('\\') => match marks {
-                Marks::Markdown if *sign != b'|' => (&tail[..2], 2),
+                marks if marks.markdown() && *sign != b'|' => (&tail[..2], 2),
                 _ => (&tail[1..2], 2),
             },
             _ => (&tail[..1], 1),
@@ -1015,17 +1170,25 @@ fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
 }
 
 /// The spans of a cell without what its writer escaped, borrowing its text where nothing was.
-fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
-    fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
+fn cell_spans<'a>(
+    text: Cow<'a, str>,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) -> Vec<Span<'a>> {
+    fn cell<'t>(
+        text: &'t str,
+        marks: Marks,
+        definitions: Option<&Definitions<'t>>,
+    ) -> Vec<Span<'t>> {
         match marks {
-            Marks::Markdown => inline::spans(text, marks),
+            Marks::Markdown | Marks::Person => spans(text, marks, definitions),
             Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
             Marks::None | Marks::Escapes => inline::spans(text, Marks::None),
         }
     }
     match text {
-        Cow::Borrowed(text) => spans(text, marks),
-        Cow::Owned(text) => inline::owned(spans(&text, marks)),
+        Cow::Borrowed(text) => cell(text, marks, definitions),
+        Cow::Owned(text) => inline::owned(cell(&text, marks, definitions)),
     }
 }
 
@@ -1240,8 +1403,11 @@ mod tests {
         assert_eq!(range("$A$1"), Some((1, 1, 1, 1)));
         assert_eq!(heading_text("## Costs ##"), "Costs");
         assert_eq!(heading_text("# C#"), "C#");
-        assert_eq!(list_marker("- item", true), Some((false, None, 2)));
-        assert_eq!(list_marker("12) item", true), Some((true, Some(12), 4)));
+        assert_eq!(list_marker("- item", true), Some((None, 2)));
+        assert_eq!(
+            list_marker("12) item", true),
+            Some((Some((12, "12", ")")), 4))
+        );
         assert_eq!(list_marker("---", true), None);
         assert_eq!(list_marker("-5 degrees", true), None);
         assert_eq!(pipe_fields(r"| a \| b | c\\ |"), vec![r"a \| b", r"c\\"]);
@@ -1269,7 +1435,7 @@ mod tests {
         for marks in [Marks::None, Marks::Escapes] {
             let text = pipe_text(r"C:\\\* <sup>2</sup>", marks);
             assert_eq!(
-                cell_spans(text, marks),
+                cell_spans(text, marks, None),
                 vec![Span::Text(r"C:\* <sup>2</sup>".into())]
             );
         }

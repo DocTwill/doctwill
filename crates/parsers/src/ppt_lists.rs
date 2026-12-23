@@ -17,6 +17,7 @@ use crate::{
         letters,
     },
     picture_signs::Picture,
+    ppt_charts::Charts,
     ppt_pictures::records,
     ppt_scene::{self, Stage, Title, ground::Grounds},
     ppt_tables::{Listed, Live, SLIDE, read_i32, read_u16, read_u32},
@@ -945,13 +946,15 @@ fn symbol_fonts(environment: &[u8]) -> HashMap<u16, Font> {
 
 /// Give the texts of a deck the lists that its slides show, and its signs their fonts, and put what each
 /// slide gives into the order of reading. `spoken` has the notes of each slide, or nothing if nobody asks
-/// for them. `art` says whether the deck has WordArt. Gives the pictures of the shapes of each slide.
+/// for them. `art` says whether the deck has WordArt. An object that is a chart gets the mark of `charts`
+/// for a name. Gives the pictures of the shapes of each slide.
 pub(crate) fn apply(
     live: &Live<'_>,
     deck: &PptDocument,
     ir: &mut DocumentIR,
     spoken: &mut [Rc<str>],
     art: bool,
+    charts: &mut Charts<'_>,
 ) -> Vec<Vec<Picture>> {
     let environment = child(live.document, ENVIRONMENT).unwrap_or_default();
     let fonts = symbol_fonts(environment);
@@ -1105,7 +1108,8 @@ pub(crate) fn apply(
             }
         }
         if let Some(plan) = plan {
-            *pictures = plan.arrange(&mut section.elements, known.then_some(&spans));
+            let chart = |object| charts.mark(live, object);
+            *pictures = plan.arrange(&mut section.elements, known.then_some(&spans), chart);
         }
     }
     // The texts of the masters stand together behind the slides.

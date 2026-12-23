@@ -30,20 +30,24 @@ const FRAME: usize = 9;
 /// Those of a line with an arrow from the frame to what the note is about, and of a line under the
 /// text. The letters of a word have more.
 const ARROW: usize = 6;
+/// The width of a line around a field, at most.
+const LINE: f32 = 2.5;
 /// Comparisons for one note, and bytes of what it draws.
 const NOTE: usize = 1 << 23;
 
 impl PdfDocument {
     /// The normal appearance of an annotation, or that of its state (12.5.5).
     pub(crate) fn look_of(&self, note: &Dict) -> Option<(ObjectRef, Object)> {
-        let looks = self.resolve_object(note.get("AP")?).ok()?;
+        // Thousands of notes can share one list of thousands of states.
+        let looks = self.held(note.get("AP")?).ok()?;
         let look = looks.as_dict()?.get("N")?;
-        match self.resolve_object(look).ok()? {
+        let found = self.held(look).ok()?;
+        match &*found {
             Object::Dictionary(states) => {
                 let id = states.get(note.get("AS")?.as_name()?)?.as_reference()?;
                 Some((id, self.load_object(id).ok()?))
             }
-            found => Some((look.as_reference()?, found)),
+            one => Some((look.as_reference()?, one.clone())),
         }
     }
 
@@ -51,6 +55,34 @@ impl PdfDocument {
     /// no letters: a picture, or more strokes than a frame has. Reads no more than about `most` bytes,
     /// and takes away from it what it has read.
     pub(crate) fn draws_words(&self, note: &Dict, place: [f32; 4], most: &mut usize) -> bool {
+        let words = |seen: &[(Area, usize)]| {
+            let strokes = seen.iter().map(|(_, strokes)| strokes);
+            strokes.sum::<usize>() > ARROW
+        };
+        self.draws(note, place, most, words)
+    }
+
+    /// The same for a field, where few strokes can be a value too. Its ground and its frame are none, nor
+    /// are the sides of the frame and the lines between its cells, drawn one by one.
+    pub(crate) fn draws_value(&self, field: &Dict, place: [f32; 4], most: &mut usize) -> bool {
+        let [left, low, right, top] = place;
+        let line = |[x0, y0, x1, y1]: [f32; 4]| {
+            let (wide, high) = (x1 - x0, y1 - y0);
+            high < LINE && 2.0 * wide > right - left || wide < LINE && 1.2 * high > top - low
+        };
+        self.draws(field, place, most, |seen| {
+            seen.iter().any(|(area, _)| !line(area.0))
+        })
+    }
+
+    /// Whether the strokes of an appearance that can be seen are such ones, or it shows a picture.
+    fn draws(
+        &self,
+        note: &Dict,
+        place: [f32; 4],
+        most: &mut usize,
+        are: impl Fn(&[(Area, usize)]) -> bool,
+    ) -> bool {
         let Some((id, look)) = self.look_of(note).filter(|_| *most > 0) else {
             return false;
         };
@@ -63,8 +95,7 @@ impl PdfDocument {
         walk.form(id, &look, state, Drawn::Note(id), None, 0);
         let read = walk.frames.iter().map(|frame| frame.content.len());
         *most = most.saturating_sub(read.sum());
-        let strokes = walk.strokes.iter().flatten().map(|(_, strokes)| strokes);
-        walk.may(0) && (strokes.sum::<usize>() > ARROW || walk.shows_picture())
+        walk.may(0) && (walk.strokes.as_deref().is_some_and(are) || walk.shows_picture())
     }
 }
 
@@ -216,7 +247,7 @@ fn fit(doc: &PdfDocument, look: &Object, Area([x0, y0, x1, y1]): Area) -> Matrix
 }
 
 /// Whether a paint lies over all of an area.
-fn lies_over(paint: &Paint, Area([x0, y0, x1, y1]): Area) -> bool {
+pub(super) fn lies_over(paint: &Paint, Area([x0, y0, x1, y1]): Area) -> bool {
     let (x, y) = (((x1 - x0) / 4.0).min(0.1), ((y1 - y0) / 4.0).min(0.1));
     let inner = Area([x0 + x, y0 + y, x1 - x, y1 - y]);
     corners(inner).into_iter().all(|point| paint.holds(point))

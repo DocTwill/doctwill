@@ -23,6 +23,11 @@ impl Shown {
     /// The kind, and the value and its raised text where one stands behind it.
     fn read(text: &str) -> (Self, Option<(&str, &str)>) {
         let text = text.trim();
+        usual(text).map_or_else(|| Self::told(text), |kind| (kind, None))
+    }
+
+    /// The same, by all the ways to write one.
+    fn told(text: &str) -> (Self, Option<(&str, &str)>) {
         let mark = |c| dash(c) || space(c) || matches!(c, '.' | '…' | '*');
         if text.chars().map(plain).all(mark) {
             return (Self::Nothing, None);
@@ -49,6 +54,30 @@ impl Shown {
         };
         (kind, None)
     }
+}
+
+/// What most cells hold, told by a look at each byte: words of ASCII without a digit, or digits with
+/// at most a minus before them and a point between them.
+fn usual(text: &str) -> Option<Shown> {
+    let bytes = text.as_bytes();
+    if bytes.first()?.is_ascii_alphabetic() {
+        let words = bytes.iter().all(|b| b.is_ascii() && !b.is_ascii_digit());
+        return words.then_some(Shown::Text);
+    }
+    let amount = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    let run = |bytes: &[u8]| bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    let (whole, rest) = amount.split_at(run(amount));
+    let decimals = rest.strip_prefix(b".").unwrap_or(rest);
+    let number = !whole.is_empty()
+        && decimals.len() == run(decimals)
+        && decimals.is_empty() == rest.is_empty()
+        // A code
+        && (whole.len() == 1 || whole[0] != b'0')
+        && bytes.len() <= 64;
+    let year = whole.len() == bytes.len()
+        && whole.len() == 4
+        && (&b"1900"[..]..=&b"2100"[..]).contains(&whole);
+    number.then_some(if year { Shown::Year } else { Shown::Number })
 }
 
 /// Stands before an amount that is merged over several columns, in each of them but its first: one
@@ -305,8 +334,58 @@ fn number(text: &str) -> bool {
 mod tests {
     use super::{
         Shown::{self, *},
-        is_amount, is_covered, is_currency,
+        is_amount, is_covered, is_currency, usual,
     };
+
+    #[test]
+    fn the_quick_look_tells_what_the_long_one_does() {
+        let mut told = 0;
+        let mut look = |text: &str| {
+            let text = text.trim();
+            if let Some(kind) = usual(text) {
+                assert_eq!((kind, None), Shown::told(text), "{text}");
+                told += 1;
+            }
+        };
+        // Every text of up to five of these signs
+        let signs = [
+            "", "0", "1", "2", "9", ".", "-", ",", " ", "A", "e", "%", "é", "٣", "$",
+        ];
+        for n in 0..signs.len().pow(5) {
+            let sign = |place: u32| signs[n / signs.len().pow(place) % signs.len()];
+            look(&[0, 1, 2, 3, 4].map(sign).concat());
+        }
+        for n in 0..12_000 {
+            for text in [
+                n.to_string(),
+                format!("-{n}"),
+                format!("{n}.{n}"),
+                format!("0{n}"),
+            ] {
+                look(&text);
+            }
+        }
+        for long in 60..70 {
+            look(&"7".repeat(long));
+            look(&"word ".repeat(long / 5));
+            look(&format!("7.{}", "3".repeat(long)));
+        }
+        assert!(told > 50_000, "{told}");
+        assert_eq!(
+            [
+                "1899", "1900", "2100", "2101", "-1950", "20.5", "Total", "12", "-0.5"
+            ]
+            .map(usual),
+            [
+                Number, Year, Year, Number, Number, Number, Text, Number, Number
+            ]
+            .map(Some)
+        );
+        assert_eq!(
+            ["", "007", "1.", ".5", "A1", "1,2", "-"].map(usual),
+            [None; 7]
+        );
+    }
 
     #[test]
     fn the_sign_of_a_currency_stands_alone() {

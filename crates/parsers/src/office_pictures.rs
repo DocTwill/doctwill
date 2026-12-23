@@ -140,8 +140,14 @@ fn image_name(text: &str) -> bool {
     {
         return false;
     }
+    picture_ending(extension)
+}
+
+/// Whether the name of a file with a picture or a drawing ends like this. `ai` is left out,
+/// because names of firms end so.
+fn picture_ending(end: &str) -> bool {
     matches!(
-        extension.to_ascii_lowercase().as_str(),
+        end.to_ascii_lowercase().as_str(),
         "bmp"
             | "emf"
             | "gif"
@@ -157,6 +163,8 @@ fn image_name(text: &str) -> bool {
             | "heic"
             | "heif"
             | "avif"
+            | "pdf"
+            | "eps"
     )
 }
 
@@ -202,6 +210,33 @@ fn command(text: &str) -> bool {
     })
 }
 
+/// Whether a description is nothing but the place where the picture was: an address on the web,
+/// which comes along when somebody copies it, or a path on the computer of the author. Neither says
+/// what the picture shows. A sentence that names an address stays.
+fn kept_at(text: &str) -> bool {
+    // Word can put a word of its own before the path, in the language of its menus.
+    let label = text.split_once(':').is_some_and(|(label, rest)| {
+        label.trim_end().chars().all(char::is_alphabetic)
+            && rest.starts_with(char::is_whitespace)
+            && crate::folders::local(rest.trim_start())
+    });
+    let whole = !text.contains(char::is_whitespace);
+    let file = text
+        .rsplit_once('.')
+        .is_some_and(|(_, end)| picture_ending(end));
+    let web = text.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty() && scheme.bytes().all(|c| c.is_ascii_alphabetic())
+    });
+    // Old programs of the Mac part the folders with colons: `Macintosh HD:Users:maria:plan.png`.
+    let colons = !text.contains(": ") && text.bytes().filter(|&c| c == b':').count() > 1;
+    local_path(text)
+        || label
+        || web && whole
+        || text.starts_with("../")
+        || text.starts_with("..\\")
+        || file && (colons || whole && text.contains(['/', '\\']))
+}
+
 /// A full local path can have spaces. A file URI's scheme ignores case.
 fn local_path(description: &str) -> bool {
     let text = description.trim();
@@ -232,7 +267,7 @@ pub(crate) fn written(description: &str) -> bool {
                     .all(|tag| !tag.is_empty() && tag.chars().all(char::is_alphabetic))
         });
     !text.is_empty()
-        && !local_path(text)
+        && !kept_at(text)
         && !image_name(text)
         && !picture_itself(text)
         && !placed(text)
@@ -243,6 +278,47 @@ pub(crate) fn written(description: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::written;
+
+    #[test]
+    fn a_description_is_not_the_place_where_the_picture_was() {
+        for text in [
+            "https://example.org/plant.jpg",
+            "https://example.org/images?q=tbn:AN9Gc-x&w=200",
+            "HTTP://example.org",
+            r"Description: C:\Users\maria\Desktop\1.5.PNG",
+            r"Описание: D:\фото\1.jpg",
+            r"Description : \\host\share\logo.png",
+            "Macintosh HD:Users:maria:Sync:symbol.png",
+            "::Dropbox:results of May:3.pdf",
+            ":10-5 specs:Assets:Overlay.png",
+            r"..\..\My Documents\My Pictures\seal.bmp",
+            "../../results/case study/stage 2.png",
+            "img/cat.jpg",
+            r"IMGs\football.jpg",
+            "logo_white.eps",
+            "Figure S1.pdf",
+        ] {
+            assert!(!written(text), "{text}");
+        }
+        for text in [
+            "A QR code for https://example.org/wiki",
+            "https://example.org shows the plant",
+            "https://example.org the hall in may.png",
+            "Description: Wave design",
+            "Formula: x/y",
+            r"Formula: \frac{a}{b}",
+            "Ratio 1:2:3",
+            "Closed at 17:02:11",
+            "Key: a: seal, b: inlet.png",
+            "Publish/Archive/Deliver",
+            "either/or",
+            "Character.ai",
+            "Protocols.io",
+            "The plan of the hall.pdf",
+        ] {
+            assert!(written(text), "{text}");
+        }
+    }
 
     #[test]
     fn descriptions_are_not_paths_or_media_names() {

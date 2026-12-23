@@ -152,6 +152,26 @@ pub enum LinkAction {
     },
 }
 
+/// Modified by DocTwill: whether a web address can lead anywhere. Some programs
+/// make a link of all that looks like an address to them, as of the amount
+/// "$4,205.00". The last part of the name of a host has a letter, and a host
+/// without a name has four numbers.
+fn can_have_host(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return true;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or("");
+    let name = host.split(':').next().unwrap_or("").trim_end_matches('.');
+    let last = name.rsplit('.').next().unwrap_or("");
+    host.starts_with('[')
+        || last.contains(|c: char| c.is_alphabetic() || c == '%')
+        || name.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
 impl PdfDocument {
     /// Get all annotations for a specific page.
     ///
@@ -237,7 +257,7 @@ impl PdfDocument {
         if first.is_some_and(|first| first.eq_ignore_ascii_case("www.")) {
             address.insert_str(0, "http://");
         }
-        if !crate::pipeline::converters::is_safe_link_uri(&address) {
+        if !crate::pipeline::converters::is_safe_link_uri(&address) || !can_have_host(&address) {
             return None;
         }
         let sides = of(&note, "Rect")?;
@@ -475,7 +495,8 @@ impl PdfDocument {
                     break;
                 }
                 depth += 1;
-                if let Ok(parent_obj) = self.load_object(pref) {
+                // Modified by DocTwill: not copied, for the parent of thousands of buttons names them all.
+                if let Ok(parent_obj) = self.shared_object(pref) {
                     if let Some(parent_dict) = parent_obj.as_dict() {
                         if ft.is_none() {
                             ft = parent_dict

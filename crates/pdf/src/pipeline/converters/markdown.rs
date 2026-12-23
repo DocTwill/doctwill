@@ -12,7 +12,8 @@ use crate::text::emphasis;
 use crate::text::ideographs::{line_runs_on, runs_on_below};
 use crate::text::HyphenationHandler;
 use doctwill_core::letters::Letter;
-use doctwill_core::titles::caption;
+use doctwill_core::titles::{caption, caption_number};
+use memchr::memmem;
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,38 @@ static RE_EMAIL: LazyLock<Regex> =
 /// two sides disagree only about spacing.
 fn squash_whitespace(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Modified by DocTwill: the glyphs of a table as it is rendered. Its runs come in the order of the table
+/// for the most part, so each is looked for near the last one before the whole table is searched.
+struct Shown {
+    glyphs: String,
+    at: usize,
+}
+
+impl Shown {
+    /// How far around the last find, in bytes.
+    const NEAR: usize = 2048;
+
+    fn of(rendered: &str) -> Self {
+        Self {
+            glyphs: squash_whitespace(rendered),
+            at: 0,
+        }
+    }
+
+    fn holds(&mut self, glyphs: &str) -> bool {
+        let (all, glyphs) = (self.glyphs.as_bytes(), glyphs.as_bytes());
+        let from = self.at.saturating_sub(Self::NEAR);
+        let near = from..all.len().min(self.at + Self::NEAR);
+        let whole = near.len() == all.len();
+        let mut found = memmem::find(&all[near], glyphs).map(|at| from + at);
+        if found.is_none() && !whole {
+            found = memmem::find(all, glyphs);
+        }
+        self.at = found.unwrap_or(self.at);
+        found.is_some()
+    }
 }
 
 /// A source line may supply several cells. The detector receives separate
@@ -1019,6 +1052,26 @@ impl MarkdownOutputConverter {
         out
     }
 
+    /// Modified by DocTwill: append the list marker of an item that has a sign. A sign that is shown, such as
+    /// a box to tick, tells within a line by itself that something new begins.
+    fn begin_item(
+        line: &mut String,
+        mark: marks::Mark,
+        levels: &mut lists::Levels,
+        spans: &[&OrderedTextSpan],
+        idx: usize,
+    ) {
+        if line.ends_with("- ") {
+            return;
+        }
+        if !line.is_empty() && !line.ends_with(' ') {
+            line.push(' ');
+        }
+        if !mark.shown || line.trim().is_empty() {
+            Self::push_list_marker(line, levels, spans, idx);
+        }
+    }
+
     /// Append a `- ` list marker to `line`, after the indentation of the item when it starts a line.
     fn push_list_marker(
         line: &mut String,
@@ -1411,6 +1464,15 @@ impl MarkdownOutputConverter {
             super::tagged::keep_line_ends(&mut sorted);
         }
         marks::lead(&mut sorted);
+        marks::follow(&mut sorted);
+        // Modified by DocTwill: a paragraph goes on at the head of the next column, whatever stands
+        // between the two on the page.
+        let artifacts = config.output.include_artifacts;
+        let owners = super::Owners::of(tables);
+        paragraphs::clear(&mut sorted, |s| {
+            let left_out = !artifacts && s.span.artifact_type.is_some();
+            (!left_out).then(|| owners.owner(&s.span).is_none())
+        });
 
         // Body-font size for the heading-ratio reference. Span-count
         // mode bucketed to 0.5pt, with smaller-bucket tiebreak so body
@@ -1531,9 +1593,7 @@ impl MarkdownOutputConverter {
         let in_table: Vec<Option<usize>> = if tables.is_empty() {
             Vec::new()
         } else {
-            (sorted.iter())
-                .map(|s| super::span_in_table(s, tables))
-                .collect()
+            sorted.iter().map(|s| owners.owner(&s.span)).collect()
         };
         let in_table = |idx: usize| in_table.get(idx).copied().flatten();
         let left_out = |i: usize| {
@@ -1966,8 +2026,9 @@ impl MarkdownOutputConverter {
             // Tagged <Lbl> spans often contain only the marker (`"1."`) without
             // trailing space, so accept standalone markers inside list roles.
             // Modified by DocTwill: a number behind other words of its line, as in a date, begins
-            // no item.
-            let span_is_ordered = (is_list_item_role || marks.begins(idx))
+            // no item, and neither does one that a sentence has at the begin of a line.
+            let in_sentence = places[idx].is_some_and(|place| place.in_sentence);
+            let span_is_ordered = (is_list_item_role || marks.begins(idx) && !in_sentence)
                 && Self::is_ordered_list_marker(span.span.text.trim_start()).is_some()
                 || (is_list_item_role
                     && super::is_standalone_ordered_list_marker(span.span.text.trim_start())
@@ -1990,6 +2051,11 @@ impl MarkdownOutputConverter {
             // Force-flush an open heading before a list item begins, so a bullet
             // or ordered marker never glues onto the heading line.
             let span_starts_list = is_list_item_role && !same_item || is_bullet || span_is_ordered;
+            // Modified by DocTwill: a blank painted behind the last word of a title makes no title of
+            // the item that begins then.
+            if is_bullet && current_line.trim().is_empty() {
+                current_heading_level = None;
+            }
             // Modified by DocTwill: a tag can make the number of a section the label of an item,
             // and its title the body.
             let titled = || {
@@ -2008,9 +2074,12 @@ impl MarkdownOutputConverter {
             }
 
             // Check for paragraph break or line break
+            // Modified by DocTwill: the number of a note can be raised in the letters of its text.
+            let note = places[idx].is_none() && marks::is_note(&span.span.text);
+            let most = if note { 0.65 } else { 0.5 };
             let mut same_line = prev_span
                 .map(|prev| {
-                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * 0.5
+                    super::baseline_distance(&prev.span, &span.span) < span.span.font_size * most
                 })
                 .unwrap_or(true);
 
@@ -2244,13 +2313,13 @@ impl MarkdownOutputConverter {
                     && !span_starts_list
                     && (current_heading_level.is_none() || !alike)
                     && !(below_item && levels.goes_on(&sorted, idx))
-                    && !(second && caption(&current_line))
+                    && !(second && caption_goes_on(&current_line))
                     && !vertical_neighbors(prev, span);
                 // The order of reading and the tags of a file can part each line from the next.
                 let block_changed = block_changed && turn != Turn::Sure;
                 let parted = group_flush && !matches!(turn, Turn::Sure | Turn::On)
                     || begins
-                    || self.is_paragraph_break(span, prev, turn)
+                    || !in_sentence && self.is_paragraph_break(span, prev, turn)
                     || is_bullet && !same_line && !is_md_list_item_line(&current_line);
                 let soft_break = ends_item
                     || parted && !(goes_on && lists::wraps(&sorted, idx))
@@ -2260,8 +2329,9 @@ impl MarkdownOutputConverter {
                 // its first part.
                 let numbered = span_heading_level.is_some() && sections::opens(&sorted, idx);
                 let section = numbered && !same_line || own_lines.contains(&idx);
-                // A blank can stand before the first word of its line.
-                let entry = turn == Turn::Entry;
+                // Modified by DocTwill: an item with a number that is known here keeps its own way.
+                // A blank can stand before the first word of a line.
+                let entry = turn == Turn::Entry || turn == Turn::Next && !span_is_ordered;
                 // Modified by DocTwill: a soft hyphen says that its word goes on.
                 let soft_break = soft_break && !merge_wrapped_line && !wrap_closed && !word_goes_on;
                 // Modified by DocTwill: the sign of an item waits for the words beside it, also where
@@ -2401,12 +2471,7 @@ impl MarkdownOutputConverter {
 
             // Standalone bullet-glyph span → markdown list marker.
             if let Some(mark) = mark.filter(|m| m.skip >= span.span.text.chars().count()) {
-                if !current_line.ends_with("- ") {
-                    if !current_line.is_empty() && !current_line.ends_with(' ') {
-                        current_line.push(' ');
-                    }
-                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
-                }
+                Self::begin_item(&mut current_line, mark, &mut levels, &sorted, idx);
                 if mark.shown {
                     current_line.push_str(span.span.text.trim());
                     current_line.push(' ');
@@ -2492,12 +2557,7 @@ impl MarkdownOutputConverter {
                     Some(sign) => words.trim_start_matches(sign).trim_start(),
                     None => words,
                 };
-                if !current_line.ends_with("- ") {
-                    if !current_line.is_empty() && !current_line.ends_with(' ') {
-                        current_line.push(' ');
-                    }
-                    Self::push_list_marker(&mut current_line, &mut levels, &sorted, idx);
-                }
+                Self::begin_item(&mut current_line, mark, &mut levels, &sorted, idx);
                 text = stripped;
             }
 
@@ -2534,10 +2594,9 @@ impl MarkdownOutputConverter {
             let linkified = match span.link_uri.as_deref() {
                 Some(uri) if super::is_safe_link_uri(uri) => {
                     let words = text.trim();
-                    // Modified by DocTwill: an open bracket without its partner
-                    // ends the link for a reader of Markdown (CommonMark 6.3).
-                    let uri = uri.replace(' ', "%20").replace('(', "%28");
-                    let link = format!("[{}]({})", words, uri.replace(')', "%29"));
+                    // Modified by DocTwill: a bracket or a blank of the address
+                    // would end the link for a reader of Markdown (CommonMark 6.3).
+                    let link = format!("[{words}]({})", doctwill_core::marks::address(uri));
                     // Modified by DocTwill: the spaces at the ends of the run stay
                     // outside the link, where they part its words from the words
                     // beside it ("visit [cancer.org.au](...)", not "visitcancer").
@@ -2704,6 +2763,10 @@ impl MarkdownOutputConverter {
                 );
             }
 
+            // Modified by DocTwill: a star of the page stays in a heading, whose marks fall away.
+            if current_heading_level.is_some() && linkified.contains('*') {
+                linkified = linkified.replace('*', super::STAR_SENTINEL);
+            }
             current_line.push_str(&linkified);
 
             prev_span = Some(span);
@@ -2728,7 +2791,7 @@ impl MarkdownOutputConverter {
             // row's `|` delimiters are not whitespace and so survive the
             // squash, which keeps a span that straddles two cells from
             // matching the concatenation of their texts.
-            let rendered_glyphs = squash_whitespace(rendered);
+            let mut rendered_glyphs = Shown::of(rendered);
             let mut orphans: Vec<&&OrderedTextSpan> = skipped
                 .iter()
                 .filter(|s| {
@@ -2737,7 +2800,7 @@ impl MarkdownOutputConverter {
                         return false;
                     }
                     let glyphs = squash_whitespace(trimmed);
-                    !glyphs.is_empty() && !rendered_glyphs.contains(&glyphs)
+                    !glyphs.is_empty() && !rendered_glyphs.holds(&glyphs)
                 })
                 .collect();
             if !orphans.is_empty() {
@@ -2762,6 +2825,8 @@ impl MarkdownOutputConverter {
                     crate::document::PdfDocument::push_span_text(&mut processed, &orphan.span);
                     result.push_str(&processed);
                 }
+                // Modified by DocTwill: a table or the last line of the page follows.
+                result.push_str("\n\n");
             }
         }
 
@@ -4139,6 +4204,12 @@ fn letters(text: &str) -> String {
         .collect()
 }
 
+/// Whether the first line of a caption goes on although there is room behind it: its title can stand
+/// below its number, but no sentence is open behind a full stop.
+fn caption_goes_on(line: &str) -> bool {
+    caption(line) && (caption_number(line) || !paragraphs::ends(line.trim_end_matches('*')))
+}
+
 /// In a vertical caption a producer can position each upright glyph
 /// explicitly with Td, even in a horizontal font (ISO 32000-1 §9.4.2).
 /// Consecutive Han or Kana glyphs set solid occupy adjoining em squares.
@@ -4299,6 +4370,88 @@ impl OutputConverter for MarkdownOutputConverter {
 }
 
 #[test]
+fn a_blank_between_the_marks_of_a_cell_is_not_lost() {
+    use crate::structure::table_extractor::{TableCell, TableRow};
+    let mut x = 50.0;
+    let mut span = |text: &str, weight, is_italic| {
+        let width = 5.0 * text.chars().count() as f32;
+        x += width;
+        crate::layout::TextSpan {
+            text: text.to_owned(),
+            bbox: crate::geometry::Rect::new(x - width, 600.0, width, 10.0),
+            font_size: 10.0,
+            font_weight: weight,
+            is_italic,
+            ..Default::default()
+        }
+    };
+    use crate::layout::FontWeight::{Bold, Normal};
+    let mut cell = TableCell::new("Title of the paper in full".to_owned(), false);
+    cell.spans = vec![
+        span("Title", Bold, true),
+        span(" ", Bold, false),
+        span("of the paper ", Bold, true),
+        span("in", Normal, true),
+        span(" full", Bold, false),
+    ];
+    let mut table = Table::new();
+    for (words, header) in [("Text", true), ("", false)] {
+        let mut row = TableRow::new(header);
+        row.add_cell(match header {
+            true => TableCell::new(words.to_owned(), true),
+            false => cell.clone(),
+        });
+        table.add_row(row);
+    }
+    let text = MarkdownOutputConverter::new()
+        .render_table_markdown(&table, &TextPipelineConfig::default());
+    assert!(
+        text.ends_with("| ***Title of the paper*** *in* **full** |\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn words_that_a_table_left_out_are_a_paragraph_of_their_own() {
+    use crate::structure::table_extractor::{TableCell, TableRow};
+    let table = |y: f32, words: [&str; 2]| {
+        let mut table = Table::new();
+        for (n, words) in words.into_iter().enumerate() {
+            let mut row = TableRow::new(n == 0);
+            row.add_cell(TableCell::new(words.to_owned(), n == 0));
+            row.add_cell(TableCell::new("7".to_owned(), n == 0));
+            table.add_row(row);
+        }
+        table.bbox = Some(crate::geometry::Rect::new(50.0, y, 200.0, 60.0));
+        table
+    };
+    let span = |text: &str, x: f32, y: f32, order: usize| {
+        let span = crate::layout::TextSpan {
+            text: text.to_owned(),
+            bbox: crate::geometry::Rect::new(x, y, 40.0, 10.0),
+            font_size: 10.0,
+            ..Default::default()
+        };
+        OrderedTextSpan::new(span, order)
+    };
+    let spans = [
+        span("Pumps", 60.0, 640.0, 0),
+        span("Aside", 160.0, 620.0, 1),
+        span("The end.", 60.0, 100.0, 2),
+    ];
+    // Nothing of the second one is among the spans.
+    let tables = [
+        table(600.0, ["Pumps", "Seals"]),
+        table(400.0, ["Hoses", "Belts"]),
+    ];
+    let text = MarkdownOutputConverter::new()
+        .convert_with_tables(&spans, &tables, &TextPipelineConfig::default())
+        .unwrap();
+    assert!(text.contains("\n\nAside\n\n"), "{text}");
+    assert!(text.contains("\n\n| Hoses |"), "{text}");
+}
+
+#[test]
 fn isolate_a_single_rule_without_slicing_past_it() {
     for s in ["|", "\u{3000}|\t", "||", "|--|", "|:-|語|"] {
         assert!(!is_table_separator_line(s));
@@ -4314,6 +4467,31 @@ fn isolate_a_single_rule_without_slicing_past_it() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wherever the last find was, a table shows the same runs.
+    #[test]
+    fn a_table_shows_the_runs_that_its_text_holds() {
+        let word = |i: usize| format!("{}\u{e9}{:03}|", ["a", "bc", "def"][i % 3], i * 7919 % 1000);
+        let table: String = (0..3000).map(word).collect();
+        let mut shown = Shown::of(&format!(" {} \n\t", table.replace('|', " | ")));
+        assert_eq!(shown.glyphs, table);
+        // In the order of the table, from the end, and from anywhere to anywhere else.
+        let places = (0..3000).chain((0..3000).rev());
+        let mut found = [0; 2];
+        for i in places.chain((0..3000).map(|i| i * 1777 % 3000)) {
+            for run in [
+                word(i),
+                word(i + 1) + &word(i),
+                "\u{e9}".into(),
+                String::new(),
+            ] {
+                assert_eq!(shown.holds(&run), table.contains(&run), "{run}");
+                found[usize::from(table.contains(&run))] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 1000), "{found:?}");
+        assert!(!Shown::of("").holds("a") && Shown::of("").holds(""));
+    }
 
     /// Both patterns are asked only for a text that can hold what they look
     /// for: a text that begins like one is still put right.

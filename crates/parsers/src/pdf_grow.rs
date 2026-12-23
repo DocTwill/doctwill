@@ -6,7 +6,7 @@
 //! goes to the place of these lines.
 use super::{
     columns::enumerator,
-    compose::{Body, Part, displayed},
+    compose::{Body, Part, displayed, ends_sentence},
     merged::{cells, fields, rule},
     paint::{Cell, Piece, Row, cell_text},
 };
@@ -233,6 +233,15 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
         _ => false,
     };
     let over = |r: &Row| r.cells.last().is_some_and(|c| c.x1 > edge);
+    // The sentence before the table ends there: its last line goes on in small letters.
+    let tail = |r: &Row| match &r.cells[..] {
+        [text] if text.x0 < left + em(r) => {
+            let words = cell_text(text);
+            let first = words.chars().find(|c| c.is_alphanumeric());
+            first.is_some_and(char::is_lowercase) && ends_sentence(&words)
+        }
+        _ => false,
+    };
     // Lines of text over the columns, one for every third row of values or more, tell about the
     // entries, as in a list of prices. Then those at the ends do too.
     let told = |r: &&Row| prose(r) && over(r);
@@ -241,7 +250,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
     }
     let (mut from, mut head) = (0, false);
     for (n, row) in rows[..first].iter().enumerate() {
-        if !head && title(row) || prose(row) && (!head || over(row)) {
+        if !head && (title(row) || tail(row)) || prose(row) && (!head || over(row)) {
             (from, head) = (n + 1, false);
         } else {
             head |= row.cells.len() > 1 && over(row);
@@ -253,7 +262,7 @@ pub(super) fn core(rows: &[Row]) -> Range<usize> {
 
 /// Whether the only values of a table are whole numbers that never fall from a row to the next one,
 /// as those of pages, of formulas and of items do.
-fn counts(rows: &[Vec<String>]) -> bool {
+pub(super) fn counts(rows: &[Vec<String>]) -> bool {
     let mut last = 0;
     rows.iter().all(|row| {
         let mut values = row.iter().skip(1).filter(|f| !f.is_empty() && value(f));
@@ -290,12 +299,6 @@ fn holds(rows: &[Vec<String>]) -> bool {
 pub(super) fn values(rows: &[Row]) -> bool {
     let texts = |r: &Row| r.cells.iter().map(cell_text).collect();
     holds(&rows.iter().map(texts).collect::<Vec<_>>())
-}
-
-/// The tables of values among the parts of a page.
-pub(super) fn tables(parts: Vec<Part>) -> Vec<Part> {
-    let holds = |p: &Part| matches!(&p.body, Body::Table(rows, _) if holds(rows));
-    parts.into_iter().filter(holds).collect()
 }
 
 /// The tables of values in a view.
@@ -344,7 +347,7 @@ fn plain(field: &str) -> String {
 }
 
 /// The words of a text as it is displayed: runs of letters and digits.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let shown = displayed(text);
     let words = shown.split(|c: char| !c.is_alphanumeric());
     words
@@ -488,7 +491,7 @@ fn improve(lines: &[Line], tables: &[&[Vec<String>]]) -> bool {
 }
 
 /// A table in the lines of a view.
-fn pipes(rows: &[Vec<String>]) -> String {
+pub(super) fn pipes(rows: &[Vec<String>]) -> String {
     let mut out = String::new();
     for (n, row) in rows.iter().enumerate() {
         for field in row {
@@ -566,9 +569,14 @@ fn around(a: Rect, b: Rect) -> Rect {
     Rect::new(x, y, right - x, top - y)
 }
 
-/// A view with tables in the place of the lines that hold their words, or of a worse table with these
-/// words, and the shapes of these tables.
+/// A view with tables of values in the place of the lines that hold their words, or of a worse table
+/// with these words, and the shapes of these tables.
 pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableShape>)> {
+    let tables = tables.iter().filter_map(|table| match &table.body {
+        Body::Table(rows, merges) if holds(rows) => Some((&rows[..], &merges[..])),
+        _ => None,
+    });
+    let (tables, merges): (Vec<_>, Vec<_>) = tables.unzip();
     if tables.is_empty() {
         return None;
     }
@@ -593,37 +601,42 @@ pub(super) fn place(view: &str, tables: &[Part]) -> Option<(String, Vec<TableSha
         Line { text, words, kind }
     });
     let reading = Reading::of(lines.collect());
-    let tables = tables.iter().filter_map(|table| match &table.body {
-        Body::Table(rows, merges) => Some((&rows[..], &merges[..])),
-        _ => None,
-    });
-    let (tables, merges): (Vec<_>, Vec<_>) = tables.unzip();
     let found = reading.take(&tables);
+    let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
+    let shapes = shapes.collect();
+    let found = found
+        .into_iter()
+        .map(|(range, n)| (range, pipes(tables[n])));
+    let lines: Vec<_> = reading.lines.iter().map(|line| line.text).collect();
+    Some((replaced(&lines, found.collect())?, shapes))
+}
+
+/// The lines of a view with these tables in the place of some of them. None without a table.
+pub(super) fn replaced(lines: &[&str], mut found: Vec<(Range<usize>, String)>) -> Option<String> {
     if found.is_empty() {
         return None;
     }
-    let shapes = found.iter().map(|(_, n)| shape(tables[*n], merges[*n]));
-    let shapes = shapes.collect();
-    let mut out = String::with_capacity(view.len() + 256);
+    found.sort_by_key(|(range, _)| range.start);
+    let mut out = String::new();
     let mut at = 0;
-    for (range, n) in found {
-        for line in &reading.lines[at..range.start] {
-            out.push_str(line.text);
+    for (range, table) in found {
+        for line in &lines[at..range.start] {
+            out.push_str(line);
             out.push('\n');
         }
         out.push('\n');
-        out.push_str(&pipes(tables[n]));
+        out.push_str(&table);
         out.push_str("\n\n");
         at = range.end;
     }
-    for line in &reading.lines[at..] {
-        out.push_str(line.text);
+    for line in &lines[at..] {
+        out.push_str(line);
         out.push('\n');
     }
-    Some((out, shapes))
+    Some(out)
 }
 
-fn shape(rows: &[Vec<String>], merges: &[Merge]) -> TableShape {
+pub(super) fn shape(rows: &[Vec<String>], merges: &[Merge]) -> TableShape {
     let from = |m: &Merge| {
         Some([
             m.row.checked_sub(1)?,

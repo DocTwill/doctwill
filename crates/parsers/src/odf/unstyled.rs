@@ -463,6 +463,7 @@ impl<'a> Reader<'a, '_> {
             return;
         }
         line.other = self.index || known.caption || read.counted;
+        line.title = title;
         if line.shows() {
             self.push(line, Some((node, title)));
         }

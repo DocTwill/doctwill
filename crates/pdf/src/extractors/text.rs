@@ -17,7 +17,7 @@ use crate::content::operators::{Operator, TextElement};
 use crate::content::parser::{execute_with_drawings, execute_with_recovery};
 use crate::error::Result;
 use crate::fonts::unicode_decode::{DecodePolicy, TextCharIter};
-use crate::fonts::{FontInfo, FontSet, FontSets, PageFont};
+use crate::fonts::{FontInfo, FontList, FontSet, PageFont};
 use crate::geometry::Rect;
 
 // Keep the marker while building spans. It fixes the glyph's advance and
@@ -1689,15 +1689,28 @@ struct Letters {
     count: usize,
     are_digits: bool,
     touch_arabic: bool,
+    /// Whether the last letter is a joined one.
+    end_joined: bool,
+    /// How wide the blanks behind the last letter are, if the widths of the run tell it.
+    blanks: Option<f32>,
 }
 
 impl Letters {
-    fn of(text: &str) -> Self {
+    fn of(span: &TextSpan) -> Self {
+        let text = span.text.as_str();
         let is_arabic = |c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}');
+        let count = text.chars().count();
+        let ends = text.trim_end_matches(' ');
+        let blanks = text.len() - ends.len();
+        let (letters, behind) =
+            (span.char_widths).split_at(span.char_widths.len().saturating_sub(blanks));
+        let has_blanks = blanks > 0 && has_widths_of_ends(span, count, blanks);
         Self {
-            count: text.chars().count(),
+            count,
             are_digits: text.bytes().all(|b| b.is_ascii_digit()),
             touch_arabic: !text.is_ascii() && text.chars().any(is_arabic),
+            end_joined: ends_joined(ends, || count - blanks, letters),
+            blanks: has_blanks.then(|| behind.iter().sum()),
         }
     }
 
@@ -1706,6 +1719,7 @@ impl Letters {
         self.count += separators + next.count;
         self.are_digits &= next.are_digits && separators == 0;
         self.touch_arabic |= next.touch_arabic;
+        (self.end_joined, self.blanks) = (next.end_joined, next.blanks);
     }
 }
 
@@ -2631,19 +2645,64 @@ struct TjBuffer {
     /// Where the last letter ends, as a place in text space, and how wide the
     /// blanks are that were painted behind it.
     letter_end: (f32, f32),
+    /// Whether that letter is a joined one.
+    ends_joined: bool,
+    /// So many bytes at the beginning of the text hold no letter of a script that is
+    /// written from right to left. The largest number if one of the others does.
+    forwards: usize,
 }
 
 /// Modified by DocTwill: how far, in em, the next letter may stand from the end of the last
 /// one if a blank between them is only painted over it. The two touch, but for rounding.
 const COVERED_BLANK: f32 = 0.01;
+/// How far it may reach into a joined letter. Programs that paint blanks over one place the
+/// next letter by the widths of the single letters.
+const INTO_JOINED: f32 = 0.1;
+
+/// So many blanks behind a letter are no slip of a program.
+const MOST_BLANKS: usize = 64;
+
+/// The hyphen at the end of a line touches the letter before it too. Each program writes another
+/// one of these.
+const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
+
+/// Modified by DocTwill: whether a text of so many letters ends with a joined one. Its letters
+/// have equal parts of its width, or one width in common.
+fn ends_joined(text: &str, count: impl FnOnce() -> usize, widths: &[f32]) -> bool {
+    let mut last = text.chars().rev();
+    let ends = (last.next(), last.next());
+    matches!(ends, (Some('b' | 'f' | 'h'..='l' | 't'), Some('f' | 't')))
+        && (matches!(widths, [.., a, b] if a == b) || widths.len() != count())
+}
+
+/// Modified by DocTwill: whether so many blanks at an end of a run of `count` signs have widths
+/// of their own there. The letters of a joined one can have one width in common. The widths at
+/// the ends are right all the same if all of them add up to the run.
+fn has_widths_of_ends(span: &TextSpan, count: usize, blanks: usize) -> bool {
+    let adds_up = || {
+        let rest = span.char_widths.iter().sum::<f32>() - span.bbox.width;
+        rest.abs() <= COVERED_BLANK * span.font_size
+    };
+    let widths = span.char_widths.len();
+    widths > blanks && (widths == count || widths < count && adds_up())
+}
+
+/// Modified by DocTwill: whether the next letter, `gap` em behind the last one, touches it.
+fn touches(gap: f32, joined: bool) -> bool {
+    let into = if joined { INTO_JOINED } else { COVERED_BLANK };
+    (-into..=COVERED_BLANK).contains(&gap)
+}
 
 /// Modified by DocTwill: take away the blanks between two runs, at the end of the first or at
 /// the start of the second one, if they are painted over a letter: then the next letter begins
 /// where the last one ends, and nobody sees a gap.
 ///
 /// Only between two letters of one size, whose gap would part a word. The letters of a layer
-/// that nobody sees do not tell where the words of the picture end.
-fn drop_blanks_over_letters(last: &mut TextSpan, next: &mut TextSpan) {
+/// that nobody sees do not tell where the words of the picture end. Whether there were some.
+fn drop_blanks_over_letters(
+    (last, known): (&mut TextSpan, &mut Letters),
+    (next, letters): (&mut TextSpan, &mut Letters),
+) -> bool {
     let level = |span: &TextSpan| {
         span.rotation_degrees == 0.0 && span.wmode == 0 && !span.mirrored && !span.is_invisible
     };
@@ -2658,38 +2717,42 @@ fn drop_blanks_over_letters(last: &mut TextSpan, next: &mut TextSpan) {
         || !next
             .text
             .trim_start_matches(' ')
-            .starts_with(char::is_alphabetic)
+            .starts_with(|c: char| c.is_alphabetic() || HYPHENS.contains(&c))
         || !level(last)
         || !level(next)
     {
-        return;
+        return false;
     }
-    let (count, blanks): (_, f32) = if behind {
-        let count = last.text.len() - last.text.trim_end_matches(' ').len();
-        (count, last.char_widths.iter().rev().take(count).sum())
-    } else {
-        let count = next.text.len() - next.text.trim_start_matches(' ').len();
-        (count, next.char_widths.iter().take(count).sum())
+    let count = match behind {
+        true => last.text.len() - last.text.trim_end_matches(' ').len(),
+        false => next.text.len() - next.text.trim_start_matches(' ').len(),
+    };
+    let blanks = match behind {
+        true => known.blanks,
+        false => has_widths_of_ends(next, letters.count, count)
+            .then(|| next.char_widths[..count].iter().sum()),
+    };
+    let Some(blanks) = blanks.filter(|blanks| *blanks > 0.1 * last.font_size) else {
+        return false;
     };
     // The way back to the end of the last letter is as long as the blanks.
     let gap = next.bbox.x - last.bbox.right() + blanks;
-    let span = if behind { last } else { next };
-    let letters = span.char_widths.len();
-    if blanks <= 0.1 * span.font_size
-        || gap.abs() > COVERED_BLANK * span.font_size
-        || letters != span.text.chars().count()
-    {
-        return;
+    if !touches(gap / last.font_size, known.end_joined) {
+        return false;
     }
     if behind {
-        span.text.truncate(span.text.len() - count);
-        span.char_widths.truncate(letters - count);
+        (known.count, known.blanks) = (known.count - count, None);
+        last.text.truncate(last.text.len() - count);
+        last.char_widths.truncate(last.char_widths.len() - count);
+        last.bbox.width -= blanks;
     } else {
-        span.text.drain(..count);
-        span.char_widths.drain(..count);
-        span.bbox.x += blanks;
+        letters.count -= count;
+        next.text.drain(..count);
+        next.char_widths.drain(..count);
+        next.bbox.x += blanks;
+        next.bbox.width -= blanks;
     }
-    span.bbox.width -= blanks;
+    true
 }
 
 /// Modified by DocTwill: whether the strings on both sides of a move show one
@@ -2865,16 +2928,20 @@ impl TjBuffer {
     /// Modified by DocTwill: note where the last letter ends, and how wide the blanks
     /// behind it are, when the text from `at` on has been painted. Letters that are set
     /// wide apart end before the pen does, and nothing is told there.
-    fn note_letter_end(&mut self, at: usize, spacing: f32) {
+    fn note_letter_end(&mut self, (at, index): (usize, usize), spacing: f32) {
         if spacing.abs() > 0.1 * self.font_size.abs() {
             self.letter_end.1 = 0.0;
             return;
         }
         let shown = self.unicode.get(at..).unwrap_or_default();
         let letters = shown.trim_end_matches(' ').len();
-        let blanks = self.char_widths.iter().rev().take(shown.len() - letters);
-        let blanks = blanks.sum::<f32>();
+        let count = shown.len() - letters;
+        let blanks = self.char_widths.iter().rev().take(count).sum::<f32>();
         if letters > 0 {
+            let (shown, widths) = (&shown[..letters], self.char_widths.get(index..));
+            let widths = widths.unwrap_or_default();
+            let widths = &widths[..widths.len().saturating_sub(count)];
+            self.ends_joined = ends_joined(shown, || shown.chars().count(), widths);
             self.letter_end = (self.accumulated_width + self.pen_offset - blanks, blanks);
         } else {
             self.letter_end.1 += blanks;
@@ -2888,21 +2955,29 @@ impl TjBuffer {
         let (end, blanks) = self.letter_end;
         let em = (self.font_size * self.horizontal_scaling / 100.0).abs();
         let pen = self.accumulated_width + self.pen_offset + way;
-        if blanks <= 0.1 * em || (pen - end).abs() > COVERED_BLANK * em {
+        if blanks <= 0.1 * em || !touches((pen - end) / em, self.ends_joined) {
             return false;
         }
-        let letters = self.unicode.trim_end_matches(' ').len();
-        let count = self.unicode.len() - letters;
+        let tail = self.unicode.bytes().rev().take(MOST_BLANKS);
+        let count = tail.take_while(|b| *b == b' ').count();
+        let letters = self.unicode.len() - count;
         let backwards = |c| crate::text::rtl_detector::is_rtl_text(c as u32);
         if count == 0
+            || count == MOST_BLANKS
             || letters == 0
             || count >= self.char_widths.len()
             || self.wmode != 0
             || matches!(self.render_mode, 3 | 7)
-            || self.unicode.contains(backwards)
         {
             return false;
         }
+        // Each letter is looked at once.
+        let new = self.unicode.get(self.forwards..letters);
+        if new.is_none_or(|new| new.contains(backwards)) {
+            self.forwards = usize::MAX;
+            return false;
+        }
+        self.forwards = letters;
         self.unicode.truncate(letters);
         let widths = self.char_widths.split_off(self.char_widths.len() - count);
         if let Some(last) = self.char_widths.last_mut().filter(|_| folded) {
@@ -3013,6 +3088,8 @@ impl TjBuffer {
             last_shown: (0.0, 0),
             under_pen: None,
             letter_end: (0.0, 0.0),
+            ends_joined: false,
+            forwards: 0,
         }
     }
 
@@ -4048,8 +4125,6 @@ pub struct TextExtractor<'doc> {
     state_stack: GraphicsStateStack,
     /// Loaded fonts (name -> FontInfo). Arc-wrapped to avoid deep cloning across pages.
     fonts: FontSet,
-    /// Modified by DocTwill: those that the forms of the page share.
-    font_sets: FontSets,
     /// Cells that the words of this content stream are spread over, once an
     /// array looks like it.
     columns: Option<Columns>,
@@ -4173,6 +4248,9 @@ pub struct TextExtractor<'doc> {
     unnamed: HashMap<usize, u32>,
     /// The raised and lowered runs of the body, found before the snap.
     raised: Option<super::raised::Scripts>,
+    /// How far the figures that stand on the line of their word now were drawn
+    /// above it, by the number of the run.
+    figures: Vec<(usize, f32)>,
     /// Simple Arabic runs with increasing origins, by original span number.
     arabic_runs: HashMap<usize, bool>,
     /// Spans whose own glyphs proved shaped Arabic in visual order.
@@ -4261,7 +4339,6 @@ impl<'doc> TextExtractor<'doc> {
         Self {
             state_stack: GraphicsStateStack::new(),
             fonts: FontSet::default(),
-            font_sets: FontSets::default(),
             columns: None,
             parent_fonts: Vec::new(),
             font_fallbacks: 0,
@@ -4289,6 +4366,7 @@ impl<'doc> TextExtractor<'doc> {
             painted_again: Vec::new(),
             unnamed: HashMap::new(),
             raised: None,
+            figures: Vec::new(),
             arabic_runs: HashMap::new(),
             arabic_proofs: HashSet::new(),
             marked_content_stack: Vec::new(), // Track marked content contexts
@@ -5077,20 +5155,29 @@ impl<'doc> TextExtractor<'doc> {
 
     /// Add a pre-shared font (Arc-wrapped) to the extractor. Avoids deep cloning.
     pub(crate) fn add_font_shared(&mut self, name: String, font: Arc<FontInfo>) {
-        Arc::make_mut(&mut self.fonts).insert(name, font.into());
+        self.fonts.insert(name, font);
     }
 
-    /// The fonts that were loaded, by their names.
+    /// Modified by DocTwill: add the fonts of a list. The first list is not
+    /// copied.
+    pub(crate) fn add_fonts(&mut self, list: Arc<FontList>) {
+        if self.fonts.list().is_empty() {
+            self.fonts = list.into();
+            return;
+        }
+        for (name, font) in list.iter() {
+            self.add_font_shared(name.clone(), Arc::clone(font));
+        }
+    }
+
+    /// Modified by DocTwill: the fonts that were loaded.
     pub(crate) fn into_fonts(self) -> FontSet {
         self.fonts
     }
 
     /// Return the current font set for caching purposes.
-    pub fn get_font_set(&self) -> Vec<(String, Arc<FontInfo>)> {
-        self.fonts
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v.shared())))
-            .collect()
+    pub(crate) fn font_list(&self) -> Arc<FontList> {
+        Arc::clone(self.fonts.list())
     }
 
     /// ISO 32000-1 §9.6.4 names a subset with six uppercase ASCII
@@ -5149,6 +5236,12 @@ impl<'doc> TextExtractor<'doc> {
     /// The raised and lowered runs of the body that was read last.
     pub(crate) fn take_raised(&mut self) -> Option<super::raised::Scripts> {
         self.raised.take()
+    }
+
+    /// How far the raised and lowered figures of that body stood above the line
+    /// of their word, by the number of the run.
+    pub(crate) fn take_figures(&mut self) -> Vec<(usize, f32)> {
+        std::mem::take(&mut self.figures)
     }
 
     /// The page reader lays out separately placed drawings as blocks. A
@@ -5289,6 +5382,7 @@ impl<'doc> TextExtractor<'doc> {
         // Merge adjacent spans on the same line to reconstruct complete words
         Self::settle_blanks(&mut self.spans);
         self.merge_adjacent_spans(has_rtl);
+        self.figures = scripts::figures(&self.spans, &heights);
 
         if !slanted.is_empty() {
             let mut body = std::mem::replace(&mut self.spans, slanted);
@@ -7287,7 +7381,7 @@ impl<'doc> TextExtractor<'doc> {
                 continue;
             }
             let filled = std::mem::replace(&mut filled, f32::MIN);
-            let letters = Letters::of(&span.text);
+            let mut letters = Letters::of(&span);
             if current_span.is_none() {
                 // First span — move, no clone needed
                 shows = own;
@@ -7308,8 +7402,13 @@ impl<'doc> TextExtractor<'doc> {
 
             // A blank that was shown by itself has a place of its own: it is meant.
             let own_blank = std::mem::replace(&mut blank_alone, span.text.trim().is_empty());
-            if !has_rtl && !own_blank {
-                drop_blanks_over_letters(&mut current, &mut span);
+            if !has_rtl
+                && !own_blank
+                && drop_blanks_over_letters((&mut current, &mut known), (&mut span, &mut letters))
+            {
+                // The gaps of the line were measured with these blanks, and none beside them
+                // looks wide there.
+                span.blank_before = Some(false);
             }
 
             // Spans drawn under different writing modes must never merge,
@@ -8468,15 +8567,15 @@ impl<'doc> TextExtractor<'doc> {
                         .find_map(|outer| outer.get(&font))
                 });
                 // Modified by DocTwill: the size that the letters have.
-                let size = size * selected.map_or(1.0, |font| font.letter_scale());
-                let same_font = match (&state.font, selected) {
+                let scale = selected.as_ref().map_or(1.0, |font| font.letter_scale());
+                let size = size * scale;
+                let same_font = match (&state.font, &selected) {
                     (Some(old), Some(new)) => old.is(new),
                     (None, None) => true,
                     _ => false,
                 };
                 if !same_font || state.font_name.as_ref() != Some(&font) || state.font_size != size
                 {
-                    let selected = selected.cloned();
                     self.flush_tj_span_buffer()?;
                     let state = self.state_stack.current_mut();
                     state.text_wmode = selected.as_ref().map_or(0, |f| f.wmode);
@@ -10382,14 +10481,9 @@ impl<'doc> TextExtractor<'doc> {
                     self.parent_fonts.push(std::mem::take(&mut caller.fonts));
                     outer = Some((key, caller));
                     if let (true, Some(resources)) = (new, self.resources.take()) {
-                        let list = FontSets::list(&resources);
-                        if let Some(fonts) = self.font_sets.get(list) {
-                            self.fonts = fonts;
-                        } else if let Err(e) = doc.load_fonts(&resources, self) {
+                        if let Err(e) = doc.load_fonts(&resources, self) {
                             loaded = false;
                             log::debug!("Failed to load fonts for Form XObject '{}': {}", name, e);
-                        } else {
-                            self.font_sets.keep(list, &self.fonts);
                         }
                         self.resources = Some(resources);
                     }
@@ -11941,7 +12035,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
-        buffer.note_letter_end(at, char_space);
+        buffer.note_letter_end((at, index), char_space);
 
         // Update text matrix position per ISO 32000-1:2008 §9.4.4. The
         // axis-swap (H vs V) is encapsulated in advance_text_matrix.
@@ -12045,7 +12139,7 @@ impl<'doc> TextExtractor<'doc> {
 
         Self::place_word_space(buffer, pending, at, index);
         buffer.accumulated_width += total_width;
-        buffer.note_letter_end(at, char_space);
+        buffer.note_letter_end((at, index), char_space);
 
         self.state_stack
             .current_mut()

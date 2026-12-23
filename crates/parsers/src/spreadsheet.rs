@@ -447,6 +447,7 @@ fn read(
     let mut notes = None;
     let mut noted = 0;
     let sides = OnceCell::new();
+    let styles = OnceCell::new();
     let sizes = OnceCell::new();
     let parts = || {
         let part = |name| visibility.get(name).map_or("", |hidden| &hidden.part);
@@ -701,7 +702,8 @@ fn read(
                 found.cut(full.row);
                 *end = Some(full);
             }
-            let written = found.write(out, session, &mut book, &usual, &opts, &behind)?;
+            let looks = (&styles, &opts);
+            let written = found.write(out, session, &mut book, &usual, looks, &behind)?;
             if let (Err(_), Some(book)) = (&written, &mut session.book) {
                 book.again();
             }
@@ -893,24 +895,24 @@ impl Found<'_> {
 
     /// Writes the tables. Returns what they keep to themselves and how many cells they hold or,
     /// where a limit is reached, the row that the sheet has to end with. What is written is of no
-    /// use then.
+    /// use then. All sheets share the `styles` of the workbook, which the first one reads.
     fn write(
         &self,
         out: &mut Builder,
         session: &mut Session,
         book: &mut Book<'_>,
         usual: &Sheets<'_>,
-        opts: &FormatOptions,
+        (styles, opts): (&OnceCell<Vec<Style>>, &FormatOptions),
         behind: &dyn Fn() -> usize,
     ) -> Result<std::result::Result<(Unseen, usize), End>> {
         let cells = usual.cells(book, self.name, self.hidden)?;
         if let Some(book) = &mut session.book {
             book.looks(cells.styles());
         }
-        let styles = styles(cells.styles());
+        let styles = styles.get_or_init(|| self::styles(cells.styles()));
         let mut unseen = Unseen::new(self.spans.clone(), secret(self.hidden, cells.styles()));
         self.below.iter().for_each(|&first| unseen.under(first));
-        cells.styled(|cells| self.tables(out, session, cells, &styles, unseen, opts, behind))
+        cells.styled(|cells| self.tables(out, session, cells, styles, unseen, opts, behind))
     }
 
     #[allow(clippy::too_many_arguments)]

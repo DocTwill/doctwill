@@ -241,6 +241,37 @@ pub(super) fn lead(spans: &mut [&OrderedTextSpan]) {
     }
 }
 
+/// Whether a text is the number of a note, as "7", "[31]" and "3,5" are.
+pub(super) fn is_note(text: &str) -> bool {
+    let text = text.trim();
+    text.len() <= 6
+        && text.contains(|c: char| c.is_ascii_digit())
+        && !text.contains(char::is_alphabetic)
+}
+
+/// Puts the number of a note behind the words before it. In letters as large as theirs it is raised so
+/// far that a page that is read from its top has it before its line.
+pub(super) fn follow(spans: &mut [&OrderedTextSpan]) {
+    for at in 0..spans.len().saturating_sub(1) {
+        let note = &spans[at].span;
+        if !is_note(&note.text) {
+            continue;
+        }
+        let em = note.font_size.max(1.);
+        // The words that stand lower and end at the note at the latest.
+        let before = |s: &TextSpan| {
+            (0.35 * em..0.65 * em).contains(&(note.bbox.y - s.bbox.y))
+                && s.bbox.right() < note.bbox.x + 0.3 * em
+        };
+        let words = spans[at + 1..].iter().take(RUNS);
+        let words = words.take_while(|s| before(&s.span)).count();
+        let near = |s: &TextSpan| note.bbox.x - s.bbox.right() < 0.3 * em;
+        if words > 0 && near(&spans[at + words].span) {
+            spans[at..=at + words].rotate_left(1);
+        }
+    }
+}
+
 impl Marks {
     pub fn of(spans: &[&OrderedTextSpan]) -> Self {
         let mut lines: Vec<Line> = Vec::new();

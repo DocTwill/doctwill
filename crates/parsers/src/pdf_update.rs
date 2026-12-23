@@ -7,13 +7,25 @@
 use doctwill_pdf::{
     PdfDocument,
     encryption::{EncryptionHandler, EncryptionWriteHandler},
-    object::{Object, ObjectRef},
+    object::{Dict, Object, ObjectRef},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Cursor, Result, Write};
 
 #[cfg(test)]
 mod short_rc4;
+
+/// So many bytes can be written for one document, or for a larger one eight times
+/// its own. Its pages can share what they draw and list, and each page that is
+/// written gets some of it for itself.
+const MOST: usize = 512 << 20;
+
+/// The first number for new objects. A file has at most 8,388,607 (ISO 32000-1,
+/// Annex C), and one that is damaged names some that it does not have. None of
+/// them may turn up as something else. The key of an encrypted object is made of
+/// the three lowest bytes of its number, and these are no more.
+const FIRST: u32 = 1 << 23;
 
 /// Encrypted files open without a password or not at all.
 struct Cipher {
@@ -39,6 +51,15 @@ pub(super) struct Update<'a> {
     /// Where the data of each appended stream lies in the tail.
     streams: Vec<(ObjectRef, std::ops::Range<usize>)>,
     next: u32,
+    /// Dictionaries that change once more with each page that names them. They
+    /// are written at the end.
+    open: BTreeMap<u32, (ObjectRef, Dict)>,
+    /// The objects made of parts of others, by the address of their entries.
+    apart: HashMap<usize, (Dict, ObjectRef)>,
+    /// The contents of pages that were written, by two hashes.
+    contents: HashMap<[u64; 2], ObjectRef>,
+    /// An object was to be written in two ways.
+    broken: bool,
 }
 
 impl<'a> Update<'a> {
@@ -48,15 +69,17 @@ impl<'a> Update<'a> {
             true => Cipher::of(pdf.update_cipher()?),
             false => None,
         };
-        let trailer = pdf.trailer().as_dict();
-        let size = trailer.and_then(|trailer| trailer.get("Size")?.as_integer());
         Some(Self {
             pdf,
             cipher,
             tail: Vec::new(),
             offsets: BTreeMap::new(),
             streams: Vec::new(),
-            next: size.and_then(|size| size.try_into().ok()).unwrap_or(1),
+            next: FIRST,
+            open: BTreeMap::new(),
+            apart: HashMap::new(),
+            contents: HashMap::new(),
+            broken: false,
         })
     }
 
@@ -101,7 +124,13 @@ impl<'a> Update<'a> {
         self.tail.len()
     }
 
+    /// Whether no other page can be written.
+    pub fn is_full(&self) -> bool {
+        self.tail.len() > MOST.max(self.pdf.source_bytes.len().saturating_mul(8))
+    }
+
     pub fn replace(&mut self, id: ObjectRef, object: &Object) {
+        self.broken |= self.open.contains_key(&id.id);
         self.tail.push(b'\n');
         let start = self.pdf.source_bytes.len() + self.tail.len();
         self.offsets.insert(id.id, (id, start));
@@ -122,15 +151,98 @@ impl<'a> Update<'a> {
 
     /// The reference to a new object.
     pub fn add(&mut self, object: &Object) -> ObjectRef {
-        loop {
-            let id = ObjectRef::new(self.next, 0);
+        let id = self.reserve();
+        self.replace(id, object);
+        id
+    }
+
+    fn reserve(&mut self) -> ObjectRef {
+        // Those of an earlier update
+        while self.pdf.lists_object(self.next) {
             self.next += 1;
-            // The trailer of a damaged file can state too small a size.
-            if matches!(self.pdf.load_object(id), Ok(Object::Null) | Err(_)) {
-                self.replace(id, object);
-                return id;
-            }
         }
+        self.next += 1;
+        ObjectRef::new(self.next - 1, 0)
+    }
+
+    /// The content of a page. Many pages can have the same.
+    pub fn content(&mut self, data: Vec<u8>) -> Object {
+        let mut hash = DefaultHasher::new();
+        data.hash(&mut hash);
+        let first = hash.finish();
+        hash.write_u8(1);
+        let key = [first, hash.finish()];
+        let id = self.contents.get(&key).copied().unwrap_or_else(|| {
+            let dict = Default::default();
+            let data = data.into();
+            let id = self.add(&Object::Stream { dict, data });
+            self.contents.insert(key, id);
+            id
+        });
+        Object::Reference(id)
+    }
+
+    /// Make an object of a dictionary that stands in another one, a single one
+    /// for all that share it. Pages can have their resources from the node above
+    /// them.
+    pub fn set_apart(&mut self, owner: &mut Dict, key: &str) {
+        let Some(Object::Dictionary(own)) = owner.get(key) else {
+            return;
+        };
+        let id = match self.apart.get(&own.address()) {
+            Some((_, id)) => *id,
+            None => {
+                let own = own.clone();
+                let id = self.reserve();
+                self.open.insert(id.id, (id, own.clone()));
+                self.apart.insert(own.address(), (own, id));
+                id
+            }
+        };
+        owner.insert(key.into(), Object::Reference(id));
+    }
+
+    /// Let a page or form draw these forms, too. Others can share the list of
+    /// its forms, or all its resources, so nobody may use the new names in
+    /// another way.
+    pub fn let_draw(&mut self, owner: &mut Dict, forms: Vec<(String, ObjectRef)>) -> Option<()> {
+        let own = owner.get_mut("Resources")?;
+        let place = own.as_reference();
+        let list = self.entries(own)?;
+        let list = list.get("XObject").and_then(Object::as_reference);
+        let entries = match (list, place) {
+            (Some(list), _) => self.change(list)?,
+            (None, Some(place)) => part(self.change(place)?)?,
+            (None, None) => match own {
+                Object::Dictionary(own) => part(own)?,
+                _ => return None,
+            },
+        };
+        let forms = forms.into_iter();
+        entries.extend(forms.map(|(name, id)| (name, Object::Reference(id))));
+        Some(())
+    }
+
+    /// The entries of a dictionary as they are now.
+    fn entries(&self, object: &Object) -> Option<Dict> {
+        let known = |id: ObjectRef| Some(self.open.get(&id.id)?.1.clone());
+        let known = object.as_reference().and_then(known);
+        known.or_else(|| self.pdf.held(object).ok()?.entries().cloned())
+    }
+
+    /// A dictionary that is written once, however often it changes. None if it
+    /// is none, or if another object was written in its place.
+    fn change(&mut self, id: ObjectRef) -> Option<&mut Dict> {
+        if !self.open.contains_key(&id.id) {
+            let Object::Dictionary(entries) = self.pdf.load_object(id).ok()? else {
+                return None;
+            };
+            if self.offsets.contains_key(&id.id) {
+                return None;
+            }
+            self.open.insert(id.id, (id, entries));
+        }
+        self.open.get_mut(&id.id).map(|(_, entries)| entries)
     }
 
     fn write(&mut self, id: ObjectRef, object: &Object) -> Result<()> {
@@ -203,6 +315,12 @@ impl<'a> Update<'a> {
     }
 
     fn reopen(mut self, pages: usize, fonts: Option<bool>) -> Option<PdfDocument> {
+        for (id, entries) in std::mem::take(&mut self.open).into_values() {
+            self.replace(id, &Object::Dictionary(entries));
+        }
+        if self.broken {
+            return None;
+        }
         self.table().ok()?;
         let copy = [&self.pdf.source_bytes[..], &self.tail].concat();
         let copy = PdfDocument::from_bytes(copy).ok()?;
@@ -217,6 +335,15 @@ impl<'a> Update<'a> {
                     if stored[..] == self.tail[data.clone()])
             });
         complete.then_some(copy)
+    }
+}
+
+/// The forms and pictures that stand in resources.
+fn part(resources: &mut Dict) -> Option<&mut Dict> {
+    let list = resources.entry("XObject".into());
+    match list.or_insert_with(|| Object::Dictionary(Dict::default())) {
+        Object::Dictionary(list) => Some(list),
+        _ => None,
     }
 }
 
@@ -291,6 +418,10 @@ pub(super) mod sample {
         )
         .unwrap();
         out
+    }
+
+    pub fn open(objects: &[String]) -> PdfDocument {
+        PdfDocument::from_bytes(plain(objects)).unwrap()
     }
 
     /// A file whose pages have these entries and contents. The objects follow
@@ -436,5 +567,94 @@ mod tests {
         update.replace(ObjectRef::new(3, 0), &entries);
         let third = update.open_fonts(3).unwrap();
         assert_eq!(read(&third), shown(["one", "new", "three"], "Courier-Bold"));
+    }
+
+    /// Two pages with the forms of an object, and two with those of the node
+    /// above them.
+    fn sharing() -> PdfDocument {
+        let list = |first: &str| {
+            let names = (0..100).map(|i| format!("/{first}{i} 7 0 R"));
+            format!("<</XObject<<{}>>>>", names.collect::<String>())
+        };
+        let page = |more: &str| format!("<</Type/Page/Parent 2 0 R{more}>>");
+        let node = format!("/MediaBox[0 0 600 800]/Resources{}", list("Of"));
+        sample::open(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4{node}>>"),
+            page("/Resources 8 0 R"),
+            page(""),
+            page("/Resources 8 0 R"),
+            page(""),
+            sample::stream("/Subtype/Form/BBox[0 0 9 9]", "0 0 9 9 re f"),
+            list("In"),
+        ])
+    }
+
+    fn entries(pdf: &PdfDocument, page: usize) -> Dict {
+        pdf.get_page(page).unwrap().entries().unwrap().clone()
+    }
+
+    #[test]
+    fn a_list_that_pages_share_is_written_once() {
+        let pdf = sharing();
+        let form = ObjectRef::new(7, 0);
+        let mut update = Update::new(&pdf).unwrap();
+        for index in 0..4 {
+            let mut page = entries(&pdf, index);
+            update.set_apart(&mut page, "Resources");
+            let new = vec![(format!("New{index}"), form)];
+            update.let_draw(&mut page, new).unwrap();
+            update.replace(
+                ObjectRef::new(3 + index as u32, 0),
+                &Object::Dictionary(page),
+            );
+        }
+        let copy = update.open_pages(4).unwrap();
+        let added = &copy.source_bytes[pdf.source_bytes.len()..];
+        let count = |name: &[u8]| memchr::memmem::find_iter(added, name).count();
+        assert_eq!([count(b"/In99 "), count(b"/Of99 ")], [1, 1]);
+        for index in 0..4 {
+            let resources = copy.get_page_resources(index).unwrap();
+            let list = resources.as_dict().unwrap()["XObject"].as_dict().unwrap();
+            let new = [0, 1, 2, 3].map(|name| list.contains_key(&format!("New{name}")));
+            let own = index % 2 == 0;
+            assert_eq!(new, [own, !own, own, !own], "{index}");
+            assert_eq!((list.len(), list.contains_key("In99")), (102, own));
+        }
+    }
+
+    #[test]
+    fn every_update_has_numbers_of_its_own() {
+        let whole = sharing().source_bytes.clone();
+        let table = memchr::memmem::rfind(&whole, b"xref\n0 ").unwrap();
+        for file in [&whole[..], &whole[..table]] {
+            let mut pdf = PdfDocument::from_bytes(file.to_vec()).unwrap();
+            let added = [1, 2, 3].map(|value| {
+                let mut update = Update::new(&pdf).unwrap();
+                let ids = [value, -value].map(|value| update.add(&Object::Integer(value)));
+                pdf = update.open_pages(4).unwrap();
+                ids
+            });
+            for (ids, value) in added.iter().zip(1..) {
+                let found = ids.map(|id| pdf.load_object(id).unwrap());
+                assert_eq!(found, [value, -value].map(Object::Integer));
+            }
+        }
+    }
+
+    #[test]
+    fn no_object_is_written_in_two_ways() {
+        let pdf = sharing();
+        let list = ObjectRef::new(8, 0);
+        let new = || vec![("New".to_owned(), ObjectRef::new(7, 0))];
+        let mut page = entries(&pdf, 0);
+        let mut update = Update::new(&pdf).unwrap();
+        update.replace(list, &Object::Null);
+        assert_eq!(update.let_draw(&mut page, new()), None);
+        assert!(update.open_pages(4).is_some());
+        let mut update = Update::new(&pdf).unwrap();
+        assert_eq!(update.let_draw(&mut page, new()), Some(()));
+        update.replace(list, &Object::Null);
+        assert!(update.open_pages(4).is_none());
     }
 }

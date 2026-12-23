@@ -49,6 +49,113 @@ def test_wrapped_columns_and_a_grid_have_one_order(tmp_path, offset):
         assert [c["text"] for c in actual["cells"]] == [v for row in CATCH for v in row]
 
 
+WEST_2 = [
+    "Un vieux gardien compte les nids chaque",
+    "semaine et note ses chiffres au crayon.",
+    "Son carnet montre que trois couples ont",
+    "choisi la petite île derrière le môle.",
+]
+EAST_2 = [
+    "La criée ouvre dès que le premier bateau",
+    "accoste, même quand il pleut très fort.",
+    "Les acheteurs discutent du prix des bars",
+    "puis chargent leurs camions sans tarder.",
+]
+
+
+@pytest.mark.parametrize("line", range(8))
+def test_a_word_painted_apart_leaves_the_columns_above_a_grid(tmp_path, line):
+    """Its sentence is torn. The page was then read across both columns, each run a paragraph."""
+    west, east = WEST + WEST_2, EAST + EAST_2
+    first, word, *rest = west[line].split()
+    # A line over both columns stands as close above the left one as the lines of a paragraph do.
+    tops = [100 + 13 * i + 12 * (i // 4) for i in range(8)]
+    wide = "Notes prises entre mai et la fin du mois de septembre par six observateurs, qui se relaient chaque matin sur la jetée"
+    content = t(44, 87, wide)
+    content += b"".join(t(44, top, first if i == line else west[i]) for i, top in enumerate(tops))
+    content += t(150, tops[line], " ".join(rest))
+    content += b"".join(t(315, top, text) for top, text in zip(tops, east, strict=True))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18) + t(90, tops[line], word, font=b"F2")
+    doc = doctwill.load(page(tmp_path / f"apart-{line}.pdf", content))
+    for i in range(0, 8, 4):
+        assert key(" ".join(east[i : i + 4])) in key(doc.content), doc.content
+    assert fields(doc.content) == CATCH
+
+
+HARBOUR = ["Quai du Nord", "Mole des Anglais", "Porte du Large", "Bassin a flot"]
+
+
+@pytest.mark.parametrize("figures", [False, True])
+def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path, figures):
+    """The page with a grid was then read from the top, each line a paragraph. The figures of a table that is painted
+    column by column stay behind their names."""
+    beside = (
+        ["1 204", "987", "2 310", "655"]
+        if figures
+        else ["Phare Ouest", "Cale seche", "Pont levant", "Capitainerie"]
+    )
+    content = b"".join(t(44, 100 + 13 * i, text) for i, text in enumerate(WEST[:2]))
+    content += b"".join(t(44, 160 + 13 * i, text) for i, text in enumerate(HARBOUR))
+    content += b"".join(t(240, 160 + 13 * i, text) for i, text in enumerate(beside))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / f"stacks-{figures}.pdf", content))
+    lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
+    assert lines[0] == " ".join(WEST[:2])
+    if figures:
+        rows = [text for row in zip(HARBOUR, beside, strict=True) for text in row]
+        assert " ".join(lines[1:]) == " ".join(rows)
+    else:
+        assert lines[1:] == [*HARBOUR, *beside]
+    assert fields(doc.content) == CATCH
+
+
+FORM = [
+    ("Name", "Jeanne Marec", "Date", "12 mars"),
+    ("Port", "Saint-Malo", "Quai", "du Nord"),
+    ("Navire", "La Belle Aude", "Cale", "deux"),
+    ("Patron", "Yves Le Goff", "Feu", "vert"),
+]
+
+
+def test_a_form_that_paints_all_its_names_before_its_values_keeps_them_together(tmp_path):
+    """As it is painted, the page beside a grid has a table of all names and one of all values below it."""
+    names = [t(x, 100 + 15 * i, row[n], 9) for i, row in enumerate(FORM) for x, n in ((44, 0), (300, 2))]
+    values = [t(x, 100 + 15 * i, row[n], 9) for i, row in enumerate(FORM) for x, n in ((110, 1), (360, 3))]
+    content = b"".join(names + values) + grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / "form.pdf", content))
+    text = " ".join(line for line in doc.content.split("\n") if line and not line.startswith("|"))
+    assert [pair for row in FORM for pair in (row[:2], row[2:]) if " ".join(pair) not in text] == []
+    assert fields(doc.content) == CATCH
+
+
+def test_lines_of_one_look_below_each_other_are_no_headings(tmp_path):
+    """The dishes of a menu are set as large as the title above the text, but nothing stands below any of them."""
+    dishes = ["Soupe de poissons", "Moules du jour", "Filet de bar au beurre", "Tarte aux pommes"]
+    content = t(44, 80, "Le port en hiver", 12) + b"".join(
+        t(44, 100 + 12 * i, line, 9) for i, line in enumerate(WEST)
+    )
+    content += b"".join(t(44, 230 + 26 * i, dish, 12) for i, dish in enumerate(dishes))
+    content += grid(44, 400, [210, 136, 136], CATCH, 18)
+    lines = doctwill.load(page(tmp_path / "menu.pdf", content)).content.split("\n")
+    assert [line.lstrip("# ") for line in lines if line.startswith("#")] == ["Le port en hiver"]
+    assert [line for line in lines if line in dishes] == dishes
+
+
+def test_the_cells_of_a_row_that_a_page_cuts_are_no_titles(tmp_path):
+    """The end of a table on the next page has no line around it, and larger type than the notes in it."""
+    cells = ["Secteur Affaires", "Service commun", "Bureau central", "Proces verbal", "Risque moyen"]
+    content = t(44, 60, "Mesures de prevention", 14)
+    for i, cell in enumerate(cells):
+        content += b"".join(t(44 + 76 * i, 100 + 11 * k, word, 8) for k, word in enumerate(cell.split()))
+    note = "alteration ou usage impropre de documents"
+    content += b"".join(t(440, 100 + 9 * i, f"{note} {i}", 5) for i in range(14))
+    content += grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / "cut.pdf", content))
+    titles = [line.lstrip("# ") for line in doc.content.split("\n") if line.startswith("#")]
+    assert titles == ["Mesures de prevention"], doc.content
+    assert key(" ".join(cells)) in key(doc.content), doc.content
+
+
 def test_aligned_sentences_with_repeated_words_stay_in_rows(tmp_path):
     pairs = [
         ["Les oies quittent la plage au petit matin.", "Une barque traverse le port en silence."],
@@ -188,6 +295,22 @@ def test_two_tables_that_hang_on_one_frame(tmp_path, longer):
     cells = [[c["text"] for c in table["cells"]] for table in doc.tables]
     assert cells == [[v for row in rows for v in row] for rows in (left, right)], doc.content
     assert key(doc.content).startswith(key(title)) and key(doc.content).endswith(key(note))
+
+
+def test_the_weekdays_of_a_calendar_stay_one_row_above_its_days(tmp_path):
+    """The name of each month with its weekdays is a closed rectangle upon the days of all of them."""
+    names, week = ["April", "May", "June"], ["Mo", "Tu", "We", "Th", "Fr"]
+    months = [[[str(7 * row + day + first) for day in range(5)] for row in range(4)] for first in (1, 2, 3)]
+    rows = [[*a, "", *b, "", *c] for a, b, c in zip(*months, strict=True)]
+    content = grid(44, 136, [*[30] * 5, 12, *[30] * 5, 12, *[30] * 5], rows, 18)
+    for n, name in enumerate(names):
+        content += grid(44 + 162 * n, 100, [150], [[name]], 18) + grid(
+            44 + 162 * n, 118, [30] * 5, [week], 18
+        )
+    doc = doctwill.load(page(tmp_path / "calendar.pdf", content))
+    lines = [" ".join(line.replace("|", " ").split()) for line in doc.content.splitlines()]
+    want = [" ".join(week * 3), *(" ".join(row).replace("  ", " ") for row in rows)]
+    assert [line for line in lines if line in want] == want, doc.content
 
 
 def test_names_beside_an_empty_corner_leave_the_table_whole(tmp_path):

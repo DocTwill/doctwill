@@ -4,7 +4,7 @@
 use super::{joined::View, package::Package};
 use doctwill_core::{Builder, Error, Format, Result, invalid};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use flate2::{Decompress, FlushDecompress};
+use flate2::{Decompress, FlushDecompress, Status};
 use std::{collections::HashMap, io::Read};
 use zip::{CompressionMethod, read::ZipFileEntry};
 
@@ -111,6 +111,37 @@ pub(crate) fn convert(out: &mut Builder, name: &str, raw: &[u8]) -> Option<Strin
 /// So much of a part tells its encoding, unless its declaration is longer.
 const HEAD: usize = 256;
 
+/// A list of links that is not longer is unpacked at once.
+const LIST: u64 = 64 << 10;
+
+/// What unpacks the parts of a package that are looked at, one after the other.
+struct Hand {
+    inflate: Decompress,
+    list: Vec<u8>,
+}
+
+impl Hand {
+    fn new() -> Self {
+        Self {
+            inflate: Decompress::new(false),
+            list: Vec::new(),
+        }
+    }
+
+    /// A packed part, if it is short and as long as the file says.
+    fn whole(&mut self, data: &[u8], part: &ZipFileEntry<'_>) -> Option<&[u8]> {
+        let size = part.size();
+        if part.compression() != CompressionMethod::Deflated || size > LIST {
+            return None;
+        }
+        self.list.resize(size as usize, 0);
+        self.inflate.reset(false);
+        let end = (self.inflate).decompress(data, &mut self.list, FlushDecompress::Finish);
+        let whole = matches!(end, Ok(Status::StreamEnd)) && self.inflate.total_out() == size;
+        whole.then_some(&self.list[..])
+    }
+}
+
 /// The lists of links and of the types of the parts.
 fn links(name: &str) -> bool {
     name.ends_with(".rels") || name == super::links::TYPES
@@ -135,12 +166,13 @@ fn held<'a>(file: View<'a>, part: &ZipFileEntry<'_>) -> Option<&'a [u8]> {
 
 /// Whether a part is in UTF-8, as far as its bytes in the file tell. Most parts are, and a reader for
 /// each of them takes longer than this look: it needs new room to inflate. The links of a package are
-/// checked on the way where they are stored as they are. [`probe`] decides about every other part.
+/// checked on the way: a template brings a dozen layouts, each with a list of them, and most are packed
+/// as no slide uses them. [`probe`] decides about every other part.
 fn usual(
     file: View<'_>,
     part: &ZipFileEntry<'_>,
     name: &str,
-    inflate: &mut Decompress,
+    hand: &mut Hand,
     check: &mut impl FnMut(&str, &str),
 ) -> bool {
     let Some(data) = held(file, part) else {
@@ -149,10 +181,15 @@ fn usual(
     let stored =
         part.compression() == CompressionMethod::Stored && part.size() == data.len() as u64;
     if links(name) {
-        if !stored || needs_conversion(data) || crc32fast::hash(data) != part.crc32() {
+        let list = match stored {
+            true => Some(data),
+            false => hand.whole(data, part),
+        };
+        let sound = |list: &&[u8]| !needs_conversion(list) && crc32fast::hash(list) == part.crc32();
+        let Some(list) = list.filter(sound) else {
             return false;
-        }
-        if let Ok(xml) = std::str::from_utf8(data) {
+        };
+        if let Ok(xml) = std::str::from_utf8(list) {
             check(name, xml);
         }
         return true;
@@ -162,6 +199,7 @@ fn usual(
         &data[..data.len().min(HEAD)]
     } else {
         let head = &mut room[..part.size().min(HEAD as u64) as usize];
+        let inflate = &mut hand.inflate;
         inflate.reset(false);
         if part.compression() != CompressionMethod::Deflated
             || inflate
@@ -224,7 +262,7 @@ pub(super) fn unicode(
     // Legacy worksheet controls store XML in VML drawing parts.
     let workbook = matches!(out.doc.metadata.format, Format::Xlsx | Format::Xlsm);
     let file = package.zip.clone().into_inner();
-    let mut inflate = Decompress::new(false);
+    let mut hand = Hand::new();
     for index in 0..package.len() {
         let part = package.by_index_data(index).map_err(invalid)?;
         let name = part.name().map_err(invalid)?;
@@ -235,7 +273,7 @@ pub(super) fn unicode(
         }) {
             continue;
         }
-        if usual(file, &part, &name, &mut inflate, &mut check) {
+        if usual(file, &part, &name, &mut hand, &mut check) {
             continue;
         }
         let Some((name, text, expected)) = probe(out, package, index, &mut check) else {
@@ -264,7 +302,7 @@ mod tests {
         let Ok(zip) = ZipArchive::new(file.into()) else {
             return 0;
         };
-        let (mut package, mut inflate) = (Package::new(zip), Decompress::new(false));
+        let (mut package, mut hand) = (Package::new(zip), Hand::new());
         let mut passed = 0;
         for index in 0..package.len() {
             let mut told = [Vec::new(), Vec::new()];
@@ -273,7 +311,7 @@ mod tests {
                 continue;
             };
             let mut check = |name: &str, xml: &str| told[0].push(format!("{name}: {xml}"));
-            let usual = usual(file.into(), &part, &name, &mut inflate, &mut check);
+            let usual = usual(file.into(), &part, &name, &mut hand, &mut check);
             let path = std::path::Path::new("a.docx");
             let mut out = Builder::new(path, Format::Docx, &[], Limits::default()).unwrap();
             let mut check = |name: &str, xml: &str| told[1].push(format!("{name}: {xml}"));
@@ -321,11 +359,8 @@ mod tests {
                 zip.write_all(bytes).unwrap();
             }
             let file = zip.finish().unwrap().into_inner();
-            // The links are read here only if they are stored as they are.
-            let usual = |(name, _, usual): &&(&str, Vec<u8>, bool)| {
-                *usual && (method == CompressionMethod::Stored || !links(name))
-            };
-            assert_eq!(passed(&file), parts.iter().filter(usual).count());
+            let usual = parts.iter().filter(|(_, _, usual)| *usual);
+            assert_eq!(passed(&file), usual.count());
             // Damage of all kinds: other names, methods, flags, sizes, checksums and data.
             let mut random = 20_261_222_u64;
             let mut next = |below: usize| {

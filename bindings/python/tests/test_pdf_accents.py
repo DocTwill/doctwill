@@ -115,11 +115,10 @@ def test_an_accent_between_words_stays_a_sign(tmp_path: Path):
     assert "Cerdá wrote" in text
 
 
-def test_the_page_decides_only_where_it_is_clear(tmp_path: Path):
-    # The same letters carry the accent on two places: the text stays as read.
+def test_the_place_of_each_accent_decides(tmp_path: Path):
+    # The same letters carry the accent on two places.
     text = read(tmp_path, "Lo´pez came first", "Lope´z came second", "Cerda´ came last")
-    assert "López" not in text and "Lopéz" not in text
-    assert "Cerdá came last" in text
+    assert text == "López came first Lopéz came second Cerdá came last"
 
 
 def test_a_repaired_line_keeps_its_place_on_the_page(tmp_path: Path):

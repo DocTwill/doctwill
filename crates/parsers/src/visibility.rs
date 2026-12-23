@@ -56,6 +56,8 @@ pub(crate) struct Hidden {
     pub rich: Vec<(usize, u32, u32)>,
     pub rows: HashSet<u32>,
     pub columns: HashSet<u32>,
+    /// How many columns the entries of the hidden ones have named in all.
+    named: u32,
     /// Rows and columns that show and are thinner than `bands::LINE`, in points.
     low: HashMap<u32, f32>,
     narrow: HashMap<u32, f32>,
@@ -111,6 +113,16 @@ pub(crate) struct Usual {
 }
 
 impl Hidden {
+    /// Hides the columns that one entry of a sheet names. No column stands in two entries of a sound file,
+    /// but a small file can hold millions of entries, each for all columns.
+    pub(super) fn hide_columns(&mut self, columns: std::ops::Range<u32>) {
+        self.named = self.named.saturating_add(columns.end - columns.start);
+        match self.named <= 64 * MAX_COLUMNS {
+            true => self.columns.extend(columns),
+            false => self.unclear = true,
+        }
+    }
+
     /// Takes in what a cell of the usual form says. `row` is the number of the row that it stands in,
     /// `closed` says whether that is hidden, and `before` are the letters of the cell before it.
     fn cell(&mut self, cell: &usual::Cell<'_>, row: u32, closed: bool, before: &mut u32) {
@@ -1003,7 +1015,7 @@ pub(crate) fn scan(input: impl Read) -> Result<Hidden> {
                 } else if line.closed {
                     match (first, number(line.last)) {
                         (Some(min), Some(max)) if 1 <= min && min <= max && max <= 16384 => {
-                            hidden.columns.extend(min - 1..max);
+                            hidden.hide_columns(min - 1..max);
                         }
                         _ => hidden.unclear = true,
                     }

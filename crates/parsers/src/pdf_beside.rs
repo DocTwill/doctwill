@@ -170,6 +170,18 @@ mod tests {
         assert_eq!(lines(&spans), expected);
     }
 
+    /// The mark of the title is painted apart from it. Behind the mark the title goes on from its own
+    /// baseline, on which the second line of the block stands.
+    #[test]
+    fn a_block_beside_a_title_with_a_mark_keeps_its_lines() {
+        let mut spans = vec![text("®", 75.5, 16., 12., 0)];
+        for (i, line) in BLOCK.iter().enumerate() {
+            spans.push(text(line, 92., 12. - 12. * i as f32, 10., i + 1));
+        }
+        spans.push(text("MUSIC", 0., 0., 30., 4));
+        assert_eq!(lines(&spans), ["MUSIC+®", BLOCK[0], BLOCK[1], BLOCK[2]]);
+    }
+
     /// Text that is no block beside large letters goes on in their line.
     #[test]
     fn a_single_text_stays_on_the_line_of_large_letters() {

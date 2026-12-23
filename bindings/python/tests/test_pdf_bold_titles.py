@@ -1,5 +1,7 @@
 """A title in bold type of the size of the text heads its section. Stressed words, labels and heads do not."""
 
+from textwrap import wrap
+
 import doctwill
 import pytest
 from test_pdf_paint import canvas
@@ -175,7 +177,10 @@ def test_slanted_words_behind_bold_ones_are_not_bold(tmp_path):
 def test_a_star_within_a_word_or_a_number_stays_in_its_title(tmp_path, size):
     titles = ["Splitter in a mini box (45*10)", "For all Kandidat*innen", "A box of 45*10 in one of 60*20"]
     parts = [part for words in titles for part in ([(words, size)], TEXT)]
-    assert headings(page_of(tmp_path / "stars.pdf", parts)) == titles
+    found = headings(page_of(tmp_path / "stars.pdf", parts))
+    assert [title.replace("\\*", "*") for title in found] == titles
+    # Without a backslash the two stars of the last one would be the marks of italic type.
+    assert found[2] == "A box of 45\\*10 in one of 60\\*20"
 
 
 def test_a_value_behind_its_label_is_no_heading(tmp_path):
@@ -496,7 +501,8 @@ def test_a_small_line_above_the_title_of_the_file_is_one_step_below_it(tmp_path)
 
 @pytest.mark.parametrize("kind", ["in one place", "in several places", "numbered"])
 def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
-    """In one place its copies leave the text. With a number it is the title of a part."""
+    """In one place its copies leave the text, elsewhere they stay as text. With a number it is the title
+    of a part."""
     path = tmp_path / "article.pdf"
     page = canvas(path)
     want = []
@@ -505,7 +511,7 @@ def test_a_word_above_every_page_heads_no_others(tmp_path, kind):
         head = f"Part {n}" if kind == "numbered" else "Article"
         page.setFont("Helvetica-Bold", 28)
         page.drawString(72 + 40 * n * (kind == "in several places"), 735, head)
-        if n == 1 or kind != "in one place":
+        if n == 1 or kind == "numbered":
             want.append((head, 1))
         y = 690
         for words in titles:
@@ -572,3 +578,82 @@ def test_each_passage_knows_the_bold_title_above_it(tmp_path):
     texts = [text for text, _ in doc.records()]
     assert len(texts) > len(titles)
     assert all(any(title in text for title in titles) for text in texts)
+
+
+def test_a_bar_can_part_the_number_of_a_section_from_its_title(tmp_path):
+    """One number before a bar can be that of the page."""
+    titles = ["2.1 | Study population", "2.2 | Boats and captains"]
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    assert headings(page_of(tmp_path / "bars.pdf", parts)) == titles
+    parts = [[("12 | Yearbook of boats", True)], TEXT]
+    assert headings(page_of(tmp_path / "page.pdf", parts)) == []
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["1. Submission of tenders.", "2. Duties of the captain."],
+        ["5.3 Letters of the harbour office.", "5.4 Fees for boats and nets."],
+        ["SEC. 1201. FEES OF THE HARBOUR FOR BOATS THAT STAY.", "SEC. 1202. LETTERS TO CAPTAINS."],
+        ["1.Vehicles in the harbour", "2.Boats and nets"],
+        ["1) Vehicles in the harbour", "2) Boats and nets"],
+        ["(1) Vehicles in the harbour", "(2) Boats and nets"],
+    ],
+    ids=["one", "two", "law", "tight", "round", "both"],
+)
+def test_the_signs_behind_a_number_can_be_others(tmp_path, titles):
+    parts = [part for title in titles for part in ([(title, True)], TEXT)]
+    assert headings(page_of(tmp_path / "signs.pdf", parts)) == titles
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The harbour is closed.",
+        "1.1 The captain shall pay the fees of the harbour before the boat leaves.",
+        "(2021) Yearbook of the harbour",
+        "2) 14 boats",
+    ],
+)
+def test_a_bold_sentence_or_value_is_no_title(tmp_path, line):
+    assert headings(page_of(tmp_path / "sentence.pdf", [[(line, True)], TEXT])) == []
+
+
+def test_a_roman_number_can_stand_apart_from_its_title(tmp_path):
+    """Papers of physics leave a wide space there: "II.", "IV." and "A." alike."""
+    path = tmp_path / "roman.pdf"
+    page = canvas(path)
+    y = 740
+    for number, words in (("I.", "BOATS"), ("II.", "NETS AND ROPES"), ("IV.", "LETTERS"), ("A.", "Answers")):
+        page.setFont("Helvetica-Bold", 11)
+        page.drawString(72, y, number)
+        page.drawString(100, y, words)
+        page.setFont("Helvetica", 11)
+        for n, (line, _) in enumerate(TEXT):
+            page.drawString(72, y - 28 - 14 * n, line)
+        y -= 56 + 14 * len(TEXT)
+    page.save()
+    assert headings(path) == ["I. BOATS", "II. NETS AND ROPES", "IV. LETTERS", "A. Answers"]
+
+
+def test_a_reference_can_stand_beside_a_title(tmp_path):
+    """The number of a reference stands apart from its words, as the cell of a table does."""
+    path = tmp_path / "references.pdf"
+    page = canvas(path)
+    titles = ["Competing interests", "Thanks to the harbour"]
+    text = [(words, False) for words in wrap(" ".join(BODY), 52)]
+    lines = [*text, ("", False), (titles[0], True), *text, ("", False), (titles[1], True), *text]
+    for n, (words, bold) in enumerate(lines):
+        page.setFont("Helvetica-Bold" if bold else "Helvetica", 9)
+        page.drawString(54, 700 - 12 * n, words)
+    page.setFont("Helvetica", 9)
+    # The titles stand level with the numbers of two references.
+    first = lines.index((titles[0], True)) % 2
+    for n in range(first, len(lines), 2):
+        y = 700 - 12 * n
+        page.drawString(306, y, f"{n // 2 + 1}.")
+        page.drawString(326, y, "Doe J, Roe A. The boats of the harbour and the")
+        page.drawString(326, y - 12, f"people of the town. Town Letters 20{10 + n}; {n + 3}: 27.")
+    page.save()
+    assert lines.index((titles[1], True)) % 2 == first
+    assert headings(path) == titles

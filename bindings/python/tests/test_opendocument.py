@@ -194,7 +194,7 @@ LISTS = "".join(
             + entries(entry("d"), style="Steps")
             + entries(entry("e"), style="Dots", continue_numbering="true")
             + entries(entry("f"), style="Steps", continue_numbering="true"),
-            "1. a\n2. b\n\nwords\n\n3. c\n1. d\n- e\n2. f",
+            "1. a\n2. b\n\nwords\n\n3. c\n\n1\\. d\n- e\n2. f",
         ),
         (
             entries(entry("a"), style="Steps").replace("<text:list ", '<text:list xml:id="x" ')
@@ -205,7 +205,7 @@ LISTS = "".join(
         (
             entries(entry("a", start_value=5), entry("b"), entry("c", start_value=9), style="Steps")
             + entries(entry("d"), style="Late"),
-            "5. a\n6. b\n9. c\n3. d",
+            "5. a\n6. b\n\n9\\. c\n\n3. d",
         ),
         # The second list of an entry counts from its start, and an empty entry counts too.
         (
@@ -230,7 +230,7 @@ LISTS = "".join(
                 entry("d"),
                 style="Steps",
             ),
-            "1. a\n2 b\n    a) c\n3. d",
+            "1. a\n2 b\n    a) c\n\n3\\. d",
         ),
         (entries(entry("a", entries(entry("b"))), style="Plain"), "a\n\nb"),
         (

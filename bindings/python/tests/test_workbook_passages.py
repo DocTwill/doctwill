@@ -549,6 +549,37 @@ def test_answers_stand_below_their_own_question_where_a_topic_has_several(tmp_pa
     assert seen > 500
 
 
+@pytest.mark.parametrize("form", ["merged", "alone", "first"])
+def test_an_excerpt_shows_no_row_of_a_sheet_below_the_label_of_another_group(tmp_path, form):
+    """Labels over all columns, labels alone in their row, and labels beside an amount above rows without one."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Boats")
+        bold = book.add_format({"bold": True})
+        left = int(form == "first")
+        sheet.write_row(0, 0, ["Shed", "Boat", "Length", "Price", "Year"][1 - left :], bold)
+        for g in range(60):
+            top = 10 * g + 1
+            if form == "merged":
+                sheet.merge_range(top, 0, top, 3, f"Shed {g}")
+            else:
+                sheet.write_row(top, 0, [f"Shed {g}", None, 7000 + g][: 1 + 2 * left], bold)
+            for k in range(9):
+                sheet.write_row(top + k + 1, left, [f"boat {g}-{k} of oak", 9 + k, 100 * g + k, 1990 + k])
+    seen = 0
+    for size in (800, 1500, 3000):
+        (doc,) = doctwill.ingest(f, chunk_size=size)
+        for unit in (unit for packet in rows(doc) for unit in packet.units):
+            shed = None
+            for line in unit["excerpt"].splitlines():
+                if label := re.search(r"Shed (\d+)", line):
+                    shed = label[1]
+                elif boat := re.search(r"boat (\d+)-", line):
+                    assert shed == boat[1], unit["excerpt"]
+                    seen += 1
+    assert seen > 1500
+
+
 def test_a_record_says_nothing_about_the_ones_below_it(tmp_path):
     """Also where these lack their first value, and have another one that it lacks."""
     f = tmp_path / "t.xlsx"
@@ -708,6 +739,76 @@ def test_the_fields_of_a_form_beside_its_label_are_no_names(tmp_path, full):
     lines = [line for packet in rows(doc) for line in packet["text"].split("\n")]
     assert "Call for yards | File number | YARD-18" in lines
     assert "Call for yards | Language | English" in lines
+
+
+@pytest.mark.parametrize("days", [False, True])
+def test_names_over_several_columns_that_reach_down_are_no_group(tmp_path, days):
+    """The label at the left and a name beside it take several columns, as the values below them do. Only what the
+    next row divides is a group."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        last = 1 + days
+        sheet.merge_range(0, 0, last, 1, "Yard")
+        sheet.merge_range(0, 2, 0, 5, "Boats in week")
+        sheet.merge_range(0, 6, last, 8, "Master")
+        sheet.write_row(1, 2, [1, 2, 3, 4])
+        if days:
+            sheet.write_row(2, 2, ["Mon", "Tue", "Wed", "Thu"])
+        crews = [("North", "Berg"), ("South", "Lund"), ("East", "Dahl"), ("West", "Moe")]
+        for n, (yard, master) in enumerate(crews):
+            sheet.merge_range(last + 1 + n, 0, last + 1 + n, 1, yard)
+            sheet.write_row(last + 1 + n, 2, [f"crew {n}", None, None, f"shift {n}"])
+            sheet.merge_range(last + 1 + n, 6, last + 1 + n, 8, master)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = ["1 Mon", "2 Tue", "3 Wed", "4 Thu"] if days else ["1", "2", "3", "4"]
+    assert packet["text"].splitlines()[1:3] == [
+        " | ".join(["Yard", *(f"Boats in week {name}" for name in names), "Master"]),
+        "North | crew 0 | | | shift 0 | Berg",
+    ]
+
+
+def test_an_empty_merged_cell_below_names_is_no_text_over_them(tmp_path):
+    """A roster that nobody has filled in yet, with a line of totals that has nothing to say about the single days."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        sheet.merge_range(0, 0, 1, 0, "Yard")
+        sheet.merge_range(0, 1, 0, 4, "Boats in week")
+        sheet.merge_range(0, 5, 1, 5, "Boats in all")
+        sheet.write_row(1, 1, [1, 2, 3, 4])
+        for row, yard in enumerate(["North", "South", "East", "West"], 2):
+            sheet.write(row, 0, yard)
+            sheet.write(row, 5, 0)
+        sheet.write(6, 0, "All yards")
+        sheet.merge_range(6, 1, 6, 4, "")
+        sheet.write(6, 5, 0)
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = " | ".join(["Yard", *(f"Boats in week {n}" for n in range(1, 5)), "Boats in all"])
+    assert packet["text"].splitlines()[1:3] == [names, "Yard: North | Boats in all: 0"]
+
+
+@pytest.mark.parametrize("corner", ["down", "below", "first"])
+@pytest.mark.parametrize("parts", [["0.5", "1", "2.5"], ["5%", "10%", "20%"]])
+def test_numbers_stored_as_texts_name_columns_of_amounts(tmp_path, parts, corner):
+    """A sheet stores what somebody typed as a name as a text, also `5%`, and the amounts below it as numbers."""
+    f = tmp_path / "t.xlsx"
+    with writer.Workbook(f) as book:
+        sheet = book.add_worksheet("Test")
+        if corner == "down":
+            sheet.merge_range(0, 0, 1, 0, "Country")
+        else:
+            sheet.write(int(corner == "below"), 0, "Country")
+        sheet.merge_range(0, 1, 0, 3, "Loss at")
+        sheet.write_row(1, 1, parts)
+        for r in range(8):
+            sheet.write_row(2 + r, 0, [f"Land {r}", 7.5 * r + 3, 7.5 * r + 4, 7.5 * r + 5])
+    (doc,) = doctwill.ingest(f)
+    (packet,) = rows(doc)
+    names = " | ".join(["Country", *(f"Loss at {part}" for part in parts)])
+    assert packet["text"].splitlines()[1:3] == [names, "Land 0 | 3 | 4 | 5"]
 
 
 @pytest.mark.parametrize("deep", [4, 6])

@@ -1177,7 +1177,7 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("NotMCR".to_string()));
         dict.insert("MCID".to_string(), Object::Integer(5));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_none());
@@ -1188,7 +1188,7 @@ mod tests {
         let doc = minimal_test_doc();
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("MCR".to_string()));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_none());
@@ -1200,7 +1200,7 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("Type".to_string(), Object::Name("MCR".to_string()));
         dict.insert("MCID".to_string(), Object::Integer(7));
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let page_map = HashMap::new();
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         assert!(result.is_some());
@@ -1224,7 +1224,7 @@ mod tests {
             "Pg".to_string(),
             Object::Reference(crate::object::ObjectRef { id: 10, gen: 0 }),
         );
-        let obj = Object::Dictionary(dict);
+        let obj = Object::Dictionary(dict.into());
         let result = parse_marked_content_ref(&doc, &obj, &page_map).unwrap();
         if let Some(StructChild::MarkedContentRef { mcid, page, scope }) = result {
             assert_eq!(mcid, 3);

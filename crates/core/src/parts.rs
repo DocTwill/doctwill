@@ -146,6 +146,11 @@ pub fn vague(name: &str) -> bool {
     LISTS[1].contains(name.as_str()) && !LISTS[0].contains(name.as_str())
 }
 
+/// Whether a letter is a small one. Those of Georgian are all of one kind, which Unicode counts as small.
+pub fn small_letter(c: char) -> bool {
+    c.is_lowercase() && !('\u{10d0}'..='\u{10ff}').contains(&c)
+}
+
 /// The part of a text that a line begins with. None for words that refer to one: "Article 5(2)".
 pub fn part(text: &str) -> Option<Part<'_>> {
     let text = text.trim().trim_start_matches(OPENING);
@@ -188,7 +193,11 @@ fn named(text: &str) -> Option<Part<'_>> {
         None => word(text),
     };
     let short = || rest.starts_with('.') && LISTS[2].contains(small(name).as_str());
-    if name.is_empty() || !(name.starts_with('§') || names(name) || short()) {
+    // "section 6" refers to a part.
+    if name.is_empty()
+        || name.starts_with(small_letter)
+        || !(name.starts_with('§') || names(name) || short())
+    {
         return None;
     }
     let mut rest = rest.trim_start_matches([' ', '\u{a0}', '.', ':', '-', '–', '—', '№']);
@@ -202,9 +211,9 @@ fn named(text: &str) -> Option<Part<'_>> {
         };
     }
     let (number, title) = numeral(rest)?;
-    // "Art. 1407" is a thing that a shop sells.
+    // "Art. 1407" is a thing that a shop sells, but "SEC. 1201" is no such thing.
     let long = number.len() > 3 && number.bytes().all(|b| b.is_ascii_digit());
-    (!long || names(name)).then_some(Part {
+    (!long || small(name) != "art").then_some(Part {
         name,
         number,
         title,
@@ -394,6 +403,7 @@ mod tests {
             ("附录A", "附录", "A", ""),
             ("المادة (5)", "المادة", "5", ""),
             ("अध्याय 3", "अध्याय", "3", ""),
+            ("მუხლი 5", "მუხლი", "5", ""),
             ("ANNEX", "ANNEX", "", ""),
             ("PŘÍLOHA", "PŘÍLOHA", "", ""),
         ];
@@ -404,6 +414,8 @@ mod tests {
         let words = [
             "Article 5(2) of the Treaty",
             "Article 5, paragraph 2",
+            "section 6",
+            "art. 5",
             "Section CIVIL",
             "Part time",
             "Chapter and verse",
