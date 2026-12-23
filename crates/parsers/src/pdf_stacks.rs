@@ -237,13 +237,18 @@ impl Rows {
                 .flat_map(|p| p.bits.iter().map(|b| b.text.chars().count()));
             self.kind(row, all) == Kind::Text && texts.sum::<usize>() > FIELD
         };
-        if (own.start + first..=own.start + last).any(|row| long(&row)) {
+        // Where rows have names of their own the strip is a list by itself, as a column of an index is.
+        let named = |&row: &usize| {
+            let own = &all[self.pieces[row].clone()];
+            own[0] == Kind::Text && own.contains(&Kind::Figure)
+        };
+        let rows = || own.start + first..own.start + last + 1;
+        if rows().any(|row| long(&row)) || own.clone().filter(named).count() >= LEAST {
             return None;
         }
         let around = first <= HEADS && kinds.len() - 1 - last <= HEADS.min(figures / 2);
-        let found = own.start + first..own.start + last + 1;
-        let enough = figures >= self.least(found.clone(), all);
-        (enough && figures >= 2 * texts && around).then_some(found)
+        let enough = figures >= self.least(rows(), all);
+        (enough && figures >= 2 * texts && around).then(rows)
     }
 }
 
@@ -912,9 +917,19 @@ impl Page<'_, '_> {
         })
     }
 
+    /// Whether a strip stands to the left of the rows of another one, and neither above nor below them, as
+    /// other names of the same table do.
+    fn beside_rows(&self, strip: usize, column: usize) -> bool {
+        let (own, rows) = (&self.rows.strips[strip], &self.rows.strips[column]);
+        let (top, low) = (self.first(rows.start), self.first(rows.end - 1));
+        let (first, last) = (self.first(own.start), self.first(own.end - 1));
+        let right = &self.pieces[self.rows.pieces[own.start].end - 1];
+        right.x1 <= top.x0 && first.y <= top.y + first.em && last.y >= low.y - last.em
+    }
+
     /// Where the rows of a column of text are read that stands in the table of a column of figures:
-    /// between that one and the names, or behind it. The two columns are painted one after the other and
-    /// have a text on nearly all lines of each other.
+    /// between that one and the names, or behind it. The two columns are painted one after the other, but
+    /// for more names of that table, and have a text on nearly all lines of each other.
     fn texts(&self, strip: usize) -> Option<Places> {
         let own = self.rows.strips[strip].clone();
         if own.len() < LEAST || !self.short(strip) {
@@ -922,14 +937,16 @@ impl Page<'_, '_> {
         }
         let followed: Vec<bool> = own.clone().map(|row| self.followed(row)).collect();
         let inner = followed.iter().filter(|f| **f).count() * 2 >= own.len();
+        // What is painted between two columns of one table: other columns of it, or more of its names.
+        let between = |other: usize, of: &dyn Fn(usize) -> bool| {
+            let (first, last) = (other.min(strip), other.max(strip));
+            last - first <= COLUMNS && (first + 1..last).all(of)
+        };
+        let table = |at: usize| self.joined[at] || self.beside_rows(at, strip);
         let name = |row: usize| {
-            self.before(row).filter(|&at| {
-                let other = self.strip(at);
-                let (first, last) = (other.min(strip), other.max(strip));
-                match inner {
-                    true => last - first <= COLUMNS && (first + 1..last).all(|s| self.joined[s]),
-                    false => self.joined[other],
-                }
+            self.before(row).filter(|&at| match inner {
+                true => between(self.strip(at), &table),
+                false => self.joined[self.strip(at)],
             })
         };
         let mut names: Vec<Option<usize>> = own.clone().map(name).collect();
@@ -947,8 +964,11 @@ impl Page<'_, '_> {
         });
         let pieces = &self.rows.pieces;
         let parts = self.parts(&names)?;
+        // The second one of two lists has only the first one before it.
+        let next = |&other: &usize| between(other, &|at| self.joined[at]);
         let sound = own_names.len() >= LEAST
             && own_names.len() * 5 >= (own.len() - heads) * 4
+            && (!inner || found.iter().any(next))
             && covers
             && heads <= HEADS
             && parts.iter().all(|part| part.1 >= LEAST)
@@ -1373,10 +1393,67 @@ mod tests {
             "98:8, 12",
         ];
         assert_eq!(read(&[(&words, 72., 0.), (&pages, 300., 1.)]), None);
+        // A page and its line look like a time, which can name a row. Here each column has its own words.
+        let left = [
+            "38:19", "92:5", "17:8", "23:12", "10:20", "11:11", "7:16", "49:3", "21:14", "8:25",
+        ];
+        let words = ["thing", "things", "third"];
+        let first = ["15:15", "10:10", "4:9"];
+        let more = ["16:2", "22:10", "28:25", "37:5", "58:11", "62:20", "90:7"];
+        let index: [(&[&str], f32, f32); 11] = [
+            (&left, 72., 0.),
+            (&words[..1], 300., 0.),
+            (&first[..1], 340., 0.),
+            (&more[..3], 300., 1.),
+            (&words[1..2], 300., 4.),
+            (&first[1..2], 340., 4.),
+            (&more[3..5], 300., 5.),
+            (&words[2..], 300., 7.),
+            (&first[2..], 340., 7.),
+            (&more[5..], 300., 8.),
+            (&["The end"], 72., 12.),
+        ];
+        assert_eq!(read(&index), None);
         let names = ["Bakers", "Carters", "Coopers"];
         let rows = "Bakers 12 Carters 9 Coopers 31";
         let found = read(&[(&names, 72., 0.), (&["12", "9", "31"], 300., 0.)]);
         assert_eq!(found.as_deref(), Some(rows));
+    }
+
+    #[test]
+    fn more_names_of_a_table_are_painted_before_its_last_columns() {
+        let names = [
+            "Oak", "Ash", "Elm", "Fir", "Yew", "Box", "Bay", "Fig", "Sloe",
+        ];
+        let days = [
+            "3/4/2016", "5/4/2016", "9/5/2016", "2/6/2016", "7/6/2016", "8/7/2016", "1/8/2016",
+            "4/8/2016", "6/9/2016",
+        ];
+        let places = [
+            "Pego", "Atzubia", "Pego", "Bolbaite", "Chella", "Pego", "Eslida", "Tales", "Pego",
+        ];
+        let counts = ["22", "15", "8", "15", "17", "7", "21", "15", "18"];
+        let columns: [(&[&str], f32, f32); 7] = [
+            (&names[..3], 72., 0.),
+            (&days[..6], 160., 0.),
+            (&names[3..6], 72., 3.),
+            (&names[6..], 72., 6.),
+            (&days[6..], 160., 6.),
+            (&places, 260., 0.),
+            (&counts, 360., 0.),
+        ];
+        let rows = (0..9).map(|n| [names[n], days[n], places[n], counts[n]].join(" "));
+        assert_eq!(read(&columns), Some(rows.collect::<Vec<_>>().join(" ")));
+        // The names of a second list are no column of the first one.
+        let (first, second) = (["19", "3", "36"], ["5", "28", "23"]);
+        let lists: [(&[&str], f32, f32); 4] = [
+            (&first, 160., 0.),
+            (&names[..3], 72., 0.),
+            (&second, 360., 0.),
+            (&names[3..6], 260., 0.),
+        ];
+        let apart = "Oak 19 Ash 3 Elm 36 Fir 5 Yew 28 Box 23";
+        assert_eq!(read(&lists).as_deref(), Some(apart));
     }
 
     #[test]
