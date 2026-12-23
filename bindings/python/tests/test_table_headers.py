@@ -296,6 +296,53 @@ def test_a_row_of_data_that_differs_by_chance_is_no_row_of_names(tmp_path, rows)
     assert read(tmp_path, rows)[1] == []
 
 
+HOURS = "9:00|9:30|10:00|10:30|11:00|Lunch|12:30|1:00"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Everybody has lunch at the same time.
+        [
+            f"Room|{HOURS}",
+            "4b||Ann|||Bob|Lunch|Bob|",
+            "5a|Cem||Ann|Ann||Lunch||Dora",
+            "5c||Bob|Bob|Cem||Lunch||",
+        ],
+        # A cross is the numeral of a month as well.
+        ["Part|I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII"]
+        + [f"{name}|{'|' * n}X|X{'|' * (10 - n)}" for n, name in enumerate(WORDS[:10])],
+        [
+            "Dial|Reach|01|02|03",
+            "Slow|2 to 40 s|05|10|03",
+            "Hold|1 to 60 s|10|10|06",
+            "Warn|0 to 10 s|03|04|03",
+        ],
+        ["Yard|Week 6|Week 8|Week 10|Week 12|Week 14"]
+        + [f"{name}|dry|dry|{'wet' if n % 3 else 'dry'}|dry|closed" for n, name in enumerate(WORDS)],
+        # The names count on above the second half of the values.
+        ["n|0|1|2|3|4|5", "2ⁿ|1|2|4|8|16|32", "n|6|7|8|9|10|11", "2ⁿ|64|128|256|512|1024|2048"],
+    ],
+)
+def test_cells_that_count_up_name_their_columns(tmp_path, rows):
+    assert read(tmp_path, rows) == (rows[0].split("|"), [1])
+
+
+def test_the_days_of_a_calendar_name_no_columns(tmp_path):
+    days = [*range(1, 32), *range(1, 5)]
+    weeks = [days[at : at + 7] for at in range(0, 35, 7)]
+    for form in ("{}", "{:02}"):
+        march = ["|".join(form.format(day) for day in week) for week in weeks]
+        assert read(tmp_path, march)[1] == []
+        names = "Mo|Tu|We|Th|Fr|Sa|Su"
+        assert read(tmp_path, [names, *march]) == (names.split("|"), [1])
+    # Neither do the times of the first ferry.
+    ferries = [
+        f"{name} quay|{'|'.join(f'{hour}:{n}5' for hour in range(6, 12))}" for n, name in enumerate(WORDS[:6])
+    ]
+    assert read(tmp_path, ferries)[1] == []
+
+
 def test_merged_names(tmp_path):
     writer = pytest.importorskip("xlsxwriter")
     path = tmp_path / "t.xlsx"
@@ -838,6 +885,45 @@ MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe
         # A unit, or where to sign and write a name, explains no names.
         ([[("5.", 1, 2), ("What the money is spent on:", 3, 1)], ["(in euros)", "", ""]], []),
         ([[("Head of the yard", 1, 2), "________", "A. Berg"], ["(signature)", "(name)"]], []),
+        # Nobody has filled in the bill, and only the sums stand in several cells.
+        (
+            [["Number", ("What it is", 2, 1), "Price", "Pieces", ("Total", 3, 1)]]
+            + [["", ("", 2, 1), "", "", ("- €", 3, 1)]] * 8
+            + [["", "", (text, 3, 1), ("- €", 3, 1)] for text in ("Sum", "Tax of 20 %", "To be paid")],
+            [1],
+        ),
+        # The amounts of several lines stand in one cell, some behind the sign of the currency.
+        (
+            [[("What it is", 2, 1), ("Harbour fund", 3, 1), ("Water fund", 3, 1), ("Total", 2, 1)]]
+            + [
+                [
+                    (f"To {name}", 3, 1),
+                    "$",
+                    f"{n},200 - 300",
+                    (f"- {n}45 60", 3, 1),
+                    (f"{n},200 45 360", 2, 1),
+                ]
+                for n, name in enumerate(MEMBERS, 1)
+            ],
+            [1],
+        ),
+        # Below the first rows another part has names of its own.
+        (
+            [bold(*pairs("Property", "Value"))]
+            + [pairs(f"{text} of the yard", f"{text} oak") for text in ("Floor", "Roof", "Gate", "Fence")]
+            + [bold("Property", ("Measured", 2, 1), "Unit")]
+            + [[f"Length {name}", (f"about {n}0", 2, 1), "mm"] for n, name in enumerate(MEMBERS, 1)],
+            [1],
+        ),
+        # A line of a form stands above the names.
+        (
+            [[("Second year, spring", 4, 1)], pairs("Fee for the boat", "Yes")]
+            + [["Course", ("Title", 2, 1), "Hours"]]
+            + [
+                [f"SE {n}601", (f"Sailing with {name}", 2, 1), f"{n}.00"] for n, name in enumerate(MEMBERS, 1)
+            ],
+            [3],
+        ),
         # The answers of a form name nothing, also where they are numbers.
         (
             [
@@ -853,6 +939,34 @@ MEMBERS = ["Ada Berg", "Ben Dale", "Cleo Fox", "Dan Holm", "Eva Lund", "Finn Moe
     ],
 )
 def test_names_stay_above_cells_that_are_cut_in_other_places(tmp_path, rows, header):
+    assert of_merged(tmp_path, rows)[1] == header
+
+
+CHANCES = "Many people at the harbour know the boats and would like to learn how to mend them."
+
+
+@pytest.mark.parametrize(
+    ("rows", "header"),
+    [
+        ([[("Outside", 1, 2), "Chances", "Risks"], [CHANCES, CHANCES.replace("Many", "Few")]], [1]),
+        # Nothing stands above the codes beside the label.
+        (
+            [[("Shutter", 1, 9), "", "60 pictures", "50 pictures", ("Iris", 1, 6), "", ""]]
+            + [[f"1{n:X}", f"1/{20 - n}000", f"1/{20 - n}00", f"{n}", f"F{14 - n}"] for n in range(8, 13)]
+            + [[f"0{n:X}", f"1/{n}00", f"1/{n}0"] for n in (12, 11, 10)],
+            [1],
+        ),
+        # A single text goes on from the page before.
+        (
+            [[("b) c) d)", 1, 4), "", "and written down"]]
+            + [[f"Rule {name}", f"The {name} is kept in the shed"] for name in WORDS[:3]]
+            + [[("e) f)", 1, 3), f"Rule {WORDS[3]}", "The key is kept by the guard"]]
+            + [[f"Rule {name}", f"The {name} is kept in the hall"] for name in WORDS[4:6]],
+            [],
+        ),
+    ],
+)
+def test_names_beside_a_label_that_reaches_down(tmp_path, rows, header):
     assert of_merged(tmp_path, rows)[1] == header
 
 

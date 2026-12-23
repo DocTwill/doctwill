@@ -4,6 +4,7 @@
 //! extension). Reading them as structured worksheets keeps cell values, number formats,
 //! dates, merged areas and sheet boundaries while leaving out style definitions and hidden
 //! sheets, rows, columns, values and notes.
+use crate::tree::Node;
 use crate::{
     bands::{MAX_COLUMNS, MAX_ROWS},
     display::{self, Style},
@@ -14,7 +15,6 @@ use calamine::DataRef;
 use doctwill_core::{Builder, Error, Merge, Result, Source, scripts::Script};
 use doctwill_renderers::Grid;
 use ooxml_numfmt::{DateSystem, FormatOptions};
-use roxmltree::Node;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) const NAMESPACE: &str = "urn:schemas-microsoft-com:office:spreadsheet";

@@ -171,20 +171,54 @@ def test_wide_rows_without_names_or_words_are_told_apart_by_their_cells(tmp_path
     assert sum("!" in place for place in places) >= 8, places
 
 
-def test_names_are_said_once_where_the_rows_fit(tmp_path):
-    # Each row writes the names itself, and is no wider than a unit. Its amounts need no words.
+def test_each_unit_says_the_names_of_its_amounts_once(tmp_path):
+    # Each row writes the names itself, and is no wider than a unit. The search leaves out the amounts,
+    # but whoever asks for a shelf has to find each of its rows.
     def fill(book):
         sheet = book.add_worksheet("Magazyn")
         sheet.write_row("A1", ["Miasto", *(f"Półka {i}" for i in range(30))])
         for r in range(50):
-            sheet.write_row(r + 1, 0, [f"Miasto {r}", *(r * 10 + i for i in range(30))])
+            amounts = [r * 10 + i for i in range(30)]
+            # The last shelf is empty in most cities.
+            sheet.write_row(r + 1, 0, [f"Miasto {r}", *amounts[: 30 if r % 10 == 0 else 29]])
 
-    found = [unit for p in rows(ingested(tmp_path, fill)) for unit in units(p)]
-    assert len(found) > 10
-    assert sum("Półka 17" in index for index, _ in found) == 1
-    assert sum("Półka 17: " in stretch for _, stretch in found) >= 10
+    doc = ingested(tmp_path, fill)
+    found = [unit for p in rows(doc) for unit in units(p)]
+    held = [(index, stretch) for index, stretch in found if "Półka 17: " in stretch]
+    assert len(held) >= 10
+    for index, stretch in held:
+        said = index.replace("\n", " | ").split(" | ")
+        assert all(said.count(f"Półka {i}") == 1 for i in range(29)), index
+        assert said.count("Półka 29") == ("Półka 29: " in stretch)
     cities = [line for index, _ in found for line in index.split("\n") if line.startswith("Miasto ")]
-    assert [c.split(" | ")[0] for c in cities if c[7:].isdigit()] == [f"Miasto {r}" for r in range(50)]
+    assert [c.split(" | ")[0] for c in cities if c[7:9].strip().isdigit()] == [
+        f"Miasto {r}" for r in range(50)
+    ]
+    # The whole passage as one text for a search says them once as well.
+    texts = [text for text, packet in doc.records() if packet["kind"] == "row"]
+    assert texts and all(text.replace("\n", " | ").split(" | ").count("Półka 17") == 1 for text in texts)
+
+
+def test_names_too_long_for_a_unit_keep_the_words_that_tell_them_apart(tmp_path):
+    streets = [
+        f"{word}{end}"
+        for word in ("Birch", "Cedar", "Linden", "Willow", "Maple")
+        for end in ("ford", "ham", "ley", "wick", "ton", "gate")
+    ]
+    names = [f"Average number of people who waited for a bus at the corner of {street}" for street in streets]
+
+    def fill(book):
+        sheet = book.add_worksheet("Buses")
+        sheet.write_row("A1", ["Hour", *names])
+        for r in range(40):
+            sheet.write_row(r + 1, 0, [f"Hour {r}", *(r * 10 + i for i in range(30))])
+
+    doc = ingested(tmp_path, fill)
+    held = [(index, stretch) for p in rows(doc) for index, stretch in units(p) if ": " in stretch]
+    assert len(held) >= 40
+    for index, stretch in held:
+        for street in streets:
+            assert (street in index) == (street in stretch), (street, index)
 
 
 def test_a_long_text_in_a_row_goes_on_with_the_label_and_the_name(tmp_path):
