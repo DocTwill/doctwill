@@ -5,7 +5,7 @@
 //! dates, merged areas and sheet boundaries while leaving out style definitions and hidden
 //! sheets, rows, columns, values and notes.
 use crate::{
-    bands::MAX_COLUMNS,
+    bands::{MAX_COLUMNS, MAX_ROWS},
     display::{self, Style},
     office::sheet_title,
     visibility::left_out,
@@ -39,11 +39,33 @@ fn parse_pos(value: Option<&str>) -> Option<usize> {
     value?.trim().parse::<usize>().ok().filter(|&n| n > 0)
 }
 
-fn parse_span(value: Option<&str>) -> usize {
+fn parse_span(value: Option<&str>, most: usize) -> usize {
     value
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0)
-        .min(MAX_COLUMNS as usize)
+        .min(most)
+}
+
+/// These ranges in order, those that touch each other as one.
+fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (first, last) in ranges {
+        match out.last_mut() {
+            Some(before) if first <= before.1.saturating_add(1) => before.1 = before.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
+}
+
+/// The first of `from..=to` that shows, if one does.
+fn first_shown(hidden: &[(usize, usize)], from: usize, to: usize) -> Option<usize> {
+    let range = hidden.get(hidden.partition_point(|range| range.1 < from));
+    let at = range
+        .filter(|range| range.0 <= from)
+        .map_or(from, |range| range.1 + 1);
+    (at <= to).then_some(at)
 }
 
 /// Map Excel 2003 SpreadsheetML named number formats to standard OOXML format codes.
@@ -258,7 +280,7 @@ fn read_table(
         if let Some(index) = parse_pos(attr(col, "Index")) {
             col_cursor = index;
         }
-        let span = parse_span(attr(col, "Span"));
+        let span = parse_span(attr(col, "Span"), max_cols);
         let hidden = flagged(attr(col, "Hidden"));
         let style_id = attr(col, "StyleID");
         let end = col_cursor.saturating_add(span).min(max_cols);
@@ -280,8 +302,14 @@ fn read_table(
         col_cursor = end.saturating_add(1);
     }
 
+    let hidden_ranges = joined(hidden_cols.iter().map(|&c| (c, c)).collect());
     let mut valued_hidden_cols: HashSet<usize> = HashSet::new();
     let mut visible_rows: BTreeMap<usize, Vec<CellItem>> = BTreeMap::new();
+    let mut hidden_rows: Vec<(usize, usize)> = Vec::new();
+    let mut valued_hidden_rows: HashSet<usize> = HashSet::new();
+    // Merged cells that begin in a hidden row: its number and that of its element, the last row, and
+    // the cell unless its format withholds the text
+    let mut begun: Vec<(usize, usize, usize, Option<CellItem>)> = Vec::new();
     let mut row_cursor = 1usize;
     let mut total_rows = 0usize;
 
@@ -294,22 +322,28 @@ fn read_table(
             row_cursor = index;
         }
         let row_hidden = flagged(attr(row, "Hidden"));
+        let row_end = row_cursor.saturating_add(parse_span(attr(row, "Span"), MAX_ROWS as usize));
+        if row_hidden {
+            hidden_rows.push((row_cursor, row_end));
+        }
         let row_style = attr(row, "StyleID");
         let mut cell_cursor = 1usize;
         let mut row_cells: Vec<CellItem> = Vec::new();
-        let mut hidden_row_valued = false;
 
         for cell in row.children().filter(|n| local(*n) == "Cell") {
             if let Some(index) = parse_pos(attr(cell, "Index")) {
                 cell_cursor = index;
             }
-            let merge_across = parse_span(attr(cell, "MergeAcross"));
-            let merge_down = parse_span(attr(cell, "MergeDown"));
+            let merge_across = parse_span(attr(cell, "MergeAcross"), max_cols);
+            let merge_down = parse_span(attr(cell, "MergeDown"), MAX_ROWS as usize);
             let col = cell_cursor;
             cell_cursor = col.saturating_add(merge_across).saturating_add(1);
             if col > max_cols {
                 continue;
             }
+            // Excel shows the text of a merged cell in what remains of it.
+            let right = col.saturating_add(merge_across).min(max_cols);
+            let place = first_shown(&hidden_ranges, col, right);
             if let Some(comment) = cell.children().find(|n| local(*n) == "Comment")
                 && !data_text(comment).trim().is_empty()
             {
@@ -334,60 +368,84 @@ fn read_table(
                 .or_else(|| col_styles.get(&col).copied())
                 .or(Some("Default"))
                 .and_then(|id| styles.get(id));
-            if display::masks(&value, style) {
-                if !row_hidden && !hidden_cols.contains(&col) {
-                    counts.cells += 1;
+            let masked = display::masks(&value, style);
+            let shown = (!masked).then(|| display::text(&value, style, options));
+            let text = shown.as_deref().map(str::trim);
+            if text == Some("") {
+                continue;
+            }
+            let Some(place) = place else {
+                if !row_hidden && !masked {
+                    valued_hidden_cols.insert(col);
                 }
                 continue;
-            }
-            let shown = display::text(&value, style, options);
-            let trimmed = shown.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if row_hidden {
-                if !hidden_cols.contains(&col) {
-                    hidden_row_valued = true;
-                }
-                continue;
-            }
-            if hidden_cols.contains(&col) {
-                valued_hidden_cols.insert(col);
-                continue;
-            }
-            row_cells.push(CellItem {
-                col,
-                text: trimmed.to_owned(),
+            };
+            let item = text.map(|text| CellItem {
+                col: place,
+                text: text.to_owned(),
                 merge_down,
-                merge_across,
+                merge_across: right - place,
             });
+            match item {
+                item if row_hidden && merge_down > 0 => {
+                    let last = row_cursor.saturating_add(merge_down);
+                    begun.push((row_cursor, total_rows, last, item));
+                }
+                Some(_) if row_hidden => {
+                    valued_hidden_rows.insert(total_rows);
+                }
+                Some(item) => row_cells.push(item),
+                None if row_hidden => {}
+                None => counts.cells += 1,
+            }
         }
 
-        if row_hidden {
-            if hidden_row_valued {
-                counts.rows += 1;
-            }
-        } else if !row_cells.is_empty() {
+        if !row_cells.is_empty() {
             visible_rows
                 .entry(row_cursor)
                 .or_default()
                 .extend(row_cells);
         }
-        let span = parse_span(attr(row, "Span"));
-        row_cursor = row_cursor.saturating_add(span).saturating_add(1);
+        row_cursor = row_end.saturating_add(1);
     }
 
+    let hidden_rows = joined(hidden_rows);
+    let mut moved: BTreeMap<usize, Vec<CellItem>> = BTreeMap::new();
+    for (row, element, last, item) in begun {
+        match (first_shown(&hidden_rows, row, last), item) {
+            (Some(first), Some(item)) => {
+                let merge_down = last - first;
+                let item = CellItem { merge_down, ..item };
+                moved.entry(first).or_default().push(item);
+            }
+            (Some(_), None) => counts.cells += 1,
+            (None, Some(_)) => {
+                valued_hidden_rows.insert(element);
+            }
+            (None, None) => {}
+        }
+    }
+    for (row, mut cells) in moved {
+        // Before the texts that a file keeps below them.
+        let own = visible_rows.entry(row).or_default();
+        cells.append(own);
+        cells.sort_by_key(|cell| cell.col);
+        *own = cells;
+    }
+
+    counts.rows += valued_hidden_rows.len();
     counts.columns += valued_hidden_cols.len();
     if visible_rows.is_empty() {
         return Ok(());
     }
 
-    // Group visible rows into contiguous non-empty table bands.
+    // Group visible rows into contiguous non-empty table bands. A hidden row parts nothing.
     let mut bands: Vec<Vec<(usize, Vec<CellItem>)>> = Vec::new();
     let mut current: Vec<(usize, Vec<CellItem>)> = Vec::new();
     let mut reach_row = 0usize;
     for (r, cells) in visible_rows {
-        if !current.is_empty() && r > reach_row.saturating_add(1) {
+        let next = reach_row.saturating_add(1);
+        if !current.is_empty() && r > next && first_shown(&hidden_rows, next, r) != Some(r) {
             bands.push(std::mem::take(&mut current));
             reach_row = 0;
         }
@@ -400,7 +458,7 @@ fn read_table(
     }
 
     for band in bands {
-        emit_band(out, sheet, band, &hidden_cols, remaining)?;
+        emit_band(out, sheet, band, &hidden_cols, counts, remaining)?;
     }
     Ok(())
 }
@@ -410,6 +468,7 @@ fn emit_band(
     sheet: &str,
     band: Vec<(usize, Vec<CellItem>)>,
     hidden_cols: &HashSet<usize>,
+    counts: &mut Counts,
     remaining: &mut usize,
 ) -> Result<()> {
     let min_col = band
@@ -443,47 +502,27 @@ fn emit_band(
         .checked_sub(area)
         .ok_or(Error::Limit("max_cells", out.limits.max_cells))?;
 
-    let col_map: HashMap<usize, usize> = cols.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-    let row_index: HashMap<usize, usize> =
-        band.iter().enumerate().map(|(i, (r, _))| (*r, i)).collect();
-
     let mut occupied = vec![vec![false; width]; height];
     let mut grid_rows: Vec<Vec<String>> = vec![vec![String::new(); width]; height];
     let mut merges: Vec<Merge> = Vec::new();
 
     for (ri, (orig_r, cells)) in band.iter().enumerate() {
         for cell in cells {
-            let Some(&ci) = col_map.get(&cell.col) else {
+            let Ok(ci) = cols.binary_search(&cell.col) else {
                 continue;
             };
             if occupied[ri][ci] {
+                counts.cells += 1;
                 continue;
             }
-            // Count how many visible columns this cell's horizontal span covers.
-            let mut colspan = 1usize;
-            for offset in 1..=cell.merge_across {
-                let target_col = cell.col.saturating_add(offset);
-                if let Some(&next_ci) = col_map.get(&target_col) {
-                    if next_ci == ci + colspan && !occupied[ri][next_ci] {
-                        colspan += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            // Count how many visible rows in this band the vertical span covers.
-            let mut rowspan = 1usize;
-            for offset in 1..=cell.merge_down {
-                let target_r = orig_r.saturating_add(offset);
-                if let Some(&next_ri) = row_index.get(&target_r) {
-                    if next_ri == ri + rowspan && (ci..ci + colspan).all(|c| !occupied[next_ri][c])
-                    {
-                        rowspan += 1;
-                    } else {
-                        break;
-                    }
-                }
-            }
+            // How many of the columns that show it covers, and how many of the rows of this band.
+            let right = cell.col.saturating_add(cell.merge_across);
+            let free = |c: &usize| cols[*c] <= right && !occupied[ri][*c];
+            let colspan = 1 + (ci + 1..width).take_while(free).count();
+            let last = orig_r.saturating_add(cell.merge_down);
+            let clear =
+                |r: &usize| band[*r].0 <= last && !occupied[*r][ci..ci + colspan].contains(&true);
+            let rowspan = 1 + (ri + 1..height).take_while(clear).count();
             for row_occ in &mut occupied[ri..ri + rowspan] {
                 for slot in &mut row_occ[ci..ci + colspan] {
                     *slot = true;
