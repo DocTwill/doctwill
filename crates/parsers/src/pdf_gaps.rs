@@ -10,7 +10,6 @@ use paint::{Bit, Cell, Group, Piece, Row};
 use std::{
     borrow::Cow,
     cell::{Cell as Known, OnceCell},
-    cmp::Reverse,
     collections::{HashMap, HashSet},
     ops::Range,
     sync::LazyLock,
@@ -476,9 +475,15 @@ pub(super) fn beside<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'
             line.is_some_and(|line| goes_on(&line))
         };
         let texts = places.iter().flatten().filter(|at| text(at)).count();
+        // The first one that the page paints on the line of a number.
+        let mut behind: Vec<(usize, &Piece)> = behind.into_iter().enumerate().collect();
+        behind.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
         let ahead = numbers.iter().filter_map(|c| {
-            let level = |l: &&&Piece| (l.y - c.top()).abs() < 0.35 * c.em();
-            behind.iter().find(level)
+            let (y, near) = (c.top(), 0.35 * c.em());
+            let from = behind.partition_point(|(_, l)| l.y <= y - near);
+            let level = behind[from..].iter().take(LOOKS);
+            let level = level.take_while(|(_, l)| l.y < y + near);
+            level.min_by_key(|(place, _)| place).map(|(_, l)| l)
         });
         let titles = ahead.filter(|title| !goes_on(&title.text())).count();
         if texts > 1 && texts * PROSE > places.len() || titles * 2 >= numbers.len() {
@@ -493,27 +498,39 @@ pub(super) fn beside<'a>(mut groups: Vec<Group<'a>>, page: &Page) -> Vec<Group<'
             }
         }
         groups[at].rows = own;
-        // From the last one on, so that the places of the others stay.
-        found.sort_by_key(|(place, _)| Reverse(*place));
-        for ((g, r, line), number) in found {
-            let group = &mut groups[g];
-            group.x1 = number.cells.iter().map(|c| c.x1).fold(group.x1, f32::max);
-            let row = &mut group.rows[r];
-            // The lines of one field can be entries as well.
-            let below = match row.cells.last_mut() {
-                Some(cell) if line > 0 => cell.lines.split_off(line),
-                _ => Vec::new(),
-            };
-            if below.is_empty() {
-                row.cells.extend(number.cells);
+        found.sort_by_key(|(place, _)| *place);
+        let mut found = found.into_iter().peekable();
+        for (g, group) in groups.iter_mut().enumerate() {
+            if found.peek().is_none_or(|(place, _)| place.0 != g) {
                 continue;
             }
-            if let Some(cell) = row.cells.pop() {
-                row.cells.push(Cell::of(cell.lines));
+            for (r, mut row) in std::mem::take(&mut group.rows).into_iter().enumerate() {
+                let mut own = Vec::new();
+                while let Some((place, number)) = found.next_if(|(at, _)| (at.0, at.1) == (g, r)) {
+                    group.x1 = number.cells.iter().map(|c| c.x1).fold(group.x1, f32::max);
+                    own.push((place.2, number));
+                }
+                // The lines of one field can be entries as well: the last one is cut off first.
+                let (mut first, mut below): (Option<Row>, Vec<Row>) = (None, Vec::new());
+                for (line, number) in own.into_iter().rev() {
+                    let field = row.cells.last_mut().filter(|_| line > 0);
+                    let Some(lines) = field.map(|cell| cell.lines.split_off(line)) else {
+                        first = Some(number);
+                        continue;
+                    };
+                    let mut cells = vec![Cell::of(lines)];
+                    cells.extend(number.cells);
+                    below.push(Row { cells });
+                }
+                if let Some(cell) = (!below.is_empty()).then(|| row.cells.pop()).flatten() {
+                    row.cells.push(Cell::of(cell.lines));
+                }
+                if let Some(number) = first {
+                    row.cells.extend(number.cells);
+                }
+                group.rows.push(row);
+                group.rows.extend(below.into_iter().rev());
             }
-            let mut cells = vec![Cell::of(below)];
-            cells.extend(number.cells);
-            group.rows.insert(r + 1, Row { cells });
         }
     }
     groups.retain(|group| !group.rows.is_empty());
@@ -729,7 +746,8 @@ pub(super) fn table(rows: &[Vec<String>], page: &Page) -> Option<Vec<String>> {
             .filter(|(_, page)| on && (page.is_none() || number.is_none()))
         {
             Some((before, page)) => {
-                *before = format!("{before} {title}");
+                before.push(' ');
+                before.push_str(title);
                 *page = page.or(number);
             }
             None => out.push((title.clone(), number)),
