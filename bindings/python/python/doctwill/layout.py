@@ -134,11 +134,11 @@ class DocumentGraph:
         has no passage either."""
         found, blank = {}, set()
         shown, tables = self._shown, self._tables if self._native is not None else ()
-        for block in self.blocks:
-            index = block.source.get("table_index")
+        if not shown and not tables:
+            return found, blank
+        numbered = [(block, block.source.get("table_index")) for block in self.blocks]
+        for block, index in numbered if shown else [pair for pair in numbered if pair[1] is not None]:
             if index is None:
-                if not shown:
-                    continue
                 table = shown.get(block.id)
             else:
                 table = tables[index] if index < len(tables) else None
@@ -681,7 +681,7 @@ class DocumentGraph:
         beside it as a whole (`_beside`). The text of a note belongs to the text above it. `blank` holds the IDs of the
         tables without text, and `counter` counts the tokens of this document."""
         found, before = {}, None
-        if all(b.kind != "table" or b.id in captions for b in self.blocks):
+        if not [b for b in self.blocks if b.kind == "table" and b.id not in captions]:
             return found
 
         def shorter(text, most):

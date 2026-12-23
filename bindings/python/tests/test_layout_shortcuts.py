@@ -5,7 +5,7 @@ import random
 import re
 from statistics import median
 
-from doctwill import _index, _join, _row_units, ingest, ingestion, structure
+from doctwill import _contents, _index, _join, _row_units, ingest, ingestion, structure
 from doctwill._title import title
 from doctwill.layout import _NUMERIC_FIELD, DocumentGraph, _field_runs
 
@@ -371,3 +371,42 @@ def test_running_heads_are_those_of_a_look_at_all_texts():
         assert structure._furniture(graph) == expected
         found += len(expected)
     assert found > 300
+
+
+def test_a_passage_is_asked_only_for_lines_with_the_sign_of_a_heading():
+    class Headings(set):
+        asked = 0
+
+        def __contains__(self, line):
+            self.asked += 1
+            return super().__contains__(line)
+
+    draw, changed = random.Random(6), 0
+    own = ["# One", "## Two words", "### Three  "]
+    lines = [*own, "# 3 of 4", "#5", "plain", "", "a # b", " # One", "## Two words\r"]
+    for _ in range(4000):
+        text = "\n".join(draw.choices(lines, k=draw.randrange(9)))
+        known = draw.sample(own, draw.randrange(4))
+        plain = "\n".join(_index.heading_text(x) if x in known else x for x in text.split("\n"))
+        headings = Headings(known)
+        assert _index.unsigned(text, headings) == plain
+        assert headings.asked <= 1 + text.count("\n#")
+        changed += plain != text
+    assert changed > 1000
+
+
+def test_only_a_line_with_a_digit_at_its_end_is_read_for_an_index(monkeypatch):
+    read, word = [], _contents._word
+    monkeypatch.setattr(_contents, "_word", lambda text: read.append(text) or word(text))
+    graph = DocumentGraph("a.docx", "d")
+    for n in range(40):
+        graph.add("text", f"In {n} cases it stands beside the name (see there).")
+    assert not _contents.listed(graph.blocks) and not read
+    graph.add("text", "It stands there (see 12).")
+    assert not _contents.listed(graph.blocks) and len(read) == 1
+
+    class Line:
+        text = "Pumps, 12"
+
+    # Contents have more lines: nothing else is asked about these.
+    assert not _contents.listed([Line(), Line()])
