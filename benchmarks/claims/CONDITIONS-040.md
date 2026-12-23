@@ -24,7 +24,7 @@ nothing of 0.4.0 is scored before that.
    built, because PyPI gets the same file half an hour later. No answer is graded and no total is made before PyPI lists
    a file with the same SHA-256. *The last two sentences were added on 23 December 2026, 15:55.*
    *Entered on 23 December 2026, 17:31:* a tag v0.4.0 was made at 17:26 on commit
-   bffe9ed5e8cb21e877431cac052e5f87a8ed3037. It was withdrawn a few minutes later, before a wheel was uploaded, because one
+   bffe9ed5e8cb21e877431cac052e5f87a8ed3037. The release was taken back at 17:29, before a wheel was uploaded, because one
    more change goes into 0.4.0. By then no question of set F had been asked, no passage had been searched for one, and
    nothing of 0.4.0 had been scored. The commit of the release is entered here when it is made. These rules were closed at
    16:57, at commit 8b547ad9cee1f3e1afb95505a06edab5bd9a412c, and stay so.
