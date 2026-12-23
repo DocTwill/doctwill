@@ -32,7 +32,7 @@ def test_every_passage_of_a_slide_table_names_its_columns(tmp_path):
     parts = [packet for packet in item.chunks if packet["kind"] == "table"]
     assert len(parts) > 2
     names = "| Vessel | Pressure / Proof | Pressure / Burst | Shop |"
-    rows = [f"| Vessel {n} | {n}.25 bar | {n}.75 bar | Hall {n} and yard |" for n in range(ROWS)]
+    rows = [f"| Vessel {n} | {n}.25 bar | {n}.75 bar | Hall {n}<br>and yard |" for n in range(ROWS)]
     found = []
     for packet in parts:
         lead, _, table = packet["text"].partition("\n")

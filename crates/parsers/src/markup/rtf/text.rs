@@ -3,7 +3,7 @@
 use doctwill_core::{
     emphasis::{self, Part},
     marks,
-    scripts::Script,
+    scripts::{self, Script},
 };
 use std::borrow::Cow;
 
@@ -199,6 +199,8 @@ pub(super) struct Look {
     pub(super) hidden: bool,
     pub(super) deleted: bool,
     pub(super) script: Option<Script>,
+    /// How far the text is moved up, if no word says that it is raised or lowered ([`settle`])
+    pub(super) moved: Option<Script>,
     /// The number of the link the text belongs to.
     pub(super) link: Option<usize>,
 }
@@ -221,6 +223,41 @@ impl Run {
             _ => self.text.as_str().into(),
         }
     }
+}
+
+/// Settle which texts of a paragraph are raised or lowered, of those that are only moved off their line.
+/// Other programs than Word write exponents so, and any of them moves a text to its place on a form.
+pub(super) fn settle(runs: &mut Vec<Run>) {
+    if runs.iter().all(|run| run.look.moved.is_none()) {
+        return;
+    }
+    let mut at = 0;
+    while let Some(first) = runs.get(at) {
+        let moved = first.look.moved;
+        let rest = runs[at..].iter().take_while(|run| run.look.moved == moved);
+        let end = at + rest.count();
+        if moved.is_some() {
+            let text: String = runs[at..end].iter().map(|run| run.text.as_str()).collect();
+            let before = runs[..at]
+                .last()
+                .and_then(|run| run.text.chars().next_back());
+            let after = runs.get(end).and_then(|run| run.text.chars().next());
+            let script = moved.filter(|_| scripts::attached(&text, before, after));
+            for run in &mut runs[at..end] {
+                (run.look.script, run.look.moved) = (script, None);
+            }
+        }
+        at = end;
+    }
+    // A text that stays on its line is no run of its own.
+    let mut one = Vec::<Run>::with_capacity(runs.len());
+    for run in runs.drain(..) {
+        match one.last_mut() {
+            Some(last) if last.look == run.look => last.text += &run.text,
+            _ => one.push(run),
+        }
+    }
+    *runs = one;
 }
 
 /// The text of runs without emphasis, as a cell or heading holds it. Raised and lowered text has the
@@ -249,7 +286,7 @@ pub(super) fn prose(runs: &[Run], links: &[String], room: usize) -> Option<Strin
     marked(runs, links, room, true)
 }
 
-/// The text of a heading, which needs no emphasis.
+/// The text of a heading or of a cell with links, which needs no emphasis.
 pub(super) fn titled(runs: &[Run], links: &[String], room: usize) -> Option<String> {
     marked(runs, links, room, false)
 }

@@ -28,6 +28,7 @@ pub use detectors::{
 pub(crate) use divided::Divided;
 pub use geometric::GeometricStrategy;
 pub use simple::SimpleStrategy;
+pub(crate) use structure_tree::drawn_row_by_row;
 pub use structure_tree::StructureTreeStrategy;
 pub use tategaki::TategakiStrategy;
 pub use xycut::XYCutStrategy;

@@ -19,9 +19,10 @@ _SUB = re.compile(
     re.IGNORECASE,
 )
 _NUM = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){1,4})[.、]?\s+\S")
-# The ASCII characters that a text which one of these three matches can begin with.
-_BEGINS = frozenset("ABCINPSVabcinpsv0123456789")
+# The first two letters of the words that these look for, in lower case.
+_BEGINS = frozenset({"an", "ap", "ar", "bo", "ch", "cl", "it", "no", "pa", "se", "vo"})
 _MARKUP = re.compile(r"(?:\*\*|__|^#{1,6}\s+)")
+_DIGITS = re.compile(r"(\d+)")
 # Leaders of a list of contents, and three numbers in a row.
 _LISTED = re.compile(r"\.{3,}|…{2,}|(?:\d[,\d]*\s+){3}")
 # An entry of a contents list ends in its page, which a tab or a row of signs sets off from the title.
@@ -58,6 +59,10 @@ _BOUND = {
 }
 
 
+# The scope of a block that stands in none of these.
+_NOWHERE = None, None, None, None
+
+
 def _scope(b):
     s = b.source
     return s.get("sheet"), s.get("slide"), s.get("layout"), s.get("insert")
@@ -83,9 +88,14 @@ def _median(values):
     return values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
 
 
+def begins(text):
+    """Whether a text can begin as a numbered heading does, by its first two characters. Those beyond ASCII can."""
+    first = text[:2]
+    return not first.isascii() or first[:1].isdigit() or first.lower() in _BEGINS
+
+
 def _numbering(text):
-    first = text[:1]
-    if first not in _BEGINS and first.isascii():
+    if not begins(text):
         return None
     if _SCOPE.match(text):
         return 1
@@ -159,11 +169,23 @@ def _candidates(graph):
     out = []
     lines = Lines((b.kind, b.source, b.text) for b in graph.blocks)
     for i, b in enumerate(graph.blocks):
-        if b.kind not in _TEXT or not b.text or b.source.get("sheet") or b.source.get("slide"):
+        text = b.text
+        if not text or len(text) > 192 or b.kind not in _TEXT:
             continue
-        if b.attributes.get("numeric_field") or len(b.text) > 192:
+        if (
+            body <= 0
+            and b.kind != "heading"
+            and text[0].isalpha()
+            and not begins(text)
+            and not text.isupper()
+            and "**" not in text
+            and "__" not in text
+        ):
+            # Most lines are nothing of all that is asked below.
             continue
-        text = _clean(b.text)
+        if b.source.get("sheet") or b.source.get("slide") or b.attributes.get("numeric_field"):
+            continue
+        text = _clean(text)
         if not 2 <= len(text) <= 150:
             continue
         level = _numbering(text)
@@ -205,7 +227,7 @@ def _candidates(graph):
         }
         seen[text.casefold()] += 1
         out.append(rec)
-    if not out:
+    if all(count <= 3 for count in seen.values()):
         return out
     pages = len({b.source.get("page") for b in graph.blocks})
     return [r for r in out if r["signal"] == "native" or seen[r["title"].casefold()] <= max(3, pages // 6)]
@@ -213,6 +235,8 @@ def _candidates(graph):
 
 def project(graph):
     """Derive a separate tree strictly from the current document."""
+    from .layout import Block
+
     selected = {
         v["id"]: (v["level"], v["signal"])
         for v in _candidates(graph)
@@ -230,7 +254,7 @@ def project(graph):
         if area != previous:
             stack.clear()
             previous = area
-        if b.kind in _BOUND or any(v is not None for v in area):
+        if b.kind in _BOUND or area != _NOWHERE:
             new.append(b)
             continue
         if b.kind == "heading":
@@ -240,22 +264,16 @@ def project(graph):
             while stack and stack[-1][0] >= level:
                 stack.pop()
             parent = stack[-1][1] if stack else None
-            new.append(
-                replace(
-                    b,
-                    kind="heading",
-                    parent=parent,
-                    attributes={
-                        **b.attributes,
-                        "outline_level": level,
-                        "outline_signal": reason,
-                        "boundary": True,
-                    },
-                )
-            )
+            attributes = {
+                **b.attributes,
+                "outline_level": level,
+                "outline_signal": reason,
+                "boundary": True,
+            }
+            new.append(Block(b.id, "heading", b.text, b.source, parent, attributes))
             stack.append((level, b.id))
         elif stack and (b.parent is None or b.parent in native):
-            new.append(replace(b, parent=stack[-1][1]))
+            new.append(Block(b.id, b.kind, b.text, b.source, stack[-1][1], b.attributes))
         else:
             new.append(b)
     return replace(graph, blocks=new, relations=list(graph.relations), warnings=list(graph.warnings))
@@ -577,7 +595,7 @@ def _scope_label(source):
 
 def _shape(text):
     """The words of a text around its numbers: a running header or footer has one shape on every page."""
-    return tuple(re.split(r"\d+", _clean(text)))
+    return tuple(_DIGITS.split(_clean(text))[::2])
 
 
 def _furniture(graph):
@@ -596,18 +614,45 @@ def _furniture(graph):
             pages.setdefault(b.source["page"], []).append(b)
     if len(pages) < 3:
         return set()
+
+    def parted(text):
+        parts = _DIGITS.split(_clean(text))
+        return tuple(parts[::2]), [int(n) for n in parts[1::2]]
+
+    # Most texts stand between others of their page. They count only if the same words frame three pages,
+    # so that the texts at the ends of the pages are taken first.
+    known, framed, ends = {}, {}, {}
+    for page, blocks in pages.items():
+        count = len(blocks)
+        first = next((i for i in range(count) if any(map(str.isalpha, blocks[i].text))), None)
+        if first is None:
+            continue
+        last = next(i for i in reversed(range(count)) if any(map(str.isalpha, blocks[i].text)))
+        head, foot = ends[page] = min(first + 1, last), max(first + 1, last)
+        for b in itertools.chain(blocks[:head], blocks[foot:]):
+            if len(b.text) <= 200:
+                known[b.id] = found = parted(b.text)
+                framed.setdefault(found[0], set()).add(page)
+    framed = {shape for shape, on in framed.items() if len(on) > 2}
+    if not framed:
+        return set()
+    starts = {shape[0][:1] for shape in framed}
+
+    def may_be(text):
+        # A blank or a mark can stand before the words. A shape that begins with a number has no words there.
+        c = text[0]
+        return c in starts or c in "*_#" or c.isspace() or ("" in starts and c.isdecimal())
+
     seen = {}
     for page, blocks in pages.items():
-        lettered = [i for i, b in enumerate(blocks) if any(c.isalpha() for c in b.text)]
+        head, foot = ends.get(page, (0, len(blocks)))
         for i, b in enumerate(blocks):
-            if len(b.text) > 200:
-                continue
-            above = bool(lettered) and lettered[0] < i
-            below = bool(lettered) and lettered[-1] > i
-            place = "head" if below and not above else "foot" if above and not below else ""
-            parts = re.split(r"(\d+)", _clean(b.text))
-            shape, numbers = tuple(parts[::2]), [int(n) for n in parts[1::2]]
-            seen.setdefault(shape, {}).setdefault(page, (numbers, place))
+            found = known.get(b.id)
+            if found is None and len(b.text) <= 200 and may_be(b.text):
+                found = parted(b.text)
+            if found and found[0] in framed:
+                place = "head" if i < head else "foot" if i >= foot else ""
+                seen.setdefault(found[0], {}).setdefault(page, (found[1], place))
     out = set()
     for shape, found in seen.items():
         if len(found) < 3:
@@ -653,8 +698,8 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
     lookup = {b.id: b for b in tree.blocks}
     links = _link_index(graph, lookup)
     furniture = _furniture(graph)
-    original = {b.id: b for b in graph.blocks}
-    paths = {}
+    original = {b.id: b for b in graph.blocks} if furniture else {}
+    paths, titles = {}, {}
 
     def path_to(b):
         """The headings above a block, the same for all blocks of a section."""
@@ -678,11 +723,14 @@ def enrich(graph, chunks, budget, measure, *, index_titles=False):
         # A table or chart keeps all headings above it, and its own place, where the text beside it shares the passage.
         first = next(i for i, key in enumerate(c.block_ids) if lookup[key].kind in FIGURES) if c.places else 0
         path = path_to(lookup[c.block_ids[first]]) if c.places else nodes
+        for n in path:
+            if n.id not in titles:
+                titles[n.id] = _clean(n.text)
         refs = [
             {
                 "id": n.id,
                 "kind": n.kind,
-                "title": _clean(n.text),
+                "title": titles[n.id],
                 "source": n.source,
                 "signal": n.attributes.get("outline_signal", "native"),
             }

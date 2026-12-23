@@ -2224,7 +2224,7 @@ fn cites(text: &str) -> bool {
 }
 
 /// Whether a text is a date: a year, another number, and two other words at the most.
-fn dated(text: &str) -> bool {
+pub(crate) fn dated(text: &str) -> bool {
     if eastern(text) {
         return true;
     }

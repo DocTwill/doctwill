@@ -1,9 +1,9 @@
 //! A second, bounded pass over malformed XML. Keep all element and
 //! attribute names literal. Never complete text, a reference or a start tag.
 use crate::room;
+use crate::tree::{Fault, TextPos};
 use doctwill_core::{Builder, Error, Format, Result, cancel, invalid};
 use quick_xml::events::BytesStart;
-use roxmltree::{Error as Fault, TextPos};
 use std::borrow::Cow;
 
 fn forbidden(c: char) -> bool {
@@ -363,7 +363,6 @@ fn eligible(fault: &Fault) -> bool {
             | Fault::InvalidChar2(..)
             | Fault::InvalidName(..)
             | Fault::UnexpectedCloseTag(..)
-            | Fault::InvalidAttributeValue(..)
             | Fault::UnexpectedDeclaration(..)
             | Fault::UnknownToken(..)
             | Fault::MalformedEntityReference(..)
@@ -512,7 +511,7 @@ pub(crate) fn document(
     plain(out, &repaired.xml, fault, svg)
 }
 
-fn validate(repair: &Repair, limit: usize) -> Result<Option<roxmltree::Document<'_>>> {
+fn validate(repair: &Repair, limit: usize) -> Result<Option<crate::tree::Document<'_>>> {
     match crate::markup::xml::parse(&repair.xml, limit) {
         Ok(tree) => Ok(Some(tree)),
         Err(Fault::NodesLimitReached) => Err(Error::Limit("xml_nodes", limit)),

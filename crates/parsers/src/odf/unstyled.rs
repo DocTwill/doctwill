@@ -6,9 +6,9 @@ use super::{
     points, script, tag, vanishes,
 };
 use crate::looks::{self, Kind, Line, Run};
+use crate::tree::NodeId;
 use lists::Place;
 use memchr::memmem;
-use roxmltree::NodeId;
 
 /// What a paragraph is, in place of what the file says.
 pub(super) enum Is<'a> {

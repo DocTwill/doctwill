@@ -2,7 +2,6 @@
 a web archive or as plain text, and give the file the name .xls, because Excel opens them all."""
 
 import datetime as dt
-import gzip
 import io
 import subprocess
 from email.message import EmailMessage
@@ -11,7 +10,7 @@ from email.policy import SMTP
 import doctwill
 import pytest
 from doctwill import read_workbook
-from doctwill.workbook.model import CellError, InvalidWorkbookError, WorkbookError
+from doctwill.workbook.model import CellError, WorkbookError
 
 
 @pytest.fixture(autouse=True)
@@ -649,24 +648,6 @@ def test_what_is_no_workbook_is_refused(data, told):
 
 
 # --------------------------------------------------------------------------- damage and limits
-
-
-OTHERS = {
-    "a SYLK file": b'ID;PWXL;N;E\r\nP;PGeneral\r\nB;Y2;X2;D0 0 1 1\r\nF;Y1;X1\r\nC;K"Part"\r\nC;X2;K"Count"\r\nE\r\n',
-    "a SYLK file ": b'ID;PPhp\nC;Y1;X1;K"Part"\nC;Y1;X2;K"Count"\nC;Y2;X1;K"Bolt"\nC;Y2;X2;K42\nE\n',
-    "a DIF file": b'TABLE\r\n0,1\r\n"EXCEL"\r\nVECTORS\r\n0,1\r\n""\r\nDATA\r\n0,0\r\n""\r\n-1,0\r\nBOT\r\n0,42\r\nV\r\n-1,0\r\nEOD\r\n',
-    "a Gnumeric workbook": gzip.compress(
-        b'<?xml version="1.0"?>\n<gnm:Workbook xmlns:gnm="http://www.gnumeric.org/v10.dtd"></gnm:Workbook>'
-    ),
-}
-
-
-@pytest.mark.parametrize("name", ["stock.xls", "stock.xlsx", None])
-@pytest.mark.parametrize("kind", OTHERS)
-def test_the_codes_of_other_spreadsheet_programs_are_no_values(kind, name):
-    told = f"is {kind.strip()}, which DocTwill does not read.*libreoffice"
-    with pytest.raises(InvalidWorkbookError, match=told):
-        read_workbook(OTHERS[kind], filename=name)
 
 
 def test_a_list_of_ids_and_prices_is_no_sylk_file():

@@ -12,13 +12,13 @@ use super::{
     package::{Package, attribute},
     xml::Tags,
 };
+use crate::tree::{Document, Node, ParsingOptions};
 use crate::{
     display::{Style, decoded},
     tree,
 };
 use doctwill_core::{Error, Format, Result, invalid};
 use quick_xml::{escape::escape, events::Event};
-use roxmltree::{Document, Node, ParsingOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Cursor, Write},

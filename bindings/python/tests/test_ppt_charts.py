@@ -212,7 +212,7 @@ def test_a_chart_of_microsoft_graph_is_a_table_of_its_values(tmp_path, along):
     table = TOWNS if along else [list(line) for line in zip(*TOWNS, strict=True)]
     data = deck(Thing(GRAPH, graph(table, along=along, title="Sold in May")))
     doc = doctwill.load_bytes("deck.ppt", data)
-    assert doc.content == f"# Sales\n\nColumn chart: Sold in May\n\n{TABLE}"
+    assert doc.content == f"## Sales\n\nColumn chart: Sold in May\n\n{TABLE}"
     (record,) = doc.metadata["charts"]
     assert (record["kind"], record["title"]) == ("column", "Sold in May")
     assert record["source"] == {"type": "slide", "slide": 1}
@@ -288,7 +288,7 @@ def test_numbers_and_dates_name_series_and_categories():
 def test_microsoft_graph_does_not_title_a_chart_by_its_only_series():
     doc = doctwill.load_bytes("deck.ppt", deck(Thing(GRAPH, graph(TOWNS[:2]))))
     assert doc.content == (
-        "# Sales\n\nColumn chart\n\n| Category | North |\n| --- | --- |\n| Bolts | 2.5 |\n| Nuts | 4 |"
+        "## Sales\n\nColumn chart\n\n| Category | North |\n| --- | --- |\n| Bolts | 2.5 |\n| Nuts | 4 |"
     )
 
 
@@ -308,7 +308,7 @@ def test_a_chart_of_excel_shows_the_sheet_that_is_open(tmp_path):
     data = deck(Thing(EXCEL, excel(1, *sheets)))
     doc = doctwill.load_bytes("deck.ppt", data)
     drawing = "| Category | Price | Count |\n| --- | --- | --- |\n| Bolt | 2.5 | 4 |\n| Nut | 0.5 | 30 |"
-    assert doc.content == f"# Sales\n\nColumn chart: Stock in May\n\n{drawing}\n\nBolts sell best"
+    assert doc.content == f"## Sales\n\nColumn chart: Stock in May\n\n{drawing}\n\nBolts sell best"
     words = told(tmp_path, data)
     assert not any(secret in words for secret in ("secret", "777123", "888456")) and not doc.warnings
     # A series from a hidden column is not drawn.
@@ -327,7 +327,7 @@ def test_a_workbook_that_shows_no_chart_keeps_its_sign(tmp_path):
     for data in (excel(0, *sheets), excel(1, *hidden), excel(7, *sheets), book(*sheets, tail=places(0))):
         doc = doctwill.load_bytes("deck.ppt", deck(Thing(EXCEL, data, kind=14)))
         assert "Stock" not in doc.content and "Bolt" not in doc.content and "charts" not in doc.metadata
-        assert doc.content == f"# Sales\n\n{SIGN}"
+        assert doc.content == f"## Sales\n\n{SIGN}"
 
 
 def test_other_objects_keep_their_sign():
@@ -345,7 +345,7 @@ def test_other_objects_keep_their_sign():
     ]
     for thing in others:
         doc = doctwill.load_bytes("deck.ppt", deck(thing))
-        assert doc.content.startswith("# Sales\n\n<!-- picture: "), doc.content
+        assert doc.content.startswith("## Sales\n\n<!-- picture: "), doc.content
         assert "Bolts" not in doc.content and "charts" not in doc.metadata
     broken = deck(Thing(GRAPH, file)).replace(zlib.compress(file)[:40], bytes(40))
     assert "Bolts" not in doctwill.load_bytes("deck.ppt", broken).content
@@ -419,10 +419,10 @@ def test_each_slide_tells_the_charts_that_it_shows():
     doc = doctwill.load_bytes("deck.ppt", deck(*things, slides=slides))
     captions = [part for part in doc.content.split("\n\n") if part[0] != "|"]
     assert captions == [
-        "# One",
+        "## One",
         "Column chart: First",
         "Column chart: Second",
-        "# Two",
+        "## Two",
         "Column chart: First",
     ]
     assert [chart["source"]["slide"] for chart in doc.metadata["charts"]] == [1, 1, 2]
@@ -433,7 +433,7 @@ def test_the_picture_of_a_chart_says_nothing_more():
     slides = [("Sales", False, [stands(1, picture=1)])]
     data = deck(Thing(GRAPH, graph(TOWNS)), slides=slides, pictures=[shown(1)])
     plain = doctwill.load_bytes("deck.ppt", data)
-    assert plain.content == f"# Sales\n\nColumn chart\n\n{TABLE}" and not plain.images
+    assert plain.content == f"## Sales\n\nColumn chart\n\n{TABLE}" and not plain.images
     doc = doctwill.load_bytes("deck.ppt", data, extract_images=True)
     assert [base64.b64decode(image["data"])[:4] for image in doc.images] == [b"\x89PNG"]
     assert doc.content.startswith(plain.content) and "Embedded" not in doc.content
@@ -491,7 +491,7 @@ def test_charts_without_room_are_left_out_with_a_warning():
     things = [Thing(GRAPH, graph(TOWNS, title=letter * 200)) for letter in "xyz"]
     slides = [("One", False, [stands(1), stands(2)]), ("Two", False, [stands(3)])]
     doc = doctwill.load_bytes("deck.ppt", deck(*things, slides=slides), max_output_bytes=400)
-    assert doc.content.count("Column chart") == 1 and "# Two" in doc.content and doc.metadata["incomplete"]
+    assert doc.content.count("Column chart") == 1 and "## Two" in doc.content and doc.metadata["incomplete"]
     why = "max_output_bytes (400) is reached"
     assert doc.warnings == [f"Left out 2 charts of slide 1 and those behind it: {why}."]
 
@@ -545,6 +545,6 @@ def test_a_damaged_chart_ends_nothing_and_tells_nothing_hidden():
         for way in ways[: 3 if made[at][0] in (0x1053, 0x1054) else 4]:
             data = deck(Thing(GRAPH, damaged(at, way), packed=False))
             said = json.dumps(doctwill.load_bytes("deck.ppt", data).to_dict())
-            assert "# Sales" in said
+            assert "## Sales" in said
             left = ("secret", "hush", "777123", "777124", "888456", "888457")
             assert not any(word in said for word in left), (at, hex(made[at][0]))

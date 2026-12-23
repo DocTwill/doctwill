@@ -10,11 +10,11 @@ MIB = 1 << 20
 
 
 def padded(data, megabytes):
-    """Add a part of zeros that no reader opens; the budget counts every part of a package."""
+    """Add a part of zeros that no reader opens; the budget counts every part but pictures."""
     out = io.BytesIO(data)
     with (
         zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED, compresslevel=1) as z,
-        z.open("xl/media/padding.bin", "w") as part,
+        z.open("xl/padding.bin", "w") as part,
     ):
         block = bytes(MIB)
         for _ in range(megabytes):

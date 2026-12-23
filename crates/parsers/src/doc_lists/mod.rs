@@ -9,19 +9,22 @@ mod forms;
 mod guesses;
 mod heads;
 mod levels;
+mod lighter;
 mod notes;
 mod old;
+mod pale;
 mod pictures;
 mod raised;
 mod records;
 mod rows;
 mod scripts;
 mod symbols;
+mod turns;
 
 use super::notes::Marks;
 use super::numbering::{CLOSE, OPEN};
 use super::unstyled::Old;
-use doctwill_core::Builder;
+use doctwill_core::{Builder, Error, Result};
 use office_oxide::{
     DocumentIR,
     cfb::CfbReader,
@@ -38,7 +41,7 @@ pub(super) struct Labels {
     skipped: bool,
     pictures: pictures::Hidden,
     pages: dense::Pages,
-    text: Option<(Vec<u8>, records::Withheld)>,
+    text: Option<Private>,
     conflict: bool,
     even: bool,
     title_pages: Vec<bool>,
@@ -54,6 +57,20 @@ pub(super) struct Labels {
     unread: bool,
     /// Walk the text even if the file needs nothing else from it.
     thorough: bool,
+    /// What left the text because the shared reader would take too long with it, or why it must not see
+    /// the file at all.
+    calmed: Vec<String>,
+    limit: Option<Error>,
+}
+
+/// The stream with the text as the shared reader gets it.
+struct Private {
+    text: Vec<u8>,
+    withheld: records::Withheld,
+    /// Its changed pages, if they are only lighter. The finished document is the same without them.
+    lighter: Option<Vec<lighter::Change>>,
+    /// The pages with too many runs that are left in it.
+    pages: Option<dense::Pages>,
 }
 
 #[derive(Default)]
@@ -78,6 +95,7 @@ impl Labels {
                 even: labels.even,
                 title_pages: labels.title_pages,
                 looks: labels.looks,
+                limit: labels.limit,
                 skipped: true,
                 ..Self::default()
             };
@@ -145,6 +163,7 @@ impl Labels {
             && !drawn
             && !boxed
             && !may_hide
+            && !pale::may_hold(&doc, &table)
             && notes.references.is_empty()
             && !self.thorough
         {
@@ -227,11 +246,16 @@ impl Labels {
             // One unreadable record stops the whole walk. Nothing was
             // withheld then, so do not stay silent about hidden words.
             self.conflict = may_hide;
+            if numbered || may_hide {
+                // The shared reader gets the file as it is.
+                if self.settle(turns::calm(&mut doc, &table)) {
+                    self.limit = Some(turns::limit());
+                }
+            } else {
+                self.keep(doc, &table, Default::default(), expanded);
+            }
             if numbered {
                 return None;
-            }
-            if !may_hide {
-                self.keep(doc, &table, Default::default(), expanded);
             }
         }
         Some(())
@@ -254,9 +278,24 @@ impl Labels {
             said.map(|(props, first)| guesses::Said::of(props, *first))
                 .collect(),
         );
-        if language.is_some() || expanded || withheld.any {
-            self.text = Some((doc, withheld));
+        let calmer = self.settle(old::calm(&mut doc));
+        if language.is_some() || expanded || withheld.any || calmer {
+            self.text = Some(Private {
+                text: doc,
+                withheld,
+                lighter: None,
+                pages: None,
+            });
         }
+    }
+
+    /// Keeps what `turns` says. Gives whether the text has changed.
+    fn settle(&mut self, calmed: Result<Vec<String>>) -> bool {
+        match calmed {
+            Ok(calmed) => self.calmed = calmed,
+            Err(limit) => self.limit = Some(limit),
+        }
+        !self.calmed.is_empty()
     }
 
     /// Keep the changed stream for `conceal`.
@@ -267,32 +306,68 @@ impl Labels {
         withheld: records::Withheld,
         expanded: bool,
     ) {
+        let left = |doc: &[u8]| dense::Pages::read(doc, table, records::table_name(doc)?);
+        let calmer = self.settle(turns::calm(&mut doc, table));
+        if calmer && !self.pages.empty() {
+            self.pages = left(&doc).unwrap_or_default();
+        }
         let symbols = symbols::Symbols::mark(&mut doc, table);
         self.raised = raised::Raised::read(&doc, table).unwrap_or_default();
-        if withheld.any || expanded || symbols.is_some() || self.notes.stands() {
-            self.text = Some((doc, withheld));
-        }
+        let stands = self.notes.stands();
+        let needed = withheld.any || expanded || symbols.is_some() || stands || calmer;
         self.symbols = symbols.unwrap_or_default();
+        let dense = !self.pages.empty();
+        let lighter = lighter::lighten(&mut doc, table, dense).unwrap_or_default();
+        if needed || !lighter.is_empty() {
+            let pages = dense && !lighter.is_empty();
+            let pages = pages.then(|| left(&doc).unwrap_or_default());
+            self.text = Some(Private {
+                text: doc,
+                withheld,
+                lighter: (!needed).then_some(lighter),
+                pages,
+            });
+        }
     }
 
-    pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) {
-        if let Some((text, withheld)) = self.text.take() {
-            let mut copy = bytes.clone();
+    /// Gives the shared reader its own copy of the file. An error if that would take it too long.
+    pub(super) fn conceal(&mut self, bytes: &mut Vec<u8>, out: &mut Builder) -> Result<()> {
+        if let Some(limit) = self.limit.take() {
+            return Err(limit);
+        }
+        if let Some(private) = self.text.take() {
+            let Private { text, withheld, .. } = private;
             let mut replace = || {
+                let mut copy = bytes.clone();
                 if old::flat(&text) {
-                    return copy.as_mut_slice().write_all(&text);
+                    copy.as_mut_slice().write_all(&text)?;
+                } else {
+                    let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
+                    let mut stream = file.open_stream("/WordDocument")?;
+                    stream.write_all(&text)?;
+                    stream.flush()?;
                 }
-                let mut file = cfb::CompoundFile::open(Cursor::new(&mut copy))?;
-                let mut stream = file.open_stream("/WordDocument")?;
-                stream.write_all(&text)?;
-                stream.flush()
-            };
-            if replace().is_ok() {
                 *bytes = copy;
-                crate::visibility::left_out(out, "text", withheld.count);
-            } else {
-                self.conflict |= withheld.any;
-                self.boxes.fail_closed();
+                std::io::Result::Ok(())
+            };
+            let replaced = match private.lighter {
+                // Where hardly any of a large file is text, the look for the pages costs more than
+                // they save.
+                Some(pages) => bytes.len() / 16 <= text.len() && lighter::put(bytes, pages),
+                None if replace().is_ok() => {
+                    crate::visibility::left_out(out, "text", withheld.count);
+                    self.calmed.drain(..).for_each(|said| out.warn(said));
+                    true
+                }
+                None if !self.calmed.is_empty() => return Err(turns::limit()),
+                None => {
+                    self.conflict |= withheld.any;
+                    self.boxes.fail_closed();
+                    false
+                }
+            };
+            if let Some(left) = private.pages.filter(|_| replaced) {
+                self.pages = left;
             }
         }
         if self.conflict {
@@ -307,11 +382,12 @@ impl Labels {
             }
         }
         self.pictures.mask(bytes);
+        Ok(())
     }
 
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
-        rows::level(ir, bytes);
+        rows::level(ir, bytes, self.unread);
         self.boxes.apply(ir, out);
         self.raised.mark(ir);
         self.symbols.show(ir);

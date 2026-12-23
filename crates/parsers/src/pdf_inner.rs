@@ -258,11 +258,11 @@ impl<'a, 'b> Drawn<'a, 'b> {
             return None;
         }
         let groups = paint::groups(pieces);
-        if paint::layered(&groups) || columns::stacked(&groups, false) {
+        if paint::layered(&groups, true) || columns::stacked(&groups, false) {
             return None;
         }
         let mut out: Vec<Row> = Vec::new();
-        for r in weave::rows(groups).into_iter().flat_map(|g| g.rows) {
+        for r in weave::rows(groups, true).0.into_iter().flat_map(|g| g.rows) {
             let (r, beside) = self.raised(out.last(), self.fields(r));
             // Each row begins below the one before it. A label in the middle of several rows is
             // painted with the first of them.
@@ -298,13 +298,14 @@ impl<'a, 'b> Drawn<'a, 'b> {
             let home = self.home(&c);
             match parts.last_mut() {
                 Some(part)
-                    if let [.., last] = &part[..]
-                        && self.home(last) == home
-                        && goes_on(
-                            &last.lines[last.lines.len() - 1],
-                            &c.lines[0],
-                            self.dashes[home],
-                        ) =>
+                    if part.last().is_some_and(|last| {
+                        self.home(last) == home
+                            && goes_on(
+                                &last.lines[last.lines.len() - 1],
+                                &c.lines[0],
+                                self.dashes[home],
+                            )
+                    }) =>
                 {
                     part.push(c);
                 }
