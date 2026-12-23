@@ -826,6 +826,15 @@ const KEPT_PAGES: usize = 16;
 /// The marked content of each page, in the order of the structure tree.
 type StructureContent = HashMap<u32, Vec<crate::structure::OrderedContent>>;
 
+/// Modified by DocTwill: what the last reading of a page tells of the tags and of the merged cells in its
+/// tables.
+#[derive(Debug, Default)]
+pub struct Traces {
+    follows_tags: bool,
+    tags_tables: bool,
+    shapes: Option<Vec<crate::structure::TableShape>>,
+}
+
 /// PDF document.
 ///
 /// This structure represents an open PDF document, providing access to:
@@ -20159,6 +20168,46 @@ impl PdfDocument {
     /// tag the fields of a table as paragraphs.
     pub fn tags_tables(&self, page_index: usize) -> bool {
         self.tag_tables.lock_or_recover().contains(&page_index)
+    }
+
+    /// Modified by DocTwill: reads a page before its turn. What the last reading of the page has left
+    /// to be asked for stays as it was, and what this one leaves comes with its answer.
+    pub fn read_ahead<T>(&self, page_index: usize, read: impl FnOnce() -> T) -> (T, Traces) {
+        struct Before<'a>(&'a PdfDocument, usize, Traces);
+        impl Drop for Before<'_> {
+            fn drop(&mut self) {
+                self.0.leave(self.1, std::mem::take(&mut self.2));
+            }
+        }
+        let traces = || Traces {
+            follows_tags: self.follows_tags(page_index),
+            tags_tables: self.tags_tables(page_index),
+            shapes: self
+                .table_shapes
+                .lock_or_recover()
+                .get(&page_index)
+                .cloned(),
+        };
+        let _before = Before(self, page_index, traces());
+        (read(), traces())
+    }
+
+    /// Modified by DocTwill: takes a reading that was made ahead as the last one of its page.
+    pub fn leave(&self, page_index: usize, traces: Traces) {
+        let set = |pages: &Mutex<HashSet<usize>>, tells: bool| {
+            let mut pages = pages.lock_or_recover();
+            match tells {
+                true => pages.insert(page_index),
+                false => pages.remove(&page_index),
+            };
+        };
+        set(&self.tag_ordered, traces.follows_tags);
+        set(&self.tag_tables, traces.tags_tables);
+        let mut shapes = self.table_shapes.lock_or_recover();
+        match traces.shapes {
+            Some(of_page) => shapes.insert(page_index, of_page),
+            None => shapes.remove(&page_index),
+        };
     }
 
     /// Convert a page to Markdown format.
