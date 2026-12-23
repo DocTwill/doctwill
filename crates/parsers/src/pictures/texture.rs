@@ -163,13 +163,6 @@ pub(super) fn dds(bytes: &[u8], limits: &Limits) -> Result<DynamicImage> {
             }
         }
     }
-    // A texture without any cover is one whose fourth part means something else.
-    if out.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        out.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .for_each(|p| p[3] = 255);
-    }
     from_bytes(w, h, 4, out)
 }
 

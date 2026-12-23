@@ -464,12 +464,17 @@ impl Values {
                 if !whole || channels > kept && !(kept == 1 && channels >= 3) {
                     return Err(invalid("a strip with other samples than its picture"));
                 }
+                if wide < cols || data.len() < wide * channels * rows {
+                    return Err(invalid("a strip that is smaller than its place"));
+                }
                 for (y, line) in data.chunks_exact(wide * channels).take(rows).enumerate() {
                     for (x, pixel) in line.chunks_exact(channels).take(cols).enumerate() {
                         let at = ((top + y) * w + left + x) * samples + plane;
                         for (c, &v) in pixel.iter().take(kept).enumerate() {
                             self.whole[at + c] = (u32::from(v) * 65535 / most) as u16;
                         }
+                        // A WebP strip leaves out the cover where it is whole.
+                        self.whole[at..at + kept][channels.min(kept)..].fill(65535);
                     }
                 }
                 return Ok(());

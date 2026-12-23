@@ -14,7 +14,7 @@ from PIL import Image
 FILES = files()
 KINDS = [name for name in FILES if not name.endswith(".png")]
 #: How far a color may be from the drawing, on average, where the format itself changes it
-FAR = {"half.phm": 1, "hold": 3, "lab": 1, "plain.pfm": 1, "steps": 2, "ten-bits": 1, "webp": 6}
+FAR = {"half.phm": 1, "hold": 3, "lab": 1, "plain.pfm": 1, "steps": 2, "ten-bits": 1, "webp": 6, "whole": 6}
 
 
 class Reader:
@@ -221,6 +221,28 @@ def test_a_medical_picture_tells_nothing_about_the_patient():
     assert (
         "Muster" not in str(doc.to_dict()) and distance(pixels(doctwill.to_png(named)[0]), drawing("")) < 0.6
     )
+
+
+def test_a_picture_without_any_cover_is_no_empty_page():
+    """Some programs leave zeros in the fourth part of each pixel."""
+    color = pixels(FILES["drawing.png"])[1]
+    codes = b"".join(b"\xff" + color[i : i + 3] + b"\0" for i in range(0, len(color), 3))
+    empty = b"qoif" + struct.pack(">IIBB", 32, 20, 4, 0) + codes + bytes(7) + b"\x01"
+    assert pixels(doctwill.to_png(empty)[0]) == drawing("")
+    # One white pixel with a cover says that the others mean theirs.
+    (png,) = doctwill.to_png(empty[:18] + b"\xff" + empty[19:])
+    assert set(pixels(png)[1]) == {255}
+
+
+def test_a_medical_picture_that_ends_early_says_so():
+    data = FILES["lossless.dcm"]
+    # The packed frame is cut in its middle. The size of its item still says how long it was.
+    start = data.index(b"\xff\xd8\xff")
+    cut = data[: start + (len(data) - start) * 2 // 3]
+    with pytest.raises(doctwill.DocumentError, match="ends early"):
+        doctwill.to_png(cut)
+    doc = doctwill.load_bytes("scan.dcm", cut, ocr=Reader())
+    assert any("ends early" in warning for warning in doc.warnings)
 
 
 @pytest.mark.parametrize("signed", [False, True])
