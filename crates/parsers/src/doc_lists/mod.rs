@@ -383,7 +383,7 @@ impl Labels {
 
     /// Gives the marks that the authors of the notes chose.
     pub(super) fn apply(mut self, ir: &mut DocumentIR, out: &mut Builder, bytes: &[u8]) -> Marks {
-        rows::level(ir, bytes);
+        rows::level(ir, bytes, self.unread);
         self.boxes.apply(ir, out);
         self.raised.mark(ir);
         self.symbols.show(ir);

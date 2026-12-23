@@ -1154,6 +1154,17 @@ impl Piece {
     pub fn plain(&self) -> bool {
         self.prm == 0
     }
+
+    /// One whose own properties do not matter.
+    pub fn new(cp: usize, at: usize, len: usize, width: usize) -> Self {
+        Self {
+            cp,
+            at,
+            len,
+            width,
+            prm: 0,
+        }
+    }
 }
 
 fn pieces(plc: &[u8], count: usize, text_len: usize) -> Option<Vec<Piece>> {
