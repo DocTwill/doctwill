@@ -141,7 +141,15 @@ struct Rows {
 }
 
 impl Rows {
-    fn new(pieces: &[Piece], kinds: &[Kind], free: &[bool]) -> Self {
+    fn new(pieces: &[Piece], kinds: &[Kind], free: &[bool], heights: &Heights) -> Self {
+        // Another text between two figures is the name of the second one.
+        let parted = |a: &Piece, b: &Piece| {
+            let line = heights.between(pieces, b.y - LEVEL * b.em, b.y + LEVEL * b.em);
+            line.iter().any(|&at| {
+                let q = &pieces[at];
+                kinds[at] == Kind::Text && q.x0 >= a.x1 - 0.3 * a.em && q.x1 <= b.x0 + 0.3 * b.em
+            })
+        };
         let mut rows: Vec<Range<usize>> = Vec::new();
         let mut strips: Vec<Strip> = Vec::new();
         let (mut of, mut strip) = (vec![usize::MAX; pieces.len()], Vec::new());
@@ -156,7 +164,7 @@ impl Rows {
             if let Some(row) = &row {
                 let last = &pieces[row.end - 1];
                 let (em, drop) = (last.em.max(p.em), last.y - p.y);
-                same = drop.abs() < LEVEL * em && p.x0 > last.x1 - 0.3 * em;
+                same = drop.abs() < LEVEL * em && p.x0 > last.x1 - 0.3 * em && !parted(last, p);
                 let first = &pieces[row.start];
                 // A text that is wider than the figures above it on both sides is another one.
                 let wider = kinds[at] == Kind::Text
@@ -1194,7 +1202,8 @@ pub(super) fn paired<'a>(
 ) -> (Vec<Piece<'a>>, bool) {
     let free: Vec<bool> = pieces.iter().map(|p| p.level() && free(p)).collect();
     let kinds: Vec<Kind> = pieces.iter().map(kind).collect();
-    let rows = Rows::new(&pieces, &kinds, &free);
+    let heights = Heights::of(&pieces, &free);
+    let rows = Rows::new(&pieces, &kinds, &free, &heights);
     let figures = |strip: usize| {
         let figures = rows.figures(strip, &pieces, &kinds)?;
         let texts = figures.clone().map(|row| {
@@ -1230,7 +1239,7 @@ pub(super) fn paired<'a>(
     let (count, strips) = (rows.pieces.len(), rows.strips.len());
     let mut page = Page {
         pieces: &pieces,
-        heights: Heights::of(&pieces, &free),
+        heights,
         kinds,
         rows,
         figures,
@@ -1468,6 +1477,20 @@ mod tests {
         ];
         let apart = "Oak 19 Ash 3 Elm 36 Fir 5 Yew 28 Box 23";
         assert_eq!(read(&lists).as_deref(), Some(apart));
+    }
+
+    #[test]
+    fn a_figure_behind_a_second_name_on_the_line_of_a_form_belongs_to_that() {
+        let names = ["Purpose of the grant", "Amount in total", "Amount paid"];
+        let columns: [(&[&str], f32, f32); 4] = [
+            (&names, 72., 0.),
+            (&["Amount of notes"], 300., 2.),
+            (&["6", "4,171", "3,204"], 200., 0.),
+            (&["967"], 420., 2.),
+        ];
+        let form =
+            "Purpose of the grant 6 Amount in total 4,171 Amount paid 3,204 Amount of notes 967";
+        assert_eq!(read(&columns).as_deref(), Some(form));
     }
 
     #[test]
