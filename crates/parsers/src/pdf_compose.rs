@@ -694,6 +694,8 @@ pub(super) struct Evidence {
     listed: usize,
     lines: Vec<crate::pdf_lines::Line>,
     beside: usize,
+    /// Whether the text was painted in layers, which says little about its order.
+    layered: bool,
 }
 
 /// A piece of a printed line, and the block of the page that holds it with
@@ -1645,12 +1647,14 @@ fn compose<'a>(
         }
         let groups = gaps::beside(paint::groups(pieces), &composer.page);
         let groups = columns::headed(weave::rows(groups));
-        // Beside a ruled table nothing but the reading from the top is left then, which tears every
-        // sentence of two lines. It is better only for the columns of a table, whose rows it keeps.
+        // Beside a ruled table there may be nothing but the reading from the top then, which tears
+        // every sentence of two lines. It is better only for the columns of a table, whose rows it keeps.
         let ruled = !ctx.regions.is_empty();
-        if !ruled && paint::layered(&groups) || columns::stacked(&groups, ruled) {
+        let layered = paint::layered(&groups);
+        if layered && !ruled || columns::stacked(&groups, ruled) {
             return None;
         }
+        composer.evidence.layered |= layered;
         let groups = heads::topped(groups, ctx.boxes);
         for g in arrange::filled(groups, &heights) {
             let cells = || g.rows.iter().flat_map(|r| &r.cells);
@@ -2129,30 +2133,77 @@ pub(super) fn recover(
     }
 }
 
+/// A page with ruled tables as it was painted.
+pub(super) struct Ruled {
+    parts: Vec<Part>,
+    /// The printed lines that it breaks, if they are more than stand in columns, and the runs that it joins.
+    torn: usize,
+    joined: usize,
+    /// Whether it was painted in layers that do not go down the page, or has a number behind the name
+    /// of another row.
+    doubt: bool,
+    text: Joints,
+}
+
+impl Ruled {
+    /// The page, unless another reading of the text around its tables is better: one that separates fewer
+    /// places than this one breaks lines, or any if this one is in doubt. Without another one the page
+    /// would be read from the top, each run as a paragraph.
+    pub fn unless(mut self, other: impl FnOnce() -> Option<String>) -> Option<Vec<Part>> {
+        if self.torn == 0 && !self.doubt {
+            return Some(self.parts);
+        }
+        let better = match other() {
+            Some(other) => self.doubt || self.text.broken(&displayed(&other), false).0 < self.torn,
+            None => self.torn > 0 && self.torn >= self.joined,
+        };
+        (!better).then_some(self.parts)
+    }
+}
+
 /// A reading of a page with ruled tables, checked against the first view of
 /// the text around them. If it breaks a printed line, the blocks there are
 /// read line by line, which can run columns of text into each other: of the
-/// two readings the one that tears more places is dropped. If a line stays
-/// broken, the page is read from the top, each run as a paragraph of its own,
-/// unless the first reading breaks no more lines than stand in columns, or
-/// fewer than it joins runs.
-pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Vec<Part>> {
+/// two readings the one that tears more places is dropped.
+pub(super) fn ruled(spans: &[TextSpan], ctx: &Context, first: &[String]) -> Option<Ruled> {
     let first: Vec<String> = first.iter().map(|r| displayed(r)).collect();
-    let (parts, mut evidence) = read(spans, ctx)?;
+    let (mut parts, mut evidence) = read(spans, ctx)?;
     let kept = crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(&parts));
-    if !kept.broken() {
-        return Some(parts);
-    }
-    let torn = kept.lost + kept.merged;
-    let whole = compose(spans, ctx, &regions(&kept.breaks, &first)).filter(|(parts, evidence)| {
-        !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
-    });
-    if let Some((whole, _)) = whole {
-        let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
-        return Some(if parted > torn { parts } else { whole });
-    }
     let joined = (first.len() + ctx.regions.len()).saturating_sub(parts.len());
-    (torn <= evidence.beside || torn < joined).then_some(parts)
+    let mut torn = 0;
+    if kept.broken() {
+        torn = kept.lost + kept.merged;
+        let whole = compose(spans, ctx, &regions(&kept.breaks, &first));
+        let whole = whole.filter(|(parts, evidence)| {
+            !crate::pdf_lines::kept(&evidence.lines, &first, &rows_of(parts)).broken()
+        });
+        if let Some((whole, _)) = whole {
+            let (parted, _) = evidence.text.broken(&rows_of(&whole).join("\n"), false);
+            if parted <= torn {
+                parts = whole;
+            }
+            torn = 0;
+        } else if torn <= evidence.beside {
+            torn = 0;
+        }
+    }
+    let around: Vec<TextSpan> = spans
+        .iter()
+        .filter(|s| {
+            let at = paint::centre(s);
+            !ctx.regions.iter().any(|r| r.contains_point(&at))
+        })
+        .cloned()
+        .collect();
+    let doubt = evidence.layered && !in_order(&parts)
+        || super::level::mispaired(&around, &rows_of(&parts).join("\n"));
+    Some(Ruled {
+        parts,
+        torn,
+        joined,
+        doubt,
+        text: evidence.text,
+    })
 }
 
 /// Whether a reading of a page keeps each place of its printed lines that a

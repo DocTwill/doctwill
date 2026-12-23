@@ -23,6 +23,15 @@ pub(super) enum Piece {
     Line(Rect, String),
 }
 
+/// The text of these pieces.
+pub(super) fn text(pieces: &[Piece]) -> String {
+    let texts = pieces.iter().filter_map(|piece| match piece {
+        Piece::Text(text) | Piece::Line(_, text) => Some(text.as_str()),
+        Piece::Table(_) => None,
+    });
+    texts.collect::<Vec<_>>().join("\n\n")
+}
+
 /// So many headings are the labels of a drawing where hardly any running text stands among them.
 const LABELS: usize = 10;
 /// How often tables are compared with the runs and paragraphs of one page.

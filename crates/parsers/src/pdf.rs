@@ -1989,7 +1989,24 @@ fn write<'p>(
                 let first: Vec<String> =
                     around(&spans, &regions).into_iter().map(|t| t.1).collect();
                 let runs = paint::rebase_shared(&spans, || pdf.extract_chars(i).ok());
-                if let Some(mut parts) = compose::ruled(&runs, &ctx, &first) {
+                // The first view of the text around the tables, if somebody asks for it.
+                let outside = OnceCell::new();
+                let read = || {
+                    outside
+                        .get_or_init(|| outside::read(pdf, i, &spans, &areas, &first, &desk, notes))
+                        .as_ref()
+                };
+                let text = || Some(outside::text(&read()?.1));
+                let painted =
+                    compose::ruled(&runs, &ctx, &first).and_then(|page| page.unless(text));
+                let texts = match painted {
+                    Some(_) => None,
+                    None => {
+                        read();
+                        outside.into_inner().flatten()
+                    }
+                };
+                if let Some(mut parts) = painted {
                     fragments::join(&mut parts, &mut regions, sheet.as_ref(), cell_limit);
                     if reflowed.last() != Some(&page) {
                         reflowed.push(page);
@@ -2003,9 +2020,7 @@ fn write<'p>(
                         &mut desk,
                         &mut boxes,
                     )?;
-                } else if let Some(texts) =
-                    outside::read(pdf, i, &spans, &areas, &first, &desk, notes)
-                {
+                } else if let Some(texts) = texts {
                     converted.push(page);
                     let merged = merged::Tables::of(pdf, i);
                     let place = (page, height);

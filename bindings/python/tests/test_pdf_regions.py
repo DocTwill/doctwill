@@ -88,7 +88,7 @@ HARBOUR = ["Quai du Nord", "Mole des Anglais", "Porte du Large", "Bassin a flot"
 @pytest.mark.parametrize("figures", [False, True])
 def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path, figures):
     """The page with a grid was then read from the top, each line a paragraph. The figures of a table that is painted
-    column by column stay beside their names so."""
+    column by column stay behind their names."""
     beside = (
         ["1 204", "987", "2 310", "655"]
         if figures
@@ -100,10 +100,31 @@ def test_two_columns_of_short_lines_leave_the_sentence_above_them_whole(tmp_path
     content += grid(44, 260, [210, 136, 136], CATCH, 18)
     doc = doctwill.load(page(tmp_path / f"stacks-{figures}.pdf", content))
     lines = [line for line in doc.content.split("\n") if line and not line.startswith("|")]
+    assert lines[0] == " ".join(WEST[:2])
     if figures:
-        assert lines[2:] == [text for row in zip(HARBOUR, beside, strict=True) for text in row]
+        rows = [text for row in zip(HARBOUR, beside, strict=True) for text in row]
+        assert " ".join(lines[1:]) == " ".join(rows)
     else:
-        assert lines == [" ".join(WEST[:2]), *HARBOUR, *beside]
+        assert lines[1:] == [*HARBOUR, *beside]
+    assert fields(doc.content) == CATCH
+
+
+FORM = [
+    ("Name", "Jeanne Marec", "Date", "12 mars"),
+    ("Port", "Saint-Malo", "Quai", "du Nord"),
+    ("Navire", "La Belle Aude", "Cale", "deux"),
+    ("Patron", "Yves Le Goff", "Feu", "vert"),
+]
+
+
+def test_a_form_that_paints_all_its_names_before_its_values_keeps_them_together(tmp_path):
+    """As it is painted, the page beside a grid has a table of all names and one of all values below it."""
+    names = [t(x, 100 + 15 * i, row[n], 9) for i, row in enumerate(FORM) for x, n in ((44, 0), (300, 2))]
+    values = [t(x, 100 + 15 * i, row[n], 9) for i, row in enumerate(FORM) for x, n in ((110, 1), (360, 3))]
+    content = b"".join(names + values) + grid(44, 260, [210, 136, 136], CATCH, 18)
+    doc = doctwill.load(page(tmp_path / "form.pdf", content))
+    text = " ".join(line for line in doc.content.split("\n") if line and not line.startswith("|"))
+    assert [pair for row in FORM for pair in (row[:2], row[2:]) if " ".join(pair) not in text] == []
     assert fields(doc.content) == CATCH
 
 
