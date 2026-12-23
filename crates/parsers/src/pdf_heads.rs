@@ -27,6 +27,9 @@ pub(super) const MAX_ROWS: usize = 24;
 const MAX_LOOKS: usize = 1_000_000;
 /// The widest space above a row of a head, in ems.
 const APART: f32 = 2.8;
+/// How far the middle of a table is from that of its values, in ems, where a title can be told from a
+/// name of the columns by its place.
+const ASIDE: f32 = 4.;
 /// Tables of one page whose heads are looked for in the groups before them, and the rows there.
 const MAX_CHECKS: usize = 64;
 const MAX_PAINTED: usize = 128;
@@ -245,10 +248,12 @@ impl Body<'_> {
             let proved = names
                 && (line.dated()
                     || self.lined(&line, rules)
-                    || self.enclosed(&line, above, rules)
                     || self.crossed(&line, rules)
-                    || self.shaded(&line, rules)
-                    || self.centred(&line, rules));
+                    || self.centred(&line, rules)
+                    // The title can stand within the rules or the box of the table, too.
+                    || !self.titled(&line)
+                        && (self.enclosed(&line, above, rules)
+                            || self.shaded(&line, n - sure, rules)));
             self.rows.insert(0, line);
             self.head += 1;
             if proved {
@@ -283,6 +288,15 @@ impl Body<'_> {
                 .words
                 .first()
                 .is_some_and(|w| continuation::label(w).is_some())
+    }
+
+    /// Whether a line is one text in the middle of the whole table. The names of the columns stand
+    /// over these, in the middle of another place where the labels are wide.
+    fn titled(&self, line: &Line) -> bool {
+        let (from, to) = self.frame();
+        let labels = self.columns.get(1).map_or(0., |c| c.x0 - from);
+        matches!(line.texts[..], [t] if ((t.x0 + t.x1) - (from + to)).abs() < 2. * t.em
+            && labels > 2. * ASIDE * t.em)
     }
 
     /// Whether a short rule runs below a heading over several columns, or a rule of its own below
@@ -350,15 +364,16 @@ impl Body<'_> {
         })
     }
 
-    /// Whether one box lies behind a line and the first rows of the table, but not behind values.
-    fn shaded(&self, line: &Line, rules: &Rules) -> bool {
+    /// Whether one box lies behind a line and the first rows of the table, but not behind values. The
+    /// `open` rows below the line are not known to belong to the table, and a title can have a box.
+    fn shaded(&self, line: &Line, open: usize, rules: &Rules) -> bool {
         if self.head == 0 {
             return false;
         }
         let (from, to) = self.frame();
         let em = line.em();
         let values = self.rows.get(self.head).map_or(self.low, Line::top);
-        let (low, high) = (self.rows[0].low(), line.top() + 0.5 * em);
+        let (low, high) = (self.rows[open].low(), line.top() + 0.5 * em);
         rules.boxes.iter().any(|b| {
             b.y0 < low + 0.2 * em
                 && b.y0 > values + 0.4 * em
@@ -531,6 +546,23 @@ mod tests {
         let sides = |low: f32| [rule(70., 532., 711.), rule(70., 532., low)];
         assert_eq!(under("Section 10", 340., &sides(695.)).1, "Section 10");
         assert_eq!(under("Section 10", 340., &sides(620.)).1, "");
+    }
+
+    #[test]
+    fn a_title_within_the_rules_or_the_box_of_a_table_names_no_column() {
+        // In the middle of the whole table, from 72 to 530, and not of its three columns of values.
+        let rules = [rule(70., 532., 711.), rule(70., 532., 620.)];
+        assert_eq!(under("Results", 283., &rules).1, "Results");
+        assert_eq!(under("Results", 390., &rules).1, "");
+        // A box behind the two lines of a title only, and behind the names of the columns as well.
+        let read = |y0: f32| {
+            let mut texts = vec![("Our results", 330., 714.), ("(in crowns)", 330., 700.)];
+            texts.extend(table(686.));
+            let (x0, x1, y1) = (70., 532., 728.);
+            read(&texts, &[Area { x0, y0, x1, y1 }]).1
+        };
+        assert_eq!(read(696.), "Our results/(in crowns)");
+        assert_eq!(read(682.), "");
     }
 
     #[test]
