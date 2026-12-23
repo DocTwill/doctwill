@@ -160,3 +160,22 @@ def test_the_names_of_columns_in_the_lines_of_a_printer_stay(tmp_path):
     assert text.count("ACTUAL LAST YEAR") == text.count("ACTUAL THIS YEAR") == 8, aside(doc)
     assert text.count("BUDGET") - text.count("SUMMARY BUDGET REPORT") >= 8
     assert text.count("SUMMARY BUDGET REPORT") == 1
+
+
+def test_a_running_head_with_wide_blanks_over_the_text_leaves(tmp_path):
+    """One run over a heading, or over two columns of text."""
+    path = tmp_path / "journal.pdf"
+    page = canvas(str(path), pagesize=(612, 792))
+    for n in range(1, 9):
+        page.setFont("Helvetica-Bold", 10)
+        page.drawString(54, 720, f"<< Back{' ' * 60}HARBOUR JOURNAL{' ' * 60}Next >>")
+        if n % 2:
+            page.drawString(54, 708, f"{words(n, 60).title()}")
+        page.setFont("Helvetica", 10)
+        for i in range(n % 2, 40):
+            page.drawString(54, 708 - 13 * i, f"The {words(n, i, 5)} {31 * n + i} is new.")
+            page.drawString(318, 708 - 13 * i, f"The {words(n, i + 50, 5)} {47 * n + i} is old.")
+        page.showPage()
+    page.save()
+    doc = doctwill.load(path)
+    assert doc.content.count("HARBOUR JOURNAL") == 1, aside(doc)
