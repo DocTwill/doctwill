@@ -72,6 +72,7 @@ pub(super) fn again(
     next.doc.metadata.size_bytes = meta.size_bytes;
     next.table_style = out.table_style;
     next.include_table_cells = out.include_table_cells;
+    next.plain_cells = out.plain_cells;
     next.doc.warnings.extend(out.doc.warnings.drain(..before));
     let settled = message.is_none();
     if let Some(message) = message {

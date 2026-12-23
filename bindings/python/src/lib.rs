@@ -917,19 +917,22 @@ impl PyLoader {
     }
     /// The document of a PPTX, PPT or PPS deck or an XLS workbook, and the notes that it leaves
     /// out: those of each shown slide by its number from one, or those of each cell that shows by
-    /// the names of its sheet and of itself.
+    /// the names of its sheet and of itself. Read so, the links on the cells of an XLS or ODS sheet
+    /// give their words alone, as passages have them, also without `notes`.
+    #[pyo3(signature=(name, data, notes=true))]
     #[allow(clippy::type_complexity)]
     fn _noted(
         &self,
         py: Python<'_>,
         name: PathBuf,
         data: &[u8],
+        notes: bool,
     ) -> PyResult<(PyDocument, Vec<(parsed::Place, String)>)> {
         self._admit(data.len())?;
         py.detach(move || {
             self.0
                 .services
-                .noted(&name, data.to_vec().into(), self.0.options)
+                .noted(&name, data.to_vec().into(), self.0.options, notes)
         })
         .map(|(doc, _, notes)| (PyDocument::new(doc), parsed::places(notes)))
         .map_err(exception)

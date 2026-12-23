@@ -467,7 +467,7 @@ impl Services {
         // Guard the whole read, outside Office's retry of a damaged ZIP.
         // A panic must unwind past that retry before becoming an error.
         doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes.into(), options, route, package, false)
+            self.load_as(path, bytes.into(), options, route, package, (false, false))
         })
     }
 
@@ -480,6 +480,7 @@ impl Services {
         path: &Path,
         bytes: Bytes,
         options: Options,
+        notes: bool,
     ) -> Result<(Document, Option<Vec<u8>>, Vec<(Beside, String)>)> {
         if bytes.len() > options.limits.max_input_bytes {
             return Err(Error::Limit(
@@ -491,9 +492,9 @@ impl Services {
             return Err(Error::Option("context_pages cannot exceed 4".into()));
         }
         let (route, package) = crate::route::input(path, &bytes, options.limits)?;
-        let notes = Beside::format(route.format);
+        let notes = notes && Beside::format(route.format);
         let read = doctwill_core::reading(crate::route::label(route.format), || {
-            self.load_as(path, bytes, options, route, package, notes)
+            self.load_as(path, bytes, options, route, package, (notes, true))
         });
         let read = read?.settled();
         Ok((read.doc, read.package, read.notes))
@@ -506,7 +507,7 @@ impl Services {
         options: Options,
         route: crate::Route,
         package: Option<Vec<u8>>,
-        notes: bool,
+        (notes, passages): (bool, bool),
     ) -> Result<Read> {
         // The cache finds a document by the digest of its file.
         let later = self.cache_dir.is_none();
@@ -518,9 +519,11 @@ impl Services {
         }
         out.table_style = options.table_style;
         out.include_table_cells = options.include_table_cells;
+        out.plain_cells = passages;
         // The operator's external converter can change independently of DocTwill, and the cache
-        // keeps no notes.
+        // keeps no notes, and no text without the links of its cells.
         let key = if notes
+            || passages
             || (out.doc.metadata.format == doctwill_core::Format::Dwg
                 && super::legacy_cad::pre_r10(&bytes))
         {

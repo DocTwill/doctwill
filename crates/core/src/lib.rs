@@ -693,6 +693,9 @@ impl Document {
 
 pub struct Builder {
     pub include_table_cells: bool,
+    /// The file is read for passages, where a link on the cell of a worksheet gives its words alone.
+    #[doc(hidden)]
+    pub plain_cells: bool,
     pending_marker: Option<(&'static str, usize)>,
     pub table_style: TableStyle,
     pub doc: Document,
@@ -753,6 +756,7 @@ impl Builder {
         doc.warnings.clone_from(&self.doc.warnings);
         Self {
             include_table_cells: self.include_table_cells,
+            plain_cells: self.plain_cells,
             pending_marker: None,
             table_style: self.table_style,
             doc,
@@ -780,6 +784,7 @@ impl Builder {
         Ok(Self {
             pending_marker: None,
             include_table_cells: false,
+            plain_cells: false,
             table_style: TableStyle::default(),
             doc: Document::new(metadata),
             limits,
@@ -836,6 +841,7 @@ impl Builder {
         Self {
             pending_marker: None,
             include_table_cells: self.include_table_cells,
+            plain_cells: self.plain_cells,
             table_style: self.table_style,
             doc: Document::new(metadata),
             limits: self.limits,

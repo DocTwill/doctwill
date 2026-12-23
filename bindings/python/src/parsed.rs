@@ -126,11 +126,12 @@ impl Parsed {
                 }),
             };
             (Read::Workbook(Box::new(book?)), None)
-        } else if Beside::format(routed.format) {
-            // The passages give the notes of each shown slide, and those of the cells of a sheet.
+        } else if Beside::format(routed.format) || routed.format == Format::Ods {
+            // The passages give the notes of each shown slide, and those of the cells of a sheet. The
+            // links on these cells give their words alone.
             let file = Bytes::from(bytes);
             let (path, slides) = (Path::new(&name), routed.format == Format::Pptx);
-            let read = || (loader.services).noted(path, file.clone(), loader.options);
+            let read = || (loader.services).noted(path, file.clone(), loader.options, true);
             // Where OCR reads the pictures, nobody asks for the shapes.
             let (read, ahead) = match slides && loader.services.ocr.is_none() {
                 true => doctwill::beside(read, || Package::ahead(file.clone())),

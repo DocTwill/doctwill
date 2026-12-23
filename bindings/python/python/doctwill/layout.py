@@ -973,7 +973,11 @@ def _native_graph(graph, path, ocr, native=None, notes=(), meta=None):
         from doctwill import Loader
 
         try:
-            native = Loader(ocr=ocr).load(path)
+            if path.suffix.lower() in {".ods", ".xls"}:
+                # As in passages, the links on the cells of a worksheet give their words alone.
+                native, _ = Loader(ocr=ocr)._noted(path.name, _held(path), False)
+            else:
+                native = Loader(ocr=ocr).load(path)
         except UnsupportedFormatError as exc:
             raise UnsupportedFormatError(f"No layout reader for {path.suffix}") from exc
     doc = native
