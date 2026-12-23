@@ -1,12 +1,13 @@
 //! The tables of one worksheet: runs of rows, and runs of columns inside them.
 //!
-//! A blank row or column separates two tables. There are four exceptions, and each needs proof in
+//! A blank row or column separates two tables. There are five exceptions, and each needs proof in
 //! the file: rows and columns that nobody sees, because they are hidden or because they are empty
 //! and too thin for any text, part a table only from another one with names of its own; a merged
 //! range holds its rows and columns together; the rows after a single blank row carry on the table
 //! above when they fit its columns and bring no header of their own, as they do some rows below
-//! names that have no values yet; and values without labels of their own stay with the labels at
-//! their left. Tables beside each other can end at different rows, so what stands below the shorter
+//! names that have no values yet; merged cells above a single blank row stay with the names that they
+//! divide into groups up to the last one; and values without labels of their own stay with the labels
+//! at their left. Tables beside each other can end at different rows, so what stands below the shorter
 //! one is read as if it stood alone. Hidden values never show.
 use super::{spreadsheet::address, spreadsheet_links::Links};
 use crate::room::{End, Gauge, Merged};
@@ -1582,6 +1583,47 @@ impl Band {
             && values.all(|(column, _)| known(column).is_some())
     }
 
+    /// Whether the last row holds nothing but merged cells side by side that divide the names in the first
+    /// row below up to the last one, as `First half | Second half` do. Only titles stand above it. The
+    /// first names, which are those of the labels, stand beside the groups, or all groups have the same.
+    fn groups(&self, below: &Self) -> bool {
+        let (Some(line), Some(names)) = (&self.head, &below.head) else {
+            return false;
+        };
+        let near = self.rows.last() == Some(&line.row) && below.rows.first() == Some(&names.row);
+        let (heads, names) = (&line.cells, &names.cells);
+        if !near || below.rows.len() < 2 || !heads.iter().chain(names).all(|cell| cell.speaks) {
+            return false;
+        }
+        let ends = |band: &Self, row: u32| -> BTreeMap<u32, u32> {
+            let spans = band.spans.iter().filter(|span| span.start.0 == row);
+            spans.map(|span| (span.start.1, span.end.1)).collect()
+        };
+        let (over, wide) = (ends(self, line.row), ends(below, below.rows[0]));
+        let end = |name: &Seen| *wide.get(&name.column).unwrap_or(&name.column);
+        let under = |head: &Seen| {
+            let right = *over.get(&head.column)?;
+            let from = names.partition_point(|name| name.column < head.column);
+            let upto = names.partition_point(|name| name.column <= right);
+            let under = &names[from..upto];
+            let (first, last) = (under.first()?, under.last()?);
+            let whole = first.column == head.column && end(last) == right;
+            (whole && under.len() > 1).then_some((right, under))
+        };
+        let Some(groups) = heads.iter().map(under).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let words = |under: &[Seen]| under.iter().map(|name| name.words).collect::<Vec<_>>();
+        let beside = (groups.windows(2)).all(|pair| pair[1].1[0].column == pair[0].0 + 1);
+        let again = || (groups.windows(2)).all(|pair| words(pair[0].1) == words(pair[1].1));
+        beside
+            && groups.len() > 1
+            && names
+                .last()
+                .is_some_and(|last| end(last) == groups[groups.len() - 1].0)
+            && (heads[0].column > names[0].column || again())
+    }
+
     /// Whether the first row below holds words above the labels alone, such as `A. | Income`, which open
     /// a group of this table if its header has a name for each column of values. Those merged with the
     /// values at their right are names.
@@ -2155,6 +2197,7 @@ pub(super) fn join(
                 && (blanks == 1 || above.heads(&band, blanks))
                 && above.room(&[&band], hidden, *spare)
                 && (above.continues(&band, bold)
+                    || above.groups(&band)
                     || i == 0 && goes_on && !band.has_names(above, bold))
             {
                 above.join(band, hidden, spare);
