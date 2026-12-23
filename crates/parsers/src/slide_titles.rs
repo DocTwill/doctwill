@@ -40,6 +40,63 @@ pub(crate) struct Line {
     pub at: usize,
 }
 
+/// A line in hand, up to a break or the end of its paragraph.
+#[derive(Default)]
+pub(crate) struct Hand {
+    pub line: Line,
+    /// The size of its largest letters in hundredths of a point, and how many of them are not bold and are.
+    size: Option<i32>,
+    heavy: [usize; 2],
+    /// Whether another one stands above it in its paragraph.
+    soft: bool,
+}
+
+impl Hand {
+    /// The first one of a paragraph.
+    pub fn new(at: usize) -> Self {
+        let line = Line {
+            at,
+            formula: true,
+            ..Line::default()
+        };
+        Self {
+            line,
+            ..Self::default()
+        }
+    }
+
+    /// The one behind the break that ends this one.
+    pub fn below(&self, at: usize) -> Self {
+        Self {
+            soft: self.soft || self.size.is_some(),
+            ..Self::new(at)
+        }
+    }
+
+    pub fn say(&mut self, words: &str, size: i32, bold: bool) {
+        if !words.trim().is_empty() {
+            self.size = self.size.max(Some(size));
+        }
+        self.line.text.push_str(words);
+        self.heavy[usize::from(bold)] += words.len();
+    }
+
+    /// Add it to those of its text if one sees something of it. Its letters are drawn at so much of their
+    /// size, and `rows` tells how many rows it takes with letters of a size.
+    pub fn end(self, fit: f64, rows: impl FnOnce(f64) -> f64, lines: &mut Vec<Line>) {
+        let Some(size) = self.size.map(|size| f64::from(size) * fit) else {
+            return;
+        };
+        let line = Line {
+            size: (size / 10.0).round() as u32,
+            bold: self.heavy[1] > self.heavy[0],
+            rows: rows(size),
+            ..self.line
+        };
+        add(lines, line, self.soft);
+    }
+}
+
 /// A text of a slide, or a table.
 pub(crate) struct Text {
     /// Its lines, or none if it is a table.
@@ -50,6 +107,22 @@ pub(crate) struct Text {
     pub level: bool,
     /// Whether all its lines have marks of a list if they do not say otherwise.
     pub listed: bool,
+}
+
+/// How many of the first lines of a text in a placeholder for the title are the title: all of them if none
+/// stands out.
+pub(crate) fn within(lines: &[Line]) -> usize {
+    match first(lines) {
+        0 => lines.len(),
+        many => many,
+    }
+}
+
+/// Whether lines are short enough for a title.
+pub(crate) fn short(head: &[Line]) -> bool {
+    let words: usize = head.iter().map(|line| words(&line.text)).sum();
+    let rows: f64 = head.iter().map(|line| line.rows).sum();
+    words <= WORDS && rows <= ROWS
 }
 
 impl Text {
@@ -69,19 +142,16 @@ impl Text {
             return None;
         }
         let head = &self.lines[..first(&self.lines)];
-        let words: usize = head.iter().map(|line| words(&line.text)).sum();
-        let rows: f64 = head.iter().map(|line| line.rows).sum();
         let list = head.len() > 1 && (self.listed || head.iter().any(|line| line.listed));
-        let short = words <= WORDS && rows <= ROWS;
         let says = head.iter().any(|line| !line.formula && letters(&line.text))
             && !head.iter().any(|line| address(&line.text));
-        (short && says && !list).then_some(head)
+        (short(head) && says && !list).then_some(head)
     }
 }
 
 /// Add a line to those of its text. One behind a `soft` break belongs to the line above unless that stands
 /// out from it. A small letter goes on with a sentence.
-pub(crate) fn add(lines: &mut Vec<Line>, line: Line, soft: bool) {
+fn add(lines: &mut Vec<Line>, line: Line, soft: bool) {
     let goes_on = |text: &str| {
         let small = text.trim_start().starts_with(char::is_lowercase);
         small && !address(text)

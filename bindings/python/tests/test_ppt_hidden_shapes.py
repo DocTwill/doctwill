@@ -128,11 +128,12 @@ def build_deck(
     fonts: tuple = (),
     margins: bytes = b"",
     size: tuple = (0, 0),
+    styles: tuple = (),
 ) -> bytes:
-    """A deck with one master and a directory of its parts. `earlier` is what earlier saves left in the
-    file, and the directory names wrong places for the slides in `lost`. `pictures` are PNG files or
-    records of the Pictures stream, and `listed` the entries of their list, which has their order
-    otherwise."""
+    """A deck with one master, which holds `styles`, and a directory of its parts. `earlier` is what
+    earlier saves left in the file, and the directory names wrong places for the slides in `lost`.
+    `pictures` are PNG files or records of the Pictures stream, and `listed` the entries of their list,
+    which has their order otherwise."""
     kept = [blip(each) if each.startswith(b"\x89PNG") else each for each in pictures]
     if listed is None:
         listed = [entry(each, sum(map(len, kept[:at]))) for at, each in enumerate(kept)]
@@ -141,7 +142,7 @@ def build_deck(
     notes = [] if notes_shapes is None else [3 + len(texts)]
     parts = [
         document(places, outline_entries or (), notes, first_number, fonts, listed, margins, size),
-        ppt_holder(0x03F8, drawing(*(master_shapes or ()))),
+        ppt_holder(0x03F8, *styles, drawing(*(master_shapes or ()))),
         *(slide(*own, notes=NOTES * bool(notes), follows_master=follows_master) for own in texts),
     ]
     if notes:

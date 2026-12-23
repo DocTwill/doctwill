@@ -4,7 +4,7 @@
 //! as high as half the slide.
 use super::xml::Tags;
 use crate::{
-    slide_titles::{self, Line},
+    slide_titles::{Hand, Line},
     visibility::truth,
 };
 use quick_xml::events::{BytesStart, Event};
@@ -130,7 +130,7 @@ fn side(tag: &BytesStart<'_>, key: &str) -> Option<Side> {
 }
 
 /// How wide a letter is, as a share of its height.
-fn wide(letter: char) -> f64 {
+pub(crate) fn wide(letter: char) -> f64 {
     match letter {
         '\u{2E80}'.. => 1.0,
         ' ' | 'i' | 'l' | 'j' | 't' | 'f' | 'r' | 'I' | '!' | '"' | '\'' | '(' | ')' | ','
@@ -192,47 +192,6 @@ impl Lines {
         } else {
             self.before += high;
         }
-    }
-}
-
-/// A line in hand, up to a break or the end of its paragraph.
-#[derive(Default)]
-struct Hand {
-    line: Line,
-    /// The size of its largest letters, and how many of them are not bold and are.
-    size: Option<i32>,
-    heavy: [usize; 2],
-    /// Whether another one stands above it in its paragraph.
-    soft: bool,
-}
-
-impl Hand {
-    fn new(at: usize, soft: bool) -> Self {
-        let line = Line {
-            at,
-            formula: true,
-            ..Line::default()
-        };
-        Self {
-            line,
-            soft,
-            ..Self::default()
-        }
-    }
-
-    /// Add it to those of its text if one sees something of it. It is as wide as so many letters of the
-    /// height 1.
-    fn end(self, wide: f64, lines: &Lines, said: &mut Vec<Line>) {
-        let Some(size) = self.size.map(|size| f64::from(size) * lines.fit) else {
-            return;
-        };
-        let line = Line {
-            size: (size / 10.0).round() as u32,
-            bold: self.heavy[1] > self.heavy[0],
-            rows: lines.rows(wide * size * UNIT),
-            ..self.line
-        };
-        slide_titles::add(said, line, self.soft);
     }
 }
 
@@ -306,7 +265,7 @@ pub(super) fn read(
                     (level, lean, size, blank) = (0, None, None, None);
                     widths.clear();
                     widths.push(0.0);
-                    hand = Hand::new(start, false);
+                    hand = Hand::new(start);
                     if alone {
                         lines.add(&widths, lines.usual(level), false, None);
                     }
@@ -331,9 +290,10 @@ pub(super) fn read(
                 "endParaRPr" => blank = number(&tag, "sz").filter(|size| *size > 0).or(blank),
                 "br" => {
                     if let Some(said) = &mut said {
-                        let next = Hand::new(start, hand.soft || hand.size.is_some());
+                        let next = hand.below(start);
                         let wide = widths.last().copied().unwrap_or_default();
-                        std::mem::replace(&mut hand, next).end(wide, &lines, &mut said.lines);
+                        let rows = |size: f64| lines.rows(wide * size * UNIT);
+                        std::mem::replace(&mut hand, next).end(lines.fit, rows, &mut said.lines);
                     }
                     widths.push(0.0);
                 }
@@ -354,15 +314,12 @@ pub(super) fn read(
                 if words.trim().is_empty() {
                     blank = own.or(blank);
                 } else {
-                    let own = Some(own.unwrap_or(lines.usual(level)));
-                    size = size.max(own);
-                    hand.size = hand.size.max(own);
+                    size = size.max(Some(own.unwrap_or(lines.usual(level))));
                     hand.line.formula &= formula > 0;
                 }
                 if said.is_some() {
-                    hand.line.text.push_str(&words);
                     let bold = weight.or(lines.style.levels[level].bold) == Some(true);
-                    hand.heavy[usize::from(bold)] += words.len();
+                    hand.say(&words, own.unwrap_or(lines.usual(level)), bold);
                 }
             }
             // A sign that the markup names, such as `&amp;`.
@@ -381,7 +338,8 @@ pub(super) fn read(
                     lines.add(&widths, high, size.is_some(), lean);
                     if let Some(said) = &mut said {
                         let wide = widths.last().copied().unwrap_or_default();
-                        std::mem::take(&mut hand).end(wide, &lines, &mut said.lines);
+                        let rows = |size: f64| lines.rows(wide * size * UNIT);
+                        std::mem::take(&mut hand).end(lines.fit, rows, &mut said.lines);
                     }
                 }
                 _ => {}
