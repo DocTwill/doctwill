@@ -1,6 +1,7 @@
 //! The blocks of a document read back into places and items for the HTML, XML
 //! and text writers. The Markdown stays the one rendering of record: this only
 //! reads what it says, so every output shows the same words in the same order.
+use crate::definitions::Definitions;
 use crate::inline::{self, Marks, Span};
 use doctwill_core::{
     Document, Format, Kind, Result, Source, Table, comments::Comments, plain::described, scripts,
@@ -224,8 +225,9 @@ struct Walker<'a> {
     code: Option<(usize, usize)>,
     /// The end of the last line read, to tell a continued paragraph from a new one.
     last: usize,
-    /// The comments of a Markdown file.
+    /// The comments of a Markdown file, and the addresses that stand apart from their links.
     comments: Option<Comments<'a>>,
+    definitions: Option<Definitions<'a>>,
     /// The reading of the blocks being read, and where each reading starts in `items`.
     reading: Option<usize>,
     runs: Vec<(usize, Option<usize>)>,
@@ -259,6 +261,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        let file = (doc.metadata.format == Format::Md).then_some(doc.content.as_str());
         Self {
             doc,
             marks: marks(doc.metadata.format),
@@ -271,7 +274,8 @@ impl<'a> Walker<'a> {
             pipes_are_table: false,
             code: None,
             last: usize::MAX,
-            comments: (doc.metadata.format == Format::Md).then(|| Comments::new(&doc.content)),
+            comments: file.map(Comments::new),
+            definitions: file.and_then(Definitions::of),
             reading: None,
             runs: Vec::new(),
         }
@@ -305,7 +309,11 @@ impl<'a> Walker<'a> {
     }
 
     fn spans(&self, text: &'a str) -> Vec<Span<'a>> {
-        inline::spans(text, self.marks)
+        spans(text, self.marks, self.definitions.as_ref())
+    }
+
+    fn cell(&self, text: Cow<'a, str>) -> Vec<Span<'a>> {
+        cell_spans(text, self.marks, self.definitions.as_ref())
     }
 
     /// How to read words that are no Markdown in any format.
@@ -423,6 +431,15 @@ impl<'a> Walker<'a> {
                 let mut at = block.start;
                 for line in text.split('\n') {
                     let end = at + line.len();
+                    if self
+                        .definitions
+                        .as_ref()
+                        .is_some_and(|known| known.hold(at))
+                    {
+                        self.close_paragraph();
+                        at = end + 1;
+                        continue;
+                    }
                     let trimmed = line.strip_suffix('\r').map_or(end, |l| at + l.len());
                     let shown = match &mut self.comments {
                         Some(comments) => comments.shown(at..trimmed),
@@ -630,7 +647,7 @@ impl<'a> Walker<'a> {
             self.pop_list();
         }
         let open = Some((number, start, end));
-        let (doc, marks) = (self.doc, self.marks);
+        let (doc, marks, definitions) = (self.doc, self.marks, self.definitions.as_ref());
         match self.lists.last_mut() {
             None => self.lists.push(Level {
                 indent,
@@ -640,7 +657,7 @@ impl<'a> Walker<'a> {
             }),
             // Deeper: a list inside the open entry.
             Some(level) if indent >= level.indent + 2 => {
-                close_entry(level, doc, marks);
+                close_entry(level, doc, marks, definitions);
                 self.lists.push(Level {
                     indent,
                     ordered,
@@ -649,7 +666,7 @@ impl<'a> Walker<'a> {
                 });
             }
             Some(level) if level.ordered == ordered => {
-                close_entry(level, doc, marks);
+                close_entry(level, doc, marks, definitions);
                 level.open = open;
             }
             // The other kind of list at this depth ends this one.
@@ -664,7 +681,7 @@ impl<'a> Walker<'a> {
         let Some(mut level) = self.lists.pop() else {
             return;
         };
-        close_entry(&mut level, self.doc, self.marks);
+        close_entry(&mut level, self.doc, self.marks, self.definitions.as_ref());
         let list = Item::List {
             ordered: level.ordered,
             entries: level.entries,
@@ -726,7 +743,7 @@ impl<'a> Walker<'a> {
                     colspan: 1,
                     address: None,
                     formula: None,
-                    spans: cell_spans(pipe_text(raw, self.marks), self.marks),
+                    spans: self.cell(pipe_text(raw, self.marks)),
                 })
                 .collect();
             rows.push(Row {
@@ -815,7 +832,7 @@ impl<'a> Walker<'a> {
                                 marks if marks.markdown() && block.reading.is_none() => {
                                     inline::cell(body)
                                 }
-                                marks => cell_spans(html_text(body, marks), marks),
+                                marks => self.cell(html_text(body, marks)),
                             };
                             cells.push((column, rowspan, colspan, spans));
                             column += colspan.max(1) - 1;
@@ -851,7 +868,7 @@ impl<'a> Walker<'a> {
                             }
                             let (rowspan, colspan) = merge.unwrap_or((1, 1));
                             reached = reached.max(column + colspan.max(1) - 1);
-                            let spans = cell_spans(pipe_text(field, self.marks), self.marks);
+                            let spans = self.cell(pipe_text(field, self.marks));
                             cells.push((column, rowspan, colspan, spans));
                         }
                     }
@@ -904,11 +921,23 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn close_entry<'a>(level: &mut Level<'a>, doc: &'a Document, marks: Marks) {
+fn spans<'a>(text: &'a str, marks: Marks, definitions: Option<&Definitions<'a>>) -> Vec<Span<'a>> {
+    match marks {
+        Marks::Person => inline::person(text, definitions),
+        marks => inline::spans(text, marks),
+    }
+}
+
+fn close_entry<'a>(
+    level: &mut Level<'a>,
+    doc: &'a Document,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) {
     if let Some((number, start, end)) = level.open.take() {
         level.entries.push(Entry {
             number,
-            spans: inline::spans(&doc.content[start..end], marks),
+            spans: spans(&doc.content[start..end], marks, definitions),
             lists: Vec::new(),
         });
     }
@@ -1061,17 +1090,25 @@ fn html_text(body: &str, marks: Marks) -> Cow<'_, str> {
 }
 
 /// The spans of a cell without what its writer escaped, borrowing its text where nothing was.
-fn cell_spans(text: Cow<'_, str>, marks: Marks) -> Vec<Span<'_>> {
-    fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
+fn cell_spans<'a>(
+    text: Cow<'a, str>,
+    marks: Marks,
+    definitions: Option<&Definitions<'a>>,
+) -> Vec<Span<'a>> {
+    fn cell<'t>(
+        text: &'t str,
+        marks: Marks,
+        definitions: Option<&Definitions<'t>>,
+    ) -> Vec<Span<'t>> {
         match marks {
-            Marks::Markdown | Marks::Person => inline::spans(text, marks),
+            Marks::Markdown | Marks::Person => spans(text, marks, definitions),
             Marks::Scripts | Marks::EscapedScripts => inline::scripted(text),
             Marks::None | Marks::Escapes => inline::spans(text, Marks::None),
         }
     }
     match text {
-        Cow::Borrowed(text) => spans(text, marks),
-        Cow::Owned(text) => inline::owned(spans(&text, marks)),
+        Cow::Borrowed(text) => cell(text, marks, definitions),
+        Cow::Owned(text) => inline::owned(cell(&text, marks, definitions)),
     }
 }
 
@@ -1318,7 +1355,7 @@ mod tests {
         for marks in [Marks::None, Marks::Escapes] {
             let text = pipe_text(r"C:\\\* <sup>2</sup>", marks);
             assert_eq!(
-                cell_spans(text, marks),
+                cell_spans(text, marks, None),
                 vec![Span::Text(r"C:\* <sup>2</sup>".into())]
             );
         }

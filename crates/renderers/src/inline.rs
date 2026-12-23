@@ -6,6 +6,7 @@
 //! character, so no word is lost. The closing marks are indexed once per text,
 //! so finding a closer is a binary search whatever the input. Stars, brackets and backticks pair by
 //! the rules of CommonMark.
+use crate::definitions::Definitions;
 use doctwill_core::{
     marks::flanks,
     scripts::{self, Script},
@@ -93,12 +94,16 @@ pub fn spans(text: &str, marks: Marks) -> Vec<Span<'_>> {
             }
         }
         Marks::Markdown => Parser::new(text).run(0, text.len(), 0),
-        Marks::Person => {
-            let mut parser = Parser::new(text);
-            parser.comments = true;
-            parser.run(0, text.len(), 0)
-        }
+        Marks::Person => person(text, None),
     }
+}
+
+/// The spans of a Markdown file. A link can take its address from somewhere else in the file.
+pub(crate) fn person<'a>(text: &'a str, definitions: Option<&Definitions<'a>>) -> Vec<Span<'a>> {
+    let mut parser = Parser::new(text);
+    parser.comments = true;
+    parser.definitions = definitions;
+    parser.run(0, text.len(), 0)
 }
 
 /// The spans of a cell in a row of HTML, as the readers write it. No reader of Markdown looks for marks
@@ -202,12 +207,13 @@ fn flat(spans: &[Span<'_>], out: &mut String) {
     }
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'd> {
     text: &'a str,
     /// Whether it is a [cell].
     cell: bool,
     /// Whether comments are hidden.
     comments: bool,
+    definitions: Option<&'d Definitions<'a>>,
     index: Option<Index<'a>>,
 }
 
@@ -279,7 +285,7 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn new(text: &'a str, cell: bool) -> Self {
+    fn new(text: &'a str, cell: bool, definitions: Option<&Definitions<'a>>) -> Self {
         let bytes = text.as_bytes();
         let mut index = Self::default();
         let mut i = 0;
@@ -303,7 +309,7 @@ impl<'a> Index<'a> {
                 _ => 1,
             };
         }
-        index.links = index.links(text, cell);
+        index.links = index.links(text, cell, definitions);
         index
     }
 
@@ -314,7 +320,12 @@ impl<'a> Index<'a> {
 
     /// The links and pictures by their first bracket. A bracket that closes belongs to the last one that
     /// is open, and no link has another one in its words.
-    fn links(&self, text: &'a str, cell: bool) -> Vec<Link<'a>> {
+    fn links(
+        &self,
+        text: &'a str,
+        cell: bool,
+        definitions: Option<&Definitions<'a>>,
+    ) -> Vec<Link<'a>> {
         let bytes = text.as_bytes();
         let mut links = Vec::new();
         let mut open = Vec::new();
@@ -342,7 +353,11 @@ impl<'a> Index<'a> {
                     let start = open.pop();
                     let start = start
                         .filter(|(open, picture)| *picture || last.is_none_or(|at| at < *open));
-                    match start.and_then(|start| Some((start, target(text, at, cell)?))) {
+                    let target = |open: usize| {
+                        let known = || definitions?.target(text, open, at);
+                        target(text, at, cell).or_else(known)
+                    };
+                    match start.and_then(|start| Some((start, target(start.0)?))) {
                         Some(((open, picture), (address, title, end))) => {
                             if !picture {
                                 last = Some(open);
@@ -386,65 +401,68 @@ fn target(text: &str, close: usize, cell: bool) -> Option<(&str, &str, usize)> {
         from + bytes[from..].iter().take_while(blank).count()
     };
     bytes.get(close + 1).filter(|b| **b == b'(')?;
-    let mut at = blanks(close + 2);
-    let address = if bytes.get(at) == Some(&b'<') {
+    let (address, after) = address(text, blanks(close + 2))?;
+    let behind = blanks(after);
+    let (title, at) = match bytes.get(behind) {
+        Some(b'"' | b'\'' | b'(') if behind > after => {
+            let (title, after) = title(text, behind)?;
+            (title, blanks(after))
+        }
+        _ => ("", behind),
+    };
+    // `f[i](x)` in a cell is no link.
+    let leads = || address.contains([':', '/', '#', '.']) && address.contains(char::is_alphabetic);
+    (bytes.get(at) == Some(&b')') && (!cell || leads())).then_some((address, title, at + 1))
+}
+
+/// The address at `at`, and where the text goes on behind it. It can be empty.
+pub(crate) fn address(text: &str, mut at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    if bytes.get(at) == Some(&b'<') {
         let from = at + 1;
         at = from;
         loop {
             at += match bytes.get(at)? {
-                b'>' => break,
+                b'>' => return Some((&text[from..at], at + 1)),
                 b'<' | b'\n' => return None,
                 b'\\' if escapes(bytes, at) => 2,
                 _ => 1,
             };
         }
-        at += 1;
-        &text[from..at - 1]
-    } else {
-        let from = at;
-        let mut depth = 0;
-        while let Some(b) = bytes.get(at) {
-            match b {
-                b'\\' if escapes(bytes, at) => at += 1,
-                // Readers take no more than 32 of them.
-                b'(' if depth == 32 => return None,
-                b'(' => depth += 1,
-                b')' if depth == 0 => break,
-                b')' => depth -= 1,
-                0..=b' ' | 127 => break,
-                _ => {}
-            }
-            at += 1;
-        }
-        if depth > 0 {
-            return None;
-        }
-        &text[from..at]
-    };
-    let behind = blanks(at);
-    let mut title = "";
-    if behind > at
-        && let Some(sign @ (b'"' | b'\'' | b'(')) = bytes.get(behind)
-    {
-        let from = behind + 1;
-        at = from;
-        loop {
-            at += match (sign, bytes.get(at)?) {
-                (b'(', b')') => break,
-                (b'(', b'(') => return None,
-                (b'"' | b'\'', b) if b == sign => break,
-                (_, b'\\') if escapes(bytes, at) => 2,
-                _ => 1,
-            };
-        }
-        title = &text[from..at];
-        at = blanks(at + 1);
-    } else {
-        at = behind;
     }
-    // `f[i](x)` in a cell is no link.
-    let leads = || address.contains([':', '/', '#', '.']) && address.contains(char::is_alphabetic);
-    (bytes.get(at) == Some(&b')') && (!cell || leads())).then_some((address, title, at + 1))
+    let (from, mut depth) = (at, 0);
+    while let Some(b) = bytes.get(at) {
+        match b {
+            b'\\' if escapes(bytes, at) => at += 1,
+            // Readers take no more than 32 of them.
+            b'(' if depth == 32 => return None,
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            0..=b' ' | 127 => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    (depth == 0).then_some((&text[from..at], at))
+}
+
+/// The words of the title at `at`, and where the text goes on behind it.
+pub(crate) fn title(text: &str, at: usize) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    let sign = bytes.get(at).filter(|b| b"\"'(".contains(b))?;
+    let from = at + 1;
+    let mut at = from;
+    loop {
+        at += match (sign, bytes.get(at)?) {
+            (b'(', b')') => break,
+            (b'(', b'(') => return None,
+            (b'"' | b'\'', b) if b == sign => break,
+            (_, b'\\') if escapes(bytes, at) => 2,
+            _ => 1,
+        };
+    }
+    Some((&text[from..at], at + 1))
 }
 
 /// The first position in a sorted list at or after `from`.
@@ -452,19 +470,21 @@ fn first(list: &[usize], from: usize) -> Option<usize> {
     list.get(list.partition_point(|&p| p < from)).copied()
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn new(text: &'a str) -> Self {
         Self {
             text,
             cell: false,
             comments: false,
+            definitions: None,
             index: None,
         }
     }
 
     fn index(&mut self) -> &Index<'a> {
-        let (text, cell) = (self.text, self.cell);
-        self.index.get_or_insert_with(|| Index::new(text, cell))
+        let (text, cell, definitions) = (self.text, self.cell, self.definitions);
+        self.index
+            .get_or_insert_with(|| Index::new(text, cell, definitions))
     }
 
     fn run(&mut self, start: usize, end: usize, depth: usize) -> Vec<Span<'a>> {
