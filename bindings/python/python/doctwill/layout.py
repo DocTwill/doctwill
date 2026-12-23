@@ -328,6 +328,7 @@ class DocumentGraph:
                     chunks.append(chunk)
 
         from . import _records
+        from ._chart_parts import cut as cut_chart
         from ._units import UNIT
 
         # The heading path of each parent, as far as it fits: the blocks of a section share it.
@@ -503,6 +504,11 @@ class DocumentGraph:
             text = b.line
             if text != b.text:
                 self._headings.add(text.split("\n", 1)[0])
+            if b.kind == "chart" and measure(f"{heading}\n{text}") > max_size:
+                flush()
+                for part in cut_chart(text, heading, max_size, measure):
+                    chunks.append(LayoutChunk(part, [b.id], [b.source], b.parent, len(chunks)))
+                continue
             # Keep merged ranges whole even where they span many visual rows.
             rows = text.splitlines() if b.kind == "table" else ()
             if b.kind == "table":
@@ -874,7 +880,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     from doctwill import Loader
     from doctwill import UnsupportedFormatError as NativeUnsupported
 
-    from ._slide_blocks import aside
+    from ._slide_blocks import aside, whole_charts
     from .structure import Lines, is_entry
 
     try:
@@ -888,7 +894,7 @@ def _native_graph(graph, path, ocr, native=None, notes=()):
     # A table is known by the block that it begins with.
     records = {table["start_block"]: n for n, table in enumerate(graph._tables)}
     table_ids = {}
-    blocks = doc._compat_blocks(plain=True)
+    blocks = whole_charts(doc._compat_blocks(plain=True), meta)
     if away := aside(meta):
         blocks = [block for block in blocks if block[0] not in away]
     fields = _field_runs(blocks)

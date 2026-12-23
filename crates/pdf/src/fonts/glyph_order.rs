@@ -148,6 +148,9 @@ pub(super) struct GlyphOrder {
     blank: Option<u16>,
     /// Whether the CIDs are the numbers of the characters in Unicode.
     is_unicode: bool,
+    /// Whether the file itself tells most of the letters. Then the order only
+    /// fills the gaps.
+    is_told: bool,
 }
 
 impl GlyphOrder {
@@ -159,6 +162,8 @@ impl GlyphOrder {
         if glyphs.len() < LEAST {
             return None;
         }
+        let told = glyphs.iter().filter(|glyph| glyph.known.is_some()).count();
+        let is_told = 2 * told > glyphs.len();
         let run = cyrillic_run::find(&glyphs);
         for glyph in &mut glyphs {
             let read = || run.as_ref()?.text.get(&glyph.key).copied();
@@ -173,6 +178,7 @@ impl GlyphOrder {
                 text,
                 blank: None,
                 is_unicode: false,
+                is_told,
             });
         };
         let latin: HashMap<u16, char> = best.text.iter().copied().collect();
@@ -210,6 +216,7 @@ impl GlyphOrder {
             text,
             blank,
             is_unicode: is_code && are_unicode(&glyphs),
+            is_told,
         })
     }
 }
@@ -298,6 +305,12 @@ impl FontInfo {
             c.filter(|_| order.is_unicode)
         })?;
         Some(expand_ligature_char(c).map_or_else(|| c.to_string(), str::to_owned))
+    }
+
+    /// Whether the letters are known by the order of the glyphs alone.
+    pub(super) fn is_read_by_order(&self) -> bool {
+        let order = self.glyph_order.get().and_then(Option::as_ref);
+        order.is_some_and(|order| !order.is_told)
     }
 
     /// The character that the file itself tells for a CID or a byte.
