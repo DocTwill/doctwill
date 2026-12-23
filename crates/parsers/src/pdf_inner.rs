@@ -258,7 +258,7 @@ impl<'a, 'b> Drawn<'a, 'b> {
             return None;
         }
         let groups = paint::groups(pieces);
-        if paint::layered(&groups) || columns::stacked(&groups) {
+        if paint::layered(&groups) || columns::stacked(&groups, false) {
             return None;
         }
         let mut out: Vec<Row> = Vec::new();
