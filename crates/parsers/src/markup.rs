@@ -282,8 +282,10 @@ impl Words<'_> {
     }
 
     /// Makes a link of what was written from `begin` on. Only the first line of it is one, as no link
-    /// reaches over the end of a line. An address says nothing beside itself.
-    fn link(&mut self, begin: usize, address: &str) {
+    /// reaches over the end of a line. An address says nothing beside itself. Programs cut a link in
+    /// pieces: words right behind a link to the same address belong to it, on a web page only where a
+    /// word goes on there ([`elements::goes_on`]).
+    fn link(&mut self, begin: usize, address: &str, web: bool) {
         let text = &self.text[begin..];
         let start = begin + text.len() - text.trim_start().len();
         let label = self.text[start..].lines().next().unwrap_or_default();
@@ -294,9 +296,13 @@ impl Words<'_> {
             return;
         }
         let end = start + label.len();
+        let next = label.chars().next();
         self.text
             .insert_str(end, &marks::own(&format!("]({address})")));
-        self.text.insert_str(start, &marks::own("["));
+        let more = |words: &str| !web || elements::goes_on(words.chars().next_back(), next);
+        if start > begin || !marks::rejoin(&mut self.text, begin, address, more) {
+            self.text.insert_str(start, &marks::own("["));
+        }
     }
 
     /// The text with the marks of [`scripts`] around what is raised and lowered in it.

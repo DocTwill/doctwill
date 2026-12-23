@@ -391,8 +391,14 @@ pub(super) fn linked(el: &Element, body: String) -> Option<HandlerResult> {
     }
     let begin = body.len() - body.trim_start().len() + begin;
     let (before, after) = (&body[..begin], &body[begin + label.len()..]);
+    let more = |last: Dom| cut(&last, el.node);
+    let open = if el.node.prev_sibling().is_some_and(more) { "" } else { "[" };
+    let more = |next: Dom| cut(el.node, &next);
+    if el.node.next_sibling().is_some_and(more) {
+        return Some(format!("{before}{open}{label}").into());
+    }
     let url = guarded(&url);
-    Some(format!("{before}[{label}]({url}{title}){after}").into())
+    Some(format!("{before}{open}{label}]({url}{title}){after}").into())
 }
 
 /// The same for a link in the cell of a table, whose words were written from `begin` on. A place in the
@@ -407,7 +413,47 @@ pub(super) fn addressed(node: &Dom, words: &mut Words, begin: usize) {
     {
         words.text.push_str(&label);
     }
-    words.link(begin, &url);
+    words.link(begin, &url, true);
+}
+
+/// Whether a word goes on from one letter to the next. A capital behind a small letter begins a word: two
+/// links to one address can also be a title and the line below it, which only a style parts.
+pub(super) fn goes_on(before: Option<char>, after: Option<char>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    before.is_alphabetic() && after.is_lowercase() || before.is_uppercase() && after.is_uppercase()
+}
+
+/// Whether a link stops in the middle of a word and the one behind it goes on. Editors and programs that
+/// mark some letters leave one link as two.
+fn cut(one: &Dom, two: &Dom) -> bool {
+    let leads = |node: &Dom| {
+        let href = node.attr("href").filter(|_| node.tag_name() == Some("a"));
+        href.and_then(|href| target(&href))
+    };
+    let Some(address) = leads(one).filter(|address| leads(two).as_ref() == Some(address)) else {
+        return false;
+    };
+    let (before, after) = (said(one), said(two));
+    goes_on(before.chars().next_back(), after.chars().next())
+        && ![&before, &after].contains(&&address)
+        && attribute(one, "title") == attribute(two, "title")
+        && worded(one)
+        && worded(two)
+}
+
+/// The text of an element as the file has it
+fn said(node: &Dom) -> String {
+    let mut text = String::new();
+    let mut nodes = vec![node.clone()];
+    while let Some(node) = nodes.pop() {
+        if let Some(words) = node.text() {
+            text.push_str(&words);
+        }
+        nodes.extend(std::iter::successors(node.last_child(), Dom::prev_sibling));
+    }
+    text
 }
 
 /// The title of a link or picture, if it adds to what is written there.

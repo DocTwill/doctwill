@@ -750,6 +750,12 @@ fn breaks(text: &str) -> String {
     text.replace('\n', &marks::own("  \n"))
 }
 
+/// Whether an element belongs to the text, as the link of some words and not that of a drawing does.
+fn of_text(node: Element<'_>) -> bool {
+    let name = node.tag_name();
+    name.namespace().is_none_or(|n| n.contains("text"))
+}
+
 fn push_link(out: &mut String, label: &str, target: &str) {
     let shown = label.trim();
     if shown.is_empty() || shown.contains('\n') || shown_is_target(shown, target) {
@@ -1246,13 +1252,18 @@ impl<'a> Styles<'a> {
                     self.inline(child, line, aside, depth + 1, false)?;
                     line.push(')', 1);
                 }
-                "a" if links
-                    && child
-                        .tag_name()
-                        .namespace()
-                        .is_none_or(|n| n.contains("text")) =>
-                {
+                "a" if links && of_text(child) => {
+                    // Programs cut a link in pieces, also in the middle of a word.
+                    let leads = |node: Element<'a>| {
+                        let link = node.is_element() && tag(node) == "a" && of_text(node);
+                        let href = attr(node, "href").filter(|_| link && !self.gone(node));
+                        href.and_then(link_target)
+                    };
                     if let Some(target) = attr(child, "href").and_then(link_target) {
+                        let same = |node: &Element<'a>| leads(*node).as_ref() == Some(&target);
+                        if child.prev_sibling().is_some_and(|last| same(&last)) {
+                            continue;
+                        }
                         let mut inner = Line {
                             open: line.open,
                             concealing: line.concealing,
@@ -1261,7 +1272,10 @@ impl<'a> Styles<'a> {
                             face: line.face,
                             ..Line::default()
                         };
-                        self.inline(child, &mut inner, aside, depth + 1, false)?;
+                        let pieces = std::iter::successors(Some(child), |node| node.next_sibling());
+                        for piece in pieces.take_while(same) {
+                            self.inline(piece, &mut inner, aside, depth + 1, false)?;
+                        }
                         // The marks of its text stand inside the link.
                         inner.turn(None);
                         line.turn(None);
