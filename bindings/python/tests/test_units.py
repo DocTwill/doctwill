@@ -797,6 +797,36 @@ def test_the_units_cover_a_table_header_that_the_scope_layer_would_repeat():
     assert all(i in covered for i, c in enumerate(text) if not c.isspace())
 
 
+def test_units_with_the_same_search_text_are_one_only_where_they_give_the_same_text(tmp_path):
+    # The search text of a formula leaves its addresses out, so that the sums of two days read alike.
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    columns = ["Calls taken", "Calls missed", "Talking time", "Time after the call"]
+    columns += ["Waiting time", "Breaks", "Training", "Total time"]
+    sheet.append(["From", *(name for column in columns * 6 for name in (column, "Remark"))])
+    for hour in range(20):
+        sheet.append(
+            [f"{7 + hour // 2}:{hour % 2 * 3}0", *((hour + k) % 23 if k % 2 else None for k in range(1, 97))]
+        )
+    letters = [cell.column_letter for cell in sheet[1][1::2]]
+    sums = [f"{letter}22: =SUM({letter}2:{letter}21)" for letter in letters]
+    sheet.append(["Sum", *(cell for line in sums for cell in (line.split(": ")[1], None))])
+    book.save(tmp_path / "week.xlsx")
+    (found,) = doctwill.ingest(tmp_path / "week.xlsx")
+    assert len(sums) == 48 and all(any(line in chunk["text"] for chunk in found.chunks) for line in sums)
+    given = [unit["excerpt"] for chunk in found.chunks for unit in chunk.units]
+    assert [line for line in sums if not any(line in excerpt for excerpt in given)] == []
+
+
+def test_a_stretch_that_stands_twice_in_its_passage_is_one_unit():
+    packet = _packet("Pumps", [_sentence(1, 60), _sentence(2, 60), _sentence(1, 60)])
+    assert len(units(packet)) == 3
+    stretches = [packet["text"][slice(*unit["span"])] for unit in ChunkPacket(packet).units]
+    assert stretches == [f"Pumps\n{_sentence(1, 60)}", _sentence(2, 60)]
+
+
 def test_one_long_line_is_cut_between_words_into_units_that_fit():
     line = " ".join(f"word{i}" for i in range(4000))
     packet = {"kind": "text", "text": line, "evidence": [{"id": "g1"}]}
@@ -1183,6 +1213,18 @@ def test_rows_are_also_cut_where_only_the_names_are_too_long_for_a_unit():
             for told in (unit["text"], unit["excerpt"]):
                 assert towns[value[0]] in told and f"Reading {int(value[1:])} of the main valve" in told, unit
     assert len(seen) == 240
+
+
+@pytest.mark.parametrize("words", range(4, 40, 3))
+def test_the_rows_below_long_column_names_all_stand_in_a_unit(words):
+    # Names that fill a unit leave no room for the rule line below them, and the next unit begins with it.
+    names = " | ".join(["Goods", *(f"{2015 + k} " + " ".join(["tonnes"] * words) for k in range(9))])
+    rows = [f"| Cargo {k} | " + " | ".join(str(k * 7 + n) for n in range(9)) + " |" for k in range(12)]
+    packet = _packet("Harbour", ["\n".join([f"| {names} |", "|" + " --- |" * 10, *rows])], kind="table")
+    found = ChunkPacket(packet).units
+    for row in rows:
+        assert sum(row in packet["text"][slice(*unit["span"])] for unit in found) == 1
+        assert any(row in unit["excerpt"] for unit in found)
 
 
 @pytest.mark.parametrize(
