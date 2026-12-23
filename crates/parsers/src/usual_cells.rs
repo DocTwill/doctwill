@@ -24,7 +24,7 @@ use quick_xml::{
 use std::{
     borrow::Cow,
     cell::{self, OnceCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::{self, BufRead, BufReader, Cursor, Read},
 };
 use zip::{CompressionMethod, ZipArchive};
@@ -37,10 +37,11 @@ const STRINGS: &str = "xl/sharedStrings.xml";
 /// Cells that take fewer bytes are left to calamine: to open the package costs more than they do.
 const WORTH: usize = 16 << 10;
 /// Cells that take more bytes than this are read on several threads, up to so many others, in pieces
-/// of this size.
+/// of this size. A cell seldom takes fewer bytes than these.
 const MANY: usize = 512 << 10;
 const OTHERS: usize = 3;
-const PIECE: usize = 128 << 10;
+const PIECE: usize = 64 << 10;
+const LEAST: usize = 16;
 /// Calamine keeps the shared texts as well. A larger table, or one so many times larger than the cells
 /// that use it, is not worth to be kept twice.
 const TEXTS: u64 = 64 << 20;
@@ -175,25 +176,24 @@ impl<'a, 'b> Source<'a, 'b> {
             Some(own) if own.many && threads::free(OTHERS) > 0 => {
                 let (table, prefix) = (own.table, own.prefix);
                 let mut pieces = Pieces::new(own.input, own.size, prefix, PIECE);
-                let work =
-                    |piece: &mut Vec<u8>| lexed(piece, prefix, |cell, at| take(cell, table, at));
                 threads::flow(
                     OTHERS,
+                    || Piece::new(PIECE),
                     |piece| pieces.next(piece),
-                    work,
+                    |piece| piece.lex(prefix, |cell, at| take(cell, table, at)),
                     |next| {
-                        let (mut cells, mut whole) = (Vec::new().into_iter(), false);
+                        let mut piece = Piece::new(0);
                         read(&mut || {
                             loop {
-                                if let Some(cell) = cells.next() {
+                                if let Some(cell) = piece.found.pop_front() {
                                     return Ok(Some(cell));
                                 }
-                                match next() {
-                                    Some(Some((found, end))) => {
-                                        (cells, whole) = (found.into_iter(), end)
-                                    }
-                                    None if whole => return Ok(None),
-                                    _ => return Err(gives_up()),
+                                let before = piece.end;
+                                match (next(&mut piece), piece.end, before) {
+                                    (true, End::Other, _) => return Err(gives_up()),
+                                    (true, ..) => (),
+                                    (false, _, End::Seen) => return Ok(None),
+                                    (false, ..) => return Err(gives_up()),
                                 }
                             }
                         })
@@ -458,6 +458,62 @@ impl<'a> OneByOne<'a> {
     }
 }
 
+/// A piece of the text of the cells, and what was made of its cells.
+struct Piece<T> {
+    text: Vec<u8>,
+    found: VecDeque<T>,
+    end: End,
+}
+
+/// Whether the end of all cells is in a piece, or something that is no usual cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum End {
+    Open,
+    Seen,
+    Other,
+}
+
+impl<T> Piece<T> {
+    /// It has room for a text of this size, with some bytes that the one before it leaves, and for its
+    /// cells.
+    fn new(size: usize) -> Self {
+        Self {
+            text: Vec::with_capacity(size + size / 8),
+            found: VecDeque::with_capacity(size / LEAST),
+            end: End::Open,
+        }
+    }
+
+    /// Finds what `take` makes of the cells in the text.
+    fn lex(&mut self, prefix: &[u8], take: impl Fn(&Cell<'_>, (u32, u32)) -> Option<T>) {
+        self.found.clear();
+        let mut text = &self.text[..];
+        self.end = loop {
+            if let Ok(cell) = usual::cell(text, prefix) {
+                let Some(found) = cell.place.and_then(|at| take(&cell, at)) else {
+                    break End::Other;
+                };
+                self.found.push_back(found);
+                text = &text[cell.size..];
+            } else if let Ok((tag, size)) = usual::between(text, prefix) {
+                if tag == Tag::End {
+                    break End::Seen;
+                }
+                text = &text[size..];
+            } else {
+                let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+                break match text.iter().all(blank) {
+                    true => End::Open,
+                    false => End::Other,
+                };
+            }
+        };
+        if self.end == End::Other {
+            self.found.clear();
+        }
+    }
+}
+
 /// The text of the cells in pieces. Each ends where a cell or a row begins.
 struct Pieces<R> {
     input: R,
@@ -483,7 +539,8 @@ impl<R: Read> Pieces<R> {
 
     /// Puts the next piece in the place of another one. Whether there was one. Where the part ends
     /// too early, the piece with the end of the cells is missing.
-    fn next(&mut self, piece: &mut Vec<u8>) -> bool {
+    fn next<T>(&mut self, piece: &mut Piece<T>) -> bool {
+        let piece = &mut piece.text;
         piece.clear();
         piece.append(&mut self.kept);
         let (from, more) = (piece.len(), self.left.min(self.size));
@@ -502,30 +559,6 @@ impl<R: Read> Pieces<R> {
             }
         }
         !piece.is_empty()
-    }
-}
-
-/// What `take` makes of the cells of a piece, and whether their end is in it. Nothing if it has
-/// something else in it.
-fn lexed<T>(
-    mut piece: &[u8],
-    prefix: &[u8],
-    take: impl Fn(&Cell<'_>, (u32, u32)) -> Option<T>,
-) -> Option<(Vec<T>, bool)> {
-    let mut found = Vec::with_capacity(piece.len() / 32);
-    loop {
-        if let Ok(cell) = usual::cell(piece, prefix) {
-            found.push(take(&cell, cell.place?)?);
-            piece = &piece[cell.size..];
-        } else if let Ok((tag, size)) = usual::between(piece, prefix) {
-            if tag == Tag::End {
-                return Some((found, true));
-            }
-            piece = &piece[size..];
-        } else {
-            let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
-            return piece.iter().all(blank).then_some((found, false));
-        }
     }
 }
 
@@ -1104,14 +1137,17 @@ mod tests {
             let read = |size: usize, bytes: &[u8]| {
                 let behind = [bytes, b"<c r=\"A1\"/> behind the end"].concat();
                 let mut pieces = Pieces::new(&behind[..], bytes.len(), prefix.as_bytes(), size);
-                let (mut piece, mut all, mut whole) = (Vec::new(), Vec::new(), false);
+                let (mut piece, mut all) = (Piece::new(size), Vec::new());
                 while pieces.next(&mut piece) {
-                    assert!(piece.len() <= size.max(120) * 2, "{size}: {}", piece.len());
-                    let (found, end) = lexed(&piece, prefix.as_bytes(), take)?;
-                    all.extend(found);
-                    whole = end;
+                    let len = piece.text.len();
+                    assert!(len <= size.max(120) * 2, "{size}: {len}");
+                    piece.lex(prefix.as_bytes(), take);
+                    if piece.end == End::Other {
+                        return None;
+                    }
+                    all.extend(piece.found.drain(..));
                 }
-                whole.then_some(all)
+                (piece.end == End::Seen).then_some(all)
             };
             let all = read(1 << 20, text.as_bytes()).unwrap();
             assert!(all.len() > 100, "{}", all.len());
@@ -1124,7 +1160,7 @@ mod tests {
                 assert_eq!(read(200, bytes), None, "{}", bytes.len());
             }
             let mut early = Pieces::new(&text.as_bytes()[..500], text.len(), b"", 400);
-            let mut piece = Vec::new();
+            let mut piece = Piece::<()>::new(0);
             assert!(early.next(&mut piece) && !early.next(&mut piece) && !early.next(&mut piece));
         }
     }
