@@ -1266,6 +1266,7 @@ impl MarkdownOutputConverter {
         at: usize,
         body: f32,
         own: impl Fn(&str, &TextSpan) -> bool,
+        in_row: impl Fn(usize) -> bool,
     ) -> Option<u8> {
         let span = &spans[at].span;
         let (run, line) = match sections::beside(spans, at) {
@@ -1283,6 +1284,9 @@ impl MarkdownOutputConverter {
         if let Some(level) = self.heading_level_ratio(run, &line, body) {
             // Bold words before others in the letters of the text are a label.
             if lists::beside_bold(spans, at).is_some_and(|words| own(&words.text, words)) {
+                return None;
+            }
+            if by_outline(run, body) && in_row(at) {
                 return None;
             }
             // The number of a section tells a title in any letters, unless a sentence follows.
@@ -1665,6 +1669,11 @@ impl MarkdownOutputConverter {
             let sizes = sizes.get_or_init(|| Sizes::of(&sorted, &places));
             sizes.of_the_text(line, run)
         };
+        let bold_rows = std::cell::OnceCell::new();
+        let in_row = |run: usize| {
+            let rows = bold_rows.get_or_init(|| sections::bold_rows(&sorted));
+            rows.contains(&run)
+        };
 
         for (idx, span) in sorted.iter().enumerate() {
             // The first run of a line can be left out below.
@@ -1703,7 +1712,8 @@ impl MarkdownOutputConverter {
                     nothing =
                         named && sections::heads_nothing(&words(&sorted, &places, runs.clone()));
                     let amid = place.amid && current_heading_level.is_none();
-                    let found = (!item && !amid && !items.contains(idx))
+                    let row = by_outline(&span.span, body) && in_row(idx);
+                    let found = (!item && !amid && !row && !items.contains(idx))
                         .then(|| self.title_of_lines(&sorted, &places, runs, body, own))
                         .flatten();
                     untitled = item || found.as_ref().is_some_and(|(_, level)| level.is_none());
@@ -2049,7 +2059,7 @@ impl MarkdownOutputConverter {
                 Some(StructRole::Heading(level)) if !within => Some(level.clamp(1, 6)),
                 _ if title.is_some() && (within || !span.span.text.trim().is_empty()) => title,
                 _ if config.output.detect_headings && !running && !items.contains(idx) => {
-                    self.printed_level(&sorted, idx, base_font_size, own)
+                    self.printed_level(&sorted, idx, base_font_size, own, in_row)
                 }
                 _ => None,
             };
@@ -4320,6 +4330,11 @@ impl<'a> Sizes<'a> {
         let apart = other || capitals && 2 * alike.small > alike.all;
         2 * alike.all > all && several && more && !apart
     }
+}
+
+/// Whether only the outline of its letters can make a run a title, neither its font nor its size.
+fn by_outline(run: &TextSpan, body: f32) -> bool {
+    run.font_weight == FontWeight::OUTLINED && run.font_size < 1.2 * body
 }
 
 /// The letters of the paragraphs that are smaller than `size`.
