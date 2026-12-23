@@ -14,47 +14,51 @@ GRID = "left right top bottom"
 @pytest.fixture(params=["xlsx", "xls", "ods"])
 def workbook(request, tmp_path):
     """Writes a workbook with some rows. Each column says on which sides its cells have lines, also
-    the empty ones. One such word holds for all columns."""
+    the empty ones. One such word holds for all columns. `bold` are the rows in bold type, counted from 1."""
 
-    def write(rows, *sides):
+    def write(rows, *sides, bold=()):
         path = tmp_path / f"site.{request.param}"
         width = max(map(len, rows))
         rows = [[*row, *[None] * (width - len(row))] for row in rows]
         sides = [side.split() for side in sides or [""]]
         sides *= width // len(sides)
-        {"xlsx": xlsx, "xls": xls, "ods": ods}[request.param](path, rows, sides)
+        {"xlsx": xlsx, "xls": xls, "ods": ods}[request.param](path, rows, sides, bold)
         return path
 
     return write
 
 
-def xlsx(path, rows, sides):
+def xlsx(path, rows, sides, bold):
     writer = pytest.importorskip("xlsxwriter")
     with writer.Workbook(path) as book:
-        sheet, looks = book.add_worksheet("Site"), [book.add_format(dict.fromkeys(side, 1)) for side in sides]
+        sheet = book.add_worksheet("Site")
+        looks = [
+            [book.add_format({"bold": heavy, **dict.fromkeys(side, 1)}) for side in sides] for heavy in (0, 1)
+        ]
         for at, row in enumerate(rows):
-            for column, (value, look) in enumerate(zip(row, looks, strict=True)):
+            for column, (value, look) in enumerate(zip(row, looks[at + 1 in bold], strict=True)):
                 if value is None:
                     sheet.write_blank(at, column, None, look)
                 else:
                     sheet.write(at, column, value, look)
 
 
-def xls(path, rows, sides):
+def xls(path, rows, sides, bold):
     writer = pytest.importorskip("xlwt")
     book = writer.Workbook()
     sheet = book.add_sheet("Site")
     lines = [", ".join(f"{line} thin" for line in side) for side in sides]
-    looks = [writer.easyxf(f"borders: {line}" if line else "") for line in lines]
+    fonts = ["", "font: bold on; "]
+    looks = [[writer.easyxf(font + (f"borders: {line}" if line else "")) for line in lines] for font in fonts]
     for at, row in enumerate(rows):
-        for column, (value, look) in enumerate(zip(row, looks, strict=True)):
+        for column, (value, look) in enumerate(zip(row, looks[at + 1 in bold], strict=True)):
             sheet.write(at, column, value, look)
     book.save(str(path))
 
 
-def ods(path, rows, sides):
-    def cell(column, value):
-        look = f'<table:table-cell table:style-name="look{column}"'
+def ods(path, rows, sides, bold):
+    def cell(column, value, heavy):
+        look = f'<table:table-cell table:style-name="look{column}{"b" * heavy}"'
         if value is None:
             return look + "/>"
         number = (
@@ -65,8 +69,9 @@ def ods(path, rows, sides):
     looks = ""
     for column, side in enumerate(sides):
         lines = "".join(f' fo:border-{line}="0.06pt solid #000000"' for line in side)
-        looks += f'<style:style style:name="look{column}" style:family="table-cell">'
-        looks += f"<style:table-cell-properties{lines}/></style:style>"
+        for end, font in ("", ""), ("b", '<style:text-properties fo:font-weight="bold"/>'):
+            looks += f'<style:style style:name="look{column}{end}" style:family="table-cell">'
+            looks += f"<style:table-cell-properties{lines}/>{font}</style:style>"
     names = {
         "office": "office",
         "table": "table",
@@ -77,7 +82,10 @@ def ods(path, rows, sides):
     spaces = "".join(
         f' xmlns:{key}="urn:oasis:names:tc:opendocument:xmlns:{name}:1.0"' for key, name in names.items()
     )
-    rows = ["".join(cell(column, value) for column, value in enumerate(row)) for row in rows]
+    rows = [
+        "".join(cell(column, value, at in bold) for column, value in enumerate(row))
+        for at, row in enumerate(rows, 1)
+    ]
     body = "".join(f"<table:table-row>{row}</table:table-row>" for row in rows)
     with zipfile.ZipFile(path, "w") as package:
         package.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
@@ -185,3 +193,44 @@ def test_a_framed_row_parts_no_header(workbook):
     path = workbook([outer, [], inner, [], *ABOVE, *BELOW], GRID)
     assert tables(path) == ["A1:D8"]
     assert name_of(path, "1000.5") == "Cost / EUR"
+
+
+@pytest.mark.parametrize("empty", [1, 2, 4])
+@pytest.mark.parametrize("people", [1, 5, 9])
+@pytest.mark.parametrize("bold", [False, True])
+def test_a_table_of_words_does_not_name_the_values_of_the_next_one(workbook, empty, people, bold):
+    # All of the first table are words, and so are names. They are more than one row.
+    above = [["Name", "Role", "Town", "Phone"]]
+    above += [[f"person {n}", f"role {n}", f"town {n}", f"phone {n}"] for n in range(people)]
+    below = [
+        ["Room", "Floor", "Height", "Width"],
+        ["Kitchen", "ground", 2.4, 3.6],
+        ["Bath", "first", 2.3, 1.9],
+    ]
+    first = people + empty + 2
+    path = workbook([*above, *[[]] * empty, *below], GRID, bold={1, first} if bold else ())
+    assert tables(path) == [f"A1:D{people + 1}", f"A{first}:D{first + 2}"]
+    assert name_of(path, "3.6") == "Width" and name_of(path, "ground") == "Floor"
+
+
+def test_a_bold_row_names_a_table_of_words_behind_another_one(workbook):
+    people = [["Name", "Role"], ["Ann", "cook"], ["Bob", "driver"], ["Cid", "nurse"]]
+    path = workbook([*people, [], ["Item", "Shelf"], ["rope", "left"], ["saw", "right"]], GRID, bold={1, 6})
+    assert tables(path) == ["A1:B4", "A6:B8"]
+    assert name_of(path, "right") == "Shelf"
+
+
+@pytest.mark.parametrize("bold", [False, True])
+def test_names_that_end_with_a_colon_begin_a_table_of_their_own(workbook, bold):
+    # No value stands beside these labels.
+    names = ["Room:", "Floor:", "Height:", "Width:"]
+    below = [names, ["Kitchen", "ground", 2.4, 3.6], ["Bath", "first", 2.3, 1.9], ["Hall", "first", 2.5, 1.4]]
+    path = workbook([NAMES, *ABOVE, [], *below], GRID, bold={1, 5} if bold else ())
+    assert tables(path) == ["A1:D3", "A5:D8"]
+    assert name_of(path, "2.4") == "Height:"
+
+
+def test_bold_names_with_empty_cells_between_them_begin_a_table_of_their_own(workbook):
+    below = [["Room", None, "Height"], ["Kitchen", "ground", 2.4, 3.6], ["Bath", "first", 2.3, 1.9]]
+    path = workbook([NAMES, *ABOVE, [], *below], GRID, bold={1, 5})
+    assert tables(path) == ["A1:D3", "A5:D7"]
