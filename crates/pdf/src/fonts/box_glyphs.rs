@@ -366,7 +366,8 @@ impl FontInfo {
         let found = (can_be_box && self.subtype != "Type3")
             .then(drawn)
             .flatten();
-        let is_key = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}' | '¡'..='¿');
+        // The keys of fonts for signs. Other private numbers are those of icons, and nobody misses one.
+        let is_key = |c: char| matches!(c, '\u{f000}'..='\u{f0ff}' | '¡'..='¿');
         match found {
             Some(Drawn::Box(own)) => Some(own.to_string()),
             Some(Drawn::Unknown) => text.filter(|text| !text.starts_with(is_key)),
