@@ -25,7 +25,7 @@ pub(crate) fn scan_area(width: u32, height: u32) -> Result<usize> {
     Ok(area as usize)
 }
 mod paint;
-pub(crate) use paint::{fax_rows, soft_mask};
+pub(crate) use paint::{colours, fax_rows, soft_mask};
 
 /// A PDF image with metadata and pixel data.
 ///
