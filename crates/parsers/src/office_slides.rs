@@ -24,6 +24,7 @@ use quick_xml::{
 };
 use roxmltree::Node;
 use std::{
+    cmp::Reverse,
     collections::HashMap,
     io::{BufRead, BufReader, Read},
     ops::Range,
@@ -82,7 +83,7 @@ pub(super) fn arrange(
     media: &mut crate::media_files::Inventory,
     limits: &doctwill_core::Limits,
 ) -> Result<Arranged> {
-    let (mut names, mut size) = (Vec::new(), 0_u64);
+    let (mut names, mut sizes) = (Vec::new(), Vec::new());
     for at in 0..package.len() {
         let Ok(part) = package.by_index_data(at) else {
             continue;
@@ -93,25 +94,44 @@ pub(super) fn arrange(
                 || name.starts_with("ppt/diagrams/")
                 || name.starts_with("ppt/notesSlides/"))
         {
-            size = size.saturating_add(part.size());
+            sizes.push(part.size());
             names.push(name.into_owned());
         }
     }
     let numbers = OnceLock::new();
     let zip = &package.zip;
-    let ask = |shared: &Shared, threads: usize| {
+    let ask = |shared: &Shared, threads: usize, order: &[usize]| {
         let hand = || (Package::new(zip.clone()), Scene::new(shared));
-        threads::each(names.len(), threads, hand, |(package, scene), at| {
-            let mut done = one(names[at].clone(), package, scene, &numbers, limits)?;
-            done.pictures = scene.pictures.remove(&names[at]).unwrap_or_default();
+        threads::each(order.len(), threads, hand, |(package, scene), at| {
+            let name = &names[order[at]];
+            let mut done = one(name.clone(), package, scene, &numbers, limits)?;
+            done.pictures = scene.pictures.remove(name).unwrap_or_default();
             Ok::<_, Error>((done, package.broken, package.transcode))
         })
     };
     let shared = Shared::new(*limits);
+    let size = sizes.iter().copied().fold(0, u64::saturating_add);
     let threads = usize::try_from(size / EACH).unwrap_or(usize::MAX);
-    let mut done = ask(&shared, threads);
-    if let Some(shared) = shared.again().filter(|_| threads > 0) {
-        done = ask(&shared, 0);
+    // Nobody waits at the end for a long slide if those come first.
+    let plain: Vec<_> = (0..names.len()).collect();
+    let mut order = plain.clone();
+    if threads > 0 {
+        order.sort_by_key(|&at| Reverse(sizes[at]));
+    }
+    let mut done = ask(&shared, threads, &order);
+    if let Ok(done) = &mut done {
+        let mut places: Vec<_> = order.iter().zip(done.drain(..)).collect();
+        places.sort_unstable_by_key(|(at, _)| **at);
+        done.extend(places.into_iter().map(|(_, one)| one));
+    }
+    // Too few pixels were left for the pictures of the slides, or one of these cannot be read: it
+    // counts which slide comes first.
+    if threads > 0 {
+        match shared.again() {
+            Some(shared) => done = ask(&shared, 0, &plain),
+            None if done.is_err() => done = ask(&Shared::new(*limits), 0, &plain),
+            None => {}
+        }
     }
     let (mut parts, mut pictures) = (HashMap::new(), HashMap::new());
     let mut long = false;
@@ -2613,7 +2633,10 @@ fn shown(open: &mut [Open], visible: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::joined::View;
     use super::*;
+    use std::io::{Cursor, Write};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
     #[test]
     fn only_hidden_shapes_with_words_of_their_own_matter_on_a_layout() {
@@ -2633,6 +2656,49 @@ mod tests {
             shape("", "Words")
         );
         assert!(worded(&group, false));
+    }
+
+    #[test]
+    fn long_slides_come_first_and_the_order_of_the_deck_still_counts() {
+        let names: Vec<_> = (1..=9)
+            .map(|n| format!("ppt/slides/slide{n}.xml"))
+            .collect();
+        let shape = "<p:sp><p:txBody><a:p><a:r><a:t>Words</a:t></a:r></a:p></p:txBody></p:sp>";
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (at, name) in names.iter().enumerate() {
+            // Each slide is longer than the one before, and says in no clear way whether it shows.
+            let shapes = shape.repeat(200 * at);
+            zip.start_file(&name[..], SimpleFileOptions::default())
+                .unwrap();
+            write!(
+                zip,
+                "<p:sld show=\"{at}?\"><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>"
+            )
+            .unwrap();
+        }
+        let file = zip.finish().unwrap().into_inner();
+        let told = |file: &[u8]| {
+            let mut package = Package::new(ZipArchive::new(View::from(file)).unwrap());
+            let (mut skipped, mut hidden) = (Vec::new(), Concealed::default());
+            let mut media = crate::media_files::Inventory::default();
+            let limits = doctwill_core::Limits::default();
+            let done = arrange(&mut package, &mut skipped, &mut hidden, &mut media, &limits);
+            done.map(|_| skipped).map_err(|error| error.to_string())
+        };
+        let said = |name| format!("Left out {name}: it does not say clearly whether it shows.");
+        assert_eq!(told(&file), Ok(names.iter().map(said).collect()));
+
+        // Two slides are shorter than the directory says. The first of them is the shorter one.
+        let mut wrong = file.clone();
+        for name in [&names[2], &names[7]] {
+            let at = memmem::rfind(&file, name.as_bytes()).unwrap() - 46;
+            assert!(file[at..].starts_with(b"PK\x01\x02"));
+            let size = at + 24..at + 28;
+            let more = u32::from_le_bytes(file[size.clone()].try_into().unwrap()) + 1;
+            wrong[size].copy_from_slice(&more.to_le_bytes());
+        }
+        let error = told(&wrong).unwrap_err();
+        assert!(error.contains("slide3.xml"), "{error}");
     }
 
     #[test]
