@@ -517,6 +517,8 @@ pub struct FontInfo {
     pub(super) glyph_order: std::sync::OnceLock<Option<super::glyph_order::GlyphOrder>>,
     /// The signs of a Type 3 font that names its glyphs by their characters.
     signs_by_name: std::sync::OnceLock<HashMap<u8, String>>,
+    /// Whether these are the signs of formulas.
+    is_of_formulas: bool,
     /// The letters that the font tells, by their pictures.
     pub(super) pictures: std::sync::OnceLock<Option<super::letter_pictures::Pictures>>,
     /// Whether the name is that of a font of signs.
@@ -2190,11 +2192,15 @@ impl FontInfo {
         } else {
             Vec::new()
         };
-        let drawn_glyphs = if subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none() {
+        let is_unknown = subtype == "Type3" && tex_slots.is_none() && to_unicode.is_none();
+        let drawn_glyphs = if is_unknown {
             super::shown_glyphs::drawn_forms(doc, font_dict, &diff_glyph_names, &widths, first_char)
         } else {
             HashMap::new()
         };
+        let names = &diff_glyph_names;
+        let is_of_formulas = is_unknown
+            && super::shown_glyphs::is_of_formulas(doc, font_dict, names, &widths, first_char);
         substituted |= simple
             && !has_font_program
             && !symbolic
@@ -2216,6 +2222,7 @@ impl FontInfo {
             drawn_glyphs,
             glyph_order: std::sync::OnceLock::new(),
             signs_by_name: std::sync::OnceLock::new(),
+            is_of_formulas,
             pictures: std::sync::OnceLock::new(),
             is_pictures: super::glyph_order::is_pictures(&base_font),
             glyph_steps: doc.glyph_steps.clone(),
@@ -5324,7 +5331,8 @@ impl FontInfo {
                         let place = u32::from(code).checked_sub(self.first_char?)?;
                         self.widths.as_ref()?.get(place as usize).copied()
                     };
-                    super::tex::signs_by_name(&self.diff_glyph_names, width)
+                    let names = &self.diff_glyph_names;
+                    super::tex::signs_by_name(names, width, self.is_of_formulas)
                 };
                 return super::character_mapper::glyph_name_to_unicode(name)
                     .or_else(|| self.signs_by_name.get_or_init(signs).get(&byte).cloned());

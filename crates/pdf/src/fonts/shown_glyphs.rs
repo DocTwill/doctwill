@@ -5,6 +5,7 @@ use super::font_dict::{CIDToGIDMap, FontInfo};
 use super::glyph_likeness::Form;
 use super::glyph_order::LEAST;
 use super::outline_edges::{Outlines, Path, LOOK};
+use super::tex::slot_of;
 use crate::{document::PdfDocument, object::Object};
 use std::collections::{BTreeMap, HashMap};
 use ttf_parser::{cff, Face, GlyphId};
@@ -93,6 +94,40 @@ pub(super) fn drawn_forms(
     if names.values().filter(|name| is_numbered(name)).count() < LEAST {
         return HashMap::new();
     }
+    forms(doc, dict, names.iter().collect(), widths, first)
+}
+
+/// Whether a Type 3 font that names its glyphs by their slots holds TeX's letters for formulas: a dot
+/// or a comma stands on the line in the slot of the colon or of the semicolon. Both signs of a text
+/// are higher than wide, and a font of symbols has a broad sign or a large one there.
+pub(super) fn is_of_formulas(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    names: &HashMap<u8, String>,
+    widths: &Option<Vec<f32>>,
+    first: Option<u32>,
+) -> bool {
+    let marks = names
+        .iter()
+        .filter(|(_, name)| matches!(slot_of(name), Some(b':' | b';')));
+    let forms = forms(doc, dict, marks.collect(), widths, first);
+    forms.values().any(|form| {
+        let is_low = |width: f32| form.high < 0.7 * width && form.low > -width;
+        form.width.is_some_and(is_low) && form.slim < 1.5
+    })
+}
+
+/// The boxes that the procedures of these glyphs tell.
+fn forms(
+    doc: &PdfDocument,
+    dict: &HashMap<String, Object>,
+    mut names: Vec<(&u8, &String)>,
+    widths: &Option<Vec<f32>>,
+    first: Option<u32>,
+) -> HashMap<u8, Form> {
+    if names.is_empty() {
+        return HashMap::new();
+    }
     let resolve = |object: &Object| match object.as_reference() {
         Some(id) => doc.load_object(id).ok(),
         None => Some(object.clone()),
@@ -138,7 +173,6 @@ pub(super) fn drawn_forms(
         })
     };
     // In the order of the codes, so that the steps end at the same glyph every time.
-    let mut names: Vec<_> = names.iter().collect();
     names.sort_unstable();
     names
         .into_iter()
