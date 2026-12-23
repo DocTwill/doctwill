@@ -3,7 +3,7 @@
 use crate::{
     picture,
     pictures::{self, png},
-    services::{Session, reading::Place},
+    services::{Scope, Session, reading::Place},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use doctwill_core::{
@@ -15,6 +15,8 @@ use std::collections::HashMap;
 /// So many digits of the digest name a picture. Among a million pictures no two share them.
 const DIGITS: usize = 12;
 const START: &str = "img-";
+/// Why OCR does not get a picture whose words the text has already. It can get it at another place.
+pub(crate) const SAID: &str = "the text has what it shows";
 
 /// A picture among those of the file, and its page in a picture file with several.
 pub(crate) type Given = (usize, Option<usize>);
@@ -115,6 +117,12 @@ impl Session<'_> {
         Ok(true)
     }
 
+    /// Whether the text has the words of the picture in hand already: those of a chart, or of a page that
+    /// was scanned with its text.
+    pub(crate) fn said(&self) -> bool {
+        self.scope == Scope::Pages && self.services.scope != Scope::Pages
+    }
+
     /// One more place of a picture that the caller gets.
     pub(crate) fn show(
         &mut self,
@@ -123,7 +131,11 @@ impl Session<'_> {
         source: &Source,
     ) -> Result<()> {
         self.handed.given.push((index, frame));
+        let said = self.said();
         let picture = &mut self.handed.pictures[index];
+        if !said && picture.skip.as_deref() == Some(SAID) {
+            picture.skip = None;
+        }
         let signed =
             picture.skip.is_none() && self.options.extract_images && !self.options.image_references;
         self.handed.signed = signed;

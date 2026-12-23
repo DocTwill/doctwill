@@ -155,8 +155,7 @@ fn present(out: &mut Builder, session: &mut Session, page: Page, mut place: Plac
     place.skip = small(&image, all);
     if session.hands() {
         // The words of a chart are in the text already, so OCR does not get its picture.
-        let said = session.scope != session.services.scope && session.scope == Scope::Pages;
-        let skip = said.then_some("the text has what it shows");
+        let skip = session.said().then_some(crate::handed::SAID);
         let skip = skip.or_else(|| idle(&image, all));
         let (blocks, readings) = (out.doc.blocks.len(), out.doc.readings.len());
         if !session.hand(out, &image, &place, skip)? && !session.ocr() {

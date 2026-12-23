@@ -206,6 +206,29 @@ def test_a_pdf_gives_its_pictures_with_their_boxes_and_a_scan_as_a_page():
     assert any("OCR may be required" in warning for warning in doc.warnings)
 
 
+def test_a_logo_on_a_scan_with_its_text_is_given_where_it_stands_again():
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    from reportlab.lib.utils import ImageReader
+
+    logo, sheet = (ImageReader(io.BytesIO(scan(text))) for text in ("LOGO", "SCANNED"))
+    page = canvas.Canvas(out := io.BytesIO(), pagesize=(420, 300))
+    for number in (1, 2):
+        if number == 1:
+            page.drawImage(sheet, 0, 0, 420, 300)
+        for line in range(8):
+            page.drawString(
+                20, 200 - 18 * line, f"Page {number}, line {line}: the boats left the harbour early."
+            )
+        page.drawImage(logo, 20, 230, 126, 48)
+        page.showPage()
+    page.save()
+    doc = given("a.pdf", out.getvalue())
+    # OCR does not get the pictures of the first page, whose text the file has.
+    shown = [image for image in doc.images if "skip" not in image]
+    assert [image["places"][0]["source"]["page"] for image in shown] == [2]
+    assert [image["skip"] for image in doc.images if "skip" in image] == ["the text has what it shows"]
+
+
 def test_a_file_that_is_a_picture_gives_itself():
     doc = given("a.png", scan("FILE"))
     (image,) = doc.images
