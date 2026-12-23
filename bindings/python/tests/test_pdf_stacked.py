@@ -166,3 +166,32 @@ def test_a_narrower_table_above_leaves_no_corner(tmp_path):
     upright = [(x, 0, 8) for x in [*WALLS, SIDES[1]]] + [(SIDES[0], 0, 4), (44, 4, 8)]
     doc = load(draw(tmp_path / "two.pdf", lines, level, upright))
     assert not [c for table in doc.tables for c in table["cells"] if c.get("rowspan", 1) > 1]
+
+
+def test_a_small_grid_leaves_the_list_below_it_a_table(tmp_path):
+    # The fields of each line of the list are painted in an order of their own.
+    small = [["", "Birds", "Places"], ["North", "10", "115"], ["South", "3", "26"], ["Total", "13", "141"]]
+    race = []
+    for n in range(1, 25):
+        ring, time, speed = 249039 - 17 * n, f"08.{54 - n}.06", f"{1187 - 9.25 * n:.2f}"
+        race.append(
+            [str(n), f"Owner {n % 7}", f"{7 + n}/{11 + n % 5}", str(ring), time, f"A{n % 6 + 1}", speed]
+        )
+
+    def rest(page):
+        page.setFont("Helvetica", 8)
+        ends, end = [], 56
+        for column in zip(*race, strict=True):
+            end += 16 + max(page.stringWidth(text) for text in column)
+            ends.append(end)
+        for n, row in enumerate(race):
+            for k in (2, 5, 3, 4, 6, 0, 1):
+                page.drawRightString(ends[k], 620 - 9 * n, row[k])
+        page.setFont("Helvetica", 9)
+
+    lines = [[(x, text) for x, text in zip([90, 175, 265], row) if text] for row in small]
+    level = [(0, 130, 310), *((n, *SIDES) for n in range(1, 5))]
+    upright = [(SIDES[0], 1, 4), *((x, 0, 4) for x in [130, 220, SIDES[1]])]
+    doc = load(draw(tmp_path / "race.pdf", lines, level, upright, before=rest))
+    assert [r for r in rows(doc.content) if len(r) == 7] == race
+    assert [r for r in rows(doc.content) if len(r) == 3] == small

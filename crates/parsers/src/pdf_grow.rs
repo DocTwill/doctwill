@@ -321,7 +321,7 @@ fn plain(field: &str) -> String {
 }
 
 /// The words of a text as it is displayed: runs of letters and digits.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let shown = displayed(text);
     let words = shown.split(|c: char| !c.is_alphanumeric());
     words
